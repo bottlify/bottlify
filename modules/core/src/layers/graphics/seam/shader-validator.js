@@ -1,4 +1,5 @@
 import { wholeAddress } from '../../../system/address.js';
+import { guestFields } from '../../../system/port.js';
 /*
  * Copyright © 2026 Bottlify Project
  * Licensed under the Mozilla Public License, version 2.0
@@ -78,7 +79,7 @@ const registerType = token=>((token >>> 28) & 7) | ((token >>> 8) & 0x18);
 /**
  * @param {Object} deps
  * @param {{ writeMemory: (address: number, bytes: Uint8Array) => void,
- *           guest: { view: (address: number, length: number) => Uint8Array } }} deps.memory
+ *           guest: import('../../../system/port.js').Port }} deps.memory
  * @param {(call: { entry: number, args: number[], thread?: any })
  *     => Promise<number>} [deps.callGuest]
  * @param {() => any} [deps.currentThread]
@@ -101,19 +102,6 @@ export function createShaderValidator({ memory, callGuest, currentThread, alloca
             texts.set(id, at);
         }
         return at;
-    };
-    /** @param {number} address @param {number} count */
-    const words = (address, count)=>{
-        // Words over the program's bytes where they lie aligned for it, read
-        // before anything runs; a copy only where they are not aligned.
-        const bytes = memory.guest.view(wholeAddress(address), count * 4);
-        if ((bytes.byteOffset & 3) === 0)
-        {
-            return new Uint32Array(bytes.buffer, bytes.byteOffset, count);
-        }
-        const copied = new Uint8Array(count * 4);
-        copied.set(bytes);
-        return new Uint32Array(copied.buffer);
     };
 
     let open = false;
@@ -148,25 +136,26 @@ export function createShaderValidator({ memory, callGuest, currentThread, alloca
      * The input registers an instruction names, and whether each is the one
      * it declares.
      *
-     * @param {Uint32Array} tokens
+     * @param {import('../../../system/port.js').GuestFields} tokens @param {number} first
      * @returns {{ register: number, declared: boolean }[]}
      */
-    const inputsNamed = tokens=>{
-        const opcode = tokens[0] & 0xffff;
+    const inputsNamed = (tokens, first)=>{
+        const opcode = first & 0xffff;
         /** @type {{ register: number, declared: boolean }[]} */
         const named = [];
         if (opcode === D3DSIO_DCL)
         {
-            if (tokens.length >= 3 && registerType(tokens[2]) === D3DSPR_INPUT)
+            const token = tokens.byteLength >= 12 ? tokens.getUint32(8, true) : 0;
+            if (registerType(token) === D3DSPR_INPUT)
             {
-                named.push({ register: tokens[2] & 0x7ff, declared: true });
+                named.push({ register: token & 0x7ff, declared: true });
             }
             return named;
         }
         // The destination, then the sources, each with its address token.
-        for (let at = 1; at < tokens.length; at++)
+        for (let at = 1; at < tokens.byteLength / 4; at++)
         {
-            const token = tokens[at];
+            const token = tokens.getUint32(at * 4, true);
             if (at > 1 && registerType(token) === D3DSPR_INPUT)
             {
                 named.push({ register: token & 0x7ff, declared: false });
@@ -209,26 +198,27 @@ export function createShaderValidator({ memory, callGuest, currentThread, alloca
             {
                 return E_FAIL;
             }
-            const tokens = words(at, count >>> 0);
+            const tokens = guestFields(memory.guest, wholeAddress(at), (count >>> 0) * 4);
+            const first = tokens.getUint32(0, true);
             if (version === 0)
             {
-                const kind = tokens[0] >>> 16;
+                const kind = first >>> 16;
                 if (kind !== 0xfffe && kind !== 0xffff)
                 {
                     failed = true;
                     return tell(callback, context, [[0, -1, VALIDATOR_MESSAGE.NO_VERSION],
                         [0, 0, VALIDATOR_MESSAGE.NOT_A_SHADER]], E_FAIL);
                 }
-                version = tokens[0];
+                version = first;
                 return S_OK;
             }
-            if (tokens[0] === END_TOKEN || (tokens[0] & 0xffff) === D3DSIO_COMMENT)
+            if (first === END_TOKEN || (first & 0xffff) === D3DSIO_COMMENT)
             {
                 return S_OK;
             }
             const last = inputsOf(version);
             /** @type {[number, number, number][]} */
-            const messages = inputsNamed(tokens)
+            const messages = inputsNamed(tokens, first)
                 .filter(({ register })=>register >= last)
                 .map(({ declared })=>[file, line, declared
                     ? VALIDATOR_MESSAGE.DECLARED_PAST : VALIDATOR_MESSAGE.READ_PAST]);

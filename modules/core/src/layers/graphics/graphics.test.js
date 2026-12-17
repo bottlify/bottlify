@@ -40,6 +40,7 @@ async function hostWith(/** @type {any} */ memory){
         // Only the part this layer reaches for: a device context over a surface
         // it owns rather than gdi32 does.
         win32: graphicsWin32(),
+        kernel: { pumpMemory: ()=>0 },
         bridge: { callGuest: ()=>Promise.resolve(0), callerThread: ()=>null },
         // A run's cache in memory, as every run has: one a host, gone with it.
         cache: (await testCache({ budget: 64 << 20, segmentBytes: 16 << 20 })).api,

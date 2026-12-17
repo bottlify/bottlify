@@ -492,7 +492,7 @@ const pair = (processor, mode)=>{
                         host.framesAt(), (address, bytes)=>host.writePhysical(address, bytes));
                     return recordedOpengl(factory, services, playedAtOnce(/** @type {any} */ (
                         playedOpengl(factory, { ...services, borrower: lent.borrower,
-                            writeBack: lent.raw.setBytes })), lent.lent), lent.holdPages);
+                            writeBack: lent.raw.setBytes })), lent), lent.holdPages);
                 },
             } : {}),
         });

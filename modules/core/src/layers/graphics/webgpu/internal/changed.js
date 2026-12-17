@@ -17,9 +17,11 @@
  * @param {Uint8Array} now  what the bytes are
  * @param {Uint8Array} was  what was sent, as long as `now` or longer
  * @param {number} [gap]  equal bytes that end a span
+ * @param {number[]} [spans]  Reused output, cleared on every comparison.
  * @returns {number[]}  start and end (exclusive) of each span, flat
  */
-export function changedSpans(now, was, gap = 64){
+export function changedSpans(now, was, gap = 64, spans = []){
+    spans.length = 0;
     const length = Math.min(now.length, was.length);
     // Two runs off a four-byte boundary by the same amount -- a draw's
     // sixteen-bit indices from an odd first one -- are compared a byte at a
@@ -29,7 +31,7 @@ export function changedSpans(now, was, gap = 64){
     if (skew !== 0 && (was.byteOffset & 3) === skew && length > 8)
     {
         const head = 4 - skew;
-        const spans = changedSpans(now.subarray(0, head), was.subarray(0, head), gap);
+        changedSpans(now.subarray(0, head), was.subarray(0, head), gap, spans);
         const rest = changedSpans(now.subarray(head, length), was.subarray(head, length), gap);
         for (let index = 0; index < rest.length; index += 2)
         {
@@ -47,8 +49,6 @@ export function changedSpans(now, was, gap = 64){
         }
         return spans;
     }
-    /** @type {number[]} */
-    const spans = [];
     let start = -1;
     let lastChanged = -1;
     let at = 0;

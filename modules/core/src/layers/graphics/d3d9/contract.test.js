@@ -13,7 +13,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms, testHold } from '../../cache/testing.fixture.js';
+import { NoRoom } from '../../cache/scratch.js';
+import { GuestSpan } from '../internal/guest-span.js';
+import { createDirect3D8 } from '../d3d8/device.js';
 import {
     D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, D3DERR_NOTFOUND, D3DFMT,
     D3DPOOL, D3DRS, D3DRTYPE, D3DSWAPEFFECT, D3DUSAGE, D3D_OK,
@@ -1311,6 +1314,25 @@ test('ColorFill writes the colour in the format\'s own layout, over the rectangl
     assert.equal(device.release(), 0);
 });
 
+test('ColorFill covers several write chunks and an odd final row without a row buffer', ()=>{
+    const { device, memory } = makeWithMemory();
+    /** @type {{ surface?: any }} */
+    const out = {};
+    assert.equal(device.CreateOffscreenPlainSurface(191, 131, D3DFMT.A8R8G8B8,
+        D3DPOOL.DEFAULT, out), D3D_OK);
+    const base = out.surface.base;
+    const length = 191 * 131 * 4;
+    memory[base + length] = 231;
+    assert.equal(device.ColorFill(out.surface, null, 0x44332211), D3D_OK);
+    for (let i = 0; i < length; i++)
+    {
+        assert.equal(memory[base + i], ((i & 3) + 1) * 17);
+    }
+    assert.equal(memory[base + length], 231);
+    out.surface.release();
+    device.release();
+});
+
 test('ColorFill fills a DXT surface with blocks of the colour, on whole blocks only', ()=>{
     // Wine's d3d9 color_fill_test: DXT1 filled whole and at 4,4-8,8, and
     // refused at 5,5-7,7.
@@ -1557,13 +1579,23 @@ test('StretchRect takes a texture level only into a target, a plain surface only
     + ' and converts plain colour formats pixel by pixel (test_stretch_rect)', ()=>{
     const memory = new Uint8Array(1 << 20);
     let next = 0x1000;
+    const guest = portOver(memory);
+    guest.view = ()=>assert.fail('staged a source row');
+    guest.foldBytes = (address, length, take, state)=>{
+        for (let at = 0; at < length; at += 3)
+        {
+            const part = memory.subarray(address + at, address + Math.min(at + 3, length));
+            state = take(state, at, part);
+        }
+        return state;
+    };
     const { device } = make({ services: {
         allocate: (/** @type {number} */ bytes)=>{
             const at = next;
             next += (bytes + 15) & ~15;
             return at;
         },
-        guest: portOver(memory),
+        guest,
     } });
     /** @param {number} format */
     const textureLevel = format=>{
@@ -1605,7 +1637,12 @@ test('StretchRect takes a texture level only into a target, a plain surface only
     }
     assert.equal(device.StretchRect(plain, null, narrow, null, 0), D3D_OK);
     assert.deepEqual([...memory.subarray(narrow.base, narrow.base + 4)], [0x00, 0xf8, 0x00, 0xf8]);
-    for (const surface of [target.surface, texture, otherTexture, plain, narrow])
+    const argb = plainOf(D3DFMT.A4R4G4B4);
+    assert.equal(device.StretchRect(narrow, null, argb, null, 0), D3D_OK);
+    assert.deepEqual([...memory.subarray(argb.base, argb.base + 4)], [0, 0xff, 0, 0xff]);
+    assert.equal(device.StretchRect(argb, null, plain, null, 0), D3D_OK);
+    assert.deepEqual([...memory.subarray(plain.base, plain.base + 4)], [0, 0, 0xff, 0xff]);
+    for (const surface of [target.surface, texture, otherTexture, plain, narrow, argb])
     {
         surface.release();
     }
@@ -1797,6 +1834,110 @@ test('a palette is kept and read back, and the current one remembered', ()=>{
     assert.equal(current.number, 3);
     assert.equal(device.release(), 0);
 });
+
+for (const create of [createDirect3D8, createDirect3D9])
+{
+    test(create.name + ' holds palettes through replacement and the last device reference', ()=>{
+        const live = new Set();
+        let full = false;
+        /** @param {string} name @param {number} length */
+        const holds = (name, length)=>{
+            if (full)
+            {
+                throw new NoRoom(name, length);
+            }
+            const held = testHold(name, length);
+            live.add(held.bytes);
+            return { ...held, release: ()=>{
+                assert.ok(live.delete(held.bytes), 'release a palette only once');
+                held.release();
+            } };
+        };
+        const root = create({ holds });
+        /** @type {{ device?: any }} */
+        const out = {};
+        assert.equal(root.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+            backBufferFormat: D3DFMT.X8R8G8B8, backBufferWidth: 32, backBufferHeight: 32 }, out),
+        D3D_OK);
+        const device = out.device;
+        const read = ()=>{
+            /** @type {{ entries?: Uint8Array }} */
+            const value = {};
+            assert.equal(device.GetPaletteEntries(7, value), D3D_OK);
+            assert.ok(value.entries);
+            return value.entries;
+        };
+        const first = new Uint8Array(1024).fill(255);
+        assert.equal(device.SetPaletteEntries(7, first), D3D_OK);
+        first.fill(0);
+        read().fill(42);
+        assert.equal(read()[0], 255, 'neither the input nor a read-back aliases the palette');
+        assert.equal(live.size, 1);
+        const original = [...live][0];
+        let fault = false;
+        const bytes = new Uint8Array(8192);
+        const guest = portOver(bytes, { window: (address, length)=>{
+            if (fault && address >= 4096)
+            {
+                throw new Error('unreadable palette page');
+            }
+            return bytes.subarray(address, address + length);
+        } });
+        const snapshot = guest.snapshot;
+        guest.snapshot = (address, length, into)=>{
+            assert.ok(live.has(into), 'the guest writes directly into the palette hold');
+            return snapshot(address, length, into);
+        };
+        const entry = new GuestSpan(guest, 4093, 1024);
+        bytes.fill(255);
+        bytes[entry.address] = 123;
+        fault = true;
+        assert.throws(()=>device.SetPaletteEntries(7, entry), /unreadable palette page/);
+        fault = false;
+        bytes[entry.address + 1023] = 0;
+        assert.equal(device.SetPaletteEntries(7, entry), D3DERR_INVALIDCALL);
+        full = true;
+        assert.equal(device.SetPaletteEntries(7, entry), D3DERR_INVALIDCALL);
+        bytes[entry.address + 1023] = 255;
+        assert.equal(device.SetPaletteEntries(7, entry), 0x8007000e);
+        assert.equal(device.SetPaletteEntries(7, bytes.subarray(4093, 5117)), 0x8007000e);
+        assert.equal(live.size, 1);
+        assert.ok(live.has(original));
+        assert.equal(read()[0], 255, 'no failed replacement changed the previous palette');
+        full = false;
+        assert.equal(device.SetPaletteEntries(7, entry), D3D_OK);
+        bytes.fill(0);
+        assert.equal(read()[0], 123, 'the successful call owns the bytes at call time');
+        assert.equal(live.size, 1);
+        assert.ok(!live.has(original));
+        assert.equal(device.SetPaletteEntries(9, read()), D3D_OK);
+        assert.equal(live.size, 2);
+        device.addRef();
+        assert.equal(device.release(), 1);
+        assert.equal(live.size, 2);
+        assert.equal(device.release(), 0);
+        assert.equal(live.size, 0);
+        assert.equal(root.release(), 0);
+    });
+
+    test(create.name + ' retains palette state on a standalone device without services', ()=>{
+        const root = create();
+        /** @type {{ device?: any }} */
+        const out = {};
+        assert.equal(root.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+            backBufferFormat: D3DFMT.X8R8G8B8, backBufferWidth: 32, backBufferHeight: 32 }, out),
+        D3D_OK);
+        const input = new Uint8Array(1024).fill(255);
+        assert.equal(out.device.SetPaletteEntries(1, input), D3D_OK);
+        input.fill(0);
+        /** @type {{ entries?: Uint8Array }} */
+        const read = {};
+        assert.equal(out.device.GetPaletteEntries(1, read), D3D_OK);
+        assert.equal(read.entries?.[0], 255);
+        assert.equal(out.device.release(), 0);
+        assert.equal(root.release(), 0);
+    });
+}
 
 test('a texture that makes its own levels shows the program one, in the pools that allow it',
     ()=>{

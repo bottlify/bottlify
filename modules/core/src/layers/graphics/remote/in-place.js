@@ -17,7 +17,6 @@
 import { IN_PLACE } from '@bottlify/cellar';
 import { wholeAddress } from '../../../system/address.js';
 import { writeMade } from '../../../system/port.js';
-import { createWriteStamps } from './write-stamps.js';
 
 /**
  * @param {Object} options
@@ -26,8 +25,7 @@ import { createWriteStamps } from './write-stamps.js';
  *     writes outside a call: the program waits on it (pixels read back)
  */
 export function createInPlace({ borrower, forward }){
-    const { lends, placed } = borrower;
-    const stamps = createWriteStamps();
+    const { lends, placed, stamps } = borrower;
     // Kept from call to call and emptied, as `over` keeps its: a call makes nothing here.
     /**
      * The lends the call being played was given, by their guest range, oldest first:
@@ -67,6 +65,19 @@ export function createInPlace({ borrower, forward }){
     /** Whether a call is being played: what it writes, the recorded one wrote too. */
     let playing = false;
 
+    /** Return the loan if Cellar cannot record its write history.
+     * @param {number} lend @param {number} address @param {number} length */
+    const markLend = (lend, address, length)=>{
+        try
+        {
+            stamps.mark(address, length);
+        }
+        catch (e){
+            lends.release(lend);
+            throw e;
+        }
+    };
+
     /**
      * A lend told to the borrower, by its guest range.
      *
@@ -77,7 +88,7 @@ export function createInPlace({ borrower, forward }){
         {
             throw notLent(lend, address, length, 'not lent', lends.figures());
         }
-        stamps.mark(address, length);
+        markLend(lend, address, length);
     };
 
     /**
@@ -268,8 +279,8 @@ export function createInPlace({ borrower, forward }){
             // Read by its number (`whereOf`), not told to the borrower's index of lends,
             // which finds a lend by where its range lies.
             const at = wholeAddress(address);
+            markLend(lend, at, length);
             taken.push({ lend, address: at, length, where: NOT_BEGUN });
-            stamps.mark(at, length);
         },
         /**
          * A lend made ahead of the call that reads it, whichever that is: read where
@@ -303,8 +314,8 @@ export function createInPlace({ borrower, forward }){
          */
         inPlace(address, length){
             const at = wholeAddress(address);
-            unlent.push(at, at + length);
             stamps.mark(at, length);
+            unlent.push(at, at + length);
         },
         /**
          * Whether the call being played was handed all of a range: lent, in pieces or

@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { grainsOf } from '@bottlify/cellar';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
+import { grainsOf, NoRoom } from '@bottlify/cellar';
 import { createTexelStore } from './texel-store.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { channelSpace } from '../../cache/module.js';
@@ -229,4 +230,76 @@ test('an offer over the in-flight limit is not taken, and one the cache refuses 
     await until(()=>given.length === 1);
     assert.equal(given[0], kept[0]);
     assert.equal(bare.figures().plainBytes, 0);
+});
+
+test('a channel fill uses run memory until grant, drop, take, clear or a failed write', async()=>{
+    const cache = await owner();
+    const run = await trackedRun();
+    const store = createTexelStore({ cache: { ...cache.names, run } });
+    try
+    {
+        const length = KEPT_FROM;
+        /** @param {Uint8Array} into */
+        const write = into=>{
+            assert.equal(into.buffer, run.memory.buffer);
+            into.fill(42);
+        };
+        assert.throws(()=>store.fill('failed', length, ()=>{ throw new Error('stop'); }), /stop/);
+        assert.equal(run.count(), 0);
+        assert.equal(store.has('failed'), false);
+        store.fill('level', length, write);
+        assert.equal(run.count(), 1);
+        assert.equal(store.with('level', bytes=>bytes[0]), 42);
+        await until(()=>store.figures().moved === 1);
+        assert.equal(run.count(), 0);
+        assert.equal(store.with('level', bytes=>bytes[0]), 42);
+        store.fill('one', length, write);
+        store.fill('two', length, write);
+        store.fill('three', length, write);
+        assert.equal(run.count(), 3);
+        store.drop('one');
+        const taken = store.take('two');
+        assert.equal(run.count(), 1);
+        store.clear();
+        assert.equal(run.count(), 0);
+        await until(()=>store.figures().forgone === 3);
+        assert.equal(store.figures().forgone, 3);
+        assert.equal(taken?.[0], 42);
+        assert.notEqual(taken?.buffer, run.memory.buffer);
+    }
+    finally
+    {
+        await cache.close();
+        run.close();
+    }
+});
+
+test('refused direct, staged and channel fills report one loss and keep no run bytes', async()=>{
+    const cache = await owner();
+    const run = await trackedRun();
+    try
+    {
+        const denied = { ...run, place: ()=>{ throw new NoRoom('texels', 64, 'not-ready'); } };
+        for (const into of [
+            { ...cache.names, fill: ()=>false },
+            { ...cache.names, run: denied },
+            { ...cache.names, run, ask: async()=>false },
+        ])
+        {
+            const store = createTexelStore({ cache: into });
+            store.fill('level', 64, bytes=>bytes.fill(7));
+            await until(()=>store.figures().refused === 1);
+            assert.equal(run.count(), 0);
+            assert.equal(store.figures().refused, 1);
+            assert.deepEqual(store.with('level', bytes=>bytes), new Uint8Array(64));
+            assert.equal(store.figures().lost, 1);
+            assert.equal(store.figures().cachedBytes, 0);
+            assert.equal(store.has('level'), false);
+        }
+    }
+    finally
+    {
+        await cache.close();
+        run.close();
+    }
 });

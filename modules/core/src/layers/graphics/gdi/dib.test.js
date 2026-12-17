@@ -168,6 +168,20 @@ test('an indexed DIB is written against the table it is given, and not without o
         'choosing a palette is the caller\'s, never the encoder\'s');
 });
 
+test('GetDIBits checks RGB on palette cache collisions and preserves index 255', ()=>{
+    const width = 4100;
+    const surface = createSurface({ width, height: 1 });
+    const colors = new Array(256).fill(4093);
+    colors[255] = 0;
+    for (let x = 0; x < width; x++)
+    {
+        surface.write(x, 0, (x & 1) * 4093);
+    }
+    const bits = new Uint8Array(width);
+    assert.equal(encodeDib(surface, { header: header(width, 1, 8), bits, colors }), 1);
+    assert.ok(bits.every((value, x)=>value === ((x & 1) ? 0 : 255)));
+});
+
 test('a format this layer cannot convert is refused rather than guessed', ()=>{
     assert.equal(isConvertibleDib({ header: header(2, 2, 2), bits: new Uint8Array(16) }), false);
     assert.equal(isConvertibleDib({ header: { ...header(2, 2, 4), compression: 1 },

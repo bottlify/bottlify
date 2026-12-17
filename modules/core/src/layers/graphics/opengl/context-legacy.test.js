@@ -23,14 +23,16 @@ import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
 
-/** @returns {{ gl: any, bytes: Uint8Array, view: DataView }} */
+/** @returns {{ gl: any, bytes: Uint8Array, view: DataView, guest: ReturnType<typeof portOver> }} */
 function fixture(){
     const bytes = new Uint8Array(0x10000);
-    const gl = createGlContext({ run: glRun, holds: roomy.api.hold, memory: {
-        guest: portOver(bytes),
-    }, keepPrimitives: true });
+    const guest = portOver(bytes);
+    guest.view = ()=>assert.fail('stipple and pixel map decoding must not join guest pages');
+    guest.contiguous = ()=>null;
+    const gl = createGlContext({ run: glRun, holds: roomy.api.hold, memory: { guest },
+        keepPrimitives: true });
     gl.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });
-    return { gl, bytes, view: new DataView(bytes.buffer) };
+    return { gl, bytes, view: new DataView(bytes.buffer), guest };
 }
 
 /** A checkerboard: kept where x + y is even. */
@@ -286,6 +288,34 @@ test('pixel maps: sizes, powers of two, clamped colours, and each getter\'s scal
     assert.equal(gl.glGetError(), GL.NO_ERROR, 'four shorts fit eight bytes');
     gl.glGetPixelMapfv(GL.ZOOM_X, 0x500, 'f', null);
     assert.equal(gl.glGetError(), GL.INVALID_ENUM);
+});
+
+test('client pixel maps and stipple skip snapshots and preserve partial bytes and gaps', ()=>{
+    const { gl, bytes, guest } = fixture();
+    guest.snapshot = ()=>assert.fail('no client snapshot');
+    bytes.fill(0xff, 0x100, 0x180);
+    gl.glPolygonStipple(0x100);
+    bytes.fill(0, 0x100, 0x180);
+    gl.glPixelStorei(GL.PACK_ROW_LENGTH, 64);
+    gl.glPixelStorei(GL.PACK_SKIP_ROWS, 1);
+    gl.glPixelStorei(GL.PACK_SKIP_PIXELS, 11);
+    for (const lsb of [0, 1])
+    {
+        gl.glPixelStorei(GL.PACK_LSB_FIRST, lsb);
+        bytes.fill(0x42, 0x200, 0x400);
+        gl.glGetPolygonStipple(0x200, null);
+        for (let y = 0; y < 32; y++)
+        {
+            const start = 0x208 + y * 8;
+            assert.deepEqual([...bytes.subarray(start, start + 8)],
+                [0x42, lsb ? 0xfa : 0x5f, 255, 255, 255, lsb ? 0x47 : 0xe2, 0x42, 0x42]);
+        }
+    }
+    bytes.set([255, 255, 0, 0], 0x500);
+    gl.glPixelMapfv(LEGACY.PIXEL_MAP_R_TO_R, 2, 0x500, 'us');
+    bytes.fill(0, 0x500, 0x504);
+    gl.glGetPixelMapfv(LEGACY.PIXEL_MAP_R_TO_R, 0x600, 'us', null);
+    assert.deepEqual([...bytes.subarray(0x600, 0x604)], [255, 255, 0, 0]);
 });
 
 test('pixel maps through pixel buffers, and a list keeps the entries it was given', ()=>{

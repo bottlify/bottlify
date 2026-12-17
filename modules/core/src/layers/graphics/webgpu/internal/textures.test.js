@@ -48,7 +48,8 @@ test('rows are repacked to the copy alignment with the padding left zeroed', ()=
         source[index] = index + 1;
     });
 
-    const packed = repackRows(source, { rows, bytesPerRow, alignedBytesPerRow: 256 });
+    const packed = new Uint8Array(rows * 256);
+    repackRows(packed, source, { rows, bytesPerRow, alignedBytesPerRow: 256 });
 
     assert.equal(packed.length, rows * 256);
     for (let row = 0; row < rows; row++){
@@ -61,10 +62,11 @@ test('rows are repacked to the copy alignment with the padding left zeroed', ()=
     }
 });
 
-test('an already-aligned row pitch is repacked without moving anything', ()=>{
-    const source = new Uint8Array(512).fill(7);
-    const packed = repackRows(source, { rows: 2, bytesPerRow: 256, alignedBytesPerRow: 256 });
-    assert.deepEqual(packed, source);
+test('an already-aligned pitch writes just the specified rows into the mapping', ()=>{
+    const source = new Uint8Array(520).fill(7, 4, 516);
+    const packed = new Uint8Array(512);
+    repackRows(packed, source, { rows: 2, bytesPerRow: 256, alignedBytesPerRow: 256, offset: 4 });
+    assert.deepEqual(packed, source.subarray(4, 516));
 });
 
 test('a compressed upload goes through a staging buffer, never a direct write', ()=>{
@@ -79,8 +81,11 @@ test('a compressed upload goes through a staging buffer, never a direct write', 
         'a spec-correct direct write can be dropped with no error raised');
     assert.equal(copies.length, 1, 'the copy was encoded, buffer to texture');
 
-    const staged = gpu.of('writeBuffer');
+    assert.equal(gpu.count('writeBuffer'), 0, 'no packed image is passed through a queue write');
+    const staged = gpu.of('unmap');
     assert.equal(staged.length, 1);
+    assert.equal(staged[0].buffer, copies[0].source.buffer);
+    assert.equal(staged[0].buffer.descriptor.mappedAtCreation, true);
     assert.equal(copies[0].source.bytesPerRow % COPY_BYTES_PER_ROW_ALIGNMENT, 0,
         'the row pitch the copy declares satisfies the alignment the API demands');
     assert.equal(copies[0].source.bytesPerRow, 256);
@@ -89,6 +94,17 @@ test('a compressed upload goes through a staging buffer, never a direct write', 
     assert.equal(staged[0].bytes[0], 0x5a);
     assert.equal(staged[0].bytes[32], 0, 'the tail of the first row is padding');
     assert.equal(staged[0].bytes[256], 0x5a, 'the second row starts at the aligned offset');
+});
+
+test('a refused copy releases its staging buffer before it can reach a frame', ()=>{
+    const { gpu, upload } = uploader({ encodeCopy(){
+        throw new Error('refused');
+    } });
+    assert.throws(()=>upload({ texture: {}, format: 'bc1-rgba-unorm',
+        width: 4, height: 4, data: new Uint8Array(8) }), /refused/);
+    const staging = gpu.of('createBuffer')[0].createBuffer;
+    assert.equal(staging.destroyed, true);
+    assert.equal(gpu.of('unmap')[0].buffer, staging);
 });
 
 test('an uncompressed upload takes the direct path unless staging is asked for', ()=>{
@@ -193,7 +209,7 @@ test('a volume\'s slices go up as one copy, the rows of every slice repacked', (
         staging: true });
     assert.deepEqual(copies[0].size, { width: 3, height: 2, depthOrArrayLayers: 3 });
     assert.equal(copies[0].source.rowsPerImage, 2);
-    const staged = gpu.of('writeBuffer')[0].bytes;
+    const staged = gpu.of('unmap')[0].bytes;
     assert.equal(staged.length, 6 * COPY_BYTES_PER_ROW_ALIGNMENT);
     assert.deepEqual([...staged.subarray(5 * COPY_BYTES_PER_ROW_ALIGNMENT,
         5 * COPY_BYTES_PER_ROW_ALIGNMENT + 12)], [...data.subarray(60, 72)], 'the last row');

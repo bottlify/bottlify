@@ -17,7 +17,11 @@ import assert from 'node:assert/strict';
 import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { SIZED_FORMATS, TEX } from './formats.js';
-import { blankStorage, copyBox, rgbaOf, storageBytes, uncompressedTwin } from './texture-levels.js';
+import {
+    blankStorage, copyBox, depthSlice, rgbaOf, storageBytes, uncompressedTwin,
+} from './texture-levels.js';
+import { depthWriteBuffer } from '../webgpu/internal/depth.js';
+import { encodeStorage } from './texture-transfer.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
@@ -403,4 +407,34 @@ test('a box goes into a level and comes out of it, blocks for a compressed forma
     copyBox(blocks, bc5, 8, 8, { x: 4, y: 4, z: 0, width: 4, height: 4, depth: 1 },
         new Uint8Array(16).fill(7), 'write');
     assert.deepEqual([blocks[47], blocks[48], blocks[63]], [0, 7, 7]);
+});
+
+test('all depth and stencil slices fill the replay command at an odd storage offset', ()=>{
+    for (const sized of SIZED_FORMATS.values())
+    {
+        if (sized.kind !== 'depth' && sized.kind !== 'stencil')
+        {
+            continue;
+        }
+        const values = Float64Array.of(0, 17, 0, 0, 0.5, 253, 0, 0, 1, 128, 0, 0);
+        const stored = encodeStorage(values, sized);
+        const bytes = new Uint8Array(1 + 2 * stored.length).fill(0xcc);
+        bytes.set(stored, 1 + stored.length);
+        const target = depthWriteBuffer(3, 3, true);
+        depthSlice(bytes.subarray(1), sized, 1, target);
+        const half = sized.depth === 16 ? Math.fround(32768 / 65535)
+            : sized.depth === 24 ? Math.fround(0x800000 / 0xffffff) : 0.5;
+        assert.deepEqual([...target.depths], sized.depth ? [0, half, 1] : [0, 0, 0], sized.name);
+        assert.deepEqual([...target.words.subarray(5)], sized.stencil ? [17, 253, 128]
+            : [0, 0, 0], sized.name);
+    }
+});
+
+test('depth upload clamps float depths and leaves incomplete texels empty', ()=>{
+    const sized = SIZED_FORMATS.get(TEX.DEPTH_COMPONENT32F);
+    assert.ok(sized);
+    const target = depthWriteBuffer(5, 5, true);
+    const data = new Uint8Array(Float32Array.of(NaN, -1, 2, 0.25, 0.5).buffer);
+    depthSlice(data.subarray(0, 19), sized, 0, target);
+    assert.deepEqual([...target.depths], [0, 0, 1, 0.25, 0]);
 });

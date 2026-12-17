@@ -6,20 +6,23 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { KIND, createRingMemory, openRingIn, openRingOut } from './ring.js';
+import { createMemory } from '@bottlify/cellar';
+import { KIND, openRingIn, openRingOut, placeRings, ringsAt } from './ring.js';
+import { ownRings } from './ring-fixtures.js';
 import { createReader } from './wire.js';
 
 const NONE = ()=>undefined;
 
 /**
  * A ring's two ends, what the reading end took kept as copies with their kind,
- * number and time, and where each body lay.
+ * number and time, and where each body lay. The writer, waiting for room, reads
+ * what the reader takes: both ends are this thread.
  *
- * @param {number} capacity @param {(kind: number) => boolean | void} [answer]
+ * @param {import('@bottlify/cellar').RingMemory} memory
+ * @param {(kind: number) => boolean | void} [answer]
+ * @param {import('./ring.js').GatherRun | null} [run]  where a record in parts is gathered
  */
-function pair(capacity, answer = ()=>true){
-    const memory = createRingMemory({ capacity });
-    const out = openRingOut(memory);
+function pairOver(memory, answer = ()=>true, run = null){
     /** @type {{ kind: number, bytes: Uint8Array, number: number, time: number, shared: boolean,
      *     start: number }[]} */
     const taken = [];
@@ -27,20 +30,25 @@ function pair(capacity, answer = ()=>true){
         taken.push({ kind, bytes: new Uint8Array(buffer, start, length).slice(), number, time,
             shared: buffer === memory.data.buffer, start });
         return answer(kind);
-    });
+    }, run);
+    const out = openRingOut(memory, { whileFull: ()=>{
+        into.drain();
+    } });
     return { memory, out, into, taken };
 }
 
+/**
+ * A ring of `capacity` with a room bell, as a root's ring of calls has.
+ *
+ * @param {number} capacity
+ */
+const ringOf = capacity=>ownRings({ calls: capacity, replies: 64 }).calls;
+
+/** @param {number} capacity @param {(kind: number) => boolean | void} [answer] */
+const pair = (capacity, answer)=>pairOver(ringOf(capacity), answer);
+
 /** @param {number} length @param {number} seed */
 const bytesOf = (length, seed)=>Uint8Array.from({ length }, (_, at)=>(at * 7 + seed) & 0xff);
-
-/** Turns of the event loop: a wait for room settles on one. */
-const turns = async(count = 4)=>{
-    for (let turn = 0; turn < count; turn++)
-    {
-        await new Promise(resolve=>setImmediate(resolve));
-    }
-};
 
 test('a batch is built where it is read, its bytes at a multiple of eight, and read in order',
     ()=>{
@@ -50,107 +58,129 @@ test('a batch is built where it is read, its bytes at a multiple of eight, and r
         {
             out.writer.value(new Float64Array([batch, batch / 2]), NONE);
             out.writer.value(`batch ${batch}`, NONE);
-            assert.equal(out.writer.placed(), true, 'with room, the writer builds in the ring');
             out.publish(KIND.BATCH, 1000 + batch);
             into.drain();
         }
         assert.equal(taken.length, 40);
-        assert.equal(out.figures().inPlace, 40);
-        assert.equal(out.figures().copiedIn, 0, 'nothing was copied in');
+        assert.equal(out.figures().records, 40);
+        assert.equal(out.figures().waited, 0, 'the reader kept up: no wait for room');
         for (const [batch, record] of taken.entries())
         {
             assert.equal(record.shared, true);
             assert.equal(record.start % 8, 0);
             assert.equal(record.time, 1000 + batch);
-            const values = [];
             const view = record.bytes;
             // The value's own Float64Array needs its eight-aligned place.
-            values.push(reader.value(view.buffer, view.length));
-            assert.deepEqual([...values[0]], [batch, batch / 2]);
+            assert.deepEqual([...reader.value(view.buffer, view.length)], [batch, batch / 2]);
         }
     });
 
-test('a batch that outgrows its room goes on in the writer\'s own buffer and is copied in whole',
-    ()=>{
-        const { out, into, taken } = pair(64 << 10);
-        // Half the ring at most is a record: 40 KiB fits none placed in the
-        // 32 KiB the first reservation can give once something is held.
-        out.writer.value(bytesOf(100, 1), NONE);
-        out.publish(KIND.BATCH, 0);
-        out.writer.value(bytesOf(20 << 10, 2), NONE);
-        assert.equal(out.writer.placed(), true);
-        out.writer.value(bytesOf(12 << 10, 3), NONE);
-        assert.equal(out.writer.placed(), false, 'past its room, the batch left it');
-        out.publish(KIND.BATCH, 0);
-        into.drain();
-        assert.equal(taken.length, 2);
-        assert.equal(out.writer.figures().spilled, 1);
-        assert.ok(out.figures().copiedIn > (32 << 10), 'the spilled batch was copied in');
-        const reader = createReader({ ref: NONE, service: NONE });
-        const view = taken[1].bytes;
-        const first = reader.value(view.buffer, view.length);
-        assert.deepEqual(first, bytesOf(20 << 10, 2));
-    });
-
-test('a batch longer than a record goes as parts and is read whole, in its own buffer', ()=>{
-    const { out, into, taken } = pair(16 << 10);
-    const long = bytesOf(50 << 10, 5);
-    out.writer.value(long, NONE);
-    out.publish(KIND.BATCH, 7);
-    // A small ring: the parts wait for the reader's room, on the event loop.
-    assert.ok(out.waiting() > 0);
-    return (async()=>{
-        for (let round = 0; round < 40 && out.waiting() > 0; round++)
+test('a batch up to the longest record lies whole in the run\'s memory, however it grew, and is'
+    + ' read there: neither end makes a buffer of its own', async()=>{
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    const { out, into, taken } = pairOver(placeRings(run, { calls: 1 << 20, replies: 64 }).calls);
+    /** @type {number[]} */
+    const made = [];
+    const Buffer = globalThis.ArrayBuffer;
+    /** @type {any} */ (globalThis).ArrayBuffer = class extends /** @type {any} */ (Buffer) {
+        /** @param {number} length @param {any} [options] */
+        constructor(length, options){
+            super(length, options);
+            made.push(this.byteLength);
+        }
+    };
+    try
+    {
+        // Read only as the writer waits: the last finds no room for itself before the
+        // ring's end, nor at its start until the reader frees it, and goes nowhere else.
+        for (const [batch, length] of [450 << 10, 300 << 10, 270 << 10].entries())
         {
-            into.drain();
-            await turns(1);
+            out.writer.value(bytesOf(length, batch), NONE);
+            out.publish(KIND.BATCH, batch);
         }
         into.drain();
-        assert.equal(out.waiting(), 0);
-        assert.equal(taken.length, 1, 'the parts are one record to the reader');
-        assert.equal(taken[0].kind, KIND.BATCH);
-        assert.equal(taken[0].time, 7);
-        assert.equal(taken[0].shared, false);
-        assert.ok(out.figures().parts >= 7);
-        const reader = createReader({ ref: NONE, service: NONE });
-        assert.deepEqual(reader.value(taken[0].bytes.buffer, taken[0].bytes.length), long);
-    })();
+    }
+    finally
+    {
+        globalThis.ArrayBuffer = Buffer;
+    }
+    assert.deepEqual(made, [], 'no buffer made beside the run\'s memory');
+    assert.equal(taken.length, 3);
+    assert.equal(out.figures().parts, 0, 'every batch whole in one record');
+    for (const record of taken)
+    {
+        assert.equal(record.shared, true, 'read where it was written, in the run\'s memory');
+    }
+    const reader = createReader({ ref: NONE, service: NONE });
+    assert.deepEqual(reader.value(taken[2].bytes.buffer, taken[2].bytes.length),
+        bytesOf(270 << 10, 2));
+    out.close();
 });
 
-test('what finds no room waits in order, every record after it behind it, and goes as room is made',
-    async()=>{
-        const { out, into, taken } = pair(8 << 10);
-        for (let batch = 0; batch < 12; batch++)
+test('a batch longer than a record goes as parts and is read whole, gathered in a place of the'
+    + ' run\'s memory placed anew, larger, as a batch outgrows it, and given back at the close',
+async()=>{
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    const used = ()=>run.figures().places.small.used + run.figures().places.runBytes;
+    const memory = placeRings(run, { calls: 16 << 10, replies: 64 }).calls;
+    const before = used();
+    const { out, into, taken } = pairOver(memory, undefined, run);
+    const ring = { from: memory.data.byteOffset, to: memory.data.byteOffset + memory.data.length };
+    const long = bytesOf(50 << 10, 5);
+    const longer = bytesOf(130 << 10, 6);
+    out.writer.value(long, NONE);
+    out.publish(KIND.BATCH, 7);
+    into.drain();
+    out.writer.value(longer, NONE);
+    out.publish(KIND.BATCH, 8);
+    into.drain();
+    assert.equal(taken.length, 2, 'the parts are one record to the reader');
+    assert.deepEqual(taken.map(record=>[record.kind, record.time]), [[KIND.BATCH, 7],
+        [KIND.BATCH, 8]]);
+    assert.equal(out.figures().parts, 2);
+    assert.ok(out.figures().waited > 0, 'longer than the ring, it waited for the reader');
+    for (const record of taken)
+    {
+        assert.equal(record.shared, true, 'gathered in the run\'s memory, in no buffer of its own');
+        assert.ok(record.start < ring.from || record.start >= ring.to, 'outside the ring');
+    }
+    const reader = createReader({ ref: NONE, service: NONE });
+    assert.deepEqual(reader.value(taken[0].bytes.buffer, taken[0].bytes.length), long);
+    assert.deepEqual(reader.value(taken[1].bytes.buffer, taken[1].bytes.length), longer);
+    assert.ok(used() > before, 'the place gathered in is the run\'s, held while the ring is');
+    into.close();
+    assert.equal(used(), before, 'given back at the close');
+});
+
+test('a writer that finds no room serves its thread until the reader makes some, every record in'
+    + ' order', ()=>{
+    const { out, into, taken } = pair(8 << 10);
+    for (let batch = 0; batch < 12; batch++)
+    {
+        out.writer.value(bytesOf(1500, batch), NONE);
+        out.publish(KIND.BATCH, batch);
+        if (batch === 6)
         {
-            out.writer.value(bytesOf(1500, batch), NONE);
-            out.publish(KIND.BATCH, batch);
-            if (batch === 6)
-            {
-                out.mark(99);
-            }
+            out.mark(99);
         }
-        assert.ok(out.waiting() > 0, 'the ring filled before the reader read');
-        assert.equal(out.writer.placed(), false);
-        for (let round = 0; round < 40 && (out.waiting() > 0 || taken.length < 13); round++)
-        {
-            into.drain();
-            await turns(1);
-        }
-        assert.deepEqual(taken.map(record=>record.kind === KIND.MARK ? `mark ${record.number}`
-            : record.time), [0, 1, 2, 3, 4, 5, 6, 'mark 99', 7, 8, 9, 10, 11]);
-        const reader = createReader({ ref: NONE, service: NONE });
-        for (const record of taken.filter(one=>one.kind === KIND.BATCH))
-        {
-            assert.deepEqual(reader.value(record.bytes.buffer, record.bytes.length),
-                bytesOf(1500, record.time));
-        }
-        assert.ok(out.figures().waited > 0);
-    });
+    }
+    assert.ok(out.figures().waited > 0, 'the ring filled before the reader read');
+    assert.ok(taken.length > 0 && taken.length < 13, 'what made room was read meanwhile');
+    into.drain();
+    assert.deepEqual(taken.map(record=>record.kind === KIND.MARK ? `mark ${record.number}`
+        : record.time), [0, 1, 2, 3, 4, 5, 6, 'mark 99', 7, 8, 9, 10, 11]);
+    const reader = createReader({ ref: NONE, service: NONE });
+    for (const record of taken.filter(one=>one.kind === KIND.BATCH))
+    {
+        assert.deepEqual(reader.value(record.bytes.buffer, record.bytes.length),
+            bytesOf(1500, record.time));
+    }
+});
 
 test('a record held past its taking keeps its bytes, and nothing after it is read until it is given'
     + ' back', ()=>{
     let hold = true;
-    const memory = createRingMemory({ capacity: 16 << 10 });
+    const memory = ringOf(64 << 10);
     const out = openRingOut(memory);
     /** @type {Uint8Array[]} */
     const views = [];
@@ -176,45 +206,142 @@ test('a record held past its taking keeps its bytes, and nothing after it is rea
     assert.equal(views.length, 1);
     assert.deepEqual(views[0], kept, 'what was written after did not reach its bytes');
     into.resume();
-    assert.ok(views.length > 1, 'given back, the records after it are read');
+    assert.equal(views.length, 9, 'given back, the records after it are read');
 });
 
-test('a close ends the reader\'s serving, once what was written before is read, and the writer\'s'
-    + ' wait for room', async t=>{
-    let held = 0;
-    const { out, into, taken } = pair(4 << 10, ()=>held++ > 0);
+test('a close ends the reader\'s serving, once what was written before is read', async t=>{
+    const { out, into, taken } = pair(16 << 10);
     // Open, a ring's waits keep the process alive: closed however the test ends.
-    t.after(()=>{
-        out.close();
-        into.resume();
-    });
+    t.after(()=>out.close());
     const served = into.serve();
-    out.writer.value(bytesOf(1000, 1), NONE);
-    out.publish(KIND.BATCH, 1);
-    for (let batch = 2; batch < 6; batch++)
+    for (let batch = 1; batch < 4; batch++)
     {
         out.writer.value(bytesOf(1000, batch), NONE);
         out.publish(KIND.BATCH, batch);
     }
-    await turns();
-    assert.equal(taken.length, 1, 'held, the first stops the rest');
-    assert.ok(out.waiting() > 0, 'the writer waits for room');
-    const other = openRingOut(createRingMemory({ capacity: 16 << 10 }));
-    other.writer.value(bytesOf(100, 1), NONE);
-    assert.equal(other.writer.placed(), true);
-    other.close();
-    other.publish(KIND.BATCH, 0);
-    other.writer.value(bytesOf(100, 2), NONE);
-    other.publish(KIND.BATCH, 0);
-    assert.equal(other.figures().records, 0, 'a batch built in place when its ring closed goes'
-        + ' nowhere, and the next with it');
+    out.writer.value(bytesOf(1000, 9), NONE);
     out.close();
-    into.resume();
     await served;
+    assert.deepEqual(taken.map(record=>record.time), [1, 2, 3],
+        'what was published before the close is read; what was held goes nowhere');
     assert.equal(out.closed(), true);
     assert.equal(into.closed(), true);
-    assert.equal(out.waiting(), 0, 'what waited goes nowhere');
-    out.writer.value(bytesOf(10, 1), NONE);
-    out.publish(KIND.BATCH, 0);
-    assert.equal(out.waiting(), 0, 'a batch after the close goes nowhere, quietly');
+    assert.throws(()=>out.writer.value(bytesOf(10, 1), NONE), /closed/);
+    assert.equal(out.publish(KIND.BATCH, 0), 0, 'nothing written, nothing sent');
+});
+
+test('two offsets reopen both rings and the shared bell after memory growth', async()=>{
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    const { places } = placeRings(run, { calls: 16384, replies: 4096 });
+    assert.equal(places.length, 2);
+    run.memory.grow(1);
+    const { calls, replies } = ringsAt(run.memory, places);
+    assert.equal(calls.roomBell?.index, replies.bell.index);
+    assert.equal(calls.roomBell?.buffer === replies.bell.buffer, true);
+    for (const at of places)
+    {
+        run.give(at);
+    }
+    run.close();
+});
+
+test('a refused second ring returns the first allocation to the run', async()=>{
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    const used = ()=>run.figures().places.small.used + run.figures().places.runBytes;
+    const before = used();
+    let attempts = 0;
+    assert.throws(()=>placeRings({ ...run, place(bytes){
+        if (++attempts === 2)
+        {
+            throw new RangeError('second ring');
+        }
+        return run.place(bytes);
+    } }), /second ring/);
+    assert.equal(used(), before);
+    run.close();
+});
+
+test('the loss of the thread playing a root ends both sides without a worker message', async()=>{
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    const identity = run.identities.join();
+    const { calls, replies, places } = placeRings(run);
+    const out = openRingOut(calls, { identity: run.identity });
+    const back = openRingIn(replies, NONE, run);
+    openRingIn(calls, NONE, { ...run, identity });
+    openRingOut(replies, { identity });
+    assert.equal(out.closed(), false);
+    assert.equal(back.closed(), false);
+    run.identities.gone(identity.id);
+    assert.equal(out.closed(), true);
+    assert.equal(back.closed(), true);
+    assert.throws(()=>out.mark(1), /closed/);
+    out.close();
+    back.close();
+    for (const at of places)
+    {
+        run.give(at);
+    }
+    run.close();
+});
+
+test('a sized multipart record needs one allocation, released after a held read', async()=>{
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    const { calls, places } = placeRings(run, { calls: 4096, replies: 64 });
+    /** @type {number[]} */
+    const sizes = [];
+    const used = ()=>run.figures().places.small.used + run.figures().places.runBytes;
+    const before = used();
+    const bytes = bytesOf(78001, 7);
+    const into = openRingIn(calls, (kind, buffer, start, length)=>{
+        assert.equal(kind, KIND.BATCH);
+        assert.deepEqual(new Uint8Array(buffer, start, length), bytes);
+        return false;
+    }, { ...run, place(size){
+        sizes.push(size);
+        return run.place(size);
+    } });
+    const out = openRingOut(calls, { whileFull: ()=>into.drain() });
+    out.put(KIND.BATCH, bytes, 42);
+    into.drain();
+    const held = into.released();
+    assert.ok(held);
+    assert.equal(into.released(), held);
+    const serve = into.serve();
+    assert.deepEqual(sizes, [bytes.length + 16]);
+    let returned = false;
+    into.close(()=>{ returned = true; });
+    await Promise.all([serve, held]);
+    assert.ok(used() > before, 'a pending call still reads the gathered bytes');
+    assert.equal(returned, false);
+    into.resume();
+    assert.equal(returned, true);
+    assert.equal(used(), before);
+    out.close();
+    for (const at of places)
+    {
+        run.give(at);
+    }
+    run.close();
+});
+
+test('loss of a reader while waiting aborts the partial record', async()=>{
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    const memory = placeRings(run, { calls: 128, replies: 64 }).calls;
+    const identity = run.identities.join();
+    openRingIn(memory, NONE, { ...run, identity });
+    let lost = false;
+    const out = openRingOut(memory, { identity: run.identity, whileFull: ()=>{
+        if (!lost)
+        {
+            lost = true;
+            run.identities.gone(identity.id);
+        }
+    } });
+    assert.throws(()=>out.put(KIND.BATCH, bytesOf(512, 2), 0), /closed/);
+    assert.ok(lost);
+    assert.ok(out.closed());
+    const into = openRingIn(memory, ()=>assert.fail('delivered a partial batch'), run);
+    assert.equal(into.drain(), 0);
+    into.close();
+    run.close();
 });

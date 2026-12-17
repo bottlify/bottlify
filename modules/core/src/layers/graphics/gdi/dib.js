@@ -371,19 +371,15 @@ export function encodeDib(surface, image){
     const startScan = image.startScan ?? 0;
     const scanLines = Math.min(image.scanLines ?? height, height - startScan);
     const channels = header.bitCount === 16 || header.bitCount === 32 ? channelsFor(image) : [];
-    // The table is fixed for the whole call, so every answer can be kept.
-    /** @type {Map<number, number>} */
-    const indices = new Map();
-    /** @param {number} pixel */
-    const indexOf = pixel=>{
-        let found = indices.get(pixel);
-        if (found === undefined)
-        {
-            found = nearestEntry(table, pixel).index;
-            indices.set(pixel, found);
-        }
-        return found;
-    };
+    // Cache one RGB and its palette index per slot. A prime limit spreads
+    // colours that differ only in the upper bytes across the table.
+    const indices = header.bitCount <= 8
+        ? new Uint32Array(Math.max(2, Math.min(4093, width * scanLines))) : null;
+    if (indices)
+    {
+        // Only slot zero could mistake an empty entry for a hit on black.
+        indices[0] = 1;
+    }
 
     let written = 0;
     for (let index = 0; index < scanLines; index++)
@@ -403,9 +399,17 @@ export function encodeDib(surface, image){
         for (let x = 0; x < width; x++)
         {
             const pixel = surface.read(x, y);
-            if (header.bitCount <= 8)
+            if (indices)
             {
-                const entry = indexOf(pixel);
+                const rgb = pixel & 0xffffff;
+                const slot = rgb % indices.length;
+                const cached = indices[slot];
+                let entry = cached >>> 24;
+                if ((cached & 0xffffff) !== rgb)
+                {
+                    entry = nearestEntry(table, rgb).index;
+                    indices[slot] = (entry << 24) | rgb;
+                }
                 if (header.bitCount === 8)
                 {
                     bits[row + x] = entry;

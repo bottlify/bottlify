@@ -141,7 +141,8 @@ export const random = (/** @type {number} */ seed)=>{
  * @property {Record<string, [string, number][]>} slots  by kind
  * @property {Record<string, string[]>} queries  by kind: the interfaces asked for
  * @property {Record<string, { method: string, args: (number | string)[] }>} creates
- * @property {(records: Uint8Array, objectAt: (pointer: number) => any) => any[]} commandObjects
+ * @property {(records: import('../internal/guest-span.js').ByteSource,
+ *     objectAt: (pointer: number) => any) => any[]} commandObjects
  * @property {(stream: number, buffer: string | number) => (number | string)[]} setStream
  * @property {(buffer: string | number) => (number | string)[]} setIndices
  * @property {(number | string)[]} getStream
@@ -359,7 +360,7 @@ export function machine(version, guestCode, options = {}){
     const writeU32 = (at, value)=>writeBytes(at, new Uint8Array(u32(value >>> 0)));
     const memory = withPointers({ run: stagingRun, readBytes, writeBytes, readMemory: readBytes,
         writeMemory: writeBytes,
-        readU32, writeU32 });
+        readU32, writeU32 }, word);
 
     let heap = HEAP;
     let code = CODE;
@@ -412,8 +413,9 @@ export function machine(version, guestCode, options = {}){
     /** @param {any} device */
     const watch = device=>{
         const play = device.commands;
-        device.commands = (/** @type {Uint8Array} */ records, /** @type {any[]} */ objects)=>{
-            played += records.byteLength;
+        /** @param {import('../internal/guest-span.js').ByteSource} records @param {any[]} objects */
+        device.commands = (records, objects)=>{
+            played += records.length;
             const named = version.commandObjects(records, pointer=>pointer);
             named.forEach((pointer, i)=>{
                 const object = objects[i];
@@ -452,7 +454,7 @@ export function machine(version, guestCode, options = {}){
                     ? recordedDirect3D(version.root, { ...services, holdPages: lent.holdPages },
                         playedAtOnce(playedDirect3D(version.root, { ...deviceRooms(),
                             ...options.caps, ...drawing, writeBack: writeBytes,
-                            borrower: lent.borrower }), lent.lent))
+                            borrower: lent.borrower }), lent))
                     : version.root({ ...services, ...drawing });
                 const make = root.CreateDevice;
                 root.CreateDevice = (/** @type {any[]} */ ...args)=>{
@@ -581,8 +583,9 @@ export function machine(version, guestCode, options = {}){
             const entry = handlers.get(rip - 1);
             assert.ok(entry, `${call.method} stopped at 0x${rip.toString(16)}, no trap`);
             const fn = entry.fn;
-            assert.ok(!fn.floats && !fn.quadwords && !fn.structs,
-                `${entry.name}: a slot this machine does not read as the bridge does`);
+            assert.deepEqual([Object.keys(fn.floats ?? {}), fn.quadwords ?? [],
+                Object.keys(fn.structs ?? {})], [[], [], []],
+            `${entry.name}: a slot this machine does not read as the bridge does`);
             const rsp = Number(host.readReg64('rsp'));
             assert.equal(rsp % 16, 8, `${entry.name} is reached with RSP as at a call`);
             const args = Array.from({ length: argBytesOf(fn) >>> 2 }, (unused, i)=>(i < 4

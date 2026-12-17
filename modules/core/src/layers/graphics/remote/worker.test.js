@@ -10,10 +10,13 @@ import { deviceRooms, roomy } from '../../cache/testing.fixture.js';
 
 /** Where a root served here holds its memory: a real cache of this thread's. */
 const roomyHold = roomy.api.space('worker-rooms').hold;
-import { GRAPHICS_LINK, serveGraphics } from './worker.js';
+import { joinGraphicsClient, placeGraphicsClient } from './client-link.js';
+import { lendBackend } from './connect.js';
+import { serveGraphics as serve } from './worker.js';
 import { createSender, sharedNow } from './channel.js';
-import { SHOWN_BYTES, openShown } from './shown.js';
-import { CALLS_BYTES, REPLIES_BYTES, createRingMemory, placeRing } from './ring.js';
+import { liveDumpOf } from '../../../process/live-dump.js';
+import { linkedGraphics } from './worker.fixture.js';
+import { CALLS_BYTES, REPLIES_BYTES, createRingMemory, placeRings } from './ring.js';
 import { recordedDirect3D } from './direct3d.js';
 import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
 import { COUNT_STATE, QUERY } from '../seam/block.js';
@@ -21,8 +24,7 @@ import { D3DCLEAR, D3DFMT, D3DPT, D3DSWAPEFFECT, D3D_OK } from '../d3d8/constant
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { lendingOver } from './lending.fixture.js';
 import { placeLending } from './lending.js';
-import { createLendingMemory, createLinkMemory, lendingBytes, linkBytes, openLink }
-    from '@bottlify/cellar';
+import { createLendingMemory, lendingBytes } from '@bottlify/cellar';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 /**
@@ -30,6 +32,18 @@ import { portOver } from '../../memory/pointers.fixture.js';
  * address is a place of the run's memory, as through a frame table of no moves.
  */
 const lent = await lendingOver(1 << 20, -1, 3);
+/**
+ * Standalone test roots use the replay entry points. The real worker
+ * tests in process-worker.itest.js run the full attach and open sequence.
+ * @param {any} scope @param {Parameters<typeof serve>[1]} deps
+ */
+function serveGraphics(scope, deps){
+    const served = serve(scope, deps);
+    scope.onmessage = (/** @type {{ data: any }} */ { data })=>data.type === 'open'
+        ? served.open(data) : served.root(data);
+    return served;
+}
+
 /** The run's memory as a root is handed it, from its first byte. */
 const runBytes = new Uint8Array(lent.run.memory.buffer);
 /** The program's memory, a guest address the place of the run's memory it names. */
@@ -54,13 +68,13 @@ const rootLending = ()=>createLendingMemory({ memory: lent.run.memory,
  * whatever a test that failed left open, as a link's serve and a ring's wait keep the
  * process alive.
  *
- * @type {Set<{ close: () => void }>}
+ * @type {Set<{ close: () => void | Promise<void> }>}
  */
 const open = new Set();
-after(()=>open.forEach(one=>{
+after(()=>Promise.all([...open].map(async one=>{
     try
     {
-        one.close();
+        await one.close();
     }
     catch (e){
         // A root whose thread a test said gone is its repair's, not its own, to close.
@@ -69,68 +83,12 @@ after(()=>open.forEach(one=>{
             throw e;
         }
     }
-}));
+})));
 
-/** The link's shape here: small, as a test's frames are. */
-const LINK_SHAPE = { capacity: 64 << 10, stash: 4 << 10 };
-
-/**
- * The run's link between a worker served here and the thread that shows its frames, both
- * sides on this thread, in the run's memory: `run` is the worker's part of the run with its
- * side (`parent`) and `handlers` what the worker fills; `told` keeps every frame and loss the
- * worker told, as a message would have carried it; `showing` tells the worker where frames are said
- * taken (`shown.js`) and answers the call that says one taken.
- */
 const linked = ()=>{
-    const at = lent.run.place(linkBytes(LINK_SHAPE));
-    const ends = createLinkMemory({ ...LINK_SHAPE, memory: lent.run.memory, at });
-    /** @type {any[]} */
-    const told = [];
-    let format = '';
-    const display = {
-        /** @param {string} name */
-        format: name=>{
-            format = name;
-        },
-        /** @param {number[]} args */
-        frame: (...args)=>{
-            const [frameIndex, source, place, bytesPerRow, width, height, dropped, serial,
-                sentAt, waitedMs, count, ms, maxMs, early] = args;
-            const whose = source < 0 ? undefined : source;
-            told.push(place < 0 ? { type: 'frame', frameIndex, source: whose } : { type: 'frame',
-                pixels: new Uint8Array(lent.run.memory.buffer, place, bytesPerRow * height),
-                bytesPerRow, width, height, frameIndex, format, dropped, source: whose, serial,
-                sentAt, waitedMs, back: { count, ms, maxMs, early } });
-        },
-        /** @param {string} reason @param {string} message @param {string[]} recent */
-        lost: (reason, message, recent)=>told.push({ type: 'lost', reason, message, recent }),
-        /** @param {string} message @param {number} seen */
-        refused: (message, seen)=>told.push({ type: 'refused', message, seen }),
-        /** @param {string} message */
-        unshown: message=>told.push({ type: 'unshown', message }),
-    };
-    const shows = openLink(ends.a, { display });
-    shows.serve().catch(()=>{});
-    open.add(shows);
-    /** @type {Record<string, any>} */
-    const handlers = {};
-    const parent = openLink(ends.b, handlers, GRAPHICS_LINK);
-    return {
-        told,
-        handlers,
-        shows,
-        run: Promise.resolve(Object.assign(Object.create(lent.borrowing), { parent })),
-        showing(){
-            const place = lent.run.place(SHOWN_BYTES);
-            const shown = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
-                lent.run.memory.buffer)), place, true);
-            shows.tell('graphics', 'showing', [place]);
-            return (/** @type {number} */ serial, when = sharedNow())=>shown.show(serial, when);
-        },
-        close(){
-            shows.close();
-        },
-    };
+    const linking = linkedGraphics(lent);
+    open.add(linking);
+    return linking;
 };
 
 /** The roots made here, numbered as the program's thread numbers them. */
@@ -143,8 +101,8 @@ let rootsMade = 0;
  * @param {(data: any) => void} send @param {Record<string, any>} data
  */
 function rootOn(send, data){
-    const rings = { calls: createRingMemory({ capacity: CALLS_BYTES }),
-        replies: createRingMemory({ capacity: REPLIES_BYTES }) };
+    const rings = { calls: createRingMemory({ capacity: CALLS_BYTES, align: 8 }),
+        replies: createRingMemory({ capacity: REPLIES_BYTES, align: 8 }) };
     const id = ++rootsMade;
     // Every root lends what it hands over: from the run here, unless the test names its own.
     const lending = data.lending ?? { lending: rootLending(), frames: -1 };
@@ -227,16 +185,70 @@ test('a root whose rings were placed in the run\'s memory gives them back when i
     await settle();
     const used = ()=>run.figures().places.small.used + run.figures().places.runBytes;
     const before = used();
-    const rings = { calls: placeRing(run, CALLS_BYTES), replies: placeRing(run, REPLIES_BYTES) };
-    scope.onmessage({ data: { type: 'root', id: ++rootsMade, api: 'd3d9', options: {}, rings,
-        places: [rings.calls.control.byteOffset, rings.replies.control.byteOffset],
+    const { places, ...rings } = placeRings(run);
+    scope.onmessage({ data: { type: 'root', id: ++rootsMade, api: 'd3d9', options: {},
+        places,
         memory: new Uint8Array(run.memory.buffer),
         lending: { lending: placeLending(run), frames: -1 } } });
     await settle();
     assert.ok(used() > before);
     createSender({ rings }).close();
     await settle();
-    assert.equal(used(), before, 'both ranges are the run\'s again');
+    assert.equal(used(), before, 'the rings\' ranges are the run\'s again');
+});
+
+/**
+ * @param {import('@bottlify/cellar').Link} link
+ * @param {number} [source]
+ */
+function linkedSender(link, source){
+    const { run } = lent;
+    const { places, ...rings } = placeRings(run, { calls: 65536, replies: 65536 });
+    const lending = rootLending();
+    const { at, slots, stash } = lending;
+    const id = ++rootsMade;
+    link.tell('graphics', 'root', [{ id, api: 'd3d9', options: {}, places, source,
+        memory: { at: 0, length: run.memory.buffer.byteLength },
+        lending: { at, slots, stash, frames: -1 } }]);
+    const sender = createSender({ rings, lending: { lending, identity: run.identity,
+        ramAt: 0, ramBytes: run.memory.buffer.byteLength, frames: -1 } });
+    open.add(sender);
+    return sender;
+}
+
+/** @param {ReturnType<typeof linked>} linking @param {number} id */
+async function clientOf(linking, id){
+    const place = await placeGraphicsClient(lent.run, linking.bridge.link, id);
+    const client = joinGraphicsClient(lent.run, place.at, message=>assert.fail(message));
+    return {
+        client,
+        sender: ()=>linkedSender(client.link, id),
+        forget: place.forget,
+        async close(){
+            await client.close();
+            await place.forget();
+            place.release();
+        },
+    };
+}
+
+test('a linked root draws and releases its rings and lending in the run', async t=>{
+    const { linking, posted, served } = await openedWorker();
+    t.after(()=>linking.close());
+    const { run } = lent;
+    const before = run.figures().places;
+    const sender = linkedSender(linking.bridge.link);
+    t.after(()=>sender.close());
+    const { frame, device } = deviceOn(sender);
+    await frame();
+    await device.idle();
+    await settle();
+    assert.equal(served.roots(), 1);
+    assert.deepEqual(posted, []);
+    sender.close();
+    await settle();
+    assert.equal(served.roots(), 0);
+    assert.deepEqual(run.figures().places, before);
 });
 
 test('the worker sends one frame at a time, the newest, and counts those replaced unsent',
@@ -301,7 +313,7 @@ test('the worker sends one frame at a time, the newest, and counts those replace
         {
             sender.close();
             served.close();
-            linking.close();
+            await linking.close();
         }
     });
 
@@ -348,10 +360,10 @@ async function presentingWorker(){
             await out.device.idle();
             await settle();
         },
-        close: ()=>{
+        close: async()=>{
             sender.close();
             served.close();
-            linking.close();
+            await linking.close();
         },
     };
 }
@@ -379,7 +391,7 @@ test('a frame said taken lets the newest presented meanwhile go, at once and wit
         }
         finally
         {
-            worker.close();
+            await worker.close();
         }
     });
 
@@ -438,7 +450,7 @@ test('frames go one at a time, each as soon as the one before was taken', async(
         }
         finally
         {
-            worker.close();
+            await worker.close();
         }
     }
 });
@@ -494,45 +506,46 @@ test('counting, the worker says every frame presented, without its picture', asy
     finally
     {
         sender.close();
-        linking.close();
+        await linking.close();
     }
 });
 
 /**
- * The run's cache on a keeper's thread (`KEEPER`) lending the worker behind
- * `scope` its backend's names, as the run's thread does: a frame read back
- * is held under them. `under` answers what is held there now.
+ * The keeper runs separately to answer waits for room. The run passes
+ * the channel to the graphics worker over its live link.
  *
- * @param {any} scope
+ * @param {ReturnType<typeof linked>} linking
  */
-async function lentKeeper(scope){
+async function lentKeeper(linking){
     const { Worker } = await import('node:worker_threads');
+    const memory = lent.run.memory;
     const keeper = new Worker(KEEPER, { eval: true, workerData: {
-        runCache: new URL('../../../process/run-cache.js', import.meta.url).href,
-        connect: new URL('./connect.js', import.meta.url).href, memory: lent.run.memory } });
-    /** @type {((data: any) => void) | null} */
-    let answered = null;
-    await new Promise(resolve=>{
-        keeper.on('message', data=>{
-            if (data.type === 'under')
-            {
-                answered?.(data.under);
-                return;
-            }
-            scope.onmessage({ data });
-            if (data.type === 'backend')
-            {
-                resolve(undefined);
-            }
+        cellar: import.meta.resolve('@bottlify/cellar'),
+        runCache: new URL('../../../process/run-cache.js', import.meta.url).href, memory } });
+    try
+    {
+        const { root, prefix, at, length } = await new Promise((resolve, reject)=>{
+            keeper.once('message', resolve);
+            keeper.once('error', reject);
         });
-    });
-    return {
-        under: ()=>/** @type {Promise<{ bodies: number }>} */ (new Promise(resolve=>{
-            answered = resolve;
-            keeper.postMessage('under');
-        })),
-        close: ()=>keeper.terminate(),
-    };
+        await lendBackend(linking.bridge, {
+            join: ()=>({ shared: { memory, root } }),
+            serve: ()=>({ channel: new Uint8Array(memory.buffer, at, length), prefix }),
+        });
+        return {
+            prefix,
+            under: ()=>/** @type {Promise<{ bodies: number, hotBytes: number }>} */ (
+                new Promise(resolve=>{
+                    keeper.once('message', resolve);
+                    keeper.postMessage('under');
+                })),
+            close: ()=>keeper.terminate(),
+        };
+    }
+    catch (e){
+        await keeper.terminate();
+        throw e;
+    }
 }
 
 test('on SwiftShader the worker sends its frames as bytes, asked for pictures or not',
@@ -559,7 +572,7 @@ test('on SwiftShader the worker sends its frames as bytes, asked for pictures or
         });
         scope.onmessage({ data: { type: 'open', frames: 'bitmap' } });
         await settle();
-        const keeper = await lentKeeper(scope);
+        const keeper = await lentKeeper(linking);
         const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
         const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
         /** @type {{ device?: any }} */
@@ -584,7 +597,7 @@ test('on SwiftShader the worker sends its frames as bytes, asked for pictures or
         finally
         {
             sender.close();
-            linking.close();
+            await linking.close();
             await keeper.close();
         }
     });
@@ -608,7 +621,7 @@ test('told to, the worker sends its frames as bytes from then on', async()=>{
     scope.onmessage({ data: { type: 'open', frames: 'bitmap' } });
     await settle();
     const take = linking.showing();
-    const keeper = await lentKeeper(scope);
+    const keeper = await lentKeeper(linking);
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
     const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
     /** @type {{ device?: any }} */
@@ -657,7 +670,7 @@ test('told to, the worker sends its frames as bytes from then on', async()=>{
     {
         sender.close();
         served.close();
-        linking.close();
+        await linking.close();
         await keeper.close();
     }
 });
@@ -785,7 +798,7 @@ test('a root\'s presents are held to the frame bound it was made with', async()=
     assert.equal(none.behind, 0);
 });
 
-test('a client port takes roots as the worker does, and is told when the GPU goes away',
+test('a client link takes roots as the worker does, and is told when the GPU goes away',
     async()=>{
         const gpu = createFakeDevice();
         Object.assign(gpu.device, { queue: gpu.queue });
@@ -809,12 +822,14 @@ test('a client port takes roots as the worker does, and is told when the GPU goe
         scope.onmessage({ data: { type: 'open', frames: 'bitmap' } });
         await settle();
         // A process in another worker: its own way in, over which it makes roots.
-        const client = new MessageChannel();
-        scope.onmessage({ data: { type: 'client', port: client.port2 } });
+        const client = await clientOf(linking, 0x3000);
         /** @type {any[]} */
         const told = [];
-        client.port1.onmessage = event=>told.push(event.data);
-        const sender = rootOn(data=>client.port1.postMessage(data), { api: 'd3d9', options: {} });
+        client.client.listen({
+            lost: (reason, message, recent)=>told.push({ type: 'lost', reason, message, recent }),
+            refused: ()=>assert.fail('unexpected refusal'),
+        });
+        const sender = client.sender();
         const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
         /** @type {{ device?: any }} */
         const out = {};
@@ -845,8 +860,8 @@ test('a client port takes roots as the worker does, and is told when the GPU goe
         finally
         {
             sender.close();
-            client.port1.close();
-            linking.close();
+            await client.close();
+            await linking.close();
         }
     });
 
@@ -921,7 +936,7 @@ test('each process\'s frames keep a slot of their own, say whose they are, and a
                 sender.close();
             }
             served.close();
-            linking.close();
+            await linking.close();
         }
     });
 
@@ -967,27 +982,13 @@ test('a validation error of the worker\'s GPU is sent on, once and then every 25
     }
     finally
     {
-        linking.close();
+        await linking.close();
     }
 });
 
-test('frozen on a shown frame, the worker sends what a message can carry', async()=>{
-    const gpu = createFakeDevice();
-    Object.assign(gpu.device, { queue: gpu.queue });
-    /** @type {any[]} */
-    const posted = [];
-    // As a worker's postMessage: what cannot be cloned -- a GPU texture -- is refused.
-    /** @type {any} */
-    const scope = { postMessage: (/** @type {any} */ message)=>posted.push(structuredClone(message)),
-        onmessage: null };
-    serveGraphics(scope, { hold: roomyHold, run: joined,
-        gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
-            requestDevice: async()=>gpu.device }) },
-        canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
-            transferToImageBitmap: ()=>({ width, height, close: ()=>{} }) }),
-    });
-    scope.onmessage({ data: { type: 'open', frames: 'pixels' } });
-    await settle();
+test('a frozen frame reports its lines on the run link without its GPU texture', async()=>{
+    const { scope, linking } = await openedWorker();
+    const debug = liveDumpOf(linking.bridge);
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
     const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
     /** @type {{ device?: any }} */
@@ -1002,16 +1003,19 @@ test('frozen on a shown frame, the worker sends what a message can carry', async
         await out.device.Present();
         await out.device.idle();
         await settle();
-        scope.onmessage({ data: { type: 'debug', freeze: true } });
-        const frozen = posted.find(message=>message.type === 'frozen');
+        assert.equal(debug.freeze(true), true);
+        await settle();
+        const frozen = debug.dumped();
         assert.ok(frozen, 'the frozen frame answered');
-        assert.deepEqual(Object.keys(frozen).sort(), ['lines', 'sceneDraws', 'type']);
+        assert.equal(frozen.frame, -1);
+        assert.deepEqual(Object.keys(frozen).sort(), ['frame', 'lines']);
     }
     finally
     {
-        // The replay's timer stops whatever the answer did.
-        scope.onmessage({ data: { type: 'debug', freeze: false } });
+        debug.freeze(false);
+        await settle();
         sender.close();
+        await linking.close();
     }
 });
 
@@ -1024,7 +1028,9 @@ test('a client\'s process gone however it went takes every root made through it 
         /** @type {any} */
         const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
             onmessage: null };
-        const served = serveGraphics(scope, { hold: roomyHold, run: joined,
+        const linking = linked();
+        const served = serveGraphics(scope, { hold: roomyHold, run: linking.run,
+            handlers: linking.handlers,
             gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
                 requestDevice: async()=>gpu.device }) },
             canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -1032,13 +1038,9 @@ test('a client\'s process gone however it went takes every root made through it 
         });
         scope.onmessage({ data: { type: 'open', frames: 'bitmap' } });
         await settle();
-        const client = new MessageChannel();
-        scope.onmessage({ data: { type: 'client', port: client.port2, client: 0x2010 } });
-        /** @type {string[]} */
-        const gone = [];
-        /** @type {any} */ (client.port1).once('close', ()=>gone.push('client'));
-        const sender = rootOn(data=>client.port1.postMessage(data), { api: 'd3d9', options: {},
-            source: 0x2010 });
+        const before = lent.run.figures().places;
+        const client = await clientOf(linking, 0x2010);
+        const sender = client.sender();
         /** @type {{ device?: any }} */
         const out = {};
         recordedDirect3D(createDirect3D9, recording(), sender).CreateDevice({
@@ -1053,16 +1055,15 @@ test('a client\'s process gone however it went takes every root made through it 
         assert.equal(posted.filter(message=>message.type === 'frame').length, 1);
         assert.equal(served.roots(), 1);
         // Its worker failed: no root of it closed its rings.
-        scope.onmessage({ data: { type: 'forget', client: 0x2010 } });
+        await client.forget();
         await settle();
-        assert.deepEqual(gone, ['client'], 'its way in is closed here');
-        assert.equal(sender.closed(), true, 'and its root\'s rings, both sides\' waits ended');
-        assert.equal(served.roots(), 0, 'no root of it left open');
-        scope.onmessage({ data: { type: 'forget', client: 0x2010 } });
-        scope.onmessage({ data: { type: 'forget', client: 0x3000 } });
-        await settle();
-        assert.deepEqual(gone, ['client'],
-            'and a second word, or one for a client never seen, closes nothing more');
+        assert.equal(client.client.link.closed(), true);
+        assert.equal(sender.closed(), true, 'both sides of the rings closed');
+        assert.equal(served.roots(), 0, 'no root left open');
+        await linking.bridge.link.call('graphics', 'forget', [0x3000]);
+        await client.close();
+        assert.deepEqual(lent.run.figures().places, before);
+        await linking.close();
     });
 
 // The block's frame at its own place, and elsewhere in the RAM by the frame table
@@ -1148,18 +1149,16 @@ for (const moved of [false, true])
 test('roots opened and closed every way leave nothing open: every ring closed, both sides\' waits'
     + ' ended, no root left', async t=>{
     const { scope, told, served, linking } = await openedWorker();
-    const client = new MessageChannel();
-    scope.onmessage({ data: { type: 'client', port: client.port2, client: 0x4000 } });
+    const client = await clientOf(linking, 0x4000);
     const own = [0, 1, 2].map(()=>rootOn(data=>scope.onmessage({ data }),
         { api: 'd3d9', options: {} }));
-    const through = [0, 1].map(()=>rootOn(data=>client.port1.postMessage(data),
-        { api: 'd3d9', options: {}, source: 0x4000 }));
+    const through = [0, 1].map(()=>client.sender());
     const all = [...own, ...through];
     // Open, a ring's waits keep the process alive: closed however the test ends.
-    t.after(()=>{
+    t.after(async()=>{
         all.forEach(sender=>sender.close());
-        client.port1.close();
-        linking.close();
+        await client.close();
+        await linking.close();
     });
     for (const sender of all)
     {
@@ -1172,7 +1171,7 @@ test('roots opened and closed every way leave nothing open: every ring closed, b
     // without a word for its own; the third root's worker side is closed for it.
     own[0].close();
     own[1].close();
-    scope.onmessage({ data: { type: 'forget', client: 0x4000 } });
+    await client.forget();
     await settle();
     assert.equal(served.roots(), 1, 'what was let go and what was forgotten is gone');
     assert.deepEqual(all.map(sender=>sender.closed()), [true, true, false, true, true],
@@ -1184,7 +1183,6 @@ test('roots opened and closed every way leave nothing open: every ring closed, b
     own[2].flush();
     await settle();
     assert.equal(told.length, before, 'a closed root sends nothing more');
-    client.port1.close();
 });
 
 test('a batch sent after the guest\'s memory grew waits for the longer view, told on the run\'s'
@@ -1219,7 +1217,7 @@ test('a batch sent after the guest\'s memory grew waits for the longer view, tol
     finally
     {
         sender.close();
-        linking.close();
+        await linking.close();
     }
 });
 
@@ -1244,7 +1242,7 @@ test('a view of the grown memory sent before its root is ready is given to the r
         finally
         {
             sender.close();
-            linking.close();
+            await linking.close();
         }
     });
 
@@ -1282,7 +1280,7 @@ test('a texture made while the guest memory grows is played whole, its memory wi
         finally
         {
             sender.close();
-            linking.close();
+            await linking.close();
         }
     });
 
@@ -1294,50 +1292,22 @@ test('a texture made while the guest memory grows is played whole, its memory wi
  */
 const KEEPER = `
     const { workerData, parentPort } = require('node:worker_threads');
-    Promise.all([import(workerData.runCache), import(workerData.connect),
-        import('@bottlify/cellar')])
-        .then(async([{ openRunCache }, { lendBackend }, { openMemory }])=>{
-            // In the run's memory where it is given one, as the run's cache is.
-            const run = await openRunCache(workerData.memory
-                ? { memory: openMemory(workerData.memory).arena } : {});
-            const lent = lendBackend(
-                { postMessage: message=>parentPort.postMessage(message) }, run);
-            parentPort.on('message', ()=>parentPort.postMessage({ type: 'under',
-                under: run.under(lent.prefix), prefix: lent.prefix }));
+    Promise.all([import(workerData.runCache), import(workerData.cellar)])
+        .then(async([{ openRunCache }, { openMemory }])=>{
+            const run = await openRunCache({ memory: openMemory(workerData.memory).arena });
+            const { channel, prefix } = run.serve('scratch');
+            parentPort.postMessage({ root: run.join().shared.root, prefix,
+                at: channel.byteOffset, length: channel.byteLength });
+            parentPort.on('message', ()=>parentPort.postMessage(run.under(prefix)));
         });`;
 
 test('the backend\'s scratches are held in the run\'s cache under names the run hands it, '
     + 'counted there, and it draws as with plain ones', { timeout: 60_000 }, async()=>{
-    const { Worker } = await import('node:worker_threads');
     const { scope, served, linking } = await openedWorker();
-    const keeper = new Worker(KEEPER, { eval: true, workerData: {
-        runCache: new URL('../../../process/run-cache.js', import.meta.url).href,
-        connect: new URL('./connect.js', import.meta.url).href } });
-    /** @type {((data: any) => void) | null} */
-    let answered = null;
-    const handed = new Promise(resolve=>{
-        keeper.on('message', data=>{
-            if (data.type === 'under')
-            {
-                answered?.(data);
-                return;
-            }
-            // What the run's thread posts to the graphics worker, as it would.
-            scope.onmessage({ data });
-            if (data.type === 'backend')
-            {
-                resolve(undefined);
-            }
-        });
-    });
-    const under = ()=>/** @type {Promise<any>} */ (new Promise(resolve=>{
-        answered = resolve;
-        keeper.postMessage('under');
-    }));
+    const keeper = await lentKeeper(linking);
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
     try
     {
-        await handed;
         assert.deepEqual(served.scratch().held, 0, 'nothing held before the first draw');
         const { device } = deviceOn(sender);
         device.BeginScene();
@@ -1352,7 +1322,8 @@ test('the backend\'s scratches are held in the run\'s cache under names the run 
         assert.equal(figures.held, 2,
             'the uniform ring\'s copy and the drawn vertices\' ring\'s, in the run\'s cache');
         assert.equal(figures.refused, 0);
-        const { under: held, prefix } = await under();
+        const held = await keeper.under();
+        const { prefix } = keeper;
         assert.match(prefix, /^scratch\/\d+\/$/, 'an owner of the run\'s, numbered there');
         assert.equal(held.bodies, 2);
         assert.equal(held.hotBytes, figures.heldBytes, 'counted under the backend\'s names');
@@ -1360,7 +1331,53 @@ test('the backend\'s scratches are held in the run\'s cache under names the run 
     finally
     {
         sender.close();
-        linking.close();
-        await keeper.terminate();
+        await linking.close();
+        await keeper.close();
     }
 });
+
+test('debug calls and deferred events use the run link without message listeners', async t=>{
+    const { linking, posted } = await openedWorker();
+    t.after(()=>linking.close());
+    /** @type {string[]} */
+    const changes = [];
+    const debug = liveDumpOf(linking.bridge, { pause: ()=>{ changes.push('pause'); },
+        resume: ()=>{ changes.push('resume'); }, paused: ()=>false });
+    assert.equal(debug.dumpFrames(2), 2);
+    assert.deepEqual((await debug.devices()).devices, []);
+    assert.deepEqual(await Promise.all([debug.shader('vs1'), debug.shader('ps2')]), [null, null]);
+    assert.deepEqual(await debug.captured(), { bytes: null, counts: null });
+    await assert.rejects(debug.pick(), /no frame has been shown/);
+    assert.deepEqual(changes, ['pause', 'resume']);
+    assert.equal(debug.snapshot('t7'), 't7');
+    const { parent } = await linking.run;
+    const data = new Uint8Array(512 * 512).fill(9);
+    parent.tell('debug', 'snapped', ['t7', { width: 512, height: 512, format: 'r8unorm',
+        data }]);
+    parent.tell('debug', 'dumped', [['done'], 17]);
+    await settle();
+    assert.deepEqual(debug.dumped(), { lines: ['done'], frame: 17 });
+    assert.deepEqual(debug.snapped('t7')?.data, data);
+    assert.equal(posted.some(message=>message.type === 'debug'), false);
+});
+
+test('closing the graphics link returns its place and the frame bell once both sides stop',
+    async()=>{
+        const before = lent.run.figures().places;
+        const { served, linking } = await openedWorker();
+        try
+        {
+            const show = linking.showing();
+            show(7);
+            assert.equal(linking.showing(), show, 'same sender, no second initialization');
+            await linking.shows.call('graphics', 'frames', ['count']);
+            assert.ok(lent.run.figures().places.runBytes > before.runBytes);
+        }
+        finally
+        {
+            served.close();
+            await Promise.all([linking.close(), linking.close()]);
+        }
+        assert.throws(()=>linking.showing(), /link closed/);
+        assert.deepEqual(lent.run.figures().places, before);
+    });

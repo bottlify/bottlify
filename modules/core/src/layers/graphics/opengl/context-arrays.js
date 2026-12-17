@@ -17,6 +17,7 @@
  * reach identical pixels.
  */
 
+import { checkedSpan, putBytes, sourceAt } from '../../../system/byte-source.js';
 import { GL } from './constants.js';
 import {
     INTERLEAVED_LAYOUTS, componentBytes, isPacked, readElement, readIndex,
@@ -29,6 +30,8 @@ import { GL_ARRAY_BIT } from '../seam/block.js';
 import { CLIENT_BITS, queriesSavedBy } from './attributes.js';
 import { drawsGeometryInput, expandMode, indicesAsTheyLie } from './gpu-layout.js';
 import { TESS, tessellationTakes } from './context-tessellation.js';
+
+/** @typedef {import('../../../system/byte-source.js').ByteSource} ByteSource */
 
 /** The conventional arrays after the position, in the order a draw reads them. */
 const CONVENTIONAL = /** @type {const} */ (['color', 'secondary', 'normal', 'fogCoord']);
@@ -383,7 +386,7 @@ export function installArrayCalls(context, kernel){
      * bound as the pointer was set, guest memory otherwise.
      *
      * @param {import('./arrays.js').ArrayPointer} pointer
-     * @returns {((address: number, length: number) => Uint8Array) | null}
+     * @returns {((address: number, length: number) => ByteSource) | null}
      */
     const readerFor = pointer=>{
         if (pointer.buffer !== 0)
@@ -407,10 +410,7 @@ export function installArrayCalls(context, kernel){
             };
         }
         const memory = kernel.memory();
-        // A window: whatever reads an array copies what it keeps before the
-        // call returns -- the processor's vertices, the device's scratch ring.
-        const view = memory?.guest.view;
-        return view ? (at, length)=>view(at, length) : null;
+        return memory ? (at, length)=>sourceAt(memory.guest, at, length) : null;
     };
 
     /**
@@ -654,7 +654,7 @@ export function installArrayCalls(context, kernel){
      * @param {number} mode
      * @param {number} first
      * @param {number} count
-     * @param {{ type: number, indices: number | Uint8Array, baseVertex?: number } | null} indexed
+     * @param {{ type: number, indices: number | ByteSource, baseVertex?: number } | null} indexed
      * @param {Instancing} [instancing]
      * @param {import('./context-transform-feedback.js').Captured} [captured]  a draw of
      *     what transform feedback captured, `count` the most it may draw
@@ -681,28 +681,30 @@ export function installArrayCalls(context, kernel){
         {
             const length = count * componentBytes(indexed.type);
             const bound = record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0];
-            const read = indexed.indices instanceof Uint8Array
-                ? (/** @type {number} */ at, /** @type {number} */ n)=>
-                    /** @type {Uint8Array} */ (indexed.indices).subarray(at, at + n)
-                : readerFor({ size: 1, type: indexed.type, stride: 0, pointer: 0, buffer: bound });
+            const supplied = indexed.indices;
+            const read = typeof supplied !== 'number'
+                ? (/** @type {number} */ at, /** @type {number} */ n)=>supplied.subarray(at, at + n)
+                : bound === 0 && kernel.memory() ? readGuest
+                    : readerFor({ size: 1, type: indexed.type, stride: 0, pointer: 0,
+                        buffer: bound });
             if (!read)
             {
                 refusal = 'unreadable';
                 return false;
             }
-            const base = indexed.indices instanceof Uint8Array ? 0 : indexed.indices;
+            const base = typeof supplied === 'number' ? supplied : 0;
             // The scan cache in gpu.js needs the object itself, not just its
             // bytes, to tell "still what it scanned" from "redefined since":
             // present only for an index list that actually lives in a bound
             // ELEMENT_ARRAY_BUFFER, never for one already dereferenced into
             // its own scratch bytes or read from client memory.
-            const bufferObject = !(indexed.indices instanceof Uint8Array) && bound !== 0
+            const bufferObject = typeof supplied === 'number' && bound !== 0
                 ? kernel.shareGroup().buffers.objects.get(bound) ?? null
                 : null;
             // Client indices the renderer keeps by their range (`keep`): it takes them
             // where they lie once it has taken the draw.
             const kept = kernel.keep !== null && bound === 0 && length > 0
-                && !(indexed.indices instanceof Uint8Array)
+                && typeof supplied === 'number'
                 && indicesAsTheyLie(mode, indexed.type, base,
                     record(GL.SHADE_MODEL).values[0] === GL.FLAT,
                     record(GL.PROVOKING_VERTEX).values[0] === GL.LAST_VERTEX_CONVENTION,
@@ -730,10 +732,10 @@ export function installArrayCalls(context, kernel){
 
     // A draw's readers, made once rather than a draw: the guest's memory and
     // the share group's buffers as they are when the draw reads them.
-    /** @param {number} at @param {number} n @returns {Uint8Array} */
+    /** @param {number} at @param {number} n @returns {ByteSource} */
     const readGuest = (at, n)=>{
-        const view = kernel.memory()?.guest.view;
-        if (!view)
+        const guest = kernel.memory()?.guest;
+        if (!guest)
         {
             // A draw from client arrays is refused before it is handed over
             // when there is no guest memory (`readerFor`): nothing to read here
@@ -741,7 +743,9 @@ export function installArrayCalls(context, kernel){
             throw new Error(`a draw read ${n} bytes of client arrays at 0x${(at >>> 0)
                 .toString(16)} with no guest memory`);
         }
-        return view(at, n);
+        // A model records the read even when only its remote twin consumes
+        // the bytes. Keep the address across device ring reservations.
+        return checkedSpan(guest, at, n);
     };
     /** @param {number} name */
     const bufferObject = name=>kernel.shareGroup().buffers.objects.get(name);
@@ -821,13 +825,13 @@ export function installArrayCalls(context, kernel){
     /**
      * @param {number} count
      * @param {number} type
-     * @param {number | Uint8Array} indices
+     * @param {number | ByteSource} indices
      * @returns {number[] | null}
      */
     function readIndices(count, type, indices){
         const bound = record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0];
-        const base = indices instanceof Uint8Array ? 0 : indices;
-        const read = indices instanceof Uint8Array
+        const base = typeof indices === 'number' ? indices : 0;
+        const read = typeof indices !== 'number'
             ? (/** @type {number} */ at, /** @type {number} */ length)=>
                 indices.subarray(at, at + length)
             : readerFor({ size: 1, type, stride: 0, pointer: 0, buffer: bound });
@@ -960,25 +964,29 @@ export function installArrayCalls(context, kernel){
             {
                 continue;
             }
-            const now = memory.guest.snapshot(buffer.mapped, buffer.mapLength);
-            const store = buffer.data.subarray(buffer.mapOffset,
-                buffer.mapOffset + buffer.mapLength);
-            let first = 0;
-            while (first < now.length && now[first] === store[first])
+            // A guest page may be followed by an unrelated frame. Consume
+            // each byte once, including when a writer changes it mid-scan.
+            const store = buffer.data;
+            let first = buffer.mapLength;
+            let end = 0;
+            memory.guest.foldBytes(buffer.mapped, buffer.mapLength, (_, done, page)=>{
+                const base = buffer.mapOffset + done;
+                for (let i = 0; i < page.length; i++)
+                {
+                    const value = page[i];
+                    if (value !== store[base + i])
+                    {
+                        store[base + i] = value;
+                        first = Math.min(first, done + i);
+                        end = done + i + 1;
+                    }
+                }
+                return undefined;
+            }, undefined);
+            if (end > first)
             {
-                first++;
+                noteWritten(buffer, buffer.mapOffset + first, end - first);
             }
-            if (first === now.length)
-            {
-                continue;
-            }
-            let last = now.length;
-            while (last > first && now[last - 1] === store[last - 1])
-            {
-                last--;
-            }
-            store.set(now.subarray(first, last), first);
-            noteWritten(buffer, buffer.mapOffset + first, last - first);
         }
     };
 
@@ -1418,7 +1426,7 @@ export function installArrayCalls(context, kernel){
      * before the arrays are read, as many times as there are instances.
      *
      * @param {string} name @param {number} mode @param {number} count @param {number} type
-     * @param {number | Uint8Array} indices  an address, an offset into the
+     * @param {number | ByteSource} indices  an address, an offset into the
      *        bound element buffer, or the bytes themselves
      * @param {number} baseVertex @param {Instancing} instancing
      */
@@ -1471,7 +1479,7 @@ export function installArrayCalls(context, kernel){
      * draw to go on as one.
      *
      * @param {string} name @param {number} mode @param {number} count @param {number} type
-     * @param {number | Uint8Array} indices @param {number} baseVertex
+     * @param {number | ByteSource} indices @param {number} baseVertex
      * @param {Instancing} instancing
      * @returns {boolean} whether the draw was made here
      */
@@ -1921,7 +1929,7 @@ export function installArrayCalls(context, kernel){
          * @param {number} mode
          * @param {number} count
          * @param {number} type
-         * @param {number | Uint8Array} indices  an address, an offset into the
+         * @param {number | ByteSource} indices  an address, an offset into the
          *        bound element buffer, or the bytes themselves
          */
         glDrawElements(mode, count, type, indices){
@@ -1951,8 +1959,8 @@ export function installArrayCalls(context, kernel){
          * the draw takes them as the context's binding says.
          *
          * @param {string} name @param {number} count @param {number} type
-         * @param {number} indices @param {Uint8Array | null} copy
-         * @returns {number | Uint8Array}
+         * @param {number} indices @param {ByteSource | null} copy
+         * @returns {number | ByteSource}
          */
         ringIndices(name, count, type, indices, copy){
             context.ringArrays(name);
@@ -1973,7 +1981,7 @@ export function installArrayCalls(context, kernel){
          * @param {number} end
          * @param {number} count
          * @param {number} type
-         * @param {number | Uint8Array} indices
+         * @param {number | ByteSource} indices
          */
         glDrawRangeElementsEXT(mode, start, end, count, type, indices){
             if (end < start)
@@ -2031,7 +2039,7 @@ export function installArrayCalls(context, kernel){
 
         /**
          * @param {number} mode @param {number} count @param {number} type
-         * @param {number | Uint8Array} indices @param {number} instances
+         * @param {number | ByteSource} indices @param {number} instances
          */
         glDrawElementsInstanced(mode, count, type, indices, instances){
             drawElementsWith('glDrawElementsInstanced', mode, count, type, indices, 0,
@@ -2040,7 +2048,7 @@ export function installArrayCalls(context, kernel){
 
         /**
          * @param {number} mode @param {number} count @param {number} type
-         * @param {number | Uint8Array} indices @param {number} baseVertex
+         * @param {number | ByteSource} indices @param {number} baseVertex
          */
         glDrawElementsBaseVertex(mode, count, type, indices, baseVertex){
             drawElementsWith('glDrawElementsBaseVertex', mode, count, type, indices, baseVertex,
@@ -2052,7 +2060,7 @@ export function installArrayCalls(context, kernel){
          * is checked and not otherwise used, as glDrawRangeElements' is.
          *
          * @param {number} mode @param {number} start @param {number} end
-         * @param {number} count @param {number} type @param {number | Uint8Array} indices
+         * @param {number} count @param {number} type @param {number | ByteSource} indices
          * @param {number} baseVertex
          */
         glDrawRangeElementsBaseVertex(mode, start, end, count, type, indices, baseVertex){
@@ -2067,7 +2075,7 @@ export function installArrayCalls(context, kernel){
 
         /**
          * @param {number} mode @param {number} count @param {number} type
-         * @param {number | Uint8Array} indices @param {number} instances
+         * @param {number | ByteSource} indices @param {number} instances
          * @param {number} baseVertex
          */
         glDrawElementsInstancedBaseVertex(mode, count, type, indices, instances, baseVertex){
@@ -2077,7 +2085,7 @@ export function installArrayCalls(context, kernel){
 
         /**
          * @param {number} mode @param {number} count @param {number} type
-         * @param {number | Uint8Array} indices @param {number} instances
+         * @param {number | ByteSource} indices @param {number} instances
          * @param {number} baseInstance
          */
         glDrawElementsInstancedBaseInstance(mode, count, type, indices, instances, baseInstance){
@@ -2087,7 +2095,7 @@ export function installArrayCalls(context, kernel){
 
         /**
          * @param {number} mode @param {number} count @param {number} type
-         * @param {number | Uint8Array} indices @param {number} instances
+         * @param {number | ByteSource} indices @param {number} instances
          * @param {number} baseVertex @param {number} baseInstance
          */
         glDrawElementsInstancedBaseVertexBaseInstance(mode, count, type, indices, instances,
@@ -2101,7 +2109,7 @@ export function installArrayCalls(context, kernel){
          * One draw per list, each with its own count, indices and base vertex.
          *
          * @param {number} mode @param {number[]} counts @param {number} type
-         * @param {(number | Uint8Array)[]} indices @param {number} drawcount
+         * @param {(number | ByteSource)[]} indices @param {number} drawcount
          * @param {number[]} baseVertices
          */
         glMultiDrawElementsBaseVertex(mode, counts, type, indices, drawcount, baseVertices){
@@ -2337,7 +2345,7 @@ export function installArrayCalls(context, kernel){
         /**
          * @param {number} target
          * @param {number} size
-         * @param {number | Uint8Array | null} data
+         * @param {number | ByteSource | null} data
          * @param {number} usage
          */
         glBufferDataARB(target, size, data, usage){
@@ -2375,9 +2383,9 @@ export function installArrayCalls(context, kernel){
             buffer.usage = usage;
             buffer.written = size > 0 ? { start: 0, end: size } : null;
             buffer.version++;
-            if (data instanceof Uint8Array)
+            if (data !== null && typeof data !== 'number')
             {
-                buffer.data.set(data.subarray(0, size));
+                putBytes(buffer.data, 0, data, 0, size);
             }
             else if (data)
             {
@@ -2395,7 +2403,7 @@ export function installArrayCalls(context, kernel){
          * glBufferSubData may write it.
          *
          * @param {number} target @param {number} size
-         * @param {number | Uint8Array | null} data @param {number} flags
+         * @param {number | ByteSource | null} data @param {number} flags
          */
         glBufferStorage(target, size, data, flags){
             if (!enter('glBufferStorage', [target, size, data, flags]))
@@ -2433,9 +2441,9 @@ export function installArrayCalls(context, kernel){
             buffer.written = { start: 0, end: size };
             buffer.version++;
             const memory = kernel.memory();
-            if (data instanceof Uint8Array)
+            if (data !== null && typeof data !== 'number')
             {
-                buffer.data.set(data.subarray(0, size));
+                putBytes(buffer.data, 0, data, 0, size);
             }
             else if (data && memory)
             {
@@ -2447,7 +2455,7 @@ export function installArrayCalls(context, kernel){
          * @param {number} target
          * @param {number} offset
          * @param {number} size
-         * @param {number | Uint8Array} data
+         * @param {number | ByteSource} data
          */
         glBufferSubDataARB(target, offset, size, data){
             if (!enter('glBufferSubDataARB', [target, offset, size, data]))
@@ -2472,11 +2480,11 @@ export function installArrayCalls(context, kernel){
             }
             refreshMapped();
             const guest = kernel.memory()?.guest;
-            if (size > 0 && (data instanceof Uint8Array || guest))
+            if (size > 0 && (typeof data !== 'number' || guest))
             {
-                if (data instanceof Uint8Array)
+                if (typeof data !== 'number')
                 {
-                    buffer.data.set(data.subarray(0, size), offset);
+                    putBytes(buffer.data, offset, data, 0, size);
                 }
                 else
                 {
@@ -2495,7 +2503,7 @@ export function installArrayCalls(context, kernel){
          * @param {string} name @param {number} target @param {number} internal
          * @param {number | null} offset  null for the whole store
          * @param {number} size @param {number} format @param {number} type
-         * @param {number | Uint8Array} data  an address, zero for none, or the bytes
+         * @param {number | ByteSource} data  an address, zero for none, or the bytes
          */
         clearBufferData(name, target, internal, offset, size, format, type, data){
             if (!enter(name, [target, internal, offset, size, format, type, data]))
@@ -2538,8 +2546,8 @@ export function installArrayCalls(context, kernel){
             }
             const pixel = clientBytes(1, 1, 1, format, type, PLAIN_UNPACK);
             const memory = kernel.memory();
-            const given = data instanceof Uint8Array ? data.subarray(0, pixel)
-                : data === 0 ? null : memory ? memory.guest.view(data, pixel) : null;
+            const given = typeof data !== 'number' ? data.subarray(0, pixel)
+                : data === 0 ? null : memory ? sourceAt(memory.guest, data, pixel) : null;
             const value = given
                 ? unpackToStorage(given, 1, 1, 1, format, type, PLAIN_UNPACK, sized)
                     ?.subarray(0, element) ?? null
@@ -2569,7 +2577,7 @@ export function installArrayCalls(context, kernel){
          * The bound forms, for the named ones to reach (4.5).
          *
          * @param {number} target @param {number} internal @param {number} format
-         * @param {number} type @param {number | Uint8Array} data
+         * @param {number} type @param {number | ByteSource} data
          */
         glClearBufferData(target, internal, format, type, data){
             context.clearBufferData('glClearBufferData', target, internal, null, 0, format, type,
@@ -2579,7 +2587,7 @@ export function installArrayCalls(context, kernel){
         /**
          * @param {number} target @param {number} internal @param {number} offset
          * @param {number} size @param {number} format @param {number} type
-         * @param {number | Uint8Array} data
+         * @param {number | ByteSource} data
          */
         glClearBufferSubData(target, internal, offset, size, format, type, data){
             context.clearBufferData('glClearBufferSubData', target, internal, offset, size,

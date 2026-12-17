@@ -34,9 +34,12 @@
  * ceiling, and the upgrade is a per-triangle level from the coordinate span.
  */
 
+import { writeRange } from '../../../system/port.js';
 import { GL } from './constants.js';
+import { visitRecords } from '../internal/guest-records.js';
+import { GuestSpan, sourceAt } from '../internal/guest-span.js';
 import {
-    compressedBytes as s3tcCompressedBytes, decodeS3tc as decodeS3tcOf,
+    compressedBytes as s3tcCompressedBytes, createS3tcDecoder, decodeS3tc as decodeS3tcOf,
 } from '../../media/internal/s3tc.js';
 
 /**
@@ -269,20 +272,23 @@ function expand(format, c){
     }
 }
 
+/** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
+/** @typedef {ByteSource | ((offset: number, length: number) => ByteSource)} ImageSource */
+
 /**
  * A guest image's rows, each read where it lies: null when the layout is not
  * one this reads or the bytes given fall short of it.
  *
- * @param {Uint8Array | ((offset: number, length: number) => Uint8Array)} source
+ * @param {ImageSource} source
  * @param {number} width @param {number} height @param {number} format @param {number} type
  * @param {UnpackState} unpack
  * @returns {{ layout: NonNullable<ReturnType<typeof rowLayout>>,
- *     rowOf: (y: number) => Uint8Array } | null}
+ *     rowOf: (y: number) => ByteSource } | null}
  */
 export function imageRows(source, width, height, format, type, unpack){
     const layout = rowLayout(width, format, type, unpack);
     if (!layout || (typeof source !== 'function'
-        && source.byteLength < imageBytes(width, height, format, type, unpack)))
+        && source.length < imageBytes(width, height, format, type, unpack)))
     {
         return null;
     }
@@ -290,14 +296,15 @@ export function imageRows(source, width, height, format, type, unpack){
     return { layout, rowOf: y=>{
         const at = (unpack.skipRows + y) * layout.stride + unpack.skipPixels * layout.pixelBytes;
         return typeof source === 'function' ? source(at, rowBytes)
-            : source.subarray(at, at + rowBytes);
+            : source instanceof GuestSpan ? sourceAt(source.guest, source.address + at, rowBytes)
+                : source.subarray(at, at + rowBytes);
     } };
 }
 
 /**
  * Reads a guest image into RGBA texels.
  *
- * @param {Uint8Array | ((offset: number, length: number) => Uint8Array)} source  the
+ * @param {ImageSource} source  the
  *     guest bytes, starting where the pointer pointed, or their reader by offset: read a
  *     row at a time, so a row is a view where it lies and the image is never joined
  * @param {number} width
@@ -318,37 +325,34 @@ export function unpackImage(source, width, height, format, type, unpack, into){
     const packed = PACKED_TYPES.get(type);
     const components = /** @type {number} */ (FORMAT_COMPONENTS.get(format));
     const texels = into ?? new Uint8Array(width * height * 4);
-    if (type === GL.UNSIGNED_BYTE && (format === GL.RGBA || format === GL.BGRA
-        || format === GL.RGB || format === GL.BGR))
-    {
-        // The common case, byte for byte: a texture a program streams every
-        // frame goes through here, and a general path that builds an array
-        // per texel costs it milliseconds.
-        const reversed = format === GL.BGRA || format === GL.BGR;
-        const opaque = format === GL.RGB || format === GL.BGR;
-        for (let y = 0; y < height; y++)
+    const fast = type === GL.UNSIGNED_BYTE && (format === GL.RGBA || format === GL.BGRA
+        || format === GL.RGB || format === GL.BGR);
+    const reversed = format === GL.BGRA || format === GL.BGR;
+    const opaque = format === GL.RGB || format === GL.BGR;
+    const size = layout.pixelBytes;
+    const componentBytes = layout.componentBytes;
+
+    /** @param {number} out @param {Uint8Array} bytes */
+    function consume(out, bytes){
+        if (fast)
         {
-            const bytes = rowOf(y);
-            let at = 0;
-            let out = y * width * 4;
-            for (let x = 0; x < width; x++)
+            if (format === GL.RGBA)
+            {
+                writeRange(texels, out, bytes);
+                return out + bytes.length;
+            }
+            for (let at = 0; at < bytes.length; at += size)
             {
                 texels[out] = bytes[reversed ? at + 2 : at];
                 texels[out + 1] = bytes[at + 1];
                 texels[out + 2] = bytes[reversed ? at : at + 2];
                 texels[out + 3] = opaque ? 255 : bytes[at + 3];
-                at += layout.pixelBytes;
                 out += 4;
             }
+            return out;
         }
-        return texels;
-    }
-    for (let y = 0; y < height; y++)
-    {
-        const row = rowOf(y);
-        const view = new DataView(row.buffer, row.byteOffset, row.byteLength);
-        let at = 0;
-        for (let x = 0; x < width; x++)
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        for (let at = 0; at < bytes.length; at += size)
         {
             /** @type {number[]} */
             let fields;
@@ -366,12 +370,61 @@ export function unpackImage(source, width, height, format, type, unpack, into){
                 fields = [];
                 for (let k = 0; k < components; k++)
                 {
-                    fields.push(readComponent(
-                        view, at + k * layout.componentBytes, type, unpack.swapBytes));
+                    fields.push(readComponent(view, at + k * componentBytes, type,
+                        unpack.swapBytes));
                 }
             }
-            texels.set(expand(format, fields), (y * width + x) * 4);
-            at += layout.pixelBytes;
+            texels.set(expand(format, fields), out);
+            out += 4;
+        }
+        return out;
+    }
+
+    // Only a pixel split between frames needs storage. Straight RGBA
+    // writes to the destination even when the frame ends inside a pixel.
+    /** @type {Uint8Array | undefined} */
+    let edge;
+    /** @param {number} out @param {number} offset @param {Uint8Array} part */
+    function piece(out, offset, part){
+        if ((fast && format === GL.RGBA) || (offset % size === 0 && part.length % size === 0))
+        {
+            return consume(out, part);
+        }
+        edge ??= new Uint8Array(size);
+        const pending = offset % size;
+        let at = 0;
+        if (pending)
+        {
+            at = Math.min(part.length, size - pending);
+            writeRange(edge, pending, part.subarray(0, at));
+            if (at + pending === size)
+            {
+                out = consume(out, edge);
+            }
+        }
+        const end = part.length - (part.length - at) % size;
+        if (end > at)
+        {
+            out = consume(out, part.subarray(at, end));
+        }
+        if (end < part.length)
+        {
+            writeRange(edge, 0, part.subarray(end));
+        }
+        return out;
+    }
+
+    for (let y = 0; y < height; y++)
+    {
+        const row = rowOf(y);
+        const out = y * width * 4;
+        if (row instanceof GuestSpan)
+        {
+            row.guest.foldBytes(row.address, row.length, piece, out);
+        }
+        else
+        {
+            consume(out, row);
         }
     }
     return texels;
@@ -533,7 +586,7 @@ export function compressedBytes(format, width, height){
  * every texel's alpha is forced back to opaque here for the format that never
  * had one -- the only palette entry that can differ from opaque already.
  *
- * @param {Uint8Array} bytes
+ * @param {ByteSource} bytes
  * @param {number} format
  * @param {number} width
  * @param {number} height
@@ -547,7 +600,23 @@ export function decodeS3tc(bytes, format, width, height, into){
     {
         return null;
     }
-    const texels = decodeS3tcOf(bytes, kind, width, height, into);
+    let texels;
+    if (bytes instanceof GuestSpan)
+    {
+        const length = s3tcCompressedBytes(kind, width, height);
+        if (bytes.length < length)
+        {
+            return null;
+        }
+        const block = kind === 'dxt1' ? 8 : 16;
+        const decoder = createS3tcDecoder(kind, width, height, into);
+        visitRecords(bytes.guest.foldBytes, bytes.address, length / block, block, decoder.take);
+        texels = decoder.texels;
+    }
+    else
+    {
+        texels = decodeS3tcOf(bytes, kind, width, height, into);
+    }
     if (texels && format === GL.COMPRESSED_RGB_S3TC_DXT1_EXT)
     {
         for (let at = 3; at < texels.length; at += 4)

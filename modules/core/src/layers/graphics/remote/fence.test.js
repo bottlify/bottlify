@@ -24,7 +24,7 @@ import { createLocker } from './fence.js';
 import { createPageHolds } from '../../memory/internal/page-holds.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
-import { createBorrower, createLender } from './lending.js';
+import { STASH_BYTES, createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { whileWaiting } from '@bottlify/cellar';
 import { createWriteStamps } from './write-stamps.js';
@@ -46,11 +46,11 @@ import { glRun } from '../opengl/run.fixture.js';
 async function harness({ remote = true, holdsWait = true, apart = -1, watch = false,
     stack = { address: 0, length: 0 } } = {})
 {
-    const stamps = createWriteStamps();
     // The frame table in the RAM's last 256 KiB, every frame where it is but `apart`,
     // whose bytes lie a frame up from it: a space's heap over frames placed apart.
     const { run, ram: bytes, lending, frames, placed, borrowing } = await lendingOver(32 << 20,
         apart < 0 ? -1 : (32 << 20) - 0x40000);
+    const stamps = createWriteStamps(run);
     if (apart >= 0)
     {
         new Int32Array(bytes.buffer, frames, 0x10000)[apart] = 0x10000;
@@ -91,7 +91,14 @@ async function harness({ remote = true, holdsWait = true, apart = -1, watch = fa
     let next = 24 << 20;
     const opengl = createOpengl({
         run: glRun,
-        guest: portOver(bytes),
+        guest: portOver(bytes, {
+            /** @param {number} address @param {Uint8Array} data */
+            writeBytes(address, data){
+                holds.writing(address, data.length);
+                bytes.set(data, address);
+                stamps.mark(address, data.length);
+            },
+        }),
         holds: roomy.api.hold,
         watchWrites: watch ? stamps.watch : undefined,
         scratch: { allocate: (/** @type {number} */ length)=>{
@@ -106,14 +113,16 @@ async function harness({ remote = true, holdsWait = true, apart = -1, watch = fa
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
         remote: remote ? (/** @type {any} */ factory, /** @type {any} */ services)=>{
-            const rings = { calls: createRingMemory({ capacity: CALLS_BYTES }),
-                replies: createRingMemory({ capacity: REPLIES_BYTES }) };
+            const rings = { calls: createRingMemory({ capacity: CALLS_BYTES, align: 8 }),
+                replies: createRingMemory({ capacity: REPLIES_BYTES, align: 8 }) };
             const played = playedOpengl(factory, { ...services,
-                writeBack: services.guest.setBytes,
+                writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ data)=>
+                    receiver?.writeBack(address, data),
                 borrower: /** @type {import('./lending.js').Borrower} */ (borrower) });
             receiver = createReceiver({ played: /** @type {any} */ (played), rings, serve: false });
             sender = createSender({ rings, lending: lent,
-                on: { divergence: (_, detail)=>losses.push(detail) } });
+                on: { wrote: services.guest.setBytes,
+                    divergence: (_, detail)=>losses.push(detail) } });
             return recordedOpengl(factory, services, /** @type {any} */ (sender),
                 holdsWait ? holds.hold : ()=>({ lend: -1 }));
         } : undefined,
@@ -175,6 +184,11 @@ async function harness({ remote = true, holdsWait = true, apart = -1, watch = fa
             sender?.flush();
             receiver?.take();
         },
+        /** @param {number} address @param {Uint8Array} data */
+        writeBack(address, data){
+            receiver?.writeBack(address, data);
+            sender?.take();
+        },
         lentBy: ()=>/** @type {any} */ (sender).lentBy(),
         sent: ()=>/** @type {any} */ (sender).sent(),
         close(){
@@ -214,6 +228,35 @@ function textures(h, count){
 const texelWrites = h=>h.gpu.of('writeTexture').map(call=>({ size: call.size,
     origin: call.destination.origin, mip: call.destination.mipLevel,
     bytes: Buffer.from(call.bytes).toString('base64') }));
+
+test('a graphics read-back settles a held guest page before overwriting it', async()=>{
+    const h = await harness();
+    try
+    {
+        const staging = 0x100000;
+        const [name] = textures(h, 1);
+        h.gl('glBindTexture', GL.TEXTURE_2D, name);
+        h.gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+        h.write(staging, 256 * 256 * 4, 0x11);
+        h.gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 256, 256, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+            staging);
+        assert.ok(h.closed.has(staging / 4096));
+        h.writeBack(staging + 1, new Uint8Array(64).fill(0x22));
+        assert.equal(h.closed.has(staging / 4096), false);
+        assert.equal(h.bytes[staging + 1], 0x22, 'the result reached guest memory');
+        drawEach(h, [name]);
+        h.play();
+        const writes = h.gpu.of('writeTexture');
+        assert.equal(writes.length, 1);
+        assert.ok(writes[0].bytes.every((/** @type {number} */ byte)=>byte === 0x11),
+            'the earlier lend still reads its original bytes');
+        assert.deepEqual(h.losses, []);
+    }
+    finally
+    {
+        h.close();
+    }
+});
 
 test('a source the program writes over right after the upload reaches the device as it was'
     + ' handed over: the write claims it first', async()=>{
@@ -998,3 +1041,47 @@ test('glBufferData from a thread\'s stack, whose stores no hold stops, reaches t
         .every(byte=>byte === 0x41)), 'the data as it was handed over');
     assert.deepEqual(runs[1], runs[0]);
 });
+
+test('a stack lend made ahead cannot be published without room for its immediate copy',
+    async t=>{
+        const at = STASH_BYTES;
+        const { run, ram, lending, placed, borrowing } = await lendingOver(at + 0x10000);
+        /** @type {string[]} */
+        const losses = [];
+        const lender = createLender({ lending, identity: run.identity,
+            ramAt: ram.byteOffset, ramBytes: ram.length, recordOpen: ()=>true,
+            lost: detail=>losses.push(detail) });
+        const borrower = createBorrower(lending, placed, borrowing);
+        t.after(()=>{
+            lender.close();
+            borrower.close();
+        });
+        const pages = createPageHolds({ untested: address=>address === at,
+            close: ()=>assert.fail('an untested page cannot be held'), open: ()=>{},
+            lost: detail=>losses.push(detail) });
+        const locker = createLocker({ lender, pages });
+        const full = lender.lend(0, STASH_BYTES, 'other', true);
+        assert.ok(full >= 0);
+        lender.sent();
+        /** @type {number[]} */
+        const sent = [];
+        assert.equal(locker.lendWhole(at, 4, 'outside', sent, true), 0);
+        assert.deepEqual(sent, []);
+        assert.equal(lender.unsent(), false);
+        assert.equal(lender.reader.reads(at, 4), -1);
+        assert.equal(lender.diagnostics().stashRoomless, 1);
+        assert.equal(lender.diagnostics().aheadRoomless, 0);
+        assert.equal(lender.diagnostics().stashedAtOnce, 0);
+        assert.deepEqual(losses, []);
+        // Once the played side caught up the retry must preserve the stack bytes.
+        assert.ok(borrower.lends.borrow(full, ()=>{}));
+        ram.set([1, 2, 3, 4], at);
+        assert.equal(locker.lendWhole(at, 4, 'outside', sent, true), 4);
+        lender.sent();
+        ram.fill(9, at, at + 4);
+        const read = new Uint8Array(4);
+        assert.ok(borrower.lends.copyInto(sent[2], read));
+        assert.deepEqual([...read], [1, 2, 3, 4]);
+        assert.equal(lender.diagnostics().stashedAtOnce, 1);
+        assert.deepEqual(losses, []);
+    });

@@ -97,3 +97,44 @@ test('the double refuses what WebGPU refuses: formats, blends, stencil, limits',
     gpu.device.createRenderPipeline(target({ format: 'rg11b10ufloat' }));
     assert.match(gpu.errors[0], /createRenderPipeline: rg11b10ufloat/);
 });
+
+test('a queue write needs only its log snapshot, and quiet writes need none', ()=>{
+    const memory = new Uint8Array(new SharedArrayBuffer(32));
+    const data = new Uint16Array(memory.buffer, 4, 6);
+    const original = Uint8Array.prototype.slice;
+    for (const quiet of [false, true])
+    {
+        const gpu = createFakeDevice({ quiet });
+        const buffer = gpu.device.createBuffer({ size: 8 });
+        const texture = gpu.device.createTexture({ size: [1, 1], format: 'rgba8unorm' });
+        memory.set([9, 8, 7, 6], 8);
+        let copies = 0;
+        /** @this {Uint8Array} @param {number} [start] @param {number} [end] */
+        Uint8Array.prototype.slice = function(start, end){
+            copies++;
+            return original.call(this, start, end);
+        };
+        try
+        {
+            // writeBuffer offsets in typed-array elements, texture offsets in bytes.
+            gpu.queue.writeBuffer(buffer, 4, data, 2, 2);
+            gpu.queue.writeTexture({ texture }, data, { offset: 4, bytesPerRow: 4 },
+                { width: 1, height: 1 });
+        }
+        finally
+        {
+            Uint8Array.prototype.slice = original;
+        }
+        assert.equal(copies, quiet ? 0 : 2);
+        memory.fill(0);
+        assert.deepEqual([...buffer.bytes], [0, 0, 0, 0, 9, 8, 7, 6]);
+        assert.deepEqual([...texture.bytes], [9, 8, 7, 6]);
+        if (!quiet)
+        {
+            buffer.bytes.fill(0);
+            texture.bytes.fill(0);
+            assert.deepEqual([...gpu.of('writeBuffer')[0].bytes], [9, 8, 7, 6]);
+            assert.deepEqual([...gpu.of('writeTexture')[0].bytes.subarray(4, 8)], [9, 8, 7, 6]);
+        }
+    }
+});

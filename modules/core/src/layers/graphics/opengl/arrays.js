@@ -24,6 +24,7 @@
  *   vertex over and over.
  */
 
+import { sourceFields } from '../internal/guest-span.js';
 import { GL } from './constants.js';
 import { fromHalf } from '../../../system/floats.js';
 
@@ -104,7 +105,7 @@ export function effectiveStride(pointer){
 }
 
 /**
- * @param {DataView} view
+ * @param {import('../../../system/port.js').GuestFields} view
  * @param {number} at
  * @param {number} type
  * @param {boolean} normalised
@@ -161,7 +162,7 @@ function readComponent(view, at, type, normalised){
 /**
  * One element of an array.
  *
- * @param {(address: number, length: number) => Uint8Array} read
+ * @param {(address: number, length: number) => import('../internal/guest-span.js').ByteSource} read
  *        where the bytes come from: guest memory, or a buffer object's store
  * @param {ArrayPointer} pointer
  * @param {number} index
@@ -172,13 +173,13 @@ export function readElement(read, pointer, index, normalised){
     if (isPacked(pointer.type))
     {
         const word = read(pointer.pointer + index * effectiveStride(pointer), 4);
-        const view = new DataView(word.buffer, word.byteOffset, 4);
+        const view = sourceFields(word);
         return unpackWord(view.getUint32(0, true), pointer.type, normalised)
             .slice(0, pointer.size);
     }
     const width = componentBytes(pointer.type);
     const bytes = read(pointer.pointer + index * effectiveStride(pointer), pointer.size * width);
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const view = sourceFields(bytes);
     const out = [];
     for (let k = 0; k < pointer.size; k++)
     {
@@ -190,7 +191,7 @@ export function readElement(read, pointer, index, normalised){
 /**
  * One index out of an element array.
  *
- * @param {(address: number, length: number) => Uint8Array} read
+ * @param {(address: number, length: number) => import('../internal/guest-span.js').ByteSource} read
  * @param {number} address
  * @param {number} type  GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT or GL_UNSIGNED_INT
  * @param {number} position
@@ -199,7 +200,7 @@ export function readElement(read, pointer, index, normalised){
 export function readIndex(read, address, type, position){
     const width = componentBytes(type);
     const bytes = read(address + position * width, width);
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const view = sourceFields(bytes);
     return width === 1 ? view.getUint8(0) : width === 2 ? view.getUint16(0, true)
         : view.getUint32(0, true);
 }

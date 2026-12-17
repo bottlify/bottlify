@@ -14,6 +14,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { GuestSpan } from '../internal/guest-span.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 import { GL } from './constants.js';
 import {
     applyTextureEnvironment, baseFormatOf, compressedBytes, createTextureEnvironment,
@@ -152,6 +154,21 @@ test('every sized internal format GL 1.1 names has its base format', ()=>{
     for (const [internal, base] of sized)
     {
         assert.equal(baseFormatOf(internal), base, `0x${internal.toString(16)}`);
+    }
+});
+
+test('S3TC blocks crossing guest frames decode as a contiguous image without joining', ()=>{
+    const memory = new Uint8Array(0x6000).map((_, i)=>i * 13);
+    const guest = portOver(memory);
+    guest.view = guest.snapshot = ()=>assert.fail('no joined block buffer');
+    for (const format of [GL.COMPRESSED_RGB_S3TC_DXT1_EXT, GL.COMPRESSED_RGBA_S3TC_DXT3_EXT,
+        GL.COMPRESSED_RGBA_S3TC_DXT5_EXT])
+    {
+        const length = compressedBytes(format, 93, 61);
+        const source = new GuestSpan(guest, 4093, length);
+        const bytes = memory.subarray(4093, 4093 + length);
+        assert.deepEqual(decodeS3tc(source, format, 93, 61), decodeS3tc(bytes, format, 93, 61));
+        assert.equal(decodeS3tc(source.subarray(0, -1), format, 93, 61), null);
     }
 });
 
@@ -346,4 +363,25 @@ test('GL_COMBINE evaluates the sources, operands and scale it was given', ()=>{
     const dot = applyTextureEnvironment(env, GL.RGBA, fragment, [1, 1, 1, 1], primary);
     assert.equal(dot[0], 0, '4 * (0.5 * 0 * 3) is zero');
     assert.equal(dot[3], 0, 'and DOT3_RGBA writes the same value to alpha');
+});
+
+test('split guest pixels unpack across frames with the original strides and byte order', ()=>{
+    const memory = Uint8Array.from({ length: 0x16000 }, (_, i)=>i * 13 + 19);
+    const guest = portOver(memory, {
+        window(at, n){
+            assert.ok((at & 0xfff) + n <= 0x1000);
+            return memory.subarray(at, at + n);
+        },
+    });
+    for (const [format, type] of [[GL.RGBA, GL.UNSIGNED_BYTE], [GL.BGR, GL.UNSIGNED_BYTE],
+        [GL.RGB, GL.UNSIGNED_SHORT_5_6_5], [GL.RGBA, GL.FLOAT]])
+    {
+        const unpack = { ...DEFAULT, swapBytes: true, skipPixels: 1 };
+        const size = imageBytes(1441, 3, format, type, unpack);
+        const source = new GuestSpan(guest, 0xffd, size);
+        const expected = unpackImage(memory.subarray(0xffd, 0xffd + size), 1441, 3,
+            format, type, unpack);
+        assert.ok(expected);
+        assert.deepEqual(unpackImage(source, 1441, 3, format, type, unpack), expected);
+    }
 });

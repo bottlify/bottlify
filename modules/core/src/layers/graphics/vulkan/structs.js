@@ -31,7 +31,7 @@
  */
 
 import { layoutOf, struct, union } from '../../../system/layout.js';
-import { readToTerminator } from '../../win32/common/scan-windows.js';
+import { labelAt } from '../internal/guest-text.js';
 import { wholeAddress } from '../../../system/address.js';
 import { utf8 } from '../../../system/text.js';
 
@@ -434,7 +434,7 @@ export function utf8Name(guest, address, max = 256){
     {
         return '';
     }
-    return utf8.decode(readToTerminator(guest, address, 1, max).bytes);
+    return labelAt(guest, address, max);
 }
 
 /**

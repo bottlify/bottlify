@@ -21,6 +21,7 @@
  */
 
 import { test } from 'node:test';
+import { putBytes } from '../internal/guest-span.js';
 import assert from 'node:assert/strict';
 import { createCommandReader } from './shadow.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -171,7 +172,9 @@ test('the host reads each record\'s length with the atomic read before its words
             fillBytes: ()=>{},
         }),
         take: records=>{
-            taken.push(records.slice());
+            const bytes = new Uint8Array(records.length);
+            putBytes(bytes, 0, records);
+            taken.push(bytes);
             return 2;
         },
         refuse: detail=>assert.fail(detail),

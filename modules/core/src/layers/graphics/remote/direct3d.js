@@ -11,7 +11,8 @@
  */
 
 import { createRecording, playedInPlace } from './replay.js';
-import { WAIT, createWriter } from './wire.js';
+import { WAIT } from './wire.js';
+import { KIND, openRingIn, openRingOut } from './ring.js';
 import { createPort, observed } from '../../../system/port.js';
 import { createLender } from './lending.js';
 
@@ -308,19 +309,42 @@ export function playedDirect3D(factory, services){
 }
 
 /**
- * A carrier that plays each call where it is made: the recorded and the
- * played root in one thread, over a RAM in a run's memory both read.
+ * A carrier that plays each call where it is made, both roots in one thread:
+ * each batch a record of `calls`, read back at once as the graphics thread reads it.
  *
  * @param {Pick<ReturnType<typeof playedDirect3D>, 'read' | 'play' | 'spent'>} played
- * @param {Omit<Parameters<typeof createLender>[0], 'lost'>} lending  what lends to the
- *     played side (`lending.js`); a lend that fails in time throws
+ * @param {{ lent: Omit<Parameters<typeof createLender>[0], 'lost'>,
+ *     calls: import('@bottlify/cellar').RingMemory }} shared  what lends to the played side
+ *     (`lending.js`), a lend that fails in time thrown, and the ring the batches go through
  * @returns {import('./replay.js').Transport}
  */
-export function playedAtOnce(played, lending){
-    const lender = createLender({ ...lending, lost: detail=>{
+export function playedAtOnce(played, { lent, calls }){
+    const lender = createLender({ ...lent, lost: detail=>{
         throw new Error(`remote: ${detail}`);
     } });
-    const writer = createWriter();
+    /** @type {any} */
+    let answer;
+    // A batch an answer still to come views is kept, as the worker keeps it, until it settles.
+    const into = openRingIn(calls, (kind, buffer, start, length)=>{
+        let given = false;
+        let taking = true;
+        played.read(buffer, call=>{
+            answer = played.play(call);
+        }, length, start);
+        played.spent(buffer, ()=>{
+            given = true;
+            if (!taking)
+            {
+                into.resume();
+            }
+        });
+        taking = false;
+        return given;
+    }, null, lent.identity);
+    const out = openRingOut(calls, { identity: lent.identity, whileFull: ()=>{
+        into.drain();
+    } });
+    const { writer } = out;
     /** @param {number} [wait] @returns {any} */
     const playAll = wait=>{
         if (wait !== undefined)
@@ -331,16 +355,9 @@ export function playedAtOnce(played, lending){
                 writer.u32(0);
             }
         }
-        let answer;
-        // The batch is read off the writer's own buffer, which comes back to
-        // be written on once nothing played from it keeps a view of it, as
-        // the worker's batches do: a copy of each batch was a fresh buffer
-        // for every call a program waits on.
-        const { buffer, length } = writer.give();
-        played.read(buffer, call=>{
-            answer = played.play(call);
-        }, length);
-        played.spent(buffer, ()=>writer.reuse(buffer));
+        answer = undefined;
+        out.publish(KIND.BATCH, 0);
+        into.drain();
         return answer;
     };
     return {

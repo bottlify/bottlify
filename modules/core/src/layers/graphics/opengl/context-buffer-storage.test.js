@@ -19,13 +19,24 @@ import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
 
 /** @returns {{ gl: any, bytes: Uint8Array, view: DataView, freed: number[] }} */
-function fixture(){
+function fixture(noSnapshot = false){
     const bytes = new Uint8Array(0x10000);
     /** @type {number[]} */
     const freed = [];
     let next = 0x8000;
+    const guest = portOver(bytes, noSnapshot ? {
+        readBytes: ()=>assert.fail('persistent refresh took a snapshot'),
+        window: (at, size)=>{
+            assert.ok(at % 4096 + size <= 4096);
+            return bytes.subarray(at, at + size);
+        },
+    } : {});
+    if (noSnapshot)
+    {
+        guest.view = ()=>assert.fail('refresh must fold frames without a joined view');
+    }
     const gl = createGlContext({ run: glRun, holds: roomy.api.hold, memory: {
-        guest: portOver(bytes),
+        guest,
         allocate: (/** @type {number} */ size)=>{
             const at = next;
             next += (size + 16) & ~15;
@@ -129,5 +140,28 @@ test('deleting a mapped buffer ends its map', ()=>{
     gl.glDeleteBuffersARB([name]);
     assert.equal(freed.length, 1, 'its memory given back');
     gl.glDrawArrays(GL.POINTS, 0, 0);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+});
+
+test('persistent refresh observes changes across pages once at the mapped offset', ()=>{
+    const { gl, bytes } = fixture(true);
+    const name = bound(gl);
+    const flags = GL.MAP_WRITE_BIT | GL.MAP_PERSISTENT_BIT;
+    gl.glBufferStorage(GL.ARRAY_BUFFER, 9000, null, flags);
+    const at = gl.glMapBufferRange(GL.ARRAY_BUFFER, 13, 8195, flags | GL.MAP_FLUSH_EXPLICIT_BIT);
+    assert.ok(at);
+    const store = gl.shareGroup.buffers.objects.get(name);
+    store.written = null;
+    const version = store.version;
+    bytes[at + 4095] = 4;
+    bytes[at + 8194] = 7;
+    const read = ()=>gl.glGetBufferSubDataARB(GL.ARRAY_BUFFER, 13, 8195);
+    assert.equal(read()[4095], 4);
+    assert.equal(read()[8194], 7);
+    assert.deepEqual(store.written, { start: 4108, end: 8208 });
+    assert.equal(store.version, version + 1, 'unchanged read leaves the version alone');
+    bytes[at + 5] = 8;
+    gl.glFlushMappedBufferRange(GL.ARRAY_BUFFER, 5, 1);
+    assert.equal(store.data[18], 8);
     assert.equal(gl.glGetError(), GL.NO_ERROR);
 });

@@ -18,6 +18,10 @@
  *
  * On the run's link (Cellar's `attach`, its side here `joined`'s `parent`), from the thread
  * that shows the frames, to `graphics`:
+ *   backend(cache)                   the backend's scratch channel by place, acknowledged
+ *                                    before any client of this run draws
+ *   root(data)                       the root described below, with the cache, guest RAM and
+ *                                    lending named by place in the run's memory
  *   showing(at)                      where that thread says which frame it took last
  *                                    (`shown.js`), a place of the run's memory: the next
  *                                    goes once the one sent last was, read at each present
@@ -28,7 +32,9 @@
  *                                    `length` bytes at `at` of the run's memory, the
  *                                    `number`th, which the batches sent after its mark
  *                                    wait for (`KIND.MARK`)
- * and to it, at `display`:
+ *   debug(fields)                    frame controls and queries, answered on the link
+ * and to it, at `debug`, the dumps and snapshots that finish with a frame,
+ * and at `display`:
  *   frame(frameIndex, source, at, bytesPerRow, width, height, dropped, serial, sentAt,
  *     waitedMs, backCount, backMs, backMaxMs, backEarly)
  *                                    a frame read back, its bytes at `at` of the run's
@@ -41,20 +47,19 @@
  *   refused(message, seen)           the GPU refused a command buffer, said the first
  *                                    time and every 256th
  *
- * Messages to the worker:
- *   { type: 'open', frames, capture } `frames` 'bitmap' sends each presented
+ * Calls on the graphics link:
+ *   open(options)                    `frames` 'bitmap' sends each presented
  *                                    frame back as a picture, 'pixels' as its
  *                                    bytes read back, 'count' says only that
  *                                    one was presented; anything else keeps them.
  *                                    Answered every time it is asked. `capture`
  *                                    true writes down everything sent from then
  *                                    on (`capture.js`), for `tools/read/graphics-replay.mjs`.
- *                                    A message: it comes before the run has memory
- *   { type: 'root', id, api, options, rings, memory, lending, source, frameLatency, cache }
+ *   root({ id, api, options, places, memory, lending, source, frameLatency, cache })
  *                                    `id` the number the messages below name it by,
  *                                    `api` 'd3d7', 'd3d8', 'd3d9', 'd3d10' or 'opengl',
  *                                    `options` the plain part of what the root was
- *                                    made with; `rings` its calls' and its replies'
+ *                                    made with; `places` the offsets of its calls' and replies'
  *                                    (`RootRings`), a close of which ends it, and
  *                                    `places` where they lie in the run's memory;
  *                                    `memory` the guest's RAM where it is shared, and
@@ -68,22 +73,9 @@
  *                                    absent, Direct3D's three, 0 no bound); `cache` the
  *                                    run's, which an OpenGL, Direct3D 8 or 9 root keeps
  *                                    the texels it holds past a call in
- *   { type: 'memory', root, memory, number }  on a client's port, as `memory` on the link
- *   { type: 'backend', cache }       the backend's own names in the run's cache, from
- *                                    the run's thread, once (`lendBackend` in
- *                                    connect.js): `{ shared, channel, prefix }`,
- *                                    which its scratches are held under
- *   { type: 'client', port, client } a way in for a process on another thread: `root`,
- *                                    `memory` and `cache` on the port are taken as they
- *                                    are here, and `lost` is told there too; its frames
- *                                    come here, as every root's do, to the thread that
- *                                    shows them. `{ type: 'close' }` on the port ends it
- *   { type: 'forget', client }       the process on the other end of client `client`
- *                                    is gone, however it went: the port goes, and
- *                                    every root made through it, as each one's
- *                                    `close` would
+ *   client(id, at)                   join the process's own link for roots and memory growth
+ *   forget(id)                       close its roots before the process leaves the run
  * Messages from it -- what a root's played side says goes back on its ring:
- *   { type: 'opened', adapter } | { type: 'failed', message }
  *   { type: 'frame', bitmap, frameIndex, format, dropped, source, serial, sentAt, waitedMs,
  *     back }                         a frame as a picture, one at a time, the newest
  *                                    presented of a process, the processes in turn;
@@ -94,10 +86,6 @@
  *                                    they took to come and the frames the shared word
  *                                    let go before them (`early`). A frame read back
  *                                    goes on the link with the same numbers
- *   { type: 'lost', reason, message, recent }, { type: 'refused', message, seen }
- *                                    on a client's port, as on the link
- *   { type: 'captured', bytes, counts }  the capture, ended, as `{ type: 'debug',
- *                                    captured: true }` asked; `bytes` null without one
  *
  * A picture stays a message: it is an ImageBitmap, which only a message can carry,
  * and it moves between the two GPU devices without its bytes being read back.
@@ -111,10 +99,11 @@ import { compressedDigest, compressedDigests, imageDigests, pixelDigests }
     from '../opengl/context-textures.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
+import { deviceLoss } from '../webgpu/loss.js';
 import { trackDevice } from '../webgpu/ledger.js';
 import { createCapture } from './capture.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
-import { KIND, openRingOut } from './ring.js';
+import { KIND, openRingOut, ringsAt } from './ring.js';
 import { openShown } from './shown.js';
 import { createBorrower, placeOf } from './lending.js';
 import { playedDirect3D } from './direct3d.js';
@@ -128,7 +117,9 @@ import { channelSpace } from '../../cache/module.js';
 import { createScratches } from '../../cache/scratch.js';
 import { listedFrom, watchBuffers } from '../../../system/buffers.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
-import { LinkClosed } from '@bottlify/cellar';
+import { LinkClosed, bufferReaching, linkMemoryAt, openRing } from '@bottlify/cellar';
+import { tellOpen } from '../../../system/link-tell.js';
+import { linkSide } from '../../../system/run-link.js';
 
 /** @type {Record<string, (services: any) => any>} */
 const FACTORIES = { d3d8: createDirect3D8, d3d9: createDirect3D9 };
@@ -157,13 +148,16 @@ const BUFFER_COPY_DST = 0x08;
 const MAP_READ = 0x01;
 
 /**
- * @param {{ postMessage: (message: any, transfer?: Transferable[]) => void,
- *     onmessage: ((event: { data: any }) => void) | null }} scope
- * @param {{ gpu: any, canvas?: (width: number, height: number) => any, driven?: boolean,
+ * @param {{ postMessage: (message: any, transfer?: Transferable[]) => void }} scope
+ * @param {{ gpu: any, nudge?: (value: any) => void,
+ *     canvas?: (width: number, height: number) => any,
+ *     driven?: { borrow: () => import('./lending.js').Borrower,
+ *         drain: () => void },
  *     hold?: import('../../cache/scratch.js').Hold,
  *     run?: Promise<import('./lending.js').BorrowerRun
  *         & import('../opengl/matrix.js').MatrixRun
- *         & { memory: WebAssembly.Memory, parent?: import('@bottlify/cellar').Link }>,
+ *         & { memory: WebAssembly.Memory, parent?: import('@bottlify/cellar').Link,
+ *             link?: import('@bottlify/cellar').MemoryHandle['link'] }>,
  *     handlers?: Record<string, Record<string, (...args: any[]) => unknown>> }} deps
  *     `canvas` makes the canvas a frame is copied into to become a picture;
  *     `driven`, the roots' batches are played when `take` is called rather than
@@ -178,7 +172,7 @@ const MAP_READ = 0x01;
  */
 export function serveGraphics(scope, deps){
     const { gpu, canvas = (width, height)=>new OffscreenCanvas(width, height),
-        driven = false, hold = null } = deps;
+        driven = null, hold = null } = deps;
     // A run that never joins this thread leaves its lending roots unplayed, said by each.
     const run = deps.run;
     run?.catch(()=>{});
@@ -199,26 +193,25 @@ export function serveGraphics(scope, deps){
     let screen = null;
     /** @type {string | null} */
     let configured = null;
-    /** @type {Set<() => void>} */
-    const losers = new Set();
-    let lost = false;
-    /** The ports of processes on other threads, told when the GPU goes away. @type {Set<MessagePort>} */
-    const clients = new Set();
+    const { lose, watch: onDeviceLost } = deviceLoss();
     /**
-     * Each client's port and the ends of the roots made through it, by the
-     * number the run named it with: what `forget` lets go of.
-     *
-     * @type {Map<number, { port: MessagePort, ends: Set<() => void> }>}
-     */
-    const byClient = new Map();
-    /**
-     * What a root is told by message rather than on its ring -- memory, which
-     * a ring cannot carry -- by the way in it came through and its number.
-     *
      * @typedef {{ memory: (memory: Uint8Array | null, number: number) => void }} RootControl
-     * @type {Map<number, RootControl>}
+     * @typedef {{ ends: Set<() => void>, roots: Map<number, RootControl>,
+     *     early: Map<number, { memory: Uint8Array | null, number: number }>,
+     *     pending: Set<Promise<void>> }} Family
      */
-    const ownRoots = new Map();
+    /** Each process numbers its own roots from one. @returns {Family} */
+    const family = ()=>({ ends: new Set(), roots: new Map(), early: new Map(),
+        pending: new Set() });
+    const own = family();
+    /** @type {Map<number, { link: import('@bottlify/cellar').Link, close: () => Promise<void> }>} */
+    const clients = new Map();
+    /** @param {Family} group @param {Promise<void>} promise */
+    const track = (group, promise)=>{
+        group.pending.add(promise);
+        const done = ()=>group.pending.delete(promise);
+        promise.then(done, done);
+    };
     /** The roots open, over every way in: what a gate counts down to none. */
     let rootsOpen = 0;
     /**
@@ -298,18 +291,13 @@ export function serveGraphics(scope, deps){
          * @param {{ width: number, height: number, data: Uint8Array, format: string }} shot
          */
         snapped: (id, shot)=>{
-            scope.postMessage({ type: 'snapped', id, ...shot }, [shot.data.buffer]);
+            tellDisplay('snapped', [id, shot], 'debug');
         },
         /** The figures of each OpenGL renderer played here (`app.debug.devices`). @type {Set<() => any>} */
         devices: new Set(),
         /** @param {string[]} lines @param {number} frame */
         written: (lines, frame)=>{
-            const dumped = { type: 'dumped', lines, frame };
-            scope.postMessage(dumped);
-            for (const client of clients)
-            {
-                client.postMessage(dumped);
-            }
+            tellDisplay('dumped', [lines, frame], 'debug');
         },
     };
 
@@ -404,12 +392,12 @@ export function serveGraphics(scope, deps){
      * Tells the showing thread `method` on the link: nothing where no run joined this thread,
      * and nothing past the run's end, which closed the link.
      *
-     * @param {string} method @param {any[]} args
+     * @param {string} method @param {any[]} args @param {string} [target]
      */
-    const tellDisplay = (method, args)=>{
+    const tellDisplay = (method, args, target = 'display')=>{
         try
         {
-            display?.tell('display', method, args);
+            display?.tell(target, method, args);
         }
         catch (e){
             if (!(e instanceof LinkClosed))
@@ -701,18 +689,14 @@ export function serveGraphics(scope, deps){
             {
                 return;
             }
-            lost = true;
-            for (const watcher of [...losers])
-            {
-                watcher();
-            }
-            losers.clear();
+            lose();
             lostWith = { type: 'lost', reason: info?.reason ?? 'unknown',
                 message: String(info?.message ?? ''), recent: ledger?.recent() ?? [] };
             tellDisplay('lost', [lostWith.reason, lostWith.message, lostWith.recent]);
-            for (const client of clients)
+            for (const { link } of clients.values())
             {
-                client.postMessage(lostWith);
+                tellOpen(link, 'display', 'lost',
+                    [lostWith.reason, lostWith.message, lostWith.recent]);
             }
         });
         // A validation error drops the whole frame it was in and says so
@@ -733,10 +717,9 @@ export function serveGraphics(scope, deps){
                 return;
             }
             tellDisplay('refused', [message, seen]);
-            const refused = { type: 'refused', message, seen };
-            for (const client of clients)
+            for (const { link } of clients.values())
             {
-                client.postMessage(refused);
+                tellOpen(link, 'display', 'refused', [message, seen]);
             }
         });
         const backend = createBackend({ device, queue: device.queue,
@@ -761,17 +744,17 @@ export function serveGraphics(scope, deps){
      * @param {number | undefined} source  the process it draws for
      * @param {number | undefined} frameLatency  the frames its presents may leave the GPU
      *     drawing; absent, Direct3D's default
-     * @param {Set<() => void>} ends  where the way in it came through keeps its end
+     * @param {Family} group @param {number} id
      * @param {(control: RootControl) => void} control  where it is told what a ring
      *     cannot carry
      * @param {number[]} places  where its rings lie in the run's memory, given back as it
      *     ends; none for rings of their own (a tool's, a test's)
      */
-    const root = async(api, options, rings, given, lending, source, frameLatency, ends,
+    const root = async(api, options, rings, given, lending, source, frameLatency, group, id,
         control, places)=>
     {
         // A played device reads the program's memory where it lies, never a copy of it.
-        if (!lending || !given)
+        if (!driven && (!lending || !given))
         {
             throw new Error(`remote: a ${api} root came without the run's memory to read the`
                 + ' program memory in: refused');
@@ -841,26 +824,18 @@ export function serveGraphics(scope, deps){
         // itself, so a lend's place is not bounded by the view this root was sent.
         const here = await (run ?? Promise.reject(
             new Error('remote: a root lends to a graphics thread no run joined')));
-        const borrower = createBorrower(lending.lending, (address, length)=>
-            placeOf(/** @type {Uint8Array} */ (memory), table, 0, address, length, entryBytes),
-        here);
+        const borrower = driven ? driven.borrow() : createBorrower(
+            /** @type {NonNullable<typeof lending>} */ (lending).lending,
+            (address, length)=>placeOf(/** @type {Uint8Array} */ (memory), table, 0, address,
+                length, entryBytes), here);
         /**
-         * What the played device wrote outside a call -- a read-back the
-         * program waits on -- into guest memory: in place where it is shared,
-         * the engine told only where; otherwise the bytes, for it to write.
+         * A read-back may finish after a page was lent or remapped. Its
+         * owner must settle holds before writing and translate the destination
+         * at that point. A notification after a raw RAM write is too late.
          *
          * @param {number} address @param {Uint8Array} bytes
          */
-        const wrote = (address, bytes)=>{
-            const at = placed(address, bytes.length);
-            if (at >= 0)
-            {
-                memory?.set(bytes, at);
-                post({ type: 'wrote', writes: [{ address, length: bytes.length }] });
-                return;
-            }
-            post({ type: 'wrote', writes: [{ address, bytes }] });
-        };
+        const wrote = (address, bytes)=>receiver?.writeBack(address, bytes);
         /**
          * An occlusion count straight into its query's block where guest memory is
          * shared (`storeCount` in seam/shadow.js): nothing crosses to the engine's thread.
@@ -906,7 +881,7 @@ export function serveGraphics(scope, deps){
             played = playedDirect3D7({
                 ...granted,
                 cacheLink: undefined,
-                texelCache,
+                texelCache: texelCache ? { ...texelCache, run: here } : null,
                 ...roomServices,
                 liveDump,
                 backend,
@@ -961,7 +936,7 @@ export function serveGraphics(scope, deps){
             played = playedDirect3D(FACTORIES[api], {
                 ...granted,
                 cacheLink: undefined,
-                texelCache,
+                texelCache: texelCache ? { ...texelCache, run: here } : null,
                 ...roomServices,
                 liveDump,
                 backend,
@@ -972,15 +947,7 @@ export function serveGraphics(scope, deps){
                 divergence: (/** @type {string} */ name, /** @type {string} */ detail,
                     /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: name, detail, severity }),
-                onDeviceLost: (/** @type {() => void} */ watcher)=>{
-                    if (lost)
-                    {
-                        watcher();
-                        return ()=>{};
-                    }
-                    losers.add(watcher);
-                    return ()=>losers.delete(watcher);
-                },
+                onDeviceLost,
                 frameQueued,
                 occlusionCounted,
                 gamma: options.gamma ? { applies: ()=>true, set: ()=>{} } : undefined,
@@ -990,7 +957,8 @@ export function serveGraphics(scope, deps){
         // capture's roots are made again in its order when it is played.
         const captured = capture?.root({ api, options, source, lending: lending !== null,
             memory: memory?.length ?? 0 }) ?? 0;
-        receiver = createReceiver({ played, rings, serve: !driven,
+        receiver = createReceiver({ played, rings, serve: !driven, run: here,
+            whileFull: driven?.drain,
             latency: ()=>latency.diagnostics(),
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 dynamic: heldBy?.() ?? null, scratch: backendRooms.figures() } : null),
@@ -1034,8 +1002,13 @@ export function serveGraphics(scope, deps){
             ended = true;
             rootsOpen--;
             receivers.delete(receiver);
-            ends.delete(end);
-            receiver?.close();
+            group.ends.delete(end);
+            group.roots.delete(id);
+            // The process may leave only after a deferred call drops the last batch.
+            track(group, new Promise(resolve=>receiver?.close(()=>{
+                places.forEach(at=>here.give(at));
+                resolve();
+            })));
             capture?.close(captured);
             // What it still held let go of here, then every name with it.
             rooms.releaseAll();
@@ -1046,8 +1019,6 @@ export function serveGraphics(scope, deps){
             texelCache?.close();
             // The engine's lender closed before the rings did: the lending goes back to the run.
             borrower.close();
-            // Nothing reads or writes the rings now: their ranges are the run's again.
-            places.forEach(at=>here.give(at));
             const left = (rootsOf.get(/** @type {number} */ (source)) ?? 1) - 1;
             if (source !== undefined && left === 0)
             {
@@ -1062,7 +1033,7 @@ export function serveGraphics(scope, deps){
                 rootsOf.set(source, left);
             }
         };
-        ends.add(end);
+        group.ends.add(end);
         receivers.set(receiver, end);
         // Driven, a root's rings are read by `take`, its close found there.
         receiver.served().then(()=>(driven ? undefined : end()), end);
@@ -1085,47 +1056,66 @@ export function serveGraphics(scope, deps){
         });
     };
 
-    /**
-     * The grown memory said of a root not made yet, by its id (`toRoot`).
-     *
-     * @type {Map<number, { memory: Uint8Array | null, number: number }>}
-     */
-    const grownEarly = new Map();
-    /**
-     * A root sent through a way in -- this worker's own, or a client's port --
-     * whose roots it numbers.
-     *
-     * @param {any} data @param {Set<() => void>} ends @param {Map<number, RootControl>} roots
-     */
-    const takeRoot = (data, ends, roots)=>{
+    /** @param {any} data @param {Family} group */
+    const takeRoot = (data, group)=>{
+        const { roots, early: grownEarly } = group;
         const id = Number(data.id);
-        root(data.api, data.cache ? { ...data.options, cacheLink: data.cache } : data.options ?? {},
-            data.rings, data.memory ?? null, data.lending ?? null,
+        const places = Array.isArray(data.places) ? data.places : [];
+        if (places.length && !runMemory)
+        {
+            // A client port can deliver the first root before the run joins.
+            if (!run)
+            {
+                throw new Error('remote: no run joined to open the graphics rings');
+            }
+            run.then(()=>takeRoot(data, group), e=>console.error(errorText(e)));
+            return;
+        }
+        // Only standalone replay and test roots supply their own rings.
+        const rings = runMemory && places.length ? ringsAt(runMemory, places) : data.rings;
+        const started = root(data.api,
+            data.cache ? { ...data.options, cacheLink: data.cache } : data.options ?? {},
+            rings, data.memory ?? null, data.lending ?? null,
             typeof data.source === 'number' ? data.source : undefined,
-            typeof data.frameLatency === 'number' ? data.frameLatency : undefined, ends,
+            typeof data.frameLatency === 'number' ? data.frameLatency : undefined, group, id,
             control=>{
                 roots.set(id, control);
-                ends.add(()=>roots.delete(id));
                 const early = grownEarly.get(id);
                 grownEarly.delete(id);
                 if (early)
                 {
                     control.memory(early.memory, early.number);
                 }
-            }, Array.isArray(data.places) ? data.places : []).catch(e=>{
-            // Said on its ring back, which then closes: the root is no more.
-            const said = openRingOut(data.rings.replies, { strings: SAID_STRINGS });
-            said.writer.value({ type: 'failed', message: String(e?.message ?? e) }, ()=>undefined);
-            said.publish(KIND.VALUE, sharedNow());
-            said.close();
+            }, places).catch(async e=>{
+            // Never wait on a failed root. Its reader may already be gone.
+            const here = await run?.catch(()=>null);
+            // No receiver will drain calls. Wake a blocked writer even if
+            // this root failed before opening its reader end.
+            openRing(rings.calls).close();
+            const said = openRingOut(rings.replies, { strings: SAID_STRINGS,
+                identity: here?.identity, replies: here });
+            try
+            {
+                if (!said.closed())
+                {
+                    said.writer.value({ type: 'failed', message: String(e?.message ?? e) },
+                        ()=>undefined);
+                    said.publish(KIND.VALUE, sharedNow());
+                }
+            }
+            finally
+            {
+                said.close();
+            }
         });
+        track(group, started);
     };
     /**
      * What a way in says of a root it made: its memory grown.
      *
-     * @param {any} data @param {Map<number, RootControl>} roots
+     * @param {any} data @param {Family} group
      */
-    const toRoot = (data, roots)=>{
+    const toRoot = (data, { roots, early: grownEarly })=>{
         const id = Number(data.root);
         const number = Number(data.number) || 0;
         const control = roots.get(id);
@@ -1141,11 +1131,213 @@ export function serveGraphics(scope, deps){
             grownEarly.set(id, { memory: data.memory ?? null, number });
         }
     };
-    /** The roots made through this worker's own messages; they end with their rings. */
-    const ownEnds = new Set();
+    /**
+     * @param {{ at: number, length: number }} range
+     */
+    const rangeAt = ({ at, length })=>new Uint8Array(
+        bufferReaching(/** @type {WebAssembly.Memory} */ (runMemory), at + length), at, length);
+
+    /** @param {{ at: number, length: number, prefix: string, root: number }} cache */
+    const cacheAt = cache=>({
+        shared: { memory: /** @type {WebAssembly.Memory} */ (runMemory), root: cache.root },
+        channel: rangeAt(cache), prefix: cache.prefix,
+    });
+
+    /** @param {Family} group */
+    const controls = group=>({
+        /** @param {any} data */
+        root(data){
+            const loan = data.lending;
+            takeRoot({ ...data, memory: data.memory && rangeAt(data.memory),
+                lending: loan && { frames: loan.frames, entryBytes: loan.entryBytes,
+                    lending: { memory: runMemory, at: loan.at, slots: loan.slots,
+                        stash: loan.stash } },
+                cache: data.cache && cacheAt(data.cache) }, group);
+        },
+        /**
+         * Root `id`'s guest memory grew: the longer view, `length` bytes at `at` of the run's
+         * memory, the `number`th, which the batches sent after its mark wait for.
+         *
+         * @param {number} id @param {number} at @param {number} length @param {number} number
+         */
+        memory: (id, at, length, number)=>toRoot({ root: id, number,
+            memory: rangeAt({ at, length }) }, group),
+    });
 
     /** What this side answers on the run's link (`handlers.graphics`). */
     const answers = {
+        /** @param {any} data */
+        async open(data){
+            frames = data.frames ?? 'none';
+            if (!opened && data.gcNudge)
+            {
+                deps.nudge?.(data.gcNudge);
+            }
+            if (listedFrom(data.watchBuffers) > 0)
+            {
+                watchBuffers('graphics worker', listedFrom(data.watchBuffers));
+            }
+            if (data.capture === true && capture === null)
+            {
+                capture = createCapture();
+                capture.open(frames);
+            }
+            opened ??= open(data.software === true);
+            const { adapter } = await opened;
+            // SwiftShader cannot back the canvas texture without Vulkan.
+            if (frames === 'bitmap' && /swiftshader/i.test(
+                `${adapter.architecture} ${adapter.description}`))
+            {
+                frames = 'pixels';
+            }
+            return adapter;
+        },
+        /** @param {Parameters<typeof cacheAt>[0]} cache */
+        backend(cache){
+            const next = cacheAt(cache);
+            backendRooms.releaseAll();
+            letGoHeld();
+            backendCache?.close();
+            backendCache = channelSpace(next, next);
+        },
+        ...controls(own),
+        /** @param {number} id @param {number} at */
+        async client(id, at){
+            const here = await run;
+            if (!here?.link || clients.has(id))
+            {
+                throw new Error('Cannot open graphics client ' + id);
+            }
+            const group = family();
+            const side = linkSide({ handlers: { graphics: controls(group) }, lost: console.error });
+            const link = side.open(here.link(linkMemoryAt(here.memory, at).a, side.handlers));
+            const serving = link.serve().catch(e=>console.error(errorText(e)));
+            clients.set(id, { link, close: async()=>{
+                link.close();
+                await serving;
+                await link.whenReleased();
+                await Promise.all(group.pending);
+                for (const end of group.ends)
+                {
+                    end();
+                }
+                await Promise.all(group.pending);
+            } });
+            if (lostWith)
+            {
+                link.tell('display', 'lost', [lostWith.reason, lostWith.message, lostWith.recent]);
+            }
+        },
+        /** @param {number} id */
+        async forget(id){
+            const client = clients.get(id);
+            clients.delete(id);
+            await client?.close();
+        },
+        /** @param {any} data */
+        async debug(data){
+            if ('dumpFrames' in data)
+            {
+                liveDump.dumpFrames = Math.max(0, Math.floor(Number(data.dumpFrames) || 0));
+            }
+            if ('captureFrames' in data)
+            {
+                capture?.mark(Number(data.captureFrames) || 1);
+            }
+            if (data.captured === true)
+            {
+                const counts = capture?.counts() ?? null;
+                return { bytes: capture ? await capture.finish() : null, counts };
+            }
+            if ('bufferLocks' in data)
+            {
+                liveDump.bufferLocks = String(data.bufferLocks ?? '');
+            }
+            if ('skipTexture' in data)
+            {
+                liveDump.skipTexture = String(data.skipTexture ?? '');
+            }
+            if ('textureStats' in data)
+            {
+                liveDump.textureStats = String(data.textureStats ?? '');
+            }
+            if ('snapshot' in data)
+            {
+                liveDump.snapshot = String(data.snapshot ?? '');
+            }
+            if ('stageLimit' in data)
+            {
+                liveDump.stageLimit = Math.floor(Number(data.stageLimit ?? -1));
+            }
+            if ('dumpDigits' in data)
+            {
+                dumpDigits.value = Math.min(9,
+                    Math.max(1, Math.floor(Number(data.dumpDigits)) || 4));
+            }
+            if ('srgb' in data)
+            {
+                srgbHonoured.value = data.srgb !== false;
+            }
+            if ('skipShader' in data)
+            {
+                liveDump.skipShader = String(data.skipShader ?? '');
+            }
+            if ('occlusion' in data)
+            {
+                liveDump.occlusion = String(data.occlusion ?? '');
+            }
+            if ('maxDraws' in data)
+            {
+                const cut = Math.floor(Number(data.maxDraws));
+                liveDump.maxDraws = Number.isFinite(cut) && cut >= 0 ? cut : -1;
+            }
+            if ('shader' in data)
+            {
+                return liveDump.shaderText?.(String(data.shader)) ?? null;
+            }
+            if (data.pick)
+            {
+                // The run has paused its processes. Play every published batch
+                // and let pending presents finish before reading the frame.
+                for (const receiver of receivers.keys())
+                {
+                    await receiver.playedThrough();
+                }
+                if (!liveDump.pick)
+                {
+                    throw new Error('pick: no frame has been shown');
+                }
+                const { x, y, tolerance, depth } = data.pick;
+                return liveDump.pick(x, y, tolerance, depth);
+            }
+            if (data.devices === true)
+            {
+                // What each renderer says of itself, plain data, and the digests of the
+                // texels OpenGL was handed as read here, to set beside the recording's
+                // (`compressedTextures`, `imageDigests`).
+                return { devices: [...liveDump.devices]
+                    .map(figures=>figures()),
+                compressed: `${compressedDigest.count}:${compressedDigest.bytes}:`
+                    + compressedDigest.hash.toString(16),
+                compressedList: compressedDigests, pixelList: pixelDigests,
+                images: imageDigests };
+            }
+            if ('freeze' in data)
+            {
+                // With the program paused nothing new is drawn: the last
+                // frame is shown again, cut where `maxDraws` says, so a
+                // picture that holds still can be taken apart draw by draw.
+                clearInterval(frozen);
+                frozen = undefined;
+                if (data.freeze)
+                {
+                    frozen = setInterval(()=>liveDump.replayLast?.(liveDump.maxDraws), 150);
+                    // The scene texture stays with the device.
+                    tellDisplay('dumped', [liveDump.shownDraws?.()?.lines ?? [], -1], 'debug');
+                }
+            }
+            return null;
+        },
         /**
          * Where the showing thread says the frame it took last, a place of the run's
          * memory; a wait on the bell before goes on with this one.
@@ -1167,14 +1359,6 @@ export function serveGraphics(scope, deps){
         frames: mode=>{
             frames = mode;
         },
-        /**
-         * Root `id`'s guest memory grew: the longer view, `length` bytes at `at` of the run's
-         * memory, the `number`th, which the batches sent after its mark wait for.
-         *
-         * @param {number} id @param {number} at @param {number} length @param {number} number
-         */
-        memory: (id, at, length, number)=>toRoot({ root: id, number, memory: new Uint8Array(
-            /** @type {WebAssembly.Memory} */ (runMemory).buffer, at, length) }, ownRoots),
     };
     if (deps.handlers)
     {
@@ -1184,7 +1368,10 @@ export function serveGraphics(scope, deps){
         runMemory = here.memory;
         display = here.parent ?? null;
         display?.serve().catch(e=>console.error(`graphics worker: the run's link stopped: ${
-            errorText(e)}`));
+            errorText(e)}`)).finally(()=>{
+            clearInterval(frozen);
+            frozen = undefined;
+        });
         // A GPU lost before the run joined is told as it does.
         if (lostWith)
         {
@@ -1192,227 +1379,29 @@ export function serveGraphics(scope, deps){
         }
     }, ()=>{});
 
-    scope.onmessage = ({ data })=>{
-        switch (data?.type)
-        {
-            case 'open':
-                frames = data.frames ?? 'none';
-                if (listedFrom(data.watchBuffers) > 0)
-                {
-                    watchBuffers('graphics worker', listedFrom(data.watchBuffers));
-                }
-                if (data.capture === true && capture === null)
-                {
-                    capture = createCapture();
-                    capture.open(frames);
-                }
-                opened ??= open(data.software === true);
-                opened.then(({ adapter })=>{
-                    // SwiftShader in Chrome makes no picture of a worker's
-                    // WebGPU canvas where it has no Vulkan below it: the GPU
-                    // process fails to back the canvas's texture and the page
-                    // goes with it. Its frames go as bytes instead.
-                    if (frames === 'bitmap' && /swiftshader/i.test(
-                        `${adapter.architecture} ${adapter.description}`))
-                    {
-                        frames = 'pixels';
-                    }
-                    scope.postMessage({ type: 'opened', adapter });
-                },
-                e=>scope.postMessage({ type: 'failed', message: String(e?.message ?? e) }));
-                break;
-            case 'root':
-                takeRoot(data, ownEnds, ownRoots);
-                break;
-            case 'backend':
-                // Handed by each run the worker draws for: an engine that starts
-                // a program again keeps its graphics worker, and the run before
-                // took its cache with it. What was held there is let go of, its
-                // memory the backend's alone until a room grows into the new one.
-                if (data.cache)
-                {
-                    backendRooms.releaseAll();
-                    letGoHeld();
-                    backendCache?.close();
-                    backendCache = channelSpace(data.cache, data.cache);
-                }
-                break;
-            case 'debug':
-            {
-                /** What the page asked answered, one message. @param {Record<string, unknown>} message */
-                const answer = message=>scope.postMessage(message);
-                if ('dumpFrames' in data)
-                {
-                    liveDump.dumpFrames = Math.max(0, Math.floor(Number(data.dumpFrames) || 0));
-                }
-                if ('captureFrames' in data)
-                {
-                    capture?.mark(Number(data.captureFrames) || 1);
-                }
-                if (data.captured === true)
-                {
-                    const counts = capture?.counts() ?? null;
-                    (capture ? capture.finish() : Promise.resolve(null)).then(bytes=>
-                        scope.postMessage({ type: 'captured', bytes, counts },
-                            bytes ? [bytes.buffer] : []),
-                    (/** @type {any} */ e)=>scope.postMessage({ type: 'captured', bytes: null,
-                        counts, failed: String(e?.message ?? e) }));
-                }
-                if ('bufferLocks' in data)
-                {
-                    liveDump.bufferLocks = String(data.bufferLocks ?? '');
-                }
-                if ('skipTexture' in data)
-                {
-                    liveDump.skipTexture = String(data.skipTexture ?? '');
-                }
-                if ('textureStats' in data)
-                {
-                    liveDump.textureStats = String(data.textureStats ?? '');
-                }
-                if ('snapshot' in data)
-                {
-                    liveDump.snapshot = String(data.snapshot ?? '');
-                }
-                if ('stageLimit' in data)
-                {
-                    liveDump.stageLimit = Math.floor(Number(data.stageLimit ?? -1));
-                }
-                if ('dumpDigits' in data)
-                {
-                    dumpDigits.value = Math.min(9,
-                        Math.max(1, Math.floor(Number(data.dumpDigits)) || 4));
-                }
-                if ('srgb' in data)
-                {
-                    srgbHonoured.value = data.srgb !== false;
-                }
-                if ('skipShader' in data)
-                {
-                    liveDump.skipShader = String(data.skipShader ?? '');
-                }
-                if ('occlusion' in data)
-                {
-                    liveDump.occlusion = String(data.occlusion ?? '');
-                }
-                if ('maxDraws' in data)
-                {
-                    const cut = Math.floor(Number(data.maxDraws));
-                    liveDump.maxDraws = Number.isFinite(cut) && cut >= 0 ? cut : -1;
-                }
-                if (data.shader)
-                {
-                    answer({ type: 'shaderText', id: data.shader,
-                        result: liveDump.shaderText?.(String(data.shader)) ?? null });
-                }
-                if (data.pick)
-                {
-                    const { x, y, tolerance, depth } = data.pick;
-                    Promise.resolve().then(()=>{
-                        if (!liveDump.pick)
-                        {
-                            throw new Error('pick: no frame has been shown');
-                        }
-                        return liveDump.pick(x, y, tolerance, depth);
-                    }).then(result=>answer({ type: 'picked', result }),
-                        (/** @type {any} */ e)=>answer({ type: 'picked',
-                            error: String(e?.message ?? e) }));
-                }
-                if (data.devices === true)
-                {
-                    // What each renderer says of itself, plain data, and the digests of the
-                    // texels OpenGL was handed as read here, to set beside the recording's
-                    // (`compressedTextures`, `imageDigests`).
-                    answer({ type: 'devices', devices: [...liveDump.devices]
-                        .map(figures=>figures()),
-                    compressed: `${compressedDigest.count}:${compressedDigest.bytes}:`
-                        + compressedDigest.hash.toString(16),
-                    compressedList: compressedDigests, pixelList: pixelDigests,
-                    images: imageDigests });
-                }
-                if ('freeze' in data)
-                {
-                    // With the program paused nothing new is drawn: the last
-                    // frame is shown again, cut where `maxDraws` says, so a
-                    // picture that holds still can be taken apart draw by draw.
-                    clearInterval(frozen);
-                    frozen = undefined;
-                    if (data.freeze)
-                    {
-                        frozen = setInterval(()=>liveDump.replayLast?.(liveDump.maxDraws), 150);
-                        // Lines and a count only: the device's answer also holds the
-                        // scene's surface, a GPU texture no message can carry.
-                        const { lines, sceneDraws } = liveDump.shownDraws?.()
-                            ?? { lines: [], sceneDraws: 0 };
-                        answer({ type: 'frozen', lines, sceneDraws });
-                    }
-                }
-                break;
-            }
-            case 'client':
-            {
-                /** @type {MessagePort} */
-                const port = data.port;
-                clients.add(port);
-                /** @type {Set<() => void>} */
-                const ends = new Set();
-                /** @type {Map<number, RootControl>} */
-                const roots = new Map();
-                if (typeof data.client === 'number')
-                {
-                    byClient.set(data.client, { port, ends });
-                }
-                port.onmessage = event=>{
-                    if (event.data?.type === 'root')
-                    {
-                        takeRoot(event.data, ends, roots);
-                    }
-                    else if (event.data?.type === 'memory')
-                    {
-                        toRoot(event.data, roots);
-                    }
-                    else if (event.data?.type === 'close')
-                    {
-                        clients.delete(port);
-                        port.onmessage = null;
-                        port.close();
-                    }
-                };
-                if (lostWith)
-                {
-                    port.postMessage(lostWith);
-                }
-                break;
-            }
-            // A process gone however it went - one that failed or was lost
-            // never closes its roots - takes them with it: each held its
-            // memory's view and its device's objects for the run.
-            case 'forget':
-            {
-                const client = byClient.get(data.client);
-                byClient.delete(data.client);
-                if (client)
-                {
-                    for (const end of [...client.ends])
-                    {
-                        end();
-                    }
-                    clients.delete(client.port);
-                    client.port.onmessage = null;
-                    client.port.close();
-                }
-                break;
-            }
-            default:
-                break;
-        }
-    };
     return {
+        // Standalone replay calls these in the same thread.
+        open: answers.open,
+        /** @param {any} data */
+        root: data=>takeRoot(data, own),
         /** Lets go of the showing thread's bell: a wait on it holds a node thread alive. */
         close(){
+            clearInterval(frozen);
             const before = shownBy;
             shownBy = null;
             before?.bell.ring();
+        },
+        /** A replay must let a deferred user release the batch before writing again. */
+        pending(){
+            for (const one of receivers.keys())
+            {
+                const held = one.released();
+                if (held)
+                {
+                    return held;
+                }
+            }
+            return null;
         },
         /** The roots open now, over every way in. */
         roots: ()=>rootsOpen,
@@ -1425,12 +1414,14 @@ export function serveGraphics(scope, deps){
          */
         take(){
             let read = 0;
-            for (const [one, end] of [...receivers])
+            // Attaching a root always awaits the device. Only removals can
+            // happen during this synchronous pass, which Map iteration supports.
+            for (const one of receivers.keys())
             {
                 read += one.take();
                 if (one.closed())
                 {
-                    end();
+                    receivers.get(one)?.();
                 }
             }
             return read;

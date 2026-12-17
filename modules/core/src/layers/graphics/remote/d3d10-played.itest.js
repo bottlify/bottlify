@@ -70,7 +70,7 @@ async function run(seed, steps, recorded){
             holdPages: guest.shared.holdPages },
         playedAtOnce(playedDirect3D10(createDirect3D10, { ...deviceRooms(), ...drawing,
             borrower: guest.shared.borrower, writeBack: guest.shared.raw.setBytes }),
-        guest.shared.lent))
+        guest.shared))
         : createDirect3D10({ ...deviceRooms(), ...drawing, guest: guest.storage });
     const pick = random(seed);
     /** @type {any[]} */

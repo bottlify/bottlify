@@ -68,19 +68,36 @@ const callText = call=>JSON.stringify({ op: call.op, size: call.size, layout: ca
  * a quad to draw a texture on.
  *
  * @param {(name: string) => import('../../cache/scratch.js').Scratch} scratches
+ * @param {boolean} [split]
  */
-function deviceWith(scratches){
+function deviceWith(scratches, split = false){
     const gpu = createFakeDevice();
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
     const ram = new Uint8Array(8 << 20);
     let free = RAM_BASE + (1 << 20);
+    const guest = portOver(ram, {}, 4, RAM_BASE);
+    guest.contiguous = (address, length)=>split ? null
+        : ram.subarray(address - RAM_BASE, address - RAM_BASE + length);
+    guest.view = ()=>assert.fail('requested a joined upload');
+    if (split)
+    {
+        guest.foldBytes = (address, length, take, state)=>{
+            const start = address - RAM_BASE;
+            for (let at = 0; at < length; at += 509)
+            {
+                const end = start + Math.min(at + 509, length);
+                state = take(state, at, ram.subarray(start + at, end));
+            }
+            return state;
+        };
+    }
     const d3d = createDirect3D9({
         ...deviceRooms(),
         backend,
         scratches,
-        guest: portOver(ram, {}, 4, RAM_BASE),
+        guest,
         createSampler: descriptor=>({ kind: 'sampler', id: `sampler-${JSON.stringify(descriptor)}`,
             descriptor }),
         allocate: bytes=>{
@@ -140,7 +157,7 @@ async function run(seed, rooms){
         : rooms === 'dirty' ? createScratches((_key, length)=>({
             bytes: new Uint8Array(length + 4096).fill(0xcd).subarray(4096), release: ()=>{} }))
             : null;
-    const { gpu, ram, device } = deviceWith(scratches?.scratch ?? (()=>FRESH));
+    const { gpu, ram, device } = deviceWith(scratches?.scratch ?? (()=>FRESH), rooms === 'dirty');
     /** @type {{ pBits?: number, Pitch?: number }} */
     const locked = {};
     /** @type {{ texture: any, format: number, size: number, levels: number }[]} */

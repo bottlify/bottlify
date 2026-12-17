@@ -22,10 +22,26 @@
  * first-reference and last-reference hooks exist.
  */
 
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+import { GuestSpan } from '../../../system/byte-source.js';
+import { verifyGuestRange } from '../../../system/port.js';
 import {
     D3D11_TWIN, DXGI_ERROR_MORE_DATA, DXGI_ERROR_NOT_FOUND, E_INVALIDARG, E_NOINTERFACE, IID,
-    S_FALSE, S_OK,
+    E_OUTOFMEMORY, S_FALSE, S_OK,
 } from './constants.js';
+
+/** Borrowed only for the SetPrivateData call. The entry owns the final range. */
+export class PrivateInput extends GuestSpan {
+    /**
+     * @param {import('../../../system/port.js').Port} guest @param {number} address
+     * @param {number} size @param {import('../../../system/byte-range.js').ByteRun} run
+     */
+    constructor(guest, address, size, run){
+        super(guest, address, size);
+        verifyGuestRange(guest, address, size);
+        this.run = run;
+    }
+}
 
 /**
  * @typedef {Object} PrivateDataQuery
@@ -56,18 +72,21 @@ import {
 export function createPrivateData(){
     /**
      * @type {Map<string, { data: Uint8Array | null, object: any, isInterface: boolean,
-     *     pointer?: number }>}
+     *     pointer?: number, range?: ByteRange }>}
      */
     const entries = new Map();
 
     /** @param {string} guid */
     const drop = guid=>{
         const held = entries.get(guid);
-        if (held && held.isInterface && held.object)
+        if (!held)
         {
-            held.object.release();
+            return false;
         }
-        return entries.delete(guid);
+        entries.delete(guid);
+        held.range?.dispose();
+        held.object?.release();
+        return true;
     };
 
     return {
@@ -82,7 +101,7 @@ export function createPrivateData(){
         /**
          * @param {string} guid
          * @param {number} size
-         * @param {Uint8Array | null} data
+         * @param {Uint8Array | PrivateInput | null} data
          * @returns {number}
          */
         SetPrivateData(guid, size, data){
@@ -90,10 +109,31 @@ export function createPrivateData(){
             {
                 return drop(guid) ? S_OK : S_FALSE;
             }
-            drop(guid);
-            entries.set(guid, {
-                data: data.slice(0, size), object: null, isInterface: false,
-            });
+            if (data instanceof PrivateInput)
+            {
+                const range = new ByteRange(data.run);
+                try
+                {
+                    range.reserve(size);
+                    data.guest.snapshot(data.address, size, range.bytes);
+                }
+                catch (e){
+                    range.dispose();
+                    if (roomDenied(e))
+                    {
+                        return E_OUTOFMEMORY;
+                    }
+                    throw e;
+                }
+                drop(guid);
+                entries.set(guid, { data: range.bytes, range, object: null, isInterface: false });
+            }
+            else
+            {
+                const bytes = data.slice(0, size);
+                drop(guid);
+                entries.set(guid, { data: bytes, object: null, isInterface: false });
+            }
             return S_OK;
         },
 
@@ -159,6 +199,7 @@ export function createPrivateData(){
  * @property {boolean} [implicit]            Start at zero references.
  * @property {() => void} [onFirstRef]
  * @property {() => void} [onLastRef]
+ * @property {(object: any) => void} [onGone]  No reference and no binding left.
  * @property {(iid: string) => boolean} [also]  Interfaces it has come to answer to since.
  */
 
@@ -263,6 +304,15 @@ export function attachCom(target, options){
     const privateData = createPrivateData();
     const gone = ()=>counter.value === 0 && !(/** @type {any} */ (target).bound > 0);
     const counter = new PlacedCount(options.implicit ? 0 : 1, gone);
+    // A context can hold an object after Release returns zero. A getter
+    // can also give the program a new reference before the last unbind.
+    const unbound = ()=>{
+        if (gone())
+        {
+            privateData.clear();
+            options.onGone?.(target);
+        }
+    };
     if (!options.implicit)
     {
         options.onFirstRef?.();
@@ -292,12 +342,7 @@ export function attachCom(target, options){
             if (now === 0)
             {
                 options.onLastRef?.();
-                // Gone, unless a context still keeps it bound: what it held
-                // as private data goes with it (test_private_data).
-                if (!(/** @type {any} */ (target).bound > 0))
-                {
-                    privateData.clear();
-                }
+                unbound();
             }
             return now;
         },
@@ -367,6 +412,7 @@ export function attachCom(target, options){
         QueryInterface: method(methods.QueryInterface),
         GetParent: method(methods.GetParent),
         refCount: { get: ()=>counter.value, enumerable: true, configurable: true },
+        unbound: { value: unbound, enumerable: false, configurable: true, writable: true },
         // The bridge places it in guest memory (`seam/com.js`, `countCell`).
         counter: { value: counter, enumerable: false, configurable: true, writable: true },
     });

@@ -21,6 +21,7 @@
  */
 
 import { test } from 'node:test';
+import { GuestSpan, sourceFields } from '../internal/guest-span.js';
 import assert from 'node:assert/strict';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { createPublisher } from './com.js';
@@ -621,7 +622,10 @@ test('a strided draw gathers each stream into packed vertices and draws those', 
         assert.deepEqual([0, 1, 2].map(axis=>view.getFloat32(k * 16 + axis * 4, true)), corner);
         assert.equal(view.getUint32(k * 16 + 12, true), 0x0000ff00 + k);
     });
-    assert.deepEqual([...indexBytes], [0, 0, 1, 0, 2, 0, 2, 0, 3, 0, 0, 0]);
+    assert.ok(indexBytes instanceof GuestSpan);
+    const order = sourceFields(indexBytes);
+    assert.deepEqual(Array.from({ length: 6 }, (_, i)=>order.getUint16(i * 2, true)),
+        [0, 1, 2, 2, 3, 0]);
 
     // The same streams unindexed, with a texture coordinate set from a third
     // array: the eight sets follow the specular entry in the structure.
@@ -1159,8 +1163,9 @@ test('with guest memory, a vertex buffer\'s block says its vertices and its lock
     const model = h.publisher.objectAt(device);
     const draw = model.DrawIndexedPrimitiveVB;
     model.DrawIndexedPrimitiveVB = (/** @type {any[]} */ ...args)=>{
-        calls.push(`draw ${[...new Uint16Array(args[4].buffer, args[4].byteOffset, args[5])]}`
-            + ` clipped ${args[6]}`);
+        const order = sourceFields(args[4]);
+        const values = Array.from({ length: args[5] }, (_, i)=>order.getUint16(i * 2, true));
+        calls.push(`draw ${values} clipped ${args[6]}`);
         return draw(...args);
     };
     // What the guest's routines write: a scene, and an indexed draw of a quad

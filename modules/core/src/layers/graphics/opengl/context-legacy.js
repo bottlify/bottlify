@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 /**
  * The compatibility profile's oldest state: the polygon stipple, the pixel
  * maps and pixel transfer, and the evaluators, with 4.5's getters of them
@@ -32,6 +33,7 @@
  *   its getters refuse their target as a context without the subset does.
  */
 
+import { guestFields } from '../../../system/port.js';
 import { GL } from './constants.js';
 import {
     INDEX_MAPS, INDEX_VALUED, LEGACY, MAP_TARGETS, PIXEL_MAPS, TRANSFER_STATE, mapComponents,
@@ -71,22 +73,10 @@ function bitmapLayout(width, height, store){
 }
 
 /**
- * Where a bitmap's pixel lies: its byte and the bit in it.
- *
- * @param {number} x @param {number} y @param {number} stride @param {BitmapStore} store
- * @returns {[number, number]}
- */
-function bitAt(x, y, stride, store){
-    const index = store.skipPixels + x;
-    return [(store.skipRows + y) * stride + (index >> 3),
-        store.lsbFirst ? 1 << (index & 7) : 0x80 >> (index & 7)];
-}
-
-/**
  * A 32 by 32 pattern read as a bitmap: a word a row from the bottom one,
  * bit x its column x.
  *
- * @param {Uint8Array} bytes @param {BitmapStore} store
+ * @param {import('../../../system/port.js').GuestFields} bytes @param {BitmapStore} store
  * @returns {Uint32Array}
  */
 function readPattern(bytes, store){
@@ -95,10 +85,16 @@ function readPattern(bytes, store){
     for (let y = 0; y < 32; y++)
     {
         let word = 0;
+        let byte = 0;
         for (let x = 0; x < 32; x++)
         {
-            const [at, mask] = bitAt(x, y, stride, store);
-            if ((bytes[at] & mask) !== 0)
+            const index = store.skipPixels + x;
+            if (x === 0 || (index & 7) === 0)
+            {
+                byte = bytes.getUint8((store.skipRows + y) * stride + Math.floor(index / 8));
+            }
+            const mask = store.lsbFirst ? 1 << (index & 7) : 0x80 >> (index & 7);
+            if ((byte & mask) !== 0)
             {
                 word |= 1 << x;
             }
@@ -109,20 +105,18 @@ function readPattern(bytes, store){
 }
 
 /**
- * The pattern written over `bytes` as a bitmap, leaving the bits outside it
- * as they were.
+ * One stipple row, preserving the bits on either side of an unaligned pattern.
  *
- * @param {Uint32Array} words @param {Uint8Array} bytes @param {BitmapStore} store
+ * @param {number} word @param {Uint8Array} bytes @param {number} start
+ * @param {BitmapStore} store
  */
-function writePattern(words, bytes, store){
-    const { stride } = bitmapLayout(32, 32, store);
-    for (let y = 0; y < 32; y++)
+function writePatternRow(word, bytes, start, store){
+    for (let x = 0; x < 32; x++)
     {
-        for (let x = 0; x < 32; x++)
-        {
-            const [at, mask] = bitAt(x, y, stride, store);
-            bytes[at] = ((words[y] >>> x) & 1) !== 0 ? bytes[at] | mask : bytes[at] & ~mask;
-        }
+        const bit = (store.skipPixels & 7) + x;
+        const at = start + (bit >> 3);
+        const mask = store.lsbFirst ? 1 << (bit & 7) : 0x80 >> (bit & 7);
+        bytes[at] = ((word >>> x) & 1) !== 0 ? bytes[at] | mask : bytes[at] & ~mask;
     }
 }
 
@@ -284,7 +278,7 @@ export function installLegacyCalls(context, kernel){
      * What a call unpacks from: the bound buffer's bytes or the guest's.
      *
      * @param {number} address @param {number} length
-     * @returns {Uint8Array | null} null when refused or there is nothing to read
+     * @returns {import('../../../system/port.js').GuestFields | null}
      */
     const unpackSource = (address, length)=>{
         const buffer = pixelBuffer(false, address, length);
@@ -295,73 +289,76 @@ export function installLegacyCalls(context, kernel){
         if (buffer)
         {
             // Read where it lies: every caller decodes it before it returns.
-            return buffer.data.subarray(address, address + length);
+            return new DataView(buffer.data.buffer, buffer.data.byteOffset + address, length);
         }
         const memory = kernel.memory();
-        return memory && address !== 0 ? memory.guest.snapshot(address, length) : null;
+        return memory && address !== 0 ? guestFields(memory.guest, address, length) : null;
     };
 
     /**
-     * Where a call packs to: the checks first, so that a refusal writes
-     * nothing; `fill` is handed what lies there now and writes over it.
+     * The full extent counts towards a bounded call or PBO, but guest memory
+     * only needs the four or five bytes actually touched in each row.
      *
-     * @param {number} address @param {number} length
-     * @param {(bytes: Uint8Array) => void} fill
+     * @param {number} address @param {number} length @param {number} stride
+     * @param {BitmapStore} store
      */
-    const packInto = (address, length, fill)=>{
+    const packPattern = (address, length, stride, store)=>{
         const buffer = pixelBuffer(true, address, length);
-        if (buffer === false || length === 0)
+        if (buffer === false)
         {
             return;
         }
+        const start = store.skipRows * stride + Math.floor(store.skipPixels / 8);
         if (buffer)
         {
-            // Packed where it goes: the checks are passed, so writing over the
-            // store's own bytes is the pack.
             const bytes = buffer.data.subarray(address, address + length);
-            fill(bytes);
+            for (let y = 0; y < 32; y++)
+            {
+                writePatternRow(stipple.words[y], bytes, start + y * stride, store);
+            }
             kernel.side.storeIntoBuffer(buffer, address, bytes);
             return;
         }
-        const memory = kernel.memory();
-        if (!memory || address === 0)
+        const guest = kernel.memory()?.guest;
+        if (!guest || address === 0)
         {
             return;
         }
-        const bytes = memory.guest.snapshot(address, length);
-        fill(bytes);
-        memory.guest.setBytes(address, bytes);
-    };
-
-    /**
-     * Writes typed values to guest memory, as a getter of maps answers.
-     *
-     * @param {number} address @param {readonly number[]} values
-     * @param {'f' | 'd' | 'i' | 'ui' | 'us'} type
-     */
-    const writeValues = (address, values, type)=>{
-        const size = type === 'd' ? 8 : type === 'us' ? 2 : 4;
-        packInto(address, values.length * size, bytes=>{
-            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-            values.forEach((value, k)=>{
-                if (type === 'f')
+        const first = address + start;
+        if (stride === 4 && (store.skipPixels & 7) === 0)
+        {
+            writeRecords(guest, first, 128, bytes=>{
+                for (let y = 0; y < 32; y++)
                 {
-                    view.setFloat32(k * size, value, true);
+                    writePatternRow(stipple.words[y], bytes, y * 4, store);
                 }
-                else if (type === 'd')
-                {
-                    view.setFloat64(k * size, value, true);
-                }
-                else if (type === 'us')
-                {
-                    view.setUint16(k * size, value, true);
-                }
-                else
-                {
-                    view.setUint32(k * size, value >>> 0, true);
-                }
-            });
-        });
+            }, 128);
+            return;
+        }
+        const width = (store.skipPixels & 7) === 0 ? 4 : 5;
+        let y = 0;
+        /** @param {Uint8Array} bytes */
+        const fill = bytes=>{
+            writePatternRow(stipple.words[y], bytes, 0, store);
+        };
+        for (; y < 32; y++)
+        {
+            if (width === 5)
+            {
+                const at = first + y * stride;
+                const left = guest.u8(at);
+                const right = guest.u8(at + 4);
+                writeRecords(guest, at, width, bytes=>{
+                    bytes[0] = left;
+                    bytes[4] = right;
+                    fill(bytes);
+                }, width);
+            }
+            else
+            {
+                writeRecords(guest, first + y * stride, width, fill, width);
+            }
+        }
     };
 
     // --- pixel transfer ---
@@ -688,13 +685,13 @@ export function installLegacyCalls(context, kernel){
                 return;
             }
             const store = bitmapStore(true);
-            const { bytes } = bitmapLayout(32, 32, store);
+            const { bytes, stride } = bitmapLayout(32, 32, store);
             if (size !== null && bytes > size)
             {
                 setError(GL.INVALID_OPERATION);
                 return;
             }
-            packInto(address, bytes, into=>writePattern(stipple.words, into, store));
+            packPattern(address, bytes, stride, store);
         },
 
         // --- pixel transfer and the pixel maps ---
@@ -745,12 +742,11 @@ export function installLegacyCalls(context, kernel){
             if (entries === null && valid)
             {
                 const width = type === 'us' ? 2 : 4;
-                const bytes = unpackSource(/** @type {number} */ (source), size * width);
-                if (!bytes)
+                const view = unpackSource(/** @type {number} */ (source), size * width);
+                if (!view)
                 {
                     return;
                 }
-                const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
                 const colour = !INDEX_VALUED.has(map);
                 entries = Array.from({ length: size }, (_, k)=>(type === 'f'
                     ? view.getFloat32(k * 4, true)
@@ -803,7 +799,46 @@ export function installLegacyCalls(context, kernel){
                 setError(GL.INVALID_OPERATION);
                 return;
             }
-            writeValues(address, entries.map(value=>mapEntryAs(map, value, type)), type);
+            const buffer = pixelBuffer(true, address, bytes);
+            if (buffer === false)
+            {
+                return;
+            }
+            const width = type === 'us' ? 2 : 4;
+            /** @param {Uint8Array} chunk @param {number} offset */
+            const fill = (chunk, offset)=>{
+                const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+                for (let at = 0; at < chunk.length; at += width)
+                {
+                    const value = mapEntryAs(map, entries[(offset + at) / width], type);
+                    if (type === 'f')
+                    {
+                        view.setFloat32(at, value, true);
+                    }
+                    else if (type === 'us')
+                    {
+                        view.setUint16(at, value, true);
+                    }
+                    else
+                    {
+                        view.setUint32(at, value >>> 0, true);
+                    }
+                }
+            };
+            if (buffer)
+            {
+                const into = buffer.data.subarray(address, address + bytes);
+                fill(into, 0);
+                kernel.side.storeIntoBuffer(buffer, address, into);
+            }
+            else if (address !== 0)
+            {
+                const guest = kernel.memory()?.guest;
+                if (guest)
+                {
+                    writeRecords(guest, address, bytes, fill, width);
+                }
+            }
         },
 
         // --- the evaluators ---

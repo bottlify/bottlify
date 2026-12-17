@@ -24,6 +24,8 @@
  * reader can act on.
  */
 
+import { sourceFields } from '../internal/guest-span.js';
+
 /** The first word of every SPIR-V module, in the module's own endianness. */
 export const SPIRV_MAGIC = 0x07230203;
 
@@ -134,7 +136,7 @@ export const Op = Object.freeze({
 /**
  * Decodes a module, or explains why it is not one.
  *
- * @param {Uint8Array} bytes
+ * @param {import('../internal/guest-span.js').ByteSource} bytes
  * @returns {{ module: SpirvModule } | { error: string }}
  */
 export function decodeSpirv(bytes){
@@ -142,36 +144,38 @@ export function decodeSpirv(bytes){
     {
         return { error: `${bytes.length} bytes is not a whole number of words with a header` };
     }
-    const words = new Uint32Array(bytes.length / 4);
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    for (let index = 0; index < words.length; index++)
+    const view = sourceFields(bytes);
+    const words = bytes.length / 4;
+    const magic = view.getUint32(0, true);
+    if (magic !== SPIRV_MAGIC)
     {
-        words[index] = view.getUint32(index * 4, true);
-    }
-    if (words[0] !== SPIRV_MAGIC)
-    {
-        return { error: `the magic number is 0x${words[0].toString(16)}, not SPIR-V's` };
+        return { error: `the magic number is 0x${magic.toString(16)}, not SPIR-V's` };
     }
     /** @type {SpirvModule} */
     const module = {
-        version: words[1],
-        generator: words[2],
-        bound: words[3],
+        version: view.getUint32(4, true),
+        generator: view.getUint32(8, true),
+        bound: view.getUint32(12, true),
         capabilities: [],
         entryPoints: [],
         instructions: [],
     };
     let at = 5;
-    while (at < words.length)
+    while (at < words)
     {
-        const length = words[at] >>> 16;
-        const opcode = words[at] & 0xffff;
-        if (length === 0 || at + length > words.length)
+        const first = view.getUint32(at * 4, true);
+        const length = first >>> 16;
+        const opcode = first & 0xffff;
+        if (length === 0 || at + length > words)
         {
-            return { error: `instruction at word ${at} claims ${length} words; ${words.length - at}`
+            return { error: `instruction at word ${at} claims ${length} words; ${words - at}`
                 + ' remain' };
         }
-        const operands = Array.from(words.subarray(at + 1, at + length));
+        const operands = new Array(length - 1);
+        for (let i = 1; i < length; i++)
+        {
+            operands[i - 1] = view.getUint32((at + i) * 4, true);
+        }
         module.instructions.push({ opcode, operands });
         if (opcode === Op.Capability)
         {

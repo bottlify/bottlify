@@ -16,7 +16,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createPublisher } from './com.js';
+import { createCountCells, createPublisher } from './com.js';
+import { attachCom } from '../d3d10/com.js';
+import { createPipelineState } from '../d3d10/pipeline.js';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 
@@ -267,7 +269,8 @@ test('an interface without IUnknown lists its own methods from the first slot', 
  * guest calls them: what the bridge forgets is decided by the code that
  * decides it in a running program.
  */
-function overTheBridge(){
+/** @param {import('./com.js').CountCells} [cells] */
+function overTheBridge(cells){
     /** @type {Map<string, any>} */
     const handlers = new Map();
     let next = 0x2000;
@@ -286,6 +289,7 @@ function overTheBridge(){
     });
     return {
         seam: createPublisher({
+            cells,
             publishInterface: (object, id)=>vtables.publish(object, id),
             unpublishInterface: (object, id)=>vtables.unpublish(object, id),
         }),
@@ -481,3 +485,34 @@ test('what an object that went owes the program is made before its Release is an
         assert.equal(handlers.get(`${IID_ONE}::Release`).handler([other]), 1,
             'with nothing owed, at once');
     });
+
+test('a late unbind returns the guest count cell and every published interface', ()=>{
+    const words = new Uint32Array(4096);
+    const cells = createCountCells({ allocate: ()=>4096,
+        memory: { readU32: at=>words[at / 4], writeU32: (at, n)=>{ words[at / 4] = n; } } });
+    const { seam, call } = overTheBridge(cells);
+    const make = ()=>attachCom({ bound: 0 }, { interfaces: [IID_ONE, IID_TWO] });
+    const object = make();
+    const pipe = createPipelineState({ diverge: assert.fail, keepsBound: true });
+    const one = seam.publish(object, DESCRIPTORS, IID_ONE);
+    const two = seam.publish(object, DESCRIPTORS, IID_TWO);
+    const cell = seam.countCell(object);
+    assert.ok(cell);
+    pipe.methods.IASetInputLayout(object);
+    assert.equal(call(IID_ONE, 'Release', one), 0);
+    assert.equal(seam.objectAt(two), object);
+    assert.equal(call(IID_ONE, 'AddRef', one), 1);
+    pipe.clear();
+    const other = make();
+    const pointer = seam.publish(other, DESCRIPTORS, IID_ONE);
+    assert.notEqual(seam.countCell(other), cell);
+    assert.equal(call(IID_ONE, 'Release', pointer), 0);
+    assert.equal(seam.objectAt(one), object, 'a new reference survived the sweep');
+    pipe.methods.IASetInputLayout(object);
+    assert.equal(call(IID_TWO, 'Release', two), 0);
+    pipe.clear();
+    assert.equal(seam.count(), 0);
+    assert.equal(call(IID_ONE, 'AddRef', one), 0);
+    assert.equal(call(IID_TWO, 'AddRef', two), 0);
+    assert.equal(seam.countCell(make()), cell, 'the last unbind returned the count word');
+});

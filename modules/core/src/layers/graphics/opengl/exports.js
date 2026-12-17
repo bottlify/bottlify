@@ -54,7 +54,7 @@ import { legacyEntryPoints } from './exports-legacy.js';
 import { SYNC } from './context-sync.js';
 import {
     choosePixelFormat, choosePixelFormatsARB, decodePixelFormat, encodePixelFormat,
-    formatAttribute, PIXEL_FORMATS, PIXELFORMATDESCRIPTOR,
+    formatAttribute, PIXEL_FORMATS, PIXELFORMATDESCRIPTOR, readPixelFormatDescriptor,
 } from './pixelformat.js';
 import { createWgl } from './wgl.js';
 import { createPresentQueue, createRaster, PRESENT_INTERVAL_IMMEDIATE } from '../seam/raster.js';
@@ -68,10 +68,11 @@ import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import { DEVICE_RING_BYTES, GL_BLOCK } from '../seam/block.js';
-import { readToTerminator } from '../../win32/common/scan-windows.js';
+import { labelAt } from '../internal/guest-text.js';
 import { toBase64 } from '../../../system/base64.js';
+import { sourceAt } from '../internal/guest-span.js';
 import { wholeAddress } from '../../../system/address.js';
-import { utf8, windows1252 } from '../../../system/text.js';
+import { utf8 } from '../../../system/text.js';
 
 /** A page: the block and the ring each take pages of their own. */
 const RING_PAGE = 4096;
@@ -379,6 +380,43 @@ const TYPES = {
 };
 
 /**
+ * Read each complete component directly. Only the word straddling a
+ * boundary needs the shared eight-byte conversion scratch.
+ *
+ * @param {{ spec: (typeof TYPES)[string], values: number[] }} result
+ * @param {number} offset @param {Uint8Array} part
+ */
+function readComponents(result, offset, part){
+    const { spec, values } = result;
+    const size = spec.bytes;
+    let i = 0;
+    let index = Math.floor(offset / size);
+    if (offset % size)
+    {
+        let byte = offset % size;
+        while (byte < size && i < part.length)
+        {
+            bits.setUint8(byte++, part[i++]);
+        }
+        if (byte === size)
+        {
+            values[index++] = spec.read(bits, 0);
+        }
+    }
+    const view = new DataView(part.buffer, part.byteOffset, part.byteLength);
+    while (i + size <= part.length)
+    {
+        values[index++] = spec.read(view, i);
+        i += size;
+    }
+    for (let byte = 0; i < part.length; i++)
+    {
+        bits.setUint8(byte++, part[i]);
+    }
+    return result;
+}
+
+/**
  * The value an immediate argument of each type carries, read from the words
  * at `at`. A word argument is reinterpreted as the type's width and
  * signedness; a double is two words. An entry point picks its decoder when it
@@ -535,17 +573,26 @@ export function byteRunWidth(type){
  * @returns {number[]}
  */
 export function byteRunNames(bytes, width, count){
-    const names = [];
-    for (let i = 0; i < count; i++)
+    return appendNames({ width, names: [], value: 0 }, 0,
+        bytes.subarray(0, Math.max(0, count) * width)).names;
+}
+
+/**
+ * A display-list name can have its high bytes on the previous page.
+ * @param {{ width: number, names: number[], value: number }} run
+ * @param {number} offset @param {Uint8Array} part
+ */
+function appendNames(run, offset, part){
+    for (let i = 0; i < part.length; i++)
     {
-        let value = 0;
-        for (let k = 0; k < width; k++)
+        run.value = run.value * 256 + part[i];
+        if ((offset + i + 1) % run.width === 0)
         {
-            value = value * 256 + bytes[i * width + k];
+            run.names.push(run.value);
+            run.value = 0;
         }
-        names.push(value);
     }
-    return names;
+    return run;
 }
 
 /**
@@ -829,19 +876,14 @@ export function createOpengl(services){
      * @returns {number[]}
      */
     const readTyped = (type, address, count)=>{
+        const base = wholeAddress(address);
+        const values = /** @type {number[]} */ (new Array(count));
         if (type === 'f' && count > 0)
         {
-            return guest.f32s(wholeAddress(address), count, /** @type {number[]} */ (
-                new Array(count)));
+            return guest.f32s(base, count, values);
         }
         const spec = TYPES[type];
-        const bytes = guest.view(wholeAddress(address), count * spec.bytes);
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        const values = new Array(count);
-        for (let index = 0; index < count; index++)
-        {
-            values[index] = spec.read(view, index * spec.bytes);
-        }
+        guest.foldBytes(base, count * spec.bytes, readComponents, { spec, values });
         return values;
     };
 
@@ -887,16 +929,19 @@ export function createOpengl(services){
     /** Where the `*v` forms below decode their one to four components. */
     const vectorFloats = new Float32Array(4);
     const vectorValues = new Float64Array(4);
-    const vectorBytes = new Uint8Array(32);
-    const vectorView = new DataView(vectorBytes.buffer);
+    /** @type {Record<string, (address: number) => number>} */
+    const scalar = {
+        b: guest.i8, ub: guest.u8, s: guest.i16, us: guest.u16,
+        i: guest.i32, ui: guest.u32, d: guest.f64,
+    };
 
     /**
      * The reader of one type's `*v` form -- `glColor4ubv`, `glVertex3fv` --
      * chosen when the entry point is bound: up to four components decoded
      * into a scratch reused on every call, which the caller consumes before
      * it returns, handing the context scalars rather than the scratch. A
-     * float vector goes through the port's `f32s`; the rest are copied out
-     * of a view into scratch bytes, so no call makes an array of its own.
+     * float vector goes through the port's `f32s`. The rest are read
+     * directly by the scalar accessor chosen once for each form.
      *
      * @param {string} type
      * @returns {(address: number, count: number) => ArrayLike<number>}
@@ -906,19 +951,13 @@ export function createOpengl(services){
         {
             return (address, count)=>guest.f32s(wholeAddress(address), count, vectorFloats);
         }
-        const spec = TYPES[type];
+        const read = scalar[type];
+        const stride = TYPES[type].bytes;
         return (address, count)=>{
-            const bytes = guest.view(wholeAddress(address), count * spec.bytes);
-            if (bytes.length < count * spec.bytes)
-            {
-                // Short of what was asked -- a memory already given back --
-                // fails as the view over it always has.
-                return readTyped(type, address, count);
-            }
-            vectorBytes.set(bytes);
+            const base = wholeAddress(address);
             for (let index = 0; index < count; index++)
             {
-                vectorValues[index] = spec.read(vectorView, index * spec.bytes);
+                vectorValues[index] = read(base + index * stride);
             }
             return vectorValues;
         };
@@ -930,8 +969,7 @@ export function createOpengl(services){
      *
      * @param {number} address @returns {string}
      */
-    const readName = address=>utf8.decode(
-        readToTerminator(guest, address, 1, 256).bytes);
+    const readName = address=>labelAt(guest, address, 256);
 
     /**
      * Writes a typed query's answer where the caller asked for it. A query the
@@ -1944,7 +1982,7 @@ export function createOpengl(services){
             const all = context.glAreTexturesResident(names);
             if (all === GL.TRUE && (out >>> 0) !== 0)
             {
-                guest.setBytes(wholeAddress(out), new Uint8Array(names.length).fill(1));
+                guest.fill(wholeAddress(out), 1, names.length);
             }
             return all;
         }),
@@ -2005,8 +2043,9 @@ export function createOpengl(services){
                 {
                     return;
                 }
-                context.glCallLists(count | 0, byteRunNames(
-                    guest.view(wholeAddress(lists), (count | 0) * width), width, count | 0));
+                const run = guest.foldBytes(wholeAddress(lists), Math.max(0, count | 0) * width,
+                    appendNames, { width, names: [], value: 0 });
+                context.glCallLists(count | 0, run.names);
                 return;
             }
             context.glCallLists(count | 0, readTyped(letter, lists, Math.max(0, count | 0)));
@@ -2022,7 +2061,7 @@ export function createOpengl(services){
         glEnd: ()=>answer(current()?.glEnd()),
         glEdgeFlag: ([flag])=>answer(current()?.glEdgeFlag(asBoolean(flag))),
         glEdgeFlagv: ([address])=>
-            answer(current()?.glEdgeFlag(guest.view(wholeAddress(address), 1)[0])),
+            answer(current()?.glEdgeFlag(guest.u8(wholeAddress(address)))),
         glFogCoordfEXT: ([coord])=>answer(current()?.glFogCoordfEXT(asFloat(coord))),
         glFogCoordfvEXT: ([address])=>
             answer(current()?.glFogCoordfEXT(readTyped('f', address, 1)[0])),
@@ -2184,8 +2223,8 @@ export function createOpengl(services){
             const unpack = unpackState(context);
             const needed = imageBytes(width | 0, height | 0, format >>> 0, type >>> 0, unpack);
             const texels = needed > 0 && (pixels >>> 0) !== 0
-                ? unpackImage(guest.view(wholeAddress(pixels), needed), width | 0, height | 0,
-                    format >>> 0, type >>> 0, unpack)
+                ? unpackImage(sourceAt(guest, wholeAddress(pixels), needed), width | 0,
+                    height | 0, format >>> 0, type >>> 0, unpack)
                 : null;
             context.glDrawPixels(width | 0, height | 0, format >>> 0, type >>> 0, texels);
         }),
@@ -2199,22 +2238,13 @@ export function createOpengl(services){
         current, call, answer, readTyped, writeQuery,
         guest,
         readName,
-        readText: address=>{
-            const bytes = readToTerminator(guest, address, 1, SOURCE_LIMIT).bytes;
-            let text = '';
-            for (let at = 0; at < bytes.length; at += 0x8000)
-            {
-                text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-            }
-            return text;
-        },
+        readText: address=>labelAt(guest, address, SOURCE_LIMIT, 'latin1'),
     }));
     Object.assign(implemented, legacyEntryPoints({ current, answer, readTyped }));
     const debug = debugEntryPoints({
         current, call, answer, readTyped,
         guest,
-        readText: address=>windows1252.decode(
-            readToTerminator(guest, address, 1, SOURCE_LIMIT).bytes),
+        readText: address=>labelAt(guest, address, SOURCE_LIMIT, 'windows-1252'),
         callGuest: services.callGuest,
         allocate: services.scratch?.allocate,
         free: services.scratch?.free,
@@ -2537,7 +2567,7 @@ export function createOpengl(services){
 
     /** @param {number} address @returns {import('./pixelformat.js').PixelFormat} */
     function readDescriptor(address){
-        return decodePixelFormat(guest.view(wholeAddress(address), PIXELFORMATDESCRIPTOR.SIZE));
+        return readPixelFormatDescriptor(guest, wholeAddress(address));
     }
 
     /**
@@ -2692,7 +2722,7 @@ export function createOpengl(services){
         pixelFormat: {
             size: ()=>PIXELFORMATDESCRIPTOR.SIZE,
             count: ()=>PIXEL_FORMATS.length,
-            /** @param {Uint8Array} bytes */
+            /** @param {import('./pixelformat.js').PixelFormatInput} bytes */
             choose: bytes=>choosePixelFormat(decodePixelFormat(bytes)),
             /** @param {number} index @param {number} bytes */
             describe: (index, bytes)=>{

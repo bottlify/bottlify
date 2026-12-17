@@ -51,7 +51,7 @@ export function installSpirvCalls(context, kernel){
         /**
          * @param {readonly number[]} shaders @param {number} format
          * @param {number} length  the binary's bytes
-         * @param {Uint8Array | null} [binary]  the bytes, for a format that reads them
+         * @param {import('../internal/guest-span.js').ByteSource | null} [binary]
          */
         glShaderBinary(shaders, format, length, binary = null){
             if (format !== GL.SHADER_BINARY_FORMAT_SPIR_V)

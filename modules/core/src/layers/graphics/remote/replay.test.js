@@ -5,21 +5,25 @@
  */
 
 import { test } from 'node:test';
+import { GuestSpan } from '../internal/guest-span.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { loopbackDirect3D } from './loopback.js';
 import { SWEEP_SLICE, createPlayer } from './replay.js';
-import { OP, SECTION, WAIT, createWriter } from './wire.js';
+import { OP, SECTION, WAIT, createReader } from './wire.js';
 import { answeredByRenderer, playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { createReceiver, createSender } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { carriedTo, nothingWrittenBack } from './ring-fixtures.js';
+import { writerOverRing } from './wire.fixture.js';
 import { sharedGuest } from './lending.fixture.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK } from '../d3d9/constants.js';
-import { D3DCLEAR, D3DFMT_INDEX, D3DPT, D3DRS, D3DTS } from '../d3d8/constants.js';
+import { D3DCLEAR, D3DFMT_INDEX, D3DPT, D3DRS, D3DSBT, D3DTS } from '../d3d8/constants.js';
 import { D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { commandSlot } from '../d3d9/commands.js';
+import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { createReferenceCount } from '../d3d9/resources.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
@@ -71,6 +75,19 @@ function toy(sides){
             fills: /** @type {(() => void)[]} */ ([]) };
         sides.push(side);
         return {
+            /** @param {GuestSpan | Uint8Array} shader @param {{ thing?: any }} out */
+            CreateVertexShader(shader, out){
+                const bytes = shader instanceof GuestSpan
+                    ? shader.guest.u32(shader.address) : new DataView(shader.buffer,
+                        shader.byteOffset, shader.length).getUint32(0, true);
+                out.thing = {
+                    Touch(){
+                        side.seen.push(bytes);
+                        return D3D_OK;
+                    },
+                };
+                return D3D_OK;
+            },
             /** @param {{ thing?: any }} out */
             CreateThing(out){
                 const base = services.allocate(16);
@@ -255,10 +272,18 @@ async function toyAcross(){
     const { sender, pump } = carriedTo(reading, { later: ()=>{}, held: true,
         lending: shared.lent,
         on: { failed: message=>said.push({ type: 'failed', message }) } });
+    let views = 0;
     const root = recordedDirect3D(toy(sides), { ...deviceRooms(), ...services,
+        guest: { ...services.guest,
+            /** @param {number} address @param {number} length */
+            view(address, length){
+                views++;
+                return services.guest.view(address, length);
+            },
+        },
         holdPages: shared.holdPages }, sender);
     return {
-        root, ram: programRam(shared), sender, said, swept,
+        root, ram: programRam(shared), sender, said, swept, views: ()=>views,
         played: sides.find(side=>side.played),
         /** The played side plays what was sent. */
         play(){
@@ -282,8 +307,14 @@ test('a lend made ahead of the call that reads it is only noted: nothing of the 
     const unbegun = ()=>assert.fail('begun before a read reached it');
     const player = createPlayer({ root, lend: { take: unbegun, inPlace: unbegun,
         ahead: (slot, address, length)=>void ahead.push([slot, address, length]) } });
-    player.play(/** @type {any} */ ({ op: OP.LENT, lentCount: 1,
-        lent: Float64Array.of(0x100, 4, 3) }));
+    const writer = writerOverRing();
+    writer.u8(OP.LENT);
+    writer.u32(1);
+    writer.address(0x100);
+    writer.u32(4);
+    writer.whole(3);
+    const { buffer, length } = writer.give();
+    createReader({ ref: unbegun, service: unbegun }).read(buffer, player.play, length);
     assert.deepEqual(ahead, [[3, 0x100, 4]]);
 });
 
@@ -315,7 +346,7 @@ test('bytes lent to the played side are what the program wrote before the unlock
 
 test('the bytes lent to the played side are counted by what lent them: an unlock, what the device'
     + ' wrote in guest memory', async()=>{
-    const { root, ram, sender, play } = await toyAcross();
+    const { root, ram, sender, play, views } = await toyAcross();
     /** @type {{ thing?: any }} */
     const out = {};
     root.CreateThing(out);
@@ -335,6 +366,7 @@ test('the bytes lent to the played side are counted by what lent them: an unlock
     play();
     // Two unlocks of 16 bytes each, and the four bytes the copy wrote.
     assert.deepEqual(sender.lentBy(), { unlocked: 32, writes: 4 });
+    assert.equal(views(), 0, 'lending an address and length needs no view of the bytes');
 });
 
 test('a played object the program no longer counts is not held by the player', async()=>{
@@ -478,6 +510,142 @@ test('the bytes of the batches are counted by the method whose record they are',
     const unlock = /** @type {any} */ (sender.methodBytes().find(entry=>entry.name === 'Unlock'));
     assert.ok(unlock.bytes < 3 * 64,
         `its records hold where the bytes lie, not them: ${unlock.bytes}`);
+});
+
+test('a draw lends a texture named twice and also bound once, leaving the others pending',
+    async()=>{
+        const { d3d, sender } = await carried(services=>{
+            /** @type {any[]} */
+            const boundTextures = [];
+            return {
+                boundTextures,
+                appliesStateBlocks: D3D8_COMMANDS.appliesBlocks,
+                commands: ()=>1,
+                /** @param {{ texture?: any }} out */
+                CreateTexture(out){
+                    const base = services.allocate(16);
+                    out.texture = {
+                        /** @param {{ pBits?: number }} locked */
+                        LockRect(locked){
+                            locked.pBits = base;
+                            return D3D_OK;
+                        },
+                        UnlockRect: ()=>D3D_OK,
+                        release: ()=>0,
+                    };
+                    return D3D_OK;
+                },
+                /** @param {any} texture */
+                SetTexture(texture){
+                    boundTextures[0] = texture;
+                    return D3D_OK;
+                },
+                Draw: ()=>D3D_OK,
+            };
+        });
+        const make = ()=>{
+            /** @type {{ texture?: any }} */
+            const out = {};
+            d3d.CreateTexture(out);
+            out.texture.LockRect({}, null, 0);
+            out.texture.UnlockRect();
+            return out.texture;
+        };
+        const first = make();
+        const second = make();
+        d3d.SetTexture(first);
+        d3d.Draw([first, first]);
+        assert.equal(sender.lentBy().unlocked, 16);
+        d3d.Draw([]);
+        assert.equal(sender.lentBy().unlocked, 16);
+        d3d.SetTexture(second);
+        d3d.Draw([]);
+        assert.equal(sender.lentBy().unlocked, 32);
+
+        // A D3D8 block can bind a third texture by token alone. The upload
+        // must precede the run even if a command straddles physical frames.
+        make();
+        const guest = portOver(new Uint8Array(0x2000));
+        guest.contiguous = ()=>null;
+        guest.set32(0xffe, D3D8_COMMANDS.commandSlot('ApplyStateBlock'));
+        guest.set32(0x1002, 12);
+        guest.set32(0x1006, 7);
+        const run = new GuestSpan(guest, 0xffe, 12);
+        assert.equal(d3d.commands(run), 1);
+        assert.equal(sender.lentBy().unlocked, 48);
+    });
+
+test('a pending lock keeps its widest extent before and after a second address', async()=>{
+    const { d3d, sender } = await carried(services=>{
+        let base = 0;
+        return {
+            SetStorage(){
+                base = services.allocate(64);
+                return D3D_OK;
+            },
+            /** @param {{ pBits?: number, Pitch?: number }} out @param {number} offset */
+            LockRect(out, offset){
+                out.pBits = base + offset;
+                out.Pitch = 4;
+                return D3D_OK;
+            },
+            UnlockRect: ()=>D3D_OK,
+            Draw: ()=>D3D_OK,
+        };
+    });
+    d3d.SetStorage();
+    /** @param {number} at @param {number} rows */
+    const write = (at, rows)=>{
+        d3d.LockRect({}, at, { top: 0, bottom: rows }, 0);
+        d3d.UnlockRect();
+    };
+    write(0, 3);
+    write(0, 1);
+    write(32, 2);
+    write(32, 3);
+    write(0, 2);
+    d3d.Draw();
+    assert.equal(sender.lentBy().unlocked, 24);
+    write(32, 1);
+    d3d.Draw();
+    assert.equal(sender.lentBy().unlocked, 28);
+});
+
+test('reusing a freed block does not lend old unlocks at its base or inside it', async()=>{
+    const base = RAM_BASE + 0x100;
+    const { d3d, sender } = await carried(services=>{
+        let storage = 0;
+        return {
+            SetStorage(){
+                if (storage)
+                {
+                    services.free?.(storage);
+                }
+                storage = services.allocate(16);
+                return D3D_OK;
+            },
+            /** @param {{ pBits?: number }} out @param {number} offset */
+            LockRect(out, offset){
+                out.pBits = storage + offset;
+                return D3D_OK;
+            },
+            UnlockRect: ()=>D3D_OK,
+            Draw: ()=>D3D_OK,
+        };
+    }, { services: { allocate: ()=>base } });
+    d3d.SetStorage();
+    for (const offset of [0, 4, 8])
+    {
+        d3d.LockRect({}, offset, 0);
+        d3d.UnlockRect();
+    }
+    d3d.SetStorage();
+    d3d.Draw();
+    assert.equal(sender.lentBy().unlocked ?? 0, 0);
+    d3d.LockRect({}, 4, 0);
+    d3d.UnlockRect();
+    d3d.Draw();
+    assert.equal(sender.lentBy().unlocked, 12, 'only a new unlock lends the reused bytes');
 });
 
 test('a lend the played side read before the program locks again is not stashed', async()=>{
@@ -848,8 +1016,8 @@ test('frames played from a record ask of the GPU what the device itself asked', 
  * @param {any} services @param {Awaited<ReturnType<typeof sharedGuest>>} shared
  */
 function acrossRings(services, shared){
-    const rings = { calls: createRingMemory({ capacity: CALLS_BYTES }),
-        replies: createRingMemory({ capacity: REPLIES_BYTES }) };
+    const rings = { calls: createRingMemory({ capacity: CALLS_BYTES, align: 8 }),
+        replies: createRingMemory({ capacity: REPLIES_BYTES, align: 8 }) };
     /** @type {ReturnType<typeof createReceiver> | null} */
     let receiver = null;
     const played = playedDirect3D(createDirect3D9, { ...deviceRooms(), ...services,
@@ -965,6 +1133,31 @@ test('objects are numbered alike when the recording has a diagnostic the played 
         }
     });
 
+test('the recorder visits D3D8 blocks locally and returns the recorded target', async()=>{
+    const { d3d, sender } = await carried(createDirect3D8);
+    /** @type {{ device?: any }} */
+    const out = {};
+    assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+        backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out),
+    D3D_OK);
+    const device = out.device;
+    /** @type {{ handle?: number }} */
+    const block = {};
+    assert.equal(device.CreateStateBlock(D3DSBT.ALL, block), D3D_OK);
+    /** @type {{ surface?: any }} */
+    const target = {};
+    assert.equal(device.GetRenderTarget(target), D3D_OK);
+    const before = sender.sent().bytes;
+    const state = device.ringState();
+    /** @type {number[]} */
+    const tokens = [];
+    state.visitStateBlocks((/** @type {number} */ token)=>tokens.push(token));
+    assert.deepEqual(tokens, [block.handle]);
+    assert.ok(target.surface);
+    assert.equal(state.targets[0], target.surface);
+    assert.equal(sender.sent().bytes, before);
+});
+
 test('a getter of plain state answers on the program\'s side and sends nothing', async()=>{
     // The shadow block reads states back after a state block is applied, a
     // getter a state: each was recorded and played for an answer the recording
@@ -997,6 +1190,46 @@ test('a getter of plain state answers on the program\'s side and sends nothing',
     assert.equal(device.SetRenderState(D3DRS.LIGHTING, 1), D3D_OK);
     assert.ok(sentBytes() > before, 'a set still is');
 });
+
+test('recorded D3D9 gamma and palette calls carry the guest bytes to the played device',
+    async()=>{
+        /** @type {any[]} */
+        const devices = [];
+        const { d3d, sender } = await carried(createDirect3D9, { played: services=>{
+            const root = createDirect3D9({ ...deviceRooms(), ...services });
+            const create = root.CreateDevice.bind(root);
+            /** @param {any} parameters @param {{ device?: any }} out @param {any[]} rest */
+            root.CreateDevice = (parameters, out, ...rest)=>{
+                const hr = create(parameters, out, ...rest);
+                devices.push(out.device);
+                return hr;
+            };
+            return root;
+        } });
+        /** @type {{ device?: any }} */
+        const out = {};
+        assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+            backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out),
+        D3D_OK);
+        const bytes = new Uint8Array(0x3000);
+        const palette = Uint8Array.from({ length: 1024 }, (_, i)=>i % 4 === 3 ? 255 : i);
+        const ramp = Uint16Array.from({ length: 768 }, (_, i)=>i * 79);
+        bytes.set(palette, 0xfed);
+        bytes.set(new Uint8Array(ramp.buffer), 0x1fff);
+        const guest = portOver(bytes);
+        assert.equal(out.device.SetPaletteEntries(7, new GuestSpan(guest, 0xfed, 1024)), D3D_OK);
+        out.device.SetGammaRamp(new GuestSpan(guest, 0x1fff, 1536));
+        bytes.fill(0);
+        sender.flush();
+        /** @type {any} */
+        const read = {};
+        assert.equal(devices[0].GetPaletteEntries(7, read), D3D_OK);
+        assert.deepEqual(read.entries, palette);
+        devices[0].GetGammaRamp(read);
+        assert.deepEqual(read.ramp.red, ramp.subarray(0, 256));
+        assert.deepEqual(read.ramp.green, ramp.subarray(256, 512));
+        assert.deepEqual(read.ramp.blue, ramp.subarray(512));
+    });
 
 test('a run of the command ring is one call recorded, and the played device makes every call in it',
     async()=>{
@@ -1329,7 +1562,7 @@ test('a played call takes the recorded call\'s addresses and its services\' answ
     const unlent = ()=>assert.fail('no call here reads guest memory');
     player = createPlayer({ root,
         lend: { ahead: unlent, take: unlent, inPlace: unlent } });
-    const writer = createWriter();
+    const writer = writerOverRing();
     /** @param {number} count @param {number[]} allocs @param {any[]} replies */
     const make = (count, allocs, replies)=>{
         writer.u8(OP.CALL);
@@ -1364,4 +1597,61 @@ test('a played call takes the recorded call\'s addresses and its services\' answ
     assert.throws(()=>make(2, [0x3000], []), /allocated more than the recorded one in Make/);
     assert.throws(()=>make(1, [0x4000, 0x5000, 0x6000], []),
         /Make allocated less on the played device: it answered 0x0, 2 of the recording's objects/);
+});
+
+test('shader creation binds the output, never the port inside a guest span', async()=>{
+    const { root, played } = await toyLoop();
+    const memory = new Uint8Array(0x2000);
+    const port = portOver(memory);
+    const span = new GuestSpan(port, 0xffe, 4);
+    for (const word of [0x43425844, 0x12345678])
+    {
+        port.set32(span.address, word);
+        /** @type {{ thing?: any }} */
+        const out = {};
+        assert.equal(root.CreateVertexShader(span, out), D3D_OK);
+        assert.equal(out.thing.Touch(), D3D_OK);
+        assert.equal(played.seen.at(-1), word);
+        assert.ok(span.guest === port);
+    }
+});
+
+test('recorded indexed UP draws own both source arrays by the time the guest returns', async()=>{
+    /** @type {Uint8Array[]} */
+    const seen = [];
+    const { d3d, sender } = await carried(createDirect3D9, { played: services=>{
+        const root = createDirect3D9({ ...deviceRooms(), ...services });
+        const create = root.CreateDevice.bind(root);
+        /** @param {any} parameters @param {{ device?: any }} out @param {any[]} rest */
+        root.CreateDevice = (parameters, out, ...rest)=>{
+            const hr = create(parameters, out, ...rest);
+            const draw = out.device.DrawIndexedPrimitiveUP.bind(out.device);
+            out.device.DrawIndexedPrimitiveUP = (/** @type {any[]} */ ...args)=>{
+                seen.push(Uint8Array.from(args[4]), Uint8Array.from(args[6]));
+                return draw(...args);
+            };
+            return hr;
+        };
+        return root;
+    } });
+    /** @type {{ device?: any }} */
+    const out = {};
+    assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+        backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out),
+    D3D_OK);
+    const memory = new Uint8Array(0x3100);
+    const guest = portOver(memory);
+    const indices = Uint8Array.of(0, 0, 2, 0, 1, 0);
+    const vertices = Uint8Array.from({ length: 36 }, (_, i)=>i + 1);
+    memory.set(indices, 0xfff);
+    memory.set(vertices, 0x1ffd);
+    assert.equal(out.device.BeginScene(), D3D_OK);
+    assert.equal(out.device.SetFVF(FVF.XYZ), D3D_OK);
+    assert.equal(out.device.DrawIndexedPrimitiveUP(D3DPT.TRIANGLELIST, 0, 3, 1,
+        new GuestSpan(guest, 0xfff, indices.length), D3DFMT_INDEX.INDEX16,
+        new GuestSpan(guest, 0x1ffd, vertices.length), 12), D3D_OK);
+    memory.fill(0);
+    assert.equal(out.device.EndScene(), D3D_OK);
+    sender.flush();
+    assert.deepEqual(seen, [indices, vertices]);
 });

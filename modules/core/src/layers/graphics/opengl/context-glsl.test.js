@@ -253,11 +253,20 @@ test('a linked program\'s uniform values lie in the run\'s memory, its defaults 
     assert.deepEqual(gl.glGetProgramiv(prog, GL.LINK_STATUS), [1], gl.glGetProgramInfoLog(prog));
     gl.glUseProgram(prog);
     const executable = gl.side.glslExecutable();
-    assert.equal(executable.store.buffer, roomy.keeper.shared.memory.buffer,
-        'the store is held in the run\'s cache, not a buffer of its own');
+    // Growing shared WebAssembly memory gives a new buffer object. Prove
+    // both views still name the same bytes without formatting the whole arena.
+    const { store } = executable;
+    const live = new Uint8Array(roomy.keeper.shared.memory.buffer, store.byteOffset, store.length);
+    assert.ok(live.buffer instanceof SharedArrayBuffer);
+    assert.ok(store.buffer instanceof SharedArrayBuffer);
+    const first = live[0];
+    live[0] ^= 0xff;
+    assert.equal(store[0], first ^ 0xff);
+    store[0] = first;
+    assert.equal(live[0], first);
     for (const view of [executable.floats, executable.ints, executable.words])
     {
-        assert.equal(view.buffer, executable.store.buffer);
+        assert.ok(view.buffer === executable.store.buffer);
         assert.equal(view.byteOffset, executable.store.byteOffset, 'one store, three views');
     }
     const at = (/** @type {string} */ name)=>gl.glGetUniformLocation(prog, name);

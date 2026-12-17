@@ -15,7 +15,23 @@
  */
 
 import { createReceiver, createSender } from './channel.js';
-import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
+import { CALLS_BYTES, REPLIES_BYTES, RING_ALIGN, createRingMemory } from './ring.js';
+import { createDoorbell } from '@bottlify/cellar';
+
+/**
+ * A root's two rings in buffers of their own, their bells laid as `placeRings` lays them:
+ * one doorbell rung as room is freed in the ring of calls and as a record is written back.
+ * A test driving both sides in one thread waits for room in the ring back too, served by
+ * reading it: rung as its room is freed as well.
+ *
+ * @param {{ calls?: number, replies?: number }} [capacity]
+ */
+export function ownRings({ calls = CALLS_BYTES, replies = REPLIES_BYTES } = {}){
+    const bell = createDoorbell();
+    return { calls: createRingMemory({ capacity: calls, align: RING_ALIGN, roomBell: bell }),
+        replies: createRingMemory({ capacity: replies, align: RING_ALIGN, bell,
+            roomBell: bell }) };
+}
 
 /**
  * A played root's write-back for a test that reads nothing back: anything the
@@ -41,9 +57,11 @@ export const nothingWrittenBack = (address, bytes)=>{
 export function carriedTo(played, options = {}){
     const { calls = CALLS_BYTES, replies = REPLIES_BYTES, receiver: receiverOptions = {},
         held = false, served = false, ...senderOptions } = options;
-    const rings = { calls: createRingMemory({ capacity: calls }),
-        replies: createRingMemory({ capacity: replies }) };
-    const receiver = createReceiver({ played, rings, serve: false, ...receiverOptions });
+    const rings = ownRings({ calls, replies });
+    // One thread: a side waiting for room reads the other's records itself.
+    const receiver = createReceiver({ played, rings, serve: false, whileFull: ()=>{
+        sender.take();
+    }, ...receiverOptions });
     /** Plays what was sent and reads what was said back, until neither side has more. */
     const pump = ()=>{
         for (;;)
@@ -56,7 +74,7 @@ export function carriedTo(played, options = {}){
         }
     };
     const after = held ? ()=>{} : pump;
-    const sender = createSender({ rings, serve: served,
+    const sender = createSender({ rings, serve: served, whileFull: pump,
         later: send=>{
             send();
             after();

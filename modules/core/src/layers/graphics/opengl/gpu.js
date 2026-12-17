@@ -44,7 +44,8 @@
  */
 
 import { GL, VIEWPORT_COUNT } from './constants.js';
-import { fnv1a } from '../../../system/hash.js';
+import { GuestSpan, putBytes, putRows, sourceFields } from '../internal/guest-span.js';
+import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
 import { ValueMap } from '../../../system/value-key.js';
 import { createBufferReads } from './buffer-reads.js';
 import { IDENTITY, invert, multiply, transpose } from './matrix.js';
@@ -54,7 +55,7 @@ import {
     createTextureObject, isTextureComplete, levelKey, swizzleCode, unionRect,
 } from './objects.js';
 import { dxt1ToAstc, dxt1Transcodes } from '../webgpu/internal/astc.js';
-import { depthWriteWords } from '../webgpu/internal/depth.js';
+import { depthWriteBuffer } from '../webgpu/internal/depth.js';
 import { SIZED_FORMATS, TEX, gpuStorageOf, sizedFormatOf } from './formats.js';
 import { blankStorage, depthSlice, deviceBytes } from './texture-levels.js';
 import { decodeS3tc } from './texture.js';
@@ -62,7 +63,7 @@ import { rootKeyOf } from './texture-views.js';
 import {
     CANONICAL_LAYOUT, clientReads, drawsGeometryInput, expandIndices, geometryOrder,
     indicesAsTheyLie, instanceElements, isList, lastProvoking, lockedFor, packVertices, planLayout,
-    scanIndices, topologyOf, vertexRange,
+    indexBounds, scanIndices, topologyOf, vertexRange,
 } from './gpu-layout.js';
 import { createGlGeometry } from './gpu-geometry.js';
 import { TESS_DRAW_ENTRIES, createGlTessellation } from './gpu-tessellation.js';
@@ -351,17 +352,24 @@ const CHECK_BLOCK = 16;
  *     expected: Uint32Array }} CheckedRange
  */
 
+/** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
+
+/** @param {number} hash @param {number} offset @param {Uint8Array} part */
+const foldHash = (hash, offset, part)=>fnv1a(part, hash);
+
 /**
  * The hash of each `CHECK_BLOCK` bytes of a range.
  *
- * @param {Uint8Array} bytes
+ * @param {ByteSource} bytes
  */
 export const blockHashes = bytes=>{
     const hashes = new Uint32Array(Math.ceil(bytes.length / CHECK_BLOCK));
     for (let block = 0; block < hashes.length; block++)
     {
         const from = block * CHECK_BLOCK;
-        hashes[block] = fnv1a(bytes.subarray(from, from + CHECK_BLOCK));
+        const part = bytes.subarray(from, from + CHECK_BLOCK);
+        hashes[block] = part instanceof GuestSpan
+            ? part.guest.foldBytes(part.address, part.length, foldHash, FNV_OFFSET) : fnv1a(part);
     }
     return hashes;
 };
@@ -511,12 +519,12 @@ function describeCensus(texture){
  * @property {number} mode
  * @property {number} first
  * @property {number} count
- * @property {{ bytes: Uint8Array | null, type: number,
+ * @property {{ bytes: ByteSource | null, type: number,
  *              buffer: import('./objects.js').BufferObject | null, offset: number,
  *              length?: number } | null} indices
  *     `bytes` null: client indices taken through `keep` at `offset`, `length` bytes
  * @property {readonly import('./gpu-layout.js').ArrayRequest[]} arrays
- * @property {(address: number, length: number) => Uint8Array} read   client memory
+ * @property {(address: number, length: number) => ByteSource} read   client memory
  * @property {import('./kept-ranges.js').Keep | null} [keep]  client ranges the
  *     side that draws keeps (`kept-ranges.js`); null where it reads them each draw
  * @property {(name: number) => import('./objects.js').BufferObject | undefined} bufferObject
@@ -1231,32 +1239,54 @@ export function createGpuRenderer(services){
         let buffer = backend.createDynamicBuffer({ size, usage, label, keep: false });
         let cursor = 0;
         let fresh = true;
+        /**
+         * @param {number} length @param {ByteSource | ((bytes: Uint8Array) => void)} input
+         * @returns {{ gpu: any, offset: number }}
+         */
+        const put = (length, input)=>{
+            const aligned = Math.ceil(length / align) * align;
+            if (aligned > buffer.size)
+            {
+                backend.releaseDynamicBuffer?.(buffer);
+                buffer = backend.createDynamicBuffer({ size: aligned * 2, usage, label,
+                    keep: false });
+                cursor = 0;
+                fresh = true;
+            }
+            if (cursor + aligned > buffer.size)
+            {
+                cursor = 0;
+            }
+            const lock = buffer.lock(cursor, length,
+                cursor === 0 && !fresh ? backend.LockFlags.DISCARD : backend.LockFlags.NOOVERWRITE);
+            fresh = false;
+            try
+            {
+                if (typeof input === 'function')
+                {
+                    input(lock.data);
+                }
+                else
+                {
+                    putBytes(lock.data, 0, input);
+                }
+            }
+            catch (e){
+                buffer.unlock(lock, 0, 0);
+                throw e;
+            }
+            buffer.unlock(lock);
+            const offset = cursor;
+            cursor += aligned;
+            return { gpu: buffer.gpu, offset };
+        };
         return {
-            /** @param {ArrayBufferView} view @returns {{ gpu: any, offset: number }} */
+            put,
+            /** @param {ArrayBufferView | GuestSpan} view */
             write(view){
-                const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-                const aligned = Math.ceil(bytes.byteLength / align) * align;
-                if (aligned > buffer.size)
-                {
-                    backend.releaseDynamicBuffer?.(buffer);
-                    buffer = backend.createDynamicBuffer({ size: aligned * 2, usage, label,
-                        keep: false });
-                    cursor = 0;
-                    fresh = true;
-                }
-                if (cursor + aligned > buffer.size)
-                {
-                    cursor = 0;
-                }
-                const lock = buffer.lock(cursor, bytes.byteLength,
-                    cursor === 0 && !fresh ? backend.LockFlags.DISCARD
-                        : backend.LockFlags.NOOVERWRITE);
-                fresh = false;
-                lock.data.set(bytes);
-                buffer.unlock(lock);
-                const offset = cursor;
-                cursor += aligned;
-                return { gpu: buffer.gpu, offset };
+                const bytes = view instanceof GuestSpan || view instanceof Uint8Array
+                    ? view : new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+                return put(bytes.length, bytes);
             },
         };
     };
@@ -1586,47 +1616,66 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * The bytes of one rectangle of a level's decoded texels, packed with no
-     * gap between rows -- what an upload of just that rectangle needs, since
-     * the level itself is a full-width buffer.
+     * A command that must keep its place among draws writes the rows into
+     * the frame's reservation before the program can change them. Immediate
+     * writes hand whole rows to the queue directly. Only a narrow rectangle
+     * or a blank image needs packing for a direct write.
      *
-     * @param {import('./objects.js').TextureLevel} image
-     * @param {Uint8Array | null | undefined} texels  the level's, read once: a compressed
-     *     level on a device decodes at each read, and a level waiting in the store is read
-     *     there in place
-     * @param {import('./objects.js').DirtyRect} rect
-     * @param {boolean} own  bytes of their own, never a view of the level
-     * @returns {Uint8Array}
+     * @param {Recording} recording
+     * @param {boolean} ordered @param {any} request
+     * @param {Uint8Array | null | undefined} data
+     * @param {number} [from] @param {number} [pitch] @param {number} [rowBytes]
+     * @param {number} [rows] @param {boolean} [opaque]
      */
-    const sliceRect = (image, texels, rect, own)=>{
-        if (!texels)
+    const uploadRows = (recording, ordered, request, data, from = 0, pitch = data?.byteLength ?? 0,
+        rowBytes = pitch, rows = 1, opaque = false)=>
+    {
+        const length = rowBytes * rows;
+        if (!ordered && data && pitch === rowBytes)
         {
-            // A level given a shape and no data -- what a framebuffer object
-            // draws into -- holds black, opaque where its format has no
-            // alpha, which reads as one.
-            const blank = new Uint8Array(rect.width * rect.height * 4);
-            if (!HAS_ALPHA.has(image.baseFormat))
+            request.data = from === 0 && length === data.byteLength ? data
+                : data.subarray(from, from + length);
+            backend.uploadTexture(request);
+            return;
+        }
+        /** @param {Uint8Array} into */
+        const write = into=>{
+            if (data)
             {
-                for (let at = 3; at < blank.length; at += 4)
+                putRows(into, 0, rowBytes, data, from, pitch, rowBytes, rows);
+                return;
+            }
+            // Reused cache space can still hold a previous image.
+            into.fill(0);
+            if (opaque)
+            {
+                for (let at = 3; at < length; at += 4)
                 {
-                    blank[at] = 255;
+                    into[at] = 255;
                 }
             }
-            return blank;
-        }
-        if (rect.x === 0 && rect.width === image.width)
+        };
+        if (ordered)
         {
-            const rows = texels.subarray(rect.y * image.width * 4,
-                (rect.y + rect.height) * image.width * 4);
-            return own ? rows.slice() : rows;
+            const key = `frame:${++keptForFrames}`;
+            texelStore.fill(key, length, write);
+            recording.texels.push(key);
+            request.staging = true;
+            recording.commands.push({ kind: 'upload', upload: request, key });
+            return;
         }
-        const packed = new Uint8Array(rect.width * rect.height * 4);
-        for (let row = 0; row < rect.height; row++)
+        const held = services.holds?.('gl/upload', length);
+        try
         {
-            const from = ((rect.y + row) * image.width + rect.x) * 4;
-            packed.set(texels.subarray(from, from + rect.width * 4), row * rect.width * 4);
+            const packed = held?.bytes ?? new Uint8Array(length);
+            write(packed);
+            request.data = packed;
+            backend.uploadTexture(request);
         }
-        return packed;
+        finally
+        {
+            held?.release();
+        }
     };
 
     /**
@@ -1816,19 +1865,6 @@ export function createGpuRenderer(services){
             {
                 const whole = area.x === 0 && area.y === 0 && area.width === image.width
                     && area.height === image.height;
-                /** @type {Uint8Array} */
-                let slice = bytes;
-                if (!whole)
-                {
-                    const texel = bytes.byteLength / (image.width * image.height);
-                    slice = new Uint8Array(area.width * area.height * texel);
-                    for (let row = 0; row < area.height; row++)
-                    {
-                        const from = ((area.y + row) * image.width + area.x) * texel;
-                        slice.set(bytes.subarray(from, from + area.width * texel),
-                            row * area.width * texel);
-                    }
-                }
                 const request = {
                     texture: record.gpu.texture,
                     format,
@@ -1838,20 +1874,17 @@ export function createGpuRenderer(services){
                     origin: { x: area.x, y: area.y, z: cube ? face : 0 },
                     depthOrArrayLayers: oneArray ? image.height
                         : solid || twoArray ? imageDepth : 1,
-                    data: slice,
                 };
-                if (ordered)
+                if (whole)
                 {
-                    // The store keeps bytes of its own: the level's own
-                    // storage is copied, an area packed here already is.
-                    recording.commands.push({ kind: 'upload',
-                        upload: { ...request, data: null, staging: true },
-                        key: keptForReplay(recording, slice === image.data ? slice.slice()
-                            : slice) });
+                    uploadRows(recording, ordered, request, bytes);
                 }
                 else
                 {
-                    backend.uploadTexture(request);
+                    const texel = bytes.byteLength / (image.width * image.height);
+                    uploadRows(recording, ordered, request, bytes,
+                        (area.y * image.width + area.x) * texel,
+                        image.width * texel, area.width * texel, area.height);
                 }
             }
         }
@@ -1882,13 +1915,13 @@ export function createGpuRenderer(services){
         const pipeline = pipelineSlot(recording, backend.depthPipelines(record.format));
         for (let slice = 0; slice < slices; slice++)
         {
-            const { depths, stencils } = depthSlice(data, sized, width * height, slice);
+            const target = depthWriteBuffer(width, width * height, true);
+            depthSlice(data, sized, slice, target);
             recording.commands.push({
                 kind: 'depth', pipeline,
                 surface: { texture: record.gpu.texture, width, height, mipLevel: level,
                     layer: face + slice },
-                key: keptForReplay(recording, new Uint8Array(
-                    depthWriteWords(width, depths, stencils).buffer)),
+                key: keptForReplay(recording, new Uint8Array(target.words.buffer)),
             });
         }
     };
@@ -2163,22 +2196,6 @@ export function createGpuRenderer(services){
         // commands of the frame being recorded.
         const ordered = carried
             || (record.usedIn !== undefined && unflushed.has(record.usedIn));
-        /**
-         * Ordered, its bytes are handed to the store: the caller makes them
-         * bytes of their own then, never a view of the level or the store.
-         *
-         * @param {any} request
-         */
-        const upload = request=>{
-            if (ordered)
-            {
-                recording.commands.push({ kind: 'upload',
-                    upload: { ...request, data: null, staging: true },
-                    key: keptForReplay(recording, request.data) });
-                return;
-            }
-            backend.uploadTexture(request);
-        };
         for (const [key, rect] of texture.dirty)
         {
             const level = key % FACE_STRIDE;
@@ -2210,15 +2227,14 @@ export function createGpuRenderer(services){
                         stats.transcoded.blockBytes += blocks.byteLength;
                         stats.transcoded.astcBytes += astc.byteLength;
                     }
-                    upload({
+                    uploadRows(recording, ordered, {
                         texture: record.gpu.texture,
                         format: bcFormat,
                         mipLevel: level,
                         width: image.width,
                         height: image.height,
                         origin: { x: 0, y: 0, z: face },
-                        data: astc ?? (ordered ? blocks.slice() : blocks),
-                    });
+                    }, astc ?? blocks);
                 };
                 const writes = image.blockWrites;
                 if (image.compressed?.bytes === null)
@@ -2228,10 +2244,11 @@ export function createGpuRenderer(services){
                     image.blockWrites = undefined;
                     for (const write of writes ?? [])
                     {
-                        upload({ texture: record.gpu.texture, format: bcFormat, mipLevel: level,
+                        uploadRows(recording, ordered, {
+                            texture: record.gpu.texture, format: bcFormat, mipLevel: level,
                             width: write.width, height: write.height,
                             origin: { x: write.x, y: write.y, z: face },
-                            data: ordered ? write.bytes.slice() : write.bytes });
+                        }, write.bytes);
                     }
                     continue;
                 }
@@ -2252,18 +2269,16 @@ export function createGpuRenderer(services){
             const uploadAreas = texels=>{
                 for (const area of areasOf(rect, image))
                 {
-                    upload({
+                    uploadRows(recording, ordered, {
                         texture: record.gpu.texture,
                         format: TEXTURE_FORMAT,
                         mipLevel: level,
                         width: area.width,
                         height: area.height,
                         origin: { x: area.x, y: area.y, z: face },
-                        // A command keeps bytes of its own: rows taken whole
-                        // would be a view of the level the program goes on
-                        // writing, or of the store's memory.
-                        data: sliceRect(image, texels, area, ordered),
-                    });
+                    }, texels, (area.y * image.width + area.x) * 4,
+                    image.width * 4, area.width * 4, area.height,
+                    !HAS_ALPHA.has(image.baseFormat));
                 }
             };
             if (blocksWait !== undefined)
@@ -4648,15 +4663,13 @@ export function createGpuRenderer(services){
         return scanned;
     };
 
-    /** An empty source, for a kept range's buffer between its uploads. */
-    const NO_BYTES = new Uint8Array(0);
     /**
      * A client range kept in a buffer of its own (`kept-ranges.js`): `bytes`, where
      * the call was handed them, uploaded there; the buffer a draw binds. A draw not yet
      * submitted that read the buffer has it renamed, so it keeps the bytes it was given.
      *
      * @param {import('./kept-ranges.js').KeptRange} entry
-     * @param {Uint8Array | null} bytes
+     * @param {import('../internal/guest-span.js').ByteSource | null} bytes
      * @returns {{ gpu: any, offset: number } | null}  null where nothing is kept
      */
     const keptCopy = (entry, bytes)=>{
@@ -4667,14 +4680,19 @@ export function createGpuRenderer(services){
                 const buffer = backend.createDynamicBuffer({ size: entry.length,
                     usage: BufferUsage.VERTEX | BufferUsage.INDEX | BufferUsage.STORAGE
                         | BufferUsage.COPY_DST | CHECK_USAGE,
-                    label: 'gl-kept-client-range', keep: false,
-                    source: ()=>entry.source });
+                    label: 'gl-kept-client-range', keep: false, gpuOnly: true });
                 entry.buffer = buffer;
                 entry.drop = ()=>backend.releaseDynamicBuffer?.(buffer);
             }
-            entry.source = bytes;
-            entry.buffer.unlock(entry.buffer.lock(0, entry.length, backend.LockFlags.NONE));
-            entry.source = NO_BYTES;
+            try
+            {
+                entry.buffer.replace(bytes);
+            }
+            catch (e){
+                // Failed uploads must be retried even without a new client write.
+                entry.watch = undefined;
+                throw e;
+            }
             stats.keptUploads++;
         }
         else
@@ -4694,7 +4712,7 @@ export function createGpuRenderer(services){
      * bound from the copy kept, with the lowest and highest index it names.
      *
      * @param {DrawRequest} request
-     * @returns {{ scanned: import('./gpu-layout.js').ScannedIndices,
+     * @returns {{ scanned: ReturnType<typeof indexBounds>,
      *     bound: { gpu: any, offset: number } } | null}
      */
     const keptIndices = request=>{
@@ -4703,10 +4721,7 @@ export function createGpuRenderer(services){
             `i${indices.type}`, indices.offset, indices.length ?? 0);
         if (bytes)
         {
-            const scanned = scanIndices(bytes, indices.type, request.count);
-            entry.scanned = { indices: /** @type {any} */ (null), format: scanned.format,
-                min: scanned.min,
-                max: scanned.max };
+            entry.scanned = indexBounds(bytes, indices.type, request.count);
         }
         const bound = keptCopy(entry, bytes);
         return bound ? { scanned: entry.scanned, bound } : null;
@@ -4764,8 +4779,12 @@ export function createGpuRenderer(services){
                 + ' handed over nor kept');
             return true;
         }
-        const scanned = keptList ? keptList.scanned
-            : request.indices ? scannedIndicesFor(request.indices, request.count) : null;
+        const source = request.indices?.bytes;
+        const split = source instanceof GuestSpan && request.indices
+            ? { bytes: source, type: request.indices.type,
+                bounds: indexBounds(source, request.indices.type, request.count) } : null;
+        const scanned = request.indices && !keptList && !split
+            ? scannedIndicesFor(request.indices, request.count) : null;
         // A geometry shader reads each primitive's vertices whole, adjacent
         // ones included, in the order it takes them.
         const geometryLayout = drawn.programs.glsl?.linked.geometryLayout ?? null;
@@ -4819,7 +4838,7 @@ export function createGpuRenderer(services){
             return true;
         }
         const baseInstance = request.baseInstance ?? 0;
-        const { min, max } = vertexRange(request, scanned);
+        const { min, max } = vertexRange(request, keptList?.scanned ?? split?.bounds ?? scanned);
         // A draw inside a locked range reads the whole range, once an epoch
         // and frame: the passes of a surface drawn from it bind that copy.
         const lock = lockedFor(request, min, max);
@@ -4836,11 +4855,11 @@ export function createGpuRenderer(services){
         const checks = dumpDraws && checking
             && recordingOf(context).checked < CHECKED_FRAME_BYTES ? [] : null;
         /**
-         * @param {{ gpu: any, offset: number }} bound @param {Uint8Array} expected
+         * @param {{ gpu: any, offset: number }} bound @param {ByteSource} expected
          * @param {string} name
          */
         const check = (bound, expected, name)=>{
-            const size = Math.min(expected.byteLength, CHECKED_BYTES);
+            const size = Math.min(expected.length, CHECKED_BYTES);
             checks?.push({ buffer: bound.gpu, offset: bound.offset, size, name,
                 expected: blockHashes(expected.subarray(0, size)) });
             return bound;
@@ -4914,12 +4933,68 @@ export function createGpuRenderer(services){
                     `i@${hex(kept.offset)}(kept)`);
             }
         }
+        else if (split)
+        {
+            const { bytes, type, bounds } = split;
+            if (!expanded && type !== GL.UNSIGNED_BYTE)
+            {
+                const bound = scratchIndices.write(bytes);
+                indices = { ...bound, format: bounds.format, count: request.count };
+                if (checks)
+                {
+                    check(bound, bytes, 'client indices');
+                }
+            }
+            else
+            {
+                // A reordered list or byte indices need a different format.
+                // Write it straight into the ring, without a second index array.
+                const count = expanded?.length ?? request.count;
+                const format = expanded ? 'uint32' : 'uint16';
+                const size = count * (expanded ? 4 : 2);
+                const compare = checks && { size: Math.min(size, CHECKED_BYTES),
+                    expected: /** @type {Uint32Array | null} */ (null) };
+                const bound = scratchIndices.put(size, into=>{
+                    if (expanded)
+                    {
+                        const fields = sourceFields(bytes);
+                        const out = new DataView(into.buffer, into.byteOffset, into.length);
+                        for (let i = 0; i < count; i++)
+                        {
+                            const at = expanded[i];
+                            const index = type === GL.UNSIGNED_INT ? fields.getUint32(at * 4, true)
+                                : type === GL.UNSIGNED_SHORT ? fields.getUint16(at * 2, true)
+                                    : fields.getUint8(at);
+                            out.setUint32(i * 4, index, true);
+                        }
+                    }
+                    else
+                    {
+                        const out = new Uint16Array(into.buffer, into.byteOffset, count);
+                        bytes.guest.foldBytes(bytes.address, count, (written, at, part)=>{
+                            out.set(part, at);
+                            return written + part.length;
+                        }, 0);
+                    }
+                    if (compare)
+                    {
+                        compare.expected = blockHashes(into.subarray(0, compare.size));
+                    }
+                });
+                if (checks && compare?.expected)
+                {
+                    checks.push({ buffer: bound.gpu, offset: bound.offset, name: 'client indices',
+                        size: compare.size, expected: compare.expected });
+                }
+                indices = { ...bound, format, count };
+            }
+        }
         else if (scanned && list)
         {
             indices = { ...scratchIndices.write(scanned.indices), format: scanned.format,
                 count: scanned.indices.length };
             const given = /** @type {NonNullable<DrawRequest['indices']>} */ (request.indices);
-            if (checks && given.bytes)
+            if (checks && given.bytes instanceof Uint8Array)
             {
                 // What the GPU has is the indices as scanned, from the scan cache where the
                 // buffer is unchanged: a fresh scan of the program's bytes says what it should be.
@@ -4940,8 +5015,8 @@ export function createGpuRenderer(services){
         }
         packedSample = null;
         const first = indices ? 0 : request.first - from;
-        const baseVertex = (expanded && !scanned ? request.first : 0) - from
-            + (scanned ? request.baseVertex ?? 0 : 0);
+        const baseVertex = (expanded && !request.indices ? request.first : 0) - from
+            + (request.indices ? request.baseVertex ?? 0 : 0);
         /** @type {{ gpu: any, offset: number } | null} */
         let counted = null;
         if (request.captured && shape)
@@ -5025,14 +5100,18 @@ export function createGpuRenderer(services){
         {
             return scratchVertices.write(request.read(elements.at, elements.length));
         }
-        const out = new Uint8Array(instances * slot.stride);
-        elements.forEach((at, i)=>{
-            const bytes = object
-                ? object.data.subarray(slot.base + at, slot.base + at + slot.stride)
-                : request.read(slot.base + at, slot.stride);
-            out.set(bytes.subarray(0, slot.stride), i * slot.stride);
+        return scratchVertices.put(instances * slot.stride, out=>{
+            if (object)
+            {
+                out.fill(0);
+            }
+            elements.forEach((at, i)=>{
+                const bytes = object
+                    ? object.data.subarray(slot.base + at, slot.base + at + slot.stride)
+                    : request.read(slot.base + at, slot.stride);
+                putBytes(out, i * slot.stride, bytes, 0, slot.stride);
+            });
         });
-        return scratchVertices.write(out);
     };
 
     /**

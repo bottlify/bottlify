@@ -39,6 +39,10 @@
  * loses written bytes; and it is uploaded from its own offset, not from zero.
  */
 
+import { verifyGuestRange } from '../../../../system/port.js';
+import { GuestSpan, byteOf } from '../../../../system/byte-source.js';
+import { visitRecords } from '../../internal/guest-records.js';
+
 /** What the guest promised when it took the lock. */
 export const LockFlags = {
     NONE: 0,
@@ -58,6 +62,26 @@ const COPY_SRC = 0x0004;
 
 /** `writeBuffer` wants both the destination offset and the size in whole words. */
 const UPLOAD_ALIGNMENT = 4;
+
+// writeBuffer consumes its bytes synchronously and requires a complete
+// word. All buffers can share this last padded word.
+let tail = new Uint8Array(UPLOAD_ALIGNMENT);
+
+/** @param {import('../../internal/guest-span.js').ByteSource} source
+ * @param {number} offset @param {number} alignment */
+function paddedTail(source, offset, alignment){
+    if (alignment > tail.length)
+    {
+        tail = new Uint8Array(alignment);
+    }
+    const length = source.length - offset;
+    for (let i = 0; i < length; i++)
+    {
+        tail[i] = byteOf(source, offset + i);
+    }
+    tail.fill(0, length, alignment);
+    return tail;
+}
 
 /**
  * Frames submitted with no rename after which a buffer's spare backings go
@@ -141,9 +165,8 @@ let nextDynamicId = 1;
  *     copy on the processor lies, in the run's cache: held at the first lock,
  *     zero; `NoRoom` thrown there where the cache has none. Not needed by a
  *     buffer with a `source` or `gpuOnly`.
- * @param {boolean} [options.gpuOnly]  For a buffer only the GPU writes (a
- *     renderer's buffer between compute passes): no copy is kept on the
- *     processor, and it is never locked.
+ * @param {boolean} [options.gpuOnly]  A buffer with no shadow on the
+ *     processor. The GPU writes it, or a full upload replaces its bytes.
  * @param {()=>Uint8Array} [options.source]  The caller's own whole copy of the
  *     contents (an OpenGL buffer object's store), read where it lies: no
  *     shadow is kept, a lock's `data` is a view on it, and what an unlock names
@@ -180,8 +203,6 @@ export function createDynamicBuffer(options){
         return shadow;
     };
     const content = source ?? shadowed;
-    // A source's last partial word, padded: `writeBuffer` takes whole words.
-    const tail = new Uint8Array(source ? alignment : 0);
 
     /** @type {any[]} */
     const available = [];
@@ -329,9 +350,8 @@ export function createDynamicBuffer(options){
             bytes = whole - range.start;
             if (data.length > whole)
             {
-                tail.fill(0);
-                tail.set(data.subarray(whole));
-                options.queue.writeBuffer(gpu, whole, tail, 0, alignment);
+                const padded = paddedTail(data, whole, alignment);
+                options.queue.writeBuffer(gpu, whole, padded, 0, alignment);
                 bytes += alignment;
             }
         }
@@ -375,6 +395,50 @@ export function createDynamicBuffer(options){
         dirtyEnd = capacity;
     };
 
+    /** @param {number} offset @param {number} length @param {number} flags */
+    const begin = (offset, length, flags)=>{
+        const renamesBefore = renames;
+        if (held)
+        {
+            throw new Error(`Buffer "${label}" is already locked`);
+        }
+        if (!(length > 0) || offset < 0 || offset + length > options.size)
+        {
+            throw new Error(
+                `Lock of ${length} bytes at ${offset} is out of range for "${label}"`
+                + ` (${options.size} bytes)`);
+        }
+        if (flags & LockFlags.DISCARD)
+        {
+            discards++;
+            rename();
+        }
+        else if (flags & LockFlags.RENAME)
+        {
+            rename();
+        }
+        else if (!(flags & LockFlags.NOOVERWRITE) && readIn >= frames.submits)
+        {
+            // A draw not yet submitted read the bytes this lock may
+            // overwrite, and the old contents stay observable, so the
+            // backing is renamed and all of it is resent through the new
+            // one.
+            hazards++;
+            rename();
+        }
+        else if (reads.length > 0 && readUnsubmitted(offset, offset + length))
+        {
+            overwrites++;
+            rename();
+        }
+        locks++;
+        if (offset === 0 && length === options.size)
+        {
+            wholeLocks++;
+        }
+        return renames !== renamesBefore;
+    };
+
     self = {
         get gpu(){
             return gpu;
@@ -405,48 +469,53 @@ export function createDynamicBuffer(options){
          * @returns {import('../contract.js').BufferLock}
          */
         lock(offset, length, flags){
-            const renamesBefore = renames;
-            if (held)
-            {
-                throw new Error(`Buffer "${label}" is already locked`);
-            }
-            if (!(length > 0) || offset < 0 || offset + length > options.size)
-            {
-                throw new Error(
-                    `Lock of ${length} bytes at ${offset} is out of range for "${label}"`
-                    + ` (${options.size} bytes)`);
-            }
-            if (flags & LockFlags.DISCARD)
-            {
-                discards++;
-                rename();
-            }
-            else if (flags & LockFlags.RENAME)
-            {
-                rename();
-            }
-            else if (!(flags & LockFlags.NOOVERWRITE) && readIn >= frames.submits)
-            {
-                // A draw not yet submitted read the bytes this lock may
-                // overwrite, and the old contents stay observable, so the
-                // backing is renamed and all of it is resent through the new
-                // one.
-                hazards++;
-                rename();
-            }
-            else if (reads.length > 0 && readUnsubmitted(offset, offset + length))
-            {
-                overwrites++;
-                rename();
-            }
-            locks++;
-            if (offset === 0 && length === options.size)
-            {
-                wholeLocks++;
-            }
+            const renamed = begin(offset, length, flags);
             held = { data: content().subarray(offset, offset + length), offset, length, flags,
-                renamed: renames !== renamesBefore };
+                renamed };
             return held;
+        },
+
+        /**
+         * A full replacement with no shadow. Each write reaches the queue
+         * before the frame is released. Only a split or final partial word
+         * needs scratch, and an unsubmitted draw keeps its old backing.
+         * @param {import('../../internal/guest-span.js').ByteSource} bytes
+         */
+        replace(bytes){
+            if (!options.gpuOnly || options.keep !== false || bytes.length !== options.size)
+            {
+                throw new Error('Expected a complete replacement of a GPU-only buffer');
+            }
+            if (bytes instanceof GuestSpan)
+            {
+                verifyGuestRange(bytes.guest, bytes.address, bytes.length);
+            }
+            begin(0, bytes.length, LockFlags.NONE);
+            lockedBytes += bytes.length;
+            marked += bytes.length;
+            const whole = bytes.length - bytes.length % alignment;
+            if (whole && bytes instanceof GuestSpan)
+            {
+                visitRecords(bytes.guest.foldBytes, bytes.address, whole / alignment, alignment,
+                    (part, first)=>{
+                        options.queue.writeBuffer(gpu, first * alignment, part, 0, part.length);
+                        writes++;
+                    });
+            }
+            else if (whole && bytes instanceof Uint8Array)
+            {
+                options.queue.writeBuffer(gpu, 0, bytes, 0, whole);
+                writes++;
+            }
+            if (whole < bytes.length)
+            {
+                const padded = paddedTail(bytes, whole, alignment);
+                options.queue.writeBuffer(gpu, whole, padded, 0, alignment);
+                writes++;
+            }
+            written += capacity;
+            touch();
+            options.onUpload?.(label, capacity);
         },
 
         /**

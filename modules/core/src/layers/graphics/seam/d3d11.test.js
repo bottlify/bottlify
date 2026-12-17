@@ -56,6 +56,7 @@ const RELEASE = 2;
  *
  * @param {{ elsewhere?: Awaited<ReturnType<typeof sharedGuest>>, pointerSize?: 4 | 8,
  *     long?: boolean, ring?: boolean,
+ *     played?: (call: import('../remote/wire.js').ReadCall) => void,
  *     window?: boolean, sharedHandles?: { open: (key: number) => number,
  *     resolve: (handle: number) => number | null } }} [options]
  */
@@ -135,12 +136,18 @@ function seamed(options = {}){
             const shared = options.elsewhere;
             // A lending of its own for every root, as each root has.
             const own = shared?.another();
-            return shared && own
-                ? recordedDirect3D10(createDirect3D10, { ...deviceRooms(), factoryOptions, guest,
-                    holdPages: shared.holdPages },
-                playedAtOnce(playedDirect3D10(createDirect3D10, { ...deviceRooms(), ...drawing,
-                    borrower: own.borrower, writeBack: memory.writeBytes }), own.lent))
-                : createDirect3D10({ ...deviceRooms(), ...drawing, guest });
+            if (!shared || !own)
+            {
+                return createDirect3D10({ ...deviceRooms(), ...drawing, guest });
+            }
+            const player = playedDirect3D10(createDirect3D10, { ...deviceRooms(), ...drawing,
+                borrower: own.borrower, writeBack: memory.writeBytes });
+            const transport = playedAtOnce({ ...player, play: call=>{
+                options.played?.(call);
+                return player.play(call);
+            } }, own);
+            return recordedDirect3D10(createDirect3D10, { ...deviceRooms(), factoryOptions, guest,
+                holdPages: shared.holdPages }, transport);
         },
         divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
         sharedHandles: options.sharedHandles,
@@ -711,3 +718,53 @@ test('UpdateSubresource and a deferred unmap hand on the program\'s bytes where 
     assert.deepEqual(await readBack(dynamic), [1, 2, 3, 4]);
     assert.deepEqual(s.divergences, []);
 });
+
+test('recorded D3D11 textures preserve split initial data and updates on the played side',
+    async()=>{
+        /** @type {Uint8Array[]} */
+        const sent = [];
+        const s = seamed({ window: true, elsewhere: await sharedGuest({ ramBytes: 4 << 20,
+            more: 4 }), played: call=>{
+            const bytes = call.m === 'CreateTexture2D' ? call.a?.[1]?.[0]?.pSysMem
+                : call.m === 'UpdateSubresource' ? call.a?.[3] : null;
+            if (bytes)
+            {
+                assert.ok(bytes instanceof Uint8Array);
+                sent.push(bytes.slice());
+            }
+        } });
+        const { device, context } = s.create();
+        const data = 0x2ffffb;
+        /** @param {boolean} staging */
+        const create = staging=>{
+            const out = s.place([0]);
+            const desc = s.place([4, 4, 1, 1, DXGI_FORMAT.R8G8B8A8_UNORM, 1, 0,
+                staging ? D3D10_USAGE.STAGING : D3D10_USAGE.DEFAULT,
+                staging ? 0 : D3D10_BIND.SHADER_RESOURCE, staging ? 0x20000 : 0, 0]);
+            assert.equal(s.call(device, slot(ID3D11DEVICE_SLOTS, 'CreateTexture2D'),
+                [desc, staging ? 0 : s.place([data, 16, 64]), out]), S_OK);
+            return s.memory.readU32(out);
+        };
+        const initial = Uint8Array.from({ length: 64 }, (_, k)=>3 * k + 1);
+        const update = Uint8Array.from({ length: 64 }, (_, k)=>255 - k);
+        s.bytes.set(initial, data);
+        const target = create(false);
+        const staging = create(true);
+        const mapped = s.place([0, 0, 0]);
+        const readBack = async()=>{
+            s.call(context, slot(ID3D11DEVICECONTEXT_SLOTS, 'CopyResource'), [staging, target]);
+            assert.equal(await s.answer(context, slot(ID3D11DEVICECONTEXT_SLOTS, 'Map'),
+                [staging, 0, 1, 0, mapped]) >>> 0, S_OK);
+            const bytes = s.memory.readBytes(s.memory.readU32(mapped), 64);
+            s.call(context, slot(ID3D11DEVICECONTEXT_SLOTS, 'Unmap'), [staging, 0]);
+            return bytes;
+        };
+        s.bytes.set(update, data);
+        assert.deepEqual(await readBack(), initial);
+        s.call(context, slot(ID3D11DEVICECONTEXT_SLOTS, 'UpdateSubresource'),
+            [target, 0, 0, data, 16, 64]);
+        s.bytes.fill(0, data, data + 64);
+        assert.deepEqual(await readBack(), update);
+        assert.deepEqual(sent, [initial, update]);
+        assert.deepEqual(s.divergences, []);
+    });

@@ -1184,3 +1184,32 @@ test('a count kept in the guest is moved by compare-and-swap past the guest\'s o
     assert.equal(word, 3);
     assert.equal(count.destroyed, false);
 });
+
+test('wide readbacks reuse the exact input range for half and fixed-point surfaces', ()=>{
+    for (const format of [D3DFMT.L16, D3DFMT.G16R16, D3DFMT.G16R16F])
+    {
+        const surface = createSurface({
+            type: SURFACE_TYPE.RENDER_TARGET, width: 1, height: 2, format,
+            pool: D3DPOOL.DEFAULT, usage: 0, base: 0x4000, lockable: true,
+            count: createReferenceCount(),
+        });
+        const luma = format === D3DFMT.L16;
+        const buffer = new Uint8Array((luma ? 16 : 8) + 2).fill(0xa7);
+        const pixels = buffer.subarray(1, -1);
+        const values = luma ? [1, 0, 0, 0, 0.5, 1, 1, 1] : [1, 0, 0.5, NaN];
+        const view = new DataView(buffer.buffer, 1, pixels.length);
+        values.forEach((v, i)=>view.setUint16(i * 2, toHalf(v), true));
+        const expected = format === D3DFMT.G16R16F ? [...pixels] : [255, 255, 0, 0, 0, 128, 0, 0];
+        let calls = 0;
+        writePixels(surface, pixels, writesTo((address, bytes)=>{
+            calls++;
+            assert.equal(address, 0x4000);
+            assert.equal(bytes.buffer, buffer.buffer);
+            assert.equal(bytes.byteOffset, 1);
+            assert.deepEqual([...bytes], expected);
+        }));
+        assert.equal(calls, 1);
+        assert.equal(buffer[0], 0xa7);
+        assert.equal(buffer.at(-1), 0xa7);
+    }
+});

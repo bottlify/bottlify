@@ -240,8 +240,8 @@ export const RECT_BYTES = 16;
  *     ('empty'), or whatever the count ('any')
  * @property {readonly number[]} [objects]  the arguments naming an object of the
  *     device's, as an interface pointer
- * @property {readonly Part[]} [mirror]  guest code run first, with the block in ECX, that keeps what
- *     a getter in the guest reads current; it may leave for the host through
+ * @property {readonly Part[]} [mirror]  guest code run first, with the block in ECX, that keeps
+ *     what a getter in the guest reads current. It may leave for the host through
  *     `out`, and leaves ECX and the stack as it found them
  * @property {{ arg: number, cases: readonly [number, number][], otherwise: number }} [choose]
  *     or else the bytes chosen by an argument's value: its case's, or `otherwise`

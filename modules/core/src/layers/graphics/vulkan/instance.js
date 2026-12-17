@@ -236,10 +236,9 @@ export function createInstanceCommands(context){
             const adapter = context.adapter();
             writeFixedString(guest, at + P.deviceName,
                 adapter?.description || adapter?.vendor || 'WebGPU', 256);
-            guest.setBytes(at + P.pipelineCacheUUID, new Uint8Array(16));
+            guest.fill(at + P.pipelineCacheUUID, 0, 16);
             writeLimits(guest, at + P.limits);
-            guest.setBytes(at + P.sparseProperties,
-                new Uint8Array(VkPhysicalDeviceSparseProperties.SIZE));
+            guest.fill(at + P.sparseProperties, 0, VkPhysicalDeviceSparseProperties.SIZE);
             return 0;
         },
 
@@ -294,7 +293,7 @@ export function createInstanceCommands(context){
             }
             const at = pProperties >>> 0;
             const M = VkPhysicalDeviceMemoryProperties;
-            guest.setBytes(at, new Uint8Array(M.SIZE));
+            guest.fill(at, 0, M.SIZE);
             guest.set32(at + M.memoryTypeCount, MEMORY.types.length);
             MEMORY.types.forEach((type, index)=>{
                 const entry = at + M.memoryTypes + index * VkMemoryType.SIZE;

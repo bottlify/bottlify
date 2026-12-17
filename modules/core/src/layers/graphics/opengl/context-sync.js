@@ -23,6 +23,8 @@
  * - Sync objects are shared with the share group.
  */
 
+import { deadlineOf } from '@bottlify/cellar';
+import { timerAt } from '@bottlify/cellar/advanced';
 import { GL } from './constants.js';
 
 /** The calls of this file a display list does not record: all of them (section 5.5). */
@@ -54,8 +56,59 @@ export const TIMEOUT_IGNORED = Number.MAX_SAFE_INTEGER;
 const MAX_SERVER_WAIT = 0;
 
 /**
- * @typedef {{ signalled: () => boolean, done: Promise<void>, flush: () => void }} Fence
+ * @typedef {(ok: boolean, reason?: unknown) => void} Complete
+ * @typedef {{ signalled: () => boolean, done: Promise<void>, flush: () => void,
+ *     waiting?: Complete[] }} Fence
  */
+
+/**
+ * One reaction to an outstanding fence. Timed-out callers can leave this
+ * list while the GPU is still busy. A pending wait outlives glDeleteSync.
+ *
+ * @param {Fence} fence @param {number} timeout  nanoseconds
+ * @returns {Promise<number>}
+ */
+function waitForFence(fence, timeout){
+    const waiting = fence.waiting ?? [];
+    if (!fence.waiting)
+    {
+        fence.waiting = waiting;
+        /** @type {Complete} */
+        const finish = (ok, reason)=>{
+            fence.waiting = undefined;
+            for (const complete of waiting)
+            {
+                complete(ok, reason);
+            }
+            waiting.length = 0;
+        };
+        fence.done.then(()=>finish(true), reason=>finish(false, reason));
+    }
+    return new Promise((resolve, reject)=>{
+        /** @type {Complete} */
+        const complete = (ok, reason)=>{
+            timer?.clear();
+            if (ok)
+            {
+                resolve(SYNC.CONDITION_SATISFIED);
+            }
+            else
+            {
+                reject(reason);
+            }
+        };
+        const timer = timeout === Infinity ? null : timerAt(deadlineOf(timeout / 1e6), ()=>{
+            const at = waiting.indexOf(complete);
+            if (at >= 0)
+            {
+                waiting.copyWithin(at, at + 1);
+                waiting.pop();
+                resolve(SYNC.TIMEOUT_EXPIRED);
+            }
+        });
+        waiting.push(complete);
+    });
+}
 
 /**
  * @param {any} context
@@ -105,7 +158,10 @@ export function installSyncCalls(context, kernel){
             // held one may no longer be given up (wglShareLists).
             kernel.shareGroup().used = true;
             const name = table.next++;
-            table.objects.set(name, kernel.fence?.() ?? SIGNALLED);
+            const fence = kernel.fence?.();
+            // Hosts may supply a frozen fence. Its list of waits belongs to GL.
+            table.objects.set(name, !fence ? SIGNALLED : Object.isExtensible(fence) ? fence
+                : { signalled: ()=>fence.signalled(), done: fence.done, flush: ()=>fence.flush() });
             return name;
         },
 
@@ -159,17 +215,7 @@ export function installSyncCalls(context, kernel){
             {
                 return SYNC.TIMEOUT_EXPIRED;
             }
-            /** @type {ReturnType<typeof setTimeout> | undefined} */
-            let timer;
-            const expired = new Promise(resolve=>{
-                timer = setTimeout(()=>resolve(SYNC.TIMEOUT_EXPIRED),
-                    Math.min(timeout / 1e6, 0x7fffffff));
-            });
-            return Promise.race([fence.done.then(()=>SYNC.CONDITION_SATISFIED), expired])
-                .then(answer=>{
-                    clearTimeout(timer);
-                    return /** @type {number} */ (answer);
-                });
+            return waitForFence(fence, timeout);
         },
 
         /**

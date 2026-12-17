@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { GuestSpan } from '../internal/guest-span.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { BUFFER10, createDeviceRing } from './d3d10-ring.js';
@@ -15,7 +16,7 @@ test('the ring\'s records reach the device where they lie in guest memory, copie
     const ram = new Uint8Array(1 << 20);
     const words = new DataView(ram.buffer);
     let next = 0x10000;
-    /** @type {Uint8Array[]} */
+    /** @type {GuestSpan[]} */
     const handed = [];
     let copies = 0;
     const ring = createDeviceRing({
@@ -31,7 +32,7 @@ test('the ring\'s records reach the device where they lie in guest memory, copie
             } }),
         },
         device: {
-            commands: (/** @type {Uint8Array} */ records)=>{
+            commands: (/** @type {GuestSpan} */ records)=>{
                 handed.push(records);
                 return 1;
             },
@@ -48,8 +49,9 @@ test('the ring\'s records reach the device where they lie in guest memory, copie
     words.setUint32(block + SHADOW.COMMAND_HEAD, 24, true);
     ring.sync();
     assert.equal(handed.length, 1);
-    assert.equal(handed[0].buffer, ram.buffer, 'a view of guest memory');
-    assert.equal(handed[0].byteOffset, at);
+    assert.ok(handed[0] instanceof GuestSpan);
+    assert.equal(handed[0].address, at);
+    assert.equal(handed[0].length, 24);
     assert.equal(copies, 0, 'nothing read through a copy');
 });
 
@@ -67,7 +69,7 @@ test('a take walks its run once before the device: the unmaps it notes and the o
             next += bytes;
             return at;
         },
-        memory: { guest: portOver(ram) },
+        memory: { guest: portOver(ram), sharedMemory: ()=>ram, placedRun: at=>at },
         device: {
             commands: (/** @type {Uint8Array} */ records, /** @type {any[]} */ objects)=>{
                 handed.push(objects);

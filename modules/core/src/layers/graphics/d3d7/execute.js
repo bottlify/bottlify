@@ -5,22 +5,13 @@
  */
 
 /**
- * Execute buffers, DirectX 3's way of drawing, run on the device the later
- * versions draw through.
- *
- * An execute buffer is a block of guest memory holding vertices and, after
- * them, a stream of instructions: D3DINSTRUCTION headers -- an opcode, the
- * size of one operand and how many follow -- each with its operands. The
- * instructions set render, light and transform states, load and multiply
- * matrices by handle, process vertices from the buffer into the device's
- * transformed-vertex array, and draw points, lines and triangles that index
- * into that array. So the run keeps one such array per execution, of
- * D3DTLVERTEX, and every draw is a draw of transformed vertices; processing
- * is the Direct3D 7 ProcessVertices, lighting and all.
- *
- * What is not done: D3DOP_SPAN (horizontal runs of pixels, a software
- * rasteriser's primitive) is skipped, and the extents D3DPROCESSVERTICES_
- * UPDATEEXTENTS asks for are not accumulated into the status.
+ * DirectX 3 execute buffers share the later device so matrix handles,
+ * lighting and render state agree with Direct3D 7 ProcessVertices.
+ * D3DINSTRUCTION operands follow the guest vertices and can produce more
+ * vertices than they consume, so each execution keeps its own D3DTLVERTEX
+ * array for indexed point, line and triangle draws.
+ * Software spans (D3DOP_SPAN) are skipped and UPDATEEXTENTS leaves the
+ * status extents unchanged.
  */
 
 import {
@@ -28,11 +19,13 @@ import {
     D3DERR_EXECUTE_NOT_LOCKED, D3DFVF_LVERTEX, D3DFVF_TLVERTEX, D3DFVF_VERTEX, D3DOP, D3DPT,
     D3DPROCESSVERTICES, D3D_OK, DDERR_INVALIDPARAMS,
 } from './constants.js';
+import { DDERR_OUTOFMEMORY } from '../ddraw/constants.js';
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { D3DVOP, processVertices } from './process.js';
 import { loadTexture } from './load.js';
 import { multiplyMatrices } from '../d3d8/render.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
-import { bufferPort } from '../../../system/port.js';
+import { bufferPort, guestFields, verifyGuestRange } from '../../../system/port.js';
 
 /** Every vertex an execute buffer holds is 32 bytes, whichever of the three it is. */
 const VERTEX_BYTES = 32;
@@ -127,16 +120,16 @@ export function createExecuteBuffer(desc){
 }
 
 /**
- * Runs an execute buffer's instructions on a device, through a viewport.
- *
  * @param {Object} request
- * @param {import('../../../system/port.js').Port} request.guest  the program's memory
+ * @param {import('../../../system/port.js').Port & {
+ *     run?: import('../../../system/byte-range.js').ByteRun }} request.guest
+ * @param {import('../../../system/byte-range.js').ByteRun} [request.run]
  * @param {any} request.device    A legacy device (`d3d7/legacy.js`).
  * @param {ReturnType<typeof createExecuteBuffer>} request.buffer
  * @param {any} request.viewport  One of the device's.
  * @returns {number} HRESULT: the first draw's failure, or D3D_OK
  */
-export function executeBuffer({ guest, device, buffer, viewport }){
+export function executeBuffer({ guest, run = guest.run, device, buffer, viewport }){
     if (!buffer || !viewport)
     {
         return DDERR_INVALIDPARAMS;
@@ -149,26 +142,25 @@ export function executeBuffer({ guest, device, buffer, viewport }){
     const end = buffer.size;
     // Reads stay inside the buffer, whatever the execute data claims.
     /** @param {number} offset @param {number} length */
-    // In place: an execute runs through before the program does again.
-    const read = (offset, length)=>(offset < 0 || offset + length > end
-        ? null
-        : guest.view(buffer.data + offset, length));
+    const inside = (offset, length)=>offset >= 0 && offset + length <= end;
 
     // The transformed array holds what the processing instructions put in it:
     // D3DEXECUTEDATA's vertex count does not bound it (Wine's ddraw1
     // test_execute_buffer_updates), only the most an index can name does.
     let vertexCount = Math.min(data.vertexCount, MAX_VERTICES);
-    let transformed = new Uint8Array(vertexCount * VERTEX_BYTES);
-    /** The array as memory processed vertices are written into, made again as it grows. */
-    let into = bufferPort(transformed);
-    /** @param {number} count  Vertices the array is to hold. */
+    const transformed = new ByteRange(run);
+    const indices = new ByteRange(run);
+    /** @type {import('../../../system/port.js').Port | undefined} */
+    let into;
+    /** @param {number} count  Vertices this instruction needs. */
     const holding = count=>{
-        if (transformed.length < count * VERTEX_BYTES)
+        const length = count * VERTEX_BYTES;
+        if (length > transformed.used)
         {
-            const grown = new Uint8Array(count * VERTEX_BYTES);
-            grown.set(transformed);
-            transformed = grown;
-            into = bufferPort(transformed);
+            transformed.reserve(length);
+            transformed.bytes.fill(0, transformed.used, length);
+            transformed.used = length;
+            into = undefined;
         }
         vertexCount = Math.max(vertexCount, count);
     };
@@ -176,27 +168,43 @@ export function executeBuffer({ guest, device, buffer, viewport }){
     // cannot hold (Wine's ddraw1.c test_viewport); its states still apply.
     const drawing = viewport.data !== null && device.holds(viewport.data);
 
-    return device.through(viewport, ()=>{
+    try
+    {
+        return device.through(viewport, execute);
+    }
+    catch (e){
+        if (!roomDenied(e))
+        {
+            throw e;
+        }
+        return DDERR_OUTOFMEMORY;
+    }
+    finally
+    {
+        indices.dispose();
+        transformed.dispose();
+    }
+
+    function execute(){
         let at = data.instructionOffset;
         const stop = Math.min(data.instructionOffset + data.instructionLength, end);
         let hr = D3D_OK;
         while (at + INSTRUCTION_BYTES <= stop)
         {
-            const header = /** @type {Uint8Array} */ (read(at, INSTRUCTION_BYTES));
-            const opcode = header[0];
-            const size = header[1];
-            const repeat = header[2] | header[3] << 8;
+            const header = guest.u32(buffer.data + at);
+            const opcode = header & 0xff;
+            const size = header >>> 8 & 0xff;
+            const repeat = header >>> 16;
             const operands = at + INSTRUCTION_BYTES;
             if (opcode === D3DOP.EXIT)
             {
                 break;
             }
-            const bytes = read(operands, size * repeat);
-            if (!bytes)
+            if (!inside(operands, size * repeat))
             {
                 break;
             }
-            const view = bufferPort(bytes);
+            const view = guestFields(guest, buffer.data + operands, size * repeat);
             const next = operands + size * repeat;
             if (opcode === D3DOP.BRANCHFORWARD)
             {
@@ -216,33 +224,33 @@ export function executeBuffer({ guest, device, buffer, viewport }){
             at = next;
         }
         return hr;
-    });
+    }
 
     /**
      * D3DBRANCH: taken when the status masked equals the value, or when it
      * does not and the branch is negated; an offset of zero ends the run.
      *
-     * @param {import('../../../system/port.js').Port} view @param {number} status
+     * @param {import('../../../system/port.js').GuestFields} view @param {number} status
      * @returns {number | null} how far forward from this instruction, or null to go on
      */
     function branch(view, status){
-        const mask = view.u32(0);
-        const value = view.u32(4);
-        const negate = view.u32(8) !== 0;
-        const offset = view.u32(12);
+        const mask = view.getUint32(0, true);
+        const value = view.getUint32(4, true);
+        const negate = view.getUint32(8, true) !== 0;
+        const offset = view.getUint32(12, true);
         return ((status & mask) >>> 0 === value) !== negate ? offset : null;
     }
 
     /**
      * @param {number} opcode @param {number} size @param {number} repeat
-     * @param {import('../../../system/port.js').Port} view  The operands.
+     * @param {import('../../../system/port.js').GuestFields} view  The operands.
      * @returns {number} HRESULT
      */
     function perform(opcode, size, repeat, view){
         /** @param {number} k @param {number} offset */
-        const field32 = (k, offset)=>view.u32(k * size + offset);
+        const field32 = (k, offset)=>view.getUint32(k * size + offset, true);
         /** @param {number} k @param {number} offset */
-        const field16 = (k, offset)=>view.u16(k * size + offset);
+        const field16 = (k, offset)=>view.getUint16(k * size + offset, true);
         switch (opcode)
         {
             case D3DOP.STATERENDER:
@@ -311,11 +319,9 @@ export function executeBuffer({ guest, device, buffer, viewport }){
                 }
                 return D3D_OK;
             case D3DOP.TRIANGLE:
-                return drawIndexed(D3DPT.TRIANGLELIST, Array.from({ length: repeat * 3 },
-                    (_, index)=>field16(Math.floor(index / 3), (index % 3) * 2)));
+                return drawIndexed(D3DPT.TRIANGLELIST, repeat, 3, field16);
             case D3DOP.LINE:
-                return drawIndexed(D3DPT.LINELIST, Array.from({ length: repeat * 2 },
-                    (_, index)=>field16(index >> 1, (index & 1) * 2)));
+                return drawIndexed(D3DPT.LINELIST, repeat, 2, field16);
             case D3DOP.POINT: {
                 let hr = D3D_OK;
                 for (let k = 0; k < repeat && hr === D3D_OK; k++)
@@ -346,10 +352,10 @@ export function executeBuffer({ guest, device, buffer, viewport }){
         const operation = flags & D3DPROCESSVERTICES.OPMASK;
         if (operation === D3DPROCESSVERTICES.COPY)
         {
-            const bytes = read(from, n * VERTEX_BYTES);
-            if (bytes)
+            if (inside(from, n * VERTEX_BYTES))
             {
-                transformed.set(bytes, dest * VERTEX_BYTES);
+                guest.snapshot(buffer.data + from, n * VERTEX_BYTES,
+                    transformed.bytes.subarray(dest * VERTEX_BYTES, (dest + n) * VERTEX_BYTES));
             }
             return;
         }
@@ -357,13 +363,14 @@ export function executeBuffer({ guest, device, buffer, viewport }){
             ? D3DFVF_VERTEX
             : D3DFVF_LVERTEX;
         const layout = decodeFvf(fvf);
-        if (!read(from, n * VERTEX_BYTES))
+        if (!inside(from, n * VERTEX_BYTES))
         {
             return;
         }
+        verifyGuestRange(guest, buffer.data + from, n * VERTEX_BYTES);
         processVertices({
             // The source is the program's buffer; what is written is this run's array.
-            memory: { from: guest, into },
+            memory: { from: guest, into: into ??= bufferPort(transformed.bytes) },
             vertexOp: operation === D3DPROCESSVERTICES.TRANSFORMLIGHT
                 ? D3DVOP.TRANSFORM | D3DVOP.LIGHT
                 : D3DVOP.TRANSFORM,
@@ -386,22 +393,36 @@ export function executeBuffer({ guest, device, buffer, viewport }){
     }
 
     /**
-     * @param {number} type @param {number[]} indices  Into the transformed array.
-     * @returns {number}
+     * @param {number} type @param {number} repeat @param {number} per
+     * @param {(record: number, offset: number) => number} field16
      */
-    function drawIndexed(type, indices){
-        if (!drawing || indices.length === 0)
+    function drawIndexed(type, repeat, per, field16){
+        if (!drawing || !repeat)
         {
             return D3D_OK;
         }
-        const reach = Math.max(...indices) + 1;
+        const count = repeat * per;
+        indices.reserve(count * 2);
+        let at = 0;
+        let reach = 0;
+        for (let k = 0; k < repeat; k++)
+        {
+            for (let i = 0; i < per; i++)
+            {
+                const index = field16(k, i * 2);
+                reach = Math.max(reach, index + 1);
+                indices.bytes[at++] = index;
+                indices.bytes[at++] = index >>> 8;
+            }
+        }
         if (reach > vertexCount)
         {
             return DDERR_INVALIDPARAMS;
         }
+        holding(reach);
         return device.drawIndexedPrimitive(type, D3DFVF_TLVERTEX,
-            transformed.subarray(0, reach * VERTEX_BYTES), reach,
-            new Uint8Array(Uint16Array.from(indices).buffer), indices.length, 0);
+            transformed.bytes.subarray(0, reach * VERTEX_BYTES), reach,
+            indices.bytes.subarray(0, at), count, 0);
     }
 
     /** @param {number} first @param {number} count @returns {number} */
@@ -414,7 +435,9 @@ export function executeBuffer({ guest, device, buffer, viewport }){
         {
             return DDERR_INVALIDPARAMS;
         }
-        return device.drawPrimitive(D3DPT.POINTLIST, D3DFVF_TLVERTEX,
-            transformed.subarray(first * VERTEX_BYTES, (first + count) * VERTEX_BYTES), count, 0);
+        holding(first + count);
+        const vertices = transformed.bytes.subarray(first * VERTEX_BYTES,
+            (first + count) * VERTEX_BYTES);
+        return device.drawPrimitive(D3DPT.POINTLIST, D3DFVF_TLVERTEX, vertices, count, 0);
     }
 }

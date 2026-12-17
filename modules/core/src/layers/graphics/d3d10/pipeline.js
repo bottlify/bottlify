@@ -19,6 +19,7 @@
  * holds may be gone, and every read goes through `stillAlive`.
  */
 
+import { dropBinding as drop } from './binding.js';
 import {
     D3D10_DEFAULTS, D3D10_LIMITS, D3D10_PRIMITIVE_TOPOLOGY,
     D3D11_DSV_FLAG, D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, D3D11_KEEP_UNORDERED_ACCESS_VIEWS,
@@ -252,17 +253,6 @@ export function createPipelineState(services){
             object.bound = (object.bound ?? 0) + 1;
         }
     };
-    /** @param {any} object */
-    const drop = object=>{
-        if (object && object.bound > 0)
-        {
-            object.bound--;
-            if (object.bound === 0)
-            {
-                object.unbound?.();
-            }
-        }
-    };
     /**
      * A slot's new object in place of its old one: what a context that keeps
      * its bindings alive holds and lets go of.
@@ -293,15 +283,6 @@ export function createPipelineState(services){
             bound.blendState, bound.depthStencilState, bound.rasterizerState,
             ...bound.streamOutput, bound.predicate].forEach(each);
     };
-    /** @param {any[]} old @param {any[]} replacement @returns {any[]} the replacement */
-    const replaced = (old, replacement)=>{
-        if (keeps)
-        {
-            old.forEach(drop);
-        }
-        return replacement;
-    };
-
     /**
      * @param {any[]} slots
      * @param {number} startSlot
@@ -310,15 +291,47 @@ export function createPipelineState(services){
      * @param {any} [absent]  What an unsupplied entry means: no object, or zero.
      */
     const writeSlots = (slots, startSlot, values, absent = null)=>{
-        for (let index = 0; index < values.length; index++)
+        const count = Math.min(values.length, slots.length - startSlot);
+        if (keeps && absent === null && count > 1)
+        {
+            // Object ranges are arrays. Acquire all incoming references
+            // before a displaced binding can drop to zero. Numeric ranges
+            // can be ring views and must still be consumed just once.
+            for (let index = 0; index < count; index++)
+            {
+                hold(values[index]);
+            }
+            for (let index = 0; index < count; index++)
+            {
+                const slot = startSlot + index;
+                const old = slots[slot];
+                slots[slot] = values[index] ?? null;
+                drop(old);
+            }
+            return;
+        }
+        for (let index = 0; index < count; index++)
         {
             const slot = startSlot + index;
-            if (slot < slots.length)
-            {
-                slots[slot] = absent === null ? swap(slots[slot], values[index] ?? null)
-                    : values[index] ?? absent;
-            }
+            slots[slot] = absent === null ? swap(slots[slot], values[index] ?? null)
+                : values[index] ?? absent;
         }
+    };
+
+    /**
+     * Bind the incoming range first. Moving a binding to another slot must
+     * not release the object and its private data between the two writes.
+     *
+     * @param {any[]} old @param {readonly any[]} values @param {number} [start]
+     */
+    const replaced = (old, values, start = 0)=>{
+        const slots = emptySlots(old.length);
+        writeSlots(slots, start, values);
+        if (keeps)
+        {
+            old.forEach(drop);
+        }
+        return slots;
     };
 
     /**
@@ -505,9 +518,7 @@ export function createPipelineState(services){
 
         /** @param {readonly any[]} renderTargetViews @param {any} depthStencilView */
         OMSetRenderTargets(renderTargetViews, depthStencilView){
-            pipeline.renderTargets = replaced(pipeline.renderTargets,
-                emptySlots(D3D10_LIMITS.SIMULTANEOUS_RENDER_TARGETS));
-            writeSlots(pipeline.renderTargets, 0, renderTargetViews ?? []);
+            pipeline.renderTargets = replaced(pipeline.renderTargets, renderTargetViews ?? []);
             pipeline.depthStencilView = swap(pipeline.depthStencilView, depthStencilView ?? null);
             unbindTargetsFromStages();
         },
@@ -543,16 +554,14 @@ export function createPipelineState(services){
             if (!keepTargets)
             {
                 pipeline.renderTargets = replaced(pipeline.renderTargets,
-                    emptySlots(D3D10_LIMITS.SIMULTANEOUS_RENDER_TARGETS));
-                writeSlots(pipeline.renderTargets, 0, renderTargetViews ?? []);
+                    renderTargetViews ?? []);
                 pipeline.depthStencilView = swap(pipeline.depthStencilView,
                     depthStencilView ?? null);
                 unbindTargetsFromStages();
             }
             if (!keepViews)
             {
-                pipeline.pixelViews = replaced(pipeline.pixelViews, emptySlots(UAV_SLOTS));
-                writeSlots(pipeline.pixelViews, start, views ?? []);
+                pipeline.pixelViews = replaced(pipeline.pixelViews, views ?? [], start);
                 (views ?? []).forEach((view, index)=>{
                     view?.setInitialCount?.(initialCounts?.[index] ?? 0xffffffff);
                 });
@@ -627,13 +636,9 @@ export function createPipelineState(services){
 
         /** @param {readonly any[]} buffers @param {readonly number[]} offsets */
         SOSetTargets(buffers, offsets){
-            pipeline.streamOutput = replaced(pipeline.streamOutput,
-                emptySlots(D3D10_LIMITS.SO_BUFFER_SLOTS));
-            writeSlots(pipeline.streamOutput, 0, (buffers ?? []).slice(0,
-                D3D10_LIMITS.SO_BUFFER_SLOTS));
-            pipeline.streamOutputOffsets = new Array(D3D10_LIMITS.SO_BUFFER_SLOTS).fill(0);
-            writeSlots(pipeline.streamOutputOffsets, 0, (offsets ?? []).slice(0,
-                D3D10_LIMITS.SO_BUFFER_SLOTS), 0);
+            pipeline.streamOutput = replaced(pipeline.streamOutput, buffers ?? []);
+            pipeline.streamOutputOffsets.fill(0);
+            writeSlots(pipeline.streamOutputOffsets, 0, offsets ?? [], 0);
         },
         /** @param {number} count @param {{ buffers?: any[], offsets?: number[] }} out */
         SOGetTargets(count, out){
@@ -747,13 +752,22 @@ export function createPipelineState(services){
             {
                 everyBinding(kept, drop);
             }
+            else if (keepsRasterizer)
+            {
+                drop(kept.rasterizerState);
+            }
         },
         /** @param {Pipeline} kept what `capture` gave */
         restore(kept){
             if (keeps)
             {
-                everyBinding(pipeline, drop);
                 everyBinding(kept, hold);
+                everyBinding(pipeline, drop);
+            }
+            else if (keepsRasterizer)
+            {
+                hold(kept.rasterizerState);
+                drop(pipeline.rasterizerState);
             }
             pipeline = kept;
         },

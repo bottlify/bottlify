@@ -19,10 +19,12 @@
  * a shader's source -- are read at the call.
  */
 
+import { GuestSpan } from '../internal/guest-span.js';
 import { GL } from './constants.js';
 import { TIMEOUT_IGNORED } from './context-sync.js';
 import { TESS } from './context-tessellation.js';
 import { wholeAddress } from '../../../system/address.js';
+import { latin1At } from '../internal/guest-text.js';
 import { bitsFloat } from '../../../system/floats.js';
 
 /**
@@ -301,13 +303,7 @@ export function laterEntryPoints(h){
             {
                 return h.readText(pointer);
             }
-            let text = '';
-            const bytes = guest.view(pointer, size);
-            for (let i = 0; i < size; i++)
-            {
-                text += String.fromCharCode(bytes[i]);
-            }
-            return text;
+            return latin1At(guest, pointer, size);
         });
     };
 
@@ -552,7 +548,8 @@ export function laterEntryPoints(h){
             context.glShaderBinary(readTyped('ui', shaders, Math.max(0, count | 0)),
                 format >>> 0, length | 0,
                 (format >>> 0) === GL.SHADER_BINARY_FORMAT_SPIR_V && (length | 0) > 0
-                    && (binary >>> 0) !== 0 ? guest.view(wholeAddress(binary), length | 0) : null)),
+                    && wholeAddress(binary) !== 0
+                    ? new GuestSpan(guest, wholeAddress(binary), length | 0) : null)),
         glSpecializeShader: args=>specializeShader(args),
         glSpecializeShaderARB: args=>specializeShader(args),
         glGetShaderPrecisionFormat: ([shaderType, precisionType, range, precision])=>

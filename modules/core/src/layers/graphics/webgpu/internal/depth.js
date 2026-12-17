@@ -19,6 +19,8 @@
  * count.
  */
 
+import { writeRange } from '../../../../system/port.js';
+
 /** Threads a workgroup of the read; a grid is at most this many a row of groups. */
 export const DEPTH_READ_GROUP = 64;
 /** The most workgroups a grid's dimension takes (WebGPU's default limit). */
@@ -89,38 +91,63 @@ export function depthReadGrid(count){
 }
 
 /**
- * The words a write of these depths (and stencils) takes.
+ * Allocate the queued command once. The producer fills its two planes
+ * synchronously before the guest can change its source pixels.
  *
- * @param {number} width
- * @param {Float32Array} depths  one a texel, by rows
- * @param {Uint8Array | null} [stencils]
- * @returns {Uint32Array}
+ * @param {number} width @param {number} count @param {boolean} stencil
  */
-export function depthWriteWords(width, depths, stencils = null){
-    const count = depths.length;
-    const words = new Uint32Array(2 + count * (stencils ? 2 : 1));
+export function depthWriteBuffer(width, count, stencil){
+    const words = new Uint32Array(2 + count * (stencil ? 2 : 1));
     words[0] = width;
     words[1] = count;
-    words.set(new Uint32Array(depths.buffer, depths.byteOffset, count), 2);
-    if (stencils)
-    {
-        words.set(stencils, 2 + count);
-    }
-    return words;
+    const depths = new Float32Array(words.buffer, 8, count);
+    const stencils = stencil ? words.subarray(2 + count) : null;
+    return { words, depths, stencils };
 }
 
 /**
- * The depths and stencils a read brought back.
+ * Compact stencil words behind the depth plane before unmapping.
  *
  * @param {Uint8Array} bytes  the words, as `depthReadShader` writes them
  * @param {number} count
  * @param {boolean} stencil
+ * @param {boolean} [keep]  retain the result past unmap
+ * @param {import('../../../cache/scratch.js').Scratch} [scratch]
  * @returns {{ depths: Float32Array, stencils: Uint8Array | null }}
  */
-export function depthReadValues(bytes, count, stencil){
-    const copy = bytes.slice(0, count * 4 * (stencil ? 2 : 1));
-    return {
-        depths: new Float32Array(copy.buffer, 0, count),
-        stencils: stencil ? Uint8Array.from(new Uint32Array(copy.buffer, count * 4, count)) : null,
-    };
+export function depthReadValues(bytes, count, stencil, keep = false, scratch){
+    const size = count * (stencil ? 8 : 4);
+    if (bytes.length < size)
+    {
+        throw new RangeError('incomplete depth read');
+    }
+    const depthBytes = count * 4;
+    const length = depthBytes + (stencil ? count : 0);
+    if (stencil)
+    {
+        for (let i = 0; i < count; i++)
+        {
+            bytes[depthBytes + i] = bytes[depthBytes + i * 4];
+        }
+    }
+    const pad = (-bytes.byteOffset) & 3;
+    let at = count ? bytes.byteOffset : 0;
+    if (keep || (pad && count && !stencil))
+    {
+        // Only the compact planes survive unmap. An unaligned depth-only
+        // range also needs independent aligned storage, with no spare bytes.
+        const out = scratch ? scratch.bytes(length) : new Uint8Array(length);
+        writeRange(out, 0, bytes.length === length ? bytes : bytes.subarray(0, length));
+        bytes = out;
+        at = out.byteOffset;
+    }
+    else if (pad && count)
+    {
+        // The stencil plane freed three bytes per texel inside the range.
+        bytes.copyWithin(pad, 0, length);
+        at += pad;
+    }
+    const depths = new Float32Array(bytes.buffer, at, count);
+    const stencils = stencil ? new Uint8Array(bytes.buffer, at + depthBytes, count) : null;
+    return { depths, stencils };
 }

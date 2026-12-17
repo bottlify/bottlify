@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+
 /**
  * The texels a device keeps past the call that made them - a level no draw
  * has needed yet, an upload that waits for its frame's replay - as bodies of
@@ -41,6 +43,8 @@
  *     ask: (key: string, length: number) => Promise<boolean>,
  *     put: (key: string, bytes: Uint8Array) => boolean,
  *     forgo: (key: string, length: number) => void,
+ *     fill?: import('../../cache/module.js').CacheSpace['fill'],
+ *     run?: import('../../../system/byte-range.js').ByteRun,
  *     inFlightLimit?: number }} TexelCache  `inFlightLimit`: the bytes waiting for room the
  *     store stages at once (`IN_FLIGHT_LIMIT` where not said)
  */
@@ -52,6 +56,7 @@
  * `restore`: where an offered body goes back if the cache gives it no room (`offer`).
  *
  * @typedef {{ bytes: Uint8Array | null, length: number, name: string | null,
+ *     staging?: ByteRange,
  *     restore: ((bytes: Uint8Array) => void) | null }} Body
  */
 
@@ -90,11 +95,15 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
         if (body.bytes !== null)
         {
             counts.plainBytes -= body.length;
+            body.staging?.dispose();
         }
-        else if (body.name !== null)
+        else
         {
             counts.cachedBytes -= body.length;
-            cache?.space.drop(body.name);
+            if (body.name !== null)
+            {
+                cache?.space.drop(body.name);
+            }
         }
     };
 
@@ -145,6 +154,8 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
 
     /** A body's bytes gone from this heap: in the cache, or lost. @param {Body} body */
     const gone = body=>{
+        body.staging?.dispose();
+        body.staging = undefined;
         body.bytes = null;
         // Its closure may hold the very bytes that went.
         body.restore = null;
@@ -190,7 +201,7 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
         }
         let found = false;
         /** @type {T | undefined} */
-        const value = cache?.space.with(/** @type {string} */ (body.name), bytes=>{
+        const value = body.name === null ? undefined : cache?.space.with(body.name, bytes=>{
             found = true;
             return read(bytes);
         }, { wait: true });
@@ -206,18 +217,23 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
         return read(new Uint8Array(body.length));
     };
 
-    /** @param {string} key @param {Uint8Array} bytes @param {Body['restore']} restore */
-    const enter = (key, bytes, restore)=>{
+    /** @param {string} key @param {Body} body */
+    const replace = (key, body)=>{
         const held = bodies.get(key);
         if (held)
         {
             letGo(held);
         }
-        /** @type {Body} */
-        const body = { bytes, length: bytes.byteLength, name: null, restore };
         bodies.set(key, body);
         counts.put++;
         counts.putBytes += body.length;
+    };
+
+    /** @param {string} key @param {Uint8Array} bytes @param {Body['restore']} restore
+     * @param {ByteRange} [staging] */
+    const enter = (key, bytes, restore, staging)=>{
+        const body = { bytes, length: bytes.byteLength, name: null, restore, staging };
+        replace(key, body);
         counts.plainBytes += body.length;
         counts.peakPlainBytes = Math.max(counts.peakPlainBytes, counts.plainBytes);
         // No names in the cache under the store: refused, as no room is.
@@ -232,6 +248,55 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
     return {
         /** Whether bodies go into the run's cache: without one, every body kept is lost. */
         cached: cache !== null,
+
+        /**
+         * Write straight into a local cache reservation. Across a channel, the
+         * keeper may share the caller's event loop: stage in the run until the
+         * asynchronous grant, or until a frame no longer needs those bytes.
+         * @param {string} key @param {number} length @param {(into: Uint8Array) => void} write
+         */
+        fill(key, length, write){
+            if (cache && !cache.fill)
+            {
+                const staging = new ByteRange(cache.run);
+                try
+                {
+                    staging.reserve(length);
+                }
+                catch (e){
+                    if (!roomDenied(e))
+                    {
+                        throw e;
+                    }
+                }
+                if (staging.bytes.length === length)
+                {
+                    try
+                    {
+                        write(staging.bytes);
+                    }
+                    catch (e){
+                        staging.dispose();
+                        throw e;
+                    }
+                    enter(key, staging.bytes, null, staging);
+                    return;
+                }
+            }
+            const name = String(++names);
+            const kept = cache?.fill?.(name, length, write);
+            replace(key, { name: kept ? name : null, bytes: null, length, restore: null });
+            counts.cachedBytes += length;
+            if (kept)
+            {
+                counts.moved++;
+                counts.movedBytes += length;
+            }
+            else
+            {
+                counts.refused++;
+            }
+        },
 
         /**
          * Hands `bytes` over under `key`, replacing what it held: the caller
@@ -293,7 +358,7 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
             {
                 return null;
             }
-            const plain = body.bytes;
+            const plain = body.staging ? null : body.bytes;
             const bytes = plain ?? readBody(key, body, read=>read.slice());
             if (bodies.get(key) === body)
             {
@@ -303,6 +368,14 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
             counts.taken++;
             counts.takenBytes += plain === null ? body.length : 0;
             return bytes;
+        },
+
+        clear(){
+            for (const body of bodies.values())
+            {
+                letGo(body);
+            }
+            bodies.clear();
         },
 
         /** @param {string} key */

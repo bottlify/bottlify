@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { createGpuRenderer } from './gpu.js';
-import { SYNC, TIMEOUT_IGNORED } from './context-sync.js';
+import { SYNC, TIMEOUT_IGNORED, installSyncCalls } from './context-sync.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { testScratch } from '../../cache/testing.fixture.js';
@@ -142,4 +142,44 @@ test('the sync exports read a 64-bit timeout from its two words and write what g
     table.glGetSynciv.handler([sync, SYNC.SYNC_STATUS, 4, 0x100, 0x104]);
     assert.deepEqual([view.getUint32(0x100, true), view.getUint32(0x104, true)],
         [1, SYNC.SIGNALED]);
+});
+
+test('expired GL waits leave one completion listener per outstanding fence', async t=>{
+    /** @type {any} */
+    const gl = {};
+    let release = ()=>{};
+    const done = new Promise(resolve=>{ release = ()=>resolve(undefined); });
+    const attached = t.mock.method(done, 'then');
+    const group = {};
+    installSyncCalls(gl, /** @type {any} */ ({ side: {}, enter: ()=>true,
+        shareGroup: ()=>group, fence: ()=>({ done, signalled: ()=>false, flush(){} }) }));
+    const fence = gl.glFenceSync(SYNC.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    for (let look = 0; look < 3; look++)
+    {
+        assert.equal(await gl.glClientWaitSync(fence, 0, 1000), SYNC.TIMEOUT_EXPIRED);
+    }
+    const a = gl.glClientWaitSync(fence, 0, 1e9);
+    const b = gl.glClientWaitSync(fence, 0, 1e9);
+    gl.glDeleteSync(fence);
+    release();
+    assert.deepEqual(await Promise.all([a, b]), [SYNC.CONDITION_SATISFIED,
+        SYNC.CONDITION_SATISFIED]);
+    assert.equal(attached.mock.callCount(), 1);
+});
+
+test('a failed replay rejects every active wait and cancels its deadlines', async t=>{
+    /** @type {any} */
+    const gl = {};
+    const failure = new Error('replay failed');
+    const done = Promise.reject(failure);
+    const group = {};
+    const fence = Object.freeze({ done, signalled: ()=>false, flush(){} });
+    installSyncCalls(gl, /** @type {any} */ ({ side: {}, enter: ()=>true,
+        shareGroup: ()=>group, fence: ()=>fence }));
+    const sync = gl.glFenceSync(SYNC.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    const cleared = t.mock.method(globalThis, 'clearTimeout');
+    const a = gl.glClientWaitSync(sync, 0, 1e9);
+    const b = gl.glClientWaitSync(sync, 0, 1e9);
+    await Promise.all([assert.rejects(a, failure), assert.rejects(b, failure)]);
+    assert.equal(cleared.mock.callCount(), 2);
 });

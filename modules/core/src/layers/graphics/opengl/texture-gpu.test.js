@@ -28,8 +28,9 @@ import { glRun } from './run.fixture.js';
 /**
  * @param {string[]} [features] @param {boolean} [compressedTextures]  BC sampled as blocks
  * @param {any} [liveDump]  the switches of a running program (`app.debug`)
+ * @param {import('../internal/texel-store.js').TexelCache} [texelCache]
  */
-function rig(features = [], compressedTextures = false, liveDump = null){
+function rig(features = [], compressedTextures = false, liveDump = null, texelCache = undefined){
     const gpu = createFakeDevice({ features });
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{} });
@@ -40,7 +41,7 @@ function rig(features = [], compressedTextures = false, liveDump = null){
         compressedTextures,
         liveDump,
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
-        texelCache: roomy.api.owner('texels'),
+        texelCache: texelCache ?? roomy.api.owner('texels'),
         divergence: detail=>said.push(detail),
     });
     const bytes = new Uint8Array(0x10000);
@@ -117,10 +118,19 @@ test('a half float texture lives as rgba16float and uploads its own bytes', asyn
     assert.equal(r.renderer.diagnostics().failures?.length ?? 0, 0);
 });
 
-test('a sized write placed among a frame\'s commands copies only the level\'s own bytes',
+test('ordered sized writes reserve just their rows in Cellar and survive a later overwrite',
     async()=>{
-        const r = rig();
-        texture2D(r, TEX.RGBA16F, 8, 8, GL.RGBA, TEX.HALF_FLOAT, null);
+        const cache = roomy.api.owner('texels');
+        assert.ok(cache);
+        /** @type {number[]} */
+        const saved = [];
+        const r = rig([], false, null, { ...cache, fill(key, length, write){
+            return cache.space.fill(key, length, into=>{
+                write(into);
+                saved.push(into.byteLength, into[0], into[into.length - 1]);
+            });
+        } });
+        const name = texture2D(r, TEX.RGBA16F, 8, 8, GL.RGBA, TEX.HALF_FLOAT, null);
         r.draw();
         await r.swap();
         /** Uint8Array copies made while a draw runs. */
@@ -141,16 +151,37 @@ test('a sized write placed among a frame\'s commands copies only the level\'s ow
             }
             return copies;
         };
-        /** @param {number} x @param {number} width @param {number} height */
-        const write = (x, width, height)=>r.context.glTexSubImage2D(GL.TEXTURE_2D, 0, x, 0,
-            width, height, GL.RGBA, TEX.HALF_FLOAT, new Uint8Array(width * height * 8).fill(0x3c));
+        /** @param {number} x @param {number} w @param {number} h @param {number} value */
+        const write = (x, w, h, value)=>r.context.glTexSubImage2D(GL.TEXTURE_2D, 0, x, 0,
+            w, h, GL.RGBA, TEX.HALF_FLOAT, new Uint8Array(w * h * 8).fill(value));
 
         r.draw();
-        write(1, 3, 2);
-        assert.equal(copiesInDraw(), 0, 'a rectangle packed for the upload is its own already');
-        write(0, 8, 8);
-        assert.equal(copiesInDraw(), 1, 'the whole level is the level\'s storage: copied once');
+        saved.length = 0;
+        write(1, 3, 2, 0x31);
+        assert.equal(copiesInDraw(), 0, 'no intermediate rectangle');
+        write(0, 8, 8, 0x3c);
+        assert.equal(copiesInDraw(), 0, 'no intermediate level');
+        assert.deepEqual(saved, [48, 0x31, 0x31, 512, 0x3c, 0x3c]);
         await r.swap();
+        const surface = surfaceOf(r, name).texture;
+        const uploads = r.gpu.of('copyBufferToTexture').filter((/** @type {any} */ copy)=>
+            copy.destination.texture === surface);
+        assert.equal(uploads.length, 2);
+        for (const [index, width, height, value] of [[0, 3, 2, 0x31], [1, 8, 8, 0x3c]])
+        {
+            const { source, destination } = uploads[index];
+            assert.equal(destination.origin.x, index === 0 ? 1 : 0);
+            const staged = r.gpu.of('unmap').find((/** @type {any} */ call)=>
+                call.buffer === source.buffer);
+            assert.ok(staged);
+            for (let y = 0; y < height; y++)
+            {
+                const from = (source.offset ?? 0) + y * source.bytesPerRow;
+                const row = staged.bytes.subarray(from, from + width * 8);
+                assert.equal(row.length, width * 8);
+                assert.ok(row.every((/** @type {number} */ b)=>b === value));
+            }
+        }
     });
 
 test('an RGB float texture lives as RGBA with an alpha of one', async()=>{

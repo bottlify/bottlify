@@ -4,6 +4,10 @@
  * See LICENSE for details
  */
 
+import { putBytes } from '../../../system/byte-source.js';
+
+/** @typedef {import('../../../system/byte-source.js').ByteSource} Source */
+
 /**
  * Writing a DXBC container: the header with its checksum, and the chunks a compiler puts in
  * one - the resource definitions (RDEF), the signatures (ISGN, OSGN), the program (SHDR or
@@ -131,7 +135,7 @@ export function dxbcChecksum(container){
 /**
  * A container of chunks, its checksum filled in.
  *
- * @param {{ name: string, bytes: Uint8Array }[]} chunks
+ * @param {{ name: string, bytes: Source }[]} chunks
  * @returns {Uint8Array}
  */
 export function writeContainer(chunks){
@@ -158,7 +162,7 @@ export function writeContainer(chunks){
             bytes[at + char] = chunk.name.charCodeAt(char);
         }
         view.setUint32(at + 4, (chunk.bytes.length + 3) & ~3, true);
-        bytes.set(chunk.bytes, at + 8);
+        putBytes(bytes, at + 8, chunk.bytes);
     });
     const sum = dxbcChecksum(bytes);
     sum.forEach((word, i)=>view.setUint32(4 + i * 4, word, true));

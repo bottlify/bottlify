@@ -2135,6 +2135,7 @@ test('the cursor a program sets reaches whoever shows the frame, bitmap and hot 
 
     assert.equal(h.device(device, 'ShowCursor', [1]), 0, 'it was hidden before');
     assert.equal(h.cursors[1].shown, true);
+    assert.equal(h.cursors[1].bgra, h.cursors[0].bgra, 'visibility alone reuses the bitmap');
     assert.equal(h.device(device, 'ShowCursor', [0]), 1);
     assert.equal(h.device(device, 'SetCursorProperties', [5, 5, surface]), D3DERR_INVALIDCALL,
         'a hot spot outside the bitmap is refused, and nobody is told');
@@ -2149,6 +2150,7 @@ test('the cursor a program sets reaches whoever shows the frame, bitmap and hot 
     assert.equal(h.surface(surface, 'UnlockRect', []), D3D_OK);
     assert.equal(h.device(device, 'SetCursorProperties', [1, 0, surface]), D3D_OK);
     assert.equal(h.cursors.length, 4, 'a repainted bitmap is a change');
+    assert.equal(h.cursors[0].bgra[0], 1, 'repainting leaves the previous notice intact');
     assert.deepEqual([...h.cursors[3].bgra.slice(0, 4)], [9, 9, 9, 255]);
 });
 

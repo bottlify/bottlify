@@ -30,6 +30,8 @@
  *   the indices reach and not by whatever the program allocated.
  */
 
+import { visitRecords } from '../internal/guest-records.js';
+import { GuestSpan } from '../internal/guest-span.js';
 import { GL } from './constants.js';
 import { componentBytes, effectiveStride } from './arrays.js';
 
@@ -684,6 +686,44 @@ export function geometryOrder(mode, count){
  * @property {number} min
  * @property {number} max
  */
+
+/**
+ * A recorded draw and a kept index buffer need only the bounds. Read whole
+ * runs of indices in place, carrying a split word across a page boundary.
+ * @param {import('../internal/guest-span.js').ByteSource} bytes
+ * @param {number} type @param {number} count
+ * @returns {Omit<ScannedIndices, 'indices'>}
+ */
+export function indexBounds(bytes, type, count){
+    const size = componentBytes(type);
+    const length = count * size;
+    if (!size || length > bytes.length)
+    {
+        throw new RangeError('The draw needs more indices than it was given');
+    }
+    let min = count === 0 ? 0 : 0xffffffff;
+    let max = 0;
+    /** @param {Uint8Array} part */
+    const take = part=>{
+        const view = new DataView(part.buffer, part.byteOffset, part.length);
+        for (let at = 0; at < part.length; at += size)
+        {
+            const index = size === 4 ? view.getUint32(at, true)
+                : size === 2 ? view.getUint16(at, true) : part[at];
+            min = index < min ? index : min;
+            max = index > max ? index : max;
+        }
+    };
+    if (bytes instanceof GuestSpan)
+    {
+        visitRecords(bytes.guest.foldBytes, bytes.address, count, size, take);
+    }
+    else
+    {
+        take(length === bytes.length ? bytes : bytes.subarray(0, length));
+    }
+    return { min, max, format: size === 4 ? 'uint32' : 'uint16' };
+}
 
 /**
  * Reads an index list out of its bytes into a format the GPU takes, and finds

@@ -21,6 +21,7 @@
  * most is here: the ring keeps their order, which a draw that waits needs.
  */
 
+import { GuestSpan } from '../internal/guest-span.js';
 import { IDIRECT3DDEVICE8_SLOTS } from '../seam/vtables.js';
 import { DRAW, SHADOW } from '../seam/block.js';
 import { D3DERR_INVALIDCALL, D3DFMT_INDEX, D3DFVF_RESERVED0, D3DUSAGE } from './constants.js';
@@ -79,9 +80,7 @@ const first = (kind, length)=>{
  * @property {<K extends 'words' | 'floats' | 'ints'>(kind: K, length: number)
  *     => (typeof kinds)[K]} first  the first `length` of the copy as that kind, in a view
  *     reused by the next record
- * @property {(bytes: number) => Uint8Array} copy  the first `bytes` of the copy, as a copy
- *     of its own, for a method that keeps them or reads more than the scratch holds
- * @property {(bytes: number, from?: number) => Uint8Array} view  the same bytes in place,
+ * @property {(bytes: number, from?: number) => ByteSource} view  the copied bytes in place,
  *     `from` bytes into the copy, for a method that copies what it reads before it returns
  * @property {number} bytes  how many bytes the record copied, whole dwords
  */
@@ -121,7 +120,7 @@ const first = (kind, length)=>{
  *     vertices they reach, two copies (`commandCode`)
  * @property {readonly number[]} [rects]  or arguments each pointing at a RECT or null,
  *     sixteen bytes a place in order (`commandCode`)
- * @property {boolean} [kept]  its copy is read in place (`view`, `copy`), not through the scratch
+ * @property {boolean} [kept]  its copy is read in place (`view`), not through the scratch
  * @property {boolean} [self]  the first argument is the object the method is of, not the device
  * @property {'rect' | 'box'} [dirty]  a texture's dirty rectangle or box (`dirtyPrologue`)
  * @property {boolean} [stale]  it may change state the device's block mirrors
@@ -164,6 +163,27 @@ export function ringTrace(count){
     return kept;
 }
 
+/**
+ * @typedef {import('../internal/guest-span.js').ByteSource} ByteSource
+ * @typedef {Uint32Array | GuestSpan} CommandWords
+ */
+
+/** @param {ByteSource} records @returns {CommandWords} */
+export function commandWords(records){
+    return records instanceof GuestSpan ? records
+        : new Uint32Array(records.buffer, records.byteOffset, records.length >>> 2);
+}
+
+/** @param {CommandWords} all @param {number} index */
+export function commandWord(all, index){
+    if (all instanceof GuestSpan)
+    {
+        return index >= 0 && index < (all.length >>> 2)
+            ? all.guest.u32(all.address + index * 4) : 0;
+    }
+    return all[index];
+}
+
 /** What a record that names no objects has of them. @type {readonly any[]} */
 const NO_OBJECTS = Object.freeze([]);
 /** What a run reads between runs: nothing. @type {Uint32Array<ArrayBufferLike>} */
@@ -196,36 +216,36 @@ export function commandSet(slots, table){
      * what each pointer an object argument holds is published as. `each`
      * sees every record on the way, so a reader needs no walk of its own.
      *
-     * @param {Uint8Array} records
+     * @param {ByteSource} records
      * @param {(pointer: number) => any} objectAt
      * @param {(slot: number, arg: (index: number) => number) => void} [each]
      * @returns {any[]}
      */
     const commandObjects = (records, objectAt, each)=>{
-        const all = new Uint32Array(records.buffer, records.byteOffset, records.byteLength >>> 2);
+        const all = commandWords(records);
         /** @type {any[]} */
         const objects = [];
         let at = 0;
         // One reader for the run, not one a record: a frame's run is hundreds.
-        const argAt = (/** @type {number} */ index)=>all[at + ARGS + index];
-        while (at < all.length)
+        const argAt = (/** @type {number} */ index)=>commandWord(all, at + ARGS + index);
+        while (at < (records.length >>> 2))
         {
-            const entry = bySlot[all[at]];
-            const length = all[at + 1] >>> 2;
+            const entry = bySlot[commandWord(all, at)];
+            const length = commandWord(all, at + 1) >>> 2;
             if (entry === undefined || length === 0)
             {
                 break;
             }
-            each?.(all[at], argAt);
+            each?.(commandWord(all, at), argAt);
             const named = entry.objects ?? NO_OBJECTS;
             for (let k = 0; k < named.length; k++)
             {
-                objects.push(objectAt(all[at + ARGS + named[k]]) ?? null);
+                objects.push(objectAt(commandWord(all, at + ARGS + named[k])) ?? null);
             }
             const copied = entry.copiedObjects?.(argAt) ?? 0;
             for (let index = 0; index < copied; index++)
             {
-                objects.push(objectAt(all[at + ARGS + entry.args + index]) ?? null);
+                objects.push(objectAt(commandWord(all, at + ARGS + entry.args + index)) ?? null);
             }
             at += length;
         }
@@ -237,25 +257,25 @@ export function commandSet(slots, table){
      * take one): what the device's block mirrors of them is brought up to date
      * after the run.
      *
-     * @param {Uint8Array} records
+     * @param {ByteSource} records
      * @returns {number[]}
      */
     const tokensApplied = records=>{
-        const all = new Uint32Array(records.buffer, records.byteOffset, records.byteLength >>> 2);
+        const all = commandWords(records);
         /** @type {number[]} */
         const tokens = [];
         let at = 0;
-        while (at < all.length)
+        while (at < (records.length >>> 2))
         {
-            const entry = bySlot[all[at]];
-            const length = all[at + 1] >>> 2;
+            const entry = bySlot[commandWord(all, at)];
+            const length = commandWord(all, at + 1) >>> 2;
             if (entry === undefined || length === 0)
             {
                 break;
             }
             if (entry.stale && entry.token !== undefined)
             {
-                tokens.push(all[at + ARGS + entry.token]);
+                tokens.push(commandWord(all, at + ARGS + entry.token));
             }
             at += length;
         }
@@ -266,7 +286,7 @@ export function commandSet(slots, table){
      * does not name, so a recording sends every texture's waiting bytes ahead
      * of it.
      *
-     * @param {Uint8Array} records
+     * @param {ByteSource} records
      */
     const appliesBlocks = records=>tokensApplied(records).length > 0;
 
@@ -277,7 +297,7 @@ export function commandSet(slots, table){
      * writes next.
      *
      * @param {any} device
-     * @param {Uint8Array} records  whole records, aligned to four bytes
+     * @param {ByteSource} records  whole records, aligned to four bytes
      * @param {readonly any[]} objects  what the records' object arguments name, in order
      * @param {(name: string, hr: number) => void} refused  told each call the device refused
      * @returns {number} how many calls were made
@@ -308,31 +328,27 @@ export function commandSet(slots, table){
      */
     const makeRun = ()=>{
         const run = {
-            all: EMPTY_WORDS,
-            records: EMPTY_BYTES,
+            all: /** @type {CommandWords} */ (EMPTY_WORDS),
+            records: /** @type {ByteSource} */ (EMPTY_BYTES),
             objects: NO_OBJECTS,
             at: 0,
+            data: 0,
             next: 0,
             /** @type {CommandArgs} */
             call: /** @type {any} */ (null),
         };
         run.call = {
             bytes: 0,
-            arg: index=>run.all[run.at + ARGS + index],
+            arg: index=>commandWord(run.all, run.at + ARGS + index),
             object: ()=>run.objects[run.next++],
             words,
             floats,
             ints,
             first,
             view: (bytes, offset = 0)=>{
-                const from = run.records.byteOffset
-                    + (run.at + ARGS + (bySlot[run.all[run.at]]?.args ?? 0)) * 4 + offset;
-                return new Uint8Array(run.records.buffer, from, bytes);
-            },
-            copy: bytes=>{
-                const from = run.records.byteOffset
-                    + (run.at + ARGS + (bySlot[run.all[run.at]]?.args ?? 0)) * 4;
-                return new Uint8Array(run.records.buffer.slice(from, from + bytes));
+                const start = run.data * 4 + offset;
+                const end = run.data * 4 + run.call.bytes;
+                return run.records.subarray(start, Math.min(end, start + bytes));
             },
         };
         return run;
@@ -341,11 +357,11 @@ export function commandSet(slots, table){
 
     /**
      * @param {ReturnType<typeof makeRun>} run
-     * @param {any} device @param {Uint8Array} records @param {readonly any[]} objects
+     * @param {any} device @param {ByteSource} records @param {readonly any[]} objects
      * @param {(name: string, hr: number) => void} refused
      */
     const playRun = (run, device, records, objects, refused)=>{
-        const all = new Uint32Array(records.buffer, records.byteOffset, records.byteLength >>> 2);
+        const all = commandWords(records);
         run.all = all;
         run.records = records;
         run.objects = objects;
@@ -353,11 +369,12 @@ export function commandSet(slots, table){
         const call = run.call;
         let made = 0;
         let at = 0;
-        while (at < all.length)
+        while (at < (records.length >>> 2))
         {
-            const entry = bySlot[all[at]];
-            const length = all[at + 1] >>> 2;
-            if (entry === undefined || length < ARGS + entry.args || at + length > all.length)
+            const entry = bySlot[commandWord(all, at)];
+            const length = commandWord(all, at + 1) >>> 2;
+            if (entry === undefined || length < ARGS + entry.args
+                || at + length > (records.length >>> 2))
             {
                 refused('commands', 0);
                 break;
@@ -368,9 +385,10 @@ export function commandSet(slots, table){
             // the copy.
             for (let i = 0, end = entry.kept ? 0 : Math.min(copied, words.length); i < end; i++)
             {
-                words[i] = all[data + i];
+                words[i] = commandWord(all, data + i);
             }
             run.at = at;
+            run.data = data;
             call.bytes = copied * 4;
             const hr = entry.make(device, call);
             made++;
@@ -379,7 +397,8 @@ export function commandSet(slots, table){
                 // The arguments, then the first words of what the record
                 // carries besides them: a viewport's rectangle, a matrix.
                 const hex = (/** @type {number} */ from, /** @type {number} */ to)=>
-                    Array.from(all.subarray(from, to), word=>word.toString(16)).join(',');
+                    Array.from({ length: to - from }, (_, i)=>
+                        commandWord(all, from + i).toString(16)).join(',');
                 traced.lines.push(`${names.get(entry)}(${hex(at + ARGS, data)})${
                     copied > 0 ? ` [${hex(data, data + Math.min(copied, 8))}]` : ''} = ${
                     ((hr ?? 0) >>> 0).toString(16)}`);
@@ -534,6 +553,10 @@ export const SHARED_COMMANDS = {
         make: (d, c)=>{
             const copied = indexedBytes(c.arg(0), c.arg(3), c.arg(5), c.arg(1) + c.arg(2),
                 c.arg(7));
+            if (copied.at + copied.vertices > c.bytes || copied.indices > c.bytes)
+            {
+                return D3DERR_INVALIDCALL;
+            }
             return d.DrawIndexedPrimitiveUP(c.arg(0), c.arg(1), c.arg(2), c.arg(3),
                 c.view(copied.indices), c.arg(5), c.view(copied.vertices, copied.at), c.arg(7));
         } },

@@ -784,9 +784,14 @@ test('a buffer whose bytes live in guest memory maps to its address, and an unma
 test('an unmap takes the pages the program wrote from where it wrote them, copied once', async()=>{
     const guest = guestMemory();
     let copies = 0;
+    let largest = 0;
     const storage = {
         ...guest.storage,
         memory: portOver(guest.memory, {
+            window: (address, length)=>{
+                largest = Math.max(largest, length);
+                return guest.memory.subarray(address, address + length);
+            },
             readBytes: (address, length)=>{
                 copies++;
                 return guest.memory.slice(address, address + length);
@@ -807,14 +812,16 @@ test('an unmap takes the pages the program wrote from where it wrote them, copie
     const mapped = {};
     assert.equal(made.resource.Map(0, D3D10_MAP.WRITE_NO_OVERWRITE, 0, mapped), S_OK);
     const before = h.gpu.of('writeBuffer').length;
-    guest.store(/** @type {number} */ (mapped.pData) + 0x5020, Uint8Array.of(9, 8, 7, 6));
+    guest.store(/** @type {number} */ (mapped.pData) + 0x5ffe, Uint8Array.of(9, 8, 7, 6));
     copies = 0;
+    largest = 0;
     made.resource.Unmap(0);
     await h.present();
     const writes = h.gpu.of('writeBuffer').slice(before);
     assert.deepEqual(writes.map((/** @type {any} */ call)=>[call.bufferOffset, call.size]),
-        [[0x5000, 0x1000]], 'the page written');
-    assert.deepEqual([...writes[0].bytes.subarray(0x20, 0x24)], [9, 8, 7, 6]);
+        [[0x5000, 0x2000]], 'both pages written');
+    assert.deepEqual([...writes[0].bytes.subarray(0xffe, 0x1002)], [9, 8, 7, 6]);
+    assert.equal(largest, 0x1000, 'no joined window over separate guest pages');
     assert.equal(copies, 0, 'nothing read through a copy');
 });
 

@@ -14,6 +14,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { GuestSpan } from '../internal/guest-span.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 import { GL } from './constants.js';
 import { SIZED_FORMATS, TEX, modelTexelBytes } from './formats.js';
 import {
@@ -187,6 +189,40 @@ test('SWAP_BYTES reverses each component of more than a byte', ()=>{
     const stored = some(unpackToStorage(data, 1, 1, 1, GL.RED, TEX.HALF_FLOAT, swapped,
         sized(TEX.R16F)));
     assert.deepEqual(Array.from(stored), [0x00, 0x3c]);
+});
+
+test('guest frames unpack into final storage with skips, layers and byte swapping', ()=>{
+    const width = 3;
+    const height = 2;
+    const depth = 2;
+    const at = 4093;
+    const whole = new Uint8Array(0x4000).map((_, i)=>i * 13);
+    const guest = portOver(whole);
+    guest.view = ()=>assert.fail('an upload must not join frames');
+    guest.contiguous = ()=>null;
+    const snapshot = guest.snapshot;
+    guest.snapshot = (address, count, into)=>{
+        assert.ok(into);
+        return snapshot(address, count, into);
+    };
+    for (const [format, type] of [[GL.RGBA, GL.UNSIGNED_BYTE], [GL.RGB, GL.SHORT],
+        [GL.BGRA, GL.FLOAT], [GL.RGB, GL.UNSIGNED_SHORT_5_6_5], [GL.LUMINANCE, GL.UNSIGNED_BYTE]])
+    {
+        for (const swapBytes of [false, true])
+        {
+            const state = { ...TIGHT, rowLength: 4, skipRows: 1, imageHeight: 4,
+                skipPixels: 1, swapBytes };
+            const size = clientBytes(width, height, depth, format, type, state);
+            const bytes = whole.subarray(at, at + size);
+            const expected = encodeStorage(some(decodeClient(bytes, width, height, depth, format,
+                type, state)), sized(GL.RGBA8));
+            const span = new GuestSpan(guest, at, size);
+            assert.deepEqual(unpackToStorage(span, width, height, depth, format, type, state,
+                sized(GL.RGBA8)), expected);
+            assert.equal(unpackToStorage(span.subarray(0, -1), width, height, depth, format,
+                type, state, sized(GL.RGBA8)), null);
+        }
+    }
 });
 
 test('the internal format clamps and rounds what it is given (section 8.5)', ()=>{

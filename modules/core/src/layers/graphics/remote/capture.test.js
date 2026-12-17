@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gunzipSync } from 'node:zlib';
 import { CAPTURE, captureRecords, createCapture } from './capture.js';
-import { OP, SECTION, WAIT, createReader, createWriter } from './wire.js';
+import { OP, SECTION, WAIT, createReader, eachLend } from './wire.js';
+import { writerOverRing } from './wire.fixture.js';
 
 test('a capture keeps every batch whole: the arguments, and where the guest memory a call'
     + ' reads lies', async()=>{
@@ -17,7 +18,7 @@ test('a capture keeps every batch whole: the arguments, and where the guest memo
     // A frame's draws as Direct3D 9's device sends them: a ring of commands.
     const ring = Uint32Array.from({ length: 16 << 10 },
         (_, index)=>Math.imul(index, 0x9e3779b1) | 1);
-    const writer = createWriter();
+    const writer = writerOverRing();
     writer.u8(OP.CALL);
     writer.u32(1);
     writer.string('commands');
@@ -48,8 +49,10 @@ test('a capture keeps every batch whole: the arguments, and where the guest memo
     const calls = [];
     createReader({ ref: number=>number, service: ()=>null })
         .read(/** @type {ArrayBuffer} */ (batch?.buffer), call=>{
-            calls.push({ op: call.op, m: call.m, a: call.a,
-                lent: [...(call.lent ?? []).slice(0, call.lentCount * 3)] });
+            /** @type {number[]} */
+            const lent = [];
+            eachLend(call, (slot, address, size)=>lent.push(address, size, slot));
+            calls.push({ op: call.op, m: call.m, a: call.a, lent });
         });
     assert.equal(calls.length, 2);
     assert.equal(calls[0].m, 'commands');

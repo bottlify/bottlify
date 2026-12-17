@@ -5,15 +5,11 @@
  */
 
 /**
- * What a call hands the played side, lent to it where it lies rather than
- * copied into the batch, as a driver reads a source in place and fences it:
- * the range is lent (`lending.js`) as it is, and the pages it lies on held from
- * the program's stores (`PageHold`, the memory layer's). A store into a held
- * page - the program's own data beside the range included - asks the lender
- * whether a lend reads it in place and claims it, which stashes it where the
- * played side has not begun and waits out a read under way; a page nothing reads
- * any more opens. Pages whose stores no hold would stop (a thread's stack while
- * stores through esp go untested) are not held: a range there is stashed at once.
+ * The graphics worker reads a lent range in place while its pages are held.
+ * A guest write anywhere on a held page asks the lender to stash pending
+ * reads and wait for active ones. The page reopens after its last reader.
+ * If a store can skip the page check, as on some stacks, the lender stashes
+ * the range immediately.
  */
 
 /**
@@ -21,11 +17,9 @@
  * @property {(address: number, length: number,
  *     reader: import('./lending.js').PageReader) => { lend: number, untested?: boolean }
  *     | null} hold
- *     the pages, whole and page-aligned, held from the program's writes while `reader`
- *     reads them: the hold, told the lend it is for (`lend`); one `untested` where a store
- *     there would not stop at a hold (a thread's stack while stores through esp test no
- *     page), none held; null when any of them cannot be (closed, outside the RAM), and
- *     then none is held
+ *     Hold all the aligned pages for the reader. Assign the lend to the returned
+ *     handle. An untested store path returns `untested`, an unavailable page
+ *     returns null. Neither result holds any pages.
  */
 
 /**

@@ -18,6 +18,7 @@ import {
     E_INVALIDARG, IID, S_FALSE, S_OK, D3D11_DSV_FLAG,
 } from './constants.js';
 import { D3D10CreateDevice, D3D10CreateDeviceAndSwapChain, D3D11CreateDevice } from './device.js';
+import { attachCom } from './com.js';
 import { defaultSwapChainDesc } from './dxgi.js';
 import {
     assemble, dclInputSiv, dclOutput, dclOutputSiv, dclResourceRaw, ldRaw, l, o,
@@ -2886,7 +2887,7 @@ test('a texture made shared is opened by another device of the same root over th
 });
 
 test('a keyed mutex is held by one device at a time, taken with the key it was let go with,'
-    + ' and abandoned with the object that held it (test_keyed_mutex)', async()=>{
+    + ' and abandoned with the object that held it (test_keyed_mutex)', async testCase=>{
     // One options object: the devices made with it share their shared resources.
     const options = deviceRooms();
     const device11 = ()=>{
@@ -2932,15 +2933,21 @@ test('a keyed mutex is held by one device at a time, taken with the key it was l
     assert.deepEqual([other.ReleaseSync(0), other.ReleaseSync(1)], [INVALID_CALL, INVALID_CALL]);
 
     // A wait is answered when the holder lets go, or when it runs out.
-    const waited = other.AcquireSync(5, 10000);
+    const timers = testCase.mock.method(globalThis, 'setTimeout');
+    const cleared = testCase.mock.method(globalThis, 'clearTimeout');
+    const waited = other.AcquireSync(5, 0xfffffffe);
     assert.ok(waited instanceof Promise);
     assert.equal(texture.ReleaseSync(5), S_OK);
     assert.equal(await waited, S_OK);
+    assert.deepEqual(timers.mock.calls.map(call=>call.arguments[1]), [0x7fffffff]);
+    assert.equal(cleared.mock.calls[0]?.arguments[0], timers.mock.calls[0].result);
     assert.equal(await texture.AcquireSync(0, 5), TIMEOUT, 'a wait that runs out');
     assert.equal(other.ReleaseSync(0), S_OK);
     assert.equal(texture.AcquireSync(0, 0), S_OK);
 
+    const abandoned = other.AcquireSync(8, 0xffffffff);
     texture.release();
+    assert.equal(await abandoned, ABANDONED);
     assert.deepEqual([other.AcquireSync(0, 0), other.AcquireSync(0, 0)], [ABANDONED, ABANDONED]);
     assert.deepEqual([other.ReleaseSync(0), other.ReleaseSync(1)], [INVALID_CALL, INVALID_CALL]);
     other.release();
@@ -3087,4 +3094,44 @@ test('Direct3D 10 copies into a depth-stencil texture only from another; 11 from
     assert.equal(D3D11CreateDevice(null, 1, null, 0, [0xb000], eleven, deviceRooms()), S_OK);
     assert.equal(await copied(eleven.device), 'copied');
     assert.equal(await copied(createDevice()), 'left');
+});
+
+test('D3D11 retains private interfaces through replay and swaps until the last binding', ()=>{
+    /** @type {any} */
+    const made = { wantDevice: true };
+    assert.equal(D3D11CreateDevice(null, 1, null, 0, [0xb000], made, deviceRooms()), S_OK);
+    const device = made.device;
+    const owner = attachCom({}, { interfaces: [] });
+    const makeState = ()=>{
+        /** @type {any} */
+        const out = {};
+        assert.equal(device.CreateDeviceContextState([0xb000], IID.ID3D11Device, out), S_OK);
+        out.state.SetPrivateDataInterface('held', owner);
+        return out.state;
+    };
+    const first = makeState();
+    const second = makeState();
+    device.SwapDeviceContextState(first, null);
+    const layout = attachCom({ bound: 0 }, { interfaces: [] });
+    layout.SetPrivateDataInterface('held', owner);
+    device.IASetInputLayout(layout);
+    assert.equal(layout.release(), 0);
+    assert.equal(first.release(), 0);
+    device.ExecuteCommandList({ calls: [] }, true);
+    assert.equal(owner.refCount, 4, 'restoring a pipeline never drops its bindings');
+    /** @type {any} */
+    const out = {};
+    device.SwapDeviceContextState(second, out);
+    assert.equal(out.previous, first);
+    assert.equal(owner.refCount, 4);
+    out.previous.release();
+    assert.equal(owner.refCount, 2, 'the saved pipeline and its state both go');
+    const last = makeState();
+    second.release();
+    device.SwapDeviceContextState(last, null);
+    assert.equal(owner.refCount, 2, 'no output takes a reference to the old state');
+    last.release();
+    assertFullyReleased(device);
+    assert.equal(owner.refCount, 1, 'device release unbinds the current state');
+    owner.release();
 });

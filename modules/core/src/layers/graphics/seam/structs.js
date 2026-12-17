@@ -339,19 +339,68 @@ export const dwordsOf = (bytes, count)=>decoded(Uint32Array, 2, bytes, count);
 /** @typedef {import('../../../system/port.js').Port} Port */
 
 /**
- * `count` floats at a guest address, an array of the caller's: read where
- * they lie through the port's view and staged as `floatsOf` stages them,
- * which a matrix or a constant every draw reads costs no copy of its own.
+ * Keep the aligned typed slice for a contiguous guest vector. A split
+ * vector lands directly in the caller's typed result, including NaN bits.
  *
+ * @template {Float32ArrayConstructor | Int32ArrayConstructor | Uint32ArrayConstructor} T
+ * @param {T} Type @param {0 | 1 | 2} kind
  * @param {Port} guest @param {number} address @param {number} count
+ * @returns {InstanceType<T>}
  */
-export const floatsAt = (guest, address, count)=>floatsOf(guest.view(address, count * 4), count);
+function vectorAt(Type, kind, guest, address, count){
+    const length = count * 4;
+    const direct = guest.contiguous(address, length);
+    if (direct)
+    {
+        return decoded(Type, kind, direct, count);
+    }
+    const result = new Type(count);
+    guest.snapshot(address, length, new Uint8Array(result.buffer));
+    return /** @type {InstanceType<T>} */ (result);
+}
 
-/** `count` signed dwords, as `floatsAt`. @param {Port} guest @param {number} address @param {number} count */
-export const intsAt = (guest, address, count)=>intsOf(guest.view(address, count * 4), count);
+/** @param {Port} guest @param {number} address @param {number} count */
+export const floatsAt = (guest, address, count)=>vectorAt(Float32Array, 0, guest, address, count);
 
-/** `count` dwords, as `floatsAt`. @param {Port} guest @param {number} address @param {number} count */
-export const dwordsAt = (guest, address, count)=>dwordsOf(guest.view(address, count * 4), count);
+/**
+ * A matrix borrowed for this getter keeps its bits, including signalling NaNs.
+ * @param {Port} guest @param {number} address
+ * @param {{ GetTransform: (type: number, out: { matrix?: ArrayLike<number>,
+ *     borrow?: boolean }) => number }} device
+ * @param {number} type
+ * @param {boolean} [clearMissing]  a new mirror clears a slot the device refuses
+ */
+export function transformInto(guest, address, device, type, clearMissing = false){
+    /** @type {{ matrix?: ArrayLike<number>, borrow: boolean }} */
+    const out = { borrow: true };
+    const result = device.GetTransform(type, out);
+    const matrix = out.matrix;
+    if (result !== 0 || !matrix)
+    {
+        if (clearMissing)
+        {
+            guest.fill(address, 0, 64);
+        }
+    }
+    else if (matrix instanceof Float32Array && matrix.length === 16)
+    {
+        guest.setBytes(address, new Uint8Array(matrix.buffer, matrix.byteOffset, 64));
+    }
+    else
+    {
+        for (let i = 0; i < 16; i++)
+        {
+            guest.setF32(address + i * 4, matrix[i] ?? 0);
+        }
+    }
+    return result;
+}
+
+/** @param {Port} guest @param {number} address @param {number} count */
+export const intsAt = (guest, address, count)=>vectorAt(Int32Array, 1, guest, address, count);
+
+/** @param {Port} guest @param {number} address @param {number} count */
+export const dwordsAt = (guest, address, count)=>vectorAt(Uint32Array, 2, guest, address, count);
 
 /**
  * A colour of four floats, as D3DCOLORVALUE lays it out.

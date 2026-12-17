@@ -5,8 +5,13 @@
  */
 
 import { test } from 'node:test';
+import { createMemory } from '@bottlify/cellar';
+import { watchBuffers } from '../../../system/buffers.js';
+import { GuestSpan } from '../internal/guest-span.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 import assert from 'node:assert/strict';
-import { OP, SECTION, SERVICE_REF, WAIT, createReader, createSite, createWriter } from './wire.js';
+import { OP, SECTION, SERVICE_REF, WAIT, createReader, createSite, eachLend } from './wire.js';
+import { callFields, writerOverRing } from './wire.fixture.js';
 
 /**
  * Each value written as the one argument of a call, read back.
@@ -14,7 +19,7 @@ import { OP, SECTION, SERVICE_REF, WAIT, createReader, createSite, createWriter 
  * @param {any[]} values @param {(value: object) => number | undefined} [refOf]
  */
 function roundTrip(values, refOf = ()=>undefined){
-    const writer = createWriter();
+    const writer = writerOverRing();
     /** @type {boolean[]} */
     const services = [];
     for (const value of values)
@@ -46,6 +51,21 @@ test('numbers, strings and structures come back as they went', ()=>{
     assert.ok(Number.isNaN(read[6]));
     assert.deepEqual(read.slice(7), values.slice(7));
     assert.deepEqual(read.slice(0, 5), values.slice(0, 5));
+});
+
+test('watching allocations leaves the wire kind of guest bytes unchanged', ()=>{
+    const memory = new Uint8Array([5, 6, 7, 8]);
+    const stop = watchBuffers('wire');
+    try
+    {
+        const { read } = roundTrip([new GuestSpan(portOver(memory), 1, 2), memory]);
+        assert.deepEqual([...read[0]], [6, 7]);
+        assert.deepEqual([...read[1]], [...memory]);
+    }
+    finally
+    {
+        stop();
+    }
 });
 
 test('bytes of every kind come back as views of their kind, whatever they followed', ()=>{
@@ -85,8 +105,16 @@ test('a service the caller marked is one, and a symbol is nothing', ()=>{
     assert.deepEqual(read, ['service', undefined]);
 });
 
+/** @param {import('./wire.js').ReadCall} call */
+function numbersOf(call){
+    /** @type {number[]} */
+    const numbers = [];
+    eachLend(call, (slot, address, length)=>numbers.push(address, length, slot));
+    return numbers;
+}
+
 test('a call\'s sections and its wait come back with it', ()=>{
-    const writer = createWriter();
+    const writer = writerOverRing();
     writer.u8(OP.CALL);
     writer.u32(3);
     writer.string('UnlockRect');
@@ -104,14 +132,14 @@ test('a call\'s sections and its wait come back with it', ()=>{
     const calls = [];
     const { buffer, length } = writer.give();
     createReader({ ref: number=>number, service: ()=>null }).read(buffer, call=>{
-        calls.push(call);
+        calls.push({ ...call, lent: numbersOf(call) });
     }, length);
     assert.equal(calls.length, 1);
     assert.equal(calls[0].t, 3);
     assert.equal(calls[0].m, 'UnlockRect');
     assert.deepEqual(calls[0].allocs, [0x1000]);
     assert.equal(calls[0].lentCount, 1);
-    assert.deepEqual([...calls[0].lent.subarray(0, 3)], [0x2000, 3, 5]);
+    assert.deepEqual(calls[0].lent, [0x2000, 3, 5]);
     assert.equal(calls[0].wait, WAIT.ANSWER);
     assert.equal(calls[0].serial, 42);
 });
@@ -119,7 +147,7 @@ test('a call\'s sections and its wait come back with it', ()=>{
 test('a lend and an allocation past 4 GiB go at their whole addresses', ()=>{
     // Shared guest memory in a wide window lies past 4 GiB: a lend there was
     // sent at its low dword, and read from whatever the played side had there.
-    const writer = createWriter();
+    const writer = writerOverRing();
     writer.u8(OP.LENT);
     writer.u32(1);
     writer.address(2 ** 33 + 0x4000);
@@ -137,14 +165,13 @@ test('a lend and an allocation past 4 GiB go at their whole addresses', ()=>{
     const calls = [];
     const { buffer, length } = writer.give();
     createReader({ ref: number=>number, service: ()=>null }).read(buffer, call=>{
-        calls.push(call.op === OP.LENT
-            ? [.../** @type {Float64Array} */ (call.lent).subarray(0, 3)] : call.allocs);
+        calls.push(call.op === OP.LENT ? numbersOf(call) : call.allocs);
     }, length);
     assert.deepEqual(calls, [[2 ** 33 + 0x4000, 64, 3], [2 ** 32 + 0x10000]]);
 });
 
 test('a structure from one place goes by its shape, flat while it holds numbers only', ()=>{
-    const writer = createWriter();
+    const writer = writerOverRing();
     const site = createSite();
     const light = ()=>({ Type: 1, Diffuse: { r: 0.5, g: -0, b: NaN, a: 1 }, Range: 2 ** 40 });
     const values = [
@@ -192,7 +219,7 @@ test('a flat structure whose member changes shape under the same keys reads back
     // played side's figures as a frame adds a count. Sent flat after that with
     // the shape it had when it was flat, it read the member by its old shape,
     // and what followed it in the record as values of no kind.
-    const writer = createWriter();
+    const writer = writerOverRing();
     const site = createSite();
     const values = [
         { times: { replay: 1, read: 2 }, count: 3 },
@@ -240,7 +267,7 @@ function seeded(seed){
  */
 function seededBatches(seed){
     const pick = seeded(seed);
-    const writer = createWriter();
+    const writer = writerOverRing();
     const objects = [{ device: 1 }, { device: 2 }, { device: 3 }];
     /** @param {object} value */
     const refOf = value=>{
@@ -412,13 +439,9 @@ function seededBatches(seed){
  * @param {any} value @returns {any}
  */
 function plain(value){
-    // A record's lends are the reader's words, three a lend: as plain lends.
     if (value !== null && typeof value === 'object' && typeof value.lentCount === 'number')
     {
-        const { lent, lentCount, ...rest } = value;
-        return plain({ ...rest, lent: lentCount === 0 && value.op !== OP.LENT ? undefined
-            : Array.from({ length: lentCount }, (_, at)=>({ address: lent[at * 3],
-                length: lent[at * 3 + 1], slot: lent[at * 3 + 2] })) });
+        return plain(callFields(value));
     }
     if (ArrayBuffer.isView(value))
     {
@@ -458,7 +481,7 @@ test('a batch read while another is being read leaves the outer one where it was
     reader.read(batches[0].buffer, ()=>{}, batches[0].length);
     // What the inner batch holds names no string or shape, which the outer
     // one's table would then not match.
-    const writer = createWriter();
+    const writer = writerOverRing();
     writer.u8(OP.LENT);
     writer.u32(1);
     writer.address(0x4000);
@@ -495,39 +518,45 @@ test('a batch read while another is being read leaves the outer one where it was
     ]);
 });
 
-test('the writer counts the buffers it made and the batches that outgrew theirs', ()=>{
-    const writer = createWriter();
-    const bytes = new Uint8Array(40 << 10);
-    assert.deepEqual(writer.figures(), { made: 1, grown: 0, copied: 0, spilled: 0 });
-    writer.value(bytes, ()=>undefined);
-    const before = writer.size();
-    writer.value(bytes, ()=>undefined);
-    assert.deepEqual(writer.figures(), { made: 2, grown: 1, copied: before, spilled: 0 },
-        'a batch past its 64 KiB buffer grows it, copying what was written');
-    const first = writer.give();
-    assert.equal(first.buffer.byteLength, 128 << 10);
-    assert.equal(writer.figures().made, 3, 'with none given back, the next batch has a new buffer');
-    writer.reuse(first.buffer);
-    writer.give();
-    writer.value(bytes, ()=>undefined);
-    writer.value(bytes, ()=>undefined);
-    assert.deepEqual(writer.figures(), { made: 3, grown: 1, copied: before, spilled: 0 },
-        'the grown buffer given back is written on again, as large as it grew');
-});
-
 const NO_REF = ()=>undefined;
 
 /**
  * A value written by a writer of `options` and read back, and its bytes.
  *
- * @param {any} value @param {Parameters<typeof createWriter>[0]} [options]
+ * @param {any} value @param {Parameters<typeof writerOverRing>[0]} [options]
  */
 const oneValue = (value, options)=>{
-    const writer = createWriter(options);
+    const writer = writerOverRing(options);
     writer.value(value, NO_REF);
     const { buffer, length } = writer.give();
     return { read: createReader({ ref: NO_REF, service: NO_REF }).value(buffer, length), length };
 };
+
+test('a guest span has the same wire layout as bytes across pages and ring parts', async t=>{
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    t.after(()=>run.close());
+    const memory = Uint8Array.from({ length: 0x5100 }, (_, i)=>i * 13 + 19);
+    const guest = portOver(memory, {
+        readBytes: ()=>assert.fail('the writer must not make an owned source copy'),
+        window(at, n){
+            assert.ok((at & 0xfff) + n <= 0x1000);
+            return memory.subarray(at, at + n);
+        },
+    });
+    for (const capacity of [512, 1 << 20])
+    {
+        for (const length of [0, 3, 5, 0x3037])
+        {
+            const start = 0xffd;
+            const source = new GuestSpan(guest, start, length);
+            const bytes = memory.subarray(start, start + length);
+            const after = new Float64Array([1.5, 0.125]);
+            const encoded = oneValue([{ pSysMem: source }, after, source, 42], { capacity, run });
+            const expected = oneValue([{ pSysMem: bytes }, after, bytes, 42], { capacity, run });
+            assert.deepEqual(encoded, expected);
+        }
+    }
+});
 
 test('a writer that numbers only so many strings writes the rest where they stand, every time,'
     + ' and they read back as written', ()=>{
@@ -563,7 +592,7 @@ test('a batch read where it lies in shared memory, at an offset, gives its text 
     };
     try
     {
-        const writer = createWriter();
+        const writer = writerOverRing();
         writer.value({ name: 'texture', texels: new Float32Array([1.5, 2.5]) }, NO_REF);
         const { buffer, length } = writer.give();
         const ring = new SharedArrayBuffer(4096);
@@ -584,15 +613,14 @@ test('a batch read where it lies in shared memory, at an offset, gives its text 
 });
 
 test('a batch is read into one call of the reader\'s, its fields set again for every record, '
-    + 'and its lends into the reader\'s words', ()=>{
+    + 'and its lends read where the batch lies', ()=>{
     // A call object per record, and an object per lend, were a measured share
     // of the graphics worker's garbage in a menu of Doom 3.
     const { batches } = seededBatches(7);
     const reader = createReader({ ref: number=>({ ref: number }), service: ()=>'service' });
     /** @type {Set<object>} */
     const calls = new Set();
-    /** @type {Set<ArrayBufferLike>} */
-    const lends = new Set();
+    let lends = 0;
     let records = 0;
     for (const { buffer, length } of batches)
     {
@@ -602,12 +630,55 @@ test('a batch is read into one call of the reader\'s, its fields set again for e
             calls.add(call);
             if (call.op === OP.LENT)
             {
-                assert.ok(call.lent instanceof Float64Array, 'lends as numbers in one array');
-                lends.add(call.lent.buffer);
+                assert.equal(call.lent?.buffer, buffer);
+                lends += call.lentCount;
             }
         }, length);
         assert.equal(calls.size, 1, 'one call for every record of a batch');
     }
     assert.ok(records > batches.length, 'batches of many records');
-    assert.ok(lends.size >= 1 && lends.size <= 2, 'the reader\'s own words, grown at most once');
+    assert.ok(lends > 0);
+});
+
+test('nested reads borrow their own lend bytes, released even when a reader stops or throws', ()=>{
+    const reader = createReader({ ref: NO_REF, service: NO_REF });
+    const writer = writerOverRing();
+    const count = 33;
+    writer.u8(OP.LENT);
+    writer.u32(count);
+    /** @type {number[]} */
+    const expected = [];
+    for (let index = 0; index < count; index++)
+    {
+        const address = 2 ** 34 + index;
+        const slot = 2 ** 48 + index;
+        writer.address(address);
+        writer.u32(index + 1);
+        writer.whole(slot);
+        expected.push(address, index + 1, slot);
+    }
+    const { buffer, length } = writer.give();
+    const other = new SharedArrayBuffer(length + 16);
+    new Uint8Array(other, 16).set(new Uint8Array(buffer, 0, length));
+    /** @type {any} */
+    let escaped;
+    reader.read(buffer, outer=>{
+        assert.equal(outer.lent?.buffer, buffer);
+        assert.throws(()=>reader.read(other, inner=>{
+            escaped = inner;
+            assert.equal(inner.lent?.buffer, other);
+            assert.deepEqual(numbersOf(inner), expected);
+            throw new Error('stop');
+        }, length, 16), /stop/);
+        assert.throws(()=>numbersOf(escaped), /outside their batch/);
+        assert.deepEqual(numbersOf(outer), expected);
+        escaped = outer;
+        return false;
+    }, length);
+    assert.throws(()=>numbersOf(escaped), /outside their batch/);
+    assert.throws(()=>reader.read(buffer, ()=>assert.fail('short batch'), length - 1),
+        /past their batch/);
+    reader.read(buffer, call=>{
+        assert.deepEqual(numbersOf(call), expected);
+    }, length);
 });

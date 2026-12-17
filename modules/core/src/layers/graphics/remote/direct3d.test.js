@@ -67,11 +67,11 @@ test('a copy out of what is not a render target is never the renderer\'s', ()=>{
 });
 
 /**
- * A played side that reads nothing and gives a batch back when told:
+ * A played side that reads each batch's first dword and gives a batch back when told:
  * what `playedAtOnce` hands it, batch by batch.
  */
 const watchedPlayed = ()=>{
-    /** @type {ArrayBuffer[]} */
+    /** @type {{ buffer: ArrayBufferLike, first: number }[]} */
     const read = [];
     /** @type {(() => void)[]} */
     const held = [];
@@ -82,8 +82,9 @@ const watchedPlayed = ()=>{
             holding = on;
         },
         played: {
-            read: (/** @type {ArrayBuffer} */ buffer)=>{
-                read.push(buffer);
+            /** @param {ArrayBufferLike} buffer @param {any} _each @param {number} _length @param {number} start */
+            read: (buffer, _each, _length, start)=>{
+                read.push({ buffer, first: new DataView(buffer).getUint32(start, true) });
                 return undefined;
             },
             play: ()=>undefined,
@@ -101,26 +102,24 @@ const watchedPlayed = ()=>{
     };
 };
 
-test('a call played where it is made reads the writer\'s own buffer, given back for the next',
-    async()=>{
-        const watched = watchedPlayed();
-        const transport = playedAtOnce(/** @type {any} */ (watched.played),
-            (await sharedGuest()).lent);
-        for (let n = 0; n < 50; n++)
-        {
-            transport.writer.u32(n);
-            transport.called(WAIT.NONE, 'Test');
-        }
-        assert.equal(watched.read.length, 50);
-        // The one read and the one written on next alternate.
-        assert.equal(new Set(watched.read).size, 2,
-            'two buffers for every batch, not a copy of each');
-    });
-
-test('a batch the played side still keeps a view of is not written over', async()=>{
+test('a call played where it is made is read where it was written, in the run\'s memory', async()=>{
     const watched = watchedPlayed();
-    const transport = playedAtOnce(/** @type {any} */ (watched.played),
-        (await sharedGuest()).lent);
+    const shared = await sharedGuest();
+    const transport = playedAtOnce(/** @type {any} */ (watched.played), shared);
+    for (let n = 0; n < 50; n++)
+    {
+        transport.writer.u32(n);
+        transport.called(WAIT.NONE, 'Test');
+    }
+    assert.deepEqual(watched.read.map(one=>one.first), Array.from({ length: 50 }, (_, n)=>n));
+    assert.ok(watched.read.every(one=>one.buffer === shared.run.memory.buffer),
+        'every batch in the ring of calls, placed in the run\'s memory');
+});
+
+test('a batch the played side still keeps a view of is not written over: nothing after it is read'
+    + ' until it is given back', async()=>{
+    const watched = watchedPlayed();
+    const transport = playedAtOnce(/** @type {any} */ (watched.played), await sharedGuest());
     watched.hold(true);
     transport.writer.u32(1);
     transport.called(WAIT.NONE, 'Test');
@@ -130,17 +129,11 @@ test('a batch the played side still keeps a view of is not written over', async(
         transport.writer.u32(n);
         transport.called(WAIT.NONE, 'Test');
     }
-    assert.ok(watched.read.slice(1).every(buffer=>buffer !== watched.read[0]),
-        'the kept one is not written on');
-    assert.equal(new Uint32Array(watched.read[0], 0, 1)[0], 1, 'its bytes are as they were');
-    for (const give of watched.held)
+    assert.deepEqual(watched.read.map(one=>one.first), [1], 'the ring frees from its head');
+    for (const give of watched.held.splice(0))
     {
         give();
     }
-    for (let n = 5; n < 50; n++)
-    {
-        transport.writer.u32(n);
-        transport.called(WAIT.NONE, 'Test');
-    }
-    assert.equal(new Set(watched.read).size, 3, 'a buffer given back is written on again');
+    assert.deepEqual(watched.read.map(one=>one.first), [1, 2, 3, 4],
+        'given back, the batches after it are played in order');
 });

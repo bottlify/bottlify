@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRange } from '../../../system/port.js';
 import { fromHalf, toHalf } from '../../../system/floats.js';
 
 /**
@@ -24,22 +25,25 @@ import { fromHalf, toHalf } from '../../../system/floats.js';
  * @param {'half' | 'float' | 'unorm16'} stored
  * @param {Uint8Array} bytes  as they lie in memory, at any alignment
  * @param {number} count  channels
+ * @param {Uint8Array} [into]  exactly `count` halves, aligned
  * @returns {Uint8Array} `count` halves, little-endian
  */
-export function storedToHalves(stored, bytes, count){
+export function storedToHalves(stored, bytes, count, into){
+    const target = into ?? new Uint8Array(count * 2);
     if (stored === 'half')
     {
-        return bytes.slice(0, count * 2);
+        writeRange(target, 0, bytes.subarray(0, count * 2));
+        return target;
     }
     const from = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const out = new Uint16Array(count);
+    const out = new Uint16Array(target.buffer, target.byteOffset, count);
     for (let index = 0; index < count; index++)
     {
         out[index] = toHalf(stored === 'float'
             ? from.getFloat32(index * 4, true)
             : from.getUint16(index * 2, true) / 0xffff);
     }
-    return new Uint8Array(out.buffer);
+    return target;
 }
 
 /**
@@ -63,17 +67,22 @@ export function halvesToStored(stored, halves, count){
     const out = new DataView(new ArrayBuffer(count * (stored === 'float' ? 4 : 2)));
     for (let index = 0; index < count; index++)
     {
-        const value = fromHalf(from.getUint16(index * 2, true));
+        const bits = from.getUint16(index * 2, true);
         if (stored === 'float')
         {
-            out.setFloat32(index * 4, value, true);
+            out.setFloat32(index * 4, fromHalf(bits), true);
         }
         else
         {
-            // NaN fails both comparisons and is zero, as a fixed-point target stores it.
-            const clamped = value > 0 ? Math.min(value, 1) : 0;
-            out.setUint16(index * 2, Math.round(clamped * 0xffff), true);
+            out.setUint16(index * 2, halfToFraction(bits), true);
         }
     }
     return new Uint8Array(out.buffer);
+}
+
+/** @param {number} bits */
+export function halfToFraction(bits){
+    const value = fromHalf(bits);
+    // NaN is zero on a fixed-point target.
+    return value > 0 ? Math.round(Math.min(value, 1) * 0xffff) : 0;
 }

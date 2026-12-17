@@ -16,7 +16,7 @@ import {
     D3DCAPS8, D3DDEVICEDESC7, D3DLIGHT7, D3DLOCKED_BOX64, D3DLOCKED_RECT64,
     D3DPRESENT_PARAMETERS8, D3DPRESENT_PARAMETERS9, D3DPRESENT_PARAMETERS9_64, DDBLTFX, DDCAPS,
     D3DVIEWPORT8, createFields, createLightReader, dwordsOf, floatsOf,
-    intsOf, lockRectInto, putLight,
+    dwordsAt, floatsAt, intsAt, intsOf, lockRectInto, putLight, transformInto,
 } from './structs.js';
 import { D3DDEVICE_CREATION_PARAMETERS64 } from '../d3d8/structs.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -367,4 +367,53 @@ test('a block is put together in a place of the run\'s memory, and written as on
     assert.equal(new Float32Array(target.bytes.buffer, 8, 600)[599], 599 / 4);
     assert.throws(()=>createFields({ guest: target.guest }).writeDwords(8, [1]),
         /without the run/, 'services with no run are an error, said');
+});
+
+test('typed vectors read unaligned guest pages into their own result without joining them', ()=>{
+    const memory = new Uint8Array(0x3000);
+    const input = Uint32Array.of(0x7f800001, 0xffffffff, 42, 0);
+    memory.set(new Uint8Array(input.buffer), 0xffd);
+    const guest = portOver(memory, { window(at, length){
+        assert.ok((at & 0xfff) + length <= 0x1000);
+        return memory.subarray(at, at + length);
+    } });
+    const floats = floatsAt(guest, 0xffd, 4);
+    const ints = intsAt(guest, 0xffd, 4);
+    const dwords = dwordsAt(guest, 0xffd, 4);
+    memory.fill(0);
+    assert.deepEqual(new Uint32Array(floats.buffer), input);
+    assert.deepEqual(ints, new Int32Array(input.buffer));
+    assert.deepEqual(dwords, input);
+});
+
+test('a transform goes from the device directly into its destination with the original bits', ()=>{
+    const words = new Uint32Array(20).fill(0x7f800123);
+    const matrix = new Float32Array(words.buffer, 8, 16);
+    const memory = new Uint8Array(80).fill(0x90);
+    let writes = 0;
+    const guest = portOver(memory, {
+        /** @param {number} address @param {Uint8Array} bytes */
+        writeBytes(address, bytes){
+            writes++;
+            assert.equal(bytes.buffer, matrix.buffer);
+            assert.equal(bytes.byteOffset, matrix.byteOffset);
+            assert.equal(bytes.length, 64);
+            memory.set(bytes, address);
+        },
+    });
+    const result = transformInto(guest, 8, { GetTransform(type, out){
+        assert.equal(type, 256);
+        assert.equal(out.borrow, true);
+        out.matrix = matrix;
+        return 0;
+    } }, 256);
+    assert.equal(result, 0);
+    assert.equal(writes, 1);
+    assert.deepEqual(new Uint32Array(memory.buffer, 8, 16), words.subarray(2, 18));
+    const failed = { GetTransform: ()=>-1 };
+    assert.equal(transformInto(guest, 8, failed, 0), -1);
+    assert.equal(new DataView(memory.buffer).getUint32(8, true), 0x7f800123);
+    assert.equal(transformInto(guest, 8, failed, 0, true), -1);
+    assert.deepEqual([...new Set(memory.subarray(8, 72))], [0]);
+    assert.deepEqual([memory[7], memory[72]], [0x90, 0x90]);
 });

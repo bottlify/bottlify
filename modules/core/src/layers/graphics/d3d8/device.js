@@ -68,8 +68,8 @@ import {
 } from '../d3d9/resources.js';
 import { volumeCreateResult, volumeLevelCount } from '../d3d9/validity.js';
 import {
-    DEVICE_STATE, DISPLAY_MODE_FORMATS, LIGHT_ENABLED, answerViewport, createPalettes,
-    depthWordsOf, rebound,
+    DEVICE_STATE, DISPLAY_MODE_FORMATS, LIGHT_ENABLED, answerViewport, copyGammaRamp,
+    createPalettes, depthWordsOf, rebound,
 } from '../d3d9/device.js';
 import { createAdditionalChain } from '../d3d9/swapchain.js';
 import { fullTarget, viewportState } from '../webgpu/internal/viewport.js';
@@ -825,6 +825,16 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
 
     /** @type {Map<number, StateBlock>} */
     const stateBlocks = new Map();
+    /** @param {(token: number, draws: boolean) => void} visit */
+    const visitStateBlocks = visit=>{
+        for (const [token, block] of stateBlocks)
+        {
+            visit(token, block.vertexShader !== undefined || block.streams.size > 0
+                || block.indices !== undefined);
+        }
+    };
+    const acceptedShaders = [(/** @type {number} */ handle)=>vertexShaders.has(handle),
+        (/** @type {number} */ handle)=>pixelShaders.has(handle)];
     /** @type {StateBlock | null} The block being recorded, if one is. */
     let recording = null;
     // How many times a program set a matrix it had already set. A large share
@@ -1612,9 +1622,12 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     /** @type {(() => void) | undefined} */
     let stopWatchingLoss;
 
+    const { releasePalettes, ...palettes } = createPalettes(services.holds);
+
     /** What the device's last reference takes with it. */
     const teardown = ()=>{
         stopWatchingLoss?.();
+        releasePalettes();
         showGamma(true);
         // The targets it kept bound go with it.
         renderTarget = rebound(renderTarget, null);
@@ -1776,14 +1789,10 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          * not claimed, a program gets the state it wrote and the picture it
          * drew.
          *
-         * @param {GammaRamp} ramp
+         * @param {GammaRamp | import('../internal/guest-span.js').ByteSource} ramp
          */
         SetGammaRamp(ramp){
-            gammaRamp = {
-                red: Uint16Array.from(ramp.red),
-                green: Uint16Array.from(ramp.green),
-                blue: Uint16Array.from(ramp.blue),
-            };
+            gammaRamp = copyGammaRamp(ramp);
             gammaSet = true;
             showGamma();
         },
@@ -1834,7 +1843,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             return cursor;
         },
 
-        ...createPalettes(),
+        ...palettes,
 
         /** @param {{ ramp?: GammaRamp }} out */
         GetGammaRamp(out){
@@ -1922,7 +1931,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          * Whether a run of the ring applies a state block by its token, whose
          * bindings the run does not name (`remote/replay.js`).
          *
-         * @param {Uint8Array} records
+         * @param {import('../internal/guest-span.js').ByteSource} records
          */
         appliesStateBlocks: records=>D3D8_COMMANDS.appliesBlocks(records),
 
@@ -1931,7 +1940,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          * (`commands.js`). The program was told D3D_OK for each when it made
          * it, so one this device refuses is a divergence, said once.
          *
-         * @param {Uint8Array} records
+         * @param {import('../internal/guest-span.js').ByteSource} records
          * @param {readonly any[]} [objects]  what the records' object arguments name, in order
          * @returns {number} how many calls were made
          */
@@ -2017,14 +2026,10 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 clipPlanes: CLIP_PLANES,
                 cooperative: device.TestCooperativeLevel() === D3D_OK ? 0 : 1,
                 elsewhere: services.renderedElsewhere === true ? 1 : 0,
-                // Which blocks an apply changes what a draw's checks read with.
-                stateBlocks: [...stateBlocks].map(([handle, block])=>/** @type {[number, boolean]} */ (
-                    [handle, block.vertexShader !== undefined || block.streams.size > 0
-                        || block.indices !== undefined])),
+                visitStateBlocks,
                 taken: [isShaderHandle(boundVertexShader) ? boundVertexShader >>> 0 : 0,
                     boundPixelShader >>> 0],
-                takes: [(/** @type {number} */ handle)=>vertexShaders.has(handle),
-                    (/** @type {number} */ handle)=>pixelShaders.has(handle)],
+                takes: acceptedShaders,
                 shaders: [boundVertexShader >>> 0, boundPixelShader >>> 0],
                 targets: [renderTarget ?? null, depthStencil ?? null],
             };
@@ -2213,7 +2218,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
 
         /**
          * @param {number} type
-         * @param {{ matrix?: Float32Array }} out
+         * @param {{ matrix?: ArrayLike<number>, borrow?: boolean }} out
          *        The identity for a transform never written, which is what a
          *        fresh device holds.
          */
@@ -2222,7 +2227,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return D3DERR_INVALIDCALL;
             }
-            out.matrix = Float32Array.from(transforms.get(type) ?? IDENTITY);
+            // A seam consumes the read-only matrix before returning to the program.
+            const matrix = transforms.get(type) ?? IDENTITY;
+            out.matrix = out.borrow ? matrix : Float32Array.from(matrix);
             return D3D_OK;
         },
 
@@ -2395,7 +2402,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          *
          * @param {number} type
          * @param {number} primitiveCount
-         * @param {Uint8Array} vertexData
+         * @param {import('../internal/guest-span.js').ByteSource} vertexData
          * @param {number} stride
          */
         DrawPrimitiveUP(type, primitiveCount, vertexData, stride){
@@ -2408,7 +2415,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             const hr = drawPreconditions(type, primitiveCount);
             if (hr !== D3D_OK || !vertexData || !(stride > 0)
-                || vertexData.byteLength < vertexCountOf(type, primitiveCount) * stride)
+                || vertexData.length < vertexCountOf(type, primitiveCount) * stride)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2425,9 +2432,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          * @param {number} minIndex
          * @param {number} numVertices  How many vertices `vertexData` holds.
          * @param {number} primitiveCount
-         * @param {Uint8Array} indexData
+         * @param {import('../internal/guest-span.js').ByteSource} indexData
          * @param {number} indexFormat  D3DFMT_INDEX
-         * @param {Uint8Array} vertexData
+         * @param {import('../internal/guest-span.js').ByteSource} vertexData
          * @param {number} stride
          */
         DrawIndexedPrimitiveUP(
@@ -2445,7 +2452,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             const reach = minIndex + numVertices;
             const hr = drawPreconditions(type, primitiveCount);
             if (hr !== D3D_OK || !vertexData || !indexData || !(stride > 0)
-                || vertexData.byteLength < reach * stride)
+                || vertexData.length < reach * stride)
             {
                 return D3DERR_INVALIDCALL;
             }

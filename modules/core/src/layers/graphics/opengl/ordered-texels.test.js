@@ -154,7 +154,7 @@ async function run(seed, where, { mutate = false } = {}){
         },
         // Half the programs on a device that samples S3TC blocks as they are.
         compressedTextures: seed % 2 === 0,
-        texelCache: texels,
+        texelCache: { ...texels, run: glRun },
         holds: roomy.api.hold,
     });
     const gl = /** @type {any} */ (createGlContext({

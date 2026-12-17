@@ -23,6 +23,7 @@
  * objects, and it is that seam that publishes them (`d3d10.js`).
  */
 
+import { GuestSpan } from '../internal/guest-span.js';
 import {
     D3D10_MAP, D3D10_RESOURCE_DIMENSION, DXGI_ERROR_INVALID_CALL, E_INVALIDARG, E_NOTIMPL,
     E_OUTOFMEMORY, IID, S_FALSE, S_OK,
@@ -332,13 +333,6 @@ export function createDirect3D11Seam(describe, kit, guests){
     const isNull = address=>(address >>> 0) === 0;
     /** @param {number} address */
     const guidAt = address=>readGuid(k().memory.guest, address);
-    /**
-     * The program's bytes where they lie, for a receiver that copies them at
-     * the call; a copy where the memory cannot hand them.
-     *
-     * @param {number} address @param {number} length @returns {Uint8Array}
-     */
-    const windowOf = (address, length)=>k().memory.guest.view(address, length);
 
     // --- children ---
 
@@ -1104,7 +1098,8 @@ export function createDirect3D11Seam(describe, kit, guests){
             if (mapped)
             {
                 // The list copies them as it records the call.
-                target.WriteMapped(resource, windowOf(mapped.address, mapped.bytes));
+                target.WriteMapped(resource, new GuestSpan(k().memory.guest, mapped.address,
+                    mapped.bytes));
             }
             return;
         }
@@ -1472,7 +1467,7 @@ export function createDirect3D11Seam(describe, kit, guests){
         /** @param {any} target @param {number[]} args */
         UpdateSubresource: (target, [dst, subresource, boxAt, data, rowPitch, depthPitch])=>{
             const resource = k().publisher.objectAt(dst);
-            if (!resource || isNull(data))
+            if (!resource || wholeAddress(data) === 0)
             {
                 return;
             }
@@ -1486,7 +1481,8 @@ export function createDirect3D11Seam(describe, kit, guests){
             // The program's bytes where they lie: the device, or a deferred
             // context's list, copies them at the call, as Direct3D does.
             target.UpdateSubresource(resource, subresource >>> 0, box,
-                windowOf(data >>> 0, bytes), rowPitch >>> 0, depthPitch >>> 0);
+                new GuestSpan(k().memory.guest, wholeAddress(data), bytes), rowPitch >>> 0,
+                depthPitch >>> 0);
         },
         /** @param {any} target @param {number[]} args */
         CopyStructureCount: (target, [dst, offset, viewAt])=>{

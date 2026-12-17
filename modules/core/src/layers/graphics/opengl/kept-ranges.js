@@ -15,6 +15,10 @@
  * played, so a write after a draw never reaches the bytes that draw was given.
  */
 
+import { GuestSpan } from '../internal/guest-span.js';
+
+/** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
+
 /** The bytes of client ranges each side keeps, past which the least recently drawn go. */
 export const KEPT_BYTES = 32 << 20;
 
@@ -26,7 +30,7 @@ export const KEPT_BYTES = 32 << 20;
 
 /**
  * @typedef {(kind: string, address: number, length: number)
- *     => { bytes: Uint8Array | null, entry: KeptRange }} Keep
+ *     => { bytes: ByteSource | null, entry: KeptRange }} Keep
  *     a range a draw reads as `kind`: its bytes where the played side is to take them
  *     (always, on the recording), null where it binds its own copy
  */
@@ -34,7 +38,7 @@ export const KEPT_BYTES = 32 << 20;
 /**
  * The list of kept ranges, the same on both sides.
  *
- * @param {(entry: KeptRange, address: number, length: number) => Uint8Array | null} take
+ * @param {(entry: KeptRange, address: number, length: number) => ByteSource | null} take
  *     the side's own look at a range it reads
  * @returns {Keep}
  */
@@ -97,7 +101,8 @@ const written = (entry, address, length, watchWrites)=>{
  */
 export function localKeep(guest, watchWrites){
     return createKeptRanges((entry, address, length)=>(
-        written(entry, address, length, watchWrites) ? guest.view(address, length) : null));
+        written(entry, address, length, watchWrites)
+            ? new GuestSpan(guest, address, length) : null));
 }
 
 /**
@@ -116,7 +121,7 @@ export function recordedKeep(guest, watchWrites, lend){
         {
             lend(address, length);
         }
-        return guest.view(address, length);
+        return new GuestSpan(guest, address, length);
     });
 }
 
@@ -130,5 +135,5 @@ export function recordedKeep(guest, watchWrites, lend){
  */
 export function playedKeep(guest, lent){
     return createKeptRanges((_, address, length)=>(lent(address, length)
-        ? guest.view(address, length) : null));
+        ? new GuestSpan(guest, address, length) : null));
 }

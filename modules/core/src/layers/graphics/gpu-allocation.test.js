@@ -19,6 +19,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { graphicsModule } from './module.js';
 import { serveGraphics } from './remote/worker.js';
+import { linkedGraphics } from './remote/worker.fixture.js';
+import { joinGraphicsClient, placeGraphicsClient } from './remote/client-link.js';
 import { lendingOver } from './remote/lending.fixture.js';
 import { createFakeDevice } from './webgpu/internal/fake-device.js';
 import { textureBytes } from './webgpu/ledger.js';
@@ -110,6 +112,7 @@ async function hostWith(memory){
         // Every DC an OpenGL context draws on is one window's.
         win32: graphicsWin32({ gdi: ()=>({ createSurfaceDc: ()=>0, deleteSurfaceDc: ()=>false,
             describeDrawable: ()=>({ key: 'window', width: 4, height: 4 }) }) }),
+        kernel: { pumpMemory: ()=>0 },
         bridge: { callGuest: ()=>Promise.resolve(0), callerThread: ()=>null },
         cache: (await testCache({ budget: 64 << 20, segmentBytes: 16 << 20 })).api,
         log: await testLog(),
@@ -118,41 +121,44 @@ async function hostWith(memory){
 }
 
 /**
- * The graphics worker over `gpu`, served on this thread, and a way in to it as a
- * process in a worker of its own is handed one (`config.worker`): messages each
- * way delivered on a later turn, as a port delivers them.
+ * A process joins the graphics worker through its own link. The run opens the
+ * device and receives frames on a separate link, as in the launcher.
  *
- * @param {ReturnType<typeof createFakeDevice>} gpu @param {any} borrowing
+ * @param {import('node:test').TestContext} t
+ * @param {ReturnType<typeof createFakeDevice>} gpu
+ * @param {Awaited<ReturnType<typeof lendingOver>>} lent
  */
-async function graphicsWorker(gpu, borrowing){
-    const toProcess = new EventTarget();
-    /** @type {any} */
-    const scope = {
-        postMessage: (/** @type {any} */ data)=>setImmediate(()=>
-            toProcess.dispatchEvent(Object.assign(new Event('message'), { data }))),
-        onmessage: null,
-    };
-    serveGraphics(scope, {
+async function graphicsWorker(t, gpu, lent){
+    const linking = linkedGraphics(lent);
+    const served = serveGraphics({ postMessage: ()=>assert.fail('expected a counted frame') }, {
         hold: roomy.api.space('gpu-allocation-worker').hold,
-        run: Promise.resolve(borrowing),
+        run: linking.run, handlers: linking.handlers,
         gpu: { requestAdapter: async()=>({ features: gpu.device.features, info: {},
             requestDevice: async()=>gpu.device }) },
         canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
             transferToImageBitmap: ()=>({ width, height, close: ()=>{} }) }),
     });
-    const end = {
-        postMessage: (/** @type {any} */ data)=>setImmediate(()=>scope.onmessage({ data })),
-        addEventListener: (/** @type {string} */ type, /** @type {any} */ listener)=>
-            toProcess.addEventListener(type, listener),
-        removeEventListener: (/** @type {string} */ type, /** @type {any} */ listener)=>
-            toProcess.removeEventListener(type, listener),
-        terminate: ()=>{},
-    };
-    const opened = new Promise(resolve=>toProcess.addEventListener('message',
-        (/** @type {any} */ { data })=>data?.type === 'opened' && resolve(undefined)));
-    end.postMessage({ type: 'open', frames: 'count' });
-    await opened;
-    return end;
+    /** @type {Awaited<ReturnType<typeof placeGraphicsClient>> | undefined} */
+    let place;
+    /** @type {ReturnType<typeof joinGraphicsClient> | undefined} */
+    let client;
+    t.after(async()=>{
+        try
+        {
+            await client?.close();
+            await place?.forget();
+            place?.release();
+        }
+        finally
+        {
+            served.close();
+            await linking.close();
+        }
+    });
+    await linking.shows.call('graphics', 'open', [{ frames: 'count' }]);
+    place = await placeGraphicsClient(lent.run, linking.shows, 1);
+    client = joinGraphicsClient(lent.run, place.at, message=>assert.fail(message));
+    return { worker: client, clientLink: client };
 }
 
 /**
@@ -175,7 +181,7 @@ async function layerOn(t, where, features){
     const guest = await guestInRun();
     const config = where === 'engine thread'
         ? { device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} } }
-        : { worker: await graphicsWorker(gpu, guest.lent.borrowing) };
+        : await graphicsWorker(t, gpu, guest.lent);
     const api = await graphicsModule.create({ ...config, run: guest.lent.run,
         compressedTextures: true,
         allocate: guest.allocate, free: ()=>{} }, await hostWith(guest.memory));

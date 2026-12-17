@@ -21,17 +21,19 @@ import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { linesOf, polygonsOf } from './pipeline.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
 
 /**
  * A context attached to an 8x8 drawable, with a depth buffer unless told
  * otherwise, and a projection in which one unit is one pixel.
  *
- * @param {{ depth?: boolean }} [options]
+ * @param {{ depth?: boolean, guest?: ReturnType<typeof portOver> }} [options]
  */
 function drawing(options = {}){
     /** @type {any} */
-    const context = createGlContext({ run: glRun, holds: roomy.api.hold });
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold,
+        ...options.guest ? { memory: { guest: options.guest } } : {} });
     context.attach({ width: 8, height: 8, doubleBuffered: false,
         depthBits: options.depth === false ? 0 : 24 });
     context.glMatrixMode(GL.PROJECTION);
@@ -577,25 +579,36 @@ test('the assembly tables name the provoking vertex the specification names', ()
     assert.deepEqual(linesOf(GL.LINES, 5).length, 2);
 });
 
-test('a compressed image compiled into a list draws the same blocks when the list plays', ()=>{
-    // The list kept the decoded texels as the call's data, which its replay
-    // then read as blocks.
-    const context = drawing();
-    const name = context.glGenTextures(1)[0];
-    context.glBindTexture(GL.TEXTURE_2D, name);
-    const block = new Uint8Array(8);
-    new DataView(block.buffer).setUint16(0, 0xf800, true);
-    new DataView(block.buffer).setUint16(2, 0x001f, true);
-    new DataView(block.buffer).setUint32(4, 0x55555555, true);
-    const list = context.glGenLists(1);
-    context.glNewList(list, GL.COMPILE);
-    context.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, GL.COMPRESSED_RGB_S3TC_DXT1_EXT, 4, 4, 0,
-        8, block);
-    context.glEndList();
-    context.glCallList(list);
-    context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
-    context.glEnable(GL.TEXTURE_2D);
-    assert.equal(context.glGetError(), GL.NO_ERROR);
-    texturedQuad(context);
-    assert.deepEqual(pixelAt(context.framebuffer, 3, 3), [0, 0, 255, 255]);
-});
+for (const fromGuest of [false, true])
+{
+    test('a display list keeps compressed blocks from ' + (fromGuest ? 'guest frames' : 'bytes'),
+        ()=>{
+            // The list kept the decoded texels as the call's data, which its replay
+            // then read as blocks.
+            const bytes = new Uint8Array(8192);
+            const guest = portOver(bytes);
+            guest.view = ()=>assert.fail('the list needs no joined input view');
+            guest.contiguous = ()=>null;
+            const context = drawing({ guest });
+            const name = context.glGenTextures(1)[0];
+            context.glBindTexture(GL.TEXTURE_2D, name);
+            const block = new Uint8Array(8);
+            new DataView(block.buffer).setUint16(0, 0xf800, true);
+            new DataView(block.buffer).setUint16(2, 0x001f, true);
+            new DataView(block.buffer).setUint32(4, 0x55555555, true);
+            bytes.set(block, 4093);
+            const list = context.glGenLists(1);
+            context.glNewList(list, GL.COMPILE);
+            context.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, GL.COMPRESSED_RGB_S3TC_DXT1_EXT,
+                4, 4, 0, 8, fromGuest ? 4093 : block);
+            context.glEndList();
+            bytes.fill(0);
+            block.fill(0);
+            context.glCallList(list);
+            context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+            context.glEnable(GL.TEXTURE_2D);
+            assert.equal(context.glGetError(), GL.NO_ERROR);
+            texturedQuad(context);
+            assert.deepEqual(pixelAt(context.framebuffer, 3, 3), [0, 0, 255, 255]);
+        });
+}

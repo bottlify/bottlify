@@ -26,7 +26,8 @@
 
 import { GL } from './constants.js';
 import { INTEGER_CLIENT_FORMATS, TEX, isIntegerFormat, modelTexelBytes } from './formats.js';
-import { fromHalf, toHalf } from '../../../system/floats.js';
+import { GuestSpan, putRows, sourceFields } from '../internal/guest-span.js';
+import { bitsFloat, fromHalf, toHalf } from '../../../system/floats.js';
 
 /**
  * The pixel store state of one direction (OpenGL 4.6 table 8.1), 3D included.
@@ -332,11 +333,31 @@ function fromSharedExponent(word){
 
 // --- client pixels in and out ---
 
+/** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
+/** @typedef {import('../../../system/port.js').GuestFields} Fields */
+
+/** @param {Fields} view @param {number} at @param {boolean} little */
+function wordOf(view, at, little){
+    const value = view.getUint16(at, true);
+    return little ? value : (value & 255) << 8 | value >>> 8;
+}
+
+/** @param {Fields} view @param {number} at @param {boolean} little */
+function dwordOf(view, at, little){
+    const value = view.getUint32(at, true);
+    return little ? value
+        : (value << 24 | (value & 0xff00) << 8 | value >>> 8 & 0xff00 | value >>> 24) >>> 0;
+}
+
+/** @param {Fields} view @param {number} at @param {boolean} little */
+const floatOf = (view, at, little)=>little ? view.getFloat32(at, true)
+    : bitsFloat(dwordOf(view, at, false));
+
 /**
  * A component of an unpacked type as the value the specification converts
  * it to: a normalised fraction, or the integer as it is.
  *
- * @param {DataView} view @param {number} at @param {number} type
+ * @param {Fields} view @param {number} at @param {number} type
  * @param {boolean} little @param {boolean} integer
  * @returns {number}
  */
@@ -352,25 +373,25 @@ function readValue(view, at, type, little, integer){
             return integer ? c : Math.max(c / 127, -1);
         }
         case GL.UNSIGNED_SHORT: {
-            const c = view.getUint16(at, little);
+            const c = wordOf(view, at, little);
             return integer ? c : c / 65535;
         }
         case GL.SHORT: {
-            const c = view.getInt16(at, little);
+            const c = wordOf(view, at, little) << 16 >> 16;
             return integer ? c : Math.max(c / 32767, -1);
         }
         case GL.UNSIGNED_INT: {
-            const c = view.getUint32(at, little);
+            const c = dwordOf(view, at, little);
             return integer ? c : c / 4294967295;
         }
         case GL.INT: {
-            const c = view.getInt32(at, little);
+            const c = dwordOf(view, at, little) | 0;
             return integer ? c : Math.max(c / 2147483647, -1);
         }
         case TEX.HALF_FLOAT:
-            return fromHalf(view.getUint16(at, little));
+            return fromHalf(wordOf(view, at, little));
         default:
-            return view.getFloat32(at, little);
+            return floatOf(view, at, little);
     }
 }
 
@@ -418,27 +439,25 @@ function writeValue(view, at, type, value, little, integer){
 }
 
 /**
- * The four values of every texel of a client image (8.4.4): red, green,
- * blue and alpha, or depth and stencil. What the format leaves out is zero,
- * alpha one.
- *
- * @param {Uint8Array} bytes  from the pointer on
+ * RGBA or depth and stencil (8.4.4). Missing channels are zero, alpha one.
+ * @param {ByteSource} bytes  from the pointer on
  * @param {number} width @param {number} height @param {number} depth
  * @param {number} format @param {number} type @param {TransferState} state
- * @returns {Float64Array | null} null for bytes too few
+ * @param {(values: Float64Array, row: number) => void} [emit]  consume a reusable row
+ * @returns {Float64Array | null} the values (last row with emit), null for bytes too few
  */
-export function decodeClient(bytes, width, height, depth, format, type, state){
+export function decodeClient(bytes, width, height, depth, format, type, state, emit){
     const layout = clientLayout(width, height, format, type, state);
     const slots = SLOTS.get(colourOf(format));
     if (!layout || !slots
-        || bytes.byteLength < clientBytes(width, height, depth, format, type, state))
+        || bytes.length < clientBytes(width, height, depth, format, type, state))
     {
         return null;
     }
     const integer = INTEGER_CLIENT_FORMATS.has(format) || format === GL.STENCIL_INDEX;
     const little = !state.swapBytes;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const out = new Float64Array(width * height * depth * 4);
+    const view = sourceFields(bytes);
+    const out = new Float64Array((emit ? width : width * height * depth) * 4);
     const depthFormat = DEPTH_FORMATS.has(format) || format === GL.STENCIL_INDEX;
     if (!depthFormat)
     {
@@ -449,6 +468,7 @@ export function decodeClient(bytes, width, height, depth, format, type, state){
     }
     const packed = PACKED.get(type);
     const component = COMPONENT_TYPES.get(type);
+    const luminance = format === GL.LUMINANCE || format === GL.LUMINANCE_ALPHA;
     let texel = 0;
     for (let z = 0; z < depth; z++)
     {
@@ -469,23 +489,26 @@ export function decodeClient(bytes, width, height, depth, format, type, state){
                         integer || slots[k] === 1 && depthFormat);
                 }
             }
-        }
-    }
-    if (format === GL.LUMINANCE || format === GL.LUMINANCE_ALPHA)
-    {
-        // A luminance is copied into red, green and blue (OpenGL 2.1
-        // section 3.6.5, "Conversion to RGB").
-        for (let at = 0; at < out.length; at += 4)
-        {
-            out[at + 1] = out[at];
-            out[at + 2] = out[at];
+            if (luminance)
+            {
+                for (let i = texel - width * 4; i < texel; i += 4)
+                {
+                    out[i + 1] = out[i];
+                    out[i + 2] = out[i];
+                }
+            }
+            if (emit)
+            {
+                emit(out, z * height + y);
+                texel = 0;
+            }
         }
     }
     return out;
 }
 
 /**
- * @param {DataView} view @param {number} at
+ * @param {Fields} view @param {number} at
  * @param {PackedType} packed
  * @param {boolean} little @param {boolean} integer @param {readonly number[]} slots
  * @param {Float64Array} out @param {number} texel
@@ -493,12 +516,12 @@ export function decodeClient(bytes, width, height, depth, format, type, state){
 function readPacked(view, at, packed, little, integer, slots, out, texel){
     if (packed.encoding === 'float-depth')
     {
-        out[texel] = view.getFloat32(at, little);
-        out[texel + 1] = view.getUint32(at + 4, little) & 0xff;
+        out[texel] = floatOf(view, at, little);
+        out[texel + 1] = dwordOf(view, at + 4, little) & 0xff;
         return;
     }
     const word = packed.bytes === 1 ? view.getUint8(at)
-        : packed.bytes === 2 ? view.getUint16(at, little) : view.getUint32(at, little);
+        : packed.bytes === 2 ? wordOf(view, at, little) : dwordOf(view, at, little);
     if (packed.encoding === 'shared')
     {
         const rgb = fromSharedExponent(word);
@@ -621,13 +644,14 @@ const componentsOf = sized=>(sized.base === GL.RED ? 1 : sized.base === TEX.RG ?
  *
  * @param {Float64Array} values
  * @param {import('./formats.js').SizedFormat} sized
+ * @param {Uint8Array} [into]  destination for the converted values
  * @returns {Uint8Array}
  */
-export function encodeStorage(values, sized){
+export function encodeStorage(values, sized, into){
     const count = values.length / 4;
     const bytes = modelTexelBytes(sized);
-    const out = new Uint8Array(count * bytes);
-    const view = new DataView(out.buffer);
+    const out = into ?? new Uint8Array(count * bytes);
+    const view = new DataView(out.buffer, out.byteOffset, count * bytes);
     const unit = (/** @type {number} */ v)=>(Number.isNaN(v) ? 0 : Math.min(1, Math.max(0, v)));
     const width = sized.bits[0];
     const components = componentsOf(sized);
@@ -715,6 +739,28 @@ function storageType(sized){
 }
 
 /**
+ * @param {DataView} view @param {number} at
+ * @param {import('./formats.js').SizedFormat} sized
+ */
+export function storedDepth(view, at, sized){
+    if (!sized.depth)
+    {
+        return 0;
+    }
+    return sized.depth === 16 ? view.getUint16(at, true) / 65535
+        : sized.depth === 24 ? (view.getUint32(at, true) & 0xffffff) / 0xffffff
+            : view.getFloat32(at, true);
+}
+
+/**
+ * @param {DataView} view @param {number} at
+ * @param {import('./formats.js').SizedFormat} sized
+ */
+export function storedStencil(view, at, sized){
+    return sized.stencil ? view.getUint8(at + sized.depth / 8) : 0;
+}
+
+/**
  * The four values a texel of the internal format's bytes holds: the inverse
  * of `encodeStorage`, missing components zero and alpha one.
  *
@@ -761,23 +807,12 @@ export function decodeStorage(bytes, sized){
                     out[t + k] = value;
                 });
                 break;
-            case 'd24s8': {
-                const word = view.getUint32(at, true);
-                out[t] = (word & 0xffffff) / 0xffffff;
-                out[t + 1] = word >>> 24;
-                break;
-            }
+            case 'd24s8':
             case 'd32fs8':
-                out[t] = view.getFloat32(at, true);
-                out[t + 1] = view.getUint32(at + 4, true) & 0xff;
-                break;
             case 'depth':
-                out[t] = sized.depth === 16 ? view.getUint16(at, true) / 65535
-                    : sized.depth === 24 ? (view.getUint32(at, true) & 0xffffff) / 0xffffff
-                        : view.getFloat32(at, true);
-                break;
             case 'stencil':
-                out[t + 1] = bytes[at];
+                out[t] = storedDepth(view, at, sized);
+                out[t + 1] = storedStencil(view, at, sized);
                 break;
             default:
                 for (let k = 0; k < components && k < 4; k++)
@@ -825,7 +860,7 @@ export function storageLayout(sized){
  * A client image as the internal format's bytes: copied row by row where the
  * layout is the format's own and the bytes need no swap, converted otherwise.
  *
- * @param {Uint8Array} bytes @param {number} width @param {number} height
+ * @param {ByteSource} bytes @param {number} width @param {number} height
  * @param {number} depth @param {number} format @param {number} type
  * @param {TransferState} state @param {import('./formats.js').SizedFormat} sized
  * @returns {Uint8Array | null}
@@ -837,7 +872,7 @@ export function unpackToStorage(bytes, width, height, depth, format, type, state
     {
         const layout = /** @type {NonNullable<ReturnType<typeof clientLayout>>} */ (
             clientLayout(width, height, format, type, state));
-        if (bytes.byteLength < clientBytes(width, height, depth, format, type, state))
+        if (bytes.length < clientBytes(width, height, depth, format, type, state))
         {
             return null;
         }
@@ -845,11 +880,8 @@ export function unpackToStorage(bytes, width, height, depth, format, type, state
         const out = new Uint8Array(row * height * depth);
         for (let z = 0; z < depth; z++)
         {
-            for (let y = 0; y < height; y++)
-            {
-                const from = layout.first + z * layout.imageStride + y * layout.rowStride;
-                out.set(bytes.subarray(from, from + row), (z * height + y) * row);
-            }
+            putRows(out, z * height * row, row, bytes, layout.first + z * layout.imageStride,
+                layout.rowStride, row, height);
         }
         return out;
     }
@@ -858,8 +890,19 @@ export function unpackToStorage(bytes, width, height, depth, format, type, state
     {
         return fast;
     }
-    const values = decodeClient(bytes, width, height, depth, format, type, state);
-    return values ? encodeStorage(values, sized) : null;
+    // Packed and reordered pixels need four doubles of precision per texel.
+    // Reuse a single row while writing the final image in its storage layout.
+    if (!clientLayout(width, height, format, type, state)
+        || bytes.length < clientBytes(width, height, depth, format, type, state))
+    {
+        return null;
+    }
+    const row = width * modelTexelBytes(sized);
+    const out = new Uint8Array(row * height * depth);
+    const values = decodeClient(bytes, width, height, depth, format, type, state, (data, y)=>{
+        encodeStorage(data, sized, out.subarray(y * row, (y + 1) * row));
+    });
+    return values ? out : null;
 }
 
 /** The typed array each unpacked client type reads as. */
@@ -936,7 +979,7 @@ function componentWriter(sized){
  * integer twins) of an unpacked type: the same values `decodeClient` and
  * `encodeStorage` make, without four values a texel in between.
  *
- * @param {Uint8Array} bytes @param {number} width @param {number} height
+ * @param {ByteSource} bytes @param {number} width @param {number} height
  * @param {number} depth @param {number} format @param {number} type
  * @param {TransferState} state @param {import('./formats.js').SizedFormat} sized
  * @returns {Uint8Array | null | undefined} undefined where this does not apply
@@ -945,20 +988,21 @@ function unpackByRows(bytes, width, height, depth, format, type, state, sized){
     const Source = ELEMENTS.get(type);
     const slots = SLOTS.get(colourOf(format));
     if (!Source || !slots || sized.packing || sized.compressed || sized.kind === 'depth'
-        || sized.kind === 'stencil' || slots.some((slot, k)=>slot !== k)
+        || sized.kind === 'stencil' || format === GL.LUMINANCE || slots.some((slot, k)=>slot !== k)
         || (state.swapBytes && Source.BYTES_PER_ELEMENT > 1))
     {
         return undefined;
     }
     const layout = /** @type {NonNullable<ReturnType<typeof clientLayout>>} */ (
         clientLayout(width, height, format, type, state));
-    if (bytes.byteLength < clientBytes(width, height, depth, format, type, state))
+    if (bytes.length < clientBytes(width, height, depth, format, type, state))
     {
         return null;
     }
     const given = slots.length;
     const kept = componentsOf(sized);
-    const read = componentReader(type, INTEGER_CLIENT_FORMATS.has(format));
+    const integer = INTEGER_CLIENT_FORMATS.has(format);
+    const read = componentReader(type, integer);
     const { Elements, write } = componentWriter(sized);
     const out = new Uint8Array(width * height * depth * modelTexelBytes(sized));
     const into = new Elements(out.buffer);
@@ -972,10 +1016,22 @@ function unpackByRows(bytes, width, height, depth, format, type, state, sized){
         for (let y = 0; y < height; y++)
         {
             const from = layout.first + z * layout.imageStride + y * layout.rowStride;
-            let row = bytes.subarray(from, from + rowBytes);
-            if ((row.byteOffset % Source.BYTES_PER_ELEMENT) !== 0)
+            const row = bytes instanceof GuestSpan
+                ? bytes.guest.contiguous(bytes.address + from, rowBytes)
+                : bytes.subarray(from, from + rowBytes);
+            if (!row || row.byteOffset % Source.BYTES_PER_ELEMENT !== 0)
             {
-                row = row.slice();
+                const fields = sourceFields(row ?? bytes.subarray(from, from + rowBytes));
+                for (let x = 0; x < width; x++)
+                {
+                    for (let k = 0; k < kept; k++)
+                    {
+                        const offset = (x * given + k) * Source.BYTES_PER_ELEMENT;
+                        into[at++] = k < given && !(rgb && k === 3)
+                            ? write(readValue(fields, offset, type, true, integer)) : missing[k];
+                    }
+                }
+                continue;
             }
             const source = new Source(row.buffer, row.byteOffset, width * given);
             for (let x = 0; x < width; x++)

@@ -37,6 +37,7 @@ import {
     DDSD_CAPS, DDSD_HEIGHT, DDSD_MIPMAPCOUNT, DDSD_PIXELFORMAT, DDSD_WIDTH, DDSD_ZBUFFERBITDEPTH,
 } from '../ddraw/constants.js';
 import { floatBits } from '../../../system/floats.js';
+import { GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 const HWND = 0x00010044;
@@ -790,8 +791,9 @@ function recorded(options = {}){
         },
         free: address=>given.push(address),
     });
+    const guest = portOver(ram);
     const d3d = createDirect3D7(root, { ...deviceRooms(), backend,
-        guest: portOver(ram),
+        guest,
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         ...(options.driverRules ? { driverRules: options.driverRules } : {}),
         ...(options.divergence ? { divergence: options.divergence } : {}),
@@ -804,7 +806,7 @@ function recorded(options = {}){
     const target = surface(root);
     const made = d3d.createDevice(DEVICE_IDS.TNLHAL, target);
     assert.equal(made.hr, D3D_OK);
-    return { gpu, ram, root, d3d, target, device: made.device, claimed, released };
+    return { gpu, ram, guest, root, d3d, target, device: made.device, claimed, released };
 }
 
 /** A pre-transformed vertex: x, y, z, rhw, colour, and a coordinate pair if asked. */
@@ -1320,6 +1322,25 @@ test('recorded: indices by pointer and vertices in a buffer draw as one indexed 
         call.buffer === gpu.of('setVertexBuffer')[0].buffer);
     assert.deepEqual([...stream.bytes], [...corners], 'and so did its vertices');
 
+    const ring = new Uint8Array(0x2000);
+    const guest = portOver(ring);
+    guest.view = ()=>assert.fail('staged an index stream');
+    const order = new GuestSpan(guest, 0xffc, 12);
+    ring.set([3, 0, 1, 0, 2, 0, 2, 0, 1, 0, 0, 0], order.address);
+    assert.equal(device.BeginScene(), D3D_OK);
+    assert.equal(device.DrawIndexedPrimitiveVB(D3DPT.TRIANGLELIST, buffer, 0, 4,
+        order.subarray(0, 10), 6), DDERR_INVALIDPARAMS);
+    assert.equal(device.DrawIndexedPrimitiveVB(D3DPT.TRIANGLELIST, buffer, 0, 4, order, 6),
+        D3D_OK);
+    ring.fill(0);
+    assert.equal(device.EndScene(), D3D_OK);
+    device.present(target.buffer);
+    await device.idle();
+    const next = gpu.of('setIndexBuffer')[1];
+    const uploads = gpu.of('writeBuffer').filter(call=>call.buffer === next.buffer);
+    const bytes = uploads[uploads.length - 1].bytes;
+    assert.deepEqual([...new Uint16Array(bytes.buffer, bytes.byteOffset, 6)], [3, 1, 2, 2, 1, 0]);
+
     assert.equal(buffer.release(), 0);
     assert.equal(device.release(), 0);
     assert.equal(target.release(), 0);
@@ -1418,9 +1439,21 @@ async()=>{
         }
         return buffer;
     };
+    const snapshot = f.guest.snapshot;
+    const write = f.guest.setBytes;
+    let direct = false;
+    f.guest.setBytes = (at, bytes)=>{
+        const staging = gpu.of('mapAsync').at(-1)?.buffer;
+        direct = staging?.bytes?.buffer === bytes.buffer;
+        write(at, bytes);
+    };
+    f.guest.snapshot = ()=>assert.fail('the old guest depth buffer need not be read');
     const pending = depth.pixelsCurrent();
     assert.ok(pending, 'a depth buffer drawn against is read back');
     await pending;
+    f.guest.snapshot = snapshot;
+    f.guest.setBytes = write;
+    assert.ok(direct, 'depths are packed while the staging buffer is mapped');
     gpu.device.createBuffer = made;
     assert.equal(gpu.of('dispatchWorkgroups').length, 1, 'by a pass that loads its depths');
     const depthTexture = gpu.of('createTexture')
@@ -1440,6 +1473,8 @@ async()=>{
     ram[depth.buffer + 2] = 0xff;
     ram[depth.buffer + 3] = 0xff;
     assert.equal(depth.unlock(null), D3D_OK);
+    // The queued upload owns the values from unlock until replay.
+    ram.fill(0, depth.buffer, depth.buffer + depth.pitch * 8);
     assert.equal(device.BeginScene(), D3D_OK);
     assert.equal(device.DrawPrimitive(D3DPT.TRIANGLELIST, FVF_TL,
         vertices([[0, 0], [8, 0], [0, 8]], false), 3), D3D_OK);

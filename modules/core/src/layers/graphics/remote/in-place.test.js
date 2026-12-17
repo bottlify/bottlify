@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createMemory } from '@bottlify/cellar';
 import { createInPlace } from './in-place.js';
 import { createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
@@ -29,7 +30,7 @@ async function inPlaceOver(base, length = 1 << 16){
         && address + bytes <= base + length ? ram.byteOffset + address - base : -1), borrowing);
     const memory = createInPlace({ borrower,
         forward: (address, bytes)=>void forwarded.push([address, [...bytes]]) });
-    return { ram, memory, forwarded, lender };
+    return { ram, memory, forwarded, lender, borrower };
 }
 
 test('the played memory is the RAM itself to the port: every width read where it lies and across'
@@ -176,7 +177,9 @@ const watchesAskingEachPage = ()=>{
 };
 
 test('the stamps\' watches take what watches asking each page take, over seeded writes, below'
-    + ' 4 GiB and past it', ()=>{
+    + ' 4 GiB and past it', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
     for (let seed = 1; seed <= 40; seed++)
     {
         let state = seed;
@@ -185,7 +188,7 @@ test('the stamps\' watches take what watches asking each page take, over seeded 
             return (state >>> 8) % n;
         };
         const high = seed % 2 === 0 ? 2 ** 32 : 0;
-        const stamps = createWriteStamps();
+        const stamps = createWriteStamps(run);
         const reference = watchesAskingEachPage();
         /** @type {{ base: number, length: number, one: any, two: any }[]} */
         const watches = [];
@@ -216,11 +219,14 @@ test('the stamps\' watches take what watches asking each page take, over seeded 
                     `seed ${seed} step ${step}: ${bytes} bytes from ${from}`);
             }
         }
+        stamps.close();
     }
 });
 
-test('a write below 4 GiB is not one at the same place above it', ()=>{
-    const stamps = createWriteStamps();
+test('a write below 4 GiB is not one at the same place above it', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const stamps = createWriteStamps(run);
     const low = 0x1ff80;
     const high = 2 ** 32 + low;
     const lowWatch = stamps.watch(low, 0x200);
@@ -518,4 +524,42 @@ test('a lend claimed and its frame given another place before the call is played
     assert.deepEqual([...new Set(memory.readBytes(0x10300, 0x100))], [0xbb],
         'guest frame 1 past the lend: where it lies now');
     memory.unlend();
+});
+
+test('a played root returns the stamp tables to the run with its borrower', async()=>{
+    const { run, lending, borrowing, placed } = await lendingOver();
+    const borrower = createBorrower(lending, placed, borrowing);
+    const memory = createInPlace({ borrower, forward: ()=>{} });
+    const used = ()=>borrowing.figures().places.small.used;
+    const before = used();
+    const watch = memory.watch(0, 4096);
+    assert.equal(used(), before);
+    memory.inPlace(0, 8);
+    assert.ok(used() > before);
+    assert.deepEqual(watch.take(0, 8), [0]);
+    borrower.close();
+    assert.equal(used(), before);
+    assert.throws(()=>watch.take(0, 8), /closed/);
+    borrowing.close();
+    run.close();
+});
+
+test('a refused stamp leaves no call ranges or pending loans on the played side', async()=>{
+    const { memory, lender, borrower } = await inPlaceOver(0);
+    const mark = borrower.stamps.mark;
+    borrower.stamps.mark = ()=>{ throw new Error('test stamp refused'); };
+    for (const kind of /** @type {const} */ (['take', 'ahead']))
+    {
+        const number = lender.lend(0x100, 64);
+        assert.throws(()=>memory[kind](number, 0x100, 64), /test stamp refused/);
+        assert.equal(memory.lentWhole(0x100, 64), false);
+        assert.equal(lender.settled(number), true);
+    }
+    assert.throws(()=>memory.inPlace(0x200, 64), /test stamp refused/);
+    assert.equal(memory.lentWhole(0x200, 64), false);
+    borrower.stamps.mark = mark;
+    const valid = lender.lend(0x100, 64);
+    memory.take(valid, 0x100, 64);
+    memory.unlend();
+    assert.equal(lender.settled(valid), true);
 });

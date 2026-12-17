@@ -21,7 +21,7 @@ import { playedAtOnce, playedDirect3D, recordedDirect3D } from './direct3d.js';
  * @param {any} services  the factory's; its backend draws for the played device
  * @param {{ holdPages: import('./fence.js').PageHold['hold'],
  *     borrower: import('./lending.js').Borrower, raw: { setBytes: (address: number,
- *     bytes: Uint8Array) => void }, lent: Parameters<typeof playedAtOnce>[1] }} shared
+ *     bytes: Uint8Array) => void } } & Parameters<typeof playedAtOnce>[1]} shared
  *     the program's memory both sides read: its pages' hold, the lending, the write-back
  * @param {(services: any) => any} [playedFactory]  the played thread's own factory
  * @returns {any} the root the program is given
@@ -29,5 +29,5 @@ import { playedAtOnce, playedDirect3D, recordedDirect3D } from './direct3d.js';
 export function loopbackDirect3D(factory, services, shared, playedFactory = factory){
     return recordedDirect3D(factory, { ...services, holdPages: shared.holdPages },
         playedAtOnce(playedDirect3D(playedFactory, { ...services, borrower: shared.borrower,
-            writeBack: shared.raw.setBytes }), shared.lent));
+            writeBack: shared.raw.setBytes }), shared));
 }

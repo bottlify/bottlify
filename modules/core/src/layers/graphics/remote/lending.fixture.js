@@ -17,6 +17,19 @@ import { createPageHolds } from '../../memory/internal/page-holds.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { createPort, observed } from '../../../system/port.js';
 import { createWriteStamps } from './write-stamps.js';
+import { placeRings } from './ring.js';
+
+/** A ring a test's calls played where they are made go through (`playedAtOnce`): a batch a call. */
+const AT_ONCE_BYTES = 256 << 10;
+
+/**
+ * The ring of calls played where they are made (`playedAtOnce`), in the run: a root's ring
+ * of calls, whose room bell its writer waits on as it plays them itself.
+ *
+ * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
+ *     give: (at: number) => void }} run
+ */
+const atOnceRing = run=>placeRings(run, { calls: AT_ONCE_BYTES, replies: 64 }).calls;
 
 /**
  * @param {number} [ramBytes]
@@ -25,7 +38,7 @@ import { createWriteStamps } from './write-stamps.js';
  */
 export async function lendingOver(ramBytes = 1 << 16, tableAt = -1, more = 1){
     const run = await createMemory({ memory: { hot: ramBytes + (1 + more) * STASH_BYTES
-        + (8 << 20) } });
+        + (1 + more) * (AT_ONCE_BYTES + 4096) + (8 << 20) } });
     const at = run.place(ramBytes);
     const lending = placeLending(run);
     const ram = new Uint8Array(run.memory.buffer, at, ramBytes);
@@ -65,7 +78,7 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
     const { ram, run, lending } = over;
     const holds = createPageHolds({ close: ()=>true, open: ()=>{}, lost });
     const raw = portOver(ram, {}, pointerSize, base);
-    const stamps = createWriteStamps();
+    const stamps = createWriteStamps(run);
     /** A store: after the holds over it, and seen by the watch. @param {number} address @param {number} length */
     const writing = (address, length)=>{
         holds.writing(address, length);
@@ -84,6 +97,8 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
         /** The sender's lending (`createSender({ lending })`). */
         lent: { lending, identity: run.identity, ramAt: ram.byteOffset, ramBytes: ram.length,
             base },
+        /** The ring of calls played where they are made (`playedAtOnce`), in the run. */
+        calls: atOnceRing(run),
         borrower: createBorrower(lending, address=>ram.byteOffset + address - base,
             over.borrowing),
         /**
@@ -94,7 +109,7 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
         another(){
             const placed = placeLending(run);
             return { lent: { lending: placed, identity: run.identity, ramAt: ram.byteOffset,
-                ramBytes: ram.length, base },
+                ramBytes: ram.length, base }, calls: atOnceRing(run),
             borrower: createBorrower(placed, address=>ram.byteOffset + address - base,
                 over.borrowing) };
         },
@@ -119,6 +134,7 @@ export function spaceLending(run, frames, write){
     const whole = new Uint8Array(run.memory.buffer);
     return {
         lent: { lending, identity: run.identity, frames },
+        calls: atOnceRing(run),
         borrower: createBorrower(lending, (address, length)=>placeOf(whole, frames, 0,
             address, length), openMemory(run.memory)),
         /** @type {import('./fence.js').PageHold['hold']} */

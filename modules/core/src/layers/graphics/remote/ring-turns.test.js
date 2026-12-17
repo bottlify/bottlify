@@ -27,7 +27,7 @@ const settled = async()=>{
 
 test('a ring served takes one record a task: the thread\'s other tasks run between two, and no'
     + ' turn is waited for after the last', async t=>{
-    const memory = createRingMemory({ capacity: 64 << 10 });
+    const memory = createRingMemory({ capacity: 64 << 10, align: 8 });
     const out = openRingOut(memory);
     const immediate = globalThis.setImmediate;
     /** @type {any} */ (globalThis).setImmediate = (/** @type {() => void} */ run)=>{

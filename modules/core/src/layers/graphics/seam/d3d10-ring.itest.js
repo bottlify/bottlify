@@ -258,7 +258,7 @@ function machineOn(space, guestCode, worker, eleven = false){
                     holdPages: lent.holdPages },
                 playedAtOnce(playedDirect3D10(createDirect3D10, { ...deviceRooms(),
                     ...caps, ...drawing, writeBack: writeBytes, borrower: lent.borrower }),
-                lent.lent));
+                lent));
             },
             available: ()=>false,
             adapter: ()=>({ vendor: 'nvidia', architecture: 'ampere', description: '' }),

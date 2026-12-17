@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 /**
  * The Direct3D 9 device.
  *
@@ -49,6 +50,9 @@
  *   back as on until it applies the block.
  */
 
+import { transformGuestRecords } from '../../../system/port.js';
+import { visitRecords } from '../internal/guest-records.js';
+import { GuestSpan, putBytes } from '../internal/guest-span.js';
 import {
     D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_DEVICEREMOVED, D3DERR_INVALIDCALL,
     S_PRESENT_OCCLUDED,
@@ -59,7 +63,7 @@ import {
 } from './constants.js';
 import { D3DCLEAR, D3DTS } from '../d3d8/constants.js';
 import {
-    IDENTITY, STAGE_COUNT, createRenderer, expandTexels, gpuFormatOf, multiplyMatrices, sameLight,
+    IDENTITY, STAGE_COUNT, WORD_COLOUR, createRenderer, gpuFormatOf, multiplyMatrices, sameLight,
     srgbViewFormats,
     vertexCountOf,
 } from '../d3d8/render.js';
@@ -67,7 +71,7 @@ import { createDefaultStageStates } from '../d3d8/stagestates.js';
 import { createDefaultRenderStates } from './renderstates.js';
 import {
     HeldBindings, chainBytes, countedBuffer, createPriority, createReferenceCount, createSurface,
-    createTexture, createVideoMemory, createVolumeTexture, packColour, packPixels, rectMoveOf,
+    createTexture, createVideoMemory, createVolumeTexture, packColour, packerOf, rectMoveOf,
     regionAtLevel, volumeUpdate, writeFrontBuffer, writePixels,
 } from './resources.js';
 import {
@@ -194,6 +198,42 @@ const GAMMA_RAMP_ENTRIES = 256;
 /** A palette: 256 entries of PALETTEENTRY, four bytes each. */
 export const PALETTE_BYTES = 256 * 4;
 
+const E_OUTOFMEMORY = 0x8007000e;
+
+/** @typedef {Pick<import('../../cache/scratch.js').Held, 'bytes' | 'release'>} Palette */
+
+/**
+ * @param {DeviceServices['holds']} holds
+ * @returns {Palette | null}
+ */
+function paletteStorage(holds){
+    if (!holds)
+    {
+        // A standalone state-only device can be built without a run.
+        return { bytes: new Uint8Array(PALETTE_BYTES), release(){} };
+    }
+    try
+    {
+        return holds('d3d/palette', PALETTE_BYTES);
+    }
+    catch (e){
+        if (/** @type {any} */ (e)?.name !== 'NoRoom')
+        {
+            throw e;
+        }
+        return null;
+    }
+}
+
+/** @param {boolean} opaque @param {number} offset @param {Uint8Array} part */
+function opaquePalette(opaque, offset, part){
+    for (let at = 3 - (offset & 3); opaque && at < part.length; at += 4)
+    {
+        opaque = part[at] === 0xff;
+    }
+    return opaque;
+}
+
 /**
  * The texture palettes a program sets, by number, and which one is current.
  *
@@ -201,24 +241,58 @@ export const PALETTE_BYTES = 256 * 4;
  * program sets them and reads them back regardless. A device that does not
  * claim D3DPTEXTURECAPS_ALPHAPALETTE takes an entry only with its peFlags at
  * 0xff, fully opaque (Wine's d3d8 and d3d9 test_set_palette).
+ * @param {DeviceServices['holds']} [holds]
  */
-export function createPalettes(){
-    /** @type {Map<number, Uint8Array>} */
+export function createPalettes(holds){
+    /** @type {Map<number, Palette>} */
     const palettes = new Map();
     let current = 0;
     return {
         /**
          * @param {number} number
-         * @param {Uint8Array} entries  256 PALETTEENTRY of four bytes, peFlags last.
+         * @param {import('../internal/guest-span.js').ByteSource} entries  256 PALETTEENTRY.
          */
         SetPaletteEntries(number, entries){
-            if (!entries || entries.length !== PALETTE_BYTES
-                || entries.some((byte, index)=>index % 4 === 3 && byte !== 0xff))
+            if (!entries || entries.length !== PALETTE_BYTES)
             {
                 return D3DERR_INVALIDCALL;
             }
-            palettes.set(number >>> 0, Uint8Array.from(entries));
-            return D3D_OK;
+            let next = paletteStorage(holds);
+            if (!next)
+            {
+                // Invalid input is still INVALIDCALL when the cache is full.
+                const opaque = entries instanceof GuestSpan
+                    ? entries.guest.foldBytes(entries.address, entries.length, opaquePalette, true)
+                    : opaquePalette(true, 0, entries);
+                return opaque ? E_OUTOFMEMORY : D3DERR_INVALIDCALL;
+            }
+            try
+            {
+                // A late guest fault or a rejected alpha leaves the old colours intact.
+                putBytes(next.bytes, 0, entries);
+                if (!opaquePalette(true, 0, next.bytes))
+                {
+                    return D3DERR_INVALIDCALL;
+                }
+                const key = number >>> 0;
+                const previous = palettes.get(key);
+                palettes.set(key, next);
+                next = null;
+                previous?.release();
+                return D3D_OK;
+            }
+            finally
+            {
+                next?.release();
+            }
+        },
+
+        releasePalettes(){
+            for (const held of palettes.values())
+            {
+                held.release();
+            }
+            palettes.clear();
         },
 
         /**
@@ -231,7 +305,7 @@ export function createPalettes(){
             {
                 return D3DERR_INVALIDCALL;
             }
-            out.entries = Uint8Array.from(held);
+            out.entries = Uint8Array.from(held.bytes);
             return D3D_OK;
         },
 
@@ -410,6 +484,30 @@ const copyMaterial = material=>({
  * @property {Uint16Array} blue
  */
 
+/**
+ * A guest D3DGAMMARAMP fills the device's three channels in one pass.
+ * Direct device callers keep ownership of their channel arrays.
+ *
+ * @param {GammaRamp | import('../internal/guest-span.js').ByteSource} ramp @returns {GammaRamp}
+ */
+export function copyGammaRamp(ramp){
+    if (!(ramp instanceof GuestSpan) && !(ramp instanceof Uint8Array))
+    {
+        return {
+            red: Uint16Array.from(ramp.red),
+            green: Uint16Array.from(ramp.green),
+            blue: Uint16Array.from(ramp.blue),
+        };
+    }
+    const words = new Uint16Array(GAMMA_RAMP_ENTRIES * 3);
+    putBytes(new Uint8Array(words.buffer), 0, ramp);
+    return {
+        red: words.subarray(0, GAMMA_RAMP_ENTRIES),
+        green: words.subarray(GAMMA_RAMP_ENTRIES, GAMMA_RAMP_ENTRIES * 2),
+        blue: words.subarray(GAMMA_RAMP_ENTRIES * 2),
+    };
+}
+
 /** @returns {GammaRamp} the identity ramp: each entry is its own index, scaled to sixteen bits */
 function identityRamp(){
     const channel = ()=>Uint16Array.from({ length: GAMMA_RAMP_ENTRIES }, (_, i)=>i * 257);
@@ -461,7 +559,7 @@ export const DISPLAY_MODE_FORMATS = new Set(/** @type {number[]} */ ([D3DFMT.X8R
     D3DFMT.R5G6B5]));
 /**
  * The colour formats StretchRect converts between in guest bytes, each
- * pixel through its D3DCOLOR (`expandTexels`, `packPixels`).
+ * pixel through its D3DCOLOR (`WORD_COLOUR`, `packerOf`).
  */
 const CONVERTED = new Set(/** @type {number[]} */ ([D3DFMT.A8R8G8B8, D3DFMT.X8R8G8B8, D3DFMT.R5G6B5, D3DFMT.A1R5G5B5,
     D3DFMT.X1R5G5B5, D3DFMT.A4R4G4B4, D3DFMT.X4R4G4B4]));
@@ -2176,13 +2274,35 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         const fromBytes = FORMAT_INFO[from.Format].bytesPerPixel;
         const toBytes = FORMAT_INFO[to.Format].bytesPerPixel;
         const width = rect.right - rect.left;
-        const row = new Uint8Array(width * toBytes);
+        const unpack = WORD_COLOUR[from.Format];
+        const opaque = from.Format === D3DFMT.X8R8G8B8 ? 0xff000000 : 0;
+        const pack = packerOf(to.Format);
         for (let y = 0; y < rect.bottom - rect.top; y++)
         {
             const at = source.base + (rect.top + y) * pitchOf(from) + rect.left * fromBytes;
-            const bgra = expandTexels(from.Format, guest.view(at, width * fromBytes), width);
-            packPixels(to.Format, bgra, 0, row, 0, width);
-            guest.setBytes(destination.base + (point.y + y) * pitchOf(to) + point.x * toBytes, row);
+            const dest = destination.base + (point.y + y) * pitchOf(to) + point.x * toBytes;
+            transformGuestRecords(guest, at, dest, width, fromBytes, toBytes, (out, start)=>{
+                const into = new DataView(out.buffer, out.byteOffset, out.length);
+                visitRecords(guest.foldBytes, at + start * fromBytes, out.length / toBytes,
+                    fromBytes, (part, first)=>{
+                        const input = new DataView(part.buffer, part.byteOffset, part.length);
+                        let offset = first * toBytes;
+                        for (let i = 0; i < part.length; i += fromBytes)
+                        {
+                            const colour = fromBytes === 2 ? unpack(input.getUint16(i, true))
+                                : input.getUint32(i, true) | opaque;
+                            if (toBytes === 2)
+                            {
+                                into.setUint16(offset, pack(colour), true);
+                            }
+                            else
+                            {
+                                into.setUint32(offset, colour, true);
+                            }
+                            offset += toBytes;
+                        }
+                    });
+            });
         }
         return true;
     };
@@ -2202,31 +2322,44 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     };
 
     /**
-     * Fills a rectangle of a surface's guest bytes with one colour, packed the
-     * way the format lays a pixel out.
+     * Repeat a packed pixel or compressed block. Consecutive rows use a single
+     * stream, with the last partial chunk clipped to a whole pattern.
      *
-     * @param {any} surface @param {Rect} rect @param {number} colour
+     * @param {any} surface @param {Rect} rect @param {Uint8Array} pattern
+     * @param {number} unit  pixels along a block edge
      */
-    const fillBytes = (surface, rect, colour)=>{
+    const fillPattern = (surface, rect, pattern, unit)=>{
         const { guest } = services;
         if (!guest)
         {
             return;
         }
-        const desc = describe(surface);
-        const bytes = FORMAT_INFO[desc.Format].bytesPerPixel;
-        const pixel = packColour(desc.Format, colour);
-        const row = new Uint8Array((rect.right - rect.left) * bytes);
-        for (let x = 0; x < rect.right - rect.left; x++)
+        const pitch = pitchOf(describe(surface));
+        const start = surface.base + rect.top / unit * pitch + rect.left / unit * pattern.length;
+        const row = (Math.ceil(rect.right / unit) - rect.left / unit) * pattern.length;
+        const rows = Math.ceil(rect.bottom / unit) - rect.top / unit;
+        /** @param {Uint8Array} out */
+        const repeat = out=>{
+            out.set(pattern);
+            for (let size = pattern.length; size < out.length; size *= 2)
+            {
+                out.copyWithin(size, 0, size);
+            }
+        };
+        if (row === pitch)
         {
-            row.set(pixel, x * bytes);
+            writeRecords(guest, start, rows * row, repeat, pattern.length);
+            return;
         }
-        const pitch = pitchOf(desc);
-        for (let y = rect.top; y < rect.bottom; y++)
+        for (let y = 0; y < rows; y++)
         {
-            guest.setBytes(surface.base + y * pitch + rect.left * bytes, row);
+            writeRecords(guest, start + y * pitch, row, repeat, pattern.length);
         }
     };
+
+    /** @param {any} surface @param {Rect} rect @param {number} colour */
+    const fillBytes = (surface, rect, colour)=>
+        fillPattern(surface, rect, packColour(describe(surface).Format, colour), 1);
 
     /**
      * One block of a DXT format holding a single colour, D3DCOLOR in: its two
@@ -2265,25 +2398,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      *
      * @param {any} surface @param {Rect} rect @param {Uint8Array} block
      */
-    const fillBlocks = (surface, rect, block)=>{
-        const { guest } = services;
-        if (!guest)
-        {
-            return;
-        }
-        const desc = describe(surface);
-        const across = Math.ceil(rect.right / 4) - rect.left / 4;
-        const row = new Uint8Array(across * block.length);
-        for (let x = 0; x < across; x++)
-        {
-            row.set(block, x * block.length);
-        }
-        const pitch = pitchOf(desc);
-        for (let y = rect.top / 4; y < Math.ceil(rect.bottom / 4); y++)
-        {
-            guest.setBytes(surface.base + y * pitch + (rect.left / 4) * block.length, row);
-        }
-    };
+    const fillBlocks = (surface, rect, block)=>fillPattern(surface, rect, block, 4);
 
     /**
      * A texture's storage, for whoever needs to know what a lock hands out.
@@ -2348,9 +2463,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     /** @type {(() => void) | undefined} */
     let stopWatchingLoss;
 
+    const { releasePalettes, ...palettes } = createPalettes(services.holds);
+
     /** What the device's last reference takes with it. */
     const teardown = ()=>{
         stopWatchingLoss?.();
+        releasePalettes();
         showGamma(true);
         // What it kept bound goes with it.
         streams.clear();
@@ -2741,7 +2859,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * (`commands.js`). The program was told D3D_OK for each when it made
          * it, so one this device refuses is a divergence, said once.
          *
-         * @param {Uint8Array} records
+         * @param {import('../internal/guest-span.js').ByteSource} records
          * @param {readonly any[]} [objects]  what the records' object arguments name, in order
          * @returns {number} how many calls were made
          */
@@ -3202,12 +3320,14 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
         /**
          * @param {number} type
-         * @param {{ matrix?: Float32Array }} out
+         * @param {{ matrix?: ArrayLike<number>, borrow?: boolean }} out
          *        A type never written reads back as the identity, which is what
          *        an untouched transform is, rather than as a failure.
          */
         GetTransform(type, out){
-            out.matrix = Float32Array.from(transforms.get(type) ?? IDENTITY);
+            // A seam consumes the read-only matrix before returning to the program.
+            const matrix = transforms.get(type) ?? IDENTITY;
+            out.matrix = out.borrow ? matrix : Float32Array.from(matrix);
             return D3D_OK;
         },
 
@@ -3377,14 +3497,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * not claimed, a program gets the state it wrote and the picture it
          * drew.
          *
-         * @param {GammaRamp} ramp
+         * @param {GammaRamp | import('../internal/guest-span.js').ByteSource} ramp
          */
         SetGammaRamp(ramp){
-            gammaRamp = {
-                red: Uint16Array.from(ramp.red),
-                green: Uint16Array.from(ramp.green),
-                blue: Uint16Array.from(ramp.blue),
-            };
+            gammaRamp = copyGammaRamp(ramp);
             gammaSet = true;
             showGamma();
         },
@@ -3398,7 +3514,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             };
         },
 
-        ...createPalettes(),
+        ...palettes,
 
         /**
          * Noted and nothing else. The mode exists so that a GDI dialog can be
@@ -3845,12 +3961,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          *
          * @param {number} type
          * @param {number} primitiveCount
-         * @param {Uint8Array} vertexData
+         * @param {import('../internal/guest-span.js').ByteSource} vertexData
          * @param {number} stride
          */
         DrawPrimitiveUP(type, primitiveCount, vertexData, stride){
             if (drawPreconditions(type, primitiveCount) !== D3D_OK || !vertexData || !(stride > 0)
-                || vertexData.byteLength < vertexCountOf(type, primitiveCount) * stride)
+                || vertexData.length < vertexCountOf(type, primitiveCount) * stride)
             {
                 // Refused, it has let stream zero's buffer go all the same,
                 // keeping its offset and stride (Wine's d3d9 test_draw_indexed).
@@ -3868,9 +3984,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {number} minIndex
          * @param {number} numVertices  How many vertices `vertexData` holds.
          * @param {number} primitiveCount
-         * @param {Uint8Array} indexData
+         * @param {import('../internal/guest-span.js').ByteSource} indexData
          * @param {number} indexFormat  D3DFMT_INDEX
-         * @param {Uint8Array} vertexData
+         * @param {import('../internal/guest-span.js').ByteSource} vertexData
          * @param {number} stride
          */
         DrawIndexedPrimitiveUP(
@@ -3882,7 +3998,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // the range they use begins.
             const reach = minIndex + numVertices;
             if (drawPreconditions(type, primitiveCount) !== D3D_OK || !vertexData || !indexData
-                || !(stride > 0) || vertexData.byteLength < reach * stride)
+                || !(stride > 0) || vertexData.length < reach * stride)
             {
                 // Refused, it has let the index buffer go all the same.
                 unbindIndices();

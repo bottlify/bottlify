@@ -20,6 +20,7 @@
 
 import { CannotWait, FRAME_CHECK, LendTimedOut, createLendingMemory, frameBits, frameDelta,
     lendingBytes, openBorrower, openLender, placeOf as placeInTable } from '@bottlify/cellar';
+import { createWriteStamps } from './write-stamps.js';
 
 /** How many lends may be outstanding at once; one more is copied as before. */
 export const LEND_SLOTS = 4096;
@@ -328,14 +329,16 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 return -1;
             }
             let lend = lender.lend(ramAt + at, length, ahead ? AHEAD : stashed ? STASHED : WHOLE);
-            if (lend < 0 && stashed && !ahead && lender.figures().outstanding < LEND_SLOTS)
+            if (lend < 0 && (stashed || ahead) && lender.figures().outstanding < LEND_SLOTS)
             {
-                refusals.stashRoomless++;
-                return -1;
-            }
-            if (lend < 0 && ahead && lender.figures().outstanding < LEND_SLOTS)
-            {
-                // The stash holds no room for it: lent without, as a call's own lend.
+                // An untested store can overwrite the range as soon as the program runs on.
+                // Even a lend made ahead must have room before its slot can be sent.
+                if (stashed)
+                {
+                    refusals.stashRoomless++;
+                    return -1;
+                }
+                // Held pages can still wait for their reader without a reserved copy.
                 refusals.aheadRoomless++;
                 lend = lender.lend(ramAt + at, length, AHEAD_ROOMLESS);
             }
@@ -399,6 +402,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
 
 /**
  * @typedef {Object} Borrower
+ * @property {ReturnType<typeof createWriteStamps>} stamps
  * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places of
  *     the lending's memory: a lend begun by number, or told and read by range
  * @property {(address: number, length: number) => number} placed  where a span of guest
@@ -410,8 +414,8 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
 /**
  * The played side's thread in the run's memory (Cellar's `joined`, `openMemory`).
  *
- * @typedef {{ identity: import('@bottlify/cellar').Identity, give: (at: number) => void }}
- *     BorrowerRun
+ * @typedef {Pick<import('@bottlify/cellar').MemoryHandle,
+ *     'identity' | 'memory' | 'give' | 'place'>} BorrowerRun
  */
 
 /**
@@ -425,11 +429,13 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  * @returns {Borrower}
  */
 export function createBorrower(lending, placed, run){
+    const stamps = createWriteStamps(run);
     const lends = openBorrower(lending, { base: 0 }, { identity: run.identity });
     /** @type {Uint8Array} */
     let whole = new Uint8Array(0);
     return {
         lends,
+        stamps,
         placed,
         memory: ()=>{
             const memory = lending.memory;
@@ -439,6 +445,7 @@ export function createBorrower(lending, placed, run){
         },
         close(){
             lends.close();
+            stamps.close();
             // The lender closed first (its rings closed after it), so nothing writes here.
             run.give(lending.at);
         },

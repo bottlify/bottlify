@@ -4,6 +4,9 @@
  * See LICENSE for details
  */
 
+import { GuestSpan } from '../../../system/byte-source.js';
+import { bufferPort } from '../../../system/port.js';
+
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { E_FAIL, E_INVALIDARG, IID, S_OK } from './constants.js';
@@ -349,4 +352,17 @@ test('a buffer, a variable and a type describe themselves as the runtime does', 
         'a member\'s offset is where it sits in its structure');
     assert.equal(c1.GetVariableByName('b').GetType().GetDesc(out), S_OK);
     assert.equal(out.desc.Elements, 2);
+});
+
+test('reflection and signature extraction accept unaligned, split guest containers', ()=>{
+    const code = passThroughVertexShader();
+    const memory = new Uint8Array(code.length + 7);
+    memory.set(code, 3);
+    const port = bufferPort(memory);
+    port.view = ()=>assert.fail('joined the shader');
+    port.contiguous = ()=>null;
+    const source = new GuestSpan(port, 3, code.length);
+    assert.deepEqual(reflectShader(source), reflectShader(code));
+    assert.deepEqual(containerOf(source, ['ISGN', 'OSGN']), containerOf(code, ['ISGN', 'OSGN']));
+    assert.equal(reflectShader(source.subarray(0, 27)), null);
 });

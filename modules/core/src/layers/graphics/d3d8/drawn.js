@@ -83,6 +83,49 @@ const reportClamped = (drawsFrom, buffer, from, to)=>{
 const SCAN_RATIO = 4;
 
 /**
+ * Borrow aligned words directly. An index split between pieces carries
+ * only the low bytes already seen.
+ *
+ * @param {{ size: number, low: number, high: number, pending: number, seen: number }} scan
+ * @param {number} offset @param {Uint8Array} part
+ */
+function scanIndices(scan, offset, part){
+    const mask = scan.size - 1;
+    let { low, high } = scan;
+    if (((offset | part.byteOffset | part.length) & mask) === 0)
+    {
+        const words = scan.size === 2
+            ? new Uint16Array(part.buffer, part.byteOffset, part.length / 2)
+            : new Uint32Array(part.buffer, part.byteOffset, part.length / 4);
+        for (let k = 0; k < words.length; k++)
+        {
+            low = Math.min(low, words[k]);
+            high = Math.max(high, words[k]);
+        }
+    }
+    else
+    {
+        let value = scan.pending;
+        for (let k = 0; k < part.length; k++)
+        {
+            const byte = (offset + k) & mask;
+            value |= part[k] << (8 * byte);
+            if (byte === mask)
+            {
+                low = Math.min(low, value >>> 0);
+                high = Math.max(high, value >>> 0);
+                value = 0;
+            }
+        }
+        scan.pending = value;
+    }
+    scan.low = low;
+    scan.high = high;
+    scan.seen += part.length;
+    return scan;
+}
+
+/**
  * The vertices an indexed draw's indices name, or null when scanning them
  * would cost as much as comparing the declared range.
  *
@@ -115,30 +158,11 @@ function namedRange(streams, count, indices, startIndex, indexCount, indexed){
     {
         return { first: indexed.base + kept.low, count: kept.high - kept.low + 1 };
     }
-    const view = indexed.guest.view(at, bytes);
-    if (view.length < bytes)
+    const { low, high, seen } = indexed.guest.foldBytes(at, bytes, scanIndices,
+        { size, low: Infinity, high: 0, pending: 0, seen: 0 });
+    if (seen !== bytes)
     {
         return null;
-    }
-    const words = size === 2
-        ? ((view.byteOffset & 1) === 0 ? new Uint16Array(view.buffer, view.byteOffset, indexCount)
-            : Uint16Array.from({ length: indexCount }, (_, k)=>view[k * 2] | view[k * 2 + 1] << 8))
-        : ((view.byteOffset & 3) === 0 ? new Uint32Array(view.buffer, view.byteOffset, indexCount)
-            : Uint32Array.from({ length: indexCount }, (_, k)=>(view[k * 4] | view[k * 4 + 1] << 8
-                | view[k * 4 + 2] << 16 | view[k * 4 + 3] << 24) >>> 0));
-    let low = words[0];
-    let high = words[0];
-    for (let k = 1; k < words.length; k++)
-    {
-        const index = words[k];
-        if (index < low)
-        {
-            low = index;
-        }
-        else if (index > high)
-        {
-            high = index;
-        }
     }
     ranges?.keep(indices, at, bytes, low, high);
     return { first: indexed.base + low, count: high - low + 1 };

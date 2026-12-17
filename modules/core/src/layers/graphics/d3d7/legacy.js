@@ -31,7 +31,7 @@
  *   map blend, the filters, the address modes -- are turned into the stage
  *   states that do the same on stage zero.
  *
- * Nothing here reads guest memory; `seam/d3dlegacy.js` translates the calls.
+ * The seam translates pointers. Immediate-mode vertices belong to the device until End.
  */
 
 import {
@@ -46,8 +46,54 @@ import {
 import { D3DTSS } from '../d3d8/constants.js';
 import { IDENTITY, multiplyMatrices } from '../d3d8/render.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
-import { DDPF_ALPHAPIXELS } from '../ddraw/constants.js';
+import { DDERR_OUTOFMEMORY, DDPF_ALPHAPIXELS } from '../ddraw/constants.js';
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+import { putBytes } from '../internal/guest-span.js';
 import { floatBits } from '../../../system/floats.js';
+
+/** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
+/** @typedef {import('../../../system/byte-range.js').ByteRun} ByteRun */
+
+/**
+ * Grow an immediate-mode stream geometrically, accepting the exact request
+ * when Cellar cannot grant the extra capacity.
+ * @param {ByteRange} stream @param {number} length
+ */
+function extendStream(stream, length){
+    const size = stream.used + length;
+    if (size <= stream.bytes.length)
+    {
+        return true;
+    }
+    const capacity = Math.max(size, stream.bytes.length * 2);
+    try
+    {
+        stream.reserve(capacity);
+        return true;
+    }
+    catch (e){
+        if (!roomDenied(e))
+        {
+            throw e;
+        }
+    }
+    if (size === capacity)
+    {
+        return false;
+    }
+    try
+    {
+        stream.reserve(size);
+        return true;
+    }
+    catch (e){
+        if (roomDenied(e))
+        {
+            return false;
+        }
+        throw e;
+    }
+}
 
 /** The render states these versions number and the Direct3D 7 device answers too. */
 const RS = Object.freeze({
@@ -715,8 +761,9 @@ function createLight(){
  * @param {any} d3d7  What createDirect3D7 made for the same DirectDraw object.
  * @param {ReturnType<typeof createTextureHandles>} textures  The process's handles:
  *        surfaces', materials' and matrices'.
+ * @param {ByteRun} [run]
  */
-export function createLegacyDirect3D(d3d7, textures){
+export function createLegacyDirect3D(d3d7, textures, run){
     const materials = textures.materials;
 
     /** @param {number} handle @returns {any | null} */
@@ -799,7 +846,7 @@ export function createLegacyDirect3D(d3d7, textures){
             {
                 return made;
             }
-            return { hr: D3D_OK, device: createLegacyDevice(made.device, version, legacy) };
+            return { hr: D3D_OK, device: createLegacyDevice(made.device, version, legacy, run) };
         },
 
         /** @param {{ caps: number, fvf: number, numVertices: number }} desc */
@@ -814,8 +861,9 @@ export function createLegacyDirect3D(d3d7, textures){
  * @param {any} inner   The Direct3D 7 device, owned: it goes with this one's last reference.
  * @param {1 | 2 | 3} version
  * @param {ReturnType<typeof createLegacyDirect3D>} legacy  The object that made it.
+ * @param {ByteRun} [storage]
  */
-function createLegacyDevice(inner, version, legacy){
+function createLegacyDevice(inner, version, legacy, storage){
     const { materialOf, textures } = legacy;
     /** @type {any[]} */
     const viewports = [];
@@ -946,7 +994,7 @@ function createLegacyDevice(inner, version, legacy){
      * An immediate-mode primitive being built by Begin, Vertex and Index.
      *
      * @type {{ type: number, fvf: number, flags: number, stride: number,
-     *   vertices: Uint8Array[], indexed: Uint8Array | null, indices: number[] } | null}
+     *   vertices: ByteRange, indices: ByteRange | null } | null}
      */
     let building = null;
 
@@ -1126,6 +1174,9 @@ function createLegacyDevice(inner, version, legacy){
             {
                 return count;
             }
+            building?.vertices.dispose();
+            building?.indices?.dispose();
+            building = null;
             for (const viewport of viewports.splice(0))
             {
                 viewport.detach();
@@ -1548,15 +1599,15 @@ function createLegacyDevice(inner, version, legacy){
         // --- drawing ---
 
         /**
-         * @param {number} type @param {number} fvf @param {Uint8Array | null} vertices
+         * @param {number} type @param {number} fvf @param {ByteSource | null} vertices
          * @param {number} vertexCount @param {number} flags
          */
         drawPrimitive: (type, fvf, vertices, vertexCount, flags)=>draw(type, fvf, flags,
             vertexCount, vertexCount, ()=>inner.DrawPrimitive(type, fvf, vertices, vertexCount)),
 
         /**
-         * @param {number} type @param {number} fvf @param {Uint8Array | null} vertices
-         * @param {number} vertexCount @param {Uint8Array | null} indices
+         * @param {number} type @param {number} fvf @param {ByteSource | null} vertices
+         * @param {number} vertexCount @param {ByteSource | null} indices
          * @param {number} indexCount @param {number} flags
          */
         drawIndexedPrimitive: (type, fvf, vertices, vertexCount, indices, indexCount, flags)=>
@@ -1601,12 +1652,13 @@ function createLegacyDevice(inner, version, legacy){
             {
                 return D3DERR_INVALIDVERTEXTYPE;
             }
-            building = { type, fvf, flags, stride, vertices: [], indexed: null, indices: [] };
+            building = { type, fvf, flags, stride, vertices: new ByteRange(storage),
+                indices: null };
             return D3D_OK;
         },
 
         /**
-         * @param {number} type @param {number} fvf @param {Uint8Array | null} vertices
+         * @param {number} type @param {number} fvf @param {ByteSource | null} vertices
          * @param {number} flags
          */
         beginIndexed(type, fvf, vertices, flags){
@@ -1617,7 +1669,24 @@ function createLegacyDevice(inner, version, legacy){
             const hr = device.begin(type, fvf, flags);
             if (hr === D3D_OK && building)
             {
-                building.indexed = vertices;
+                const data = building.vertices;
+                try
+                {
+                    if (!extendStream(data, vertices.length))
+                    {
+                        data.dispose();
+                        building = null;
+                        return DDERR_OUTOFMEMORY;
+                    }
+                    putBytes(data.bytes, 0, vertices);
+                    data.used = vertices.length;
+                    building.indices = new ByteRange(storage);
+                }
+                catch (e){
+                    data.dispose();
+                    building = null;
+                    throw e;
+                }
             }
             return hr;
         },
@@ -1627,23 +1696,39 @@ function createLegacyDevice(inner, version, legacy){
             return building ? building.stride : 0;
         },
 
-        /** @param {Uint8Array} vertex */
+        /** @param {ByteSource} vertex */
         vertex(vertex){
-            if (!building || building.indexed)
+            if (!building || building.indices)
             {
                 return D3DERR_NOTINBEGIN;
             }
-            building.vertices.push(vertex);
+            const { stride, vertices } = building;
+            if (!vertex || vertex.length < stride)
+            {
+                return DDERR_INVALIDPARAMS;
+            }
+            if (!extendStream(vertices, stride))
+            {
+                return DDERR_OUTOFMEMORY;
+            }
+            putBytes(vertices.bytes, vertices.used, vertex, 0, stride);
+            vertices.used += stride;
             return D3D_OK;
         },
 
         /** @param {number} index */
         index(index){
-            if (!building || !building.indexed)
+            if (!building || !building.indices)
             {
                 return D3DERR_NOTINBEGIN;
             }
-            building.indices.push(index & 0xffff);
+            const { indices } = building;
+            if (!extendStream(indices, 2))
+            {
+                return DDERR_OUTOFMEMORY;
+            }
+            indices.bytes[indices.used++] = index;
+            indices.bytes[indices.used++] = index >>> 8;
             return D3D_OK;
         },
 
@@ -1654,17 +1739,21 @@ function createLegacyDevice(inner, version, legacy){
             }
             const made = building;
             building = null;
-            if (made.indexed)
+            const { vertices, indices } = made;
+            try
             {
-                const indices = new Uint8Array(Uint16Array.from(made.indices).buffer);
-                return device.drawIndexedPrimitive(made.type, made.fvf, made.indexed,
-                    Math.floor(made.indexed.byteLength / made.stride), indices,
-                    made.indices.length, made.flags);
+                const total = Math.floor(vertices.used / made.stride);
+                return indices
+                    ? device.drawIndexedPrimitive(made.type, made.fvf, vertices.result(),
+                        total, indices.result(), indices.used / 2, made.flags)
+                    : device.drawPrimitive(made.type, made.fvf, vertices.result(), total,
+                        made.flags);
             }
-            const vertices = new Uint8Array(made.vertices.length * made.stride);
-            made.vertices.forEach((vertex, index)=>vertices.set(vertex, index * made.stride));
-            return device.drawPrimitive(made.type, made.fvf, vertices, made.vertices.length,
-                made.flags);
+            finally
+            {
+                vertices.dispose();
+                indices?.dispose();
+            }
         },
 
         getStats: ()=>({ ...stats }),

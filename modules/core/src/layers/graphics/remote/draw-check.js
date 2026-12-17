@@ -27,7 +27,7 @@ const SAMPLES = 24;
 
 /**
  * @typedef {Object} DrawCheck
- * @property {(address: number, bytes: Uint8Array) => void} sent
+ * @property {(address: number, length: number) => void} sent
  *     bytes of guest memory the played side was sent (or is, with the call)
  * @property {(address: number, length: number, what: Record<string, unknown>) => void} drew
  *     a draw reads the range: compared now
@@ -62,15 +62,50 @@ export function createDrawCheck(guest){
         }
         return entry;
     };
+    let stale = 0;
+    let first = -1;
+    /** @param {number} address @param {number} done @param {Uint8Array} now */
+    const compare = (address, done, now)=>{
+        for (let at = 0; at < now.length;)
+        {
+            const where = address + done + at;
+            const entry = pages.get(Math.floor(where / PAGE));
+            const offset = where % PAGE;
+            const count = Math.min(PAGE - offset, now.length - at);
+            if (!entry)
+            {
+                figures.unknownBytes += count;
+                at += count;
+                continue;
+            }
+            for (let k = 0; k < count; k++)
+            {
+                if (entry.known[offset + k] === 0)
+                {
+                    figures.unknownBytes++;
+                }
+                else if (entry.bytes[offset + k] !== now[at + k])
+                {
+                    stale++;
+                    if (first < 0)
+                    {
+                        first = done + at + k;
+                    }
+                }
+            }
+            at += count;
+        }
+        return address;
+    };
     return {
-        sent(address, bytes){
-            for (let at = 0; at < bytes.length;)
+        sent(address, length){
+            for (let at = 0; at < length;)
             {
                 const where = address + at;
                 const entry = pageOf(Math.floor(where / PAGE));
                 const offset = where % PAGE;
-                const count = Math.min(PAGE - offset, bytes.length - at);
-                entry.bytes.set(bytes.subarray(at, at + count), offset);
+                const count = Math.min(PAGE - offset, length - at);
+                guest.snapshot(where, count, entry.bytes.subarray(offset, offset + count));
                 entry.known.fill(1, offset, offset + count);
                 at += count;
             }
@@ -81,38 +116,9 @@ export function createDrawCheck(guest){
                 return;
             }
             figures.draws++;
-            const now = guest.view(address, length);
-            let stale = 0;
-            let first = -1;
-            for (let at = 0; at < length;)
-            {
-                const where = address + at;
-                const entry = pages.get(Math.floor(where / PAGE));
-                const offset = where % PAGE;
-                const count = Math.min(PAGE - offset, length - at);
-                if (!entry)
-                {
-                    figures.unknownBytes += count;
-                    at += count;
-                    continue;
-                }
-                for (let k = 0; k < count; k++)
-                {
-                    if (entry.known[offset + k] === 0)
-                    {
-                        figures.unknownBytes++;
-                    }
-                    else if (entry.bytes[offset + k] !== now[at + k])
-                    {
-                        stale++;
-                        if (first < 0)
-                        {
-                            first = at + k;
-                        }
-                    }
-                }
-                at += count;
-            }
+            stale = 0;
+            first = -1;
+            guest.foldBytes(address, length, compare, address);
             if (stale === 0)
             {
                 return;

@@ -311,7 +311,7 @@ function rasterise(h){
     /** @param {any} command an upload's @returns {Uint8Array} its texels, rows tight */
     const uploadedBy = command=>{
         const copy = /** @type {any[]} */ (staged.get(command.surface.texture)).shift();
-        const written = h.gpu.of('writeBuffer').filter((/** @type {any} */ call)=>
+        const written = h.gpu.of('unmap').filter((/** @type {any} */ call)=>
             call.buffer === copy.source.buffer).at(-1);
         const row = command.width * 4;
         const tight = new Uint8Array(row * command.height);

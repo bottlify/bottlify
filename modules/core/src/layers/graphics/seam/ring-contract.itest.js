@@ -147,8 +147,7 @@ const machine = ()=>{
         });
         words[(SHADOW.COOPERATIVE - SHADOW.DRAWABLE) / 4] = state.cooperative ?? 1;
         words[(SHADOW.ELSEWHERE - SHADOW.DRAWABLE) / 4] = state.elsewhere ?? 0;
-        for (const [token, draws] of state.stateBlocks ?? [])
-        {
+        state.visitStateBlocks?.((token, draws)=>{
             if (token < SHADOW.STATE_BLOCK_TOKENS)
             {
                 for (const [map, set] of /** @type {[number, boolean][]} */ ([
@@ -158,7 +157,7 @@ const machine = ()=>{
                     words[at] = (words[at] | (set ? 1 << (token & 31) : 0)) >>> 0;
                 }
             }
-        }
+        });
         (state.strides ?? []).slice(0, SHADOW.FVF_STRIDE_PAIRS).forEach(([fvf, stride], index)=>{
             words[(SHADOW.FVF_STRIDES - SHADOW.DRAWABLE) / 4 + index * 2] = fvf;
             words[(SHADOW.FVF_STRIDES - SHADOW.DRAWABLE) / 4 + index * 2 + 1] = stride;

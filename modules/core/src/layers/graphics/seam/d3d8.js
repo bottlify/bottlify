@@ -45,7 +45,7 @@ import { readGuid } from '../../../system/guid.js';
 import { D3DPRESENT_PARAMETERS8, D3DDISPLAYMODE, D3DVIEWPORT8, D3DCAPS8,
     D3DSURFACE_DESC8, D3DLOCKED_RECT, lockRectInto, D3DLIGHT7, RECT, POINT, createFields,
     D3DBOX, D3DLOCKED_BOX, D3DVOLUME_DESC8, createLightReader, dwordsAt, floatsAt, putLight,
-    putMaterial } from './structs.js';
+    putMaterial, transformInto } from './structs.js';
 import { D3DDEVTYPE, D3DFMT, D3DFMT_INDEX, D3DRTYPE, PRIMARY_MONITOR } from '../d3d8/constants.js';
 import { andThen, createGuestSelection, createScreenState } from './d3d-common.js';
 import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
@@ -55,6 +55,8 @@ import { ADAPTER_STRING_LENGTH, D3DADAPTER_IDENTIFIER8, D3DADAPTER_IDENTIFIER8_F
     GAMMA_RAMP_ENTRIES } from '../d3d8/structs.js';
 import { vertexCountOf } from '../d3d8/render.js';
 import { PALETTE_BYTES } from '../d3d9/device.js';
+import { drawArray } from '../internal/guest-records.js';
+import { GuestSpan } from '../internal/guest-span.js';
 import { createCursorTeller } from './cursor.js';
 import { fpuSetupCode } from './fpu.js';
 import { ADAPTER_GUID, describeAdapter } from './adapter.js';
@@ -1343,18 +1345,8 @@ export function createDirect3D8Seam(
         : fields.readStruct(pointer >>> 0, { left: 0, top: 4, right: 8, bottom: 12 }));
 
     const { guest } = memory;
-    /**
-     * Bytes a drawing call reads straight out of the program's own arrays.
-     *
-     * Nothing is copied when the count comes out empty or the pointer is null:
-     * the object behind this refuses such a call, and refusing it there keeps
-     * one answer to what a malformed draw does.
-     *
-     * @param {number} pointer @param {number} length @returns {Uint8Array | null}
-     */
-    const readArray = (pointer, length)=>((pointer >>> 0) === 0 || !(length > 0)
-        ? null
-        : memory.guest.view(wholeAddress(pointer), length));
+    /** @param {number} pointer @param {number} length */
+    const readArray = (pointer, length)=>drawArray(memory.guest, pointer, length);
 
     /**
      * An answer of floats -- a matrix, a plane, shader constants -- as one
@@ -1430,24 +1422,6 @@ export function createDirect3D8Seam(
         const { floats, dwords } = fields.staged(D3DLIGHT7.SIZE >>> 2);
         putLight(floats, dwords, light);
         fields.writeStaged(address, D3DLIGHT7.SIZE >>> 2);
-    };
-
-    /**
-     * A gamma ramp is three channels of 256 sixteen-bit entries, in one block.
-     *
-     * @param {number} pointer
-     */
-    const readGammaRamp = pointer=>{
-        // One array of the ramp's own, its channels parts of it: the device
-        // keeps copies of the channels, and the ramp is the caller's to keep.
-        const words = new Uint16Array(GAMMA_RAMP_ENTRIES * 3);
-        new Uint8Array(words.buffer).set(
-            memory.guest.view(pointer, D3DGAMMARAMP.SIZE));
-        return {
-            red: words.subarray(0, GAMMA_RAMP_ENTRIES),
-            green: words.subarray(GAMMA_RAMP_ENTRIES, GAMMA_RAMP_ENTRIES * 2),
-            blue: words.subarray(GAMMA_RAMP_ENTRIES * 2),
-        };
     };
 
     /** @param {number} address @param {any} ramp */
@@ -1928,7 +1902,8 @@ export function createDirect3D8Seam(
         SetGammaRamp: (device, [, ramp])=>{
             if ((ramp >>> 0) !== 0)
             {
-                device.SetGammaRamp(readGammaRamp(ramp >>> 0));
+                device.SetGammaRamp(new GuestSpan(memory.guest, wholeAddress(ramp),
+                    D3DGAMMARAMP.SIZE));
             }
             return 0;
         },
@@ -2148,14 +2123,7 @@ export function createDirect3D8Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            /** @type {{ matrix?: Float32Array }} */
-            const held = {};
-            const hr = device.GetTransform(type >>> 0, held);
-            if (hr === D3D_OK && held.matrix)
-            {
-                fields.writeFloats(out >>> 0, held.matrix);
-            }
-            return hr;
+            return transformInto(memory.guest, wholeAddress(out), device, type >>> 0);
         },
 
         /** @param {any} device @param {number[]} args */
@@ -2450,7 +2418,7 @@ export function createDirect3D8Seam(
         SetPaletteEntries: (device, [number, entries])=>((entries >>> 0) === 0
             ? D3DERR_INVALIDCALL
             : device.SetPaletteEntries(number >>> 0,
-                memory.guest.view(wholeAddress(entries), PALETTE_BYTES))),
+                new GuestSpan(memory.guest, wholeAddress(entries), PALETTE_BYTES))),
         /** @param {any} device @param {number[]} args */
         GetPaletteEntries: (device, [number, out])=>{
             if ((out >>> 0) === 0)
@@ -3108,6 +3076,7 @@ export function createDirect3D8Seam(
                     allocate,
                     guest: memory.guest,
                     shared: memory.sharedMemory, placedRun: memory.placedRun,
+                    pumpMemory: memory.pumpMemory,
                     device: held.device,
                     divergence,
                     phases,
@@ -3172,7 +3141,7 @@ export function createDirect3D8Seam(
     };
 
     /** Tells the taker the cursor the device holds, when it changed. */
-    const tellCursor = cursor ? createCursorTeller(cursor, memory.guest.view) : ()=>{};
+    const tellCursor = cursor ? createCursorTeller(cursor, memory.guest) : ()=>{};
 
     // A device made without FPU_PRESERVE sets the calling thread's x87 as
     // Direct3D does, in the guest, before the method's trap (`fpu.js`).

@@ -20,6 +20,7 @@ import { nearestPower, resample } from './images.js';
 import * as inGuest from './inguest.js';
 import { guestMemory } from '../../win32/msvcrt/guest-code.js';
 import { doubleWords } from '../../../../scripts/guest-code/equivalence.mjs';
+import { portOver } from '../../memory/pointers.fixture.js';
 import { GL } from '../opengl/constants.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -59,14 +60,14 @@ function world({ exportAddress = ()=>0, high = 0 } = {}){
     /** @type {{ entry: number, args: number[] }[]} */
     const called = [];
     const { context, calls, store } = recordingContext();
+    const port = portOver(ram, {}, high ? 8 : 4, high);
+    port.view = ()=>assert.fail('GLU must read matrix inputs through scalar accessors');
+    port.contiguous = ()=>null;
     const table = createGlu({
         memory: {
             readMemory: (address, length)=>ram.subarray(below(address), below(address) + length),
             writeMemory: (address, bytes)=>ram.set(bytes, below(address)),
-            guest: {
-                /** @param {number} address @param {number} length */
-                view: (address, length)=>ram.subarray(below(address), below(address) + length),
-            },
+            guest: port,
         },
         exportAddress,
         withContext: body=>body(context),
@@ -149,6 +150,9 @@ test('gluUnProject and gluUnProject4 read and write a 64-bit program\'s memory p
     identity.forEach((v, i)=>view.setFloat64(0x200 + i * 8, v, true));
     [0, 0, 2, 2].forEach((v, i)=>view.setInt32(0x300 + i * 4, v, true));
     const [model, proj, viewport] = [0x100, 0x200, 0x300].map(at=>high + at);
+    assert.equal(call('gluProject', [...[0, 0, 0].flatMap(doubleWords), model, proj,
+        viewport, high + 0x400, high + 0x408, high + 0x410]), 1);
+    assert.deepEqual([0, 1, 2].map(i=>view.getFloat64(0x400 + i * 8, true)), [1, 1, 0.5]);
     assert.equal(call('gluUnProject', [...[1, 1, 0.5].flatMap(doubleWords), model, proj,
         viewport, high + 0x500, high + 0x508, high + 0x510]), 1);
     assert.deepEqual([0, 1, 2].map(i=>view.getFloat64(0x500 + i * 8, true)), [0, 0, 0]);

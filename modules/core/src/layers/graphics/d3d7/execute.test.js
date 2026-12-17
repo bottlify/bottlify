@@ -10,6 +10,9 @@
  * test_lighting, whose colours come from exactly these vertices.
  */
 
+import { testRun } from '../../../system/byte-run.fixture.js';
+import { NoRoom, bufferReaching } from '@bottlify/cellar';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms } from '../../cache/testing.fixture.js';
@@ -34,7 +37,7 @@ const XRGB32 = Object.freeze({
 function fixture(){
     const bytes = new Uint8Array(1 << 16);
     const view = new DataView(bytes.buffer);
-    const guest = portOver(bytes);
+    const guest = Object.assign(portOver(bytes), { run: testRun });
     const root = createDirectDraw({ version: 1, screenWidth: 64, screenHeight: 48 });
     root.setCooperativeLevel(HWND, DDSCL_NORMAL);
     const d3d7 = createDirect3D7(root, deviceRooms());
@@ -157,4 +160,66 @@ test('a D3DVERTEX processed with no material is white, and one lit takes its lig
     f.device.setMatrix(world, [1, 0, 1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0.5, 1]);
     assert.equal(f.run([0, 0, -1], states, 4, null) & 0xffffff, 0x004db4,
         'Lit quad with singular world matrix');
+});
+
+test('Execute copies split vertices and packs draw indices only in the run', async()=>{
+    const run = await trackedRun();
+    const ram = new Uint8Array(0x3000);
+    const guest = Object.assign(portOver(ram), { run });
+    const copy = guest.snapshot;
+    guest.snapshot = (address, length, into)=>{
+        assert.ok(into);
+        assert.equal(into.buffer, bufferReaching(run.memory, into.byteOffset + length));
+        return copy(address, length, into);
+    };
+    const base = 0xffc;
+    const buffer = createExecuteBuffer({ caps: 0, size: 512, data: base });
+    ram.fill(7, base, base + 32);
+    ram.fill(9, base + 32, base + 64);
+    // COPY into vertices zero and three, then a triangle and a line.
+    const stream = [
+        0x11009, 2, 0, 1, 0, 0x11009, 2, 0x30001, 1, 0,
+        0x10803, 0x30000, 0x10000, 0x10402, 0x30000, 11,
+    ];
+    guest.set32s(base + 128, stream);
+    buffer.setExecuteData({ ...buffer.getExecuteData(), instructionOffset: 128,
+        instructionLength: stream.length * 4 });
+    let count = 0;
+    let interrupt = false;
+    const device = {
+        holds: ()=>true,
+        through: (/** @type {any} */ viewport, /** @type {() => number} */ play)=>play(),
+        drawIndexedPrimitive(/** @type {any[]} */ ...args){
+            const vertices = args[2];
+            const indices = args[4];
+            assert.equal(run.count(), 2);
+            assert.equal(vertices.buffer, bufferReaching(run.memory, vertices.byteOffset + 128));
+            assert.equal(indices.buffer, bufferReaching(run.memory, indices.byteOffset + 6));
+            assert.deepEqual([vertices[0], vertices[32], vertices[64], vertices[96]], [7, 0, 0, 9]);
+            assert.deepEqual([...indices], count++ === 0 ? [0, 0, 3, 0, 0, 0] : [0, 0, 3, 0]);
+            if (interrupt)
+            {
+                throw new Error('interrupted draw');
+            }
+            return D3D_OK;
+        },
+    };
+    const play = ()=>executeBuffer({ guest, buffer, device, viewport: { data: {} } });
+    assert.equal(play(), D3D_OK);
+    assert.equal(count, 2);
+    assert.equal(run.count(), 0);
+    interrupt = true;
+    count = 0;
+    assert.throws(play, /interrupted draw/);
+    assert.equal(run.count(), 0);
+    const place = run.place;
+    run.place = size=>{
+        if (size === 6)
+        {
+            throw new NoRoom('frame', size, 'after');
+        }
+        return place(size);
+    };
+    assert.equal(play(), 0x8007000e, 'DDERR_OUTOFMEMORY');
+    run.close();
 });

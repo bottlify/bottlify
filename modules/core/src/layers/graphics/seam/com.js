@@ -25,6 +25,7 @@
  * object's to say.
  */
 
+import { AFTER_UNBIND } from '../d3d10/binding.js';
 import { createComPublisher } from '../../bridge/com-seam.js';
 
 /**
@@ -34,14 +35,15 @@ import { createComPublisher } from '../../bridge/com-seam.js';
  */
 
 /**
+ * @param {(api: any) => void} withdraw  Removes every interface on a late unbind.
  * @param {CountCells | null} cells
  * @param {() => unknown} settleOwed  Makes the calls into the program a
  *        release left owing (`createPublisher`'s `owe`).
  * @returns {(seat: import('../../bridge/com-seam.js').ComSeat) =>
  *     import('../../bridge/com-seam.js').ComCounting}
  */
-const countedByTheApi = (cells, settleOwed)=>({ api, declared, pointers, remember,
-    forgetAll })=>{
+const countedByTheApi = (withdraw, cells, settleOwed)=>({ api, declared, pointers,
+    remember, forgetAll })=>{
     /**
      * What the guest did that the object's count has to meet before it is
      * read or lowered here -- a binding it made in a command ring that holds
@@ -50,6 +52,14 @@ const countedByTheApi = (cells, settleOwed)=>({ api, declared, pointers, remembe
     const settle = ()=>api.settleGuestRefs?.(pointers);
     /** Whether the latest release ended the object, which the bridge asks next. */
     let gone = false;
+    const finish = ()=>{
+        gone = true;
+        for (const descriptor of declared.values())
+        {
+            descriptor.released?.(api, pointers);
+        }
+        forgetAll();
+    };
     return {
         // Every interface pointer goes with the object at the bridge then,
         // and not while the object says it outlives the count that went, as
@@ -58,7 +68,8 @@ const countedByTheApi = (cells, settleOwed)=>({ api, declared, pointers, remembe
         // Whether an interface whose count went to zero may still be called
         // through the pointer the program kept: an object its device owns
         // says so, and the bridge then keeps the interface published.
-        reachable: id=>(typeof api.reachable === 'function' ? api.reachable(id) === true : false),
+        reachable: id=>(typeof api.unbound === 'function' && api.refCount > 0)
+            || (typeof api.reachable === 'function' && api.reachable(id) === true),
         // Where a method that runs in the guest finds the object's memory:
         // the object's own answer, or nothing for an object that keeps none.
         guestState: ()=>(typeof api.guestState === 'function' ? api.guestState() : 0),
@@ -113,19 +124,26 @@ const countedByTheApi = (cells, settleOwed)=>({ api, declared, pointers, remembe
             {
                 cells?.giveBack(api.counter);
             }
-            gone = left === 0 && api.destroyed !== false;
-            if (gone)
+            if (left === 0 && api.destroyed !== false)
             {
-                for (const descriptor of declared.values())
-                {
-                    descriptor.released?.(api, pointers);
-                }
-                // The way back goes with the object: a strong map that only
-                // grew would hold every object a program ever made, and keep
-                // a texture alive behind the weak table the renderer accounts
-                // for them with. Published again, it comes back as the same
-                // pointer and is recorded again.
-                forgetAll();
+                finish();
+            }
+            else if (left === 0 && api.bound > 0 && typeof api.unbound === 'function'
+                && !api[AFTER_UNBIND])
+            {
+                // A zero crossing can precede the last binding. A getter
+                // can also restore a reference before that binding goes.
+                api[AFTER_UNBIND] = ()=>{
+                    if (api.destroyed === true && !gone)
+                    {
+                        finish();
+                        withdraw(api);
+                        if (api.counter?.destroyed)
+                        {
+                            cells?.giveBack(api.counter);
+                        }
+                    }
+                };
             }
             return left;
         },
@@ -284,15 +302,16 @@ export function createPublisher({ publishInterface, unpublishInterface, cells, c
         return next();
     };
 
+    const publisher = createComPublisher({
+        publishInterface,
+        unpublishInterface,
+        counting: countedByTheApi(api=>publisher.unpublish(api), cells ?? null, settleOwed),
+        offers: (api, id)=>typeof api.supports !== 'function' || api.supports(id),
+        answers: (api, id)=>typeof api.answers !== 'function' || api.answers(id),
+        refusal: (api, id)=>(typeof api.refusal === 'function' ? api.refusal(id) : undefined),
+    });
     return {
-        ...createComPublisher({
-            publishInterface,
-            unpublishInterface,
-            counting: countedByTheApi(cells ?? null, settleOwed),
-            offers: (api, id)=>typeof api.supports !== 'function' || api.supports(id),
-            answers: (api, id)=>typeof api.answers !== 'function' || api.answers(id),
-            refusal: (api, id)=>(typeof api.refusal === 'function' ? api.refusal(id) : undefined),
-        }),
+        ...publisher,
         /**
          * A call into the program to make once the Release being answered is
          * done (`settleOwed`).

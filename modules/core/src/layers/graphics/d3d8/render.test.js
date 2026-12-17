@@ -61,6 +61,7 @@ import { formatTraits } from '../webgpu/internal/textures.js';
 import { D3DFMT as D3DFMT9, FORMAT_INFO, isCompressed, sampledOnes } from '../d3d9/constants.js';
 import { floatBits, toHalf } from '../../../system/floats.js';
 import { decodeS3tc } from '../../media/internal/s3tc.js';
+import { GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 /**
@@ -91,6 +92,7 @@ const FVF_TEXTURED_QUAD = FVF.XYZRHW | FVF.DIFFUSE | (1 << FVF.TEXCOUNT_SHIFT);
  *               written?: (lines: string[], frame: number) => void },
  *           maxDraws?: number, fog?: boolean,
  *           mips?: boolean,
+ *           watchWrites?: () => { take: () => number[] },
  *           probeTexture?: string,
  *           divergence?: (api: string, detail: string)=>void,
  *           skipTexture?: string, compressedTextures?: boolean,
@@ -113,13 +115,17 @@ function harness(options = {}){
     const samplers = [];
     /** @type {number[]} */
     const windows = [];
+    /** @param {number} address @param {number} length */
+    const window = (address, length)=>{
+        windows.push(length);
+        return ram.subarray(address - RAM_BASE, address - RAM_BASE + length);
+    };
+    const guest = portOver(ram, { window }, 4, RAM_BASE);
+    guest.contiguous = options.dumpDraws ? ()=>null : window;
+    guest.view = ()=>assert.fail('requested a joined draw window');
     const d3d = createDirect3D8({ ...deviceRooms(), backend,
-        guest: portOver(ram, {
-            window: (address, length)=>{
-                windows.push(length);
-                return ram.subarray(address - RAM_BASE, address - RAM_BASE + length);
-            },
-        }, 4, RAM_BASE),
+        watchWrites: options.watchWrites,
+        guest,
         createSampler: descriptor=>{
             const sampler = { kind: 'sampler', descriptor };
             samplers.push(sampler);
@@ -883,6 +889,57 @@ test('recorded: an unlocked buffer is read through a window, not a copy', async(
     const written = gpu.of('writeBuffer').find((/** @type {any} */ call)=>call.bytes?.length === 60);
     assert.ok(written, 'and the bytes reached the GPU');
     assert.deepEqual([...written.bytes], [...quad([0, 0, 4, 4], 0).subarray(0, 60)]);
+});
+
+test('a watched unlock fills GPU staging from individual guest pages at a lock offset', async()=>{
+    const h = harness({ watchWrites: ()=>({ take: ()=>[] }) });
+    /** @type {{ buffer?: any }} */
+    const out = {};
+    assert.equal(h.device.CreateVertexBuffer(0x12000, 0, FVF_QUAD, D3DPOOL.DEFAULT, out),
+        D3D_OK);
+    /** @type {{ pBits?: number }} */
+    const locked = {};
+    assert.equal(out.buffer.Lock(0x1000, 0x10000, locked, 0), D3D_OK);
+    h.write(/** @type {number} */ (locked.pBits) + 0xffe, Uint8Array.of(1, 2, 3, 4));
+    assert.equal(out.buffer.Unlock(), D3D_OK);
+    assert.ok(h.windows.length && h.windows.every(length=>length <= 0x1000));
+    await h.present();
+    const upload = h.gpu.of('writeBuffer').find((/** @type {any} */ call)=>
+        call.bytes?.length === 0x10000);
+    assert.ok(upload);
+    assert.deepEqual([...upload.bytes.subarray(0xffe, 0x1002)], [1, 2, 3, 4]);
+});
+
+test('an unwatched unlock compares separate pages and uploads only the changed range', async()=>{
+    const h = harness();
+    /** @type {{ buffer?: any }} */
+    const out = {};
+    assert.equal(h.device.CreateVertexBuffer(0x12000, 0, FVF_QUAD, D3DPOOL.DEFAULT, out),
+        D3D_OK);
+    /** @type {{ pBits?: number }} */
+    const locked = {};
+    const offset = 0x1004;
+    assert.equal(out.buffer.Lock(offset, 0x10000, locked, 0), D3D_OK);
+    const base = /** @type {number} */ (locked.pBits);
+    const boundary = 0x2000 - (base & 0xfff);
+    h.write(base + boundary - 2, Uint8Array.of(1, 2, 3, 4));
+    h.write(base + boundary + 0x6000, Uint8Array.of(5, 6, 7, 8));
+    assert.equal(out.buffer.Unlock(), D3D_OK);
+    await h.present();
+    const start = offset + boundary - 4;
+    const writes = ()=>h.gpu.of('writeBuffer').filter((/** @type {any} */ call)=>
+        call.bufferOffset === start);
+    const [upload] = writes();
+    assert.ok(upload);
+    assert.equal(upload.bytes.length, 0x6008);
+    assert.deepEqual([...upload.bytes.subarray(2, 6)], [1, 2, 3, 4]);
+    assert.deepEqual([...upload.bytes.subarray(-4)], [5, 6, 7, 8]);
+
+    assert.equal(out.buffer.Lock(offset, 0x10000, locked, 0), D3D_OK);
+    assert.equal(out.buffer.Unlock(), D3D_OK);
+    await h.present();
+    assert.equal(writes().length, 1, 'no second upload of unchanged pages');
+    assert.ok(h.windows.length && h.windows.every(length=>length <= 0x1000));
 });
 
 test('a buffer released for the last time gives its GPU buffer back once no stream binds it',
@@ -2681,10 +2738,40 @@ test('a compressed level uploaded in the frame\'s order keeps its texels past th
         const staged = gpu.of('copyBufferToTexture')
             .filter(c=>c.destination.texture === surface.texture);
         assert.equal(staged.length, 1, 'the second upload went in the frame\'s order');
-        const written = gpu.of('writeBuffer').find(w=>w.buffer === staged[0].source.buffer);
+        const written = gpu.of('unmap').find(w=>w.buffer === staged[0].source.buffer);
         assert.deepEqual([...written.bytes.subarray(0, 4)], [0, 255, 0, 255],
             'green, as it was written, not the white decoded after it');
     });
+
+test('a diagnostic image outlives the upload that shared it with its frame', async()=>{
+    const h = harness({ dumpDraws: true });
+    const { device } = h;
+    const target = textureFrom(h, 4, 4, D3DFMT.DXT1, solidDxt1(0xf800));
+    selectTexture(device);
+    assert.equal(device.BeginScene(), D3D_OK);
+    assert.equal(device.SetVertexShader(FVF_TEXTURED_QUAD), D3D_OK);
+    drawTextured(device, target);
+    /** @param {number} color */
+    const change = color=>{
+        /** @type {{ pBits?: number }} */
+        const locked = {};
+        assert.equal(target.LockRect(0, locked, null, 0), D3D_OK);
+        h.write(/** @type {number} */ (locked.pBits), solidDxt1(color));
+        assert.equal(target.UnlockRect(0), D3D_OK);
+        drawTextured(device, target);
+    };
+    change(0x07e0);
+    const green = device.diagnostics().textures.find(
+        (/** @type {any} */ entry)=>entry.format === D3DFMT.DXT1);
+    change(0x001f);
+    assert.equal(device.EndScene(), D3D_OK);
+    await h.present();
+    assert.equal(device.diagnostics().keptTexels.bodies, 0);
+    assert.deepEqual([...green.texels.subarray(0, 4)], [0, 255, 0, 255]);
+    const blue = device.diagnostics().textures.find(
+        (/** @type {any} */ entry)=>entry.format === D3DFMT.DXT1);
+    assert.deepEqual([...blue.texels.subarray(0, 4)], [255, 0, 0, 255]);
+});
 
 // --- transform and lighting ---
 
@@ -4103,7 +4190,7 @@ test('recorded: a texture rewritten between two draws is uploaded before the sec
     assert.equal(gpu.count('writeTexture'), 1, 'the old bytes went straight to the queue');
     const [copy] = gpu.of('copyBufferToTexture');
     assert.ok(copy, 'the new bytes went up as well as the old');
-    const staged = gpu.of('writeBuffer').find((/** @type {any} */ call)=>
+    const staged = gpu.of('unmap').find((/** @type {any} */ call)=>
         call.buffer === copy.source.buffer);
     assert.deepEqual([...staged.bytes.subarray(0, 4)], [9, 8, 7, 255]);
 });
@@ -5212,4 +5299,72 @@ test('indices are read as words where they lie, copied only off their alignment'
     const odd = indicesFrom(bytes.subarray(1, 7), 2);
     assert.deepEqual([...odd], [0x200, 0x300, 0x400]);
     assert.notEqual(odd.buffer, bytes.buffer, 'off the alignment: a copy a view can start at');
+});
+
+test('user pointers write split vertices and indices to the draw ring before returning', async()=>{
+    const memory = new Uint8Array(0x4100);
+    const guest = portOver(memory);
+    guest.contiguous = ()=>null;
+    guest.view = ()=>assert.fail('staged a user array');
+    const read = guest.snapshot;
+    guest.snapshot = (address, length, into)=>{
+        assert.ok(into, 'the ring provides the destination');
+        return read(address, length, into);
+    };
+    for (const type of [D3DPT.TRIANGLELIST, D3DPT.TRIANGLEFAN, D3DPT.POINTLIST])
+    {
+        const h = harness();
+        const { device } = h;
+        const vertices = new GuestSpan(guest, 0xffd, 64);
+        const indices = new GuestSpan(guest, 0x2fff, 6);
+        for (let i = 0; i < 4; i++)
+        {
+            memory.fill(10 + i, vertices.address + i * 16, vertices.address + (i + 1) * 16);
+        }
+        memory.set([2, 0, 0, 0, 1, 0], indices.address);
+        assert.equal(device.BeginScene(), D3D_OK);
+        assert.equal(device.SetVertexShader(FVF.XYZ | FVF.DIFFUSE), D3D_OK);
+        const count = type === D3DPT.POINTLIST ? 3 : 1;
+        assert.equal(device.DrawIndexedPrimitiveUP(type, 0, 4, count, indices,
+            D3DFMT_INDEX.INDEX16, vertices, 16), D3D_OK);
+        memory.fill(0);
+        assert.equal(device.EndScene(), D3D_OK);
+        await h.present();
+        const scratch = (/** @type {string} */ name)=>h.gpu.of('writeBuffer')
+            .find((/** @type {any} */ item)=>item.buffer.descriptor.label.startsWith(name))?.bytes;
+        const bytes = scratch('scratch-vertices');
+        if (type === D3DPT.POINTLIST)
+        {
+            assert.deepEqual([bytes[0], bytes[16], bytes[32]], [12, 10, 11]);
+        }
+        else
+        {
+            assert.deepEqual([bytes[0], bytes[16], bytes[32], bytes[48]], [10, 11, 12, 13]);
+            const written = scratch('scratch-indices');
+            assert.deepEqual([written[0], written[2], written[4]],
+                type === D3DPT.TRIANGLELIST ? [2, 0, 1] : [0, 1, 2]);
+        }
+    }
+});
+
+test('an aligned fan expands from guest memory without individual index reads', ()=>{
+    const memory = new Uint8Array(0x4100);
+    const guest = portOver(memory);
+    const vertices = new GuestSpan(guest, 0x1000, 64);
+    const indices = new GuestSpan(guest, 0x3000, 6);
+    memory.set([2, 0, 0, 0, 1, 0], indices.address);
+    let reads = 0;
+    guest.contiguous = (address, length)=>{
+        assert.equal(address, indices.address);
+        reads++;
+        return memory.subarray(address, address + length);
+    };
+    guest.u16 = ()=>assert.fail('read single index');
+    const { device } = harness();
+    assert.equal(device.BeginScene(), D3D_OK);
+    assert.equal(device.SetVertexShader(FVF.XYZ | FVF.DIFFUSE), D3D_OK);
+    assert.equal(device.DrawIndexedPrimitiveUP(D3DPT.TRIANGLEFAN, 0, 4, 1, indices,
+        D3DFMT_INDEX.INDEX16, vertices, 16), D3D_OK);
+    assert.equal(device.EndScene(), D3D_OK);
+    assert.equal(reads, 1);
 });

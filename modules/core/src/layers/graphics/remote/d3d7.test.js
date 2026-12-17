@@ -376,7 +376,7 @@ async function framesThrough(make, ring = false, queued = null){
 const loopback = (ddraw, services, shared)=>recordedDirect3D7(ddraw,
     { ...services, holdPages: shared.holdPages },
     playedAtOnce(/** @type {any} */ (playedDirect3D7({ ...deviceRooms(), ...services,
-        borrower: shared.borrower, writeBack: shared.raw.setBytes })), shared.lent));
+        borrower: shared.borrower, writeBack: shared.raw.setBytes })), shared));
 
 test('Direct3D 7 frames played from a record ask of the GPU what the device itself asked',
     async()=>{

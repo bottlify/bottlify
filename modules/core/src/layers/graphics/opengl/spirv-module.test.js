@@ -10,6 +10,8 @@
  * module.
  */
 
+import { GuestSpan } from '../internal/guest-span.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Decoration, Op, readSpirv } from './spirv-module.js';
@@ -52,6 +54,26 @@ test('a big-endian module reads as its little-endian twin', ()=>{
     assert.deepEqual(b.decorations, a.decorations);
     assert.deepEqual(b.memberDecorations, a.memberDecorations);
     assert.equal(b.functions.length, a.functions.length);
+});
+
+test('a guest SPIR-V module crosses frames without a joined word array in either byte order', ()=>{
+    const source = spirvFixture('vertex');
+    const storage = new Uint8Array(0x1000 + source.length);
+    storage.set(source, 0xffd);
+    const guest = portOver(storage, {
+        window(at, n){
+            assert.ok((at & 0xfff) + n <= 0x1000);
+            return storage.subarray(at, at + n);
+        },
+    });
+    const module = new GuestSpan(guest, 0xffd, source.length);
+    const expected = readSpirv(source);
+    assert.deepEqual(readSpirv(module), expected);
+    for (let i = 0xffd; i < 0xffd + source.length; i += 4)
+    {
+        storage.subarray(i, i + 4).reverse();
+    }
+    assert.deepEqual(readSpirv(module), expected);
 });
 
 test('decoration groups give their decorations to each target', ()=>{

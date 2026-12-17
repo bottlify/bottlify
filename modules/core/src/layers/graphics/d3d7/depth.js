@@ -15,6 +15,10 @@
  * D24S8, and 32 bits of depth).
  */
 
+import { sourceFields } from '../internal/guest-span.js';
+import { writePackedRows } from '../d3d9/resources.js';
+import { writeMade } from '../../../system/port.js';
+
 /**
  * @typedef {Object} DepthFormat
  * @property {number} bitCount   dwZBufferBitDepth
@@ -62,16 +66,16 @@ export function depthLayout(format){
  * @param {DepthPixels} pixels
  * @param {DepthFormat} format
  * @param {Float32Array} depths  0 to 1, one a pixel by rows
- * @param {Uint8Array | null} [stencils]
+ * @param {Uint8Array | null} [stencils] @param {number} [first]  first input pixel
  */
-export function packDepths(bytes, pixels, format, depths, stencils = null){
+export function packDepths(bytes, pixels, format, depths, stencils = null, first = 0){
     const { depthShift, depthRange, stencilShift, stencilRange } = depthLayout(format);
     const { width, height, pitch, bytesPerPixel } = pixels;
     for (let y = 0; y < height; y++)
     {
         for (let x = 0; x < width; x++)
         {
-            const index = y * width + x;
+            const index = first + y * width + x;
             const depth = Math.min(1, Math.max(0, depths[index] || 0));
             let value = Math.round(depth * depthRange) * 2 ** depthShift;
             if (stencils && stencilRange > 0)
@@ -88,36 +92,68 @@ export function packDepths(bytes, pixels, format, depths, stencils = null){
 }
 
 /**
+ * Consume a readback owned by this call. Each pixel is read before packing
+ * it into the same or earlier bytes of the float range. The stencil range
+ * is separate. Only the pixels go to the guest, never the row padding.
+ *
+ * @param {Pick<import('../../../system/port.js').Port, 'setBytes'>} guest
+ * @param {number} address @param {DepthPixels} pixels @param {DepthFormat} format
+ * @param {Float32Array} depths @param {Uint8Array | null} stencils
+ */
+export function writeDepths(guest, address, pixels, format, depths, stencils){
+    const { width, height, pitch, bytesPerPixel } = pixels;
+    const row = width * bytesPerPixel;
+    const size = row * height;
+    if (size === 0)
+    {
+        return;
+    }
+    const packed = { ...pixels, pitch: row };
+    if (bytesPerPixel > 4 || size > depths.byteLength)
+    {
+        // A wider or resized surface cannot be packed over the input.
+        // Produce whole rows through one port scratch for all bands.
+        writeMade((offset, chunk)=>{
+            writePackedRows(guest, address + offset / row * pitch, pitch, chunk, row);
+        }, 0, size, (chunk, offset)=>{
+            packed.height = chunk.length / row;
+            packDepths(chunk, packed, format, depths, stencils, offset / bytesPerPixel);
+        }, row);
+        return;
+    }
+    const bytes = new Uint8Array(depths.buffer, depths.byteOffset, size);
+    packDepths(bytes, packed, format, depths, stencils);
+    writePackedRows(guest, address, pitch, bytes, row);
+}
+
+/**
  * A depth buffer's bytes as depths 0 to 1, and stencils where the format
  * has them.
  *
- * @param {Uint8Array} bytes
+ * @param {import('../internal/guest-span.js').ByteSource} bytes
  * @param {DepthPixels} pixels
  * @param {DepthFormat} format
- * @returns {{ depths: Float32Array, stencils: Uint8Array | null }}
+ * @param {{ depths: Float32Array, stencils: Uint32Array | null }} target
  */
-export function unpackDepths(bytes, pixels, format){
+export function unpackDepths(bytes, pixels, format, target){
     const { depthShift, depthRange, stencilShift, stencilRange } = depthLayout(format);
     const { width, height, pitch, bytesPerPixel } = pixels;
-    const depths = new Float32Array(width * height);
-    const stencils = stencilRange > 0 ? new Uint8Array(width * height) : null;
+    const { depths, stencils } = target;
+    const view = sourceFields(bytes);
     for (let y = 0; y < height; y++)
     {
         for (let x = 0; x < width; x++)
         {
             const at = y * pitch + x * bytesPerPixel;
-            let value = 0;
-            for (let byte = 0; byte < bytesPerPixel; byte++)
-            {
-                value += bytes[at + byte] * 2 ** (8 * byte);
-            }
+            const value = bytesPerPixel === 4 ? view.getUint32(at, true)
+                : bytesPerPixel === 3 ? view.getUint16(at, true) + view.getUint8(at + 2) * 65536
+                    : bytesPerPixel === 2 ? view.getUint16(at, true) : view.getUint8(at);
             const index = y * width + x;
             depths[index] = (Math.floor(value / 2 ** depthShift) % (depthRange + 1)) / depthRange;
             if (stencils)
             {
-                stencils[index] = Math.floor(value / 2 ** stencilShift) % (stencilRange + 1);
+                stencils[index] = Math.floor(value / 2 ** stencilShift) % (stencilRange + 1) & 255;
             }
         }
     }
-    return { depths, stencils };
 }

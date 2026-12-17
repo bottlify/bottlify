@@ -58,7 +58,8 @@ import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { validateDeviceTarget } from '../ddraw/caps.js';
 import { validateStages } from '../d3d8/validity.js';
 import { writePixels } from '../d3d9/resources.js';
-import { packDepths, unpackDepths } from './depth.js';
+import { GuestSpan } from '../internal/guest-span.js';
+import { unpackDepths, writeDepths } from './depth.js';
 import {
     DDCKEY_SRCBLT, DDPF_ALPHAPIXELS, DDPF_FOURCC, DXT_CODES, DDPF_PALETTEINDEXED_ANY, DDPF_ZBUFFER,
     DDSCAPS_ZBUFFER, DDERR_INVALIDCAPS, DDERR_INVALIDPIXELFORMAT, DDSCAPS_3DDEVICE,
@@ -717,6 +718,14 @@ export function createDirect3D7(ddraw, services = {}){
 
         /** @type {Map<number, any>} state block handle -> record */
         const stateBlocks = new Map();
+        /** @param {(token: number, draws: boolean) => void} visit */
+        const visitStateBlocks = visit=>{
+            // These blocks hold no state the draw checks read.
+            for (const token of stateBlocks.keys())
+            {
+                visit(token, false);
+            }
+        };
         let nextBlock = 1;
         /** @type {any} the block being recorded, if one is */
         let recording = null;
@@ -1180,20 +1189,10 @@ export function createDirect3D7(ddraw, services = {}){
             const depth = depthDrawnAt(surface);
             if (depth && renderer && guest)
             {
-                return renderer.readDepth(depth).then(
-                    (/** @type {{ depths: Float32Array, stencils: Uint8Array | null } | null} */
-                        values)=>{
-                        if (values)
-                        {
-                            // A copy: the depths are packed into the surface's
-                            // bytes and written back through the checked write.
-                            const bytes = guest.snapshot(surface.buffer,
-                                surface.pitch * surface.height);
-                            packDepths(bytes, depthPixels(surface), surface.pixelFormat,
-                                values.depths, values.stencils);
-                            guest.setBytes(surface.buffer, bytes);
-                        }
-                    });
+                return renderer.readDepth(depth,
+                    (/** @type {Float32Array} */ depths, /** @type {Uint8Array | null} */ stencils)=>
+                        writeDepths(guest, surface.buffer, depthPixels(surface),
+                            surface.pixelFormat, depths, stencils));
             }
             const adapter = drawnAt(surface);
             if (!adapter || !renderer || !guest)
@@ -1217,10 +1216,11 @@ export function createDirect3D7(ddraw, services = {}){
             const depth = depthDrawnAt(surface);
             if (depth && renderer && guest)
             {
-                const values = unpackDepths(
-                    guest.view(surface.buffer, surface.pitch * surface.height),
-                    depthPixels(surface), surface.pixelFormat);
-                renderer.writeDepth(depth, values.depths, values.stencils);
+                const pixels = depthPixels(surface);
+                renderer.writeDepth(depth, pixels.width * pixels.height,
+                    (/** @type {Parameters<typeof unpackDepths>[3]} */ planes)=>unpackDepths(
+                        new GuestSpan(guest, surface.buffer, surface.pitch * surface.height),
+                        pixels, surface.pixelFormat, planes));
                 return;
             }
             const adapter = drawnAt(surface);
@@ -1347,7 +1347,7 @@ export function createDirect3D7(ddraw, services = {}){
              * (`d3d7/commands.js`). One the device refuses is the guest's
              * mistake: its routine answered D3D_OK.
              *
-             * @param {Uint8Array} records @param {readonly any[]} [objects]
+             * @param {import('../internal/guest-span.js').ByteSource} records @param {readonly any[]} [objects]
              */
             commands(records, objects = []){
                 return D3D7_COMMANDS.runCommands(device, records, objects, (name, hr)=>
@@ -1375,10 +1375,7 @@ export function createDirect3D7(ddraw, services = {}){
                     taken: [],
                     cooperative: 0,
                     strides,
-                    // A block holds render and stage states and transforms:
-                    // nothing a draw's checks read.
-                    stateBlocks: [...stateBlocks.keys()].map(handle=>
-                        /** @type {[number, boolean]} */ ([handle, false])),
+                    visitStateBlocks,
                 };
             },
 
@@ -1490,14 +1487,18 @@ export function createDirect3D7(ddraw, services = {}){
                 return D3D_OK;
             },
 
-            /** @param {number} type @param {{ matrix?: Float32Array }} out */
+            /**
+             * @param {number} type @param {{ matrix?: ArrayLike<number>, borrow?: boolean }} out
+             */
             GetTransform(type, out){
                 const key = transformStateOf(type);
                 if (key === null)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                out.matrix = Float32Array.from(transforms.get(key) ?? IDENTITY);
+                // A seam consumes the read-only matrix before returning to the program.
+                const matrix = transforms.get(key) ?? IDENTITY;
+                out.matrix = out.borrow ? matrix : Float32Array.from(matrix);
                 return D3D_OK;
             },
 
@@ -2042,7 +2043,7 @@ export function createDirect3D7(ddraw, services = {}){
              *
              * @param {number} type
              * @param {number} fvf
-             * @param {Uint8Array} vertices
+             * @param {import('../internal/guest-span.js').ByteSource} vertices
              * @param {number} vertexCount
              */
             DrawPrimitive(type, fvf, vertices, vertexCount){
@@ -2053,7 +2054,7 @@ export function createDirect3D7(ddraw, services = {}){
                     return hr;
                 }
                 const stride = decodeFvf(fvf).stride;
-                if (!vertices || vertices.byteLength < vertexCount * stride)
+                if (!vertices || vertices.length < vertexCount * stride)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
@@ -2066,9 +2067,9 @@ export function createDirect3D7(ddraw, services = {}){
             /**
              * @param {number} type
              * @param {number} fvf
-             * @param {Uint8Array} vertices
+             * @param {import('../internal/guest-span.js').ByteSource} vertices
              * @param {number} vertexCount
-             * @param {Uint8Array} indices  16-bit, as D3D7's are.
+             * @param {import('../internal/guest-span.js').ByteSource} indices  16-bit, as D3D7's are.
              * @param {number} indexCount
              */
             DrawIndexedPrimitive(type, fvf, vertices, vertexCount, indices, indexCount){
@@ -2081,8 +2082,8 @@ export function createDirect3D7(ddraw, services = {}){
                     return hr;
                 }
                 const stride = decodeFvf(fvf).stride;
-                if (!vertices || !indices || vertices.byteLength < vertexCount * stride
-                    || indices.byteLength < indexCount * 2)
+                if (!vertices || !indices || vertices.length < vertexCount * stride
+                    || indices.length < indexCount * 2)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
@@ -2133,8 +2134,7 @@ export function createDirect3D7(ddraw, services = {}){
              * @param {any} buffer
              * @param {number} startVertex
              * @param {number} vertexCount
-             * @param {number | Uint8Array} indices  Guest address of the 16-bit indices, or
-             *     the indices.
+             * @param {number | import('../internal/guest-span.js').ByteSource} indices
              * @param {number} indexCount
              * @param {number} [clipped]  As DrawPrimitiveVB takes it.
              */
@@ -2151,8 +2151,8 @@ export function createDirect3D7(ddraw, services = {}){
                     return hr;
                 }
                 const bytes = typeof indices === 'number' ? null : indices;
-                if (buffer.locked || (bytes ? bytes.byteLength < indexCount * 2
-                    : (/** @type {number} */ (indices) >>> 0) === 0)
+                const address = typeof indices === 'number' ? indices >>> 0 : 0;
+                if (buffer.locked || (bytes ? bytes.length < indexCount * 2 : address === 0)
                     || startVertex + vertexCount > buffer.numVertices)
                 {
                     return DDERR_INVALIDPARAMS;
@@ -2167,7 +2167,7 @@ export function createDirect3D7(ddraw, services = {}){
                     {
                         indexScratch.length = indexCount * 2;
                     }
-                    indexScratch.base = bytes ? 0 : /** @type {number} */ (indices) >>> 0;
+                    indexScratch.base = address;
                     renderer.lockBuffer(indexScratch, 0, indexCount * 2, D3DLOCK.DISCARD);
                     renderer.unlockBuffer(indexScratch, bytes ?? undefined);
                     clipsTransformed = clipped !== 0

@@ -15,6 +15,7 @@
  */
 
 import { wholeAddress } from '../../../system/address.js';
+import { latin1At } from '../internal/guest-text.js';
 
 /** GL_SYNC_FENCE, the identifier a sync's label is kept under (`context-debug.js`). */
 const SYNC_FENCE = 0x9116;
@@ -52,7 +53,7 @@ export function debugEntryPoints(h){
         {
             return h.readText(address);
         }
-        return String.fromCharCode(...guest.view(wholeAddress(address), length | 0));
+        return latin1At(guest, wholeAddress(address), length | 0);
     };
 
     /** @param {string} text @returns {Uint8Array} its bytes and a terminator */

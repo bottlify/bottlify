@@ -34,6 +34,7 @@
  * "cbuffer").
  */
 
+import { putBytes } from '../internal/guest-span.js';
 import { attachCom } from './com.js';
 import { D3D10_BIND, D3D10_USAGE, E_FAIL, E_INVALIDARG, IID, S_OK } from './constants.js';
 import { ASSIGNMENT, CONSTANT_TYPE, D3D10_SVC, D3D10_SVT } from './effect.js';
@@ -516,7 +517,7 @@ export function createEffect(data, services){
              * Bytes of the buffer from the variable's start on; past the
              * variable they are its neighbours', as the runtime's are.
              *
-             * @param {Uint8Array} bytes @param {number} offset
+             * @param {import('../internal/guest-span.js').ByteSource} bytes @param {number} offset
              */
             SetRawValue(bytes, offset){
                 const storage = shape.storage;
@@ -527,7 +528,7 @@ export function createEffect(data, services){
                 const at = storage.at + offset;
                 if (at < storage.bytes.length)
                 {
-                    storage.bytes.set(bytes.subarray(0, storage.bytes.length - at), at);
+                    putBytes(storage.bytes, at, bytes, 0, storage.bytes.length - at);
                     markChanged(shape);
                 }
                 return S_OK;

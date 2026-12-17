@@ -21,6 +21,7 @@
  * process.
  */
 
+import { GuestSpan } from '../internal/guest-span.js';
 import { S_OK, IID } from '../d3d10/constants.js';
 import { parseEffect } from '../d3d10/effect.js';
 import { stateIndexNotTaken } from '../d3d10/effect-states.js';
@@ -348,7 +349,7 @@ export function createEffectSeam(context){
             const room = storage
                 ? Math.max(0, storage.bytes.length - storage.at - (offset >>> 0))
                 : 0;
-            return variable.SetRawValue(memory.guest.view(wholeAddress(data),
+            return variable.SetRawValue(new GuestSpan(memory.guest, wholeAddress(data),
                 Math.min(count >>> 0, room)), offset >>> 0);
         },
         /** @param {any} variable @param {number[]} args */

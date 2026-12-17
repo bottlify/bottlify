@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { GuestSpan } from '../../internal/guest-span.js';
+import { portOver } from '../../../memory/pointers.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LockFlags, SPARE_FRAMES, alignOutward, carriedRanges, createDynamicBuffer }
@@ -508,4 +510,40 @@ test('a buffer read from its source keeps no shadow and sends what an unlock nam
     dynamic.unlock(dynamic.lock(0, 2, LockFlags.DISCARD));
     assert.deepEqual(sent().slice(2), [[0, 1, 2, 3, 4, 5, 6, 7, 8], [8, 9, 10, 0, 0]]);
     assert.throws(()=>dynamic.rewrite(0, new Uint8Array(4)), /source/);
+});
+
+test('full GPU uploads keep frame fragments aligned and retain unsubmitted draws', ()=>{
+    const fake = createFakeDevice();
+    const memory = new Uint8Array(0x6000).map((_, i)=>i * 13 + 5);
+    const guest = portOver(memory);
+    const at = 4093;
+    guest.view = ()=>assert.fail('no joined guest range');
+    guest.snapshot = ()=>assert.fail('staged a final word');
+    for (const size of [3, 1, 2, 4, 4096, 8199])
+    {
+        const dynamic = createDynamicBuffer({ device: fake.device, queue: fake.queue,
+            size, usage: 0, keep: false, gpuOnly: true });
+        const source = new GuestSpan(guest, at, size);
+        const first = dynamic.gpu;
+        const expected = new Uint8Array(Math.ceil(size / 4) * 4);
+        expected.set(memory.subarray(at, at + size));
+        dynamic.replace(source);
+        assert.equal(dynamic.held.shadow, 0);
+        dynamic.markRead();
+        memory[at] ^= 0xff;
+        assert.throws(()=>dynamic.replace(source.subarray(1)), /complete replacement/);
+        assert.equal(dynamic.gpu, first);
+        dynamic.replace(source);
+        assert.notEqual(dynamic.gpu, first);
+        assert.deepEqual(first.bytes, expected);
+        expected[0] ^= 0xff;
+        assert.deepEqual(dynamic.gpu.bytes, expected);
+        dynamic.replace(memory.subarray(at, at + size));
+        assert.deepEqual(dynamic.gpu.bytes, expected);
+    }
+    for (const write of fake.of('writeBuffer'))
+    {
+        assert.equal(write.bufferOffset % 4, 0);
+        assert.equal(write.size % 4, 0);
+    }
 });

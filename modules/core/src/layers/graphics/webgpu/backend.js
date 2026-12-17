@@ -57,6 +57,32 @@ const MapMode = {
     READ: 0x0001,
 };
 
+/**
+ * The buffer belongs to this read. Only a synchronous consumer may use
+ * the mapped bytes. Any result kept by the caller must own its storage.
+ *
+ * @template T
+ * @param {any} staging @param {(bytes: Uint8Array) => T} consume
+ */
+async function mappedRead(staging, consume){
+    try
+    {
+        await staging.mapAsync(MapMode.READ);
+        try
+        {
+            return consume(new Uint8Array(staging.getMappedRange()));
+        }
+        finally
+        {
+            staging.unmap();
+        }
+    }
+    finally
+    {
+        staging.destroy();
+    }
+}
+
 /** `GPUShaderStage` bits, likewise. */
 const STAGE_FRAGMENT = 0x2;
 const STAGE_COMPUTE = 0x4;
@@ -466,6 +492,8 @@ export function createBackend(options){
     // buffer must be destroyed on arrival rather than parked into
     // `spareStaging`, which nothing will ever drain again.
     let disposed = false;
+    /** @type {Set<import('../../cache/scratch.js').Scratch> | undefined} */
+    let depthReads;
 
     const uploadTexture = createTextureUploader({
         device,
@@ -1334,16 +1362,9 @@ export function createBackend(options){
                         encoder.copyBufferToBuffer(
                             range.buffer, range.from, staging, range.at, range.length);
                     }
-                    return async()=>{
-                        await staging.mapAsync(MapMode.READ);
-                        const mapped = new Uint8Array(staging.getMappedRange());
-                        const results = placed.map(range=>mapped.slice(
-                            range.at + range.offset - range.from,
-                            range.at + range.offset - range.from + range.size));
-                        staging.unmap();
-                        staging.destroy();
-                        return results;
-                    };
+                    return ()=>mappedRead(staging, mapped=>placed.map(range=>mapped.slice(
+                        range.at + range.offset - range.from,
+                        range.at + range.offset - range.from + range.size)));
                 },
 
                 /** @param {any} descriptor @returns {any} */
@@ -1468,16 +1489,15 @@ export function createBackend(options){
                 },
 
                 /**
-                 * A depth surface's depths, and its stencil where it has one,
-                 * as they are at this point of the frame, for a reader after
-                 * `end` (`internal/depth.js`). The pass is closed for it.
-                 *
+                 * Read depths and optional stencil after frame submission.
                  * @param {import('./contract.js').Surface} surface
                  * @param {any} built  what `depthPipelines` built for its format
-                 * @returns {() => Promise<{ width: number, height: number,
-                 *     depths: Float32Array, stencils: Uint8Array | null }>}
+                 * @param {(depths: Float32Array, stencils: Uint8Array | null) => void} [consume]
+                 *     Packs the result synchronously, before the mapping ends.
+                 * @returns {() => Promise<void | { width: number, height: number,
+                 *     depths: Float32Array, stencils: Uint8Array | null, release: () => void }>}
                  */
-                readDepth(surface, built){
+                readDepth(surface, built, consume){
                     closeCurrentPass();
                     const count = surface.width * surface.height;
                     const size = Math.max(16, count * 4 * (built.stencil ? 2 : 1));
@@ -1504,12 +1524,44 @@ export function createBackend(options){
                     const grid = depthReadGrid(count);
                     pass.dispatchWorkgroups(grid[0], grid[1], grid[2]);
                     pass.end();
-                    const read = frame.copyOut([{ buffer: words, offset: 0, size }]);
-                    return async()=>{
-                        const [bytes] = await read();
-                        return { width: surface.width, height: surface.height,
-                            ...depthReadValues(bytes, count, built.stencil) };
-                    };
+                    const staging = device.createBuffer({ label: 'depth-readback', size,
+                        usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST });
+                    encoder.copyBufferToBuffer(words, 0, staging, 0, size);
+                    return ()=>mappedRead(staging, bytes=>{
+                        if (consume)
+                        {
+                            const values = depthReadValues(bytes, count, built.stencil);
+                            consume(values.depths, values.stencils);
+                            return;
+                        }
+                        if (disposed)
+                        {
+                            throw new Error('depth read after backend disposal');
+                        }
+                        // A retained result has its own lifetime. Another
+                        // read must never overwrite a view still in use.
+                        const scratch = options.scratches?.('webgpu/depth-read');
+                        try
+                        {
+                            const values = depthReadValues(bytes, count, built.stencil, true,
+                                scratch);
+                            if (scratch)
+                            {
+                                (depthReads ??= new Set()).add(scratch);
+                            }
+                            return { width: surface.width, height: surface.height, ...values,
+                                release(){
+                                    if (scratch && depthReads?.delete(scratch))
+                                    {
+                                        scratch.release();
+                                    }
+                                } };
+                        }
+                        catch (e){
+                            scratch?.release();
+                            throw e;
+                        }
+                    });
                 },
 
                 /**
@@ -1518,7 +1570,7 @@ export function createBackend(options){
                  * own, the stencil cleared and then written a bit at a time.
                  *
                  * @param {import('./contract.js').Surface} surface
-                 * @param {Uint32Array} words  as `depthWriteWords` makes them
+                 * @param {Uint32Array} words  as `depthWriteBuffer` makes them
                  * @param {any} built  what `depthPipelines` built for its format
                  */
                 writeDepth(surface, words, built){
@@ -1782,6 +1834,8 @@ export function createBackend(options){
 
         dispose(){
             disposed = true;
+            depthReads?.forEach(room=>room.release());
+            depthReads?.clear();
             uniforms.release();
             dynamicBuffers.clear();
             touchedBuffers.clear();

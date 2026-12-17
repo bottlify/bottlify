@@ -37,7 +37,7 @@ import {
     offsetOfRect, pitchedRows, pixelRowsTaken, surfaceBytes, surfacePitch,
 } from './constants.js';
 import { SURFACE_TYPE, surfaceIsLockable } from './validity.js';
-import { halvesToStored } from './half.js';
+import { halfToFraction, halvesToStored } from './half.js';
 import { toHalf } from '../../../system/floats.js';
 
 /**
@@ -1070,7 +1070,7 @@ const packWhole = c=>c >>> 0;
  * @param {number} format
  * @returns {(colour: number) => number}
  */
-function packerOf(format){
+export function packerOf(format){
     switch (format)
     {
         case D3DFMT.R5G6B5:
@@ -1179,46 +1179,64 @@ export function writePixels(surface, pixels, guest){
     const wide = FORMAT_INFO[desc.Format].wide;
     if (wide)
     {
-        // Its rows lie tight in the read-back, and at its pitch in the surface.
-        // A device that keeps 32-bit floats whole reads them back as they are stored.
         const count = desc.Width * desc.Height * wide.channels;
-        if (wide.luminance)
+        if (wide.stored === 'unorm16')
         {
-            // Four halves a texel on the GPU, the luminance in red.
-            const halves = new DataView(pixels.buffer, pixels.byteOffset, count * 8);
-            const red = new Uint16Array(count);
-            for (let index = 0; index < count; index++)
+            // L16 takes just red from each RGBA texel. Even with padding
+            // the packed row fits inside the row we have just consumed.
+            const view = new DataView(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+            const step = wide.luminance ? 8 : 2;
+            const channels = desc.Width * wide.channels;
+            let source = 0;
+            for (let y = 0; y < desc.Height; y++)
             {
-                red[index] = halves.getUint16(index * 8, true);
+                let to = y * pitch;
+                for (let x = 0; x < channels; x++, source += step, to += 2)
+                {
+                    view.setUint16(to, halfToFraction(view.getUint16(source, true)), true);
+                }
+                pixels.fill(0, to, (y + 1) * pitch);
             }
-            guest.setBytes(surface.base, pitchedRows(halvesToStored(wide.stored,
-                new Uint8Array(red.buffer), count), desc.Format, desc.Width, desc.Height));
-            return;
+            pixels = pixels.subarray(0, pitch * desc.Height);
         }
-        const stored = wide.stored === 'float' && pixels.length === count * 4
-            ? pixels.subarray(0, count * 4)
-            : halvesToStored(wide.stored, pixels, count);
-        guest.setBytes(surface.base, pitchedRows(stored, desc.Format, desc.Width, desc.Height));
+        else
+        {
+            // Half floats and native floats already have the stored precision.
+            const stored = wide.stored === 'half' ? pixels.subarray(0, count * 2)
+                : pixels.length === count * 4 ? pixels : halvesToStored('float', pixels, count);
+            pixels = pitchedRows(stored, desc.Format, desc.Width, desc.Height);
+        }
+    }
+    else if (bytesPerPixel !== 4 || pitch !== desc.Width * 4)
+    {
+        // A packed row at its pitch never reaches an unread BGRA row.
+        const rowBytes = desc.Width * bytesPerPixel;
+        for (let y = 0; y < desc.Height; y++)
+        {
+            packPixels(desc.Format, pixels, y * desc.Width * 4, pixels, y * pitch, desc.Width);
+            pixels.fill(0, y * pitch + rowBytes, (y + 1) * pitch);
+        }
+        pixels = pixels.subarray(0, pitch * desc.Height);
+    }
+    writePackedRows(guest, surface.base, pitch, pixels);
+}
+
+/**
+ * @param {Pick<import('../../../system/port.js').Port, 'setBytes'>} guest
+ * @param {number} address @param {number} pitch @param {number} row
+ * @param {Uint8Array} bytes
+ * @param {number} [row]  bytes supplied per row, excluding any gaps to preserve
+ */
+export function writePackedRows(guest, address, pitch, bytes, row = pitch){
+    if (pitch === row || bytes.length === row)
+    {
+        guest.setBytes(address, bytes);
         return;
     }
-    // A four-byte surface is laid out exactly as the read-back is, rows at
-    // the pitch and pixels blue first, so the read-back is written as it is.
-    if (bytesPerPixel === 4 && pitch === desc.Width * 4)
+    for (let at = 0; at < bytes.length; at += row, address += pitch)
     {
-        guest.setBytes(surface.base, pixels);
-        return;
+        guest.setBytes(address, bytes.subarray(at, at + row));
     }
-    // Packed in place, row after row: a packed row at its pitch is never
-    // longer than four bytes a pixel, so it never reaches a row not read yet.
-    // Then one write: a read-back the program waits on is one range of guest
-    // memory for whoever is told of writes, not a message a row.
-    const rowBytes = desc.Width * bytesPerPixel;
-    for (let y = 0; y < desc.Height; y++)
-    {
-        packPixels(desc.Format, pixels, y * desc.Width * 4, pixels, y * pitch, desc.Width);
-        pixels.fill(0, y * pitch + rowBytes, (y + 1) * pitch);
-    }
-    guest.setBytes(surface.base, pixels.subarray(0, pitch * desc.Height));
 }
 
 /**

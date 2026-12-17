@@ -459,10 +459,18 @@ export function createStateStore(options){
 
         let count = 1;
         options.retainDevice();
+        const privateData = createPrivateData();
+        const forget = ()=>{
+            if (count === 0 && !(state.bound > 0) && live.get(key) === state)
+            {
+                live.delete(key);
+                privateData.clear();
+            }
+        };
         /** @type {any} */
         const state = {
             kind,
-            ...createPrivateData(),
+            ...privateData,
             get refCount(){
                 return count;
             },
@@ -485,20 +493,12 @@ export function createStateStore(options){
                 if (count === 0)
                 {
                     options.releaseDevice();
-                    if (!(state.bound > 0))
-                    {
-                        live.delete(key);
-                    }
+                    forget();
                 }
                 return count;
             },
             /** Its last binding let go: with no count either, it is gone. */
-            unbound(){
-                if (count === 0)
-                {
-                    live.delete(key);
-                }
-            },
+            unbound: forget,
             /** @returns {boolean} gone at no count, unless a context still keeps it bound */
             get destroyed(){
                 return count === 0 && !(state.bound > 0);

@@ -495,6 +495,18 @@ test('an integer colour is normalised and an integer vertex is not', ()=>{
     ]);
 });
 
+test('resident texture flags occupy exactly one byte per name', ()=>{
+    const { table, box } = library();
+    startDrawing(table);
+    const names = 0x3100;
+    table.glGenTextures.handler([2, names]);
+    table.glBindTexture.handler([GL.TEXTURE_2D, box.bytes[names]]);
+    table.glBindTexture.handler([GL.TEXTURE_2D, box.bytes[names + 4]]);
+    box.bytes.fill(0xcc, 0x3200, 0x3204);
+    assert.equal(table.glAreTexturesResident.handler([2, names, 0x3201]), GL.TRUE);
+    assert.deepEqual([...box.bytes.subarray(0x3200, 0x3204)], [0xcc, 1, 1, 0xcc]);
+});
+
 test('a texture is read out of guest memory through the unpack state', ()=>{
     const { table, box } = library();
     startDrawing(table);
@@ -764,19 +776,25 @@ test('list names in byte runs, an edge flag and glDrawPixels\' image are read th
         };
         const { table } = createOpengl(services);
         startDrawing(table);
-        box.bytes.set([0, 1, 0, 2], 0x3000);
+        box.bytes.set([0, 1, 0, 2], 0x2fff);
         box.bytes[0x3100] = 1;
         box.bytes.fill(200, 0x3200, 0x3200 + 2 * 2 * 4);
         copies = 0;
         windows = 0;
 
-        table.glCallLists.handler([2, GL.TWO_BYTES, 0x3000]);
+        table.glCallLists.handler([2, GL.TWO_BYTES, 0x2fff]);
         table.glBegin.handler([GL.TRIANGLES]);
         table.glEdgeFlagv.handler([0x3100]);
         table.glEnd.handler([]);
         table.glDrawPixels.handler([2, 2, GL.RGBA, GL.UNSIGNED_BYTE, 0x3200]);
         assert.equal(copies, 0, 'nothing copied out of guest memory first');
-        assert.equal(windows, 3, 'each read through the window, once');
+        assert.equal(windows, 4, 'one window per segment including a split list name');
+        const view = new DataView(box.bytes.buffer);
+        const matrix = Array.from({ length: 16 }, (_, i)=>i + 0.125);
+        matrix.forEach((value, i)=>view.setFloat64(0x3ffb + i * 8, value, true));
+        table.glLoadMatrixd.handler([0x3ffb]);
+        table.glGetFloatv.handler([GL.MODELVIEW_MATRIX, 0x5200]);
+        assert.deepEqual(matrix.map((_, i)=>view.getFloat32(0x5200 + i * 4, true)), matrix);
     });
 
 test('two consecutive glProgramEnvParameter4fvARB calls hand the context the same array '
@@ -963,11 +981,11 @@ test('raster: false reaches the library\'s contexts: a triangle over a clear pai
     });
 
 test('every typed form hands the context what its type decodes to, through the memory layer\'s '
-    + 'reader or a window alike, and makes no view of its own per call', ()=>{
+    + 'scalar or float readers without an intermediate window', ()=>{
     // The immediate and `*v` forms of each family decode their components in
     // a handler bound once per name; the float vectors go through the port's
     // `f32s` (the memory layer's reader where there is one) and every other
-    // vector through a view into scratch. Each form is checked against the specification's
+    // vector through scalar reads. Each form is checked against the specification's
     // decoding -- the integer types normalised where the family is a colour
     // or a normal, a form short of four components filled with (0, 0, 1) --
     // in a library with the reader and in one without.
@@ -1030,7 +1048,7 @@ test('every typed form hands the context what its type decodes to, through the m
         });
         const table = /** @type {Table} */ (opengl.table);
         startDrawing(table);
-        const vector = 0x3000;
+        const vector = 0x2fff;
         const out = 0x4000;
 
         /**
@@ -1057,8 +1075,10 @@ test('every typed form hands the context what its type decodes to, through the m
             const readsBefore = windows;
             table[vectorName].handler([...lead, vector]);
             assert.deepEqual(query(), expected.map(floatOf), `${label} ${vectorName}`);
-            assert.equal(windows - readsBefore, type === 'f' ? 0 : 1,
-                `${label} ${vectorName}: one view, or none for floats, which the port decodes`);
+            // portOver implements byte and halfword reads with one window
+            // per scalar. Dword and float reads go straight to its DataView.
+            assert.equal(windows - readsBefore, t.bytes < 4 ? count : 0,
+                `${label} ${vectorName}: only scalar reads across the page boundary`);
         };
         /** @param {number} query @param {number} count */
         const floats = (query, count)=>{

@@ -22,6 +22,9 @@
  * promises the bridge suspends on.
  */
 
+import { commandWord, commandWords } from '../d3d8/commands.js';
+import { drawArray } from '../internal/guest-records.js';
+import { GuestSpan, putRows } from '../internal/guest-span.js';
 import { createTrapFilter } from './d3d-common.js';
 import { describe, IDIRECT3D7_SLOTS, IDIRECT3DDEVICE7_SLOTS, IDIRECT3DVERTEXBUFFER7_SLOTS }
     from './vtables.js';
@@ -30,7 +33,7 @@ import {
 } from './iids.js';
 import {
     D3DCLIPSTATUS, D3DDEVICEDESC7, D3DLIGHT7, D3DPRIMCAPS, D3DRECT, D3DVERTEXBUFFERDESC,
-    D3DVIEWPORT7, RECT, createFields, floatsAt,
+    D3DVIEWPORT7, RECT, createFields, floatsAt, transformInto,
 } from './structs.js';
 import { readGuid } from '../../../system/guid.js';
 import { TEXTURE_FORMATS } from './texture-formats.js';
@@ -105,24 +108,24 @@ const LEGACY_TAKEN = new Map(['SetTextureStageState', 'SetTexture']
  * Tells a legacy device, in order, each call of a run of records it keeps
  * something of besides what the Direct3D 7 device under it makes of it.
  *
- * @param {Uint8Array} records
+ * @param {import('../internal/guest-span.js').ByteSource} records
  * @param {(name: string, args: number[]) => void} taken
  */
 export function tellTaken(records, taken){
-    const all = new Uint32Array(records.buffer, records.byteOffset, records.byteLength >>> 2);
+    const all = commandWords(records);
     const header = COMMAND.ARGS >>> 2;
-    for (let at = 0; at < all.length;)
+    for (let at = 0; at < (records.length >>> 2);)
     {
-        const length = all[at + 1] >>> 2;
+        const length = commandWord(all, at + 1) >>> 2;
         if (length === 0)
         {
             break;
         }
-        const name = LEGACY_TAKEN.get(all[at]);
+        const name = LEGACY_TAKEN.get(commandWord(all, at));
         if (name)
         {
             const args = D3D7_COMMANDS.COMMANDS[name].args;
-            taken(name, [...all.subarray(at + header, at + header + args)]);
+            taken(name, Array.from({ length: args }, (_, i)=>commandWord(all, at + header + i)));
         }
         at += length;
     }
@@ -465,6 +468,7 @@ export function createDirect3D7Seam(
             allocate: /** @type {(bytes: number) => number} */ (allocate),
             guest: memory.guest,
             shared: memory.sharedMemory, placedRun: memory.placedRun,
+            pumpMemory: memory.pumpMemory,
             device: legacy ? withoutStates(device, legacy.answersFor) : device,
             divergence,
             name: legacy ? 'IDirect3DDevice3' : 'IDirect3DDevice7',
@@ -636,15 +640,8 @@ export function createDirect3D7Seam(
         fields.writeF32(at + D3DLIGHT7.dvPhi, light.Phi);
     };
 
-    /**
-     * Bytes a draw reads straight out of the program's own arrays; null when
-     * there is nothing to read, which the device refuses.
-     *
-     * @param {number} pointer @param {number} length @returns {Uint8Array | null}
-     */
-    const readArray = (pointer, length)=>((pointer >>> 0) === 0 || !(length > 0)
-        ? null
-        : memory.guest.view(wholeAddress(pointer), length));
+    /** @param {number} pointer @param {number} length */
+    const readArray = (pointer, length)=>drawArray(memory.guest, pointer, length);
 
     /**
      * One stream of a D3DDRAWPRIMITIVESTRIDEDDATA: a pointer and a stride for
@@ -700,17 +697,11 @@ export function createDirect3D7Seam(
                 return;
             }
             const spanBytes = (count - 1) * stream.stride + size;
-            // In place: each vertex's piece is packed at once, before the guest runs.
-            const span = spanBytes <= count * size * 4
-                ? memory.guest.view(stream.base, spanBytes)
-                : null;
-            for (let k = 0; k < count; k++)
-            {
-                const bytes = span
-                    ? span.subarray(k * stream.stride, k * stream.stride + size)
-                    : memory.guest.view((stream.base + k * stream.stride) >>> 0, size);
-                packed.set(bytes, k * layout.stride + attribute.offset);
-            }
+            const direct = spanBytes <= count * size * 4
+                ? memory.guest.contiguous(stream.base, spanBytes) : null;
+            putRows(packed, attribute.offset, layout.stride,
+                direct ?? new GuestSpan(memory.guest, stream.base, spanBytes),
+                0, stream.stride, size, count);
         });
         return packed;
     };
@@ -1159,15 +1150,7 @@ export function createDirect3D7Seam(
             {
                 return DDERR_INVALIDPARAMS;
             }
-            /** @type {{ matrix?: Float32Array }} */
-            const held = {};
-            const hr = device.GetTransform(type >>> 0, held);
-            if (hr === D3D_OK && held.matrix)
-            {
-                held.matrix.forEach((value, index)=>
-                    fields.writeF32(wholeAddress(out) + index * 4, value));
-            }
-            return hr;
+            return transformInto(memory.guest, wholeAddress(out), device, type >>> 0);
         },
 
         /** @param {any} device @param {number[]} args */

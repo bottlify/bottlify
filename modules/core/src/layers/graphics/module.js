@@ -5,6 +5,7 @@
  */
 
 import { createBackend } from './webgpu/backend.js';
+import { deviceLoss } from './webgpu/loss.js';
 import { blockTexturesOn } from './webgpu/features.js';
 import { createDirectDraw } from './ddraw/objects.js';
 import { createDirect3D8 } from './d3d8/device.js';
@@ -15,6 +16,7 @@ import { createDirect3D10 } from './d3d10/root.js';
 import { profileBehaviour, profileCaps } from './seam/adapter.js';
 import { connectGraphicsWorker } from './remote/connect.js';
 import { createGraphicsLibraries } from './seam/exports.js';
+import { commandPlacement } from './seam/shadow.js';
 import { createOpengl } from './opengl/exports.js';
 import { createVulkan } from './vulkan/runtime.js';
 import { createPresenter, expandRow } from './webgpu/internal/presenter.js';
@@ -370,27 +372,23 @@ const DISPLAY_RAMP = 'display';
  * process the run had ever started (an installer's, 560 MB each). So each
  * device is listened to once, from here, and a machine joins and leaves.
  *
- * @type {WeakMap<object, { happened: boolean, hearing: Set<() => void> }>}
+ * @type {WeakMap<object, ReturnType<typeof deviceLoss>>}
  */
 const deviceLosses = new WeakMap();
 
-/** @param {any} gpu  a GPUDevice @returns {{ happened: boolean, hearing: Set<() => void> }} */
+/** @param {any} gpu  a GPUDevice @returns {ReturnType<typeof deviceLoss>} */
 function lossOf(gpu){
     let loss = deviceLosses.get(gpu);
     if (!loss)
     {
-        const made = { happened: false, hearing: new Set() };
+        const made = deviceLoss();
         loss = made;
         deviceLosses.set(gpu, made);
         gpu.lost?.then?.((/** @type {{ reason?: string }} */ info)=>{
             // A device the host destroyed is the run ending, not the GPU failing.
             if (info?.reason !== 'destroyed')
             {
-                made.happened = true;
-                for (const one of [...made.hearing])
-                {
-                    one();
-                }
+                made.lose();
             }
         });
     }
@@ -467,7 +465,7 @@ export function createGraphicsModule(){
         name: 'graphics',
         version: '0.1.0',
         requires: /** @type {readonly string[]} */ ([
-            'win32', 'bridge', 'memory', 'media', 'cache', 'log',
+            'win32', 'bridge', 'memory', 'media', 'cache', 'log', 'kernel',
         ]),
 
         /**
@@ -487,6 +485,8 @@ export function createGraphicsModule(){
             const videoMemory = (Number.isFinite(config?.videoMemory) && config.videoMemory > 0
                 ? config.videoMemory : stack?.videoMemory ?? DEFAULT_VIDEO_MEMORY) * 1024 * 1024;
             const memory = host.requireApi('memory');
+            const kernel = host.requireApi('kernel');
+            const placement = { framesAt: memory.framesAt, placedRun: memory.placedRun };
             const win32 = host.requireApi('win32');
             const bridge = host.requireApi('bridge');
             const log = /** @type {any} */ (host.requireApi('log'));
@@ -584,44 +584,11 @@ export function createGraphicsModule(){
              * there is no second GPU device to rebuild on. A device the host
              * destroyed is the run ending, not the GPU failing under the program.
              */
-            const loss = { happened: false, /** @type {Set<() => void>} */ watchers: new Set() };
-            const lose = ()=>{
-                if (loss.happened)
-                {
-                    return;
-                }
-                loss.happened = true;
-                for (const watcher of [...loss.watchers])
-                {
-                    watcher();
-                }
-                loss.watchers.clear();
-            };
+            const { lose, watch: onDeviceLost } = deviceLoss();
             if (device?.device)
             {
-                const runLoss = lossOf(device.device);
-                if (runLoss.happened)
-                {
-                    lose();
-                }
-                runLoss.hearing.add(lose);
-                state.leaveLoss = ()=>runLoss.hearing.delete(lose);
+                state.leaveLoss = lossOf(device.device).watch(lose);
             }
-            /**
-             * @param {() => void} watcher
-             * @returns {() => void} how to stop watching
-             */
-            const onDeviceLost = watcher=>{
-                if (loss.happened)
-                {
-                    watcher();
-                    return ()=>{};
-                }
-                loss.watchers.add(watcher);
-                return ()=>{
-                    loss.watchers.delete(watcher);
-                };
-            };
 
             /**
              * A presenting call queued a frame: what it waits on before it
@@ -650,7 +617,7 @@ export function createGraphicsModule(){
                     worker: workerEnd,
                     // The run's link to it, where this thread is the run's: its frames
                     // read back come on it.
-                    link: device?.link ?? null,
+                    link: device?.link ?? config?.clientLink ?? null,
                     device: device?.device,
                     presentTo: device?.presentTo,
                     framePlayed: config?.framePlayed,
@@ -664,6 +631,7 @@ export function createGraphicsModule(){
                     run: config?.run,
                     memoryGrown: listener=>memory.onGrow(listener),
                     adoptMemory: (address, length)=>memory.adopt(address, length),
+                    openWrite: (address, length, stop)=>memory.openWrite(address, length, stop),
                     // Pages an OpenGL root lends where they lie, held from the
                     // program's writes until the worker has read them.
                     holdPages: (address, length, reader)=>memory.holdPages(address, length,
@@ -762,12 +730,13 @@ export function createGraphicsModule(){
                  */
                 sharedMemory: ()=>memory.shared() ?? null,
                 /**
-                 * Where a span lies whole in `sharedMemory`, or -1: the frame
-                 * table's place (`roadmap/mmu.md`).
+                 * A stable physical placement for a command reader, or -1
+                 * where the reader must keep the virtual address.
                  *
                  * @param {number} address @param {number} length
                  */
-                placedRun: (address, length)=>memory.placedRun(address, length),
+                placedRun: (address, length)=>commandPlacement(placement, address, length),
+                pumpMemory: kernel.pumpMemory,
                 /**
                  * Watches a range for writes: what a draw from a dynamic buffer
                  * compares is the pages written since its last look.
@@ -1162,9 +1131,10 @@ export function createGraphicsModule(){
                  * comes back a message later, and a reader that asks once and
                  * reads at once reads nothing.
                  *
+                 * @param {number} [deadline]  The report's deadline on the Cellar clock.
                  * @returns {Promise<void>}
                  */
-                answered: ()=>state.remote?.answered() ?? Promise.resolve(),
+                answered: deadline=>state.remote?.answered(deadline) ?? Promise.resolve(),
 
                 /**
                  * The graphics worker's frames, summed so far
@@ -1850,7 +1820,8 @@ export function createGraphicsModule(){
                 apis: guarded('apis', api.apis),
                 // A report may come after the machine went: nothing is asked
                 // of a disposed worker end, so there is nothing to wait for.
-                answered: ()=>(live() ? api.answered() : Promise.resolve()),
+                /** @param {number} [deadline] */
+                answered: deadline=>(live() ? api.answered(deadline) : Promise.resolve()),
 
                 /**
                  * The libraries, keyed as an import descriptor names them. The

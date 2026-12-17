@@ -24,6 +24,7 @@ import { GL } from '../opengl/constants.js';
 import { imageBytes, rowLayout, unpackImage } from '../opengl/texture.js';
 import { packImage } from '../opengl/context-pixels.js';
 import { GLU } from './quadric.js';
+import { sourceAt } from '../internal/guest-span.js';
 import { wholeAddress } from '../../../system/address.js';
 
 /**
@@ -91,7 +92,7 @@ export function nearestPower(size){
  * @typedef {Object} ImageHost
  * @property {(address: number, length: number) => Uint8Array} readMemory
  * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {{ view: (address: number, length: number) => Uint8Array }} guest  the port
+ * @property {import('../../../system/port.js').Port} guest
  */
 
 /** The unpack state's fields, and what a tight layout sets them to. */
@@ -139,9 +140,8 @@ export function createImages(host){
         {
             return GLU.INVALID_ENUM;
         }
-        const texels = unpackImage(host.guest.view(wholeAddress(address), needed), width, height,
-            format,
-            type, unpack);
+        const texels = unpackImage(sourceAt(host.guest, wholeAddress(address), needed),
+            width, height, format, type, unpack);
         return texels ?? GLU.INVALID_ENUM;
     };
 

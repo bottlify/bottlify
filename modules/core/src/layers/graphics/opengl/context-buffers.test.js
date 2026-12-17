@@ -13,6 +13,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { GuestSpan } from '../internal/guest-span.js';
 import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { roomy } from '../../cache/testing.fixture.js';
@@ -25,8 +26,11 @@ function fixture(){
     let next = 0x8000;
     /** The addresses a map holds. */
     const held = new Set();
+    const guest = portOver(bytes);
+    guest.contiguous = ()=>null;
+    guest.view = ()=>assert.fail('buffer operations must not join frames');
     const gl = createGlContext({ run: glRun, holds: roomy.api.hold, memory: {
-        guest: portOver(bytes),
+        guest,
         allocate: (/** @type {number} */ size)=>{
             const at = next;
             next += (size + 16) & ~15;
@@ -264,4 +268,21 @@ test('the named clear (4.5) clears its buffer and leaves the bindings as they we
         [0, 1, 2, 3, 1, 2, 3, 4]);
     gl.namedBuffer('glClearBufferData', name, [GL.RGBA8, GL.RGBA, GL.UNSIGNED_BYTE, 0]);
     assert.deepEqual([...gl.glGetBufferSubDataARB(GL.ARRAY_BUFFER, 0, 8)], new Array(8).fill(0));
+});
+
+test('buffer uploads own their split ring bytes when the next command replaces them', ()=>{
+    const { gl, bytes } = fixture();
+    filled(gl, 32);
+    const guest = portOver(bytes);
+    guest.contiguous = ()=>null;
+    guest.view = ()=>assert.fail('an upload must not join ring frames');
+    const data = new GuestSpan(guest, 4093, 24);
+    const values = Uint8Array.from({ length: 24 }, (_, i)=>i + 1);
+    bytes.set(values, data.address);
+    gl.glBufferDataARB(GL.ARRAY_BUFFER, 24, data, GL.STATIC_DRAW);
+    gl.glBufferSubDataARB(GL.ARRAY_BUFFER, 4, 8, data.subarray(16));
+    bytes.fill(0);
+    values.copyWithin(4, 16);
+    assert.deepEqual([...gl.glGetBufferSubDataARB(GL.ARRAY_BUFFER, 0, 24)], [...values]);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
 });

@@ -4,6 +4,10 @@
  * See LICENSE for details
  */
 
+import { GuestSpan, byteOf } from '../../../system/byte-source.js';
+
+/** @typedef {import('../../../system/byte-source.js').ByteSource} Source */
+
 /**
  * The DXBC container a compiled Shader Model 4 program arrives in.
  *
@@ -96,37 +100,59 @@ export const SYSTEM_VALUE = Object.freeze({
  */
 
 /**
- * @typedef {Object} DxbcContainer
- * @property {Map<string, Uint8Array>} chunks
+ * @typedef {Omit<SourceContainer, 'chunks'> & {chunks: Map<string, Uint8Array>}} DxbcContainer
+ */
+
+/**
+ * @typedef {Object} SourceContainer
+ * @property {Map<string, Source>} chunks
  * @property {SignatureElement[]} inputs
  * @property {SignatureElement[]} outputs
  * @property {ShaderProgram | null} shader
  */
 
 /**
- * A dword of a shader's bytes the host holds, not guest memory.
- *
- * @param {Uint8Array} bytes @param {number} at
+ * A truncated signature may end in the middle of a word. Read the
+ * available low bytes as before and never borrow from the next chunk.
+ * @param {Source} bytes @param {number} at
  */
-function dwordIn(bytes, at){
+export function dwordIn(bytes, at){
+    if (bytes instanceof GuestSpan)
+    {
+        if (at + 4 <= bytes.length)
+        {
+            return bytes.guest.u32(bytes.address + at);
+        }
+        let value = 0;
+        for (let i = at; i < bytes.length; i++)
+        {
+            value |= byteOf(bytes, i) << ((i - at) * 8);
+        }
+        return value >>> 0;
+    }
     return (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24)) >>> 0;
 }
 
-/** @param {Uint8Array} bytes @param {number} at @returns {string} up to the NUL */
-function cString(bytes, at){
-    let end = at;
-    while (end < bytes.length && bytes[end] !== 0)
+/** @param {Source} bytes @param {number} at */
+export function cString(bytes, at){
+    let text = '';
+    for (let i = at; i < bytes.length; i++)
     {
-        end++;
+        const byte = byteOf(bytes, i);
+        if (!byte)
+        {
+            break;
+        }
+        text += String.fromCharCode(byte);
     }
-    return String.fromCharCode(...bytes.subarray(at, end));
+    return text;
 }
 
 /**
  * A signature chunk: a count, a header size, then one 24-byte row per
  * element with the name stored as an offset into the chunk.
  *
- * @param {Uint8Array} chunk
+ * @param {Source} chunk
  * @param {boolean} [streamed]  each row starts with its stream
  * @param {number} [size]  bytes a row
  * @returns {SignatureElement[]}
@@ -164,7 +190,7 @@ function parseSignature(chunk, streamed = false, size = 24){
  * A shader's outputs from whichever signature chunk it has: OSGN, or a
  * geometry shader's OSG5 or OSG1, whose rows name a stream.
  *
- * @param {Map<string, Uint8Array>} chunks
+ * @param {Map<string, Source>} chunks
  * @returns {SignatureElement[]}
  */
 function outputsOf(chunks){
@@ -186,7 +212,7 @@ function outputsOf(chunks){
  * A hull or domain shader's patch constants: its PCSG, or the PSG1 of a
  * compiler that writes each row's stream and minimum precision.
  *
- * @param {Map<string, Uint8Array>} chunks
+ * @param {Map<string, Source>} chunks
  * @returns {SignatureElement[]}
  */
 export function patchConstantsOf(chunks){
@@ -200,7 +226,7 @@ export function patchConstantsOf(chunks){
 }
 
 /**
- * @param {Uint8Array} chunk
+ * @param {Source} chunk
  * @returns {ShaderProgram | null}
  */
 function parseShader(chunk){
@@ -212,7 +238,7 @@ function parseShader(chunk){
     const length = dwordIn(chunk, 4);
     // The length counts dwords including the two of the header; a stream that
     // claims more than the chunk holds is not one that can be decoded.
-    if (length * 4 > chunk.length)
+    if (length < 2 || length * 4 > chunk.length)
     {
         return null;
     }
@@ -231,9 +257,20 @@ function parseShader(chunk){
 
 /**
  * @param {Uint8Array} bytes
- * @returns {DxbcContainer | null} null when the bytes are not a container
+ * @returns {DxbcContainer | null}
  */
 export function parseDxbc(bytes){
+    // A subarray of an owned byte array is always another byte array.
+    return /** @type {DxbcContainer | null} */ (readDxbc(bytes));
+}
+
+/**
+ * Guest chunks are borrowed for this call. Signature and blob consumers
+ * can skip the instruction stream altogether.
+ * @param {Source} bytes @param {boolean} [program]
+ * @returns {SourceContainer | null}
+ */
+export function readDxbc(bytes, program = true){
     if (!bytes || bytes.length < 32 || dwordIn(bytes, 0) !== MAGIC)
     {
         return null;
@@ -244,7 +281,7 @@ export function parseDxbc(bytes){
     {
         return null;
     }
-    /** @type {Map<string, Uint8Array>} */
+    /** @type {Map<string, Source>} */
     const chunks = new Map();
     for (let index = 0; index < chunkCount; index++)
     {
@@ -253,7 +290,8 @@ export function parseDxbc(bytes){
         {
             return null;
         }
-        const name = String.fromCharCode(bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]);
+        const tag = dwordIn(bytes, at);
+        const name = String.fromCharCode(tag & 255, tag >>> 8 & 255, tag >>> 16 & 255, tag >>> 24);
         const size = dwordIn(bytes, at + 4);
         if (at + 8 + size > bytes.length)
         {
@@ -264,9 +302,9 @@ export function parseDxbc(bytes){
     const shaderChunk = chunks.get('SHDR') ?? chunks.get('SHEX') ?? null;
     return {
         chunks,
-        inputs: chunks.has('ISGN') ? parseSignature(/** @type {Uint8Array} */ (chunks.get('ISGN'))) : [],
+        inputs: chunks.has('ISGN') ? parseSignature(/** @type {Source} */ (chunks.get('ISGN'))) : [],
         outputs: outputsOf(chunks),
-        shader: shaderChunk ? parseShader(shaderChunk) : null,
+        shader: program && shaderChunk ? parseShader(shaderChunk) : null,
     };
 }
 

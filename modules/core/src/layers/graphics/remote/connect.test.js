@@ -6,9 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { connectGraphicsWorker } from './connect.js';
+import { connectGraphicsWorker, lendBackend } from './connect.js';
 import { SAID_STRINGS, createSender, sharedNow } from './channel.js';
-import { KIND, createRingMemory, openRingIn, openRingOut } from './ring.js';
+import { KIND, createRingMemory, openRingIn, openRingOut, ringsAt } from './ring.js';
 import { WAIT } from './wire.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
 import { openGraphicsWorker } from '../../../host/graphics-worker.js';
@@ -17,7 +17,7 @@ import { portOver } from '../../memory/pointers.fixture.js';
 import { lendingOver } from './lending.fixture.js';
 import { linkSide } from '../../../system/run-link.js';
 import { GRAPHICS_LINK } from './worker.js';
-import { createLinkMemory, linkBytes, openLink } from '@bottlify/cellar';
+import { createLinkMemory, linkBytes } from '@bottlify/cellar';
 
 /**
  * The run's memory every root's rings and lending are placed in, and the RAM it
@@ -28,13 +28,37 @@ const testRun = await lendingOver(0x50000, 0x10000, 16);
 const givenBack = new Set();
 
 /**
+ * Record control calls in tests of the sender alone. Tests of both ends
+ * supply the link in the run and record worker messages separately.
+ *
+ * @param {Omit<Parameters<typeof connectGraphicsWorker>[0], 'link'> &
+ *     { link?: import('./connect.js').WorkerLink }} options
+ */
+function testConnection(options){
+    const link = options.link ?? { handlers: {},
+        link: /** @type {any} */ ({
+            figures: ()=>({ calls: 0, promiseCalls: 0 }),
+            /** @param {string} target @param {string} method @param {any[]} args */
+            tell(target, method, args){
+                assert.equal(target, 'graphics');
+                const [first, at, length, number] = args;
+                const fields = method === 'memory' ? { root: first, at, length, number }
+                    : method === 'showing' ? { buffer: options.run.memory.buffer, at: first }
+                        : method === 'frames' ? { frames: first } : first;
+                /** @type {any} */ (options.worker).posted.push({ type: method, ...fields });
+            },
+        }) };
+    return connectGraphicsWorker({ ...options, link });
+}
+
+/**
  * A connection whose roots lend from `testRun`, as the engine's do (a root lends or
  * is not made). Its dispose gives back its roots' lendings, as the worker would.
  *
- * @param {Omit<Parameters<typeof connectGraphicsWorker>[0], 'run'>} options
+ * @param {Omit<Parameters<typeof testConnection>[0], 'run'>} options
  */
 const connectIn = options=>{
-    const end = connectGraphicsWorker({ run: testRun.run, sharedMemory: ()=>testRun.ram,
+    const end = testConnection({ run: testRun.run, sharedMemory: ()=>testRun.ram,
         framesAt: ()=>testRun.frames, ramInRun: ()=>true, holdPages: ()=>({ lend: -1 }),
         ...options });
     const dispose = end.dispose;
@@ -46,7 +70,7 @@ const connectIn = options=>{
         {
             // The lending only: a ring's place may still be read by this side's reader,
             // which the worker's end, not this one, lets go of.
-            for (const at of root.lending ? [root.lending.lending.at] : [])
+            for (const at of root.lending ? [root.lending.at] : [])
             {
                 if (!givenBack.has(at))
                 {
@@ -82,7 +106,8 @@ async function delivered(){
  * @param {any} root  the `root` message the worker was sent @param {any} message
  */
 function tell(root, message){
-    const back = openRingOut(root.rings.replies, { strings: SAID_STRINGS });
+    const { replies } = ringsAt(testRun.run.memory, root.places);
+    const back = openRingOut(replies, { strings: SAID_STRINGS });
     back.writer.value(message, ()=>undefined);
     back.publish(KIND.VALUE, 0);
 }
@@ -272,16 +297,18 @@ function linkedWorker(){
     const said = [];
     // Both sides as core opens every link of the run (`linkSide`).
     const lost = (/** @type {string} */ detail)=>assert.fail(detail);
-    const workerSide = linkSide({ run: testRun.run, lost, handlers: { graphics: {
+    const workerSide = linkSide({ lost, handlers: { graphics: {
+        backend: (/** @type {any} */ cache)=>said.push(['backend', cache]),
+        root: (/** @type {any} */ root)=>said.push(['root', root]),
         showing: (/** @type {number} */ at)=>said.push(['showing', at]),
         frames: (/** @type {string} */ mode)=>said.push(['frames', mode]),
         memory: (/** @type {number} */ root, /** @type {number} */ at,
             /** @type {number} */ length, /** @type {number} */ number)=>
             said.push(['memory', root, at, length, number]),
     } } });
-    const worker = workerSide.open(openLink(ends.b, workerSide.handlers, GRAPHICS_LINK));
-    const thisSide = linkSide({ run: testRun.run, lost, handlers });
-    return { link: { link: thisSide.open(openLink(ends.a, thisSide.handlers)), handlers },
+    const worker = workerSide.open(testRun.run.link(ends.b, workerSide.handlers, GRAPHICS_LINK));
+    const thisSide = linkSide({ lost, handlers });
+    return { link: { link: thisSide.open(testRun.run.link(ends.a, thisSide.handlers)), handlers },
         worker, said };
 }
 
@@ -321,6 +348,9 @@ test('on the run\'s link a frame read back comes as its place in the run\'s memo
             'a frame counted, with no picture');
         assert.equal(end.diagnostics().handoff?.waitedMs, 3, 'its way timed');
         assert.equal(end.diagnostics().dropped, 1);
+        assert.equal(end.diagnostics().sent.waitedMs, 0);
+        const { calls, promiseCalls } = linked.link.link.figures();
+        assert.deepEqual(end.diagnostics().link, { calls, promiseCalls });
         // A picture this thread's device refuses: bytes from the next frame on, told there.
         device.queue.copyExternalImageToTexture = ()=>{
             throw Object.assign(new Error('External image state is not valid'),
@@ -411,9 +441,14 @@ test('on the run\'s link a lending root is told of the guest\'s memory grown as 
     });
     end.root('d3d9', ()=>({}), { vertexShaderVersion: { major: 2, minor: 0 },
         guest: programMemory(), gamma: { applies: ()=>true, set(){} } });
-    const [root] = worker.posted.filter(posted=>posted.type === 'root');
     growth.forEach(grew=>grew());
     linked.worker.pump();
+    assert.deepEqual(worker.posted.map(posted=>posted.type), []);
+    const root = linked.said.find(([what])=>what === 'root')?.[1];
+    assert.ok(root);
+    t.after(()=>testRun.run.give(root.lending.at));
+    assert.deepEqual(root.memory, { at: testRun.ram.byteOffset, length: testRun.ram.length });
+    assert.ok(!('memory' in root.lending));
     const told = linked.said.filter(([what])=>what === 'memory');
     assert.equal(told.length, 1);
     assert.deepEqual(told, [['memory', root.id, testRun.ram.byteOffset, testRun.ram.length, 1]],
@@ -489,8 +524,8 @@ test('the worker\'s GPU going away is told, and a root is made over two rings of
     assert.equal(root.Hello(), 0);
     const message = worker.posted.find(posted=>posted.type === 'root');
     assert.equal(message.api, 'd3d9');
-    assert.ok(message.rings.calls.data.buffer instanceof SharedArrayBuffer
-        && message.rings.replies.data.buffer instanceof SharedArrayBuffer);
+    assert.equal(message.rings, undefined);
+    assert.equal(message.places.length, 2);
     assert.deepEqual(message.options, { vertexShaderVersion: { major: 2, minor: 0 },
         gamma: true, pointerSize: 4 },
     'what crosses is the plain part, whether the ramp shows and the process\'s width');
@@ -498,8 +533,10 @@ test('the worker\'s GPU going away is told, and a root is made over two rings of
 });
 
 test('a present waits only once the played side owes more than its bound', async()=>{
-    const sender = createSender({ rings: { calls: createRingMemory({ capacity: 1 << 16 }),
-        replies: createRingMemory({ capacity: 1 << 16 }) }, serve: false, framesAhead: 1 });
+    const sender = createSender({ rings: {
+        calls: createRingMemory({ capacity: 1 << 16, align: 8 }),
+        replies: createRingMemory({ capacity: 1 << 16, align: 8 }) },
+    serve: false, framesAhead: 1 });
     assert.equal(sender.called(WAIT.PACED, 'Present'), undefined);
     const held = sender.called(WAIT.PACED, 'Present');
     assert.ok(held instanceof Promise, 'the second present waits for the first');
@@ -515,25 +552,53 @@ test('a present waits only once the played side owes more than its bound', async
     assert.equal(sender.sent().batches, 2, 'each present sends what was written before it');
 });
 
-test('a graphics worker is used once it has a device, and given up when it has none', async()=>{
-    const good = fakeWorker();
-    const opening = openGraphicsWorker({ url: 'x', make: ()=>good });
-    assert.deepEqual(good.posted, [{ type: 'open', frames: 'bitmap' }]);
-    good.answer({ type: 'opened', adapter: { vendor: 'v' } });
-    const opened = await opening;
-    assert.equal(opened.worker, good);
+test('a worker that cannot join never opens a device', async()=>{
+    const worker = fakeWorker();
+    const run = Object.create(testRun.run);
+    run.attach = async()=>{ throw new Error('device gone'); };
+    const result = await openGraphicsWorker(run, { make: ()=>worker, timeoutMs: Infinity });
+    assert.deepEqual(result, { worker: null, reason: 'device gone' });
+    assert.deepEqual(worker.posted, []);
+    assert.ok(worker.terminated);
+});
 
-    const bad = fakeWorker();
-    const refusing = openGraphicsWorker({ url: 'x', make: ()=>bad, frames: 'pixels' });
-    bad.answer({ type: 'failed', message: 'no adapter' });
-    const refused = await refusing;
+test('the run opens a device on its link and ends a refused or silent worker', async()=>{
+    const run = Object.create(testRun.run);
+    /** @type {any[]} */
+    const calls = [];
+    run.attach = async(/** @type {any} */ worker)=>{
+        calls.push('joined');
+        return { link: {
+            serve: async()=>{},
+            /** @param {string} target @param {string} method @param {any[]} args */
+            call: async(target, method, args)=>{
+                calls.push([target, method, args[0].frames]);
+                return worker.open();
+            },
+        } };
+    };
+    run.end = async(/** @type {any} */ worker)=>worker.terminate();
+    const good = Object.assign(fakeWorker(), { open: ()=>({ vendor: 'v' }) });
+    const answer = await openGraphicsWorker(run, { make: ()=>good });
+    assert.equal(answer.worker, good);
+    assert.deepEqual(answer.adapter, { vendor: 'v' });
+    assert.deepEqual(good.posted, []);
+    assert.deepEqual(calls, ['joined', ['graphics', 'open', 'bitmap']]);
+    const bad = Object.assign(fakeWorker(), { open: ()=>{ throw new Error('no adapter'); } });
+    const refused = await openGraphicsWorker(run, { make: ()=>bad, frames: 'pixels' });
     assert.equal(refused.worker, null);
+    assert.equal(refused.reason, 'no adapter');
     assert.ok(bad.terminated);
-
-    const silent = fakeWorker();
-    const waited = await openGraphicsWorker({ url: 'x', make: ()=>silent, timeoutMs: 10 });
+    const silent = Object.assign(fakeWorker(), { open: ()=>new Promise(()=>{}) });
+    const waited = await openGraphicsWorker(run, { make: ()=>silent, timeoutMs: 10 });
     assert.equal(waited.worker, null);
     assert.ok(silent.terminated);
+    run.end = async()=>{ throw new Error('already detached'); };
+    const gone = Object.assign(fakeWorker(), { open: ()=>{ throw new Error('device lost'); } });
+    const lost = await openGraphicsWorker(run, { make: ()=>gone });
+    assert.equal(lost.worker, null);
+    assert.ok(gone.terminated);
+    assert.match(lost.reason ?? '', /device lost/);
 });
 
 test('a frame the worker\'s GPU refused is said, with how often it was', ()=>{
@@ -635,7 +700,7 @@ test('the guest\'s RAM goes only to a root that lends from it, and a root lends 
     for (const holds of [false, true])
     {
         const worker = fakeWorker();
-        const end = connectGraphicsWorker({ worker, sharedMemory: ()=>ram, run,
+        const end = testConnection({ worker, sharedMemory: ()=>ram, run,
             framesAt: ()=>frames, ramInRun: ()=>true,
             holdPages: holds ? ()=>({ lend: -1 }) : undefined });
         for (const api of /** @type {const} */ (['opengl', 'd3d9']))
@@ -652,7 +717,8 @@ test('the guest\'s RAM goes only to a root that lends from it, and a root lends 
         {
             // JavaScriptCore counts a buffer a thread holds in that thread's heap and
             // lets garbage grow by as much before it collects it whole.
-            assert.ok(root.memory === (holds ? ram : null), `${root.api}: the RAM where it lends`);
+            assert.deepEqual(root.memory, holds ? { at: ram.byteOffset,
+                length: ram.length } : null, `${root.api}: the RAM where it lends`);
             assert.equal(Boolean(root.lending), holds, `${root.api} lends where pages are held`);
         }
         end.dispose();
@@ -673,7 +739,7 @@ test('a RAM that is a memory of its own, not the run\'s, is never lent: its root
         const worker = fakeWorker();
         /** @type {string[]} */
         const said = [];
-        const end = connectGraphicsWorker({ worker, run, sharedMemory: ()=>ram,
+        const end = testConnection({ worker, run, sharedMemory: ()=>ram,
             framesAt: ()=>0x10000, ramInRun: ()=>false, holdPages: ()=>({ lend: -1 }), pointerSize,
             divergence: (api, detail)=>said.push(`${api}: ${detail}`) });
         try
@@ -698,13 +764,13 @@ test('a RAM that is a memory of its own, not the run\'s, is never lent: its root
     }
 });
 
-test('a root\'s rings and where frames are said taken lie in the run\'s memory, the rings\''
-    + ' places sent for the worker to give back', async()=>{
+test('a root\'s rings, their doorbell and where frames are said taken lie in the run\'s memory,'
+    + ' their places sent for the worker to give back', async()=>{
     const worker = fakeWorker();
     const { run, ram, frames } = await lendingOver(0x50000, 0x10000);
     const used = ()=>run.figures().places.small.used + run.figures().places.runBytes;
     const before = used();
-    const end = connectGraphicsWorker({ worker, run, sharedMemory: ()=>ram, framesAt: ()=>frames,
+    const end = testConnection({ worker, run, sharedMemory: ()=>ram, framesAt: ()=>frames,
         ramInRun: ()=>true, holdPages: ()=>({ lend: -1 }) });
     end.root('d3d9', ()=>({}), { vertexShaderVersion: { major: 2, minor: 0 },
         guest: portOver(new Uint8Array(0x10000)), gamma: { applies: ()=>true, set(){} } });
@@ -720,10 +786,15 @@ test('a root\'s rings and where frames are said taken lie in the run\'s memory, 
             byte[0] ^= 0xa5;
             return seen;
         };
-        assert.ok(inRun(root.rings.calls.data) && inRun(root.rings.replies.data),
+        const rings = ringsAt(run.memory, root.places);
+        assert.ok(inRun(rings.calls.data) && inRun(rings.replies.data),
             'a ring is a range of the run\'s');
-        assert.deepEqual(root.places, [root.rings.calls.control.byteOffset,
-            root.rings.replies.control.byteOffset]);
+        assert.deepEqual(root.places, [rings.calls.control.byteOffset,
+            rings.replies.control.byteOffset]);
+        assert.equal(rings.calls.roomBell?.index, rings.replies.bell.index,
+            'room freed in the ring of calls and a record written back ring one doorbell');
+        assert.ok(inRun(new Int32Array(rings.replies.bell.buffer,
+            rings.replies.bell.index * 4, 1)), 'which lies in the run\'s memory too');
         assert.ok(inRun(new Uint8Array(showing.buffer, showing.at, SHOWN_BYTES)),
             'and so is where frames are said taken');
         assert.ok(used() > before);
@@ -787,13 +858,13 @@ test('a lending root is told of the guest\'s memory grown by message and marked 
     let ram = over.ram;
     /** @type {(() => void)[]} */
     const growth = [];
-    const end = connectGraphicsWorker({ worker, sharedMemory: ()=>ram, run: over.run,
+    const end = testConnection({ worker, sharedMemory: ()=>ram, run: over.run,
         framesAt: ()=>over.frames, ramInRun: ()=>true,
         memoryGrown: listener=>growth.push(listener), holdPages: ()=>({ lend: -1 }) });
     // Open rings would hold the test's thread, whatever an assertion leaves.
     t.after(()=>worker.posted.filter(posted=>posted.type === 'root').forEach(root=>{
-        openRingOut(root.rings.calls).close();
-        openRingOut(root.rings.replies).close();
+        openRingOut(ringsAt(over.run.memory, root.places).calls).close();
+        openRingOut(ringsAt(over.run.memory, root.places).replies).close();
     }));
     const services = { vertexShaderVersion: { major: 2, minor: 0 },
         guest: portOver(new Uint8Array(0x10000)), gamma: { applies: ()=>true, set(){} } };
@@ -807,19 +878,41 @@ test('a lending root is told of the guest\'s memory grown by message and marked 
         grew();
     }
     const told = worker.posted.filter(posted=>posted.type === 'memory');
-    // Compared by identity: a failed deep compare would print the whole run's memory.
-    const seen = told.map(({ root, memory, number })=>({ root, longer: memory === ram, number }));
+    const seen = told.map(({ root, at, length, number })=>({ root,
+        longer: at === ram.byteOffset && length === ram.length, number }));
     assert.deepEqual(seen, roots.map(root=>({ root: root.id, longer: true, number: 1 })),
         'every root lends: each told, the longer view');
     /** @type {number[][]} */
     const records = [];
-    const calls = openRingIn(roots[0].rings.calls, (kind, buffer, start, length, number)=>{
+    const first = ringsAt(over.run.memory, roots[0].places);
+    const calls = openRingIn(first.calls, (kind, buffer, start, length, number)=>{
         records.push([kind, number]);
     });
     calls.drain();
     assert.deepEqual(records.at(-1), [KIND.MARK, 1], 'its mark after what was sent before');
     end.dispose();
     assert.ok(calls.closed(), 'gone, its rings are closed');
-    const other = openRingIn(roots[1].rings.calls, ()=>{});
+    const other = openRingIn(ringsAt(over.run.memory, roots[1].places).calls, ()=>{});
     assert.ok(other.closed());
+});
+
+test('the backend joins the cache by place on the graphics link', async t=>{
+    const linked = linkedWorker();
+    t.after(()=>{
+        linked.worker.close();
+        linked.link.link.close();
+    });
+    const run = testRun.run;
+    const at = run.place(4096);
+    t.after(()=>run.give(at));
+    const prefix = 'scratch/1/';
+    const channel = new Uint8Array(run.memory.buffer, at, 4096);
+    const opened = lendBackend(linked.link, {
+        join: ()=>({ shared: { memory: run.memory, root: 1234 } }),
+        serve: ()=>({ channel, prefix }),
+    });
+    linked.worker.pump();
+    linked.link.link.pump();
+    assert.deepEqual(await opened, { prefix });
+    assert.deepEqual(linked.said, [['backend', { root: 1234, at, length: 4096, prefix }]]);
 });

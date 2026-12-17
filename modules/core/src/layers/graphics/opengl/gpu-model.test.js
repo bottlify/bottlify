@@ -25,17 +25,42 @@ import { glRun } from './run.fixture.js';
 function contextOn(bytes, renderer){
     /** @type {string[]} */
     const reads = [];
+    // Record a client range at preflight. The real renderer also consumes
+    // those bytes during upload, sometimes again after its index scan.
+    const checked = new Set();
     /** @param {number} at @param {number} length */
     const read = (at, length)=>{
-        reads.push(`${at}+${length}`);
+        if (!checked.has(`${at}+${length}`))
+        {
+            reads.push(`${at}+${length}`);
+        }
         return bytes.subarray(at, at + length);
+    };
+    const guest = portOver(bytes, { readBytes: read, window: read });
+    guest.assertRange = (at, length)=>{
+        const key = `${at}+${length}`;
+        checked.add(key);
+        reads.push(key);
     };
     /** @type {any} */
     const context = createGlContext({
         run: glRun,
         holds: roomy.api.hold,
-        memory: { guest: portOver(bytes, { readBytes: read, window: read }) },
-        gpu: renderer,
+        memory: { guest },
+        gpu: {
+            ...renderer,
+            /** @param {any[]} args */
+            drawArrays(...args){
+                try
+                {
+                    return renderer.drawArrays(...args);
+                }
+                finally
+                {
+                    checked.clear();
+                }
+            },
+        },
         keepPrimitives: true,
     });
     context.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24 });

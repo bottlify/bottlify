@@ -4,6 +4,10 @@
  * See LICENSE for details
  */
 
+import { byteOf, putBytes } from '../../../system/byte-source.js';
+
+/** @typedef {import('../../../system/byte-source.js').ByteSource} Source */
+
 /**
  * The Direct3D 10 device, and the two entry points that produce one.
  *
@@ -46,7 +50,7 @@ import {
     E_INVALIDARG, FORMAT_INFO, FORMAT_KIND, IID, S_FALSE, S_OK,
 } from './constants.js';
 import {
-    SHADER_KIND, SYSTEM_VALUE, declaresBufferViews, parseDxbc, parseShaderOfKind,
+    SHADER_KIND, SYSTEM_VALUE, declaresBufferViews, readDxbc, parseShaderOfKind,
 } from './dxbc.js';
 import { createSharing } from './sharing.js';
 import { isSixteenBit } from './blocks.js';
@@ -63,6 +67,7 @@ import { validStreamOutput } from './streamout.js';
 import {
     VIEW_KINDS, createResource, createView, resolveMipLevels, resolveViewDesc, textureInterfaces,
 } from './resources.js';
+import { dropBinding } from './binding.js';
 import { copyPipeline, createPipelineState } from './pipeline.js';
 import { createDeferredContext, createImmediateContext } from '../d3d11/context.js';
 import { STATE_KIND, createStateStore } from './states.js';
@@ -813,16 +818,7 @@ function createDevice(options = {}){
      *     first swap with no count of the program's
      */
     const contextState = (emulated, implicit)=>attachCom({
-        /** Gone with its last reference, and what its pipeline binds with it. */
-        get destroyed(){
-            const gone = this.refCount === 0 && !(this.bound > 0);
-            if (gone && this.pipeline)
-            {
-                state.letGo(this.pipeline);
-                this.pipeline = null;
-            }
-            return gone;
-        },
+        bound: implicit ? 1 : 0,
         emulated,
         /** @type {any} */
         pipeline: null,
@@ -835,11 +831,20 @@ function createDevice(options = {}){
     }, {
         interfaces: [IID.ID3D11DeviceChild, IID.ID3DDeviceContextState],
         implicit,
+        onGone(ended){
+            const saved = ended.pipeline;
+            ended.pipeline = null;
+            if (saved)
+            {
+                state.letGo(saved);
+            }
+        },
         onFirstRef: retainDevice,
         onLastRef: releaseDevice,
     });
     /** @type {import('../d3d11/context.js').ContextServices} */
-    const contextServices = { device: deviceHandle, retainDevice, releaseDevice, diverge };
+    const contextServices = { device: deviceHandle, retainDevice, releaseDevice, diverge,
+        holds: options.holds };
     const immediate = createImmediateContext(contextServices);
     let exceptionMode = 0;
     let textFilter = { width: 0, height: 0 };
@@ -1021,12 +1026,19 @@ function createDevice(options = {}){
      * parses to points into these bytes (a pipeline built later reads its
      * chunks), and the program's buffer is its own to free.
      *
-     * @param {Uint8Array} bytecode @returns {import('../../cache/scratch.js').Held}
+     * @param {Source} bytecode @returns {import('../../cache/scratch.js').Held}
      */
     const keepBytecode = bytecode=>{
         const held = /** @type {NonNullable<DeviceOptions['holds']>} */ (options.holds)(
             'd3d10/shader', bytecode.length);
-        held.bytes.set(bytecode);
+        try
+        {
+            putBytes(held.bytes, 0, bytecode);
+        }
+        catch (e){
+            held.release();
+            throw e;
+        }
         return held;
     };
 
@@ -1042,7 +1054,7 @@ function createDevice(options = {}){
      * @param {string} iid
      * @param {number} kind  A SHADER_KIND.
      * @param {{ shader?: any }} out
-     * @param {Uint8Array | null} bytecode  the program's, read in place
+     * @param {Source | null} bytecode  the program's, read in place
      * @param {any} [made]  the container, parsed already
      * @param {import('../../cache/scratch.js').Held | null} [held]  the bytes it was parsed from
      * @returns {number}
@@ -1055,8 +1067,12 @@ function createDevice(options = {}){
         if (bytecode && bytecode.length >= 20)
         {
             shaderCount.objects++;
-            shaderCount.distinct.add(Array.from(bytecode.subarray(4, 20), byte=>
-                byte.toString(16).padStart(2, '0')).join(''));
+            let sum = '';
+            for (let i = 4; i < 20; i++)
+            {
+                sum += byteOf(bytecode, i).toString(16).padStart(2, '0');
+            }
+            shaderCount.distinct.add(sum);
         }
         const kept = held ?? (bytecode && !made ? keepBytecode(bytecode) : null);
         const container = made ?? (kept ? parseShaderOfKind(kept.bytes, kind, shaderModel)
@@ -1429,7 +1445,7 @@ function createDevice(options = {}){
 
         // --- shaders and the input layout ---
 
-        /** @param {Uint8Array} bytecode @param {{ shader?: any }} out */
+        /** @param {Source} bytecode @param {{ shader?: any }} out */
         CreateVertexShader(bytecode, out){
             return createShader(IID.ID3D10VertexShader, SHADER_KIND.VERTEX, out, bytecode);
         },
@@ -1443,7 +1459,7 @@ function createDevice(options = {}){
          * stage, so a program checks nothing before relying on it
          * (`roadmap/decisions.md`, A75).
          *
-         * @param {Uint8Array} bytecode @param {{ shader?: any }} out
+         * @param {Source} bytecode @param {{ shader?: any }} out
          */
         CreateGeometryShader(bytecode, out){
             return createShader(IID.ID3D10GeometryShader, SHADER_KIND.GEOMETRY, out, bytecode);
@@ -1453,16 +1469,16 @@ function createDevice(options = {}){
          * Tessellation's two stages: a draw with both bound runs them and the
          * tessellator as compute passes (`tessellation.js`).
          *
-         * @param {Uint8Array} bytecode @param {{ shader?: any }} out
+         * @param {Source} bytecode @param {{ shader?: any }} out
          */
         CreateHullShader(bytecode, out){
             return createShader(IID.ID3D11HullShader, SHADER_KIND.HULL, out, bytecode);
         },
-        /** @param {Uint8Array} bytecode @param {{ shader?: any }} out */
+        /** @param {Source} bytecode @param {{ shader?: any }} out */
         CreateDomainShader(bytecode, out){
             return createShader(IID.ID3D11DomainShader, SHADER_KIND.DOMAIN, out, bytecode);
         },
-        /** @param {Uint8Array} bytecode @param {{ shader?: any }} out */
+        /** @param {Source} bytecode @param {{ shader?: any }} out */
         CreateComputeShader(bytecode, out){
             return createShader(IID.ID3D11ComputeShader, SHADER_KIND.COMPUTE, out, bytecode);
         },
@@ -1591,13 +1607,13 @@ function createDevice(options = {}){
             previous.pipeline = state.exchange(next.pipeline);
             next.pipeline = null;
             next.bound = (next.bound ?? 0) + 1;
-            previous.bound = Math.max(0, (previous.bound ?? 0) - 1);
             currentState = next;
             if (out)
             {
                 previous.addRef();
                 out.previous = previous;
             }
+            dropBinding(previous);
         },
 
         /**
@@ -1608,7 +1624,7 @@ function createDevice(options = {}){
          * skipped as any other is, and one through a vertex shader's draws as
          * if no geometry shader were bound, unless no stream is rasterized.
          *
-         * @param {Uint8Array | null} bytecode
+         * @param {Source | null} bytecode
          * @param {readonly import('./streamout.js').StreamOutputEntry[] | null} declaration
          *     null where the program gave none
          * @param {readonly number[] | null} strides  each buffer's, or none
@@ -1650,7 +1666,7 @@ function createDevice(options = {}){
             return hr;
         },
 
-        /** @param {Uint8Array} bytecode @param {{ shader?: any }} out */
+        /** @param {Source} bytecode @param {{ shader?: any }} out */
         CreatePixelShader(bytecode, out){
             return createShader(IID.ID3D10PixelShader, SHADER_KIND.PIXEL, out, bytecode);
         },
@@ -1661,7 +1677,7 @@ function createDevice(options = {}){
          * or the draw could never assemble a vertex.
          *
          * @param {readonly any[] | null} elements
-         * @param {Uint8Array} shaderBytecode  A container with the input signature.
+         * @param {Source} shaderBytecode  A container with the input signature.
          * @param {{ layout?: any }} out
          * @returns {number}
          */
@@ -1702,7 +1718,7 @@ function createDevice(options = {}){
                     return E_INVALIDARG;
                 }
             }
-            const container = parseDxbc(shaderBytecode);
+            const container = readDxbc(shaderBytecode, false);
             if (!container)
             {
                 return E_INVALIDARG;
@@ -2047,29 +2063,39 @@ function createDevice(options = {}){
             {
                 return;
             }
-            const kept = state.capture();
-            state.clear();
-            // A list finished keeping its context's bindings starts from them.
-            if (list.start)
-            {
-                state.restore(copyPipeline(list.start));
-            }
-            for (const [name, args] of list.calls)
-            {
-                if (name === 'Begin' || name === 'End')
-                {
-                    args[0]?.[name]();
-                    continue;
-                }
-                /** @type {any} */ (self)[name](...args);
-            }
-            if (restore)
-            {
-                state.restore(kept);
-            }
-            else
+            // The saved pipeline owns its bindings throughout replay, even
+            // when a bound object has no references from the application.
+            const kept = restore ? state.exchange(null) : null;
+            if (!kept)
             {
                 state.clear();
+            }
+            try
+            {
+                if (list.start)
+                {
+                    state.restore(copyPipeline(list.start));
+                }
+                for (const [name, args] of list.calls)
+                {
+                    if (name === 'Begin' || name === 'End')
+                    {
+                        args[0]?.[name]();
+                        continue;
+                    }
+                    /** @type {any} */ (self)[name](...args);
+                }
+            }
+            finally
+            {
+                if (kept)
+                {
+                    state.letGo(state.exchange(kept));
+                }
+                else
+                {
+                    state.clear();
+                }
             }
         },
 
@@ -2125,7 +2151,7 @@ function createDevice(options = {}){
          * @param {any} resource
          * @param {number} subresource
          * @param {Box | null} box
-         * @param {Uint8Array} data
+         * @param {import('../internal/guest-span.js').ByteSource} data
          * @param {number} rowPitch
          * @param {number} depthPitch
          */
@@ -2165,7 +2191,7 @@ function createDevice(options = {}){
          * where its command list plays: the whole buffer, whatever its usage,
          * as an immediate map's unmap puts it.
          *
-         * @param {any} resource @param {Uint8Array} data
+         * @param {any} resource @param {import('../internal/guest-span.js').ByteSource} data
          */
         WriteMapped(resource, data){
             if (!resource || !data)
@@ -2511,7 +2537,7 @@ function createDevice(options = {}){
          * command ring (`seam/d3d10-inguest.js`), made in order: one call
          * here, which a recording sends as one and its twin makes the same.
          *
-         * @param {Uint8Array} records  whole records (`d3d8/commands.js`)
+         * @param {import('../internal/guest-span.js').ByteSource} records  whole records (`d3d8/commands.js`)
          * @param {readonly any[]} objects  what their object arguments name, in order
          * @returns {number} how many calls were made
          */
@@ -2586,7 +2612,16 @@ function createDevice(options = {}){
         // reference to the adapter and keeps the device must still be able to
         // reach the adapter -- and the factory behind it -- through the device.
         onFirstRef: ()=>adapter.addRef(),
-        onLastRef: ()=>adapter.release(),
+        onLastRef(){
+            state.clear();
+            if (currentState)
+            {
+                const last = currentState;
+                currentState = null;
+                dropBinding(last);
+            }
+            adapter.release();
+        },
     });
 
     if (factory)

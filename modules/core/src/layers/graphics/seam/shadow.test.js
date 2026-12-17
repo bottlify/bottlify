@@ -6,8 +6,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { GuestSpan, putBytes } from '../internal/guest-span.js';
+import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
-import { HOST_MIRRORS, createCommandReader, createShadow } from './shadow.js';
+import { HOST_MIRRORS, commandPlacement, createCommandReader, createShadow } from './shadow.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import {
     BUFFER, COMMAND, COMMAND_RING_BYTES, FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, HELD_HOST, LEVEL,
@@ -23,6 +25,13 @@ import {
     D3DFMT as D3DFMT9, D3DRS as D3DRS9, D3DSWAPEFFECT as D3DSWAPEFFECT9,
 } from '../d3d9/constants.js';
 import { D3DTSS9 } from '../d3d9/samplerstates.js';
+
+/** @param {import('../internal/guest-span.js').ByteSource} records */
+function captureRecords(records){
+    const out = new Uint8Array(records.length);
+    putBytes(out, 0, records);
+    return out;
+}
 
 /** Direct3D 8's stage state types, a bit each. */
 const STAGE_STATE_TYPES = Object.values(D3DTSS).reduce((mask, type)=>mask | (1 << type), 0) >>> 0;
@@ -106,6 +115,7 @@ function fakeDevice(){
 /**
  * @param {{ readU32?: boolean, commands?: boolean,
  *     phases?: import('./shadow.js').ShadowPhases,
+ *     pumpMemory?: () => number,
  *     exchange?: (address: number) => void, base?: number }} [options]  exchange: a
  *     compare-and-swap of the memory's, as with threads on other executors,
  *     told of each swap first; base: where its memory starts
@@ -173,7 +183,7 @@ function machine(options = {}){
         commands: options.commands
             ? {
                 take: records=>{
-                    const words = [...new Uint32Array(records.slice().buffer)];
+                    const words = [...new Uint32Array(captureRecords(records).buffer)];
                     taken.push(words);
                     order.push(`take ${words.length}`);
                     let made = 0;
@@ -186,6 +196,7 @@ function machine(options = {}){
             }
             : undefined,
         phases: options.phases,
+        pumpMemory: options.pumpMemory,
     });
     return {
         reads, taken, order,
@@ -1133,8 +1144,7 @@ test('a ring started over keeps the record a routine on another executor took sp
                 return held;
             } }),
             take: records=>{
-                const taken = new Uint32Array(records.buffer, records.byteOffset,
-                    records.byteLength >>> 2);
+                const taken = new Uint32Array(captureRecords(records).buffer);
                 for (let i = 0; i < taken.length; i += 2)
                 {
                     slots.push(taken[i]);
@@ -1183,8 +1193,9 @@ test('with the RAM shared, a take reads the ring where it lies: no copy or windo
             },
         }),
         take: records=>{
+            assert.ok(records instanceof Uint8Array);
             handed.push(records);
-            return records.byteLength / 8;
+            return records.length / 8;
         },
         refuse: detail=>assert.fail(detail),
     });
@@ -1235,8 +1246,8 @@ for (const placed of [true, false])
                 writeU32: (address, value)=>words.setUint32(address + moved, value, true),
             }),
             take: records=>{
-                handed.push(records.slice());
-                return records.byteLength / 8;
+                handed.push(captureRecords(records));
+                return records.length / 8;
             },
             refuse: detail=>assert.fail(detail),
         });
@@ -1272,8 +1283,8 @@ test('a take in place and a take through the memory hand on the same records, st
                 ...inPlace ? { shared: ()=>memory, placedRun: address=>address } : {},
                 guest: portOver(memory),
                 take: bytes=>{
-                    records.push([...new Uint32Array(bytes.slice().buffer)]);
-                    return bytes.byteLength >>> 3;
+                    records.push([...new Uint32Array(captureRecords(bytes).buffer)]);
+                    return bytes.length >>> 3;
                 },
                 refuse: detail=>assert.fail(detail),
             });
@@ -1365,6 +1376,46 @@ test('a routine holding the device is waited for, and one that never lets go is 
         assert.equal(m.u32(at + SHADOW.HELD), 0, 'and let go after');
     });
 
+test('a page request can release the guest lock without granting nested host calls', ()=>{
+    let served = 0;
+    const m = machine({ commands: true, pumpMemory(){
+        served++;
+        assert.equal(m.u32(at), HELD_GUEST);
+        assert.throws(()=>m.shadow.sync(), /re-entered/);
+        assert.equal(m.shadow.drain(1), false);
+        m.put32(at, 0);
+        return 1;
+    } });
+    const at = m.shadow.address() + SHADOW.HELD;
+    m.put32(at, HELD_GUEST);
+    m.shadow.sync();
+    assert.equal(served, 1);
+    assert.deepEqual(m.divergences, []);
+    assert.equal(m.u32(at), 0);
+    m.shadow.sync();
+    assert.equal(served, 1, 'no service on an uncontended take');
+});
+
+test('cancellation and failed service leave the guest lock and the next take intact', ()=>{
+    let cancelled = false;
+    const m = machine({ pumpMemory(){
+        if (!cancelled)
+        {
+            throw new Error('lost page');
+        }
+        return -1;
+    } });
+    const at = m.shadow.address() + SHADOW.HELD;
+    m.put32(at, HELD_GUEST);
+    assert.throws(()=>m.shadow.sync(), /lost page/);
+    cancelled = true;
+    assert.throws(()=>m.shadow.sync(), /cancelled/);
+    assert.equal(m.u32(at), HELD_GUEST);
+    m.put32(at, 0);
+    m.shadow.sync();
+    assert.equal(m.u32(at), 0);
+});
+
 test('a ring played between turns waits for no routine holding the device: a later turn plays it',
     ()=>{
         // The routine may be stopped on a held page its executor asks the engine's
@@ -1454,7 +1505,7 @@ test('a ring started over where the memory fills is zeroed by the fill, no buffe
                 memory.fill(value, address, address + length);
             },
         }),
-        take: records=>records.byteLength / 8,
+        take: records=>records.length / 8,
         refuse: detail=>assert.fail(detail),
     });
     const head = COMMAND_RING_BYTES - 1024;
@@ -1488,8 +1539,7 @@ test('a take reads the block and the ring where the frame table puts them in the
         placedRun: address=>address + up,
         guest: portOver(memory),
         take: records=>{
-            const taken = new Uint32Array(records.buffer, records.byteOffset,
-                records.byteLength >>> 2);
+            const taken = new Uint32Array(captureRecords(records).buffer);
             for (let i = 0; i < taken.length; i += 2)
             {
                 slots.push(taken[i]);
@@ -1526,8 +1576,7 @@ test('with the RAM shared, a block that lies above its ring is read at the block
             placedRun: address=>/** @type {number} */ (places.get(address)),
             guest: portOver(memory),
             take: records=>{
-                const taken = new Uint32Array(records.buffer, records.byteOffset,
-                    records.byteLength >>> 2);
+                const taken = new Uint32Array(captureRecords(records).buffer);
                 for (let i = 0; i < taken.length; i += 2)
                 {
                     slots.push(taken[i]);
@@ -1547,3 +1596,165 @@ test('with the RAM shared, a block that lies above its ring is read at the block
         assert.deepEqual(slots, [5, 13, 21]);
         assert.equal(words.getUint32(0x60000 + SHADOW.COMMAND_HEAD, true), 24);
     });
+
+test('one split command batch resolves objects and updates from the original guest ranges', ()=>{
+    const memory = new Uint8Array(0x7000);
+    const guest = portOver(memory, { window(at, length){
+        assert.ok((at & 4095) + length <= 4096);
+        return memory.subarray(at, at + length);
+    } });
+    guest.view = ()=>assert.fail('staged a complete ring');
+    guest.contiguous = ()=>null;
+    const block = 0x300;
+    const ring = 0x1ffc;
+    const slot = D3D10_COMMANDS.commandSlot('UpdateSubresource');
+    const device = {
+        /** @param {object} target @param {number} level @param {null} box
+         * @param {GuestSpan} source @param {number} pitch */
+        UpdateSubresource(target, level, box, source, pitch){
+            assert.equal(target, device);
+            assert.ok(source instanceof GuestSpan);
+            assert.equal(source.length, pitch);
+            assert.deepEqual(captureRecords(source),
+                memory.subarray(source.address, source.address + source.length));
+            calls.push([source.address, pitch]);
+        },
+    };
+    /** @type {number[][]} */
+    const calls = [];
+    let at = ring;
+    for (const size of [0x2008, 24])
+    {
+        guest.set32s(at, [slot, 24 + size, 99, size, size, size]);
+        for (let i = 0; i < size; i++)
+        {
+            memory[at + 24 + i] = 31 + i;
+        }
+        at += 24 + size;
+    }
+    guest.set32(block + SHADOW.COMMAND_HEAD, at - ring);
+    let batches = 0;
+    const reader = createCommandReader({
+        block, ring, bytes: 0x4000, guest, refuse: detail=>assert.fail(detail),
+        take: records=>{
+            batches++;
+            assert.ok(records instanceof GuestSpan);
+            const objects = D3D10_COMMANDS.commandObjects(records, p=>p === 99 ? device : null);
+            return D3D10_COMMANDS.runCommands(device, records, objects, name=>assert.fail(name));
+        },
+    });
+    reader.take();
+    assert.equal(batches, 1);
+    assert.deepEqual(calls, [[ring + 24, 0x2008], [ring + 48 + 0x2008, 24]]);
+});
+
+test('a command reader follows remapped frames before and during a take', ()=>{
+    const memory = new Uint8Array(new SharedArrayBuffer(0x60000));
+    const words = new DataView(memory.buffer);
+    const block = 0x1000;
+    const ring = 0x2000;
+    let offset = 0;
+    /** @param {number} address */
+    const placedRun = address=>address + offset;
+    const space = { framesAt: ()=>0, placedRun };
+    assert.equal(commandPlacement({ ...space, framesAt: ()=>-1 }, ring, 32), ring);
+    const guest = portOver(memory, {
+        readU32: address=>words.getUint32(placedRun(address), true),
+        loadU32: address=>words.getUint32(placedRun(address), true),
+        window: (address, length)=>memory.subarray(placedRun(address), placedRun(address) + length),
+    });
+    const reader = createCommandReader({
+        block, ring, guest, shared: ()=>memory,
+        placedRun: (address, length)=>commandPlacement(space, address, length),
+        take: records=>{
+            assert.ok(records instanceof GuestSpan);
+            assert.equal(records.guest.u32(records.address), 77);
+            return 1;
+        },
+        refuse: detail=>assert.fail(detail),
+    });
+    offset = 0x10000;
+    words.setUint32(offset + block + SHADOW.COMMAND_HEAD, 8, true);
+    words.setUint32(offset + ring + COMMAND.BYTES, 8, true);
+    words.setUint32(offset + ring + COMMAND.SLOT, 77, true);
+    assert.equal(reader.waiting(), 8);
+    assert.equal(reader.queued(), 1);
+    assert.ok(reader.holds(word=>word === 77));
+    reader.take(()=>{
+        memory.copyWithin(0x20000, offset, offset + 0x10000);
+        memory.fill(0, offset, offset + 0x10000);
+        offset = 0x20000;
+    });
+    assert.equal(reader.taken(), 1);
+    assert.equal(reader.waiting(), 0);
+});
+
+test('command validation, stride pairs and token bits live in the device block', ()=>{
+    const m = machine();
+    let token = 1;
+    let shader = 1;
+    let deleted = 0;
+    Object.assign(m.device, {
+        ringState: ()=>({
+            drawable: 1, targetWidth: 64, targetHeight: 16, clipPlanes: 4,
+            taken: [shader], takes: [(/** @type {number} */ value)=>value !== deleted],
+            strides: token ? [[0x112, 16], [0x142, 24]] : [],
+            /** @param {(handle: number, draws: boolean) => void} visit */
+            visitStateBlocks(visit){
+                if (token)
+                {
+                    visit(1, false);
+                    visit(7, true);
+                    visit(255, true);
+                    visit(256, true);
+                }
+            },
+        }),
+    });
+    const at = m.shadow.address();
+    const values = ()=>Array.from({ length: SHADOW.VALIDATED_SLOTS },
+        (unused, i)=>m.u32(at + SHADOW.VALIDATED + i * 4));
+    assert.deepEqual(values(), [1, 0, 0, 0, 0, 0, 0, 0]);
+    assert.equal(m.u32(at + SHADOW.FVF_STRIDES + 12), 24);
+    assert.equal(m.u32(at + SHADOW.STATE_BLOCKS), 0x82);
+    assert.equal(m.u32(at + SHADOW.STATE_BLOCK_DRAWS), 0x80);
+    assert.equal(m.u32(at + SHADOW.STATE_BLOCK_DRAWS + 28), 0x80000000);
+    // A previous guest entry must survive a host refresh of a different one.
+    m.put32(at + SHADOW.VALIDATED + 4, 2);
+    for (shader = 3; shader <= 9; shader++)
+    {
+        m.shadow.settled();
+    }
+    assert.deepEqual(values(), [2, 3, 4, 5, 6, 7, 8, 9]);
+    token = 0;
+    shader = 3;
+    deleted = 7;
+    m.shadow.settled();
+    assert.deepEqual(values(), [2, 3, 4, 5, 6, 8, 9, 0]);
+    assert.equal(m.u32(at + SHADOW.FVF_STRIDES + 12), 0);
+    assert.equal(m.u32(at + SHADOW.STATE_BLOCKS), 0);
+    assert.equal(m.u32(at + SHADOW.STATE_BLOCK_DRAWS + 28), 0);
+    assert.equal(m.u32(at + SHADOW.HELD), 0);
+});
+
+test('a fresh mirror resets the high validity bits and keeps raw viewport depth words', ()=>{
+    const m = machine();
+    m.device.states.set(255, 0x1234);
+    Object.assign(m.device, {
+        /** @param {any} out */
+        GetViewport(out){
+            out.viewport = { X: 8, Y: 16, Width: 640, Height: 480, MinZ: NaN, MaxZ: 1 };
+            out.depthWords = [0x7f800123, 0x3f800000];
+            return 0;
+        },
+    });
+    const block = m.shadow.address();
+    assert.equal(m.u32(block + SHADOW.VIEWPORT + 16), 0x7f800123);
+    assert.equal(m.u32(block + SHADOW.VIEWPORT + 20), 0x3f800000);
+    assert.equal(m.u32(block + SHADOW.RENDER_STATE_VALID + 28), 0x80000000);
+    assert.equal(m.u32(block + SHADOW.RENDER_STATES + 255 * 4), 0x1234);
+    m.device.states.delete(255);
+    m.shadow.remirror();
+    assert.equal(m.u32(block + SHADOW.RENDER_STATE_VALID + 28), 0);
+    assert.equal(m.u32(block + SHADOW.RENDER_STATES + 255 * 4), 0);
+});

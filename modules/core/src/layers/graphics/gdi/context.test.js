@@ -658,9 +658,10 @@ function wiredGdi(){
     const screen = createSurface({ width: WIRED_SCREEN.width, height: WIRED_SCREEN.height });
     /** @type {number[]} what was set as the last error, in order */
     const errors = [];
+    const guest = guestOver(bytes);
     const gdi = createGdiFunctions({ hold: testHold,
         setLastError: code=>errors.push(code),
-        guest: guestOver(bytes),
+        guest,
         handles: fakeHandles(),
         surfaces: {
             /** @param {number} size */
@@ -690,7 +691,7 @@ function wiredGdi(){
     const fns = /** @type {Record<string, { handler: (args: number[]) => number }>} */ (
         /** @type {unknown} */ (gdi.table));
     const view = new DataView(bytes.buffer);
-    return { bytes, view, fns, screen, errors };
+    return { bytes, view, fns, screen, errors, guest };
 }
 
 test('a pattern brush paints the bitmap it was made from, even once that bitmap is gone', ()=>{
@@ -955,6 +956,96 @@ test('a BI_BITFIELDS section of any masks is drawn and read by them', ()=>{
         fns.DeleteDC.handler([other]);
         fns.SelectObject.handler([dc, previous]);
     }
+});
+
+test('GetDIBits streams partial scans in whole rows, clearing reused bands in both orders', ()=>{
+    const { fns, guest, view, bytes } = wiredGdi();
+    const screen = fns.GetDC.handler([0]);
+    const dc = fns.CreateCompatibleDC.handler([screen]);
+    const bitmap = fns.CreateCompatibleBitmap.handler([screen, 1, 91]);
+    fns.SelectObject.handler([dc, bitmap]);
+    for (let y = 0; y < 91; y++)
+    {
+        fns.SetPixel.handler([dc, 0, y, (y + 1) << 16]);
+    }
+    const stride = 780;
+    const end = WIRED_BITS + 97 * stride;
+    const make = guest.writeInto;
+    let bands = 0;
+    guest.writeInto = (address, length, fill, unit)=>make(address, length, (chunk, offset)=>{
+        assert.equal(chunk.length % stride, 0);
+        assert.ok(chunk.length <= 65536);
+        bands++;
+        chunk.fill(0xcc);
+        fill(chunk, offset);
+    }, unit);
+    for (const height of [-100, 100])
+    {
+        bytes.fill(0xaa, WIRED_BITS - 1, end + 1);
+        putInfo(view, { width: 259, height, bitCount: 24 });
+        bands = 0;
+        assert.equal(fns.GetDIBits.handler([dc, bitmap, 1, 97, WIRED_BITS, WIRED_INFO, 0]), 89);
+        assert.equal(bands, 2);
+        for (let row = 0; row < 97; row++)
+        {
+            const at = WIRED_BITS + row * stride;
+            const y = height < 0 ? 2 + row : 98 - row;
+            assert.equal(bytes[at], y < 91 ? y + 1 : 0);
+            assert.ok(bytes.subarray(at + 1, at + stride).every(value=>value === 0));
+        }
+        assert.equal(bytes[WIRED_BITS - 1], 0xaa);
+        assert.equal(bytes[end], 0xaa);
+    }
+});
+
+test('GetDIBits can reverse a DIB section over its own source across a band boundary', ()=>{
+    const { fns, view, bytes, guest } = wiredGdi();
+    const dc = fns.CreateCompatibleDC.handler([0]);
+    putInfo(view, { width: 256, height: -71, bitCount: 32 });
+    const bitmap = fns.CreateDIBSection.handler([0, WIRED_INFO, 0, WIRED_POINTER, 0, 0]);
+    const at = view.getUint32(WIRED_POINTER, true);
+    for (let row = 0; row < 71; row++)
+    {
+        bytes[at + row * 1024] = row + 1;
+    }
+    const disjoint = at + 72 * 1024;
+    const original = guest.setBytes;
+    let published = 0;
+    guest.setBytes = (address, data)=>{
+        assert.equal(address, disjoint + published);
+        assert.equal(data.buffer, guest.run?.memory.buffer);
+        published += data.length;
+        original(address, data);
+    };
+    assert.equal(fns.GetDIBits.handler([dc, bitmap, 0, 1, disjoint, WIRED_INFO, 0]), 1);
+    assert.equal(published, 1024);
+    assert.equal(bytes[disjoint], 71);
+    guest.setBytes = original;
+    const put = guest.setBytes;
+    let writes = 0;
+    guest.setBytes = (address, data)=>{
+        if (address >= at && address < at + 71 * 1024)
+        {
+            assert.equal(data.buffer, guest.run?.memory.buffer);
+            assert.ok(data.length <= 65536 && data.length % 1024 === 0);
+            writes++;
+        }
+        put(address, data);
+    };
+    for (const [height, start, count] of [[-71, 0, 71], [71, 0, 71], [71, 2, 66]])
+    {
+        const first = height < 0 ? 0 : 71 - start - count;
+        const expected = Array.from({ length: 71 }, (_, i)=>bytes[at + i * 1024]);
+        if (height > 0)
+        {
+            expected.splice(first, count, ...expected.slice(first, first + count).reverse());
+        }
+        putInfo(view, { width: 256, height, bitCount: 32 });
+        assert.equal(fns.GetDIBits.handler([dc, bitmap, start, count, at + first * 1024,
+            WIRED_INFO, 0]), count);
+        assert.deepEqual(Array.from({ length: 71 }, (_, i)=>bytes[at + i * 1024]), expected);
+    }
+    assert.ok(writes > 3, 'a whole reversed image never goes in one write');
 });
 
 test('GetDIBits into BI_BITFIELDS writes the masks it packs the pixels by', ()=>{

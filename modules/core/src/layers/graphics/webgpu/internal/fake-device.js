@@ -841,7 +841,20 @@ export function createFakeDevice(options = {}){
             calls.push({ op: 'mapAsync', buffer });
         };
         buffer.getMappedRange = ()=>buffer.bytes.buffer;
-        buffer.unmap = ()=>{};
+        let initial = descriptor.mappedAtCreation;
+        buffer.unmap = ()=>{
+            if (initial)
+            {
+                initial = false;
+                stats.writes++;
+                stats.written += descriptor.size;
+                if (!quiet)
+                {
+                    // Initial staging bytes stay unchanged until submission.
+                    calls.push({ op: 'unmap', buffer, size: descriptor.size, bytes: buffer.bytes });
+                }
+            }
+        };
         // A destroyed buffer's memory goes at once, as a device's does.
         buffer.destroy = ()=>{
             calls.push({ op: 'destroy', buffer });
@@ -948,7 +961,9 @@ export function createFakeDevice(options = {}){
          * @param {number} [dataOffset] @param {number} [size]
          */
         writeBuffer(buffer, bufferOffset, data, dataOffset = 0, size = undefined){
-            const length = size === undefined ? data.byteLength - dataOffset : size;
+            const unit = data.BYTES_PER_ELEMENT ?? 1;
+            const sourceAt = dataOffset * unit;
+            const length = size === undefined ? data.byteLength - sourceAt : size * unit;
             stats.writes++;
             stats.written += length;
             if (buffer.destroyed)
@@ -956,19 +971,14 @@ export function createFakeDevice(options = {}){
                 refuse('writeBuffer: a destroyed buffer');
                 return;
             }
+            const source = ArrayBuffer.isView(data)
+                ? new Uint8Array(data.buffer, data.byteOffset + sourceAt, length)
+                : new Uint8Array(data, sourceAt, length);
+            const bytes = quiet ? source : source.slice();
+            buffer.bytes?.set(bytes, bufferOffset);
             if (quiet)
             {
-                // One copy, as a device makes of what it is handed.
-                buffer.bytes?.set(ArrayBuffer.isView(data)
-                    ? new Uint8Array(data.buffer, data.byteOffset + dataOffset, length)
-                    : new Uint8Array(data, dataOffset, length), bufferOffset);
                 return;
-            }
-            if (buffer.bytes)
-            {
-                buffer.bytes.set(
-                    Uint8Array.prototype.slice.call(data, dataOffset, dataOffset + length),
-                    bufferOffset);
             }
             calls.push({
                 op: 'writeBuffer',
@@ -976,7 +986,7 @@ export function createFakeDevice(options = {}){
                 bufferOffset,
                 dataOffset,
                 size: length,
-                bytes: Uint8Array.prototype.slice.call(data, dataOffset, dataOffset + length),
+                bytes,
             });
         },
         /**
@@ -985,25 +995,23 @@ export function createFakeDevice(options = {}){
         writeTexture(destination, data, layout, size){
             stats.textureWrites++;
             stats.texels += data.byteLength;
+            const source = ArrayBuffer.isView(data)
+                ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+                : new Uint8Array(data);
+            const bytes = quiet ? source : source.slice();
+            moveTexels({ buffer: { bytes }, offset: layout.offset ?? 0,
+                bytesPerRow: layout.bytesPerRow }, destination, size);
             if (quiet)
             {
-                moveTexels({ buffer: { bytes: ArrayBuffer.isView(data)
-                    ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-                    : new Uint8Array(data) },
-                offset: layout.offset ?? 0, bytesPerRow: layout.bytesPerRow }, destination, size);
                 return;
             }
-            moveTexels({ buffer: { bytes: new Uint8Array(noteBuffer(FAKE_WRITE,
-                Uint8Array.prototype.slice.call(data).buffer)) },
-            offset: layout.offset ?? 0, bytesPerRow: layout.bytesPerRow },
-            destination, size);
+            noteBuffer(FAKE_WRITE, bytes.buffer);
             calls.push({
                 op: 'writeTexture',
                 destination,
                 layout,
                 size,
-                bytes: new Uint8Array(noteBuffer(FAKE_WRITE,
-                    Uint8Array.prototype.slice.call(data).buffer)),
+                bytes,
             });
         },
         /** @param {any[]} buffers */

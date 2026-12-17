@@ -22,6 +22,8 @@
  * goes: from then on it answers WAIT_ABANDONED (test_keyed_mutex).
  */
 
+import { deadlineOf } from '@bottlify/cellar';
+import { timerAt } from '@bottlify/cellar/advanced';
 import { DXGI_ERROR_INVALID_CALL, S_OK } from './constants.js';
 
 const WAIT_ABANDONED = 0x80;
@@ -103,7 +105,7 @@ export function createSharing(){
 
 /** @param {NonNullable<Share['mutex']>} mutex */
 function wake(mutex){
-    for (const waiter of [...mutex.waiters])
+    for (const waiter of mutex.waiters)
     {
         waiter();
     }
@@ -113,7 +115,7 @@ function wake(mutex){
  * IDXGIKeyedMutex::AcquireSync for a device's object.
  *
  * @param {Share} share @param {any} device @param {number} key @param {number} milliseconds
- * @param {(ms: number, then: () => void) => void} [later]  a timer: setTimeout by default
+ * @param {(ms: number, then: () => void) => void | { clear: () => void }} [later]
  * @returns {number | Promise<number>}
  */
 export function acquireSync(share, device, key, milliseconds, later = defaultLater){
@@ -141,10 +143,13 @@ export function acquireSync(share, device, key, milliseconds, later = defaultLat
     }
     return new Promise(resolve=>{
         let done = false;
+        /** @type {ReturnType<typeof later>} */
+        let watch;
         const settle = (/** @type {number} */ hr)=>{
             if (!done)
             {
                 done = true;
+                watch?.clear();
                 mutex.waiters.delete(check);
                 resolve(hr);
             }
@@ -159,7 +164,7 @@ export function acquireSync(share, device, key, milliseconds, later = defaultLat
         mutex.waiters.add(check);
         if ((milliseconds >>> 0) !== INFINITE)
         {
-            later(milliseconds >>> 0, ()=>settle(WAIT_TIMEOUT));
+            watch = later(milliseconds >>> 0, ()=>settle(WAIT_TIMEOUT));
         }
     });
 }
@@ -185,5 +190,5 @@ export function releaseSync(share, device, key){
 
 /** @param {number} ms @param {() => void} then */
 function defaultLater(ms, then){
-    setTimeout(then, ms);
+    return timerAt(deadlineOf(ms), then);
 }

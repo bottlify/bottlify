@@ -32,6 +32,7 @@
  * when set and says nothing when clear.
  */
 
+import { guestFields } from '../../../system/port.js';
 import { MAX_PBUFFER_SIZE, PFD, WGL } from './constants.js';
 
 /**
@@ -115,15 +116,24 @@ const DWORD_FIELDS = Object.freeze(['dwLayerMask', 'dwVisibleMask', 'dwDamageMas
  * @returns {PixelFormat}
  */
 export function readPixelFormatDescriptor(guest, address){
-    return decodePixelFormat(guest.view(address, PIXELFORMATDESCRIPTOR.SIZE));
+    return formatFrom(guestFields(guest, address, PIXELFORMATDESCRIPTOR.SIZE));
 }
 
 /**
- * @param {Uint8Array} bytes  at least PIXELFORMATDESCRIPTOR.SIZE of them
+ * @typedef {Uint8Array | import('../../../system/port.js').GuestFields} PixelFormatInput
+ */
+
+/**
+ * @param {PixelFormatInput} bytes
  * @returns {PixelFormat}
  */
 export function decodePixelFormat(bytes){
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return formatFrom(bytes instanceof Uint8Array
+        ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) : bytes);
+}
+
+/** @param {import('../../../system/port.js').GuestFields} view @returns {PixelFormat} */
+function formatFrom(view){
     /** @type {any} */
     const format = {
         nSize: view.getUint16(PIXELFORMATDESCRIPTOR.nSize, true),
@@ -131,7 +141,7 @@ export function decodePixelFormat(bytes){
         dwFlags: view.getUint32(PIXELFORMATDESCRIPTOR.dwFlags, true) >>> 0,
     };
     BYTE_FIELDS.forEach((name, index)=>{
-        format[name] = bytes[PIXELFORMATDESCRIPTOR.iPixelType + index];
+        format[name] = view.getUint8(PIXELFORMATDESCRIPTOR.iPixelType + index);
     });
     DWORD_FIELDS.forEach((name, index)=>{
         format[name] = view.getUint32(PIXELFORMATDESCRIPTOR.dwLayerMask + index * 4, true) >>> 0;

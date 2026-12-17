@@ -15,14 +15,16 @@
  * is answered at once unless the played side has more than `framesAhead`
  * presents still to finish, and then when it has caught up -- the bound on
  * how far behind the program the pictures are. A promise parks the program's
- * thread, never the sender's: the ring never waits for room on this side.
+ * thread, never the sender's; only a ring with no room holds the sender's
+ * thread, reading what comes back meanwhile, until the played side frees some.
  *
  * Sender to receiver:  a batch, as `wire.js` writes it (`KIND.BATCH`), with
  *                      the time it was sent on the clock both threads read;
  *                      a mark (`KIND.MARK`, `grew`): the guest's memory grew,
  *                      its longer view sent by message, which the receiver
  *                      waits for before it reads on
- * Receiver to sender, each a value (`KIND.VALUE`):
+ * Receiver to sender: a guest address and read-back bytes (`KIND.WRITE_BACK`),
+ *                     or a value (`KIND.VALUE`):
  *                      { type: 'answer', serial, answer, outs, counts? }
  *                      { type: 'fenced', serial }      every record before a FENCE played
  *                      { type: 'blockCompression', took }  what the played device took of
@@ -40,14 +42,19 @@
  *                                                      went (`WorkerPhases`), and how far the
  *                                                      GPU ran behind its presents
  *                                                      (`FrameLatencyState`)
+ *                      { type: 'place', request, address, length, worker }
+ *                                                      asks for a synchronous RAM store
+ *                      { type: 'written' }            the store ended
  *                      { type: 'wrote', writes }       guest memory the played side wrote later:
  *                                                      the bytes, or where it wrote shared memory
  *                      { type: 'divergence', api, detail, severity? }
  *                      { type: 'failed', message }     a call could not be played
  */
 
-import { OP, WAIT, createReader, createSite } from './wire.js';
+import { timerAt } from '@bottlify/cellar/advanced';
+import { OP, WAIT, createReader, createSite, readWriteBack } from './wire.js';
 import { createLender } from './lending.js';
+import { grantWrites, requestWrites } from './read-back.js';
 import { KIND, openRingIn, openRingOut } from './ring.js';
 
 /** What a value said back is written with: nothing in it is a device's object. */
@@ -65,8 +72,7 @@ export const SAID_STRINGS = 1024;
  * A root's two rings (`ring.js`): its calls to the played side, and what that
  * side says back.
  *
- * @typedef {{ calls: import('@bottlify/cellar').RingMemory,
- *     replies: import('@bottlify/cellar').RingMemory }} RootRings
+ * @typedef {import('./ring.js').RootRings} RootRings
  */
 
 /** How many calls go between two readings of the clock for a batch the turn has kept too long. */
@@ -117,20 +123,22 @@ const FENCE_MS = 10_000;
  */
 
 /**
- * A value as it can cross: the device's objects and functions left out, its
- * bytes copied.
+ * A value for immediate posting, without device objects or functions.
+ * The writer consumes byte views synchronously, including any suffix queued
+ * when the ring fills. Only the receiver that outlives a record needs to
+ * take ownership of its contents.
  *
  * @param {any} value @param {number} [depth]
  * @returns {any}
  */
-export function crossable(value, depth = 0){
+function crossable(value, depth = 0){
     if (value === null || value === undefined || typeof value !== 'object')
     {
         return typeof value === 'function' ? undefined : value;
     }
     if (ArrayBuffer.isView(value))
     {
-        return /** @type {any} */ (value).slice();
+        return value;
     }
     if (value instanceof Promise || depth > 8)
     {
@@ -186,8 +194,10 @@ function ownViews(value){
 
 /**
  * @typedef {Object} SenderEvents
+ * @property {import('./read-back.js').OpenWrite} [openWrite]
+ * @property {(bytes: number) => void} [shared]  bytes committed directly in a write loan
  * @property {(address: number, bytes: Uint8Array) => void} [wrote]
- *     guest memory the played side wrote outside a call: a read-back's pixels
+ *     write read-back pixels before returning: the view belongs to the reply ring
  * @property {(address: number, length: number) => void} [adopted]
  *     the same, written by the played side into shared guest memory itself
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
@@ -213,12 +223,18 @@ function ownViews(value){
  * @param {Omit<Parameters<typeof createLender>[0], 'lost'> | null} [options.lending]
  *     where the played side reads guest memory in place: the lender's options
  *     (`lending.js`), its losses said as the sender's
+ * @param {() => void} [options.whileFull]  what this thread serves while the ring of calls
+ *     has no room in a test driving both sides in one thread
+ * @param {import('./ring.js').GatherRun | null} [options.run]  the run's memory, where what
+ *     comes back in parts is gathered
  */
 export function createSender({ rings, serve = true, framesAhead = 2, later = queueMicrotask,
     on = {}, now = ()=>performance.now(), gapMs = 0, timer = (send, ms)=>setTimeout(send, ms),
-    lending = null })
+    lending = null, whileFull = undefined, run = null })
 {
-    const out = openRingOut(rings.calls);
+    const grants = rings.write && on.openWrite
+        ? grantWrites(rings.write, on.openWrite, n=>on.shared?.(n), run?.identity) : null;
+    const out = openRingOut(rings.calls, { identity: run?.identity, whileFull });
     const { writer } = out;
     /** The growth `number` marked after what was sent. @param {number} number */
     const mark = number=>out.mark(number);
@@ -315,15 +331,22 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     let asked = 0;
     let told = 0;
     /** Who waits for an answer to every ask made before they came. */
-    /** @type {{ until: number, resolve: () => void }[]} */
+    /** @type {{ until: number, resolve: () => void,
+     *     timer: ReturnType<typeof timerAt> | null }[]} */
     const listening = [];
+    /** @param {number} at */
+    const heard = at=>{
+        const entry = listening[at];
+        listening.splice(at, 1);
+        entry.timer?.clear();
+        entry.resolve();
+    };
     const hear = ()=>{
         for (let at = listening.length - 1; at >= 0; at--)
         {
-            if (failure || told >= listening[at].until)
+            if (ended || failure || told >= listening[at].until)
             {
-                listening[at].resolve();
-                listening.splice(at, 1);
+                heard(at);
             }
         }
     };
@@ -474,6 +497,15 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 }
                 on.presented?.(presented);
                 break;
+            case 'place':
+                if (!failure)
+                {
+                    grants?.grant(message.request, message.address, message.length, message.worker);
+                }
+                break;
+            case 'written':
+                grants?.finish();
+                break;
             case 'wrote':
                 for (const { address, bytes, length } of message.writes)
                 {
@@ -508,6 +540,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
      * @param {string} message
      */
     const stop = message=>{
+        if (!ended)
+        {
+            grants?.finish();
+        }
         failure ??= message;
         hear();
         on.failed?.(failure);
@@ -529,10 +565,23 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         {
             receive(replies.value(buffer, length, start));
         }
-    });
+        else if (kind === KIND.WRITE_BACK && !ended)
+        {
+            received.wrote = (received.wrote ?? 0) + 1;
+            if (on.wrote)
+            {
+                readWriteBack(buffer, start, length, on.wrote);
+            }
+        }
+    }, run);
     if (serve)
     {
-        back.serve().catch(e=>stop(`what it said back could not be read: ${e?.message ?? e}`));
+        back.serve().then(()=>{
+            if (!ended && !failure)
+            {
+                stop('the graphics worker closed its reply ring');
+            }
+        }, e=>stop(`what it said back could not be read: ${e?.message ?? e}`));
     }
 
     return {
@@ -670,15 +719,36 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
          * for this reads what the device said of that moment rather than
          * of the ask before -- the first of which has nothing to say.
          *
+         * @param {number} [deadline]  The report's absolute Cellar deadline.
          * @returns {Promise<void>}
          */
-        answered(){
-            if (failure || told >= asked)
+        answered(deadline = Infinity){
+            const until = asked;
+            if (ended || failure || told >= until)
             {
                 return Promise.resolve();
             }
             flush();
-            return new Promise(resolve=>listening.push({ until: asked, resolve }));
+            // The ring can deliver an answer while flush waits for room.
+            if (ended || failure || told >= until)
+            {
+                return Promise.resolve();
+            }
+            return new Promise(resolve=>{
+                /** @type {typeof listening[number]} */
+                const entry = { until, resolve, timer: null };
+                if (deadline !== Infinity)
+                {
+                    entry.timer = timerAt(deadline, ()=>{
+                        const at = listening.indexOf(entry);
+                        if (at >= 0)
+                        {
+                            heard(at);
+                        }
+                    });
+                }
+                listening.push(entry);
+            });
         },
 
         receive,
@@ -716,11 +786,17 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
         /** Ends both rings: the played side ends the root, and nothing more comes back. */
         close(){
+            if (ended)
+            {
+                return;
+            }
+            // Before the rings: the played side gives its places back once they close.
+            grants?.finish();
             ended = true;
-            // Before the rings: the played side gives the lending back once they close.
+            hear();
             lender?.close();
-            out.close();
             back.close();
+            out.close();
         },
 
         /** Whether both rings are closed, by either side. */
@@ -731,11 +807,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
         /**
          * The batches sent so far, their bytes, what publishing them cost
-         * this thread; the buffers the writer made and the batches that
-         * outgrew their buffer or their room (`made`, `grown`, `copied`,
-         * `spilled`: `createWriter`); and the ring's paths (`openRingOut`).
+         * this thread, and the ring's records, parts and waits for room (`openRingOut`).
          */
-        sent: ()=>({ ...sent, ...writer.figures(), ...out.figures() }),
+        sent: ()=>({ ...sent, ...out.figures() }),
 
         /** What the played side said back so far, by type. */
         received: ()=>({ ...received }),
@@ -908,13 +982,19 @@ export { shared as sharedNow };
  * @param {() => any} [options.gpuMemory]  what the worker's device holds (`ledger.js`)
  * @param {() => { frames: number, toQueueMs: number, gpuMs: number }} [options.times]
  *     the finished frames' time so far (`latency.js`), sent with every present
+ * @param {(() => void) | null} [options.whileFull]  what this thread serves while the ring
+ *     back has no room: nothing on the graphics thread, whose sender reads it on its own; a
+ *     test driving both sides in one thread reads it there
+ * @param {import('./ring.js').GatherRun | null} [options.run]  the run's memory, where a
+ *     batch that came in parts is gathered
  */
 export function createReceiver({ played, rings, serve = true, seen = ()=>{}, marked = ()=>true,
-    latency, gpuMemory, times })
+    latency, gpuMemory, times, whileFull = null, run = null })
 {
     let presented = 0;
-    /** What this side says goes back through the root's ring, in place where it fits. */
-    const say = openRingOut(rings.replies, { strings: SAID_STRINGS });
+    /** What this side says goes back through the root's ring, built in place. */
+    const say = openRingOut(rings.replies, { identity: run?.identity, strings: SAID_STRINGS,
+        replies: run, whileFull });
     /**
      * Each kind of message's place on the wire: one with the keys it had the
      * time before goes as its shape's number and its values (`Site`).
@@ -924,6 +1004,11 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
     const sites = new Map();
     /** @param {any} message */
     const post = message=>{
+        // The root ended: what it would say has no one to hear it.
+        if (say.closed())
+        {
+            return;
+        }
         const kind = String(message?.type);
         let site = sites.get(kind);
         if (!site)
@@ -934,6 +1019,10 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         say.writer.value(message, NO_REF, 0, site);
         say.publish(KIND.VALUE, shared());
     };
+    const direct = rings.write ? requestWrites(rings.write, (request, address, length)=>{
+        post({ type: 'place', request, address, length, worker: run?.identity?.id ?? 0 });
+        return !say.deferred();
+    }, ()=>post({ type: 'written' })) : null;
     /** @type {WorkerPhases} */
     const phases = { 'batch-read': { count: 0, ms: 0, selfMs: 0 },
         'batch-sweep': { count: 0, ms: 0 } };
@@ -989,7 +1078,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
 
     /**
      * Plays a batch: the `length` bytes at `start` of the buffer -- the
-     * ring's, or a long batch's own -- sent at `sentAt`. `give` is told once
+     * ring's, or a borrowed gather range -- sent at `sentAt`. `give` is told once
      * nothing played from it views its bytes any longer; answers whether
      * that was before this returned.
      *
@@ -1017,7 +1106,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
                 }
                 // A call the caller waits for may be answered later, filling
                 // its arguments then: they must outlive the batch's bytes.
-                if (call.wait !== WAIT.NONE && call.a && buffer === rings.calls.data.buffer)
+                if (call.wait !== WAIT.NONE && call.a)
                 {
                     ownViews(call.a);
                 }
@@ -1081,7 +1170,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         });
         taking = false;
         return now;
-    });
+    }, run);
     const serving = serve ? calls.serve() : Promise.resolve();
 
     let countsDue = false;
@@ -1112,6 +1201,22 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
          */
         post,
 
+        /**
+         * Send pixels before the reply releases the waiting program.
+         * @param {number} address @param {Uint8Array} bytes
+         */
+        writeBack(address, bytes){
+            if (say.closed() || direct?.(address, bytes))
+            {
+                return;
+            }
+            if (!say.closed())
+            {
+                say.writer.writeBack(address, bytes);
+                say.publish(KIND.WRITE_BACK, shared());
+            }
+        },
+
         /** Reads on after a mark `marked` held the reading at. */
         resume: ()=>calls.resume(),
 
@@ -1120,14 +1225,36 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
 
         /** Whether a batch sent is not played yet, or held by an answer still to come. */
         unread: ()=>calls.unread(),
+        released: calls.released,
+
+        /** Finish the batches published before the run paused, including deferred presents. */
+        async playedThrough(){
+            for (;;)
+            {
+                calls.drain();
+                const pending = calls.released();
+                if (!pending)
+                {
+                    return presents;
+                }
+                await pending;
+            }
+        },
 
         /** Settles once the root's ring of calls is closed and read to its end. */
         served: ()=>serving,
 
-        /** Ends both rings. */
-        close(){
-            calls.close();
-            say.close();
+        /** Ends both rings. @param {() => void} [returned] */
+        close(returned){
+            let sides = 2;
+            const released = ()=>{
+                if (!--sides)
+                {
+                    returned?.();
+                }
+            };
+            say.close(released);
+            calls.close(released);
         },
 
         /** Whether the ring of calls is closed, by either side: nothing more comes. */

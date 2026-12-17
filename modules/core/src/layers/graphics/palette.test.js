@@ -95,6 +95,10 @@ async function assemble(){
                     readU32: (/** @type {number} */ address)=>view.getUint32(address, true),
                 });
             }
+            if (name === 'kernel')
+            {
+                return { pumpMemory: ()=>0 };
+            }
             if (name === 'log')
             {
                 return log;

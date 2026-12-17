@@ -37,7 +37,7 @@ export function uploadable(view){
     }
     if (staging.byteLength < view.byteLength)
     {
-        // Not shared: what a queue is handed must not be.
+        // The queue requires fixed capacity even for a fixed-size view (A299).
         staging = /** @type {ArrayBuffer} */ (ownedBuffer(STAGING,
             Math.max(view.byteLength, staging.byteLength * 2)));
     }

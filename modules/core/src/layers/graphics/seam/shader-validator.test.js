@@ -5,6 +5,7 @@
  */
 
 import { test } from 'node:test';
+import { portOver } from '../../memory/pointers.fixture.js';
 import assert from 'node:assert/strict';
 import { VALIDATOR_MESSAGE, createShaderValidator } from './shader-validator.js';
 
@@ -13,7 +14,7 @@ const E_FAIL = 0x80004005 | 0;
 const CALLBACK = 0x7000;
 const CONTEXT = 0x7100;
 const FILE = 0x7200;
-const TOKENS = 0x1000;
+const TOKENS = 0xfff;
 
 /** A validator over flat memory, its callbacks recorded as Windows' arguments. */
 function harness(){
@@ -24,10 +25,12 @@ function harness(){
     const memory = {
         /** @param {number} at @param {Uint8Array} data */
         writeMemory: (at, data)=>bytes.set(data, at),
-        guest: {
-            /** @param {number} at @param {number} length */
-            view: (at, length)=>bytes.subarray(at, at + length),
-        },
+        guest: portOver(bytes, {
+            window(at, n){
+                assert.ok((at & 0xfff) + n <= 0x1000);
+                return bytes.subarray(at, at + n);
+            },
+        }),
     };
     const validator = createShaderValidator({
         memory,

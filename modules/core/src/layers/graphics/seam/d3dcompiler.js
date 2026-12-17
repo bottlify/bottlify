@@ -4,6 +4,10 @@
  * See LICENSE for details
  */
 
+import { checkedSpan } from '../../../system/byte-source.js';
+
+/** @typedef {import('../../../system/byte-source.js').ByteSource} Source */
+
 /**
  * D3DCompiler_43.dll and D3DCOMPILER_47.dll, and the compiles of D3D10.dll: HLSL to a
  * Direct3D 10 or 11 shader (`graphics/d3dcompiler`), to a Direct3D 9 one for the model 2 and 3
@@ -23,10 +27,11 @@ import { compileShader } from '../../win32/d3dx9/hlsl-compile.js';
 import { profileOf } from '../../win32/d3dx9/hlsl-ir.js';
 import { preprocessTracked } from '../../win32/d3dx9/preprocess.js';
 import { withLineMarkers } from '../../win32/d3dx9/hlsl-compile.js';
-import { parseDxbc } from '../d3d10/dxbc.js';
+import { readDxbc } from '../d3d10/dxbc.js';
 import { D3DERR_INVALIDCALL } from '../d3d10/reflection.js';
 import { E_FAIL, E_INVALIDARG, E_NOTIMPL, S_OK } from '../d3d10/constants.js';
 import { wholeAddress } from '../../../system/address.js';
+import { latin1At } from '../internal/guest-text.js';
 
 /** D3D_BLOB_PART: the chunks each part is, and whether it comes as a container. */
 const PARTS = /** @type {Record<number, { chunks: string[], container: boolean }>} */ ({
@@ -65,16 +70,16 @@ const HEADER = 32;
  * @property {{ readU32: (at: number) => number, writeU32: (at: number, v: number) => void }} fields
  * @property {{ readMemory: (at: number, n: number) => Uint8Array,
  *     writeMemory: (at: number, b: Uint8Array) => void,
- *     guest: { view: (at: number, n: number) => Uint8Array } }} memory  `guest` the port
+ *     guest: import('../../../system/port.js').Port }} memory
  * @property {((size: number) => number) | undefined} allocate
  * @property {((at: number) => void) | undefined} free
  * @property {(detail: string) => void} report
- * @property {(out: number, bytes: Uint8Array | null, missing: number) => number} blobInto
+ * @property {(out: number, bytes: Source | null, missing: number) => number} blobInto
  * @property {(address: number) => string} readCString
  * @property {((call: { entry: number, args: number[], thread?: any }) => Promise<number>)
  *     | undefined} callGuest
  * @property {(() => any) | undefined} currentThread
- * @property {(bytes: Uint8Array, riid: number, out: number) => number} reflect
+ * @property {(bytes: Source, riid: number, out: number) => number} reflect
  */
 
 /**
@@ -83,15 +88,6 @@ const HEADER = 32;
 export function createCompilerSeam(deps){
     const { fields, memory, report, blobInto, readCString } = deps;
 
-    /** @param {Uint8Array} bytes */
-    const latin1 = bytes=>{
-        let text = '';
-        for (let i = 0; i < bytes.length; i += 0x4000)
-        {
-            text += String.fromCharCode(...bytes.subarray(i, i + 0x4000));
-        }
-        return text;
-    };
     /** @param {string} text */
     const encode = text=>Uint8Array.from([...text].map(c=>c.charCodeAt(0) & 0xff).concat(0));
 
@@ -171,7 +167,7 @@ export function createCompilerSeam(deps){
                     return null;
                 }
                 open.push({ name, data });
-                return latin1(memory.guest.view(data, fields.readU32(dataOut + 4)));
+                return latin1At(memory.guest, data, fields.readU32(dataOut + 4));
             }
             finally
             {
@@ -209,7 +205,7 @@ export function createCompilerSeam(deps){
      * @param {number} data @param {number} size
      */
     const sourceOf = (data, size)=>{
-        let text = latin1(memory.guest.view(wholeAddress(data), size >>> 0));
+        let text = latin1At(memory.guest, wholeAddress(data), size >>> 0);
         const nul = text.indexOf('\u0000');
         if (nul >= 0)
         {
@@ -286,7 +282,7 @@ export function createCompilerSeam(deps){
      *
      * @param {number} data @param {number} size
      * @returns {{ hr: number }
- *     | { bytes: Uint8Array, container: NonNullable<ReturnType<typeof parseDxbc>> }}
+ *     | { container: NonNullable<ReturnType<typeof readDxbc>> }}
      */
     const containerAt = (data, size)=>{
         if ((data >>> 0) === 0 || (size >>> 0) < HEADER)
@@ -294,14 +290,14 @@ export function createCompilerSeam(deps){
             return { hr: D3DERR_INVALIDCALL };
         }
         // Read where it lies: every caller repacks or copies out before anything else runs.
-        const bytes = memory.guest.view(wholeAddress(data), size >>> 0);
-        const container = parseDxbc(bytes);
-        return container ? { bytes, container } : { hr: E_FAIL };
+        const bytes = checkedSpan(memory.guest, wholeAddress(data), size >>> 0);
+        const container = readDxbc(bytes, false);
+        return container ? { container } : { hr: E_FAIL };
     };
 
     /**
      * A container of some of another's chunks, in their order there.
-     * @param {NonNullable<ReturnType<typeof parseDxbc>>} container
+     * @param {NonNullable<ReturnType<typeof readDxbc>>} container
      * @param {(name: string) => boolean} keep
      */
     const repacked = (container, keep)=>writeContainer([...container.chunks.entries()]
@@ -413,7 +409,7 @@ export function createCompilerSeam(deps){
                 }
                 return blobInto(out, which.container
                     ? repacked(container, name=>which.chunks.includes(name))
-                    : /** @type {Uint8Array} */ (container.chunks.get(which.chunks[0])).slice(),
+                    : container.chunks.get(which.chunks[0]) ?? null,
                 E_FAIL);
             },
         },
@@ -455,7 +451,8 @@ export function createCompilerSeam(deps){
                 {
                     return 0x80070057 | 0;
                 }
-                return deps.reflect(memory.guest.view(wholeAddress(data), size >>> 0), riid, out);
+                const input = checkedSpan(memory.guest, wholeAddress(data), size >>> 0);
+                return deps.reflect(input, riid, out);
             },
         },
     };

@@ -40,6 +40,7 @@ import { createHash } from 'node:crypto';
 import { playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { createReceiver, createSender } from './channel.js';
 import { carriedTo } from './ring-fixtures.js';
+import { callFields } from './wire.fixture.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { sharedGuest } from './lending.fixture.js';
 import { whileWaiting } from '@bottlify/cellar';
@@ -280,7 +281,7 @@ async function rig(version, way, caps = {}){
         // Every call the played device is given, as it is given it.
         const play = played.play;
         played.play = (/** @type {any} */ call)=>{
-            given.push(JSON.stringify(plain(call)));
+            given.push(JSON.stringify(plain(callFields(call))));
             return play(call);
         };
         if (way.startsWith('held'))
@@ -318,8 +319,8 @@ async function rig(version, way, caps = {}){
         {
             const bytes = way.endsWith('small') ? SMALL_RING_BYTES
                 : RING_BYTES;
-            const rings = { calls: createRingMemory({ capacity: bytes.calls }),
-                replies: createRingMemory({ capacity: bytes.replies }) };
+            const rings = { calls: createRingMemory({ capacity: bytes.calls, align: 8 }),
+                replies: createRingMemory({ capacity: bytes.replies, align: 8 }) };
             const sender = createSender({
                 rings,
                 now: ()=>0,
@@ -338,8 +339,7 @@ async function rig(version, way, caps = {}){
             settle = async()=>{
                 sender.flush();
                 await turns(12);
-                for (let round = 0; round < 256 && ((sender.sent().waiting ?? 0) > 0
-                    || receiver.unread()); round++)
+                for (let round = 0; round < 256 && receiver.unread(); round++)
                 {
                     await turns(2);
                 }
@@ -3636,16 +3636,15 @@ test('seeded random Direct3D 9 programs give the played device the same through 
     }
 });
 
-test('the rings carry addresses, not bytes: every record of every scenario above was built in'
-    + ' place, none outgrew its room, not even in a ring of 32 KiB', ()=>{
+test('the rings carry addresses, not bytes: every record of every scenario above went whole'
+    + ' in one record, none waited for room, not even in a ring of 32 KiB', ()=>{
     // Summed over every run of the tests above in this file: run alone, this
     // one has nothing to look at and says so.
     for (const way of ['ring', 'ring, small'])
     {
         const paths = ringPaths.get(way);
         assert.ok(paths && paths.records > 0, `${way}: the ways through the rings ran before this`);
-        assert.equal(paths.inPlace, paths.records, `${way}: every record built in place`);
-        assert.equal(paths.spilled + paths.parts + paths.waited + paths.waiting, 0,
-            `${way}: none spilled, went as parts or waited for room`);
+        assert.equal(paths.parts + paths.waited, 0,
+            `${way}: none went as parts or waited for room`);
     }
 });

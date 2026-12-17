@@ -4,6 +4,11 @@
  * See LICENSE for details
  */
 
+import { PrivateInput } from '../d3d10/com.js';
+import { checkedSpan } from '../../../system/byte-source.js';
+
+/** @typedef {import('../../../system/byte-source.js').ByteSource} Source */
+
 /**
  * Direct3D 10 and DXGI, between a guest call and the objects in `d3d10/`.
  *
@@ -26,6 +31,7 @@
  *   block back before the object is told. The block lives as long as the map.
  */
 
+import { GuestSpan } from '../internal/guest-span.js';
 import { describe as describeSlots } from './vtables.js';
 import { compiledAt } from './block.js';
 import { createDeviceRing } from './d3d10-ring.js';
@@ -72,7 +78,7 @@ import {
 import { STATE_BLOCK_MASK_SIZE, createStateBlock, stateBlockMask } from '../d3d10/stateblock.js';
 import { createCompilerSeam } from './d3dcompiler.js';
 import { wholeAddress } from '../../../system/address.js';
-import { readToTerminator } from '../../win32/common/scan-windows.js';
+import { labelAt } from '../internal/guest-text.js';
 
 /**
  * A method here may answer nothing: the setters of this API are `void`, and
@@ -799,14 +805,6 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
 {
     const setEvent = events?.set;
     const fields = createFields(memory);
-    /**
-     * Guest bytes in place where the memory has a window, for a caller that
-     * copies them at once (an unmap or a DC let go of writes them into the
-     * resource's own bytes): a copy first would be a second one.
-     *
-     * @param {number} address @param {number} length @returns {Uint8Array}
-     */
-    const windowOf = (address, length)=>memory.guest.view(address, length);
     const long = pointerSize === 8;
     if (memory.guest.pointerSize !== pointerSize)
     {
@@ -1104,8 +1102,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /** @param {any} object @param {number[]} args */
     const setPrivateData = (object, [guid, size, data])=>object.SetPrivateData(
         readGuid(memory.guest, guid), size >>> 0,
-        // A copy: the object keeps its private data after the program's buffer goes.
-        (data >>> 0) === 0 ? null : memory.readMemory(wholeAddress(data), size >>> 0));
+        wholeAddress(data) === 0 ? null : new PrivateInput(memory.guest,
+            wholeAddress(data), size >>> 0, memory.run ?? memory.guest.run));
 
     /** @param {any} object @param {number[]} args */
     const setPrivateDataInterface = (object, [guid, pointer])=>object.SetPrivateDataInterface(
@@ -2272,7 +2270,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         const block = mappings.get(resource)?.get(subresource);
         if (block)
         {
-            block.data.set(windowOf(block.address, block.data.length));
+            memory.guest.snapshot(block.address, block.data.length, block.data);
             mappings.get(resource)?.delete(subresource);
             free?.(block.address);
         }
@@ -2501,7 +2499,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 return DXGI_ERROR_INVALID_CALL;
             }
             contexts.delete(texture);
-            held.data.set(windowOf(held.address, held.data.length));
+            memory.guest.snapshot(held.address, held.data.length, held.data);
             gdi.deleteSurfaceDc(held.handle);
             free?.(held.address);
             return texture.CloseDC();
@@ -2949,7 +2947,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     entry.SysMemSlicePitch);
             data.push({
                 // Read in place: the device takes it into its own bytes before returning.
-                pSysMem: entry.pSysMem === 0 ? null : memory.guest.view(entry.pSysMem, bytes),
+                pSysMem: entry.pSysMem === 0 ? null
+                    : new GuestSpan(memory.guest, entry.pSysMem, bytes),
                 SysMemPitch: entry.SysMemPitch,
                 SysMemSlicePitch: entry.SysMemSlicePitch,
             });
@@ -3035,8 +3034,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     };
 
     /** A name, at most 256 bytes of it, one character a byte. @param {number} address */
-    const guestName = address=>String.fromCharCode(
-        ...readToTerminator(memory.guest, wholeAddress(address), 1, 256).bytes);
+    const guestName = address=>labelAt(memory.guest, wholeAddress(address), 256, 'latin1');
 
     /** @param {number} address @returns {any} */
     const readBlendDesc = address=>{
@@ -3352,7 +3350,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             const held = {};
             const bytes = (bytecode >>> 0) === 0
                 ? null
-                : memory.guest.view(wholeAddress(bytecode), length >>> 0);
+                : checkedSpan(memory.guest, wholeAddress(bytecode), length >>> 0);
             const hr = device[method](bytes, held);
             if (hr !== S_OK)
             {
@@ -3643,7 +3641,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
              */
             UpdateSubresource: (device, [dst, subresource, boxAt, data, rowPitch, depthPitch])=>{
                 const resource = publisher.objectAt(dst);
-                if (!resource || (data >>> 0) === 0)
+                if (!resource || wholeAddress(data) === 0)
                 {
                     return;
                 }
@@ -3657,7 +3655,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 // The program's bytes where they lie: the device copies them at
                 // the call, as Direct3D does.
                 device.UpdateSubresource(resource, subresource >>> 0, box,
-                    memory.guest.view(data >>> 0, bytes), rowPitch >>> 0,
+                    new GuestSpan(memory.guest, wholeAddress(data), bytes), rowPitch >>> 0,
                     depthPitch >>> 0);
             },
             /** @param {any} device @param {number[]} args */
@@ -3737,8 +3735,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 /** @type {{ layout?: any }} */
                 const held = {};
                 const hr = device.CreateInputLayout(readInputElements(elements, count >>> 0),
-                    (bytecode >>> 0) === 0 ? null : memory.guest.view(wholeAddress(bytecode),
-                        length >>> 0),
+                    (bytecode >>> 0) === 0 ? null
+                        : checkedSpan(memory.guest, wholeAddress(bytecode), length >>> 0),
                     held);
                 if (hr !== S_OK)
                 {
@@ -3761,7 +3759,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 /** @type {{ shader?: any }} */
                 const held = {};
                 const hr = device.CreateGeometryShaderWithStreamOutput(
-                    (code >>> 0) === 0 ? null : memory.guest.view(wholeAddress(code), length >>> 0),
+                    (code >>> 0) === 0 ? null
+                        : checkedSpan(memory.guest, wholeAddress(code), length >>> 0),
                     readStreamOutput(declarationAt, count, false),
                     stride >>> 0 ? [stride >>> 0] : null, 0, held);
                 if (hr !== S_OK)
@@ -4123,11 +4122,32 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /** @param {string} detail */
     const report = detail=>divergence?.('d3d10', detail);
 
+    /** Transfer into the sole retained guest block. A failed transfer gives it back.
+     * @param {number} address @param {Source} bytes
+     */
+    const retainBytes = (address, bytes)=>{
+        try
+        {
+            if (bytes instanceof GuestSpan)
+            {
+                memory.guest.copy(address, bytes.address, bytes.length, true);
+            }
+            else
+            {
+                memory.writeMemory(address, bytes);
+            }
+        }
+        catch (e){
+            free?.(address);
+            throw e;
+        }
+    };
+
     /**
      * An ID3D10Blob holding these bytes in guest memory, which the program
      * reads and writes through its pointer.
      *
-     * @param {Uint8Array} bytes
+     * @param {Source} bytes
      * @returns {any} null when there is no memory to give
      */
     const makeBlob = bytes=>{
@@ -4136,7 +4156,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         {
             return null;
         }
-        memory.writeMemory(address, bytes);
+        retainBytes(address, bytes);
         return createBlob(address, bytes.length, ()=>free?.(address));
     };
 
@@ -4149,7 +4169,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
 
     /**
      * @param {number} out
-     * @param {Uint8Array | null} bytes
+     * @param {Source | null} bytes
      * @param {number} missing  What to answer when there are no bytes.
      */
     const blobInto = (out, bytes, missing)=>{
@@ -4171,7 +4191,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     const shaderBytes = (data, size)=>((data >>> 0) === 0 || (size >>> 0) === 0
         || (size >>> 0) > LARGEST_BLOB
         ? null
-        : memory.guest.view(wholeAddress(data), size >>> 0));
+        : checkedSpan(memory.guest, wholeAddress(data), size >>> 0));
 
     /**
      * Where each reflection's copy of its container sits: every name it hands
@@ -4625,7 +4645,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * D3DReflect: an ID3D11ShaderReflection of either version over a copy of the container,
      * or of Direct3D 10 when that is what was asked.
      *
-     * @param {Uint8Array} bytes @param {number} riid @param {number} out
+     * @param {Source} bytes @param {number} riid @param {number} out
      */
     const reflectInto = (bytes, riid, out)=>{
         const id = readGuid(memory.guest, riid);
@@ -4649,7 +4669,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             fields.writeU32(out, 0);
             return E_OUTOFMEMORY;
         }
-        memory.writeMemory(copy, bytes);
+        retainBytes(copy, bytes);
         const reflection = createShaderReflection(reflected, ()=>{
             for (const child of reflection.children())
             {
@@ -5002,11 +5022,10 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     fields.writeU32(out, 0);
                     return E_OUTOFMEMORY;
                 }
-                memory.guest.copy(copy, wholeAddress(data), bytes.length);
-                // The reflection keeps views of its container: of the copy, which
-                // lives as long as it does, not of the program's buffer.
-                const reflected = /** @type {NonNullable<ReturnType<typeof reflectShader>>} */ (
-                    reflectShader(memory.guest.view(copy, bytes.length)));
+                retainBytes(copy, bytes);
+                // The descriptor owns numeric offsets, names and statistics.
+                // Returned pointers resolve those offsets in the retained block.
+                const reflected = checked;
                 const reflection = createShaderReflection(reflected, ()=>{
                     for (const child of reflection.children())
                     {

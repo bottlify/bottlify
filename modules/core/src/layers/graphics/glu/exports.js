@@ -136,7 +136,7 @@ const LOCAL = 0xffff0000;
  * @typedef {Object} GluDeps
  * @property {{ readMemory: (address: number, length: number) => Uint8Array,
  *     writeMemory: (address: number, bytes: Uint8Array) => void,
- *     guest: { view: (address: number, length: number) => Uint8Array } }} memory
+ *     guest: import('../../../system/port.js').Port }} memory
  * @property {(name: string) => number} [exportAddress]  Where one of OPENGL32's
  *     exports is placed; 0 for one that is not (yet).
  * @property {<T>(body: (context: any) => T) => T | null} withContext  Runs `body`
@@ -161,26 +161,17 @@ export function createGlu(deps){
     /** Whether an address is the handlers' scratch: a 64-bit program's past 4 GiB is not. */
     const inLocal = (/** @type {number} */ address)=>address >= LOCAL
         && address < LOCAL + local.length;
-    /** The guest's memory, with the handlers' scratch at LOCAL. */
-    const routed = guestMemory({
-        // Both in place: the helpers read what they are handed before anything runs.
-        readMemory: (address, length)=>(inLocal(address)
-            ? local.subarray(address - LOCAL, address - LOCAL + length)
-            : memory.guest.view(address, length)),
-        writeMemory: (address, bytes)=>{
-            if (inLocal(address))
-            {
-                local.set(bytes, address - LOCAL);
-            }
-            else
-            {
-                memory.writeMemory(address, bytes);
-            }
-        },
-        // A 64-bit process's addresses past 4 GiB are whole, not cut as the i386 cuts.
-        pointerSize: deps.pointerSize,
-    });
     const view = new DataView(local.buffer);
+    // Matrix helpers use doubles or their raw words in LOCAL. Matrix inputs
+    // and results in guest memory go through the process's scalar accessors.
+    const { guest } = memory;
+    const routed = guestMemory({ guest: {
+        ...guest,
+        u32: at=>inLocal(at) ? view.getUint32(at - LOCAL, true) : guest.u32(at),
+        f64: at=>inLocal(at) ? view.getFloat64(at - LOCAL, true) : guest.f64(at),
+        setF64: (at, value)=>inLocal(at) ? view.setFloat64(at - LOCAL, value, true)
+            : guest.setF64(at, value),
+    } });
     /** @param {number} at @param {number} count */
     const localDoubles = (at, count)=>Float64Array.from({ length: count },
         (_, i)=>view.getFloat64(at - LOCAL + i * 8, true));
@@ -502,7 +493,7 @@ export function createGlu(deps){
     };
 
     const images = createImages(memory);
-    const guestHost = { readMemory: memory.readMemory, writeMemory: memory.writeMemory };
+    const guestHost = { guest };
     const nurbs = (/** @type {string} */ name)=>({
         argBytes: GLU_ARGUMENT_BYTES[name],
         lastError: false,

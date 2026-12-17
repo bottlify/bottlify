@@ -32,8 +32,8 @@ import { fpuSetupCode } from './fpu.js';
 import {
     D3DBOX, D3DDISPLAYMODE, D3DLIGHT7, D3DLOCKED_BOX, D3DLOCKED_BOX64, D3DLOCKED_RECT,
     D3DLOCKED_RECT64, lockRectInto, D3DPRESENT_PARAMETERS9, D3DPRESENT_PARAMETERS9_64,
-    POINT, RECT, createFields, createLightReader, dwordsAt, dwordsOf, floatsAt, intsAt, putLight,
-    putMaterial,
+    POINT, RECT, createFields, createLightReader, dwordsAt, floatsAt, intsAt, putLight,
+    putMaterial, transformInto,
 } from './structs.js';
 import {
     IDIRECT3DBASETEXTURE9_SLOTS, IDIRECT3DCUBETEXTURE9_SLOTS, IDIRECT3DDEVICE9_SLOTS,
@@ -64,6 +64,8 @@ import {
 } from '../d3d8/structs.js';
 import { D3DFMT_INDEX, D3DFMT, D3DPOOL, D3DRTYPE, PRIMARY_MONITOR } from '../d3d8/constants.js';
 import { vertexCountOf } from '../d3d8/render.js';
+import { drawArray } from '../internal/guest-records.js';
+import { GuestSpan } from '../internal/guest-span.js';
 import { createCursorTeller } from './cursor.js';
 import { ADAPTER_GUID, describeAdapter } from './adapter.js';
 import { capabilityWords } from '../d3d9/caps.js';
@@ -73,7 +75,6 @@ import { MAX_DECLARATION_LENGTH } from '../d3d9/declaration.js';
 import { andThen, createGuestSelection, createScreenState } from './d3d-common.js';
 import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
     from '../../win32/user32/display.js';
-import { scanWindows } from '../../win32/common/scan-windows.js';
 import { functionLength } from '../../win32/common/shader-tokens.js';
 import { createPresentQueue, createRaster, rasterStatus } from './raster.js';
 import { queryAs } from './guid.js';
@@ -602,18 +603,8 @@ export function createDirect3D9Seam(
         : fields.readStruct(pointer >>> 0, RECT));
 
     const { guest } = memory;
-    // An answer of several dwords is put together in the fields' own buffer
-    // and written as one block, not made into an array of its own first:
-    // asking a small array for its buffer moves it off the heap.
-    /**
-     * Bytes a drawing call reads straight out of the program's own arrays.
-     * Nothing is copied when the count comes out empty or the pointer is null.
-     *
-     * @param {number} pointer @param {number} length @returns {Uint8Array | null}
-     */
-    const readArray = (pointer, length)=>((pointer >>> 0) === 0 || !(length > 0)
-        ? null
-        : memory.guest.view(wholeAddress(pointer), length));
+    /** @param {number} pointer @param {number} length */
+    const readArray = (pointer, length)=>drawArray(guest, pointer, length);
 
     /** A colour in a material is four floats, and a material is four of those plus a power. */
     const readMaterial = (/** @type {number} */ pointer)=>{
@@ -643,20 +634,6 @@ export function createDirect3D9Seam(
         const { floats, dwords } = fields.staged(D3DLIGHT7.SIZE >>> 2);
         putLight(floats, dwords, light);
         fields.writeStaged(address, D3DLIGHT7.SIZE >>> 2);
-    };
-
-    /** @param {number} pointer */
-    const readGammaRamp = pointer=>{
-        // One array of the ramp's own, its channels parts of it: the device
-        // keeps copies of the channels, and the ramp is the caller's to keep.
-        const words = new Uint16Array(GAMMA_RAMP_ENTRIES * 3);
-        new Uint8Array(words.buffer).set(
-            (memory.windowMemory ?? memory.readMemory)(pointer, D3DGAMMARAMP.SIZE));
-        return {
-            red: words.subarray(0, GAMMA_RAMP_ENTRIES),
-            green: words.subarray(GAMMA_RAMP_ENTRIES, GAMMA_RAMP_ENTRIES * 2),
-            blue: words.subarray(GAMMA_RAMP_ENTRIES * 2),
-        };
     };
 
     /** @param {number} address @param {any} ramp */
@@ -723,38 +700,16 @@ export function createDirect3D9Seam(
     };
 
     /**
-     * A shader's tokens, read up to its end token. The stream carries no
-     * length, so it is walked an instruction at a time (`functionLength`) over
-     * windows read as the walk reaches them (`scanWindows`: none reaches past
-     * the region the tokens end in, which may be the last thing the program
-     * allocated).
+     * Follow instruction lengths on the port. The shader owns exactly the
+     * words ending at END, with no intermediate list or speculative window.
      *
      * @param {number} pointer
      * @returns {Uint32Array | null}
      */
     const readTokens = pointer=>{
-        /** @type {number[]} */
-        const tokens = [];
-        const windows = scanWindows({ view: memory.windowMemory ?? memory.readMemory },
-            pointer, 4);
-        /** @param {number} at */
-        const token = at=>{
-            while (at >= tokens.length)
-            {
-                const next = windows.next();
-                if (next.done)
-                {
-                    return undefined;
-                }
-                for (const word of dwordsOf(next.value, next.value.length >>> 2))
-                {
-                    tokens.push(word >>> 0);
-                }
-            }
-            return tokens[at];
-        };
-        const length = functionLength(token, MAX_SHADER_DWORDS);
-        return length === 0 ? null : Uint32Array.from(tokens.slice(0, length));
+        const start = wholeAddress(pointer);
+        const length = functionLength(at=>memory.guest.u32(start + at * 4), MAX_SHADER_DWORDS);
+        return length ? dwordsAt(memory.guest, start, length) : null;
     };
 
     /**
@@ -2089,7 +2044,8 @@ export function createDirect3D9Seam(
         SetGammaRamp: (device, [, , ramp])=>{
             if ((ramp >>> 0) !== 0)
             {
-                device.SetGammaRamp(readGammaRamp(ramp >>> 0));
+                device.SetGammaRamp(new GuestSpan(memory.guest, wholeAddress(ramp),
+                    D3DGAMMARAMP.SIZE));
             }
             return 0;
         },
@@ -2446,14 +2402,7 @@ export function createDirect3D9Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            /** @type {{ matrix?: Float32Array }} */
-            const held = {};
-            const hr = device.GetTransform(type >>> 0, held);
-            if (hr === D3D_OK && held.matrix)
-            {
-                fields.writeFloats(out >>> 0, held.matrix);
-            }
-            return hr;
+            return transformInto(memory.guest, wholeAddress(out), device, type >>> 0);
         },
 
         /** @param {any} device @param {number[]} args */
@@ -2749,7 +2698,7 @@ export function createDirect3D9Seam(
         SetPaletteEntries: (device, [number, entries])=>((entries >>> 0) === 0
             ? D3DERR_INVALIDCALL
             : device.SetPaletteEntries(number >>> 0,
-                memory.guest.view(wholeAddress(entries), PALETTE_BYTES))),
+                new GuestSpan(memory.guest, wholeAddress(entries), PALETTE_BYTES))),
         /** @param {any} device @param {number[]} args */
         GetPaletteEntries: (device, [number, out])=>{
             if ((out >>> 0) === 0)
@@ -3685,6 +3634,7 @@ export function createDirect3D9Seam(
                 allocate,
                 guest: memory.guest,
                 shared: memory.sharedMemory, placedRun: memory.placedRun,
+                pumpMemory: memory.pumpMemory,
                 device: held.device,
                 divergence,
                 phases,
@@ -3839,7 +3789,7 @@ export function createDirect3D9Seam(
     };
 
     /** Tells the taker the cursor the device holds, when it changed. */
-    const tellCursor = cursor ? createCursorTeller(cursor, memory.guest.view) : ()=>{};
+    const tellCursor = cursor ? createCursorTeller(cursor, memory.guest) : ()=>{};
 
     // A device made without FPU_PRESERVE sets the calling thread's x87 as
     // Direct3D does, in the guest, before the method's trap (`fpu.js`).

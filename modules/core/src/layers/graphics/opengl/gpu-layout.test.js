@@ -6,13 +6,15 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { GuestSpan } from '../internal/guest-span.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 import { GL } from './constants.js';
 import {
     ATTRIBUTE_NAMES, CANONICAL_LAYOUT, CANONICAL_STRIDE, expandIndices, expandMode,
-    instanceElements, packVertices, planLayout, scanIndices, topologyOf, vertexFormatOf,
-    vertexRange,
+    indexBounds, instanceElements, packVertices, planLayout, scanIndices, topologyOf,
+    vertexFormatOf, vertexRange,
 } from './gpu-layout.js';
-import { readElement } from './arrays.js';
+import { readElement, readIndex } from './arrays.js';
 
 /** @param {Partial<import('./arrays.js').ArrayPointer>} fields */
 const pointer = fields=>({ size: 3, type: GL.FLOAT, stride: 0, pointer: 0, buffer: 0, ...fields });
@@ -306,3 +308,34 @@ test('a divided array opens a slot of its own, and the vertex range follows the 
         assert.deepEqual(instanceElements({ buffer: 0, base: 8, stride: 4, divisor: 3 }, 4, 1),
             [4, 4, 4, 8], 'element floor(i / 3) after the base instance');
     });
+
+test('the model and kept draws scan guest indices without materializing a list', ()=>{
+    const memory = new Uint8Array(0x6000).map((_, i)=>i * 13 + 19);
+    const guest = portOver(memory);
+    guest.view = guest.snapshot = ()=>assert.fail('expected a frame walk');
+    const at = 4093;
+    for (const [type, width] of [[GL.UNSIGNED_BYTE, 1], [GL.UNSIGNED_SHORT, 2],
+        [GL.UNSIGNED_INT, 4]])
+    {
+        const count = 4139;
+        const source = new GuestSpan(guest, at, count * width);
+        const { min, max, format } = scanIndices(memory.subarray(at), type, count);
+        assert.deepEqual(indexBounds(source, type, count), { min, max, format });
+    }
+});
+
+test('CPU array reads accept a split double and a split index without a joined window', ()=>{
+    const memory = new Uint8Array(0x4000);
+    const raw = new DataView(memory.buffer);
+    raw.setFloat64(4093, -23.125, true);
+    raw.setFloat64(4101, 0.125, true);
+    raw.setUint32(8191, 0xfedcba98, true);
+    const guest = portOver(memory);
+    guest.contiguous = ()=>null;
+    guest.view = ()=>assert.fail('an element must not join frames');
+    /** @param {number} at @param {number} length */
+    const read = (at, length)=>new GuestSpan(guest, at, length);
+    const array = pointer({ size: 2, type: GL.DOUBLE, pointer: 4093 });
+    assert.deepEqual(readElement(read, array, 0, false), [-23.125, 0.125]);
+    assert.equal(readIndex(read, 8187, GL.UNSIGNED_INT, 1), 0xfedcba98);
+});

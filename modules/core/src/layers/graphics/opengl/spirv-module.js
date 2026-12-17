@@ -20,6 +20,8 @@
  *   instruction running past the end or of no words, a function not ended.
  */
 
+import { sourceFields } from '../internal/guest-span.js';
+
 /** The opcodes this reader and the lifter name (SPIR-V 1.0 section 3.32). */
 export const Op = Object.freeze({
     Nop: 0, Undef: 1, SourceContinued: 2, Source: 3, SourceExtension: 4, Name: 5,
@@ -191,7 +193,7 @@ function literalString(words, at){
 /**
  * The module in `bytes`, or why it is none.
  *
- * @param {Uint8Array} bytes
+ * @param {import('../internal/guest-span.js').ByteSource} bytes
  * @returns {{ module: SpirvModule } | { error: string }}
  */
 export function readSpirv(bytes){
@@ -199,20 +201,18 @@ export function readSpirv(bytes){
     {
         return { error: 'a SPIR-V module is whole words, five of them its header at least' };
     }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const little = view.getUint32(0, true) === SPIRV_MAGIC;
-    if (!little && view.getUint32(0, false) !== SPIRV_MAGIC)
+    const view = sourceFields(bytes);
+    const magic = view.getUint32(0, true);
+    const little = magic === SPIRV_MAGIC;
+    if (!little && magic !== 0x03022307)
     {
         return { error: 'the binary does not start with SPIR-V\'s magic number' };
     }
-    const words = new Uint32Array(bytes.length / 4);
-    for (let k = 0; k < words.length; k++)
-    {
-        words[k] = view.getUint32(k * 4, little);
-    }
+    const words = bytes.length / 4;
     /** @type {SpirvModule} */
     const module = {
-        version: words[1], bound: words[3], capabilities: [], extensions: [],
+        version: view.getUint32(4, little), bound: view.getUint32(12, little),
+        capabilities: [], extensions: [],
         imports: new Map(), entryPoints: [], modes: new Map(), names: new Map(),
         decorations: new Map(), memberDecorations: new Map(), globals: new Map(), order: [],
         functions: [],
@@ -223,23 +223,29 @@ export function readSpirv(bytes){
     let block = null;
     /** @type {Map<number, Map<number, number[]>>} a decoration group's decorations */
     const groups = new Map();
-    for (let at = 5; at < words.length;)
+    for (let at = 5; at < words;)
     {
-        const count = words[at] >>> 16;
-        const op = words[at] & 0xffff;
-        if (count === 0 || at + count > words.length)
+        const first = view.getUint32(at * 4, little);
+        const count = first >>> 16;
+        const op = first & 0xffff;
+        if (count === 0 || at + count > words)
         {
             return { error: `an instruction at word ${at} runs past the module's end` };
         }
-        const all = words.subarray(at, at + count);
-        at += count;
-        let k = 1;
-        const type = !RESULT_ONLY.has(op) && !NO_RESULT.has(op) ? all[k++] ?? 0 : 0;
-        const id = !NO_RESULT.has(op) ? all[k++] ?? 0 : 0;
+        const end = at + count;
+        at++;
+        const type = !RESULT_ONLY.has(op) && !NO_RESULT.has(op) && at < end
+            ? view.getUint32(at++ * 4, little) : 0;
+        const id = !NO_RESULT.has(op) && at < end
+            ? view.getUint32(at++ * 4, little) : 0;
+        /** @type {number[]} */
+        const o = [];
+        while (at < end)
+        {
+            o.push(view.getUint32(at++ * 4, little));
+        }
         /** @type {Instruction} */
-        // One array per instruction, so its readers slice and map it as they need.
-        const instruction = { op, type, id, operands: Array.from(all.subarray(k)) };
-        const o = instruction.operands;
+        const instruction = { op, type, id, operands: o };
         switch (op)
         {
             case Op.Capability:

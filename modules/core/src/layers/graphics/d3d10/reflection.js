@@ -4,6 +4,10 @@
  * See LICENSE for details
  */
 
+import { GuestSpan, byteOf, putBytes } from '../../../system/byte-source.js';
+
+/** @typedef {import('../../../system/byte-source.js').ByteSource} Source */
+
 /**
  * What a compiled shader says about itself: `D3D10ReflectShader`, the
  * signature-blob exports and `ID3D10Blob`.
@@ -24,7 +28,7 @@
  */
 
 import { attachCom } from './com.js';
-import { parseDxbc } from './dxbc.js';
+import { cString, dwordIn as readWord, readDxbc } from './dxbc.js';
 import { E_FAIL, E_INVALIDARG, IID, S_OK } from './constants.js';
 import { OPCODE, decodeSm4 } from './sm4.js';
 
@@ -163,48 +167,37 @@ export const SHADER_TYPE_DESC_FIELDS = Object.freeze([
 /**
  * A dword of a shader's bytes the host holds, not guest memory.
  *
- * @param {Uint8Array} bytes @param {number} at
+ * @param {Source} bytes @param {number} at
  */
 function dwordIn(bytes, at){
-    return at + 4 > bytes.length
-        ? 0
-        : (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24)) >>> 0;
+    return at + 4 > bytes.length ? 0 : readWord(bytes, at);
 }
 
 /**
  * A word of a shader's bytes the host holds, not guest memory.
  *
- * @param {Uint8Array} bytes @param {number} at
+ * @param {Source} bytes @param {number} at
  */
 function wordIn(bytes, at){
-    return at + 2 > bytes.length ? 0 : bytes[at] | (bytes[at + 1] << 8);
-}
-
-/** @param {Uint8Array} bytes @param {number} at @returns {string} up to the NUL */
-function cString(bytes, at){
-    let end = at;
-    while (end < bytes.length && bytes[end] !== 0)
-    {
-        end++;
-    }
-    return String.fromCharCode(...bytes.subarray(at, end));
+    return at + 2 > bytes.length ? 0 : byteOf(bytes, at) | (byteOf(bytes, at + 1) << 8);
 }
 
 /**
  * Where a chunk's data starts in the container it was cut from.
  *
- * @param {Uint8Array} container
- * @param {Uint8Array} chunk  A view `parseDxbc` made of the same bytes.
+ * @param {Source} container
+ * @param {Source} chunk  A view `readDxbc` made of the same bytes.
  */
 function offsetIn(container, chunk){
-    return chunk.byteOffset - container.byteOffset;
+    const at = chunk instanceof GuestSpan ? chunk.address : chunk.byteOffset;
+    return at - (container instanceof GuestSpan ? container.address : container.byteOffset);
 }
 
 /**
  * A signature's elements with where each name sits in the container.
  *
- * @param {Uint8Array} bytes
- * @param {Uint8Array | undefined} chunk
+ * @param {Source} bytes
+ * @param {Source | undefined} chunk
  * @param {import('./dxbc.js').SignatureElement[]} elements
  * @returns {ReflectedParameter[]}
  */
@@ -229,7 +222,7 @@ const RD11 = 0x31314452;
  * its own after the first; the fields read here lead either way. A header
  * claiming entries shorter than those fields is not believed.
  *
- * @param {Uint8Array} chunk
+ * @param {Source} chunk
  */
 function entrySizes(chunk){
     const sizes = { variable: 24, type: 16, member: 12 };
@@ -247,7 +240,7 @@ function entrySizes(chunk){
  * leading `used` bytes inside the chunk. An offset of zero is the header's,
  * so it lays out nothing.
  *
- * @param {Uint8Array} chunk
+ * @param {Source} chunk
  * @param {number} at
  * @param {number} count
  * @param {number} size
@@ -266,7 +259,7 @@ function entriesIn(chunk, at, count, size, used){
  * once however many entries name it, so a structure that names itself
  * through a damaged chunk ends rather than recursing.
  *
- * @param {Uint8Array} chunk
+ * @param {Source} chunk
  * @param {number} base        Where the chunk starts in the container.
  * @param {number} at          The first variable, or zero for none laid out.
  * @param {number} count
@@ -334,8 +327,8 @@ function readVariables(chunk, base, at, count){
  * and the strings they name, all offsets counted from the start of the
  * chunk.
  *
- * @param {Uint8Array} bytes
- * @param {Uint8Array} chunk
+ * @param {Source} bytes
+ * @param {Source} chunk
  */
 function readDefinitions(bytes, chunk){
     const base = offsetIn(bytes, chunk);
@@ -410,17 +403,17 @@ function geometryOutput(program){
 }
 
 /**
- * @param {Uint8Array} bytes  A DXBC container.
+ * @param {Source} bytes  A DXBC container.
  * @returns {ShaderReflection | null} null when the bytes are not a container
  */
 export function reflectShader(bytes){
-    const container = parseDxbc(bytes);
+    const container = readDxbc(bytes);
     if (!container)
     {
         return null;
     }
     const definitions = container.chunks.has('RDEF')
-        ? readDefinitions(bytes, /** @type {Uint8Array} */ (container.chunks.get('RDEF')))
+        ? readDefinitions(bytes, /** @type {Source} */ (container.chunks.get('RDEF')))
         : { flags: 0, creator: -1, constantBuffers: [], bindings: [] };
     const statistics = container.chunks.get('STAT') ?? new Uint8Array(0);
     const programChunk = container.chunks.get('SHDR') ?? container.chunks.get('SHEX');
@@ -459,17 +452,17 @@ export function reflectShader(bytes){
  * `D3D10GetInputSignatureBlob` and its two companions answer. The header's
  * checksum is left zero; nothing that reads a container here checks it.
  *
- * @param {Uint8Array} bytes
+ * @param {Source} bytes
  * @param {string[]} names
  * @returns {Uint8Array | null} null when the bytes are not a container or lack a chunk
  */
 export function containerOf(bytes, names){
-    const container = parseDxbc(bytes);
+    const container = readDxbc(bytes, false);
     if (!container || names.some(name=>!container.chunks.has(name)))
     {
         return null;
     }
-    const chunks = names.map(name=>/** @type {Uint8Array} */ (container.chunks.get(name)));
+    const chunks = names.map(name=>/** @type {Source} */ (container.chunks.get(name)));
     let total = 32 + chunks.length * 4;
     /** @type {number[]} */
     const offsets = [];
@@ -492,7 +485,7 @@ export function containerOf(bytes, names){
             out[at + char] = names[index].charCodeAt(char);
         }
         view.setUint32(at + 4, chunk.length, true);
-        out.set(chunk, at + 8);
+        putBytes(out, at + 8, chunk);
     });
     return out;
 }
@@ -500,11 +493,18 @@ export function containerOf(bytes, names){
 /**
  * The debug information a compiler embedded, as the chunk's own bytes.
  *
- * @param {Uint8Array} bytes
+ * @param {Source} bytes
  * @returns {Uint8Array | null}
  */
 export function debugInfoOf(bytes){
-    return parseDxbc(bytes)?.chunks.get('SDBG')?.slice() ?? null;
+    const chunk = readDxbc(bytes, false)?.chunks.get('SDBG');
+    if (!chunk)
+    {
+        return null;
+    }
+    const result = new Uint8Array(chunk.length);
+    putBytes(result, 0, chunk);
+    return result;
 }
 
 /**

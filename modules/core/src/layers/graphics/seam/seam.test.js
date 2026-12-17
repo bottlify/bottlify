@@ -15,6 +15,7 @@
  */
 
 import { test } from 'node:test';
+import { GuestSpan, sourceFields } from '../internal/guest-span.js';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createVtables } from '../../bridge/internal/vtable.js';
@@ -748,8 +749,10 @@ test('a draw from the program\'s own memory reads the primitive\'s worth of byte
     invoke('DrawPrimitiveUP', [5, 3, vertices, 12]);
 
     assert.equal(calls[0].args[2].length, 5 * 12);
-    assert.equal(calls[0].args[2][0], 0);
-    assert.equal(calls[0].args[2][59], 59);
+    assert.ok(calls[0].args[2] instanceof GuestSpan);
+    const fields = sourceFields(calls[0].args[2]);
+    assert.equal(fields.getUint8(0), 0);
+    assert.equal(fields.getUint8(59), 59);
 });
 
 test('an indexed draw from user memory sizes its two arrays separately', ()=>{

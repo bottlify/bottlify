@@ -163,22 +163,28 @@ export function blockInfo(format){
 }
 
 /**
- * Copies each row to an aligned pitch, leaving the padding zeroed.
+ * Write rows into the freshly mapped (zeroed) staging buffer. Nothing
+ * else owns the packed image, even while the upload is being prepared.
  *
+ * @param {Uint8Array} packed
  * @param {Uint8Array} data
  * @param {{ rows: number, bytesPerRow: number, alignedBytesPerRow: number,
  *           offset?: number }} layout
- * @returns {Uint8Array}
  */
-export function repackRows(data, layout){
+export function repackRows(packed, data, layout){
     const offset = layout.offset === undefined ? 0 : layout.offset;
-    const packed = new Uint8Array(layout.rows * layout.alignedBytesPerRow);
+    if (layout.bytesPerRow === layout.alignedBytesPerRow)
+    {
+        const length = layout.rows * layout.bytesPerRow;
+        packed.set(offset === 0 && length === data.byteLength ? data
+            : data.subarray(offset, offset + length));
+        return;
+    }
     for (let row = 0; row < layout.rows; row++)
     {
         const from = offset + row * layout.bytesPerRow;
         packed.set(data.subarray(from, from + layout.bytesPerRow), row * layout.alignedBytesPerRow);
     }
-    return packed;
 }
 
 /**
@@ -250,20 +256,31 @@ export function createTextureUploader(options){
 
         const alignedBytesPerRow = Math.ceil(bytesPerRow / COPY_BYTES_PER_ROW_ALIGNMENT)
             * COPY_BYTES_PER_ROW_ALIGNMENT;
-        const packed = repackRows(data, { rows: rows * layers, bytesPerRow, alignedBytesPerRow });
+        const bytes = rows * layers * alignedBytesPerRow;
         const staging = options.device.createBuffer({
             label: `staging:${request.format}`,
-            size: packed.byteLength,
+            size: bytes,
             usage: options.stagingUsage,
+            mappedAtCreation: true,
         });
-        options.queue.writeBuffer(staging, 0, uploadable(packed), 0, packed.byteLength);
-        options.encodeCopy(
-            { buffer: staging, offset: 0, bytesPerRow: alignedBytesPerRow, rowsPerImage: rows },
-            destination,
-            size);
+        try
+        {
+            const mapped = new Uint8Array(staging.getMappedRange());
+            repackRows(mapped, data, { rows: rows * layers, bytesPerRow, alignedBytesPerRow });
+            staging.unmap();
+            options.encodeCopy(
+                { buffer: staging, offset: 0, bytesPerRow: alignedBytesPerRow, rowsPerImage: rows },
+                destination,
+                size);
+        }
+        catch (e){
+            // A frame only owns the staging buffer once the copy is queued.
+            staging.destroy();
+            throw e;
+        }
         if (options.onUpload)
         {
-            options.onUpload({ staged: true, bytes: packed.byteLength, format: request.format });
+            options.onUpload({ staged: true, bytes, format: request.format });
         }
     };
 }

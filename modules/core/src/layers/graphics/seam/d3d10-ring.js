@@ -50,6 +50,7 @@ const MAP_WRITE_NO_OVERWRITE = 5;
 
 /**
  * @typedef {Object} RingMemory
+ * @property {() => number} [pumpMemory]  answer page requests of a lock holder
  * @property {import('../../../system/port.js').Port} guest
  * @property {(address: number, length: number) => number} [placedRun]  where a span
  *     lies whole in the shared RAM, or -1 (the frame table's place)
@@ -185,7 +186,8 @@ export function createDeviceRing(deps){
             otherwise: 0 } };
     // The device's lock, taken for the host while it reads the ring: a
     // routine on another executor may be writing a record.
-    const { hold, letGo } = deviceLock(guest, ()=>block + SHADOW.HELD, refuse);
+    const { hold, letGo } = deviceLock(guest, ()=>block + SHADOW.HELD, refuse,
+        memory.pumpMemory);
     return {
         address: ()=>block,
         /**

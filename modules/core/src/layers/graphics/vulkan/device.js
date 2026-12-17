@@ -32,6 +32,7 @@
  * by name rather than drawn as nothing.
  */
 
+import { GuestSpan } from '../internal/guest-span.js';
 import {
     DEVICE_EXTENSIONS, GPU_FORMAT, VK_UNUSED, VkAttachmentLoadOp, VkAttachmentStoreOp,
     VkCommandBufferLevel, VkFenceCreateFlagBits, VkFormat, VkImageType, VkResult,
@@ -737,7 +738,7 @@ export function createDeviceCommands(context){
             const info = pCreateInfo >>> 0;
             const size = guest.u32(info + VkShaderModuleCreateInfo.codeSize);
             const code = guest.u32(info + VkShaderModuleCreateInfo.pCode);
-            const decoded = decodeSpirv(guest.view(code, size));
+            const decoded = decodeSpirv(new GuestSpan(guest, code, size));
             if ('error' in decoded)
             {
                 context.diverge(`vkCreateShaderModule refused ${size} bytes: ${decoded.error}`);

@@ -28,6 +28,7 @@
  * predication, and multisampling.
  */
 
+import { putRows } from '../internal/guest-span.js';
 import {
     D3D10_BIND, D3D10_BLEND, D3D10_BLEND_OP, D3D10_CLEAR, D3D10_COMPARISON, D3D10_CULL_MODE,
     D3D10_DEPTH_WRITE_MASK, D3D10_FILL_MODE, D3D10_FILTER, D3D10_FILTER_ANISOTROPIC_BIT,
@@ -115,7 +116,7 @@ const DEPTH_DIMENSIONS = new Set([RESOURCE_DIMENSION.TEXTURE2D, RESOURCE_DIMENSI
  * @property {(bytes: number) => number} allocate  an address, 0 when there is no room
  * @property {(address: number) => void} [free]
  * @property {import('../../../system/port.js').Port} memory  the memory those bytes lie in: an unmap
- *     takes them in where they lie (`view`), copied into the host's at once
+ *     reads directly into the resource's retained storage
  * @property {(address: number, length: number) => ({ take: (address: number,
  *     length: number) => number[] } | null)} [watchWrites]
  *     the pages of a range written since the last look, where the engine says
@@ -290,7 +291,7 @@ const DEFAULT_BLEND = Object.freeze({
  * D3D10_SUBRESOURCE_DATA: the bytes a resource starts with, one per subresource.
  *
  * @typedef {Object} SubresourceData
- * @property {Uint8Array | null} pSysMem
+ * @property {import('../internal/guest-span.js').ByteSource | null} pSysMem
  * @property {number} [SysMemPitch]
  * @property {number} [SysMemSlicePitch]
  */
@@ -1055,9 +1056,12 @@ export function createRenderer(services){
     const guestWritten = (backing, at, length)=>{
         const guest = /** @type {GuestStorage} */ (services.guest);
         const { base, tracked } = backing.guest;
-        const spans = tracked
-            ? writtenSpans(tracked, base, backing.guest.length, at, at + length)
-            : [at, at + length];
+        if (!tracked)
+        {
+            guest.memory.snapshot(base + at, length, backing.bytes.subarray(at, at + length));
+            return { start: at, end: at + length };
+        }
+        const spans = writtenSpans(tracked, base, backing.guest.length, at, at + length);
         if (spans.length === 0)
         {
             return null;
@@ -1065,8 +1069,9 @@ export function createRenderer(services){
         // Each span copied once, from where the program wrote it.
         for (let index = 0; index < spans.length; index += 2)
         {
-            const span = spans[index + 1] - spans[index];
-            backing.bytes.set(guest.memory.view(base + spans[index], span), spans[index]);
+            const start = spans[index];
+            const end = spans[index + 1];
+            guest.memory.snapshot(base + start, end - start, backing.bytes.subarray(start, end));
         }
         return { start: spans[0], end: spans[spans.length - 1] };
     };
@@ -4599,13 +4604,8 @@ export function createRenderer(services){
                 const slicePitch = source.SysMemSlicePitch || pitch * geometry.rows;
                 for (let z = 0; z < geometry.depth; z++)
                 {
-                    for (let row = 0; row < geometry.rows; row++)
-                    {
-                        const from = z * slicePitch + row * pitch;
-                        held.bytes.set(
-                            source.pSysMem.subarray(from, from + held.rowPitch),
-                            z * held.depthPitch + row * held.rowPitch);
-                    }
+                    putRows(held.bytes, z * held.depthPitch, held.rowPitch, source.pSysMem,
+                        z * slicePitch, pitch, held.rowPitch, geometry.rows);
                 }
                 upload(resource, index, LockFlags.DISCARD);
             }
@@ -4701,7 +4701,7 @@ export function createRenderer(services){
          * @param {any} resource
          * @param {number} subresource
          * @param {Box | null} box
-         * @param {Uint8Array} data
+         * @param {import('../internal/guest-span.js').ByteSource} data
          * @param {number} rowPitch
          * @param {number} depthPitch
          */
@@ -4719,13 +4719,10 @@ export function createRenderer(services){
             const slicePitch = depthPitch;
             for (let z = 0; z < region.depth; z++)
             {
-                for (let row = 0; row < region.rows; row++)
-                {
-                    const from = z * slicePitch + row * pitch;
-                    const to = (region.front + z) * held.depthPitch
-                        + (region.top + row) * held.rowPitch + region.left;
-                    held.bytes.set(data.subarray(from, from + region.rowBytes), to);
-                }
+                const to = (region.front + z) * held.depthPitch
+                    + region.top * held.rowPitch + region.left;
+                putRows(held.bytes, to, held.rowPitch, data, z * slicePitch, pitch,
+                    region.rowBytes, region.rows);
             }
             upload(resource, subresource, LockFlags.NONE, box);
         },

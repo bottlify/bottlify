@@ -39,6 +39,9 @@ import { PROGRAM_LIMITS, canonicalAttribName, parseProgram } from './arb-program
 import { createProgramObject } from './objects.js';
 import { utf8, windows1252 } from '../../../system/text.js';
 
+/** @param {string} text @param {number} offset @param {Uint8Array} bytes */
+const appendProgram = (text, offset, bytes)=>text + windows1252.decode(bytes);
+
 /** How many generic vertex attributes the specification's minimum requires. */
 export const GENERIC_ATTRIBS = 16;
 
@@ -398,7 +401,7 @@ export function installProgramCalls(context, kernel){
             }
             // Decoded one byte per character so that the error position the
             // parser reports is the byte offset the query promises.
-            const text = windows1252.decode(memory.guest.view(address, length));
+            const text = memory.guest.foldBytes(address, length, appendProgram, '');
             const parsed = parseProgram(text);
             if (!('error' in parsed) && parsed.kind !== kind)
             {

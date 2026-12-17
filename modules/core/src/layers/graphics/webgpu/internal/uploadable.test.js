@@ -37,3 +37,18 @@ test('a growable buffer\'s bytes cross through one buffer that every upload reus
     assert.equal(words.constructor, Uint32Array);
     assert.equal(words.length, 4);
 });
+
+test('a resizable buffer keeps a DataView offset and length through growth and shrink', ()=>{
+    const memory = new /** @type {any} */ (ArrayBuffer)(64, { maxByteLength: 256 });
+    for (const size of [64, 256, 24])
+    {
+        memory.resize(size);
+        const source = new DataView(memory, 5, 4);
+        source.setUint32(0, 0x12345678);
+        const view = uploadable(source);
+        assert.equal(view.byteLength, 4);
+        assert.equal(view.getUint32(0), 0x12345678);
+        assert.equal(/** @type {any} */ (view.buffer).resizable, false);
+        assert.notEqual(view.buffer, memory);
+    }
+});

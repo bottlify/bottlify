@@ -32,6 +32,7 @@
  * display list keeps what the pointer held when it was compiled.
  */
 
+import { GuestSpan, putBytes } from '../internal/guest-span.js';
 import { GL } from './constants.js';
 import { EXTENSION_FUNCTIONS } from './extensions.js';
 import {
@@ -264,6 +265,7 @@ const ATTRIB_STACK_LIMIT = 16;
 
 /** What `submittedPrimitives` answers for a context that keeps none. */
 const NOTHING_KEPT = Object.freeze(/** @type {{ mode: number, vertices: any[] }[]} */ ([]));
+const EMPTY_BYTES = new Uint8Array(0);
 
 /**
  * @typedef {Object} Drawable
@@ -517,12 +519,45 @@ export function createGlContext(options = {}){
             // a matrix) must not have this call's copy overwritten by that
             // one before the list is ever played back, nor bytes read where
             // the program writes again (an unpack buffer's, guest memory's).
-            compiling.commands.push({
-                call: name,
-                args: args.map(/** @param {any} arg */ arg=>(
-                    ArrayBuffer.isView(arg) && !(arg instanceof DataView))
-                    ? /** @type {Uint8Array} */ (arg).slice() : arg),
-            });
+            /** @type {any[]} */
+            const saved = [];
+            for (const arg of args)
+            {
+                if (arg instanceof GuestSpan || arg instanceof Uint8Array)
+                {
+                    if (arg.length === 0)
+                    {
+                        saved.push(EMPTY_BYTES);
+                        continue;
+                    }
+                    let held;
+                    try
+                    {
+                        held = holdList(arg.length);
+                        putBytes(held.bytes, 0, arg);
+                        held.until(saved);
+                        saved.push(held.bytes);
+                    }
+                    catch (e){
+                        held?.release();
+                        if (/** @type {any} */ (e)?.name !== 'NoRoom')
+                        {
+                            throw e;
+                        }
+                        setError(GL.OUT_OF_MEMORY);
+                        lose(name + ' found no room to retain display list data');
+                        return false;
+                    }
+                }
+                else
+                {
+                    // A numeric scratch keeps its scalar width and signedness.
+                    saved.push(ArrayBuffer.isView(arg) && !(arg instanceof DataView)
+                        ? /** @type {ArrayBufferView & { slice(): ArrayBufferView }} */ (arg)
+                            .slice() : arg);
+                }
+            }
+            compiling.commands.push({ call: name, args: saved });
             return compileMode === GL.COMPILE_AND_EXECUTE;
         }
         return true;
@@ -583,6 +618,7 @@ export function createGlContext(options = {}){
         return options.holds(name, length);
     };
 
+    const holdList = holding('gl/lists');
     /** @type {ContextKernel} */
     const kernel = {
         core,
@@ -820,7 +856,7 @@ export function createGlContext(options = {}){
          * (`commands.js`). None of them answers anything, so only a record
          * the routines could not have written is worth saying.
          *
-         * @param {Uint8Array} records
+         * @param {import('../internal/guest-span.js').ByteSource} records
          * @returns {number} how many calls were made
          */
         commands(records){

@@ -56,6 +56,8 @@ test('the spans cover every changed byte and only runs that start and end on one
         seed = (seed * 1103515245 + 12345) >>> 0;
         return seed / 0x100000000;
     };
+    /** @type {number[]} */
+    const reused = [];
     for (let round = 0; round < 3000; round++)
     {
         // Lengths and offsets that are and are not on four-byte boundaries.
@@ -80,7 +82,10 @@ test('the spans cover every changed byte and only runs that start and end on one
         const now = memory.subarray(offset, offset + length);
         const was = sent.subarray(offset, offset + length);
         const gap = [4, 16, 64][round % 3];
-        holds(now, was, changedSpans(now, was, gap), gap);
+        const spans = changedSpans(now, was, gap);
+        holds(now, was, spans, gap);
+        assert.equal(changedSpans(now, was, gap, reused), reused);
+        assert.deepEqual(reused, spans);
     }
 });
 

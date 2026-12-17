@@ -441,7 +441,8 @@ export function recordedDirect3D7(ddraw, services, transport){
              * date first, as before a draw of the device's own, and the
              * textures the run binds described and their bytes sent.
              *
-             * @param {Uint8Array} records @param {any[]} objects
+             * @param {import('../internal/guest-span.js').ByteSource} records
+             * @param {any[]} objects
              */
             commands(records, objects){
                 sync();

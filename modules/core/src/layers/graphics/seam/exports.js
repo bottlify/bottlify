@@ -47,6 +47,8 @@ import { wholeAddress } from '../../../system/address.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const DD_OK = 0;
+/** @typedef {import('../opengl/pixelformat.js').PixelFormatInput} PixelFormatInput */
+
 /** DDERR_INVALIDPARAMS. */
 const DDERR_INVALIDPARAMS = 0x80070057 | 0;
 const CLASS_E_NOAGGREGATION = 0x80040110 | 0;
@@ -230,7 +232,7 @@ const DXGI_LIBRARIES = ['D3D10.dll', 'D3D10_1.dll', 'D3D11.dll', 'DXGI.dll',
  *        part a fault is in.
  * @returns {{ libraries: Record<string, Record<string, any>>,
  *             opengl: { pixelFormat: { size: () => number, count: () => number,
- *                                      choose: (bytes: Uint8Array) => number,
+ *                                      choose: (bytes: PixelFormatInput) => number,
  *                                      describe: (index: number, bytes: number) =>
  *                                          Uint8Array | null,
  *                                      set: (hdc: number, index: number) => boolean,
@@ -961,7 +963,7 @@ export function createGraphicsLibraries(
             pixelFormat: {
                 size: ()=>openglRuntime().pixelFormat.size(),
                 count: ()=>openglRuntime().pixelFormat.count(),
-                /** @param {Uint8Array} bytes */
+                /** @param {PixelFormatInput} bytes */
                 choose: bytes=>openglRuntime().pixelFormat.choose(bytes),
                 /** @param {number} index @param {number} bytes */
                 describe: (index, bytes)=>openglRuntime().pixelFormat.describe(index, bytes),

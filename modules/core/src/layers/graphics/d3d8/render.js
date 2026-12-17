@@ -35,13 +35,16 @@
  * upload, in integer arithmetic that is the same on every machine.
  */
 
+import { GuestSpan, putBytes, sourceFields } from '../internal/guest-span.js';
+import { visitRecords } from '../internal/guest-records.js';
+import { writeRange } from '../../../system/port.js';
 import { HashedStates } from './statehash.js';
 import { createDynamicVerify } from './verify-dynamic.js';
 import {
     COLORWRITEENABLE_ALPHA, COORD_SET_MASK, D3DBLEND, D3DCLEAR, D3DCMP, D3DCULL, D3DFILL, D3DFMT,
     D3DFMT_INDEX, D3DFOG, D3DLOCK, D3DPOOL, D3DPT, D3DRS, D3DSHADE, D3DTA, D3DTADDRESS, D3DTEXF,
     D3DSTENCILOP, D3DTOP, D3DTS, D3DTSS, D3DUSAGE, D3DZB, D3D_OK, FORMAT_INFO, argumentsRead,
-    isCompressed, surfaceBytes, tightRows,
+    isCompressed, surfaceBytes, surfacePitch,
 } from './constants.js';
 import { FVF, POSITION_MASK, decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { D3DLOCK_NO_DIRTY_UPDATE, levelExtent } from '../d3d9/resources.js';
@@ -59,10 +62,9 @@ import {
 } from '../d3d9/samplerstates.js';
 import { D3DDECLUSAGE, MAX_STREAMS } from '../d3d9/declaration.js';
 import { OPCODE, REGISTER, SHADER_KIND } from '../d3d9/shader.js';
-import { decodeS3tc } from '../../media/internal/s3tc.js';
+import { createS3tcDecoder, decodeAlphaBlock } from '../../media/internal/s3tc.js';
 import { createTexelStore } from '../internal/texel-store.js';
-import { depthWriteWords } from '../webgpu/internal/depth.js';
-import { convertTexels } from '../d3d10/blocks.js';
+import { depthWriteBuffer } from '../webgpu/internal/depth.js';
 import { storedToHalves } from '../d3d9/half.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import { changedSpans, pageMarksOf, writtenSpans }
@@ -288,6 +290,72 @@ export function transformPosition(m, point){
     ];
 }
 
+/** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
+
+/** Indices at an arbitrary byte alignment, used only while the draw is consumed. */
+class GuestIndices {
+    /** @param {GuestSpan} source @param {number} size */
+    constructor(source, size){
+        this.source = source;
+        this.size = size;
+        this.length = Math.floor(source.length / size);
+    }
+}
+
+/** @typedef {GuestIndices | ArrayLike<number>} IndexOrder */
+
+/** @param {IndexOrder} order @param {number} index */
+function indexAt(order, index){
+    if (order instanceof GuestIndices)
+    {
+        const { guest, address } = order.source;
+        return order.size === 2 ? guest.u16(address + index * 2) : guest.u32(address + index * 4);
+    }
+    return order[index];
+}
+
+/**
+ * When both arrays are in guest memory the next index read ends the
+ * vertex window. Use scalar reads for interleaved diagnostic access.
+ * @param {ByteSource} vertices @param {IndexOrder | null} indices
+ */
+function drawFields(vertices, indices){
+    if (!(vertices instanceof GuestSpan) || !(indices instanceof GuestIndices))
+    {
+        return sourceFields(vertices);
+    }
+    const { guest, address } = vertices;
+    return {
+        getUint8: (/** @type {number} */ at)=>guest.u8(address + at),
+        getFloat32: (/** @type {number} */ at)=>guest.f32(address + at),
+    };
+}
+
+/** @param {ByteSource} source */
+function retainedDrawBytes(source){
+    const into = new Uint8Array(source.length);
+    putBytes(into, 0, source);
+    return into;
+}
+
+/** @param {ByteSource} source */
+function drawText(source){
+    if (!(source instanceof GuestSpan))
+    {
+        return toBase64(source);
+    }
+    const whole = Math.floor(source.length / 3);
+    let text = '';
+    visitRecords(source.guest.foldBytes, source.address, whole, 3, bytes=>{
+        text += toBase64(bytes);
+    });
+    if (whole * 3 !== source.length)
+    {
+        text += toBase64(retainedDrawBytes(source.subarray(whole * 3)));
+    }
+    return text;
+}
+
 /**
  * Where a draw lands on its target, in target pixels.
  *
@@ -303,9 +371,9 @@ export function transformPosition(m, point){
  * @property {ArrayLike<number>} worldViewProjection
  * @property {import('../webgpu/contract.js').ViewportState} viewport
  * @property {boolean} preTransformed  Already in target pixels.
- * @property {Uint8Array} vertices     From the first vertex the draw reads.
+ * @property {ByteSource} vertices     From the first vertex the draw reads.
  * @property {number} stride
- * @property {ArrayLike<number> | null} indices  Relative to that first vertex.
+ * @property {IndexOrder | null} indices  Relative to that first vertex.
  */
 
 /**
@@ -328,10 +396,10 @@ export function transformPosition(m, point){
 function screenPositions(draw){
     const { rect } = draw.viewport;
     const bytes = draw.vertices;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const view = drawFields(bytes, draw.indices);
     const total = draw.indices
         ? draw.indices.length
-        : Math.floor(bytes.byteLength / draw.stride);
+        : Math.floor(bytes.length / draw.stride);
     /** @type {number[][]} */
     const points = [];
     let behind = 0;
@@ -345,8 +413,8 @@ function screenPositions(draw){
     const nearest = [];
     for (let index = 0; index < total; index++)
     {
-        const at = (draw.indices ? draw.indices[index] : index) * draw.stride;
-        if (at < 0 || at + 12 > bytes.byteLength)
+        const at = (draw.indices ? indexAt(draw.indices, index) : index) * draw.stride;
+        if (at < 0 || at + 12 > bytes.length)
         {
             continue;
         }
@@ -531,7 +599,7 @@ export function indicesFrom(bytes, elementBytes){
  * DirectX 9's). Rotating a triangle's vertices keeps its winding.
  *
  * @param {number} type
- * @param {ArrayLike<number>} indices  The vertex indices in strip or fan order.
+ * @param {IndexOrder} indices  The vertex indices in strip or fan order.
  * @returns {Uint16Array | Uint32Array}
  */
 export function listIndices(type, indices){
@@ -547,40 +615,32 @@ export function listIndices(type, indices){
     // draw rewritten this way is rewritten every frame, and a number array
     // pushed to and then copied was most of what it cost. Sixteen-bit indices
     // stay sixteen-bit; any others are as wide as their largest.
-    let wide = false;
-    if (!(indices instanceof Uint16Array))
-    {
-        for (let index = 0; index < count && !wide; index++)
-        {
-            wide = indices[index] > 0xffff;
-        }
-    }
-    const out = wide ? new Uint32Array(length) : new Uint16Array(length);
+    const out = indexArray(indices, count, length);
     let at = 0;
     switch (type)
     {
         case D3DPT.LINESTRIP:
             for (let index = 0; index + 1 < count; index++)
             {
-                out[at++] = indices[index];
-                out[at++] = indices[index + 1];
+                out[at++] = indexAt(indices, index);
+                out[at++] = indexAt(indices, index + 1);
             }
             break;
         case D3DPT.TRIANGLESTRIP:
             for (let index = 0; index + 2 < count; index++)
             {
                 const odd = index & 1;
-                out[at++] = indices[index];
-                out[at++] = indices[index + 1 + odd];
-                out[at++] = indices[index + 2 - odd];
+                out[at++] = indexAt(indices, index);
+                out[at++] = indexAt(indices, index + 1 + odd);
+                out[at++] = indexAt(indices, index + 2 - odd);
             }
             break;
         default:
             for (let index = 1; index + 1 < count; index++)
             {
-                out[at++] = indices[index];
-                out[at++] = indices[index + 1];
-                out[at++] = indices[0];
+                out[at++] = indexAt(indices, index);
+                out[at++] = indexAt(indices, index + 1);
+                out[at++] = indexAt(indices, 0);
             }
             break;
     }
@@ -593,46 +653,72 @@ export function listIndices(type, indices){
  * WebGPU has no fill mode, so the topology is what carries it.
  *
  * @param {number} type  D3DPT, a triangle type
- * @param {ArrayLike<number>} indices  The vertex indices in the type's order.
+ * @param {IndexOrder} indices  The vertex indices in the type's order.
  * @param {number} fill  D3DFILL, WIREFRAME or POINT
  * @returns {Uint16Array | Uint32Array}
  */
 export function filledIndices(type, indices, fill){
     const triangles = type === D3DPT.TRIANGLELIST ? indices : listIndices(type, indices);
     const whole = triangles.length - triangles.length % 3;
-    /** @type {number[]} */
-    const out = [];
+    const wire = fill === D3DFILL.WIREFRAME;
+    const out = indexArray(triangles, whole, wire ? whole * 2 : whole);
+    let next = 0;
     for (let at = 0; at < whole; at += 3)
     {
-        const [a, b, c] = [triangles[at], triangles[at + 1], triangles[at + 2]];
-        if (fill === D3DFILL.WIREFRAME)
+        const a = indexAt(triangles, at);
+        const b = indexAt(triangles, at + 1);
+        const c = indexAt(triangles, at + 2);
+        out[next++] = a;
+        out[next++] = b;
+        if (wire)
         {
-            out.push(a, b, b, c, c, a);
+            out[next++] = b;
+            out[next++] = c;
+            out[next++] = c;
+            out[next++] = a;
         }
         else
         {
-            out.push(a, b, c);
+            out[next++] = c;
         }
     }
-    const wide = out.some(value=>value > 0xffff);
-    return wide ? Uint32Array.from(out) : Uint16Array.from(out);
+    return out;
 }
+
+/** @param {IndexOrder} indices @param {number} count @param {number} length */
+function indexArray(indices, count, length){
+    if (!(indices instanceof Uint16Array)
+        && !(indices instanceof GuestIndices && indices.size === 2))
+    {
+        for (let i = 0; i < count; i++)
+        {
+            if (indexAt(indices, i) > 0xffff)
+            {
+                return new Uint32Array(length);
+            }
+        }
+    }
+    return new Uint16Array(length);
+}
+
+/** @typedef {Uint8Array | import('../../cache/scratch.js').Scratch} TexelRoom */
 
 /**
  * A colour format's expansion of `count` texels to the format the backend
  * samples, into `room` where it is given.
  *
  * @typedef {(pixels: Uint8Array, count: number,
- *     room?: import('../../cache/scratch.js').Scratch) => Uint8Array} Expansion
+ *     room?: TexelRoom) => Uint8Array} Expansion
  */
 
 /**
  * `length` bytes a converter writes: of `room` where it is given (`expandTexels`),
  * else of their own.
  *
- * @param {import('../../cache/scratch.js').Scratch | undefined} room @param {number} length
+ * @param {TexelRoom | undefined} room @param {number} length
  */
-const bytesFor = (room, length)=>(room ? room.bytes(length) : new Uint8Array(length));
+const bytesFor = (room, length)=>(room instanceof Uint8Array ? room
+    : room ? room.bytes(length) : new Uint8Array(length));
 
 /** @param {number} value five bits @returns {number} eight */
 const five = value=>(value << 3) | (value >>> 2);
@@ -642,34 +728,52 @@ const four = value=>(value << 4) | value;
 const six = value=>(value << 2) | (value >>> 4);
 
 /**
+ * The 16-bit pixel formats that can be stretched as D3DCOLOR. The upload
+ * tables and the direct guest conversion must widen channels identically.
+ * @type {Readonly<Record<number, (word: number) => number>>}
+ */
+export const WORD_COLOUR = Object.freeze({
+    [D3DFMT.R5G6B5]: word=>0xff000000 | five(word >>> 11) << 16
+        | six((word >>> 5) & 0x3f) << 8 | five(word & 0x1f),
+    [D3DFMT.X1R5G5B5]: word=>0xff000000 | five((word >>> 10) & 0x1f) << 16
+        | five((word >>> 5) & 0x1f) << 8 | five(word & 0x1f),
+    [D3DFMT.A1R5G5B5]: word=>((word & 0x8000) ? 0xff000000 : 0)
+        | five((word >>> 10) & 0x1f) << 16 | five((word >>> 5) & 0x1f) << 8 | five(word & 0x1f),
+    [D3DFMT.A4R4G4B4]: word=>four(word >>> 12) << 24 | four((word >>> 8) & 0xf) << 16
+        | four((word >>> 4) & 0xf) << 8 | four(word & 0xf),
+    [D3DFMT.X4R4G4B4]: word=>0xff000000 | four((word >>> 8) & 0xf) << 16
+        | four((word >>> 4) & 0xf) << 8 | four(word & 0xf),
+});
+
+/**
  * A sixteen-bit format's expansion, by a table of every word's four bytes made
  * the first time the format is uploaded: a level is a lookup a texel, where
  * unpacking each word into an array of four and copying it was most of what a
  * 16-bit texture cost to upload.
  *
- * @param {(word: number)=>number[]} unpack  b, g, r, a of one little-endian word
+ * @param {(word: number)=>number} unpack  D3DCOLOR of one little-endian word
  * @returns {Expansion}
  */
 function sixteenBit(unpack){
-    /** @type {Uint8Array | null} */
+    /** @type {Uint32Array | null} */
     let table = null;
     return (pixels, count, room)=>{
         if (!table)
         {
-            table = new Uint8Array(0x10000 * 4);
+            table = new Uint32Array(0x10000);
+            const bytes = new DataView(table.buffer);
             for (let word = 0; word < 0x10000; word++)
             {
-                table.set(unpack(word), word * 4);
+                bytes.setUint32(word * 4, unpack(word), true);
             }
         }
         const out = bytesFor(room, count * 4);
         // Four bytes at a time, in the order they lie: the same on either
         // byte order, since both sides are read and written as one word.
-        const words = new Uint32Array(table.buffer);
         const into = new Uint32Array(out.buffer, out.byteOffset, count);
         for (let index = 0; index < count; index++)
         {
-            into[index] = words[pixels[index * 2] | (pixels[index * 2 + 1] << 8)];
+            into[index] = table[pixels[index * 2] | (pixels[index * 2 + 1] << 8)];
         }
         return out;
     };
@@ -696,31 +800,19 @@ const TEXEL_EXPANSION = Object.freeze({
         }
         return out;
     },
-    [D3DFMT.R5G6B5]: sixteenBit(word=>[
-        five(word & 0x1f), six((word >>> 5) & 0x3f), five(word >>> 11), 0xff,
-    ]),
-    [D3DFMT.X1R5G5B5]: sixteenBit(word=>[
-        five(word & 0x1f), five((word >>> 5) & 0x1f), five((word >>> 10) & 0x1f), 0xff,
-    ]),
-    [D3DFMT.A1R5G5B5]: sixteenBit(word=>[
-        five(word & 0x1f), five((word >>> 5) & 0x1f), five((word >>> 10) & 0x1f),
-        (word & 0x8000) !== 0 ? 0xff : 0,
-    ]),
-    [D3DFMT.A4R4G4B4]: sixteenBit(word=>[
-        four(word & 0xf), four((word >>> 4) & 0xf), four((word >>> 8) & 0xf),
-        four(word >>> 12),
-    ]),
-    [D3DFMT.X4R4G4B4]: sixteenBit(word=>[
-        four(word & 0xf), four((word >>> 4) & 0xf), four((word >>> 8) & 0xf), 0xff,
-    ]),
+    [D3DFMT.R5G6B5]: sixteenBit(WORD_COLOUR[D3DFMT.R5G6B5]),
+    [D3DFMT.X1R5G5B5]: sixteenBit(WORD_COLOUR[D3DFMT.X1R5G5B5]),
+    [D3DFMT.A1R5G5B5]: sixteenBit(WORD_COLOUR[D3DFMT.A1R5G5B5]),
+    [D3DFMT.A4R4G4B4]: sixteenBit(WORD_COLOUR[D3DFMT.A4R4G4B4]),
+    [D3DFMT.X4R4G4B4]: sixteenBit(WORD_COLOUR[D3DFMT.X4R4G4B4]),
     // Ten bits a colour channel and two of alpha, kept at eight bits a channel
     // (said where the surface is made, `narrowed`).
     [D3DFMT.A2R10G10B10]: (pixels, count, room)=>{
-        const words = new Uint32Array(pixels.buffer, pixels.byteOffset, count);
+        const words = new DataView(pixels.buffer, pixels.byteOffset, count * 4);
         const out = bytesFor(room, count * 4);
         for (let index = 0; index < count; index++)
         {
-            const word = words[index];
+            const word = words.getUint32(index * 4, true);
             out[index * 4] = (word & 0x3ff) >>> 2;
             out[index * 4 + 1] = ((word >>> 10) & 0x3ff) >>> 2;
             out[index * 4 + 2] = ((word >>> 20) & 0x3ff) >>> 2;
@@ -820,7 +912,7 @@ const TEXEL_EXPANSION = Object.freeze({
  * @param {Uint8Array} pixels
  * @param {number} count   Texels.
  * @param {boolean} [float32]  whether the device keeps 32-bit floats whole
- * @param {import('../../cache/scratch.js').Scratch} [room]  where a widened level goes, for
+ * @param {TexelRoom} [room]  where a widened level goes, for
  *     a caller that hands it on before it asks again (an upload to the queue); bytes of their
  *     own if absent. A format taken as it lies is `pixels` themselves either way.
  * @returns {Uint8Array}
@@ -848,9 +940,14 @@ export function expandTexels(format, pixels, count, float32 = false, room = unde
     }
     if (wide)
     {
-        return float32 && wide.stored === 'float'
-            ? pixels.slice(0, count * wide.channels * 4)
-            : storedToHalves(wide.stored, pixels, count * wide.channels);
+        const channels = count * wide.channels;
+        if (float32 && wide.stored === 'float')
+        {
+            const into = bytesFor(room, channels * 4);
+            writeRange(into, 0, pixels.subarray(0, channels * 4));
+            return into;
+        }
+        return storedToHalves(wide.stored, pixels, channels, bytesFor(room, channels * 2));
     }
     const expand = TEXEL_EXPANSION[format];
     if (!expand)
@@ -952,39 +1049,6 @@ const DEPTH_FORMAT = Object.freeze({
 const blockAligned = (width, height)=>width % 4 === 0 && height % 4 === 0;
 
 /**
- * A compressed level decoded into the texel order every other format is
- * expanded to: the decoder answers R, G, B, A and the textures here are
- * `bgra8unorm`, so the two end bytes change places -- missed, every DXT
- * texture on a GPU without block compression (an Apple GPU, a software
- * rasteriser) is drawn with red and blue exchanged and nothing else wrong.
- *
- * `decodeS3tc` answers null only when the bytes are too few for the shape,
- * which cannot happen here: every caller reads exactly `surfaceBytes` worth,
- * the same block-rounded count `decodeS3tc` requires.
- *
- * @param {Uint8Array} bytes
- * @param {number} format  D3DFMT, a DXTn or an ATI one
- * @param {number} width @param {number} height
- * @param {Uint8Array} [into]  bytes to decode into, when they are enough
- * @returns {Uint8Array}
- */
-const decodeCompressed = (bytes, format, width, height, into)=>{
-    if (format === D3DFMT.ATI1 || format === D3DFMT.ATI2)
-    {
-        return decodeAti(bytes, format, width, height);
-    }
-    const decoded = /** @type {Uint8Array} */ (decodeS3tc(bytes, S3TC_OF[format], width, height,
-        into));
-    for (let at = 0; at < decoded.length; at += 4)
-    {
-        const red = decoded[at];
-        decoded[at] = decoded[at + 2];
-        decoded[at + 2] = red;
-    }
-    return decoded;
-};
-
-/**
  * The depth range a Direct3D 8 or 9 viewport draws over: its own, but one
  * whose MaxZ is at or below its MinZ draws as if MaxZ were MinZ + 0.001
  * (Wine's d3d9 test_viewport: MinZ = MaxZ = 0 draws at 0.001, MinZ 0.5 and
@@ -999,37 +1063,48 @@ const drawnDepthRange = rect=>(rect.maxDepth > rect.minDepth ? rect
     : { ...rect, maxDepth: rect.minDepth + 0.001 });
 
 /**
- * An ATI1 or ATI2 level in `bgra8unorm` texels: its BC4 blocks decoded, one
- * channel into all four, or two -- x the first block, y the second -- as red y
- * and green x, blue and alpha one, which is how a Direct3D 9 driver samples
- * them (wined3d's fixups for ATI1N and ATI2N). Decoded rather than kept: a
- * WebGPU BC5 texture samples x as red, and a view cannot exchange them.
+ * ATI1 replicates one channel. ATI2 holds green then red, with blue and alpha
+ * opaque. Expand the two BC4 blocks directly into the destination.
  *
- * @param {Uint8Array} bytes @param {number} format @param {number} width @param {number} height
- * @returns {Uint8Array}
+ * @param {number} format @param {number} width @param {number} height
+ * @param {Uint8Array} out
  */
-const decodeAti = (bytes, format, width, height)=>{
+function atiBlocks(format, width, height, out){
     const two = format === D3DFMT.ATI2;
-    const channels = convertTexels(two ? 'bc5u' : 'bc4u', bytes, width, height)
-        ?? new Uint8Array(width * height * (two ? 2 : 1));
-    const out = new Uint8Array(width * height * 4);
-    for (let texel = 0; texel < width * height; texel++)
-    {
-        const at = texel * 4;
-        if (two)
+    const stride = two ? 16 : 8;
+    const across = Math.ceil(width / 4);
+    const x = new Uint8Array(16);
+    const y = new Uint8Array(16);
+    const levels = new Uint8Array(8);
+    /** @param {Uint8Array} bytes @param {number} first */
+    return (bytes, first)=>{
+        for (let at = 0; at < bytes.length; at += stride)
         {
-            out[at] = 255;
-            out[at + 1] = channels[texel * 2];
-            out[at + 2] = channels[texel * 2 + 1];
-            out[at + 3] = 255;
+            const block = first + at / stride;
+            const left = block % across * 4;
+            const top = Math.floor(block / across) * 4;
+            decodeAlphaBlock(bytes, at, x, levels);
+            if (two)
+            {
+                decodeAlphaBlock(bytes, at + 8, y, levels);
+            }
+            for (let i = 0; i < 16; i++)
+            {
+                const col = left + (i & 3);
+                const row = top + (i >> 2);
+                if (col >= width || row >= height)
+                {
+                    continue;
+                }
+                const offset = (row * width + col) * 4;
+                out[offset] = two ? 255 : x[i];
+                out[offset + 1] = x[i];
+                out[offset + 2] = two ? y[i] : x[i];
+                out[offset + 3] = two ? 255 : x[i];
+            }
         }
-        else
-        {
-            out.fill(channels[texel], at, at + 4);
-        }
-    }
-    return out;
-};
+    };
+}
 
 /**
  * The sRGB twin a colour surface of a GPU format is also viewed through, for
@@ -3414,6 +3489,35 @@ export function createRenderer(options){
      *     stale: import('../webgpu/internal/changed.js').PageMarks }>}
      */
     const writtenPages = new WeakMap();
+    /** @type {number[]} */
+    const lockSpans = [];
+    let firstChange = 0;
+    let endChange = 0;
+
+    /**
+     * Compare each borrowed piece with the matching part of GPU staging.
+     * An unlock reports one interval, from the first change to the last.
+     *
+     * @param {Uint8Array} data @param {number} at @param {Uint8Array} part
+     */
+    const stageChanges = (data, at, part)=>{
+        const was = at === 0 ? data : data.subarray(at, at + part.length);
+        const spans = changedSpans(part, was, part.length, lockSpans);
+        if (spans.length)
+        {
+            const start = spans[0];
+            const end = spans[spans.length - 1];
+            if (endChange === 0)
+            {
+                firstChange = at + start;
+            }
+            endChange = at + end;
+            const changed = start === 0 && end === part.length ? part : part.subarray(start, end);
+            writeRange(data, at + start, changed);
+        }
+        return data;
+    };
+
     /** @param {any} buffer @param {any} gpu  the copy the bytes go into */
     const writtenOf = (buffer, gpu)=>{
         if (!options.watchWrites || typeof buffer?.base !== 'number' || !(buffer.length > 0))
@@ -4362,9 +4466,9 @@ export function createRenderer(options){
      *
      * @param {RenderModel} model
      * @param {any} prepared      what `prepare` returned
-     * @param {Uint8Array} vertices
+     * @param {ByteSource} vertices
      * @param {number} stride
-     * @param {ArrayLike<number> | null} indices
+     * @param {IndexOrder | null} indices
      */
     const dumpDraw = (model, prepared, vertices, stride, indices)=>{
         const state = prepared.state;
@@ -4395,10 +4499,10 @@ export function createRenderer(options){
         // A draw of a handful of quads has its own corners, and the union of
         // them is not one of them: an artefact bounded by one quad of six is
         // invisible in the box and obvious in the list.
-        const drawn = indices ? indices.length : Math.floor(vertices.byteLength / stride);
+        const drawn = indices ? indices.length : Math.floor(vertices.length / stride);
         const texCoord = prepared.layout.attributes.find(
             (/** @type {any} */ entry)=>entry.name === 'texCoord0');
-        const view = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
+        const view = drawFields(vertices, indices);
         const corners = box && drawn <= 128
             ? ` at=${[...new Set(screenPositions(geometry).points.map(point=>
                 `${Math.round(point[0])},${Math.round(point[1])}`
@@ -4412,8 +4516,9 @@ export function createRenderer(options){
         // field above -- so such a draw carries its bytes and its transform,
         // for a replay of the one draw on its own.
         const geometry64 = box && box.behind > 0 && drawn <= 128
-            ? ` geo=v:${toBase64(vertices)};i:${indices
-                ? toBase64(new Uint8Array(Uint16Array.from(indices).buffer))
+            ? ` geo=v:${drawText(vertices)};i:${indices
+                ? toBase64(new Uint8Array(Uint16Array.from({ length: indices.length },
+                    (_, i)=>indexAt(indices, i)).buffer))
                 : '-'};m:${Array.from(prepared.uniforms.subarray(
                 UNIFORM_AT.worldViewProjection, UNIFORM_AT.worldViewProjection + 16)).join(',')}`
                 + `;u:${toBase64(new Uint8Array(prepared.uniforms.buffer,
@@ -4687,9 +4792,9 @@ export function createRenderer(options){
      *
      * @param {RenderModel} model
      * @param {any} prepared
-     * @param {Uint8Array} vertices
+     * @param {ByteSource} vertices
      * @param {number} stride
-     * @param {ArrayLike<number> | null} indices
+     * @param {IndexOrder | null} indices
      * @returns {string}
      */
     const transparencyOf = (model, prepared, vertices, stride, indices)=>{
@@ -4698,20 +4803,20 @@ export function createRenderer(options){
             (/** @type {any} */ entry)=>entry.name === name);
         const diffuse = attribute('diffuse');
         const texCoord = attribute('texCoord0');
-        const view = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
+        const view = drawFields(vertices, indices);
         let alphaLow = 256, alphaHigh = -1;
         let uLow = Infinity, uHigh = -Infinity, vLow = Infinity, vHigh = -Infinity;
-        const total = indices ? indices.length : Math.floor(vertices.byteLength / stride);
+        const total = indices ? indices.length : Math.floor(vertices.length / stride);
         for (let index = 0; index < total; index++)
         {
-            const at = (indices ? indices[index] : index) * stride;
-            if (at < 0 || at + stride > vertices.byteLength)
+            const at = (indices ? indexAt(indices, index) : index) * stride;
+            if (at < 0 || at + stride > vertices.length)
             {
                 continue;
             }
             if (diffuse)
             {
-                const alpha = vertices[at + diffuse.offset + 3];
+                const alpha = view.getUint8(at + diffuse.offset + 3);
                 alphaLow = Math.min(alphaLow, alpha);
                 alphaHigh = Math.max(alphaHigh, alpha);
             }
@@ -4740,20 +4845,20 @@ export function createRenderer(options){
      *
      * @param {RenderModel} model
      * @param {any} prepared
-     * @param {ArrayLike<number>} order
+     * @param {IndexOrder} order
      */
     const dumpIndexed = (model, prepared, order)=>{
         const stream = model.stream;
         let most = 0;
         for (let at = 0; at < order.length; at++)
         {
-            most = Math.max(most, order[at]);
+            most = Math.max(most, indexAt(order, at));
         }
         const skipped = streamZeroStart(model) + model.baseVertexIndex * stream.stride;
         const wanted = Math.min((most + 1) * stream.stride, stream.buffer.length - skipped);
         // In place: the dump reads them now and the check keeps a copy of its own.
         const vertices = wanted > 0
-            ? guest.view(stream.buffer.base + skipped, wanted)
+            ? new GuestSpan(guest, stream.buffer.base + skipped, wanted)
             : new Uint8Array(0);
         dumpDraw(model, prepared, vertices, stream.stride, order);
         noteDumpVertices(prepared, vertices, skipped, stream.stride);
@@ -4772,7 +4877,7 @@ export function createRenderer(options){
      * copies differ is drawn from data nobody described, and nothing but this
      * comparison can say so.
      *
-     * @type {(prepared: any, vertices: Uint8Array, offset: number, stride: number) => void}
+     * @type {(prepared: any, vertices: ByteSource, offset: number, stride: number) => void}
      *     `offset` is where `vertices` begins within the bound buffer.
      */
     const noteDumpVertices = (prepared, vertices, offset, stride)=>{
@@ -4788,7 +4893,7 @@ export function createRenderer(options){
         // The first draws of a frame only: a frame is a hundred and more, the
         // scene is drawn before its interface, and every range copied is time
         // the run does not spend running the program.
-        if (!command || command.kind !== 'draw' || command.check || vertices.byteLength === 0
+        if (!command || command.kind !== 'draw' || command.check || vertices.length === 0
             || dump.length > CHECKED_DRAWS)
         {
             return;
@@ -4849,7 +4954,7 @@ export function createRenderer(options){
                     lighting: null,
                 })) - 1
                 : -1,
-            bytes: vertices.slice(),
+            bytes: retainedDrawBytes(vertices),
             // The block as recorded, because the arena it lives in is reused
             // before the read-back lands.
             uniforms: new Uint8Array(prepared.uniforms.buffer, prepared.uniforms.byteOffset,
@@ -4937,14 +5042,15 @@ export function createRenderer(options){
      * The indices a dumped draw reads from the program's own buffer, kept
      * beside its vertices for the same read-back.
      *
-     * @param {Uint8Array} bytes  What the program wrote, from the draw's start.
+     * @param {ByteSource} bytes  What the program wrote, from the draw's start.
      */
     const noteDumpIndices = bytes=>{
         const commands = recording?.commands ?? [];
         const command = commands[commands.length - 1];
         if (command?.check && command.indices && !command.check.indices)
         {
-            command.check.indices = { buffer: { ...command.indices }, bytes: bytes.slice() };
+            command.check.indices = { buffer: { ...command.indices },
+                bytes: retainedDrawBytes(bytes) };
         }
     };
 
@@ -5216,6 +5322,26 @@ export function createRenderer(options){
         }
     };
 
+    // A draw borrows each segment only until rewrite updates the GPU shadow.
+    let drawBase = 0;
+    let drawChanged = false;
+    /** @param {any} gpu @param {number} offset @param {Uint8Array} part */
+    const rewriteDraw = (gpu, offset, part)=>{
+        gpu.rewrite(drawBase + offset, part);
+        return gpu;
+    };
+    /** @param {any} gpu @param {number} offset @param {Uint8Array} part */
+    const compareDraw = (gpu, offset, part)=>{
+        const at = drawBase + offset;
+        const spans = changedSpans(part, gpu.bytes(at, part.length), 64, lockSpans);
+        for (let index = 0; index < spans.length; index += 2)
+        {
+            drawChanged = true;
+            gpu.rewrite(at + spans[index], part.subarray(spans[index], spans[index + 1]));
+        }
+        return gpu;
+    };
+
     /**
      * What a draw reaches of a buffer the device holds no lock on: a dynamic
      * buffer's memory stays the buffer's after the unlock, as a driver's
@@ -5242,8 +5368,8 @@ export function createRenderer(options){
         {
             if (tracked.stale.size > 0)
             {
-                tracked.stale.take((source.base + from) >>> 12, (source.base + to - 1) >>> 12,
-                    tracked.dirty);
+                tracked.stale.take(Math.floor((source.base + from) / 4096),
+                    Math.floor((source.base + to - 1) / 4096), tracked.dirty);
             }
             const spans = writtenSpans(tracked, source.base, source.length, from, to);
             if (spans.length > 0)
@@ -5254,24 +5380,22 @@ export function createRenderer(options){
             }
             for (let index = 0; index < spans.length; index += 2)
             {
-                gpu.rewrite(spans[index], guest.view(source.base + spans[index],
-                    spans[index + 1] - spans[index]));
+                drawBase = spans[index];
+                guest.foldBytes(source.base + drawBase, spans[index + 1] - drawBase,
+                    rewriteDraw, gpu);
             }
             return;
         }
         // At every draw, however recently the range was compared: with no
         // watch nothing says the program's other threads did not write it since.
-        const now = guest.view(source.base + from, to - from);
-        const spans = changedSpans(now, gpu.bytes(from, to - from));
-        if (spans.length > 0)
+        drawBase = from;
+        drawChanged = false;
+        guest.foldBytes(source.base + from, to - from, compareDraw, gpu);
+        if (drawChanged)
         {
             const stale = counters.shapes.staleDraws;
             stale[source.length] = (stale[source.length] ?? 0) + 1;
             frameStats.heldDraws++;
-            for (let index = 0; index < spans.length; index += 2)
-            {
-                gpu.rewrite(from + spans[index], now.subarray(spans[index], spans[index + 1]));
-            }
         }
     };
 
@@ -5314,7 +5438,8 @@ export function createRenderer(options){
             readLoose(source, gpu, from, start);
         }
         // Uploaded at the frame's end with the rest, as above.
-        gpu.rewrite(start, guest.view(source.base + start, end - start));
+        drawBase = start;
+        guest.foldBytes(source.base + start, end - start, rewriteDraw, gpu);
         if (end < to)
         {
             readLoose(source, gpu, end, to);
@@ -5590,22 +5715,12 @@ export function createRenderer(options){
             const desc = describe(surface);
             const keepsBlocks = COMPRESSED_FORMAT[desc.Format] !== undefined && compressedTextures
                 && blockAligned(desc.Width, desc.Height);
-            // Read where it lies unless its blocks go up as they are: the
-            // upload waits in the frame's order and keeps what it is given.
-            const bytes = (keepsBlocks ? guest.snapshot : guest.view)(surface.base,
-                surfaceBytes(desc.Format, desc.Width, desc.Height));
             uploadTexels(made, {
                 format: made.format,
                 mipLevel: 0,
                 width: desc.Width,
                 height: desc.Height,
-                texels: keepsBlocks
-                    ? bytes
-                    : isCompressed(desc.Format)
-                        ? decodeCompressed(bytes, desc.Format, desc.Width, desc.Height)
-                        : texelsFrom(bytes, desc.Format, desc.Width, desc.Height, surface.pitch,
-                            desc.Width * desc.Height, true),
-            }, true);
+            }, true, surface.base, desc.Format, surface.pitch, keepsBlocks);
         }
         return made;
     };
@@ -5643,18 +5758,12 @@ export function createRenderer(options){
             });
             plainSurfaces.set(surface, made);
         }
-        const bytes = guest.view(surface.base,
-            surfaceBytes(desc.Format, desc.Width, desc.Height));
         uploadTexels(made, {
             format: made.format,
             mipLevel: 0,
             width: desc.Width,
             height: desc.Height,
-            texels: isCompressed(desc.Format)
-                ? decodeCompressed(bytes, desc.Format, desc.Width, desc.Height)
-                : texelsFrom(bytes, desc.Format, desc.Width, desc.Height, surface.pitch,
-                    desc.Width * desc.Height, true),
-        }, true);
+        }, true, surface.base, desc.Format, surface.pitch);
         return made;
     };
 
@@ -5788,31 +5897,73 @@ export function createRenderer(options){
      *
      * @param {any} surface a backend surface
      * @param {{ format: string, mipLevel: number, width: number, height: number,
-     *           texels: Uint8Array, layer?: number, depth?: number, x?: number,
+     *           layer?: number, depth?: number, x?: number,
      *           y?: number }} upload
      *        `layer` is a cube's face; `depth` a volume level's slices, one after another;
      *        `x` and `y` where a rectangle of the level goes.
-     * @param {boolean} ordered
+     * @param {boolean} ordered @param {number} address @param {number} format
+     * @param {number} [pitch] @param {boolean} [keepsBlocks] @param {any} [inspect]
      */
-    const uploadTexels = (surface, upload, ordered)=>{
+    const uploadTexels = (surface, upload, ordered, address, format, pitch,
+        keepsBlocks = false, inspect = null)=>
+    {
+        const { width, height, mipLevel } = upload;
+        const rows = height * (upload.depth ?? 1);
+        const info = FORMAT_INFO[format];
+        const wide = info.wide;
+        const native = format === D3DFMT.A8R8G8B8 || format === D3DFMT.Q8W8V8U8
+            || !!(wide && !wide.luminance && (wide.stored === 'half'
+                || (float32 && wide.stored === 'float')));
+        const output = native ? info.bytesPerPixel : wide ? keptChannels(wide) * 2 : 4;
+        const length = keepsBlocks ? surfaceBytes(format, width, rows) : width * rows * output;
+        // A dump outlives even the frame's final replay. Only a captured top level
+        // has an independent owner, shared with the upload while the cache takes it.
+        const capture = inspect && dumpDraws && mipLevel === 0;
+        const save = capture && (uploaded.has(inspect.id) || uploaded.size < TEXTURE_DUMP_LIMIT);
+        /** @param {Uint8Array} [into] */
+        const read = into=>{
+            const texels = texelsFrom(address, format, width, rows, pitch, native,
+                output, keepsBlocks, into);
+            if (inspect && width * height <= 16)
+            {
+                (inspect.tails ??= {})[mipLevel] = [...texels];
+            }
+            if (capture)
+            {
+                inspect.census = censusOf(texels);
+                if (save)
+                {
+                    uploaded.set(inspect.id, { id: inspect.id, format, width, height,
+                        texels, gpu: inspect.gpu });
+                }
+            }
+            return texels;
+        };
+        const dumpBytes = save ? new Uint8Array(length) : undefined;
         if (ordered)
         {
             const frame = ensureFrame();
             const key = String(++keptUploads);
-            // The texels are the caller's own when ordered: handed over, not copied,
-            // and the command holds only their key.
-            texelStore.put(key, upload.texels);
+            if (dumpBytes)
+            {
+                texelStore.put(key, read(dumpBytes));
+            }
+            else
+            {
+                texelStore.fill(key, length, read);
+            }
             frame.texels.push(key);
-            frame.commands.push({ kind: 'upload', surface, ...upload, texels: null, key });
+            frame.commands.push({ kind: 'upload', surface, ...upload, key });
             return;
         }
+        const data = read(dumpBytes);
         backend.uploadTexture({
             texture: surface.texture,
             format: upload.format,
             mipLevel: upload.mipLevel,
             width: upload.width,
             height: upload.height,
-            data: upload.texels,
+            data,
             ...(upload.layer || upload.x || upload.y ? { origin: { x: upload.x ?? 0,
                 y: upload.y ?? 0, z: upload.layer ?? 0 } } : {}),
             ...(upload.depth ? { depthOrArrayLayers: upload.depth } : {}),
@@ -5820,24 +5971,92 @@ export function createRenderer(options){
     };
 
     /**
-     * Texels as the backend takes them, from rows read where they lie in guest
-     * memory: a format that is widened is widened straight from there into
-     * bytes of its own, and one taken as it lies goes as the view, which an
-     * upload copies before it returns; one that waits in the frame's order,
-     * or that a dump keeps, is copied once.
+     * A direct queue upload may use a contiguous guest window. A queued
+     * command needs its own pixels. In either case widen or decode disjoint
+     * runs directly into the final texels, leaving row padding behind.
      *
-     * @param {Uint8Array} view  the rows, a window on guest memory
-     * @param {number} format @param {number} width @param {number} rows
-     * @param {number | undefined} pitch  bytes from one row's start to the next
-     * @param {number} count  texels in all
-     * @param {boolean} keeps  whether what is answered is kept past the call
-     * @returns {Uint8Array}
+     * @param {number} address @param {number} format
+     * @param {number} width @param {number} rows
+     * @param {number | undefined} pitch @param {boolean} native
+     * @param {number} output @param {boolean} keepsBlocks @param {Uint8Array} [into]
      */
-    const texelsFrom = (view, format, width, rows, pitch, count, keeps)=>{
-        const texels = expandTexels(format,
-            tightRows(view, format, width, rows, pitch, keeps ? undefined : rooms.rows), count,
-            float32, keeps ? undefined : rooms.widened);
-        return keeps && texels.buffer === view.buffer ? texels.slice() : texels;
+    const texelsFrom = (address, format, width, rows, pitch, native, output, keepsBlocks,
+        into)=>
+    {
+        const info = FORMAT_INFO[format];
+        if (isCompressed(format))
+        {
+            const size = surfaceBytes(format, width, rows);
+            if (keepsBlocks)
+            {
+                const direct = into ? null : guest.contiguous(address, size);
+                if (direct)
+                {
+                    return direct;
+                }
+                return guest.snapshot(address, size, into ?? rooms.rows.bytes(size));
+            }
+            const out = into ?? rooms.decoded.bytes(width * rows * 4);
+            const take = format === D3DFMT.ATI1 || format === D3DFMT.ATI2
+                ? atiBlocks(format, width, rows, out)
+                : createS3tcDecoder(S3TC_OF[format], width, rows, out, 'bgra').take;
+            const block = /** @type {number} */ (info.blockBytes);
+            visitRecords(guest.foldBytes, address, size / block, block, take);
+            return out;
+        }
+        const { bytesPerPixel } = info;
+        const row = width * bytesPerPixel;
+        const stride = pitch ?? surfacePitch(format, width);
+        const span = (rows - 1) * stride + row;
+        const immediate = native && !into && stride === row;
+        if (immediate)
+        {
+            const direct = guest.contiguous(address, span);
+            if (direct)
+            {
+                return direct;
+            }
+        }
+        const out = into ?? (native ? rooms.rows : rooms.widened).bytes(width * rows * output);
+        const direct = immediate ? null : guest.contiguous(address, span);
+        let start = 0;
+        /** @param {Uint8Array} part @param {number} first */
+        const widen = (part, first)=>{
+            const at = (start + first) * output;
+            const count = part.length / bytesPerPixel;
+            expandTexels(format, part, count, float32, out.subarray(at, at + count * output));
+        };
+        const chunk = stride === row ? row * rows : row;
+        const runs = stride === row ? 1 : rows;
+        for (let run = 0; run < runs; run++)
+        {
+            const offset = run * stride;
+            const part = direct && (span === chunk ? direct
+                : direct.subarray(offset, offset + row));
+            if (native)
+            {
+                if (part)
+                {
+                    writeRange(out, start * output, part);
+                }
+                else
+                {
+                    guest.snapshot(address + offset, chunk,
+                        out.subarray(start * output, start * output + chunk));
+                }
+            }
+            else if (part)
+            {
+                widen(part, 0);
+            }
+            else
+            {
+                visitRecords(guest.foldBytes, address + offset, chunk / bytesPerPixel,
+                    bytesPerPixel, widen);
+            }
+            start += width;
+        }
+        return out;
     };
 
     /** @param {any} buffer a d3d8 vertex or index buffer */
@@ -5897,10 +6116,17 @@ export function createRenderer(options){
         // A buffer nothing has read yet needs no rename to be written at zero.
         let fresh = true;
         return {
-            /** @param {ArrayBufferView} view @returns {{ gpu: any, offset: number }} */
-            write(view){
-                const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-                const aligned = alignUp(bytes.byteLength);
+            /**
+             * @param {ArrayBufferView | GuestSpan} view
+             * @param {IndexOrder} [order]  point sprites gather straight into the ring
+             * @param {number} [stride] @param {number} [base]
+             * @returns {{ gpu: any, offset: number }}
+             */
+            write(view, order, stride = 0, base = 0){
+                const bytes = view instanceof GuestSpan || view instanceof Uint8Array
+                    ? view : new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+                const length = order ? order.length * stride : bytes.length;
+                const aligned = alignUp(length);
                 if (aligned > buffer.size)
                 {
                     buffer = backend.createDynamicBuffer({ size: aligned * 2, usage, label,
@@ -5912,11 +6138,32 @@ export function createRenderer(options){
                 {
                     cursor = 0;
                 }
-                const lock = buffer.lock(cursor, bytes.byteLength,
+                const lock = buffer.lock(cursor, length,
                     cursor === 0 && !fresh ? LockFlags.DISCARD : LockFlags.NOOVERWRITE);
                 fresh = false;
-                lock.data.set(bytes);
-                buffer.unlock(lock);
+                try
+                {
+                    if (order)
+                    {
+                        for (let i = 0; i < order.length; i++)
+                        {
+                            const at = (indexAt(order, i) - base) * stride;
+                            if (at + stride > bytes.length)
+                            {
+                                lock.data.fill(0, i * stride, (i + 1) * stride);
+                            }
+                            putBytes(lock.data, i * stride, bytes, at, stride);
+                        }
+                    }
+                    else
+                    {
+                        putBytes(lock.data, 0, bytes);
+                    }
+                }
+                finally
+                {
+                    buffer.unlock(lock);
+                }
                 const offset = cursor;
                 cursor += aligned;
                 return { gpu: buffer.gpu, offset };
@@ -6021,13 +6268,10 @@ export function createRenderer(options){
         }
         held.volume.release();
         const depth = levelExtent(record.depth, level);
-        const bytes = guest.view(held.volume.base, held.volume.slicePitch * depth);
         uploadTexels(record.gpu, {
             format: gpuFormatOf(record.format, record.width, record.height, false, float32),
             mipLevel: level, width, height, depth,
-            texels: texelsFrom(bytes, record.format, width, height * depth, undefined,
-                width * height * depth, ordered),
-        }, ordered);
+        }, ordered, held.volume.base, record.format);
         (record.written ??= new Set()).add(level);
     };
 
@@ -6109,11 +6353,6 @@ export function createRenderer(options){
                     continue;
                 }
                 held.surface.release();
-                // Read where it lies, unless its blocks go up as they are: a
-                // decoder or a widening is done with it before the guest runs
-                // again, and makes bytes of its own.
-                const decodes = isCompressed(record.format) && !keepsBlocks;
-                const keeps = ordered || dumpDraws;
                 const part = isCompressed(record.format) ? undefined
                     : record.dirtyRects.get(subresource);
                 const texel = FORMAT_INFO[record.format]?.bytesPerPixel ?? 0;
@@ -6127,13 +6366,11 @@ export function createRenderer(options){
                 {
                     const across = part.right - part.left;
                     const rows = part.bottom - part.top;
-                    const view = guest.view(held.surface.base + part.top * pitch
-                        + part.left * texel, (rows - 1) * pitch + across * texel);
+                    const start = held.surface.base + part.top * pitch + part.left * texel;
                     uploadTexels(record.gpu, { format: gpuFormat, mipLevel: level,
                         width: across, height: rows,
-                        texels: texelsFrom(view, record.format, across, rows, pitch,
-                            across * rows, keeps),
-                        layer: face, x: part.left, y: part.top }, ordered);
+                        layer: face, x: part.left, y: part.top }, ordered,
+                    start, record.format, pitch);
                     if (level === 0)
                     {
                         markMips(record);
@@ -6141,52 +6378,15 @@ export function createRenderer(options){
                     (record.written ??= new Set()).add(level);
                     continue;
                 }
-                const read = keepsBlocks && keeps ? guest.snapshot : guest.view;
-                const bytes = read(held.surface.base,
-                    surfaceBytes(record.format, width, height));
-                // Compressed blocks go as they lie when the surface stayed a
-                // BC texture; a compressed base too narrow or short for a
-                // whole block has none of that (there is no decoder for a
-                // format expandTexels does not know), so it is decompressed
-                // instead of expanded; everything else is widened to the one
-                // uncompressed format the backend samples.
-                const texels = keepsBlocks
-                    ? bytes
-                    : decodes
-                        ? decodeCompressed(bytes, record.format, width, height,
-                            keeps ? undefined : rooms.decoded.bytes(width * height * 4))
-                        : texelsFrom(bytes, record.format, width, height, pitch, width * height,
-                            keeps);
                 uploadTexels(record.gpu,
-                    { format: gpuFormat, mipLevel: level, width, height, texels, layer: face },
-                    ordered);
+                    { format: gpuFormat, mipLevel: level, width, height, layer: face },
+                    ordered, held.surface.base, record.format, pitch, keepsBlocks,
+                    face === 0 && !keepsBlocks ? record : null);
                 if (level === 0)
                 {
                     markMips(record);
                 }
-                // Which levels the program has written, and what its smallest
-                // ones hold: a surface sampled far away comes out of those,
-                // and a level the program never wrote is sampled all the same.
                 (record.written ??= new Set()).add(level);
-                if (width * height <= 16 && !keepsBlocks && face === 0)
-                {
-                    (record.tails ??= {})[level] = [...texels];
-                }
-                if (subresource === 0 && dumpDraws && !keepsBlocks)
-                {
-                    record.census = censusOf(texels);
-                    if (uploaded.has(record.id) || uploaded.size < TEXTURE_DUMP_LIMIT)
-                    {
-                        uploaded.set(record.id, {
-                            id: record.id,
-                            format: record.format,
-                            width: record.width,
-                            height: record.height,
-                            texels,
-                            gpu: record.gpu,
-                        });
-                    }
-                }
             }
             record.dirtyLevels.clear();
             record.dirtyRects.clear();
@@ -8946,31 +9146,29 @@ export function createRenderer(options){
             return `texture ${id}: no top level to read`;
         }
         held.surface.release();
-        const bytes = guest.view(held.surface.base,
-            surfaceBytes(entry.format, entry.width, entry.height));
-        const wide = FORMAT_INFO[entry.format]?.wide;
-        /** @type {ArrayLike<number>} */
-        const values = wide && wide.stored === 'half'
-            ? Array.from({ length: bytes.length >> 1 },
-                (_, at)=>fromHalf(bytes[at * 2] | bytes[at * 2 + 1] << 8))
-            : bytes;
+        const size = surfaceBytes(entry.format, entry.width, entry.height);
+        const half = FORMAT_INFO[entry.format]?.wide?.stored === 'half';
+        const step = half ? 2 : 1;
+        const count = size / step;
         let least = Infinity;
         let most = -Infinity;
         let sum = 0;
         let zeros = 0;
-        for (let at = 0; at < values.length; at++)
-        {
-            const value = values[at];
-            least = Math.min(least, value);
-            most = Math.max(most, value);
-            sum += value;
-            zeros += value === 0 ? 1 : 0;
-        }
+        visitRecords(guest.foldBytes, held.surface.base, count, step, part=>{
+            for (let at = 0; at < part.length; at += step)
+            {
+                const value = half ? fromHalf(part[at] | part[at + 1] << 8) : part[at];
+                least = Math.min(least, value);
+                most = Math.max(most, value);
+                sum += value;
+                zeros += value === 0 ? 1 : 0;
+            }
+        });
         return `texture ${id}: format ${entry.format} ${entry.width}x${entry.height}`
-            + ` at 0x${(held.surface.base >>> 0).toString(16)}, ${values.length}`
-            + ` ${wide?.stored === 'half' ? 'halves' : 'bytes'}: least ${least} most ${most}`
-            + ` mean ${(sum / Math.max(1, values.length)).toFixed(4)}`
-            + ` zero ${(100 * zeros / Math.max(1, values.length)).toFixed(1)}%`;
+            + ` at 0x${(held.surface.base >>> 0).toString(16)}, ${count}`
+            + ` ${half ? 'halves' : 'bytes'}: least ${least} most ${most}`
+            + ` mean ${(sum / Math.max(1, count)).toFixed(4)}`
+            + ` zero ${(100 * zeros / Math.max(1, count)).toFixed(1)}%`;
     };
     /** The cascade cut the prepared states were made under. */
     let preparedLimit = -1;
@@ -10043,25 +10241,15 @@ export function createRenderer(options){
             lowest = Math.min(lowest, order[index]);
             highest = Math.max(highest, order[index]);
         }
-        const gathered = new Uint8Array(order.length * stride);
-        if (highest < 0)
-        {
-            return gathered;
-        }
-        const range = read(lowest, highest - lowest + 1);
-        for (let index = 0; index < order.length; index++)
-        {
-            const from = (order[index] - lowest) * stride;
-            gathered.set(range.subarray(from, from + stride), index * stride);
-        }
-        return gathered;
+        const range = highest < 0 ? new Uint8Array(0) : read(lowest, highest - lowest + 1);
+        return scratchVertices.write(range, order, stride, lowest);
     };
 
     /**
      * A strip or fan rewritten as a list, written to the scratch ring.
      *
      * @param {number} type
-     * @param {ArrayLike<number>} indices  in strip or fan order
+     * @param {IndexOrder} indices  in strip or fan order
      * @param {number} baseVertex
      * @param {number} [fill]  D3DFILL; SOLID rewrites a strip or fan as a list.
      */
@@ -10265,7 +10453,7 @@ export function createRenderer(options){
          * Bytes handed over -- a record's copy -- are the buffer's from its
          * start instead.
          *
-         * @param {any} buffer @param {Uint8Array} [bytes]
+         * @param {any} buffer @param {ByteSource} [bytes]
          */
         unlockBuffer(buffer, bytes){
             const unlocks = counters.shapes.unlocks;
@@ -10276,10 +10464,8 @@ export function createRenderer(options){
                 return;
             }
             const held = entry.held;
-            // The bytes go straight into the staging copy: a window is
-            // enough, and the copy a read makes was a measured share of a
-            // frame in a match, where a program refills its buffers every
-            // draw.
+            // Fill the staging range directly, even when the pages behind
+            // the lock do not form one window.
             const tracked = bytes ? null : writtenOf(buffer, entry.gpu);
             if (tracked && held.length >= DIFFED_UNLOCK)
             {
@@ -10289,19 +10475,26 @@ export function createRenderer(options){
                     held.offset + held.length);
                 for (let index = 0; index < spans.length; index += 2)
                 {
-                    held.data.set(guest.view(buffer.base + spans[index],
-                        spans[index + 1] - spans[index]), spans[index] - held.offset);
+                    const start = spans[index];
+                    const size = spans[index + 1] - start;
+                    guest.snapshot(buffer.base + start, size,
+                        held.data.subarray(start - held.offset, start - held.offset + size));
                 }
                 entry.gpu.unlock(held, spans.length > 0 ? spans[0] - held.offset : 0,
                     spans.length > 0 ? spans[spans.length - 1] - held.offset : 0);
                 entry.held = null;
                 return;
             }
-            const now = bytes ? bytes.subarray(held.offset, held.offset + held.length)
-                : guest.view(buffer.base + held.offset, held.length);
             if (held.length < DIFFED_UNLOCK)
             {
-                held.data.set(now);
+                if (bytes)
+                {
+                    putBytes(held.data, 0, bytes, held.offset, held.length);
+                }
+                else
+                {
+                    guest.snapshot(buffer.base + held.offset, held.length, held.data);
+                }
                 if (tracked)
                 {
                     // Taken, so a draw after it does not upload them again.
@@ -10317,11 +10510,22 @@ export function createRenderer(options){
             // that appends a model at a time under NOOVERWRITE uploaded the
             // whole buffer at every unlock -- 384 KB, 93,000 times, most of
             // Dungeon Siege's engine thread.
-            const spans = changedSpans(now, held.data);
-            const from = spans.length > 0 ? spans[0] : 0;
-            const to = spans.length > 0 ? spans[spans.length - 1] : 0;
-            held.data.set(now.subarray(from, to), from);
-            entry.gpu.unlock(held, from, to);
+            firstChange = 0;
+            endChange = 0;
+            if (bytes instanceof GuestSpan)
+            {
+                bytes.guest.foldBytes(bytes.address + held.offset, held.length, stageChanges,
+                    held.data);
+            }
+            else if (bytes)
+            {
+                stageChanges(held.data, 0, bytes.subarray(held.offset, held.offset + held.length));
+            }
+            else
+            {
+                guest.foldBytes(buffer.base + held.offset, held.length, stageChanges, held.data);
+            }
+            entry.gpu.unlock(held, firstChange, endChange);
             entry.held = null;
         },
 
@@ -10920,10 +11124,12 @@ export function createRenderer(options){
          * several samples, which is said.
          *
          * @param {any} surface a d3d8 surface
+         * @param {(depths: Float32Array, stencils: Uint8Array | null) => void} [consume]
+         *     A synchronous reader that needs no independent copy.
          * @returns {Promise<{ width: number, height: number, depths: Float32Array,
-         *     stencils: Uint8Array | null } | null>}
+         *     stencils: Uint8Array | null, release: () => void } | null | void>}
          */
-        readDepth(surface){
+        readDepth(surface, consume){
             const gpu = surfaceFor(surface);
             if (!gpu?.format || !/^depth/.test(gpu.format) || (gpu.sampleCount ?? 1) > 1)
             {
@@ -10931,7 +11137,7 @@ export function createRenderer(options){
                     + `${(gpu?.sampleCount ?? 1) > 1 ? ' of several samples' : ''} is not made`);
                 return Promise.resolve(null);
             }
-            return readOut({ depthOf: gpu, built: backend.depthPipelines(gpu.format) });
+            return readOut({ depthOf: gpu, built: backend.depthPipelines(gpu.format), consume });
         },
 
         /**
@@ -10941,23 +11147,23 @@ export function createRenderer(options){
          * copy (`webgpu/internal/depth.js`).
          *
          * @param {any} surface a d3d8 surface
-         * @param {Float32Array} depths
-         * @param {Uint8Array | null} [stencils]
+         * @param {number} count
+         * @param {(target: ReturnType<typeof depthWriteBuffer>) => void} fill
          */
-        writeDepth(surface, depths, stencils = null){
+        writeDepth(surface, count, fill){
             const gpu = surfaceFor(surface);
             if (!gpu?.format || !/^depth/.test(gpu.format) || (gpu.sampleCount ?? 1) > 1
-                || depths.length !== gpu.width * gpu.height)
+                || count !== gpu.width * gpu.height)
             {
                 failure(`depths a program wrote are not drawn into a ${gpu?.format ?? 'missing'}`
                     + ' surface');
                 return;
             }
+            const target = depthWriteBuffer(gpu.width, count, hasStencil(gpu.format));
+            fill(target);
             const frame = ensureFrame();
             frame.pipelines.push(backend.depthPipelines(gpu.format));
-            frame.commands.push({ kind: 'depthWrite', surface: gpu,
-                words: depthWriteWords(gpu.width, depths, hasStencil(gpu.format) ? stencils
-                    ?? new Uint8Array(depths.length) : null),
+            frame.commands.push({ kind: 'depthWrite', surface: gpu, words: target.words,
                 pipeline: frame.pipelines.length - 1 });
         },
 
@@ -11216,7 +11422,7 @@ export function createRenderer(options){
             }
             else if (dumping())
             {
-                const vertices = guest.view(stream.buffer.base + start
+                const vertices = new GuestSpan(guest, stream.buffer.base + start
                     + startVertex * stream.stride, count * stream.stride);
                 dumpDraw(model, prepared, vertices, stream.stride, null);
                 noteDumpVertices(prepared, vertices, startVertex * stream.stride, stream.stride);
@@ -11295,9 +11501,9 @@ export function createRenderer(options){
                 // The base vertex carries the offset's whole vertices already.
                 const base = streamZeroStart(model) + model.baseVertexIndex * stream.stride;
                 record(model, prepared, {
-                    vertices: scratchVertices.write(gatheredPoints((first, many)=>
+                    vertices: gatheredPoints((first, many)=>
                         vertexBytes.bytes(base + first * stream.stride, many * stream.stride),
-                    order, stream.stride)),
+                    order, stream.stride),
                     indices: null,
                     count,
                     first: 0,
@@ -11370,9 +11576,9 @@ export function createRenderer(options){
                 }
                 else if (dumping())
                 {
-                    const bytes = guest.view(model.indices.base + byteOffset,
+                    const bytes = new GuestSpan(guest, model.indices.base + byteOffset,
                         count * format.bytes);
-                    dumpIndexed(model, prepared, indicesFrom(bytes, format.bytes));
+                    dumpIndexed(model, prepared, new GuestIndices(bytes, format.bytes));
                     noteDumpIndices(bytes);
                 }
                 return;
@@ -11400,7 +11606,7 @@ export function createRenderer(options){
          * @param {RenderModel} model
          * @param {number} type
          * @param {number} primitiveCount
-         * @param {Uint8Array} vertexData
+         * @param {ByteSource} vertexData
          * @param {number} stride
          */
         drawPrimitiveUp(model, type, primitiveCount, vertexData, stride){
@@ -11434,9 +11640,9 @@ export function createRenderer(options){
          * @param {number} type
          * @param {number} numVertices
          * @param {number} primitiveCount
-         * @param {Uint8Array} indexData
+         * @param {ByteSource} indexData
          * @param {number} indexFormat D3DFMT_INDEX
-         * @param {Uint8Array} vertexData
+         * @param {ByteSource} vertexData
          * @param {number} stride
          */
         drawIndexedPrimitiveUp(
@@ -11458,13 +11664,22 @@ export function createRenderer(options){
             {
                 return;
             }
-            const indices = indicesFrom(indexData.subarray(0, count * format.bytes), format.bytes);
+            const bytes = indexData.subarray(0, count * format.bytes);
+            // Only list expansion consumes the whole order before the next
+            // guest access. Points and diagnostic dumps interleave vertex reads.
+            const order = (expand = false)=>{
+                if (!(bytes instanceof GuestSpan))
+                {
+                    return indicesFrom(bytes, format.bytes);
+                }
+                const direct = expand && bytes.guest.contiguous(bytes.address, bytes.length);
+                return direct && direct.byteOffset % format.bytes === 0
+                    ? indicesFrom(direct, format.bytes) : new GuestIndices(bytes, format.bytes);
+            };
             if (prepared.state.points)
             {
                 record(model, prepared, {
-                    vertices: scratchVertices.write(gatheredPoints((first, many)=>
-                        vertexData.subarray(first * stride, (first + many) * stride),
-                    indices, stride)),
+                    vertices: scratchVertices.write(vertexData, order(), stride),
                     indices: null,
                     count,
                     first: 0,
@@ -11476,12 +11691,12 @@ export function createRenderer(options){
                 vertices,
                 ...(list === undefined
                     ? {
-                        indices: { ...scratchIndices.write(indices), format: format.gpu },
+                        indices: { ...scratchIndices.write(bytes), format: format.gpu },
                         count,
                         first: 0,
                         baseVertex: 0,
                     }
-                    : expandedGeometry(type, indices, 0, fill)),
+                    : expandedGeometry(type, order(true), 0, fill)),
             });
             if (dumping() && prepared.program)
             {
@@ -11490,7 +11705,7 @@ export function createRenderer(options){
             else if (dumping())
             {
                 dumpDraw(model, prepared, vertexData.subarray(0, numVertices * stride),
-                    stride, indices);
+                    stride, order());
                 noteDumpVertices(prepared, vertexData.subarray(0, numVertices * stride), 0, stride);
             }
         },
@@ -11696,6 +11911,7 @@ export function createRenderer(options){
                 {
                     arena.release();
                 }
+                texelStore.clear();
                 madeArenas.length = 0;
                 arenas.length = 0;
                 recording = null;
@@ -12007,7 +12223,7 @@ export function createRenderer(options){
             if (depthRead)
             {
                 shot = depthRead.status === 'fulfilled'
-                    ? frame.readDepth(snapshot.depthOf, depthRead.value)
+                    ? frame.readDepth(snapshot.depthOf, depthRead.value, snapshot.consume)
                     : async()=>null;
             }
             else if (snapshot)

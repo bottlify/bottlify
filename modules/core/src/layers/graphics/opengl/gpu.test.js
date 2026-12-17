@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { GuestSpan } from '../internal/guest-span.js';
 import { GL } from './constants.js';
 import { FRAGMENT_PROGRAM_BINDING, VERTEX_PROGRAM_BINDING } from './arb-wgsl.js';
 import { createGlContext } from './context.js';
@@ -44,7 +45,7 @@ function uniformBlocks(r){
         }));
 }
 
-function rig(services = {}){
+function rig(services = {}, kept = false){
     const gpu = createFakeDevice();
     /** @type {any[]} */
     const presented = [];
@@ -62,12 +63,16 @@ function rig(services = {}){
         ...services,
     });
     const bytes = new Uint8Array(0x10000);
-    const memory = {
-        guest: portOver(bytes),
-    };
+    const memory = { guest: portOver(bytes) };
+    if (kept)
+    {
+        memory.guest.contiguous = ()=>null;
+        memory.guest.view = ()=>assert.fail('a draw cannot join client frames');
+    }
     /** @type {any} */
     const context = createGlContext({ run: glRun, holds: roomy.api.hold,
-        memory, gpu: renderer, divergence: d=>divergences.push(d) });
+        memory, gpu: renderer, divergence: d=>divergences.push(d),
+        keep: kept ? localKeep(memory.guest, null) : undefined });
     context.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24 });
     context.glMatrixMode(GL.PROJECTION);
     context.glLoadIdentity();
@@ -206,6 +211,24 @@ test('a write into a range a recorded draw read renames; one elsewhere does not'
     context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
     assert.equal(r.renderer.diagnostics().renames, 1);
 });
+
+test('a kept draw uploads split indices and vertices before its client overwrites them',
+    async()=>{
+        const r = rig({}, true);
+        const first = 0x2ffc;
+        triangle(r, first);
+        r.context.glEnableClientState(GL.VERTEX_ARRAY);
+        r.context.glVertexPointer(3, GL.FLOAT, STRIDE, first - 7 * STRIDE);
+        r.words(0x1ffc, [5, 6, 7]);
+        const vertices = r.bytes.slice(first, first + 3 * STRIDE);
+        const indices = r.bytes.slice(0x1ffc, 0x2008);
+        r.context.glDrawElementsBaseVertex(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x1ffc, 2);
+        r.bytes.fill(0);
+        await r.swap();
+        assert.deepEqual(r.gpu.of('drawIndexed')[0].args, [3, 1, 0, -5]);
+        assert.deepEqual(r.gpu.of('setIndexBuffer')[0].buffer.bytes, indices);
+        assert.deepEqual(r.gpu.of('setVertexBuffer')[0].buffer.bytes, vertices);
+    });
 
 test('arrays in client memory are copied by the range the indices reach', async()=>{
     const r = rig();
@@ -722,7 +745,7 @@ test('a DXT5 texture with the device compressed and every level kept travels as 
         assert.equal(r.gpu.of('writeTexture').length, 0, 'no decoded, unstaged upload happened');
         // Padded to the copy's row-pitch alignment; the block itself is the
         // first sixteen bytes, unpadded and undecoded.
-        const staged = r.gpu.of('writeBuffer').find(w=>w.bytes[0] === 7 && w.bytes[15] === 7);
+        const staged = r.gpu.of('unmap').find(w=>w.bytes[0] === 7 && w.bytes[15] === 7);
         assert.ok(staged, 'the sixteen compressed bytes travelled, undecoded, through staging');
         const copy = r.gpu.of('copyBufferToTexture')
             .find(c=>c.destination.texture === surface.texture);
@@ -867,7 +890,7 @@ test('on a device with ASTC and no BC a DXT1 texture travels as ASTC blocks', as
         'a compressed surface never asks for a render attachment');
     assert.equal(r.gpu.of('writeTexture').length, 0, 'nothing went up decoded');
     const expected = /** @type {Uint8Array} */ (dxt1ToAstc(FOUR_STOP_DXT1, 4, 4));
-    const staged = r.gpu.of('writeBuffer').find(w=>w.bytes.length >= 16
+    const staged = r.gpu.of('unmap').find(w=>w.bytes.length >= 16
         && w.bytes.subarray(0, 16).every((/** @type {number} */ byte, /** @type {number} */ at)=>
             byte === expected[at]));
     assert.ok(staged, 'the transcoded block travelled through staging');
@@ -1231,7 +1254,18 @@ async function definedTexture(r){
 }
 
 test('a sub-image write uploads only its rectangle, at its own origin', async()=>{
-    const r = rig();
+    /** @type {number[]} */
+    const held = [];
+    /** @type {NonNullable<import('./gpu.js').GpuServices['holds']>} */
+    const holds = (name, length)=>{
+        const room = roomy.api.hold(name, length);
+        held.push(length);
+        return { ...room, release(){
+            held.push(-length);
+            room.release();
+        } };
+    };
+    const r = rig({ holds });
     const { context } = r;
     const draw = await definedTexture(r);
 
@@ -1244,6 +1278,8 @@ test('a sub-image write uploads only its rectangle, at its own origin', async()=
     assert.equal(uploads.length, 2, 'the full define, then the rectangle alone');
     const sub = uploads[1];
     assert.deepEqual([sub.destination.origin.x, sub.destination.origin.y], [2, 3]);
+    assert.deepEqual(held, [32, -32], 'the cache loan only lasts through the queue write');
+    assert.ok(sub.bytes.every((/** @type {number} */ b)=>b === 9));
     assert.equal(sub.bytes.length, 4 * 2 * 4, 'only the rectangle\'s bytes, not the whole level');
 });
 
@@ -1288,9 +1324,20 @@ test('a sub-image write after a draw sampled the texture reaches only the draws 
             'once nothing unflushed samples it, a write goes straight to the queue');
     });
 
-test('a write placed among a frame\'s commands copies only rows that are the level\'s own',
+test('a write placed among a frame\'s commands goes straight into cache storage',
     async()=>{
-        const r = rig();
+        const cache = roomy.api.owner('texels');
+        assert.ok(cache, 'the fixture has to open its cache owner');
+        /** @type {number[]} */
+        const saved = [];
+        /** @type {import('../internal/texel-store.js').TexelCache} */
+        const texelCache = { ...cache, fill(key, length, write){
+            return cache.space.fill(key, length, into=>{
+                write(into);
+                saved.push(into.byteLength, into[0]);
+            });
+        } };
+        const r = rig({ texelCache });
         const { context } = r;
         const draw = await definedTexture(r);
         /** Uint8Array copies made while `body` runs. @param {() => void} body */
@@ -1319,9 +1366,10 @@ test('a write placed among a frame\'s commands copies only rows that are the lev
         write(1, 3, 5);
         assert.equal(copiesIn(draw), 0, 'a rectangle packed for the upload is its own already');
         write(0, 8, 6);
-        assert.equal(copiesIn(draw), 1, 'whole rows are a view of the level: copied once');
+        assert.equal(copiesIn(draw), 0, 'whole rows need no intermediate copy');
+        assert.deepEqual(saved, [3 * 2 * 4, 5, 8 * 2 * 4, 6]);
         await r.swap();
-        const staged = r.gpu.of('writeBuffer').map((/** @type {any} */ w)=>w.bytes[0]);
+        const staged = r.gpu.of('unmap').map((/** @type {any} */ w)=>w.bytes[0]);
         assert.ok(staged.includes(5) && staged.includes(6), 'both writes went up, staged');
     });
 
@@ -2025,6 +2073,7 @@ test('a dumped draw bound from a kept range the program wrote unseen says the GP
             createSampler: descriptor=>({ kind: 'sampler', descriptor }), dumpEvery: 1 });
         const bytes = new Uint8Array(0x10000);
         const guest = portOver(bytes);
+        guest.contiguous = ()=>null;
         // A write watch that misses every write: the kept copy is bound as it was.
         const blind = ()=>({ take: ()=>[] });
         /** @type {any} */
@@ -2860,4 +2909,45 @@ test('a unit\'s sampler object samples its texture in place of the texture\'s ow
     context.glBindSampler(1, sampler);
     await draw();
     assert.equal(last().addressModeV, 'clamp-to-edge', 'unit 1\'s sampler');
+});
+
+test('a split unaligned client strip is reordered into the final index ring', async()=>{
+    const r = rig();
+    triangle(r, 0x3000);
+    r.context.glEnableClientState(GL.VERTEX_ARRAY);
+    r.context.glVertexPointer(3, GL.FLOAT, STRIDE, 0x3000);
+    r.bytes.set([2, 0, 0, 0, 1, 0, 2, 0], 4095);
+    r.context.glDrawElements(GL.TRIANGLE_STRIP, 4, GL.UNSIGNED_SHORT, 4095);
+    r.bytes.fill(0);
+    await r.swap();
+    const bound = r.gpu.of('setIndexBuffer')[0];
+    const buffer = bound.buffer.bytes;
+    assert.deepEqual([...new Uint32Array(buffer.buffer, buffer.byteOffset + bound.offset, 6)],
+        [2, 0, 1, 1, 0, 2]);
+    assert.deepEqual(r.gpu.of('drawIndexed')[0].args, [6, 1, 0, 0]);
+});
+
+test('split byte indices in a command ring widen before reuse of the ring', async()=>{
+    const r = rig();
+    const { context } = r;
+    triangle(r, 0x3000);
+    const [name] = context.glGenBuffersARB(1);
+    context.glBindBufferARB(GL.ARRAY_BUFFER, name);
+    context.glBufferDataARB(GL.ARRAY_BUFFER, STRIDE * 3, 0x3000, GL.STATIC_DRAW);
+    context.glEnableClientState(GL.VERTEX_ARRAY);
+    context.glVertexPointer(3, GL.FLOAT, STRIDE, 0);
+    const guest = portOver(r.bytes);
+    guest.view = ()=>assert.fail('an index list must not join ring frames');
+    r.bytes.set([2, 0, 1], 4095);
+    const indices = context.ringIndices('glDrawElements', 3, GL.UNSIGNED_BYTE, 0,
+        new GuestSpan(guest, 4095, 3));
+    context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_BYTE, indices);
+    r.bytes.fill(0);
+    await r.swap();
+    const bound = r.gpu.of('setIndexBuffer')[0];
+    const buffer = bound.buffer.bytes;
+    assert.deepEqual([...new Uint16Array(buffer.buffer, buffer.byteOffset + bound.offset, 3)],
+        [2, 0, 1]);
+    assert.deepEqual(r.gpu.of('drawIndexed')[0].args, [3, 1, 0, 0]);
+    assert.deepEqual(r.divergences, []);
 });

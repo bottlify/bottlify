@@ -51,6 +51,8 @@
  * flag every routine checks first, and leaves to the trap.
  */
 
+import { GuestSpan } from '../internal/guest-span.js';
+import { guestFields } from '../../../system/port.js';
 import { D3DPOOL, D3DUSAGE, FORMAT_INFO, surfacePitch } from '../d3d8/constants.js';
 import {
     BUFFER, COMMAND, COMMAND_RING_BYTES, COMMAND_SLACK, D3DFMT_D24S8, D3DLOCK_DISCARD,
@@ -62,27 +64,23 @@ import {
 import { RECT_BYTES, usagesOf } from './routines/command.js';
 import { indexedBytes } from '../d3d8/commands.js';
 import { ANSWERED_TRANSFORMS } from './routines/getters.js';
+import { transformInto } from './structs.js';
 
 /** @typedef {import('../../../system/port.js').Port} GuestPort */
+/** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
 
-/**
- * Guest bytes as words, in place when they are aligned for it and copied
- * when they are not.
- *
- * @param {Uint8Array} bytes
- */
-const wordsOf = bytes=>((bytes.byteOffset & 3) === 0
-    ? new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >>> 2)
-    : new Uint32Array(
-        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)));
-
-/**
- * `words` dwords at a guest address, read in place through the port's view.
- *
- * @param {import('../../../system/port.js').Port} guest
- * @param {number} at @param {number} words
- */
-const wordsAt = (guest, at, words)=>wordsOf(guest.view(at, words * 4));
+/** @param {GuestPort} guest @param {number} block @param {number} value */
+function spareIndex(guest, block, value){
+    const base = block + BUFFER.SPARES;
+    for (let i = 0; i < BUFFER.SPARE_COUNT; i++)
+    {
+        if (guest.u32(base + i * 4) === value)
+        {
+            return i;
+        }
+    }
+    return -1;
+}
 
 /**
  * Writes an empty command ring into a block: `ring` is pages of its own,
@@ -109,31 +107,76 @@ export function placeCommandRing(block, ring, guest, bytes = COMMAND_RING_BYTES)
  * @param {GuestPort} guest
  * @param {() => number} heldAt  the lock's word, 0 while the device has no block
  * @param {(detail: string) => void} refuse
+ * @param {() => number} [pumpMemory]  page requests served or -1 at shutdown
  */
-export function deviceLock(guest, heldAt, refuse){
+export function deviceLock(guest, heldAt, refuse, pumpMemory){
     /** Takes that found a routine holding it, the time they waited, and those that broke it. */
     const waits = { count: 0, ms: 0, broken: 0 };
     let holds = 0;
+    let waiting = false;
     const hold = ()=>{
-        const at = heldAt();
-        if (holds++ !== 0 || at === 0 || guest.compareExchange32(at, 0, HELD_HOST) === 0)
+        if (waiting)
         {
+            throw new Error('device lock: re-entered while waiting for the guest');
+        }
+        const at = heldAt();
+        if (holds !== 0 || at === 0 || guest.compareExchange32(at, 0, HELD_HOST) === 0)
+        {
+            holds++;
             return;
         }
         const from = performance.now();
-        while (guest.compareExchange32(at, 0, HELD_HOST) !== 0)
+        let pumpAt = from;
+        let deadline = from + HELD_WAIT_MS;
+        let granted = false;
+        waiting = true;
+        try
         {
-            if (performance.now() - from > HELD_WAIT_MS)
+            while (guest.compareExchange32(at, 0, HELD_HOST) !== 0)
             {
-                guest.set32(at, HELD_HOST);
-                waits.broken++;
-                refuse(`a routine held the device past ${HELD_WAIT_MS} ms`
-                    + ' -- a thread that faulted inside one: taken from it');
-                break;
+                const now = performance.now();
+                if (pumpMemory && now >= pumpAt)
+                {
+                    // A guest waiting for us to release a page cannot finish
+                    // its routine. Never serve a trap or step the scheduler.
+                    const served = pumpMemory();
+                    if (served < 0 || heldAt() !== at)
+                    {
+                        throw new Error('device lock: wait cancelled');
+                    }
+                    pumpAt = performance.now() + 0.25;
+                    if (served > 0 && !granted)
+                    {
+                        // Allow the resumed guest to finish, but traffic on
+                        // unrelated executors cannot extend a stale lock forever.
+                        granted = true;
+                        deadline = pumpAt + HELD_WAIT_MS;
+                        continue;
+                    }
+                }
+                if (now > deadline)
+                {
+                    // A guest that faulted out of a routine may never return.
+                    // Do not write over a release during the last service.
+                    const held = guest.load32(at);
+                    if (held === 0 || guest.compareExchange32(at, held, HELD_HOST) !== held)
+                    {
+                        continue;
+                    }
+                    waits.broken++;
+                    refuse(`a routine held the device past ${HELD_WAIT_MS} ms`
+                        + ' -- a thread that faulted inside one: taken from it');
+                    break;
+                }
             }
+            holds++;
         }
-        waits.count++;
-        waits.ms += performance.now() - from;
+        finally
+        {
+            waiting = false;
+            waits.count++;
+            waits.ms += performance.now() - from;
+        }
     };
     const letGo = ()=>{
         const at = heldAt();
@@ -179,6 +222,10 @@ export function deviceLock(guest, heldAt, refuse){
          * @param {() => void} work @returns {boolean}
          */
         whenFree: work=>{
+            if (waiting)
+            {
+                return false;
+            }
             const at = heldAt();
             if (holds === 0 && at !== 0 && guest.compareExchange32(at, 0, HELD_HOST) !== 0)
             {
@@ -200,6 +247,18 @@ export function deviceLock(guest, heldAt, refuse){
 }
 
 /**
+ * A command reader outlives memory operations, including calls it re-enters.
+ * A run contiguous now can move between those calls. Only keep a physical
+ * address in flat RAM. Framed readers follow guest addresses through Port.
+ * @param {{ framesAt: () => number,
+ *     placedRun: (address: number, length: number) => number }} memory
+ * @param {number} address @param {number} length
+ */
+export function commandPlacement(memory, address, length){
+    return memory.framesAt() === -1 ? memory.placedRun(address, length) : -1;
+}
+
+/**
  * The host's end of a command ring (`commandCode`): what the guest wrote into
  * it since the host last read it, handed to `take` in order -- every record
  * whose length is there, up to the first one a routine has taken the space
@@ -210,14 +269,14 @@ export function deviceLock(guest, heldAt, refuse){
  * @param {Object} deps
  * @param {number} deps.block @param {number} deps.ring
  * @param {GuestPort} deps.guest
- * @param {(records: Uint8Array) => number} deps.take  makes the calls, says how many
+ * @param {(records: ByteSource) => number} deps.take  makes the calls, says how many
  * @param {(detail: string) => void} deps.refuse
  * @param {number} [deps.bytes]  the ring's size, `COMMAND_RING_BYTES` unless given
  * @param {() => Uint8Array | null} [deps.shared]  the RAM over shared memory, byte 0 at
  *     address 0 (the memory layer's `shared`): the block and the ring read where they
  *     lie, the records handed on as the RAM's own bytes
  * @param {(address: number, length: number) => number} [deps.placedRun]  where a span lies
- *     whole in that RAM, or -1 (the frame table's place): the block's and the ring's
+ *     whole for the reader's lifetime, or -1 for a movable or split range
  */
 export function createCommandReader(deps){
     const { block, ring, guest, take, refuse,
@@ -233,12 +292,12 @@ export function createCommandReader(deps){
     // Where the block and the ring lie in that RAM: each whole, or read through the memory.
     // Told nothing of where they lie, they are read through it: a guest address is no
     // place in the RAM where the frame table puts frames elsewhere.
-    const blockAt = deps.placedRun?.(block, SHADOW.SIZE) ?? -1;
-    const ringAt = deps.placedRun?.(ring, bytes) ?? -1;
+    const blockAt = ram ? deps.placedRun?.(block, SHADOW.SIZE) ?? -1 : -1;
+    const ringAt = ram ? deps.placedRun?.(ring, bytes) ?? -1 : -1;
     const inPlace = ram !== null && (ram.byteOffset & 3) === 0 && blockAt >= 0 && ringAt >= 0
         && ram.byteLength >= Math.max(blockAt + SHADOW.SIZE, ringAt + bytes);
-    const ramWords = inPlace ? new Int32Array(ram.buffer, ram.byteOffset, ram.byteLength >>> 2)
-        : null;
+    const ramWords = inPlace
+        ? new Int32Array(ram.buffer, ram.byteOffset, Math.floor(ram.byteLength / 4)) : null;
     /**
      * The place of an address in the block or the ring, by which of the two holds it:
      * the ring's pages may lie below the block's.
@@ -249,21 +308,11 @@ export function createCommandReader(deps){
         : blockAt + (address - block));
     /** @param {number} address */
     const wordAt = address=>(ramWords !== null
-        ? Atomics.load(ramWords, placeOf(address) >>> 2) >>> 0 : guest.u32(address));
+        ? Atomics.load(ramWords, placeOf(address) / 4) >>> 0 : guest.u32(address));
     const readWord = ramWords !== null ? wordAt : guest.u32;
     // A record's length, which the routines publish with `xchg`: read in order,
     // so the record's words and what the program wrote before the call are seen.
     const lengthAt = ramWords !== null ? wordAt : guest.load32;
-    /**
-     * The ring's words from `from`, `count` of them: in place, the word at
-     * `from + i` being `ramWords[base + i]`, or read through the memory.
-     *
-     * @param {number} from @param {number} count
-     * @returns {{ words: Uint32Array | Int32Array, base: number }}
-     */
-    const ringWords = (from, count)=>(ramWords !== null
-        ? { words: ramWords, base: (ringAt + from) >>> 2 }
-        : { words: wordsOf(guest.view(ring + from, count * 4)), base: 0 });
     let tail = 0;
     let taken = 0;
     return {
@@ -319,7 +368,9 @@ export function createCommandReader(deps){
                 }
                 else
                 {
-                    taken += take(guest.view(ring + tail, whole * 4));
+                    // Keep the whole batch for state reconciliation. Calls may
+                    // re-enter memory, so pass addresses, never borrowed pages.
+                    taken += take(new GuestSpan(guest, ring + tail, whole * 4));
                 }
             }
             tail += whole * 4;
@@ -357,10 +408,9 @@ export function createCommandReader(deps){
                 return false;
             }
             const count = (head - tail) >>> 2;
-            const { words, base } = ringWords(tail, count);
             for (let at = 0; at < count; at++)
             {
-                if (test(words[base + at] >>> 0))
+                if (test(readWord(ring + tail + at * 4)))
                 {
                     return true;
                 }
@@ -379,11 +429,10 @@ export function createCommandReader(deps){
                 return 0;
             }
             const count = (head - tail) >>> 2;
-            const { words, base } = ringWords(tail, count);
             let records = 0;
             for (let at = 0; at < count;)
             {
-                const length = words[base + at + (COMMAND.BYTES >>> 2)] >>> 2;
+                const length = lengthAt(ring + tail + at * 4 + COMMAND.BYTES) >>> 2;
                 if (length < (COMMAND.ARGS >>> 2))
                 {
                     break;
@@ -484,9 +533,8 @@ export function settledAfter(shadow, call){
  *     or draws nothing (`SHADOW.ELSEWHERE`)
  * @property {readonly [number, number][]} [strides]  vertex formats drawn with and their
  *     widths, the latest first (`SHADOW.FVF_STRIDES`)
- * @property {readonly [number, boolean][]} [stateBlocks]  the state blocks held by
- *     token, each with whether it holds what a draw's checks read
- *     (`SHADOW.STATE_BLOCKS`)
+ * @property {(visit: (token: number, draws: boolean) => void) => void} [visitStateBlocks]
+ *     the blocks held by token and whether each changes what a draw checks
  * @property {readonly [number, number]} [shaders]  the vertex and pixel shader as
  *     Direct3D 8's getters answer them (`SHADOW.SHADERS`)
  * @property {readonly [any, any]} [targets]  the render target and the depth
@@ -496,7 +544,7 @@ export function settledAfter(shadow, call){
 
 /**
  * @typedef {Object} ShadowCommands
- * @property {(records: Uint8Array) => number} take  makes the calls a run of
+ * @property {(records: ByteSource) => number} take  makes the calls a run of
  *     whole records holds, in order, and says how many it made
  */
 
@@ -509,6 +557,7 @@ export function settledAfter(shadow, call){
  *     lies whole in the shared RAM, or -1 (the frame table's place)
  * @property {() => Uint8Array | null} [shared]  the RAM over shared memory, byte 0 at
  *     address 0: the command ring read where it lies (`createCommandReader`)
+ * @property {() => number} [pumpMemory]  answer page requests of a lock holder
  * @property {ShadowDevice} device
  * @property {(surface: any) => number[]} [handedOut]  the pointer the program was
  *     handed for a surface and the word its count is kept in, zeros for one it
@@ -668,7 +717,7 @@ export function createShadow(deps){
     };
 
     const lock = deviceLock(guest, ()=>(address === 0 ? 0 : address + SHADOW.HELD),
-        detail=>refuse(`${name}::lock`, detail));
+        detail=>refuse(`${name}::lock`, detail), deps.pumpMemory);
     const { holding } = lock;
     const heldWaits = lock.waits;
 
@@ -676,62 +725,55 @@ export function createShadow(deps){
     // holds, so that the block agrees with the device before the guest reads
     // it, and again whenever the host changed state on its own.
 
-    /** @param {number} state @returns {number | null} what the device holds, if it answers */
-    const renderStateOf = state=>{
-        /** @type {{ value?: number }} */
-        const out = {};
-        return device.GetRenderState(state, out) === 0 ? (out.value ?? 0) >>> 0 : null;
+    /** @param {number} state @param {{ value?: number }} [out] */
+    const renderStateOf = (state, out = {})=>{
+        out.value = 0;
+        return device.GetRenderState(state, out) === 0 ? out.value >>> 0 : null;
     };
 
     const mirrorRenderStates = ()=>{
-        const states = new Uint8Array(SHADOW.RENDER_STATE_COUNT * 4);
-        const view = new DataView(states.buffer);
-        const valid = new Uint8Array(SHADOW.RENDER_STATE_COUNT / 8);
+        const out = {};
+        let valid = 0;
         for (let state = 0; state < SHADOW.RENDER_STATE_COUNT; state++)
         {
-            const answered = renderStateOf(state);
-            view.setUint32(state * 4, answered ?? 0, true);
+            const answered = renderStateOf(state, out);
+            guest.set32(address + SHADOW.RENDER_STATES + state * 4, answered ?? 0);
             if (answered !== null)
             {
-                valid[state >>> 3] |= 1 << (state & 7);
+                valid |= 1 << (state & 31);
+            }
+            if ((state & 31) === 31)
+            {
+                guest.set32(address + SHADOW.RENDER_STATE_VALID + (state >>> 5) * 4, valid);
+                valid = 0;
             }
         }
-        guest.setBytes(address + SHADOW.RENDER_STATES, states);
-        guest.setBytes(address + SHADOW.RENDER_STATE_VALID, valid);
     };
 
     const mirrorTransforms = ()=>{
-        const matrices = new Uint8Array(SHADOW.TRANSFORM_SLOTS * 64);
-        const floats = new Float32Array(matrices.buffer);
         for (let slot = 0; slot < SHADOW.TRANSFORM_SLOTS; slot++)
         {
-            /** @type {{ matrix?: ArrayLike<number> }} */
-            const out = {};
-            if (device.GetTransform(transformType(slot), out) === 0 && out.matrix)
-            {
-                floats.set(out.matrix, slot * 16);
-            }
+            transformInto(guest, address + SHADOW.TRANSFORMS + slot * 64, device,
+                transformType(slot), true);
         }
-        guest.setBytes(address + SHADOW.TRANSFORMS, matrices);
     };
 
-    /** @param {number} stage @param {number} type */
-    const stageStateOf = (stage, type)=>{
-        /** @type {{ value?: number }} */
-        const out = {};
-        return device.GetTextureStageState(stage, type, out) === 0 ? (out.value ?? 0) >>> 0 : 0;
+    /** @param {number} stage @param {number} type @param {{ value?: number }} [out] */
+    const stageStateOf = (stage, type, out = {})=>{
+        out.value = 0;
+        return device.GetTextureStageState(stage, type, out) === 0 ? out.value >>> 0 : 0;
     };
 
     const mirrorStageStates = ()=>{
-        const values = new Uint32Array(SHADOW.STAGE_COUNT * SHADOW.STAGE_STATE_STRIDE);
+        const out = {};
+        let at = address + SHADOW.STAGE_STATES;
         for (let stage = 0; stage < SHADOW.STAGE_COUNT; stage++)
         {
-            for (let type = 0; type < SHADOW.STAGE_STATE_STRIDE; type++)
+            for (let type = 0; type < SHADOW.STAGE_STATE_STRIDE; type++, at += 4)
             {
-                values[stage * SHADOW.STAGE_STATE_STRIDE + type] = stageStateOf(stage, type);
+                guest.set32(at, stageStateOf(stage, type, out));
             }
         }
-        guest.setBytes(address + SHADOW.STAGE_STATES, new Uint8Array(values.buffer));
     };
 
     /** @param {number} type */
@@ -741,14 +783,7 @@ export function createShadow(deps){
         {
             return;
         }
-        /** @type {{ matrix?: ArrayLike<number> }} */
-        const out = {};
-        if (device.GetTransform(type, out) !== 0 || !out.matrix)
-        {
-            return;
-        }
-        guest.setBytes(address + SHADOW.TRANSFORMS + slot * 64,
-            new Uint8Array(new Float32Array(out.matrix).buffer));
+        transformInto(guest, address + SHADOW.TRANSFORMS + slot * 64, device, type);
     };
 
     const mirrorViewport = ()=>{
@@ -761,23 +796,28 @@ export function createShadow(deps){
             return;
         }
         const { X, Y, Width, Height, MinZ, MaxZ } = out.viewport;
-        const words = new Uint32Array([X, Y, Width, Height, 0, 0]);
-        new Float32Array(words.buffer, 16, 2).set([MinZ, MaxZ]);
-        // The words the program set, where the device kept them: a
-        // signalling NaN through a number would come out quiet.
+        const at = address + SHADOW.VIEWPORT;
+        guest.set32(at, X);
+        guest.set32(at + 4, Y);
+        guest.set32(at + 8, Width);
+        guest.set32(at + 12, Height);
         if (out.depthWords)
         {
-            words[4] = out.depthWords[0];
-            words[5] = out.depthWords[1];
+            // Preserve a signalling NaN without passing it through a number.
+            guest.set32(at + 16, out.depthWords[0]);
+            guest.set32(at + 20, out.depthWords[1]);
         }
-        guest.setBytes(address + SHADOW.VIEWPORT, new Uint8Array(words.buffer));
+        else
+        {
+            guest.setF32(at + 16, MinZ);
+            guest.setF32(at + 20, MaxZ);
+        }
     };
 
-    /** @param {number} sampler @param {number} type */
-    const samplerStateOf = (sampler, type)=>{
-        /** @type {{ value?: number }} */
-        const out = {};
-        return device.GetSamplerState?.(sampler, type, out) === 0 ? (out.value ?? 0) >>> 0 : 0;
+    /** @param {number} sampler @param {number} type @param {{ value?: number }} [out] */
+    const samplerStateOf = (sampler, type, out = {})=>{
+        out.value = 0;
+        return device.GetSamplerState?.(sampler, type, out) === 0 ? out.value >>> 0 : 0;
     };
 
     const mirrorSamplerStates = ()=>{
@@ -785,26 +825,84 @@ export function createShadow(deps){
         {
             return;
         }
-        const values = new Uint32Array(SHADOW.SAMPLER_COUNT * SHADOW.SAMPLER_STATE_STRIDE);
+        const out = {};
+        let at = address + SHADOW.SAMPLER_STATES;
         for (let sampler = 0; sampler < SHADOW.SAMPLER_COUNT; sampler++)
         {
-            for (let type = 0; type < SHADOW.SAMPLER_STATE_STRIDE; type++)
+            for (let type = 0; type < SHADOW.SAMPLER_STATE_STRIDE; type++, at += 4)
             {
-                values[sampler * SHADOW.SAMPLER_STATE_STRIDE + type] =
-                    samplerStateOf(sampler, type);
+                guest.set32(at, samplerStateOf(sampler, type, out));
             }
         }
-        guest.setBytes(address + SHADOW.SAMPLER_STATES, new Uint8Array(values.buffer));
     };
 
     /**
-     * The values the host has seen the device take that the guest may take
-     * on its own (`SHADOW.VALIDATED`), a list per table, newest last; the
-     * oldest goes when there is no room.
-     *
-     * @type {number[][]}
+     * The guest's table is the list, oldest first. Evict on insertion
+     * before removing values no longer taken, such as a deleted shader.
+     * @param {number} at @param {number} taken
+     * @param {(value: number) => boolean} [takes]
      */
-    const validated = Array.from({ length: SHADOW.VALIDATED_TABLES }, ()=>[]);
+    const validate = (at, taken, takes)=>{
+        const slots = SHADOW.VALIDATED_SLOTS;
+        let size = 0;
+        let seen = false;
+        while (size < slots)
+        {
+            const value = guest.u32(at + size * 4);
+            if (!value)
+            {
+                break;
+            }
+            seen ||= value === taken;
+            size++;
+        }
+        if (taken && !seen)
+        {
+            if (size === slots)
+            {
+                size--;
+                guest.copy(at, at + 4, size * 4);
+            }
+            guest.set32(at + size * 4, taken);
+            size++;
+        }
+        if (takes)
+        {
+            let kept = 0;
+            for (let index = 0; index < size; index++)
+            {
+                const value = guest.u32(at + index * 4);
+                if (takes(value))
+                {
+                    if (index !== kept)
+                    {
+                        guest.set32(at + kept * 4, value);
+                    }
+                    kept++;
+                }
+            }
+            if (kept !== size)
+            {
+                guest.fill(at + kept * 4, 0, (size - kept) * 4);
+            }
+        }
+    };
+
+    /** @param {number} token @param {boolean} draws */
+    const noteBlock = (token, draws)=>{
+        if (token >= 0 && token < SHADOW.STATE_BLOCK_TOKENS)
+        {
+            const bit = 1 << (token & 7);
+            const at = token >>> 3;
+            const held = address + SHADOW.STATE_BLOCKS + at;
+            guest.set8(held, guest.u8(held) | bit);
+            if (draws)
+            {
+                const changes = address + SHADOW.STATE_BLOCK_DRAWS + at;
+                guest.set8(changes, guest.u8(changes) | bit);
+            }
+        }
+    };
 
     /**
      * What the command routines check a call against (`commandChecks`):
@@ -818,59 +916,36 @@ export function createShadow(deps){
             return;
         }
         mirrorScissor();
-        const words = new Uint32Array((SHADOW.LOCK_RING - SHADOW.DRAWABLE) / 4);
-        words[0] = state.drawable;
-        words[1] = state.targetWidth;
-        words[2] = state.targetHeight;
-        words[3] = state.clipPlanes;
-        validated.forEach((list, table)=>{
-            const taken = state.taken[table] ?? 0;
-            if (taken !== 0 && !list.includes(taken))
-            {
-                list.push(taken);
-                if (list.length > SHADOW.VALIDATED_SLOTS)
-                {
-                    list.shift();
-                }
-            }
-            // A value the device no longer takes -- a shader since deleted --
-            // is not one to take again.
-            const takes = state.takes?.[table];
-            for (let index = list.length - 1; index >= 0; index--)
-            {
-                if (takes && !takes(list[index]))
-                {
-                    list.splice(index, 1);
-                }
-            }
-            words.set(list, (SHADOW.VALIDATED - SHADOW.DRAWABLE) / 4
-                + table * SHADOW.VALIDATED_SLOTS);
-        });
-        guest.setBytes(address + SHADOW.DRAWABLE, new Uint8Array(words.buffer));
-        guest.set32s(address + SHADOW.COOPERATIVE,
-            [state.cooperative ?? 1, state.elsewhere ?? 0]);
+        guest.set32(address + SHADOW.DRAWABLE, state.drawable);
+        guest.set32(address + SHADOW.TARGET_WIDTH, state.targetWidth);
+        guest.set32(address + SHADOW.TARGET_HEIGHT, state.targetHeight);
+        guest.set32(address + SHADOW.CLIP_PLANES, state.clipPlanes);
+        for (let table = 0; table < SHADOW.VALIDATED_TABLES; table++)
+        {
+            validate(address + SHADOW.VALIDATED + table * SHADOW.VALIDATED_SLOTS * 4,
+                state.taken[table] >>> 0, state.takes?.[table]);
+        }
+        guest.set32(address + SHADOW.COOPERATIVE, state.cooperative ?? 1);
+        guest.set32(address + SHADOW.ELSEWHERE, state.elsewhere ?? 0);
         if (state.strides)
         {
-            const pairs = new Uint32Array(SHADOW.FVF_STRIDE_PAIRS * 2);
-            state.strides.slice(0, SHADOW.FVF_STRIDE_PAIRS).forEach(([fvf, stride], index)=>{
-                pairs[index * 2] = fvf;
-                pairs[index * 2 + 1] = stride;
-            });
-            guest.setBytes(address + SHADOW.FVF_STRIDES, new Uint8Array(pairs.buffer));
-        }
-        if (state.stateBlocks)
-        {
-            const bits = new Uint8Array(SHADOW.STATE_BLOCK_TOKENS / 4);
-            for (const [token, draws] of state.stateBlocks)
+            const length = Math.min(SHADOW.FVF_STRIDE_PAIRS, state.strides.length);
+            let at = address + SHADOW.FVF_STRIDES;
+            for (let index = 0; index < length; index++, at += 8)
             {
-                if (token < SHADOW.STATE_BLOCK_TOKENS)
-                {
-                    bits[token >>> 3] |= 1 << (token & 7);
-                    bits[SHADOW.STATE_BLOCK_TOKENS / 8 + (token >>> 3)] |= draws ? 1 << (token & 7)
-                        : 0;
-                }
+                const pair = state.strides[index];
+                guest.set32(at, pair[0]);
+                guest.set32(at + 4, pair[1]);
             }
-            guest.setBytes(address + SHADOW.STATE_BLOCKS, bits);
+            if (length < SHADOW.FVF_STRIDE_PAIRS)
+            {
+                guest.fill(at, 0, (SHADOW.FVF_STRIDE_PAIRS - length) * 8);
+            }
+        }
+        if (state.visitStateBlocks)
+        {
+            guest.fill(address + SHADOW.STATE_BLOCKS, 0, SHADOW.STATE_BLOCK_TOKENS / 4);
+            state.visitStateBlocks(noteBlock);
         }
         if (state.shaders)
         {
@@ -972,16 +1047,17 @@ export function createShadow(deps){
             levels.delete(block);
             return;
         }
-        const words = wordsAt(guest, block, LEVEL.SIZE / 4);
-        const locked = words[LEVEL.LOCKED / 4] !== 0;
-        if (words[LEVEL.TAKEN / 4] !== 0)
+        const fields = guestFields(guest, block, LEVEL.SIZE);
+        const locked = fields.getUint32(LEVEL.LOCKED, true) !== 0;
+        if (fields.getUint32(LEVEL.TAKEN, true) !== 0)
         {
-            const at = LEVEL.BOX / 4;
-            const box = words[LEVEL.BOXED / 4] === 0 ? null : {
-                left: words[at], top: words[at + 1], right: words[at + 2],
-                bottom: words[at + 3], front: words[at + 4], back: words[at + 5],
+            const at = LEVEL.BOX;
+            const box = fields.getUint32(LEVEL.BOXED, true) === 0 ? null : {
+                left: fields.getUint32(at, true), top: fields.getUint32(at + 4, true),
+                right: fields.getUint32(at + 8, true), bottom: fields.getUint32(at + 12, true),
+                front: fields.getUint32(at + 16, true), back: fields.getUint32(at + 20, true),
             };
-            const flags = words[LEVEL.LOCK_FLAGS / 4];
+            const flags = fields.getUint32(LEVEL.LOCK_FLAGS, true);
             if (entry.hostLocked)
             {
                 // The host's own lock, let go of in the guest before this one.
@@ -1013,7 +1089,7 @@ export function createShadow(deps){
      */
     const leftBehind = (block, left)=>{
         moved.made++;
-        const slot = wordsAt(guest, block + BUFFER.SPARES, BUFFER.SPARE_COUNT).indexOf(left);
+        const slot = spareIndex(guest, block, left);
         if (slot >= 0)
         {
             guest.set32(block + BUFFER.SPARE_FREE + slot * 4, 1);
@@ -1034,7 +1110,7 @@ export function createShadow(deps){
         {
             return;
         }
-        const slot = wordsAt(guest, block + BUFFER.SPARES, BUFFER.SPARE_COUNT).indexOf(0);
+        const slot = spareIndex(guest, block, 0);
         if (slot < 0)
         {
             return;
@@ -1139,10 +1215,10 @@ export function createShadow(deps){
             renamedPending.add(block);
             return;
         }
-        const words = wordsAt(guest, block, BUFFER.SIZE / 4);
-        const locked = words[BUFFER.LOCKED / 4] !== 0;
-        const from = words[BUFFER.FROM / 4];
-        const to = words[BUFFER.TO / 4];
+        const fields = guestFields(guest, block, BUFFER.SIZE);
+        const locked = fields.getUint32(BUFFER.LOCKED, true) !== 0;
+        const from = fields.getUint32(BUFFER.FROM, true);
+        const to = fields.getUint32(BUFFER.TO, true);
         if (to > from)
         {
             if (entry.hostLocked)
@@ -1151,7 +1227,7 @@ export function createShadow(deps){
                 entry.hostLocked = false;
             }
             if (entry.buffer.Lock(from, to - from, {},
-                replayedFlags(words[BUFFER.LOCK_FLAGS / 4])) === 0)
+                replayedFlags(fields.getUint32(BUFFER.LOCK_FLAGS, true))) === 0)
             {
                 entry.hostLocked = true;
                 if (locked)
@@ -1223,10 +1299,10 @@ export function createShadow(deps){
             // unlock reads what is written so far, as one locked again does
             // (Wine's d3d9 test_draw_mapped_buffer): from here on it is one
             // the guest locks itself.
-            const ring = wordsAt(guest, address + SHADOW.LOCK_RING, SHADOW.LOCK_RING_CAPACITY);
+            const ring = address + SHADOW.LOCK_RING;
             for (let n = heldSince; n !== locks; n = (n + 1) >>> 0)
             {
-                const block = ring[n & (SHADOW.LOCK_RING_CAPACITY - 1)];
+                const block = guest.u32(ring + (n & (SHADOW.LOCK_RING_CAPACITY - 1)) * 4);
                 heldLocks.add(block);
                 if (blocks.has(block))
                 {
@@ -1294,8 +1370,8 @@ export function createShadow(deps){
         {
             return true;
         }
-        const words = wordsAt(guest, block, BUFFER.SIZE / 4);
-        const flags = words[BUFFER.LOCK_FLAGS / 4];
+        const fields = guestFields(guest, block, BUFFER.SIZE);
+        const flags = fields.getUint32(BUFFER.LOCK_FLAGS, true);
         if (((entry.buffer.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0
             && (flags & (D3DLOCK_DISCARD | LOCK_IN_PLACE)) === 0)
         {
@@ -1315,9 +1391,9 @@ export function createShadow(deps){
             renamedPending.add(block);
             return true;
         }
-        const from = words[BUFFER.FROM / 4];
-        const to = words[BUFFER.TO / 4];
-        if (words[BUFFER.LOCKED / 4] === 0 || to <= from)
+        const from = fields.getUint32(BUFFER.FROM, true);
+        const to = fields.getUint32(BUFFER.TO, true);
+        if (fields.getUint32(BUFFER.LOCKED, true) === 0 || to <= from)
         {
             return true;
         }
@@ -1329,17 +1405,19 @@ export function createShadow(deps){
         // Replayed before the run, as the lock in place has to be.
         if ((flags & (D3DLOCK_DISCARD | LOCK_IN_PLACE)) !== 0)
         {
-            flagWord[0] = flags & ~(D3DLOCK_DISCARD | LOCK_IN_PLACE);
-            guest.setBytes(block + BUFFER.LOCK_FLAGS, flagBytes);
+            guest.set32(block + BUFFER.LOCK_FLAGS, flags & ~(D3DLOCK_DISCARD | LOCK_IN_PLACE));
         }
         return true;
     };
-    /** The flags word written back, without a buffer made for each. */
-    const flagWord = new Uint32Array(1);
-    const flagBytes = new Uint8Array(flagWord.buffer);
 
     /** What settleUnlocked read: the two counts, a word of room, the ring. */
     const settledWords = new Uint32Array(3 + SHADOW.RING_CAPACITY);
+    const settledBytes = new Uint8Array(settledWords.buffer);
+    /** @param {number} read @param {number} at @param {Uint8Array} part */
+    const saveLocks = (read, at, part)=>{
+        settledBytes.set(part, at);
+        return read + part.length;
+    };
     /** The command ring's reader, once the block has one. @type {ReturnType<typeof createCommandReader> | null} */
     let commandReader = null;
 
@@ -1352,15 +1430,13 @@ export function createShadow(deps){
      */
     const settleUnlocked = heads=>{
         const count = Math.min(heads, SHADOW.RING_CAPACITY);
-        const read = wordsAt(guest, address + SHADOW.LOCK_CALLS, 3 + count);
-        if (read.length < 3 + count)
+        // Save before replay writes the counters. A stopped machine can
+        // hand back fewer bytes than the ring holds.
+        const length = (3 + count) * 4;
+        if (guest.foldBytes(address + SHADOW.LOCK_CALLS, length, saveLocks, 0) < length)
         {
-            // No memory to read -- a machine that has stopped.
             return;
         }
-        // Copied before the writes below change what was read, into a buffer
-        // kept for it: this runs at every sync, and a copy each was garbage.
-        settledWords.set(read);
         const words = settledWords;
         lockCalls = words[0];
         unlockCalls = words[1];
@@ -1942,19 +2018,20 @@ export function createShadow(deps){
                 /** @type {ShadowLevel} */
                 const entry = { level, family: info.family, lock: info.lock, unlock: info.unlock,
                     hostLocked: info.locked, slow: info.slow, base: info.base };
-                const words = new Uint32Array(LEVEL.SIZE / 4);
-                words[LEVEL.FLAGS / 4] = levelFlags(entry);
-                words[LEVEL.BASE / 4] = info.base;
-                words[LEVEL.LOCKED / 4] = info.locked ? 1 : 0;
-                words[LEVEL.ROW_PITCH / 4] = info.rowPitch;
-                words[LEVEL.DEVICE / 4] = owner;
-                words[LEVEL.SLICE_PITCH / 4] = info.slicePitch;
-                words[LEVEL.WIDTH / 4] = info.width;
-                words[LEVEL.HEIGHT / 4] = info.height;
-                words[LEVEL.DEPTH / 4] = info.depth;
-                words[LEVEL.TEXEL_BYTES / 4] = info.texelBytes;
-                words[LEVEL.SAMPLED / 4] = info.sampled ? 1 : 0;
-                guest.setBytes(block, new Uint8Array(words.buffer));
+                // A carved page can be recycled. Clear also the words the
+                // lock routine will populate later.
+                guest.fill(block, 0, LEVEL.SIZE);
+                guest.set32(block + LEVEL.FLAGS, levelFlags(entry));
+                guest.set32(block + LEVEL.BASE, info.base);
+                guest.set32(block + LEVEL.LOCKED, info.locked ? 1 : 0);
+                guest.set32(block + LEVEL.ROW_PITCH, info.rowPitch);
+                guest.set32(block + LEVEL.DEVICE, owner);
+                guest.set32(block + LEVEL.SLICE_PITCH, info.slicePitch);
+                guest.set32(block + LEVEL.WIDTH, info.width);
+                guest.set32(block + LEVEL.HEIGHT, info.height);
+                guest.set32(block + LEVEL.DEPTH, info.depth);
+                guest.set32(block + LEVEL.TEXEL_BYTES, info.texelBytes);
+                guest.set32(block + LEVEL.SAMPLED, info.sampled ? 1 : 0);
                 levels.set(block, entry);
                 levelBlocks.set(level, block);
                 const surface = surfaceBlocks.get(level);

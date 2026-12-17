@@ -270,3 +270,16 @@ test('wglChoosePixelFormatARB answers every format that meets the attributes', (
     assert.deepEqual(strange.unknown, [0x20a9], 'an attribute not known here is said');
     assert.deepEqual(strange.formats, all, 'and matches every format');
 });
+
+test('a pixel format can straddle two unrelated guest pages', ()=>{
+    const memory = new Uint8Array(0x2000);
+    const guest = portOver(memory, {
+        window(at, n){
+            assert.ok((at & 0xfff) + n <= 0x1000);
+            return memory.subarray(at, at + n);
+        },
+    });
+    const wanted = request({ cDepthBits: 16, dwDamageMask: 0xfedcba98 });
+    writePixelFormatDescriptor(guest, 0xffb, wanted, PIXELFORMATDESCRIPTOR.SIZE);
+    assert.deepEqual(readPixelFormatDescriptor(guest, 0xffb), wanted);
+});

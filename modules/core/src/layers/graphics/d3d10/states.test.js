@@ -12,9 +12,15 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { NoRoom } from '@bottlify/cellar';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
+import { splitGuestOver } from '../../win32/common/guest.fixture.js';
+import { PrivateInput, attachCom } from './com.js';
+import { createPipelineState } from './pipeline.js';
 import { STATE_KIND, createStateStore } from './states.js';
 import {
-    D3D10_BLEND, D3D10_BLEND_OP, D3D10_COMPARISON, D3D10_FILTER, D3D10_TEXTURE_ADDRESS, S_OK,
+    D3D10_BLEND, D3D10_BLEND_OP, D3D10_COMPARISON, D3D10_FILTER, D3D10_TEXTURE_ADDRESS,
+    E_OUTOFMEMORY, S_OK,
 } from './constants.js';
 
 const store = ()=>createStateStore({ retainDevice(){}, releaseDevice(){}, device: ()=>null });
@@ -89,4 +95,73 @@ test('a state let go leaves the store, and the same description then makes a new
     first.release();
     assert.equal(states.size(), 0);
     assert.notEqual(create(states, STATE_KIND.SAMPLER, sampler({})), first);
+});
+
+test('private data belongs to the last reference or binding and survives a refused set', async()=>{
+    const run = await trackedRun();
+    const guest = splitGuestOver(Uint8Array.of(0, 7, 8, 9), 4, [2, 3]);
+    const input = new PrivateInput(guest, 1, 3, run);
+    const object = create(store(), STATE_KIND.SAMPLER, sampler({}));
+    const read = ()=>object.GetPrivateData('test', { size: 3, wantsData: true }).data;
+    assert.equal(object.SetPrivateData('test', 3, input), S_OK);
+    assert.equal(run.count(), 1);
+    guest.fill(1, 0, 3);
+    const place = run.place;
+    run.place = size=>{ throw new NoRoom('private', size, 'after'); };
+    assert.equal(object.SetPrivateData('test', 3, input), E_OUTOFMEMORY);
+    assert.deepEqual([...read()], [7, 8, 9]);
+    run.place = place;
+    assert.equal(object.SetPrivateData('test', 3, input), S_OK);
+    assert.equal(run.count(), 1);
+    object.bound = 1;
+    object.release();
+    assert.deepEqual([...read()], [0, 0, 0]);
+    object.bound = 0;
+    object.unbound();
+    assert.equal(run.count(), 0);
+});
+
+test('the last unbind drops private bytes and references, including placed counts', async()=>{
+    const run = await trackedRun();
+    const guest = splitGuestOver(Uint8Array.of(0, 7, 8, 9), 4, [2, 3]);
+    const input = new PrivateInput(guest, 1, 3, run);
+    const pipe = createPipelineState({ diverge: assert.fail, keepsBound: true });
+    const companion = attachCom({}, { interfaces: [] });
+    for (const placed of [false, true])
+    {
+        const layout = attachCom({ bound: 0 }, { interfaces: [] });
+        if (placed)
+        {
+            let count = 0;
+            /** @type {any} */ (layout).counter.place({ address: 16,
+                read: ()=>count, write: (/** @type {number} */ n)=>{ count = n; } });
+        }
+        layout.SetPrivateData('bytes', 3, input);
+        layout.SetPrivateDataInterface('object', companion);
+        pipe.methods.IASetInputLayout(layout);
+        assert.equal(layout.release(), 0);
+        assert.equal(run.count(), 1);
+        assert.equal(companion.refCount, 2);
+        // A getter can reacquire a reference while the layout is bound.
+        layout.addRef();
+        pipe.methods.IASetInputLayout(null);
+        assert.equal(run.count(), 1);
+        pipe.methods.IASetInputLayout(layout);
+        assert.equal(layout.release(), 0);
+        pipe.methods.SOSetTargets([layout], [0]);
+        pipe.methods.IASetInputLayout(null);
+        pipe.methods.SOSetTargets([null, layout], [0, 0]);
+        assert.equal(run.count(), 1, 'moving to another output slot is not a last unbind');
+        pipe.methods.IASetVertexBuffers(1, [layout], [], []);
+        pipe.methods.SOSetTargets([], []);
+        pipe.methods.IASetVertexBuffers(1, [null, layout], [], []);
+        assert.equal(run.count(), 1, 'a partial slot update keeps the binding too');
+        pipe.methods.IASetVertexBuffers(1, [layout, layout], [], []);
+        assert.equal(layout.bound, 2);
+        pipe.methods.IASetVertexBuffers(1, [layout, null], [], []);
+        assert.equal(layout.bound, 1);
+        pipe.clear();
+        assert.equal(run.count(), 0);
+        assert.equal(companion.refCount, 1);
+    }
 });

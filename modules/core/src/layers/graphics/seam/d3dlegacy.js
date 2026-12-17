@@ -147,6 +147,9 @@ export function createLegacyDirect3DSeam(
     { publisher, memory, d3d7, callGuest, currentThread, scratch, ownerOf = ()=>null })
 {
     const fields = createFields(memory);
+    // The graphics service owns storage. A bare memory port need not
+    // carry process services (for example on the graphics thread).
+    const byteRun = memory.run ?? memory.guest.run;
     const { deviceMethods, bufferMethods, d3dMethods, readArray, readFloats, strideOf } = d3d7;
 
     /** Texture handles belong to surfaces, so there is one table for every object. */
@@ -160,7 +163,7 @@ export function createLegacyDirect3DSeam(
         let made = objects.get(root);
         if (!made)
         {
-            made = createLegacyDirect3D(d3d7.d3dFor(root), textureHandles);
+            made = createLegacyDirect3D(d3d7.d3dFor(root), textureHandles, byteRun);
             objects.set(root, made);
         }
         return made;
@@ -1521,8 +1524,9 @@ export function createLegacyDirect3DSeam(
             },
 
             /** @param {any} device @param {number[]} args */
-            Execute: (device, [buffer, viewport])=>executeBuffer({ guest: memory.guest, device,
-                buffer: publisher.objectAt(buffer), viewport: publisher.objectAt(viewport) }),
+            Execute: (device, [buffer, viewport])=>executeBuffer({
+                guest: memory.guest, run: byteRun, device, buffer: publisher.objectAt(buffer),
+                viewport: publisher.objectAt(viewport) }),
 
             /** @param {any} device @param {number[]} args */
             CreateMatrix: (device, [out])=>{

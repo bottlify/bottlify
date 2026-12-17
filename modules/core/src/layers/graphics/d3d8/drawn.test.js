@@ -33,7 +33,7 @@ test('an indexed draw reports the vertices its indices name, never fewer than it
         const wide = next() < 0.5;
         const size = wide ? 4 : 2;
         const memory = new Uint8Array(0x40000);
-        const indexBase = 0x1000 + Math.floor(next() * 3);
+        const indexBase = 0xf00 + Math.floor(next() * 4);
         const indexCount = 3 * (1 + Math.floor(next() * 200));
         const startIndex = Math.floor(next() * 50);
         const indices = { usage: next() < 0.5 ? DYNAMIC : 0, base: indexBase,
@@ -62,7 +62,12 @@ test('an indexed draw reports the vertices its indices name, never fewer than it
         // read once by the scan of the indices, they reported nothing.
         const streams = new Map([[0, { buffer: vertexBuffer, offset: 0, stride }]]).values();
         reportDynamicReads(drawsFrom, streams, base, declaredCount, indices, startIndex, indexCount,
-            { guest: portOver(memory), base });
+            { guest: portOver(memory, {
+                window(at, n){
+                    assert.ok((at & 0xfff) + n <= 0x1000);
+                    return memory.subarray(at, at + n);
+                },
+            }), base });
         const vertexRange = reported.find(([buffer])=>buffer === vertexBuffer);
         assert.ok(vertexRange, `round ${round}: the vertices are reported`);
         const [, from, to] = /** @type {[any, number, number]} */ (vertexRange);

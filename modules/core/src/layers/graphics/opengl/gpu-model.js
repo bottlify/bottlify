@@ -18,7 +18,7 @@
  */
 
 import {
-    clientReads, instanceElements, lockedFor, planLayout, scanIndices, vertexRange,
+    clientReads, indexBounds, instanceElements, lockedFor, planLayout, vertexRange,
 } from './gpu-layout.js';
 
 export function createModelRenderer(){
@@ -80,7 +80,7 @@ export function createModelRenderer(){
                 return true;
             }
             const scanned = indices && bytes
-                ? scanIndices(bytes, indices.type, request.count) : null;
+                ? indexBounds(bytes, indices.type, request.count) : null;
             const { min, max } = vertexRange(request, scanned);
             // What a per-instance slot in client memory reads, as `gpu.js` reads it.
             for (const slot of layout.slots)

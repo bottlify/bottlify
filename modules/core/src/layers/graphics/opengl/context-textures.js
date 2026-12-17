@@ -22,6 +22,8 @@
  */
 
 import { GL } from './constants.js';
+import { GuestSpan, putBytes } from '../internal/guest-span.js';
+import { verifyGuestRange } from '../../../system/port.js';
 import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
 import {
     BUFFER_ROW, createTextureObject, isTextureComplete, levelKey, markDirty as markLevelDirty,
@@ -100,10 +102,14 @@ export const pixelDigests = [];
 /** How many uploads the lists of digests keep. */
 const DIGESTS_KEPT = 20000;
 
+/** @param {number} hash @param {number} offset @param {Uint8Array} bytes */
+const digestPart = (hash, offset, bytes)=>fnv1a(bytes, hash);
+
 /**
  * The program's rows of an image as read, digested into `pixelDigests`.
  *
- * @param {{ rowOf: (y: number) => Uint8Array }} rows @param {number} count  rows read
+ * @param {{ rowOf: (y: number) => import('../internal/guest-span.js').ByteSource }} rows
+ * @param {number} count  rows read
  * @param {number} width @param {number} height @param {number | Uint8Array} pixels
  */
 function digestRows(rows, count, width, height, pixels){
@@ -114,7 +120,8 @@ function digestRows(rows, count, width, height, pixels){
     let hash = FNV_OFFSET;
     for (let y = 0; y < count; y++)
     {
-        hash = fnv1a(rows.rowOf(y), hash);
+        const row = rows.rowOf(y);
+        hash = hashBytes(row, hash);
     }
     pixelDigests.push(`${width}x${height}@${typeof pixels === 'number'
         ? (pixels >>> 0).toString(16) : '-'}:${hash.toString(16)}`);
@@ -141,22 +148,42 @@ export const imageTimes = [];
  */
 export const keptImages = { at: new Set(), images: [] };
 
-/** @param {Uint8Array} bytes */
-const hashOf = bytes=>{
-    return fnv1a(bytes).toString(16);
-};
+/** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
+/** @param {ByteSource} bytes @param {number} [seed] */
+const hashBytes = (bytes, seed = FNV_OFFSET)=>bytes instanceof GuestSpan
+    ? bytes.guest.foldBytes(bytes.address, bytes.length, digestPart, seed) : fnv1a(bytes, seed);
+
+/** @param {ByteSource} bytes */
+const hashOf = bytes=>hashBytes(bytes).toString(16);
 
 /**
- * @param {Uint8Array} bytes
+ * @param {ByteSource} bytes
  * @param {string} what  the upload's level, size and the address it was read from
  */
 function digestBlocks(bytes, what){
-    compressedDigest.hash = fnv1a(bytes, compressedDigest.hash);
+    const describe = compressedDigests.length < DIGESTS_KEPT;
+    let individual = FNV_OFFSET;
+    if (describe && bytes instanceof GuestSpan)
+    {
+        compressedDigest.hash = bytes.guest.foldBytes(bytes.address, bytes.length,
+            (hash, offset, part)=>{
+                individual = fnv1a(part, individual);
+                return fnv1a(part, hash);
+            }, compressedDigest.hash);
+    }
+    else
+    {
+        compressedDigest.hash = hashBytes(bytes, compressedDigest.hash);
+        if (describe)
+        {
+            individual = hashBytes(bytes);
+        }
+    }
     compressedDigest.count++;
     compressedDigest.bytes += bytes.length;
-    if (compressedDigests.length < DIGESTS_KEPT)
+    if (describe)
     {
-        compressedDigests.push(`${what}:${hashOf(bytes)}`);
+        compressedDigests.push(`${what}:${individual.toString(16)}`);
     }
 }
 
@@ -575,18 +602,15 @@ const legacyRaw = internal=>{
 };
 
 /**
- * A client image in any layout the transfer reads, as RGBA bytes: what a
- * legacy level keeps. Values outside [0, 1] are clamped as the conversion to
- * an unsigned normalised format clamps them.
- *
- * @param {Uint8Array} bytes @param {number} width @param {number} height @param {number} depth
+ * A legacy level keeps RGBA bytes, with client values clamped to [0, 1].
+ * @param {import('../internal/guest-span.js').ByteSource} bytes
+ * @param {number} width @param {number} height @param {number} depth
  * @param {number} format @param {number} type
  * @param {import('./texture-transfer.js').TransferState} state
  * @returns {Uint8Array | null}
  */
 function rgbaFromClient(bytes, width, height, depth, format, type, state){
-    const values = decodeClient(bytes, width, height, depth, format, type, state);
-    return values ? encodeStorage(values, RGBA8) : null;
+    return unpackToStorage(bytes, width, height, depth, format, type, state, RGBA8);
 }
 
 /**
@@ -1245,16 +1269,21 @@ export function installTextureCalls(context, kernel){
      * the whole image is not where the played side was lent part of it.
      *
      * @param {number | Uint8Array | null} data @param {number} length
-     * @returns {Uint8Array | ((offset: number, length: number) => Uint8Array) | null}
+     * @returns {import('../internal/guest-span.js').ByteSource | null}
      */
     function guestSource(data, length){
-        const memory = kernel.memory();
-        if (typeof data !== 'number' || record(GL.PIXEL_UNPACK_BUFFER_BINDING).values[0] !== 0
-            || !memory)
+        if (data instanceof Uint8Array || data === null)
         {
-            return guestBytes(data, length);
+            return data;
         }
-        return (offset, bytes)=>memory.guest.view(data + offset, bytes);
+        const unpack = record(GL.PIXEL_UNPACK_BUFFER_BINDING).values[0];
+        if (unpack !== 0)
+        {
+            const buffer = kernel.shareGroup().buffers.objects.get(unpack);
+            return buffer ? buffer.data.subarray(data, data + length) : null;
+        }
+        const memory = kernel.memory();
+        return data && memory ? new GuestSpan(memory.guest, data, length) : null;
     }
 
     /**
@@ -1314,29 +1343,17 @@ export function installTextureCalls(context, kernel){
     }
 
     /**
-     * Bytes a program handed over, whether as an address or as the bytes
-     * themselves: the guest's read in place, valid inside the call - a caller
-     * that keeps them takes a copy of its own (a display list does, `enter`).
-     *
-     * @param {number | Uint8Array | null} data
-     * @param {number} length
-     * @returns {Uint8Array | null}
+     * A compressed subimage is a whole run of blocks. Validate before
+     * changing a level and lend it even on a model that keeps no texels.
+     * @param {number | Uint8Array | null} data @param {number} length
      */
-    function guestBytes(data, length){
-        if (data instanceof Uint8Array)
+    function blockSource(data, length){
+        const bytes = guestSource(data, length);
+        if (bytes instanceof GuestSpan)
         {
-            return data;
+            verifyGuestRange(bytes.guest, bytes.address, bytes.length);
         }
-        // With a buffer bound for unpacking (OpenGL 2.1), the pointer is an
-        // offset into it.
-        const unpack = record(GL.PIXEL_UNPACK_BUFFER_BINDING).values[0];
-        if (unpack !== 0 && data !== null)
-        {
-            const buffer = kernel.shareGroup().buffers.objects.get(unpack);
-            return buffer ? buffer.data.subarray(data, data + length) : null;
-        }
-        const memory = kernel.memory();
-        return data && memory ? memory.guest.view(data, length) : null;
+        return bytes;
     }
 
     /**
@@ -1405,7 +1422,7 @@ export function installTextureCalls(context, kernel){
             return null;
         }
         const unpack = transferState(false);
-        const bytes = guestBytes(pixels, clientBytes(width, height, depth, format, type, unpack));
+        const bytes = guestSource(pixels, clientBytes(width, height, depth, format, type, unpack));
         if (!bytes)
         {
             return null;
@@ -1605,7 +1622,7 @@ export function installTextureCalls(context, kernel){
             return null;
         }
         const unpack = transferState(false);
-        const bytes = guestBytes(pixels, clientBytes(width, height, 1, format, type, unpack));
+        const bytes = guestSource(pixels, clientBytes(width, height, 1, format, type, unpack));
         if (bytes)
         {
             digestRows({ rowOf: ()=>bytes }, 1, width, height, pixels);
@@ -1751,7 +1768,7 @@ export function installTextureCalls(context, kernel){
      *
      * @param {import('./objects.js').TextureObject} texture @param {number} key
      * @param {import('./objects.js').TextureLevel} level
-     * @param {import('./texture-levels.js').Box} box @param {Uint8Array} stored
+     * @param {import('./texture-levels.js').Box} box @param {ByteSource} stored
      */
     function writeSizedBox(texture, key, level, box, stored){
         const sized = /** @type {import('./formats.js').SizedFormat} */ (level.sized);
@@ -2728,35 +2745,14 @@ export function installTextureCalls(context, kernel){
                 : null);
             return;
         }
-        const { bytes, held } = blocksFrom(name, data, size);
-        if (held && !bytes)
-        {
-            return;
-        }
-        if (bytes)
-        {
-            digestBlocks(bytes, `${level}:${width}x${height}@${typeof data === 'number'
-                ? (data >>> 0).toString(16) : '-'}`);
-        }
+        const bytes = guestSource(data, size);
         // A list keeps the blocks, which its replay hands back to this call.
         const args = [target, level, internal, width, height, border, size, bytes];
-        if (!enter(name, args))
+        const store = enter(name, args) && !!image && !immutable(image.texture);
+        const kept = uploadedBlocks(name, level, width, height, data, bytes, store);
+        if (!image || kept === false)
         {
             return;
-        }
-        if (!image || immutable(image.texture))
-        {
-            return;
-        }
-        const kept = held ? bytes
-            : kernel.keepTexels && bytes ? keptBlocks(name, bytes.length) : null;
-        if (!held && kernel.keepTexels && bytes)
-        {
-            if (!kept)
-            {
-                return;
-            }
-            kept.set(bytes);
         }
         image.texture.levels.set(levelKey(level, image.face),
             s3tcLevel(internal, width, height, border, kept));
@@ -2765,27 +2761,22 @@ export function installTextureCalls(context, kernel){
     }
 
     /**
-     * A compressed level's blocks from the program: copied once, a page at a
-     * time, straight into memory held for them where the level keeps them - a
-     * window over the whole straddles what the played side was lent and sent,
-     * and is copied first. `held` with no bytes is a cache with no room.
-     *
-     * @param {string} name @param {number | Uint8Array | null} data @param {number} size
-     * @returns {{ bytes: Uint8Array | null, held: boolean }}
+     * Hash the blocks delivered to the level. A model or a refused call
+     * has no level storage, so reads the source directly for its digest.
+     * @param {string} name @param {number} level @param {number} width @param {number} height
+     * @param {number | Uint8Array | null} data @param {ByteSource | null} bytes
+     * @param {boolean} store @returns {Uint8Array | null | false} false leaves the level intact
      */
-    function blocksFrom(name, data, size){
-        const memory = kernel.memory();
-        if (typeof data !== 'number' || data === 0 || !kernel.keepTexels || !memory
-            || record(GL.PIXEL_UNPACK_BUFFER_BINDING).values[0] !== 0)
+    function uploadedBlocks(name, level, width, height, data, bytes, store){
+        if (!bytes)
         {
-            return { bytes: guestBytes(data, size), held: false };
+            return store ? null : false;
         }
-        const kept = keptBlocks(name, size);
-        if (kept)
-        {
-            memory.guest.snapshot(data, size, kept);
-        }
-        return { bytes: kept, held: true };
+        const retain = store && kernel.keepTexels;
+        const kept = retain ? keptBlocks(name, bytes.length, bytes) : null;
+        digestBlocks(kept ?? bytes, `${level}:${width}x${height}@${typeof data === 'number'
+            ? (data >>> 0).toString(16) : '-'}`);
+        return !store || (retain && !kept) ? false : kept;
     }
 
     /**
@@ -2793,9 +2784,10 @@ export function installTextureCalls(context, kernel){
      * and let go of once nothing reads it (`Held.until`): null where the cache
      * has no room (GL_OUT_OF_MEMORY, said as a loss), the level left as it was.
      *
-     * @param {string} name @param {number} length @returns {Uint8Array | null}
+     * @param {string} name @param {number} length @param {ByteSource} [source]
+     * @returns {Uint8Array | null}
      */
-    function keptBlocks(name, length){
+    function keptBlocks(name, length, source){
         /** @type {import('../../cache/scratch.js').Held} */
         let held;
         try
@@ -2814,7 +2806,18 @@ export function installTextureCalls(context, kernel){
             setError(GL.OUT_OF_MEMORY);
             return null;
         }
-        held.until(held.bytes);
+        try
+        {
+            if (source)
+            {
+                putBytes(held.bytes, 0, source);
+            }
+            held.until(held.bytes);
+        }
+        catch (e){
+            held.release();
+            throw e;
+        }
         return held.bytes;
     }
 
@@ -2909,30 +2912,14 @@ export function installTextureCalls(context, kernel){
                 null, null) : null);
             return;
         }
-        const bytes = guestBytes(data, size);
-        if (bytes)
-        {
-            digestBlocks(bytes, `${level}:${width}x${height}@${typeof data === 'number'
-                ? (data >>> 0).toString(16) : '-'}`);
-        }
+        const bytes = guestSource(data, size);
         const three = IMAGE_TARGETS[3].has(target);
-        if (!enter(name, [target, level, internal, width, height, ...(three ? [depth] : []),
-            border, size, bytes]))
-        {
-            return;
-        }
-        const image = /** @type {NonNullable<ReturnType<typeof imageTarget>>} */ (
-            imageTarget(target));
-        if (immutable(image.texture))
-        {
-            return;
-        }
-        const kept = kernel.keepTexels && bytes ? keptBlocks(name, bytes.length) : null;
-        if (bytes && kept)
-        {
-            kept.set(bytes);
-        }
-        else if (kernel.keepTexels && bytes)
+        const args = [target, level, internal, width, height, ...(three ? [depth] : []),
+            border, size, bytes];
+        const image = imageTarget(target);
+        const store = enter(name, args) && !!image && !immutable(image.texture);
+        const kept = uploadedBlocks(name, level, width, height, data, bytes, store);
+        if (!image || kept === false)
         {
             return;
         }
@@ -2974,7 +2961,7 @@ export function installTextureCalls(context, kernel){
             setError(GL.INVALID_OPERATION);
             return;
         }
-        const bytes = guestBytes(data, size);
+        const bytes = blockSource(data, size);
         if (!enter(name, [...args, bytes]))
         {
             return;
@@ -3969,7 +3956,7 @@ export function installTextureCalls(context, kernel){
             setError(GL.INVALID_VALUE);
             return;
         }
-        const bytes = guestBytes(data ?? null, size);
+        const bytes = blockSource(data ?? null, size);
         // A list keeps the blocks, which it replays through this call again:
         // the decoded texels are four to eight times their bytes, and a
         // replay would take them for blocks.
@@ -3991,12 +3978,11 @@ export function installTextureCalls(context, kernel){
             }
             else
             {
-                const write = keptBlocks(name, bytes.length);
+                const write = keptBlocks(name, bytes.length, bytes);
                 if (!write)
                 {
                     return;
                 }
-                write.set(bytes);
                 (existing.blockWrites ??= []).push({ x: x0, y: y0, width, height,
                     bytes: write });
             }

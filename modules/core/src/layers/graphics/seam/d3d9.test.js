@@ -24,7 +24,8 @@ import { createVtables } from '../../bridge/internal/vtable.js';
 import { createCountCells, createPublisher } from './com.js';
 import { createDirect3D9Seam } from './d3d9.js';
 import {
-    BUFFER, DRAW, FLAG_STALE, POLLS_BETWEEN, SHADOW, SURFACE, storeCount, transformSlot,
+    BUFFER, COUNT_STATE, DRAW, FLAG_STALE, POLLS_BETWEEN, QUERY, SHADOW, SURFACE, storeCount,
+    transformSlot,
 } from './block.js';
 import * as guestCode from './inguest.js';
 import { FPU_SETUP } from './fpu.js';
@@ -3123,4 +3124,15 @@ test('a shader whose def holds a literal that looks like a comment or the end is
     assert.equal(h.release(h.box.memory.readU32(out)), 0);
     assert.equal(h.release(device), 0);
     h.release(root);
+});
+
+test('a query placed beyond the current RAM view cannot update the same low word', ()=>{
+    const words = new Int32Array(new SharedArrayBuffer(QUERY.SIZE));
+    const stamp = 5 << COUNT_STATE.SHIFT;
+    words[QUERY.STATE / 4] = stamp | COUNT_STATE.WRITTEN;
+    assert.equal(storeCount(words, 2 ** 32, 5, 4242), false);
+    assert.equal(words[QUERY.COUNT / 4], 0);
+    assert.equal(words[QUERY.STATE / 4], stamp | COUNT_STATE.WRITTEN);
+    assert.equal(storeCount(words, 0, 5, 123), true);
+    assert.equal(words[QUERY.COUNT / 4], 123);
 });

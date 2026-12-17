@@ -32,7 +32,7 @@ import { glRun } from './run.fixture.js';
  * @returns {{ gl: any, live: Map<number, { name: string, length: number }>, losses: string[],
  *     full: { on: boolean } }}
  */
-function fixture(){
+function fixture(guest = portOver(new Uint8Array(0x10000))){
     /** The holds not let go of yet, by number. */
     const live = new Map();
     let next = 0;
@@ -41,7 +41,7 @@ function fixture(){
     const losses = [];
     const gl = createGlContext({
         run: glRun,
-        memory: { guest: portOver(new Uint8Array(0x10000)) },
+        memory: { guest },
         divergence: (detail, severity)=>{
             if (severity === 'loss')
             {
@@ -297,3 +297,77 @@ test('a level\'s bytes taken back from the texel store are memory held in the ru
             run.close();
         }
     });
+
+test('a fault late in a compressed upload releases its hold and preserves the level', ()=>{
+    const memory = new Uint8Array(0x4000);
+    const guest = portOver(memory, {
+        window: (address, length)=>{
+            if (address >= 4096)
+            {
+                throw new Error('unreadable second page');
+            }
+            return memory.subarray(address, address + length);
+        },
+    });
+    const { gl, live } = fixture(guest);
+    const [texture] = gl.glGenTextures(1);
+    gl.glBindTexture(GL.TEXTURE_2D, texture);
+    const format = GL.COMPRESSED_RGB_S3TC_DXT1_EXT;
+    const blocks = Uint8Array.of(0, 248, 0, 0, 0, 0, 0, 0);
+    gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, format, 4, 4, 0, 8, blocks);
+    const levels = gl.shareGroup.textures.objects.get(texture).levels;
+    const original = levels.get(0);
+    assert.throws(()=>gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, format, 4, 4, 0, 8, 4092),
+        /unreadable second page/);
+    assert.equal(levels.get(0), original);
+    assert.deepEqual([...original.compressed.bytes], [...blocks]);
+    assert.deepEqual([...live.values()], [{ name: 'gl/blocks', length: 8 }]);
+});
+
+test('a display list owns the selected unpack buffer bytes in the run cache', ()=>{
+    const { gl, live } = fixture();
+    const [texture] = gl.glGenTextures(1);
+    gl.glBindTexture(GL.TEXTURE_2D, texture);
+    const [pbo] = gl.glGenBuffersARB(1);
+    gl.glBindBufferARB(GL.PIXEL_UNPACK_BUFFER, pbo);
+    const source = Uint8Array.of(12, 34, 0, 248, 0, 0, 0, 0, 0, 0, 56);
+    gl.glBufferDataARB(GL.PIXEL_UNPACK_BUFFER, source.length, source, GL.STATIC_DRAW);
+    const list = gl.glGenLists(1);
+    gl.glNewList(list, GL.COMPILE);
+    gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, GL.COMPRESSED_RGB_S3TC_DXT1_EXT,
+        4, 4, 0, 8, 2);
+    gl.glEndList();
+    const saved = gl.shareGroup.lists.objects.get(list).commands[0].args.at(-1);
+    assert.deepEqual([...live.values()], [
+        { name: 'gl/buffer', length: source.length }, { name: 'gl/lists', length: 8 },
+    ]);
+    assert.ok(saved.buffer.byteLength > saved.length);
+    gl.glBufferSubDataARB(GL.PIXEL_UNPACK_BUFFER, 2, 8, new Uint8Array(8));
+    gl.glDeleteBuffersARB([pbo]);
+    gl.glCallList(list);
+    gl.glDeleteLists(list, 1);
+    const level = gl.shareGroup.textures.objects.get(texture).levels.get(0);
+    assert.deepEqual([...level.compressed.bytes], [...source.subarray(2, 10)]);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+});
+
+test('a refused list hold neither records nor executes a byte upload', ()=>{
+    const { gl, live, losses, full } = fixture();
+    const [texture] = gl.glGenTextures(1);
+    gl.glBindTexture(GL.TEXTURE_2D, texture);
+    const list = gl.glGenLists(1);
+    gl.glNewList(list, GL.COMPILE_AND_EXECUTE);
+    full.on = true;
+    gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, GL.COMPRESSED_RGB_S3TC_DXT1_EXT,
+        4, 4, 0, 8, new Uint8Array(8));
+    gl.glEndList();
+    assert.equal(gl.glGetError(), GL.OUT_OF_MEMORY);
+    assert.equal(losses.length, 1);
+    assert.match(losses[0], /display list/);
+    assert.equal(live.size, 0);
+    assert.equal(gl.shareGroup.lists.objects.get(list).commands.length, 0);
+    full.on = false;
+    gl.glCallList(list);
+    assert.equal(gl.shareGroup.textures.objects.get(texture).levels.size, 0);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+});

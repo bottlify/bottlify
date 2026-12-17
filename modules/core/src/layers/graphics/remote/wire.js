@@ -24,6 +24,7 @@
  */
 
 import { textOf } from '@bottlify/cellar/advanced';
+import { GuestSpan } from '../internal/guest-span.js';
 import { wholeAddress } from '../../../system/address.js';
 
 /**
@@ -69,7 +70,10 @@ const memberSite = (site, index)=>(site.members[index] ??= createSite());
 const ARRAYS = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array,
     Float32Array, Float64Array, Uint8ClampedArray];
 /** @type {Map<Function, number>} */
-const KINDS = new Map(ARRAYS.map((type, kind)=>[type, kind]));
+const KINDS = new Map(ARRAYS.map((type, kind)=>[type.prototype.constructor, kind]));
+// The allocation watch may wrap a global constructor before or after
+// this module loads. It never changes an instance's prototype.
+const BYTE_KIND = ARRAYS.indexOf(Uint8Array);
 
 /**
  * What a call record holds after its arguments, one bit each. LENT: the
@@ -96,113 +100,85 @@ export const SERVICE_REF = -1;
 const encoder = new TextEncoder();
 
 /**
- * Buffers given back to a writer, kept to write on again: as many as the
- * batches in flight at once, and none past 1 MiB, so one large upload's batch
- * does not hold its memory for good.
+ * A record writer with reservations backed by the ring or a deferred reply.
+ * @typedef {Object} WriterSink
+ * @property {Uint8Array} bytes  the ring's bytes, which every reservation is an offset of
+ * @property {Pick<import('@bottlify/cellar').Ring['record'],
+ *     'hold' | 'length' | 'granted' | 'wrote' | 'truncate' | 'abandon'>} record
+ * @property {(least: number) => number} room  where `least` bytes or more lie at its end
+ * @property {(run: Uint8Array) => void} run  all of `run` at the record's end, across parts
  */
-const SPARE_BUFFERS = 4;
-const SPARE_LARGEST = 1 << 20;
-
-/** Where a writer that builds its batches in place has none yet: its first write asks for room. */
-const UNPLACED = new Uint8Array(0);
 
 /**
- * The writing end.
+ * The writing end: each batch is one record of a ring, held (Cellar's `hold`) so what is taken
+ * back is still the writer's, built where it is read. The writer takes the room the part has
+ * at once and writes its fields in its own loop; a place in the batch is a count from the
+ * record's start, as a reservation may move what the record holds.
  *
- * A writer given `place` builds each batch where it is read -- in a ring's
- * room (`ring.js`) -- rather than in a buffer of its own that is copied
- * there: the first write of a batch asks `place` for room, and a batch that
- * outgrows it, or finds none, goes on in this side's own buffer, which its
- * sender then copies over (`spilled`). `placed` says which of the two holds
- * the batch.
- *
+ * @param {WriterSink} sink
  * @param {Object} [options]
- * @param {((least: number) => Uint8Array | null) | null} [options.place]  room for at least
- *     `least` bytes, at a multiple of eight in its buffer, or null where there is none now
- * @param {() => void} [options.unplaced]  the room `place` gave goes back unused: the
- *     batch outgrew it
- * @param {number} [options.strings]  how many strings are numbered, their text sent once,
- *     as a program's names are; past that each is written where it stands: a bound
- *     for what says something new every time -- a failure, a divergence
+ * @param {number} [options.strings]  how many strings are numbered, their text sent once;
+ *     past that each goes where it stands, as a failure says something new every time
  */
-export function createWriter({ place = null, unplaced = ()=>{}, strings: most = Infinity } = {}){
-    /** This side's own buffer, written on when nothing is placed. */
-    let own = new ArrayBuffer(1 << 16);
-    /** @type {Uint8Array} */
-    let bytes = place ? UNPLACED : new Uint8Array(own);
-    /** @type {DataView} */
+export function createWriter(sink, { strings: most = Infinity } = {}){
+    const { record } = sink;
+    let { bytes } = sink;
     let view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    /**
+     * The room the last reservation gave, `from` to `end` in `bytes`, written up to `at`;
+     * `done`, the record's bytes before `from`. `begun` once the record holds anything.
+     */
+    let from = 0;
     let at = 0;
-    /** Whether the batch is being built in the room `place` gave. */
-    let placed = false;
+    let end = 0;
+    let done = 0;
+    let begun = false;
     /** @type {Map<string, number>} */
     const strings = new Map();
     /** The strings by number, to forget those defined in what is taken back. @type {string[]} */
     const defined = [];
     /** The places whose shapes were sent, by the shape's number. @type {Site[]} */
     const shaped = [];
-    /** Buffers given back (`reuse`). @type {ArrayBuffer[]} */
-    const spare = [];
-    /**
-     * Buffers made, and the batches that outgrew theirs: each a buffer twice
-     * the size and a copy of what was written (`copied`, in bytes). A buffer
-     * that grew comes back grown and is written on again, so in a steady run
-     * both stay still: what moves them is a batch with no buffer back to
-     * write on, or one past `SPARE_LARGEST`. `spilled` counts the batches
-     * that outgrew the room they were placed in, copied out of it.
-     */
-    const figures = { made: 1, grown: 0, copied: 0, spilled: 0 };
 
-    /** @param {Uint8Array} next */
-    const writeOn = next=>{
-        bytes = next;
-        view = new DataView(next.buffer, next.byteOffset, next.byteLength);
+    /** Where the batch's end is, counted from its start. */
+    const length = ()=>done + at - from;
+    /** @param {number} more */
+    const grow = more=>{
+        if (!begun)
+        {
+            record.hold();
+            begun = true;
+        }
+        else if (at > from)
+        {
+            record.wrote(at - from);
+        }
+        done = record.length();
+        // Nothing held while the room is asked for: a wait that throws leaves no room behind.
+        from = at = end = 0;
+        from = at = sink.room(more);
+        if (sink.bytes !== bytes)
+        {
+            bytes = sink.bytes;
+            view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        }
+        end = from + record.granted();
     };
     /** @param {number} more */
     const room = more=>{
-        if (at + more <= bytes.length)
+        if (at + more > end)
         {
-            return;
+            grow(more);
         }
-        if (place && !placed && at === 0)
+    };
+    /** What is written told to the record, no room held: the next write asks for some. */
+    const settle = ()=>{
+        if (at > from)
         {
-            const given = place(more);
-            if (given)
-            {
-                placed = true;
-                writeOn(given);
-                if (more <= given.length)
-                {
-                    return;
-                }
-            }
+            record.wrote(at - from);
         }
-        let size = own.byteLength;
-        while (size < at + more)
-        {
-            size *= 2;
-        }
-        if (placed)
-        {
-            placed = false;
-            unplaced();
-            figures.spilled++;
-        }
-        else if (at > 0)
-        {
-            figures.grown++;
-        }
-        if (size > own.byteLength)
-        {
-            own = new ArrayBuffer(size);
-            figures.made++;
-        }
-        if (at > 0)
-        {
-            new Uint8Array(own).set(bytes.subarray(0, at));
-            figures.copied += at;
-        }
-        writeOn(new Uint8Array(own));
+        done = record.length();
+        from = at = end = 0;
     };
     /** @param {number} value */
     const emit8 = value=>{
@@ -248,7 +224,16 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
      * @param {number} start @param {number} knownStrings @param {number} knownShapes
      */
     const takeBack = (start, knownStrings, knownShapes)=>{
-        at = start;
+        if (start >= done)
+        {
+            at = from + start - done;
+        }
+        else
+        {
+            record.truncate(start);
+            done = start;
+            from = at = end = 0;
+        }
         while (defined.length > knownStrings)
         {
             strings.delete(/** @type {string} */ (defined.pop()));
@@ -258,22 +243,49 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
             /** @type {Site} */ (shaped.pop()).keys = null;
         }
     };
-    /** @param {ArrayBufferView} array */
+    /** @param {ArrayBufferView | GuestSpan} array */
     const typed = array=>{
-        const kind = KINDS.get(array.constructor) ?? -1;
+        const kind = array instanceof GuestSpan ? BYTE_KIND : KINDS.get(array.constructor) ?? -1;
         if (kind < 0)
         {
             throw new TypeError('remote: a call passed bytes of a kind the wire does not carry');
         }
-        const length = array.byteLength;
-        room(16 + length);
+        const byteLength = array instanceof GuestSpan ? array.length : array.byteLength;
+        if (!Number.isInteger(byteLength) || byteLength < 0 || byteLength > 0xffffffff)
+        {
+            throw new RangeError('remote: typed argument length does not fit the wire');
+        }
+        room(16);
         bytes[at++] = TAG.BYTES;
         bytes[at++] = kind;
-        view.setUint32(at, length, true);
+        view.setUint32(at, byteLength, true);
         at += 4;
-        at = (at + 7) & ~7;
-        bytes.set(new Uint8Array(array.buffer, array.byteOffset, length), at);
-        at += length;
+        // Aligned in the batch, which its reader views whole: in place, or gathered from parts.
+        at += -length() & 7;
+        if (array instanceof GuestSpan)
+        {
+            // Reserve each part before borrowing guest memory. Waiting for
+            // room can run other work and must not hold a Cellar read open.
+            for (let offset = 0; offset < byteLength;)
+            {
+                room(1);
+                const size = Math.min(end - at, byteLength - offset);
+                array.guest.snapshot(array.address + offset, size, bytes.subarray(at, at + size));
+                at += size;
+                offset += size;
+            }
+            return;
+        }
+        const run = new Uint8Array(array.buffer, array.byteOffset, byteLength);
+        if (at + byteLength <= end)
+        {
+            bytes.set(run, at);
+            at += byteLength;
+            return;
+        }
+        settle();
+        sink.run(run);
+        done = record.length();
     };
 
     /**
@@ -324,7 +336,7 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
             emit8(TAG.NULL);
             return false;
         }
-        if (ArrayBuffer.isView(item))
+        if (ArrayBuffer.isView(item) || item instanceof GuestSpan)
         {
             typed(item);
             return false;
@@ -374,7 +386,7 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
             }
             return false;
         }
-        const start = at;
+        const start = length();
         const knownStrings = defined.length;
         const knownShapes = shaped.length;
         if (site?.keys && site.flat)
@@ -387,7 +399,7 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
             {
                 return false;
             }
-            at = start;
+            takeBack(start, knownStrings, knownShapes);
         }
         if (site?.keys)
         {
@@ -418,9 +430,21 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
             }
             takeBack(start, knownStrings, knownShapes);
         }
-        emit8(site ? TAG.NEW_SHAPE : TAG.OBJECT);
-        room(4);
-        const counted = at;
+        // Its members counted before any is written, so the count goes first and nothing of
+        // an object with methods - another device's - is written at all.
+        let count = 0;
+        for (const key in item)
+        {
+            if (typeof item[key] === 'function')
+            {
+                emit8(depth === 0 ? TAG.SERVICE : TAG.NULL);
+                return depth === 0;
+            }
+            count++;
+        }
+        room(5);
+        bytes[at++] = site ? TAG.NEW_SHAPE : TAG.OBJECT;
+        view.setUint32(at, count, true);
         at += 4;
         /** @type {string[]} */
         const keys = [];
@@ -430,20 +454,10 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
         }
         for (const key in item)
         {
-            const member = item[key];
-            if (typeof member === 'function')
-            {
-                // An object with methods that is not the device's own; what
-                // was written of it is taken back.
-                takeBack(start, knownStrings, knownShapes);
-                emit8(depth === 0 ? TAG.SERVICE : TAG.NULL);
-                return depth === 0;
-            }
             emitString(key);
-            value(member, refOf, depth + 1, site ? memberSite(site, keys.length) : undefined);
+            value(item[key], refOf, depth + 1, site ? memberSite(site, keys.length) : undefined);
             keys.push(key);
         }
-        view.setUint32(counted, keys.length, true);
         if (site)
         {
             // Flat when every member is a number or a flat structure of its
@@ -538,6 +552,20 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
             emit32(integer % 2 ** 32);
             emit32(Math.floor(integer / 2 ** 32));
         },
+        /**
+         * A read-back reply: the guest destination followed by the bytes.
+         * The record length gives the byte count, even across ring parts.
+         * @param {number} address @param {Uint8Array} data
+         */
+        writeBack(address, data){
+            writer.address(address);
+            if (data.length)
+            {
+                settle();
+                sink.run(data);
+                done = record.length();
+            }
+        },
         value,
         string: emitString,
         /**
@@ -554,63 +582,35 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
             bytes[at + 9] = count;
             at += 10;
         },
-        /** Whether anything has been written since the last `give` or `published`. */
-        empty: ()=>at === 0,
-        /**
-         * This side's own buffer written on, and how much of it is written:
-         * what is copied or read elsewhere and comes back (`reuse`), where a
-         * buffer of its own for every batch would be hundreds of fresh ones
-         * a second, whose memory outside the heap drives a thread's full
-         * collections. Writing goes on in one given back, or a fresh one.
-         *
-         * @returns {{ buffer: ArrayBuffer, length: number }}
-         */
-        give(){
-            if (placed)
-            {
-                throw new Error('remote: a batch built in place is published where it lies,'
-                    + ' not given');
-            }
-            const given = { buffer: own, length: at };
-            let next = spare.pop();
-            if (!next)
-            {
-                next = new ArrayBuffer(1 << 16);
-                figures.made++;
-            }
-            own = next;
-            writeOn(place ? UNPLACED : new Uint8Array(own));
-            at = 0;
-            return given;
-        },
-        /** Whether the batch written is in the room `place` gave, rather than this side's own buffer. */
-        placed: ()=>placed,
-        /**
-         * The batch built in place has been published where it lies: the
-         * next one asks for room of its own.
-         */
-        published(){
-            placed = false;
-            writeOn(UNPLACED);
-            at = 0;
-        },
-        /**
-         * Takes back a buffer `give` gave, read and done with, to write on
-         * again: a few of them, none grown past `SPARE_LARGEST`.
-         *
-         * @param {ArrayBuffer} returned
-         */
-        reuse(returned){
-            if (spare.length < SPARE_BUFFERS && returned.byteLength <= SPARE_LARGEST
-                && returned.byteLength > 0)
-            {
-                spare.push(returned);
-            }
-        },
+        /** Whether anything has been written since the last `finish`. */
+        empty: ()=>!begun || length() === 0,
         /** How many bytes are written. */
-        size: ()=>at,
-        /** Buffers made, batches grown and batches spilled so far (`figures` above). */
-        figures: ()=>({ ...figures }),
+        size: length,
+        /**
+         * The batch written told whole to the record, which is left begun for its sender to
+         * end (`ring.js`): its length. The next write begins another.
+         *
+         * @returns {number}
+         */
+        finish(){
+            const written = length();
+            settle();
+            begun = false;
+            done = 0;
+            return written;
+        },
+        /**
+         * The batch given up: where its sender abandoned the record, or found the ring closed.
+         * A record begun and empty is abandoned here, as nothing of it went.
+         */
+        drop(){
+            if (begun)
+            {
+                record.abandon();
+            }
+            begun = false;
+            from = at = end = done = 0;
+        },
     };
     return writer;
 }
@@ -624,15 +624,56 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
  * @property {any} [v]             the value set
  * @property {number[]} [allocs]
  * @property {any[]} [replies]
- * @property {Float64Array} [lent]  guest memory the played side reads in place, by its
- *     lend's slot (`lending.js`) in a LENT record, by its fence sequence (`fence.js`) in a
- *     call's LENT section: three numbers a lend - address, length, slot or sequence - in
- *     the reader's own array, good until the next record
- * @property {number} lentCount  how many lends `lent` holds
+ * @property {DataView} [lent]  the current batch, borrowed only inside the reader's callback
+ * @property {number} lentAt  byte of the first lend in that batch
+ * @property {number} lentCount  how many successive lends to read
  * @property {number} [wait]       one of `WAIT`
  * @property {number} [serial]     a waited call's number, which its answer comes back under;
  *     a FENCE's number
  */
+
+/** An address, a byte count and a slot or fence sequence. */
+const LEND_BYTES = 8 + 4 + 8;
+
+/** @param {DataView} view @param {number} at */
+const wholeAt = (view, at)=>view.getUint32(at, true) + view.getUint32(at + 4, true) * 2 ** 32;
+
+/**
+ * Borrow a read-back until the synchronous guest write finishes.
+ * @param {ArrayBufferLike} buffer @param {number} start @param {number} length
+ * @param {(address: number, bytes: Uint8Array) => void} write
+ */
+export function readWriteBack(buffer, start, length, write){
+    if (length < 8)
+    {
+        throw new RangeError('remote: short read-back record');
+    }
+    const address = wholeAddress(wholeAt(new DataView(buffer, start, 8), 0));
+    write(address, new Uint8Array(buffer, start + 8, length - 8));
+}
+
+/**
+ * Read straight from the wire before the player calls the device. Only
+ * numbers reach the consumer, so even a deferred read keeps no ring view.
+ * @param {ReadCall} call
+ * @param {(slot: number, address: number, length: number) => void} take
+ */
+export function eachLend(call, take){
+    const view = call.lent;
+    if (!view)
+    {
+        if (call.lentCount)
+        {
+            throw new Error('remote: lends read outside their batch');
+        }
+        return;
+    }
+    const end = call.lentAt + call.lentCount * LEND_BYTES;
+    for (let at = call.lentAt; at < end; at += LEND_BYTES)
+    {
+        take(wholeAt(view, at + 12), wholeAt(view, at), view.getUint32(at + 8, true));
+    }
+}
 
 /** What a reader looks at between batches. */
 const NO_BATCH = new ArrayBuffer(0);
@@ -849,29 +890,22 @@ export function createReader({ ref, service, owned = false }){
                 throw new Error(`remote: a value of tag ${tag} on the wire`);
         }
     };
-    /** The lends of the record read, three words each, grown to the most a record held. */
-    let lends = new Float64Array(48);
-    /** Readings under way, one inside another's `each`. */
-    let reading = 0;
     /** @returns {ReadCall} */
     const freshCall = ()=>({ op: 0, t: 0, m: undefined, a: undefined, v: undefined,
         allocs: undefined, replies: undefined, lent: undefined,
-        lentCount: 0, wait: undefined, serial: undefined });
-    /** A count, then three numbers a lend, into the reader's own array. @param {ReadCall} call */
+        lentAt: 0, lentCount: 0, wait: undefined, serial: undefined });
+    /** Locate the lends in the current record. @param {ReadCall} call */
     const readLends = call=>{
         const count = emit32();
-        if (lends.length < count * 3)
+        const length = count * LEND_BYTES;
+        if (length > view.byteLength - at)
         {
-            lends = new Float64Array(count * 3);
+            throw new RangeError('remote: lends extend past their batch');
         }
-        for (let index = 0; index < count * 3; index += 3)
-        {
-            lends[index] = wholeOf();
-            lends[index + 1] = emit32();
-            lends[index + 2] = wholeOf();
-        }
-        call.lent = lends;
+        call.lent = view;
+        call.lentAt = at;
         call.lentCount = count;
+        at += length;
     };
     /**
      * The next record, read into `call`, every field set again: one call a
@@ -890,6 +924,7 @@ export function createReader({ ref, service, owned = false }){
         call.allocs = undefined;
         call.replies = undefined;
         call.lent = undefined;
+        call.lentAt = 0;
         call.lentCount = 0;
         call.wait = undefined;
         call.serial = undefined;
@@ -984,14 +1019,7 @@ export function createReader({ ref, service, owned = false }){
         read(batch, each, size = undefined, start = 0){
             size ??= batch.byteLength - start;
             const outer = { buffer, view, bytes, at, base };
-            // A reading inside another's `each` lends into words of its own:
-            // the outer record's lends are still being read.
-            const outerLends = lends;
-            if (reading > 0)
-            {
-                lends = new Float64Array(lends.length);
-            }
-            reading++;
+            const call = freshCall();
             buffer = batch;
             view = new DataView(batch, start, size);
             bytes = new Uint8Array(batch, start, size);
@@ -999,7 +1027,6 @@ export function createReader({ ref, service, owned = false }){
             base = start;
             try
             {
-                const call = freshCall();
                 let more = at < size;
                 while (more)
                 {
@@ -1009,8 +1036,7 @@ export function createReader({ ref, service, owned = false }){
             finally
             {
                 ({ buffer, view, bytes, at, base } = outer);
-                lends = outerLends;
-                reading--;
+                call.lent = undefined;
             }
         },
         /**

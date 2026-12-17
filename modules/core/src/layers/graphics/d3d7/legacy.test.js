@@ -15,7 +15,12 @@
  * where it is used.
  */
 
+import { testRun } from '../../../system/byte-run.fixture.js';
 import { test } from 'node:test';
+import { NoRoom } from '@bottlify/cellar';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
+import { GuestSpan } from '../internal/guest-span.js';
+import { portOver } from '../../memory/pointers.fixture.js';
 import assert from 'node:assert/strict';
 import { deviceRooms } from '../../cache/testing.fixture.js';
 import { clipVolumeMatrix, createLegacyDirect3D, createTextureHandles } from './legacy.js';
@@ -75,9 +80,9 @@ function surface(root, options = {}){
  * A legacy Direct3D object over a real Direct3D 7 one, whose devices report
  * every state call made on them.
  *
- * @param {1 | 2 | 3} [version]
+ * @param {1 | 2 | 3} [version] @param {import('../../../system/byte-range.js').ByteRun} [run]
  */
-function fixture(version = 3){
+function fixture(version = 3, run = testRun){
     const root = createDirectDraw({ version: 4, screenWidth: 64, screenHeight: 48 });
     root.setCooperativeLevel(HWND, DDSCL_NORMAL);
     const d3d7 = createDirect3D7(root, deviceRooms());
@@ -100,7 +105,9 @@ function fixture(version = 3){
                             return value;
                         }
                         return (/** @type {any[]} */ ...args)=>{
-                            calls.push([key, ...args]);
+                            const captured = run ? args.map(arg=>arg instanceof Uint8Array
+                                ? Uint8Array.from(arg) : arg) : args;
+                            calls.push([key, ...captured]);
                             return value.apply(object, args);
                         };
                     },
@@ -110,7 +117,7 @@ function fixture(version = 3){
         },
     };
     const textures = createTextureHandles();
-    const legacy = createLegacyDirect3D(watched, textures);
+    const legacy = createLegacyDirect3D(watched, textures, run);
     const target = surface(root);
     const made = legacy.createDevice(DEVICE_IDS.HAL, target, version);
     assert.equal(made.hr, D3D_OK);
@@ -690,4 +697,67 @@ test('Begin, Vertex and End draw one primitive a vertex at a time, and are count
         { triangles: 1, lines: 2, points: 0, vertices: 6 });
     f.device.EndScene();
     f.done();
+});
+
+test('immediate vertices belong to the run until End or final Release', async()=>{
+    const run = await trackedRun();
+    const f = fixture(3, run);
+    const memory = new Uint8Array(0x2000);
+    const port = portOver(memory);
+    const vertex = new GuestSpan(port, 0xffd, 24);
+    f.viewport();
+    f.device.BeginScene();
+    assert.equal(f.device.begin(D3DPT.TRIANGLELIST, FVF_TLVERTEX, 0), D3D_OK);
+    for (let i = 1; i <= 3; i++)
+    {
+        memory.fill(i);
+        assert.equal(f.device.vertex(vertex), D3D_OK);
+        assert.equal(run.count(), 1);
+    }
+    memory.fill(0);
+    assert.equal(f.device.end(), D3D_OK);
+    assert.equal(run.count(), 0);
+    const bytes = f.since('DrawPrimitive')[0][3];
+    assert.deepEqual([bytes[0], bytes[24], bytes[48]], [1, 2, 3]);
+    const all = new GuestSpan(port, vertex.address, 72);
+    assert.equal(f.device.beginIndexed(D3DPT.TRIANGLELIST, FVF_TLVERTEX, all, 0), D3D_OK);
+    for (const index of [2, 1, 0])
+    {
+        assert.equal(f.device.index(index), D3D_OK);
+    }
+    assert.equal(run.count(), 2);
+    assert.equal(f.device.end(), D3D_OK);
+    assert.equal(run.count(), 0);
+    const indices = f.since('DrawIndexedPrimitive')[0][5];
+    assert.deepEqual([...indices], [2, 0, 1, 0, 0, 0]);
+    assert.equal(f.device.beginIndexed(D3DPT.TRIANGLELIST, FVF_TLVERTEX, all, 0), D3D_OK);
+    run.place = size=>{ throw new NoRoom('frame', size, 'after'); };
+    assert.equal(f.device.index(1), 0x8007000e);
+    assert.equal(run.count(), 1);
+    f.done();
+    run.close();
+});
+
+test('BeginIndexed rejects missing vertices and unwinds a refused reservation', async()=>{
+    const run = await trackedRun();
+    const f = fixture(3, run);
+    const begin = (/** @type {Uint8Array | null} */ data)=>
+        f.device.beginIndexed(D3DPT.TRIANGLELIST, FVF_TLVERTEX, data, 0);
+    assert.equal(begin(null), DDERR_INVALIDPARAMS);
+    assert.equal(f.device.beginStride, 0);
+    assert.equal(f.device.end(), 0x88760303, 'D3DERR_NOTINBEGIN');
+    assert.equal(run.count(), 0);
+    const place = run.place;
+    run.place = size=>{ throw new NoRoom('frame', size, 'after'); };
+    assert.equal(begin(zeros(3, 24)), 0x8007000e);
+    assert.equal(f.device.beginStride, 0);
+    assert.equal(run.count(), 0);
+    run.place = ()=>{ throw new Error('allocation interrupted'); };
+    assert.throws(()=>begin(zeros(3, 24)), /allocation interrupted/);
+    assert.equal(f.device.beginStride, 0);
+    run.place = place;
+    assert.equal(begin(zeros(3, 24)), D3D_OK);
+    f.done();
+    assert.equal(run.count(), 0);
+    run.close();
 });

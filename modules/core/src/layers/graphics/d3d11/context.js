@@ -23,8 +23,11 @@
  * until it is released.
  */
 
+import { GuestSpan, putBytes } from '../internal/guest-span.js';
+import { roomDenied } from '../../../system/byte-range.js';
+import { NoRoom, roomFor } from '../../cache/scratch.js';
 import {
-    D3D11_DEVICE_CONTEXT, DXGI_ERROR_INVALID_CALL, E_UNEXPECTED, IID, S_OK,
+    D3D11_DEVICE_CONTEXT, DXGI_ERROR_INVALID_CALL, E_OUTOFMEMORY, E_UNEXPECTED, IID, S_OK,
 } from '../d3d10/constants.js';
 import { attachCom } from '../d3d10/com.js';
 import { bindingsOf, copyPipeline, createPipelineState } from '../d3d10/pipeline.js';
@@ -60,6 +63,7 @@ const isGetter = name=>/^(?:[A-Z]{2})?Get/.test(name);
  * @property {() => void} retainDevice
  * @property {() => void} releaseDevice
  * @property {(detail: string) => void} diverge
+ * @property {(name: string, length: number) => ListBlock} [holds]
  */
 
 /**
@@ -164,17 +168,149 @@ function objectsIn(args, each){
     }
 }
 
+/** @typedef {import('../../cache/scratch.js').Held} ListBlock */
+
+const EMPTY_BYTES = new Uint8Array(0);
+
+/** The calls, resources and byte ranges transferred together at FinishCommandList. */
+class CommandBatch {
+    /** @type {[string, any[]][]} */
+    calls = [];
+    /** @type {ListBlock[]} */
+    blocks = [];
+    used = 0;
+    failed = false;
+
+    /**
+     * @param {ContextServices['holds']} holds
+     * @param {import('../d3d10/pipeline.js').Pipeline | null} [start]
+     */
+    constructor(holds, start = null){
+        this.holds = holds;
+        this.start = start;
+        if (start)
+        {
+            bindingsOf(start).forEach(object=>object.addRef());
+        }
+    }
+
+    /** @param {number} length */
+    room(length){
+        if (length === 0)
+        {
+            return EMPTY_BYTES;
+        }
+        // Pack small vectors into the cache grain already held. Each vector
+        // can then be read as its original scalar type, up to 64 bits.
+        let block = this.blocks.at(-1);
+        let at = Math.ceil(this.used / 8) * 8;
+        if (!block || at + length > block.bytes.length)
+        {
+            if (!this.holds)
+            {
+                throw new TypeError('a deferred context requires the device cache');
+            }
+            block = this.holds('d3d11/lists', roomFor(length));
+            this.blocks.push(block);
+            at = 0;
+        }
+        this.used = at + length;
+        return block.bytes.subarray(at, this.used);
+    }
+
+    /** @param {any} arg */
+    save(arg){
+        if (arg instanceof GuestSpan || arg instanceof Uint8Array)
+        {
+            const bytes = this.room(arg.length);
+            putBytes(bytes, 0, arg);
+            return bytes;
+        }
+        if (!ArrayBuffer.isView(arg))
+        {
+            return arg;
+        }
+        const bytes = this.room(arg.byteLength);
+        putBytes(bytes, 0, new Uint8Array(arg.buffer, arg.byteOffset, arg.byteLength));
+        const Type = /** @type {any} */ (arg).constructor;
+        return arg instanceof DataView ? new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+            : new Type(bytes.buffer, bytes.byteOffset, bytes.length / Type.BYTES_PER_ELEMENT);
+    }
+
+    /** @param {number} count */
+    trim(count){
+        while (this.blocks.length > count)
+        {
+            this.blocks.pop()?.release();
+        }
+    }
+
+    /** @param {string} name @param {any[]} args */
+    record(name, args){
+        if (this.failed)
+        {
+            return;
+        }
+        const count = this.blocks.length;
+        const used = this.used;
+        let retained = 0;
+        try
+        {
+            for (let i = 0; i < args.length; i++)
+            {
+                args[i] = this.save(args[i]);
+            }
+            objectsIn(args, object=>{
+                object.addRef();
+                retained++;
+            });
+            this.calls.push([name, args]);
+        }
+        catch (e){
+            objectsIn(args, object=>{
+                if (retained-- > 0)
+                {
+                    object.release();
+                }
+            });
+            this.trim(count);
+            this.used = used;
+            if (!(e instanceof NoRoom) && !roomDenied(e))
+            {
+                throw e;
+            }
+            // Recording methods return void. Report the failure at Finish
+            // and never hand a partial command list to the application.
+            this.failed = true;
+            this.dispose();
+        }
+    }
+
+    dispose(){
+        this.trim(0);
+        for (const [, args] of this.calls)
+        {
+            objectsIn(args, object=>object.release());
+        }
+        this.calls.length = 0;
+        if (this.start)
+        {
+            bindingsOf(this.start).forEach(object=>object.release());
+            this.start = null;
+        }
+    }
+}
+
 /**
  * A finished command list: the calls in order, and the objects they name
  * held until it is released, with the bindings it starts from (held too).
  *
- * @param {ContextServices} services @param {[string, any[]][]} calls
- * @param {import('../d3d10/pipeline.js').Pipeline | null} [start]  null for a cleared pipeline
+ * @param {ContextServices} services @param {CommandBatch} batch
  */
-function createCommandList(services, calls, start = null){
+function createCommandList(services, batch){
     return attachCom({
-        calls,
-        start,
+        calls: batch.calls,
+        start: batch.start,
         GetContextFlags: ()=>0,
         /** @param {{ device?: any }} out */
         GetDevice(out){
@@ -186,14 +322,7 @@ function createCommandList(services, calls, start = null){
         interfaces: [IID.ID3D11DeviceChild, IID.ID3D11CommandList],
         onFirstRef: services.retainDevice,
         onLastRef: ()=>{
-            for (const [, args] of calls)
-            {
-                objectsIn(args, object=>object.release());
-            }
-            if (start)
-            {
-                bindingsOf(start).forEach(object=>object.release());
-            }
+            batch.dispose();
             services.releaseDevice();
         },
     });
@@ -206,22 +335,9 @@ function createCommandList(services, calls, start = null){
  */
 export function createDeferredContext(services, flags){
     const state = createPipelineState({ diverge: services.diverge, keepsBound: true });
-    /** @type {[string, any[]][]} */
-    let calls = [];
-    /**
-     * A call kept for the list, with its own copy of the bytes it was handed
-     * (UpdateSubresource's, an unmapped buffer's): Direct3D copies them at the
-     * call, and the program -- or the graphics worker's channel, whose
-     * message they came in -- may have reused or given back the memory by
-     * the time the list plays.
-     *
-     * @param {string} name @param {any[]} args
-     */
-    const record = (name, args)=>{
-        objectsIn(args, object=>object.addRef());
-        calls.push([name, args.map(arg=>(ArrayBuffer.isView(arg) && !(arg instanceof DataView)
-            ? /** @type {Uint8Array} */ (arg).slice() : arg))]);
-    };
+    let batch = new CommandBatch(services.holds);
+    /** @param {string} name @param {any[]} args */
+    const record = (name, args)=>batch.record(name, args);
     /** @type {Record<string, Function>} */
     const setters = {};
     for (const name of PIPELINE_METHODS)
@@ -234,25 +350,6 @@ export function createDeferredContext(services, flags){
                 record(name, args);
             };
     }
-    /**
-     * The bindings the next list starts from: the context's as a list was
-     * finished keeping them, held for that list; null for a cleared pipeline.
-     *
-     * @type {import('../d3d10/pipeline.js').Pipeline | null}
-     */
-    let start = null;
-    const released = ()=>{
-        for (const [, args] of calls)
-        {
-            objectsIn(args, object=>object.release());
-        }
-        calls = [];
-        if (start)
-        {
-            bindingsOf(start).forEach(object=>object.release());
-            start = null;
-        }
-    };
     return attachCom({
         ...setters,
         ...Object.fromEntries(CONTEXT_COMMANDS.map(name=>[name,
@@ -312,35 +409,48 @@ export function createDeferredContext(services, flags){
          * @param {boolean} restore @param {{ list?: any }} out
          */
         FinishCommandList(restore, out){
-            const list = createCommandList(services, calls, start);
-            calls = [];
-            start = null;
-            // The bindings kept are what the next list starts from where it
-            // plays (test_deferred_context_rendering).
-            if (restore)
-            {
-                start = copyPipeline(state.capture());
-                bindingsOf(start).forEach(object=>object.addRef());
-            }
-            else
+            const finished = batch;
+            const start = restore ? copyPipeline(state.capture()) : null;
+            batch = new CommandBatch(services.holds, start);
+            if (!restore)
             {
                 state.clear();
             }
-            // Nowhere to put the list: what was recorded is dropped all the same.
-            if (!out)
+            if (!out || finished.failed)
             {
-                list.release();
-                return E_UNEXPECTED;
+                finished.dispose();
+                if (out)
+                {
+                    out.list = null;
+                }
+                return finished.failed ? E_OUTOFMEMORY : E_UNEXPECTED;
             }
-            out.list = list;
-            return S_OK;
+            let list;
+            try
+            {
+                list = createCommandList(services, finished);
+                out.list = list;
+                return S_OK;
+            }
+            catch (e){
+                if (list)
+                {
+                    list.release();
+                }
+                else
+                {
+                    finished.dispose();
+                }
+                throw e;
+            }
         },
     }, {
         interfaces: [IID.ID3D11DeviceChild, IID.ID3D11DeviceContext, IID.ID3D11DeviceContext1,
             IID.ID3DUserDefinedAnnotation],
         onFirstRef: services.retainDevice,
         onLastRef: ()=>{
-            released();
+            state.clear();
+            batch.dispose();
             services.releaseDevice();
         },
     });

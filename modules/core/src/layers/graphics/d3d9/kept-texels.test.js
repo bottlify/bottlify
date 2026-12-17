@@ -31,6 +31,7 @@ import { openRunCache } from '../../../process/run-cache.js';
 import { createScratches } from '../../cache/scratch.js';
 import { channelSpace, ownedSpace } from '../../cache/module.js';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
@@ -76,6 +77,7 @@ async function run(seed, where, { mutate = false } = {}){
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
+    const staging = where === 'worker' ? await trackedRun() : null;
     const runCache = await openRunCache({ budget: 64 << 20 });
     /** @type {ReturnType<typeof channelSpace> | ReturnType<typeof ownedSpace>} */
     let texels;
@@ -111,7 +113,7 @@ async function run(seed, where, { mutate = false } = {}){
     const d3d = createDirect3D9({
         ...deviceRooms(),
         backend,
-        texelCache: texels,
+        texelCache: staging ? { ...texels, run: staging } : texels,
         // On the run's thread, the frames' uniform arenas held in its cache as well: a
         // hold across a channel waits on the keeper, which is this thread.
         ...rooms ? { holds: (name, length)=>rooms.hold(name, length) } : {},
@@ -263,6 +265,7 @@ async function run(seed, where, { mutate = false } = {}){
     const left = runCache.under(texels.prefix).bodies;
     const released = await texels.close();
     runCache.close();
+    staging?.close();
     return {
         calls: gpu.calls.map(callText),
         kept: figures.keptTexels,
@@ -293,6 +296,8 @@ test('an upload that waits for its frame gives the device the same bytes from th
             assert.equal(worker.calls[call], thread.calls[call], `${at}: call ${call}`);
         }
         assert.equal(worker.kept.put, thread.kept.put, `${at}: the same uploads kept`);
+        assert.equal(thread.kept.peakPlainBytes, 0, 'local fills go directly to the cache');
+        assert.equal(thread.kept.moved, thread.kept.put, 'every local upload is in place');
         for (const [where, one] of Object.entries({ thread, worker }))
         {
             assert.deepEqual(one.failures, [], `${where}, ${at}`);

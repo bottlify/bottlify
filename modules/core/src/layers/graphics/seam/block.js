@@ -233,14 +233,19 @@ export const COUNT_STATE = Object.freeze({ HOST: 0, ASKED: 1, BACK: 2, WRITTEN: 
  * @returns {boolean} whether it landed
  */
 export function storeCount(words, block, measurement, count){
-    const state = (block + QUERY.STATE) >>> 2;
+    // A small guest address may have been placed past 4 GiB in shared RAM.
+    if (block < 0 || block % 4 !== 0 || block + QUERY.SIZE > words.byteLength)
+    {
+        return false;
+    }
+    const state = (block + QUERY.STATE) / 4;
     const stamp = (measurement << COUNT_STATE.SHIFT) | 0;
     const now = Atomics.load(words, state);
     if (now !== (stamp | COUNT_STATE.WRITTEN) && now !== (stamp | COUNT_STATE.FLUSHED))
     {
         return false;
     }
-    Atomics.store(words, (block + QUERY.COUNT) >>> 2, count | 0);
+    Atomics.store(words, (block + QUERY.COUNT) / 4, count | 0);
     return Atomics.compareExchange(words, state, now, stamp | COUNT_STATE.BACK) === now;
 }
 

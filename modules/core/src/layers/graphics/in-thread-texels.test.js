@@ -31,6 +31,7 @@ async function hostWith(cache){
             /** @type {number} */ length)=>new Uint8Array(length), writeBytes: ()=>{} }),
         win32: graphicsWin32({ gdi: ()=>({ createSurfaceDc: ()=>0, deleteSurfaceDc: ()=>false,
             describeDrawable: ()=>({ key: 'window', width: 4, height: 4 }) }) }),
+        kernel: { pumpMemory: ()=>0 },
         bridge: { callGuest: ()=>Promise.resolve(0), callerThread: ()=>null },
         log: await testLog(),
         cache,

@@ -17,9 +17,10 @@
 
 import { COMPRESSED_FORMAT } from '../d3d10/gpuformats.js';
 import { convertTexels } from '../d3d10/blocks.js';
+import { putBytes } from '../internal/guest-span.js';
 import { GL } from './constants.js';
 import { SIZED_FORMATS, TEX, componentTypeOf, modelTexelBytes } from './formats.js';
-import { decodeStorage, encodeStorage } from './texture-transfer.js';
+import { decodeStorage, encodeStorage, storedDepth, storedStencil } from './texture-transfer.js';
 import { toHalf } from '../../../system/floats.js';
 
 /**
@@ -98,7 +99,7 @@ export function blankStorage(sized, width, height, depth){
  *
  * @param {Uint8Array} level @param {SizedFormat} sized
  * @param {number} levelWidth @param {number} levelHeight
- * @param {Box} box @param {Uint8Array} packed
+ * @param {Box} box @param {import('../internal/guest-span.js').ByteSource} packed
  * @param {'write' | 'read'} direction
  */
 export function copyBox(level, sized, levelWidth, levelHeight, box, packed, direction){
@@ -117,11 +118,15 @@ export function copyBox(level, sized, levelWidth, levelHeight, box, packed, dire
             const from = (z * boxRows + y) * row;
             if (direction === 'write')
             {
-                level.set(packed.subarray(from, from + row), at);
+                putBytes(level, at, packed, from, row);
+            }
+            else if (packed instanceof Uint8Array)
+            {
+                putBytes(packed, from, level, at, row);
             }
             else
             {
-                packed.set(level.subarray(at, at + row), from);
+                throw new TypeError('Expected writable storage for the packed texture');
             }
         }
     }
@@ -250,28 +255,28 @@ export function deviceBytes(data, sized, storage, width, height, depth){
 }
 
 /**
- * A depth level's depths and stencils, one slice of it, as the device's
- * depth write takes them (`webgpu/internal/depth.js` `depthWriteWords`): the
- * depths as floats clamped to [0, 1] (a depth attachment holds no other), and
- * the stencils, zero for a format without any.
+ * Fill one slice of a depth write from storage. Unlike a CPU read, an
+ * attachment takes depths clamped to [0, 1]. Missing texels stay zero.
  *
- * @param {Uint8Array} data @param {SizedFormat} sized
- * @param {number} texels  a slice's texels @param {number} slice
- * @returns {{ depths: Float32Array, stencils: Uint8Array }}
+ * @param {Uint8Array} data @param {SizedFormat} sized @param {number} slice
+ * @param {{ depths: Float32Array, stencils: Uint32Array | null }} target
  */
-export function depthSlice(data, sized, texels, slice){
+export function depthSlice(data, sized, slice, target){
     const bytes = modelTexelBytes(sized);
-    const values = decodeStorage(data.subarray(slice * texels * bytes,
-        (slice + 1) * texels * bytes), sized);
-    const depths = new Float32Array(texels);
-    const stencils = new Uint8Array(texels);
-    for (let i = 0; i < texels; i++)
+    const { depths, stencils } = target;
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const start = slice * depths.length * bytes;
+    const count = Math.min(depths.length, Math.floor((data.byteLength - start) / bytes));
+    for (let i = 0; i < count; i++)
     {
-        const depth = sized.kind === 'stencil' ? 0 : values[i * 4];
+        const at = start + i * bytes;
+        const depth = storedDepth(view, at, sized);
         depths[i] = Number.isNaN(depth) ? 0 : Math.min(1, Math.max(0, depth));
-        stencils[i] = values[i * 4 + 1];
+        if (stencils)
+        {
+            stencils[i] = storedStencil(view, at, sized);
+        }
     }
-    return { depths, stencils };
 }
 
 /**
