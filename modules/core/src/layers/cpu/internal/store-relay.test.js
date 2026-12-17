@@ -347,7 +347,7 @@ for (const length of [300 << 10, 3 << 20])
     });
 }
 
-test('two executors read the original Cellar bodies and never lay a second module', async()=>{
+test('two executors borrow plain records and release inflation rooms after reading', async()=>{
     const made = await testCache();
     const store = createCacheTranslationStore({
         reader: made.reader, persistent: false, persist: ()=>{},
@@ -406,5 +406,43 @@ test('two executors read the original Cellar bodies and never lay a second modul
     assert.equal(first.client.counts.borrowedBytes, borrowed);
     assert.equal(first.client.counts.inflatedBytes, 4096);
     assert.equal(first.client.counts.copiedBytes, 0);
+    // The release follows the read across the link.
+    await first.client.store.get('none');
+    assert.equal(made.keeper.under(STORE_SPACE + '/').bodies, 0);
+});
+
+test('executor loans match owned reads as the same key changes between frames', async t=>{
+    const made = await testCache();
+    const store = createCacheTranslationStore({
+        reader: made.reader, persistent: false, persist: ()=>{}, join: made.join,
+        under: prefix=>made.keeper.under(prefix),
+    }, 'gate');
+    t.after(()=>store.close());
+    const [first, second] = wired(store, 2, made);
+    let seed = 59;
+    for (let i = 0; i < 12; i++)
+    {
+        const input = Uint8Array.from({ length: 1024 + (seed & 65535) }, ()=>
+            ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24) & (i % 2 ? 7 : 255));
+        await store.put('key', input);
+        const expected = store.getNow('key');
+        assert.ok(expected);
+        const read = first.client.store.readCurrent?.('key', (bytes, lent)=>{
+            assert.equal(lent, true);
+            return bytes.slice();
+        });
+        const other = second.client.store.withRecord?.('key', async bytes=>{
+            await Promise.resolve();
+            return bytes.slice();
+        });
+        assert.deepEqual(await read, expected);
+        assert.deepEqual(await other, expected);
+    }
+    for (const { client } of [first, second])
+    {
+        assert.ok(client.counts.inflatedBytes > 0 && client.counts.borrowedBytes > 0);
+        assert.equal(client.counts.copiedBytes, 0);
+        await client.store.get('none');
+    }
     assert.equal(made.keeper.under(STORE_SPACE + '/').bodies, 0);
 });

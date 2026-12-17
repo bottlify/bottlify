@@ -53,7 +53,7 @@ import { forgetLater } from '../../cache/store.js';
  */
 /**
  * @typedef {TranslationStore & {
- *     records: string,
+ *     records: string, recorded: (key: string, written: boolean) => void,
  *     flush: () => Promise<void>, close: () => Promise<void>, prepare: () => Promise<void>,
  *     getNow: (key: string) => Uint8Array | null | undefined,
  *     readCurrent: NonNullable<TranslationStore['readCurrent']>,
@@ -85,6 +85,8 @@ const RECORD_END = '.cork';
 
 /** What a body that does not read as a record answers (`lookup`). */
 const UNREAD = Symbol('unread');
+/** A temporary miss must leave the compressed body intact. */
+const NO_ROOM = Symbol('no room');
 
 /** A record: kept for later runs, cold once idle like any body. */
 const KEPT = reserveFlags({ disk: 'kept' });
@@ -110,39 +112,58 @@ const NAMES_MS = 2000;
 export const recordsPrefixOf = name=>`${RECORDS}/${name.replace(/[^A-Za-z0-9._-]/g, '_')
     || 'bundle'}/`;
 
-/**
- * `read`'s answer for a body's record: a record stored as it is is the body's
- * bytes (`lent`), one compressed is inflated.
- *
- * @template T @param {(record: Uint8Array, lent: boolean) => T} read
- * @param {RecordReads} [counts]
- * @returns {(body: Uint8Array) => T | typeof UNREAD}
- */
-const unframed = (read, counts)=>body=>{
+/** A caller keeping the bytes needs its own copy of a plain body.
+ * @param {Uint8Array} body @returns {Uint8Array | typeof UNREAD} */
+function own(body){
     const record = unframe(body);
-    if (record === null)
-    {
-        return UNREAD;
-    }
-    const lent = body[0] === 0;
-    if (counts)
-    {
-        counts.reads++;
-        if (lent)
-        {
-            counts.borrowedBytes += record.byteLength;
-        }
-        else
-        {
-            counts.inflatedBytes += record.byteLength;
-        }
-    }
-    return read(record, lent);
-};
+    return record === null ? UNREAD : body[0] === 0 ? record.slice() : record;
+}
 
-/** A record's bytes, the caller's own: one lent by its body is copied out.
- * @param {Uint8Array} record @param {boolean} lent */
-const own = (record, lent)=>(lent ? record.slice() : record);
+/**
+ * A read may nest or keep the room until compilation settles. No two live
+ * reads, even of the same key on different threads, can share a reservation.
+ *
+ * @template T @param {import('@bottlify/cellar').Reader} reader
+ * @param {(record: Uint8Array, lent: boolean) => T} read
+ * @returns {(body: Uint8Array) => T | typeof NO_ROOM | typeof UNREAD}
+ */
+const unframed = (reader, read)=>body=>{
+    const length = compressedLength(body);
+    if (length < 0)
+    {
+        const record = unframe(body);
+        return record === null ? UNREAD : read(record, body[0] === 0);
+    }
+    const name = `inflate/${crypto.randomUUID()}`;
+    const room = reader.hold(name, length);
+    if (!room)
+    {
+        return NO_ROOM;
+    }
+    let pending = false;
+    try
+    {
+        const record = unframe(body, room);
+        if (record === null)
+        {
+            return UNREAD;
+        }
+        const result = read(record, true);
+        if (result instanceof Promise)
+        {
+            pending = true;
+            return /** @type {T} */ (result.finally(()=>reader.abandon(name)));
+        }
+        return result;
+    }
+    finally
+    {
+        if (!pending)
+        {
+            reader.abandon(name);
+        }
+    }
+};
 
 /**
  * A body's record laid where `fill` gives room for it, inflated straight there
@@ -182,7 +203,27 @@ const laidBy = fill=>body=>{
     }
 };
 
-/** @typedef {{ reads: number, borrowedBytes: number, inflatedBytes: number }} RecordReads */
+/**
+ * A writer on either thread publishes only a complete frame.
+ * @param {import('@bottlify/cellar').Reader} reader @param {string} body
+ * @param {number} length @param {(view: Uint8Array) => void} write
+ */
+function writeBody(reader, body, length, write){
+    const view = reader.reserve(body, length, KEPT);
+    if (!view)
+    {
+        return false;
+    }
+    try
+    {
+        write(view);
+    }
+    catch (e){
+        reader.abandon(body);
+        throw e;
+    }
+    return reader.commit(body);
+}
 
 /**
  * A prefix is local to one keeper. A directory store can have its own
@@ -199,29 +240,32 @@ export function sharedRecords(store, joined){
 /**
  * A store's records read in place from another thread's reader of the run's cache (a
  * process in a worker of its own): a lookup asks the store's thread nothing, a cold
- * record raised by the reader's keeper. Only reads: a body that does not read as a
+ * record raised by the reader's keeper. A body that does not read as a
  * record is a miss here, let go of by the store's own lookup.
  *
  * @param {import('@bottlify/cellar').Reader} reader
  * @param {string} prefix  the store's (`records`)
- * @param {RecordReads} [counts]
  */
-export function recordsIn(reader, prefix, counts){
-    /** @template T @param {string} key @param {(body: Uint8Array) => T | typeof UNREAD} take */
+export function recordsIn(reader, prefix){
+    /** @template T @param {string} key @param {(body: Uint8Array) => T | typeof UNREAD | typeof NO_ROOM} take */
     const lookup = (key, take)=>{
         const got = reader.with(`${prefix}${fileNameOf(key)}`, take, { wait: true });
-        return got === undefined || got === UNREAD ? null : /** @type {T} */ (got);
+        return got === undefined || got === UNREAD || got === NO_ROOM ? null
+            : /** @type {T} */ (got);
     };
     return {
         records: prefix,
+        /** @param {string} key @param {import('./record-frame.js').Framed} frame */
+        publish: (key, frame)=>writeBody(reader, `${prefix}${fileNameOf(key)}`,
+            frame.length, frame.write),
         /** @param {string} key */
         warm: key=>lookup(key, ()=>true) === true,
         /** @param {string} key */
-        getNow: key=>lookup(key, unframed(own)),
+        getNow: key=>lookup(key, own),
         /** @template T @param {string} key @param {(record: Uint8Array, lent: boolean) => T} read */
-        readCurrent: (key, read)=>lookup(key, unframed(read, counts)),
+        readCurrent: (key, read)=>lookup(key, unframed(reader, read)),
         /** @template T @param {string} key @param {(record: Uint8Array) => T} read */
-        withRecord: (key, read)=>lookup(key, unframed(read)),
+        withRecord: (key, read)=>lookup(key, unframed(reader, read)),
         /** @param {string} key @param {(length: number, write: (into: Uint8Array) => void) => boolean} fill */
         layRecord: (key, fill)=>lookup(key, laidBy(fill)),
     };
@@ -272,8 +316,12 @@ export function createCacheTranslationStore(home, name){
     const breakOn = (what, e)=>{
         brokenBy ??= `${what}: ${e?.message ?? e}`;
     };
-    /** A record written or refused, counted and named. @param {string} recordName @param {boolean} written */
-    const kept = (recordName, written)=>{
+    /** @param {boolean} written @param {ReturnType<typeof traceOf>} [one] */
+    const kept = (written, one)=>{
+        if (one)
+        {
+            one.kept = written;
+        }
         if (!written)
         {
             counts.refused++;
@@ -284,30 +332,11 @@ export function createCacheTranslationStore(home, name){
         return true;
     };
     /** @param {string} recordName @param {Uint8Array} framed */
-    const keep = (recordName, framed)=>kept(recordName,
+    const keep = (recordName, framed)=>kept(
         reader.put(bodyOf(recordName), framed, KEPT));
-    /**
-     * Writes a record of `length` bytes where the cache keeps it, `write` filling it.
-     *
-     * @param {string} recordName @param {number} length
-     * @param {(view: Uint8Array) => void} write
-     */
-    const keepWith = (recordName, length, write)=>{
-        const body = bodyOf(recordName);
-        const view = reader.reserve(body, length, KEPT);
-        if (view !== null)
-        {
-            try
-            {
-                write(view);
-            }
-            catch (e){
-                reader.abandon(body);
-                throw e;
-            }
-        }
-        return kept(recordName, view !== null && reader.commit(body));
-    };
+    /** @param {string} recordName @param {number} length @param {(view: Uint8Array) => void} write */
+    const keepWith = (recordName, length, write)=>kept(
+        writeBody(reader, bodyOf(recordName), length, write));
 
     /**
      * Compressed puts under way (a record is framed first): a record of the
@@ -395,7 +424,7 @@ export function createCacheTranslationStore(home, name){
      * none, and where the body does not read as a record (`UNREAD`), which goes.
      *
      * @template T
-     * @param {string} key @param {(body: Uint8Array) => T | typeof UNREAD} take
+     * @param {string} key @param {(body: Uint8Array) => T | typeof UNREAD | typeof NO_ROOM} take
      * @returns {T | null}
      */
     const lookup = (key, take)=>{
@@ -423,6 +452,11 @@ export function createCacheTranslationStore(home, name){
                 }
                 return null;
             }
+            if (got === NO_ROOM)
+            {
+                counts.misses++;
+                return null;
+            }
             if (got === UNREAD)
             {
                 // A frame that does not read is no record: gone, and made again.
@@ -439,11 +473,30 @@ export function createCacheTranslationStore(home, name){
             return null;
         }
     };
+    /** @param {string} key */
+    const putting = key=>{
+        const one = traceOf(key);
+        if (one)
+        {
+            sharing.putAgain += one.puts > 0 ? 1 : 0;
+            if (one.missed && one.puts === 0)
+            {
+                sharing.missedNeverPut--;
+                sharing.missedThenPut++;
+            }
+            one.puts++;
+            one.kept = false;
+        }
+        return one;
+    };
     /** @type {SeedableStore} */
     const store = {
         /** The names its records lie under in the run's cache (`recordsIn`). */
         records: prefix,
         recordIndex: home.join?.()?.shared,
+        recorded(key, written){
+            kept(written, putting(key));
+        },
         async warm(key){
             if (seedsTaking > 0)
             {
@@ -453,7 +506,7 @@ export function createCacheTranslationStore(home, name){
         },
         async get(key){
             await seeding;
-            return lookup(key, unframed(own));
+            return lookup(key, own);
         },
         /**
          * The record at once, without a turn of the event loop, or undefined
@@ -462,10 +515,10 @@ export function createCacheTranslationStore(home, name){
          * @param {string} key
          */
         getNow(key){
-            return seedsTaking > 0 ? undefined : lookup(key, unframed(own));
+            return seedsTaking > 0 ? undefined : lookup(key, own);
         },
         readCurrent(key, read){
-            return seedsTaking > 0 ? undefined : lookup(key, unframed(read));
+            return seedsTaking > 0 ? undefined : lookup(key, unframed(reader, read));
         },
         /**
          * The record read where it lies, at once, or once a seed on its way in is.
@@ -473,7 +526,7 @@ export function createCacheTranslationStore(home, name){
          * @template T @param {string} key @param {(record: Uint8Array) => T} read
          */
         withRecord(key, read){
-            const take = unframed(read);
+            const take = unframed(reader, read);
             return seedsTaking > 0 ? seeding.then(()=>lookup(key, take)) : lookup(key, take);
         },
         /**
@@ -501,25 +554,10 @@ export function createCacheTranslationStore(home, name){
             {
                 return Promise.resolve();
             }
-            const one = traceOf(key);
-            if (one)
-            {
-                sharing.putAgain += one.puts > 0 ? 1 : 0;
-                if (one.missed && one.puts === 0)
-                {
-                    sharing.missedNeverPut--;
-                    sharing.missedThenPut++;
-                }
-                one.puts++;
-                one.kept = false;
-            }
+            const one = putting(key);
             /** @param {import('./record-frame.js').Framed} framed */
             const save = framed=>{
-                keepWith(fileNameOf(key), framed.length, framed.write);
-                if (one)
-                {
-                    one.kept = true;
-                }
+                kept(writeBody(reader, bodyOf(fileNameOf(key)), framed.length, framed.write), one);
             };
             try
             {

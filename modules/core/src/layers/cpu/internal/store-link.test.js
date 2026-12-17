@@ -20,7 +20,7 @@ import {
 import { openRunCache } from '../../../process/run-cache.js';
 import { createDirectoryTranslationStore } from '../../../process/directory-translation-store.js';
 import { remoteStore, storeHandlers, withHeldModules } from './store-link.js';
-import { answerStoreAsks } from './store-relay.js';
+import { answerStoreAsks, storeClient } from './store-relay.js';
 import { createLinkMemory, createMemory, linkBytes, openAccount, openLink }
     from '@bottlify/cellar';
 import { CACHE_CALLS } from '../../../process/run-cache.js';
@@ -197,7 +197,7 @@ test('a relay returns unsent rooms, reports failures and refuses a full stash',
                     },
                     tell: ()=>{
                         throw new Error('send cancelled');
-                    } } });
+                    } } }, undefined, null, detail=>failures.push(detail));
             const relay = answerStoreAsks({ store: remote, failed: detail=>failures.push(detail) });
             await relay.handlers.put('lost', source);
             assert.equal(givenBack, 1);
@@ -208,13 +208,16 @@ test('a relay returns unsent rooms, reports failures and refuses a full stash',
             source.fill(20);
             assert.deepEqual(queued, []);
             assert.equal(failures.length, 2);
-            assert.match(failures[1], /did not append to later: .*stash/);
+            assert.match(failures[1], /refused append later: .*stash/);
+            assert.equal(remote.stats?.().refused, 1);
             const oversized = remoteStore({ ask: ()=>assert.fail(), call: async()=>assert.fail(),
                 tell: ()=>assert.fail(), rooms: {
                     buffer: ()=>{ throw new RangeError('oversized'); },
                     giveBack: ()=>assert.fail(), tell: ()=>assert.fail(),
-                } });
-            await assert.rejects(oversized.put('large', source), /oversized/);
+                } }, undefined, null, detail=>failures.push(detail));
+            await oversized.put('large', source);
+            assert.equal(oversized.stats?.().refused, 1);
+            assert.match(failures[2], /refused put large: oversized/);
         }
         finally
         {
@@ -327,7 +330,7 @@ for (const seed of [7, 8, 9])
                         `step ${step}: get ${key}`);
                 }
             }
-            assert.deepEqual(crossed.filter(method=>method !== 'put'), [],
+            assert.deepEqual(crossed.filter(method=>method !== 'recorded'), [],
                 'only what is written crosses');
         }
         finally
@@ -544,3 +547,71 @@ test('records longer than a process\'s link to the run gathers cross it whole bo
         system.close();
     }
 });
+
+for (const side of ['process', 'executor'])
+{
+    test(`a full link arena loses a module and keeps the ${side} running`, async t=>{
+        const memory = createLinkMemory({ memory: placing.memory,
+            at: placing.place(linkBytes({})) });
+        const losses = /** @type {string[]} */ ([]);
+        const sizes = /** @type {number[]} */ ([]);
+        const received = /** @type {string[]} */ ([]);
+        const receiver = openLink(memory.a, { store: answerStoreAsks({
+            store: { get: async()=>null, put: async key=>{ received.push(key); } },
+            failed: detail=>losses.push(detail) }).handlers });
+        const sender = openLink(memory.b, {}, { arena: { memory: placing.memory,
+            take: size=>{
+                sizes.push(size);
+                return -1;
+            }, give: ()=>assert.fail() } });
+        t.after(()=>{
+            sender.close();
+            receiver.close();
+            t.diagnostic(`arena requests ${sizes}, losses ${losses.length}`);
+        });
+        const link = { ask: ()=>assert.fail(), call: async()=>assert.fail(), rooms: sender,
+            tell: (/** @type {string} */ method, /** @type {any[]} */ args)=>
+                sender.tell('store', method, args) };
+        const client = storeClient(link);
+        const store = side === 'executor' ? client.store
+            : remoteStore(link, undefined, null, detail=>losses.push(detail));
+        await store.put('large', new Uint8Array(13 << 20));
+        await store.put('small', Uint8Array.of(1));
+        receiver.pump();
+        assert.deepEqual(received, ['small']);
+        assert.equal(store.stats?.().refused ?? client.counts.refused, 1);
+        assert.equal(sizes.length, 1);
+        assert.equal(losses.length, 1);
+        assert.match(losses[0], /large.*arena has no room/);
+    });
+}
+
+test('a process publishes a shared module in the run cache and sends only its key and status',
+    async t=>{
+        const run = await openRunCache({ budget: 64 << 20 });
+        const kept = createCacheTranslationStore(run, 'published');
+        const size = 13 << 20;
+        const source = run.reader.hold('source', size);
+        assert.ok(source);
+        t.after(async()=>{
+            run.reader.abandon('source');
+            await kept.close();
+            run.close();
+        });
+        const handler = storeHandlers(kept).store;
+        const sent = /** @type {any[][]} */ ([]);
+        const remote = remoteStore({ ask: ()=>assert.fail(), call: async()=>assert.fail(),
+            tell: (method, args)=>{
+                sent.push([method, ...args]);
+                handler.recorded(args[0], args[1]);
+            } }, undefined, recordsIn(run.reader, kept.records), detail=>assert.fail(detail));
+        source.fill(7);
+        const writing = remote.put('module', source);
+        source.fill(9);
+        await writing;
+        assert.deepEqual(sent, [['recorded', 'module', true]]);
+        assert.equal(kept.stats().puts, 1);
+        assert.equal(kept.withRecord('module', bytes=>bytes.length === size
+            && bytes.every(b=>b === 7)), true);
+        t.diagnostic(`one ${size} byte put, module bytes sent 0, stored ${kept.stats().bytes}`);
+    });

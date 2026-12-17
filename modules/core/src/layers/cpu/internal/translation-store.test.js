@@ -15,7 +15,7 @@ import { createDirectoryTranslationStore } from '../../../process/directory-tran
 import { openRunCache } from '../../../process/run-cache.js';
 import { fakeOpfs } from '../../filesystem/internal/opfs.fixture.js';
 import { STORE_FOLDER } from '../../cache/store.js';
-import { frame } from './record-frame.js';
+import { frame, unframe } from './record-frame.js';
 import { cacheSpace } from '../../cache/module.js';
 
 /** A run's cache on the origin's store `root`. @param {any} root */
@@ -391,7 +391,7 @@ test('a record read in place is handed its body\'s bytes, never copied out; one 
         same: bytes.every((byte, i)=>byte === (key === 'plain' ? record : LARGE)[i]),
         length: bytes.length, inPlace: bytes.buffer instanceof SharedArrayBuffer }));
     assert.deepEqual(read('plain'), { same: true, length: record.length, inPlace: true });
-    assert.deepEqual(read('compressed'), { same: true, length: LARGE.length, inPlace: false });
+    assert.deepEqual(read('compressed'), { same: true, length: LARGE.length, inPlace: true });
     assert.equal(store.withRecord('none', ()=>assert.fail('no record')), null);
     assert.equal(store.stats().hits, 2);
     run.close();
@@ -441,7 +441,7 @@ test('a record laid where the cache gives room is inflated straight into it, no 
     run.close();
 });
 
-test('a mutable record is read from the cache or its single inflated owner', async t=>{
+test('a mutable record borrows its plain body or its inflation room', async t=>{
     const run = await runOn(fakeOpfs().root);
     t.after(()=>run.close());
     const store = createCacheTranslationStore(run, 'game');
@@ -455,8 +455,147 @@ test('a mutable record is read from the cache or its single inflated owner', asy
     assert.equal(score, 6);
     await store.put('region', LARGE.slice());
     assert.equal(store.readCurrent('region', (bytes, lent)=>{
-        assert.equal(lent, false);
+        assert.equal(lent, true);
         assert.deepEqual(bytes, LARGE);
         return bytes.length;
     }), LARGE.length);
+});
+
+test('module reads and borrowed writes make no private record buffers', async t=>{
+    const run = await runOn(null);
+    t.after(()=>run.close());
+    const store = createCacheTranslationStore(run, 'probe');
+    t.after(()=>store.close());
+    const length = 256 << 10;
+    const source = run.reader.hold('input', length);
+    assert.ok(source);
+    source.fill(17);
+    await store.put('module', Uint8Array.from(source));
+    const packed = store.stats().bytes;
+    assert.ok(packed < length);
+    const saved = globalThis.Uint8Array;
+    const slice = saved.prototype.slice;
+    const made = /** @type {number[]} */ ([]);
+    let snapshots = 0;
+    let copies = 0;
+    let borrowed = 0;
+    globalThis.Uint8Array = /** @type {any} */ (new Proxy(saved, { construct(target, args){
+        const array = Reflect.construct(target, args);
+        if (typeof args[0] === 'number' && array.length >= length)
+        {
+            made.push(array.length);
+        }
+        return array;
+    } }));
+    /** @param {number} [from] @param {number} [end] */
+    saved.prototype.slice = function(from, end){
+        const copy = slice.call(this, from, end);
+        if (this.buffer === source.buffer)
+        {
+            snapshots += copy.length;
+            copies++;
+        }
+        return copy;
+    };
+    try
+    {
+        for (let i = 0; i < 4; i++)
+        {
+            assert.equal(store.withRecord('module', bytes=>{
+                borrowed += bytes.buffer instanceof SharedArrayBuffer ? bytes.length : 0;
+                return bytes.length;
+            }), length);
+            await store.put('shared', source);
+        }
+    }
+    finally
+    {
+        globalThis.Uint8Array = saved;
+        saved.prototype.slice = slice;
+        run.reader.abandon('input');
+    }
+    t.diagnostic(`4 reads, 4 puts of ${length}, packed ${packed}, private buffers ${made.length}`
+        + ` / ${made.reduce((a, b)=>a + b, 0)} bytes, snapshots ${copies} / ${snapshots}, lent ${borrowed}`);
+    assert.deepEqual(made, []);
+    assert.equal(snapshots, 0);
+    assert.equal(borrowed, length * 4);
+});
+
+test('borrowed reads match owned decoding across random private and shared puts', async t=>{
+    const run = await runOn(null);
+    const store = createCacheTranslationStore(run, 'gate');
+    const source = run.reader.hold('source', 1 << 18);
+    assert.ok(source);
+    t.after(async()=>{
+        run.reader.abandon('source');
+        await store.close();
+        run.close();
+    });
+    let seed = 123;
+    const next = ()=>(seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
+    for (const size of [0, 1, 1023, 1024, 1025, 65536, 200000])
+    {
+        for (const mask of [7, 255])
+        {
+            const input = Uint8Array.from({ length: size }, ()=>(next() >>> 24) & mask);
+            const expected = unframe(await frame(input));
+            assert.ok(expected);
+            const part = source.subarray(5, 5 + size);
+            part.set(input);
+            for (const record of [input, part])
+            {
+                const putting = store.put('key', record);
+                part.fill(0);
+                await putting;
+                const current = store.readCurrent('key', (bytes, lent)=>({
+                    bytes: bytes.slice(), lent,
+                }));
+                assert.deepEqual(current, { bytes: expected, lent: true });
+                assert.deepEqual(await store.withRecord('key', bytes=>bytes.slice()), expected);
+                assert.deepEqual(store.getNow('key'), expected);
+                part.set(input);
+            }
+        }
+    }
+});
+
+test('overlapping compilations keep separate rooms and release them even on rejection', async t=>{
+    const run = await runOn(null);
+    const store = createCacheTranslationStore(run, 'overlap');
+    t.after(async()=>{
+        await store.close();
+        run.close();
+    });
+    await store.put('one', LARGE.slice());
+    await store.put('two', new Uint8Array(LARGE.length).fill(42));
+    const before = run.reader.figures().abandoned;
+    const reading = store.withRecord('one', async bytes=>{
+        await Promise.resolve();
+        assert.deepEqual(bytes, LARGE);
+        throw new Error('compiler refused');
+    });
+    assert.equal(store.withRecord('two', bytes=>bytes[0]), 42);
+    assert.equal(run.reader.figures().abandoned, before + 1);
+    assert.ok(reading instanceof Promise);
+    await assert.rejects(reading, /compiler refused/);
+    assert.equal(run.reader.figures().abandoned, before + 2);
+    assert.equal(store.stats().broken, false);
+});
+
+test('no inflation room is a temporary miss and leaves the compressed record intact', async t=>{
+    const run = await runOn(null);
+    const store = createCacheTranslationStore(run, 'pressure');
+    t.after(async()=>{
+        await store.close();
+        run.close();
+    });
+    const large = new Uint8Array(20 << 20);
+    await store.put('key', large);
+    assert.equal(store.withRecord('key', ()=>assert.fail('read without room')), null);
+    assert.equal(store.stats().misses, 1);
+    assert.equal(store.stats().unreadable, 0);
+    assert.equal(store.stats().broken, false);
+    assert.equal(store.stats().records, 1);
+    await store.put('small', SMALL);
+    assert.equal(store.withRecord('small', bytes=>bytes[0]), 1);
 });

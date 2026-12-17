@@ -15,9 +15,9 @@
  * can instead lay an immutable module in STORE_SPACE for the executors.
  */
 
-import { writeInput } from './store-writes.js';
-import { joinedReader, joinedSpace } from '../../cache/module.js';
-import { recordsIn } from './translation-store.js';
+import { reportingWrites, writeInput } from './store-writes.js';
+import { cacheSpace, joinedReader, joinedSpace } from '../../cache/module.js';
+import { fileNameOf } from './translation-store.js';
 
 /**
  * The names of the run's cache the process puts those records under, read by
@@ -96,6 +96,22 @@ export function answerStoreAsks({ store, space, kept, failed }){
     return {
         counts,
         handlers: {
+            failed,
+            /** Only the process can reserve a body in the executor's cache.
+             * @param {string} key @param {string} room */
+            async inflate(key, room){
+                try
+                {
+                    return await store?.layRecord?.(key, (size, write)=>
+                        space?.fill(room, size, write) ?? false) ?? false;
+                }
+                catch (e){
+                    said(`could not inflate ${key}`)(e);
+                    return false;
+                }
+            },
+            /** @param {string} room */
+            release: room=>space?.drop(room),
             /** @param {string} key */
             async warm(key){
                 try
@@ -192,7 +208,11 @@ export function storeClient({ call, tell }){
     let functions = null;
     /** How the records asked for came: from the cache unasked, from it once laid there, or copied. */
     const counts = { cacheHits: 0, cachePut: 0, copied: 0, copiedBytes: 0,
-        reads: 0, borrowedBytes: 0, inflatedBytes: 0 };
+        reads: 0, borrowedBytes: 0, inflatedBytes: 0, refused: 0 };
+    const write = reportingWrites(tell, detail=>{
+        counts.refused++;
+        tell('failed', [detail]);
+    });
     /**
      * Asks the process for a record; `answer` is told its bytes, or that it was laid in
      * the run's cache (`cached`).
@@ -247,11 +267,11 @@ export function storeClient({ call, tell }){
         },
         // A record's bytes are lent through the link's stash, read there once.
         put(key, bytes, options){
-            tell('put', [key, bytes, options]);
+            write('put', [key, bytes, options]);
             return Promise.resolve();
         },
         append(key, bytes){
-            tell('append', [key, bytes]);
+            write('append', [key, bytes]);
             return Promise.resolve();
         },
         touch: key=>tell('touch', [key]),
@@ -273,30 +293,65 @@ export function storeClient({ call, tell }){
                 cache = joinedSpace(joined, STORE_SPACE);
                 return;
             }
-            // The original framed body is already in this cache. A second
-            // uncompressed copy in STORE_SPACE would stick around until eviction.
-            const source = recordsIn(joinedReader(joined), records, counts);
+            const reader = joinedReader(joined);
+            const scratch = cacheSpace(reader, STORE_SPACE);
+            // Each read gets its own name. A replaceable record can change
+            // while another executor is still compiling from its room.
+            /** @template T @param {string} key
+             * @param {(bytes: Uint8Array, lent: boolean) => T} take */
+            const inflated = async(key, take)=>{
+                const room = `inflate/${crypto.randomUUID()}`;
+                if (!await call('inflate', [key, room]).catch(()=>false))
+                {
+                    return null;
+                }
+                try
+                {
+                    return await scratch.with(room, bytes=>{
+                        counts.reads++;
+                        counts.inflatedBytes += bytes.length;
+                        return take(bytes, true);
+                    }) ?? null;
+                }
+                finally
+                {
+                    tell('release', [room]);
+                }
+            };
             /** @template T @param {string} key
              * @param {(bytes: Uint8Array, lent: boolean) => T} take
              * @returns {T | null | Promise<T | null>} */
             const current = (key, take)=>{
-                // A reader may itself answer null. Warming and reading
-                // again would call it twice for the same live record.
-                const before = counts.reads;
-                const found = source.readCurrent(key, take);
-                if (counts.reads !== before)
+                const name = records + fileNameOf(key);
+                let found = false;
+                const read = ()=>{
+                    let compressed = false;
+                    const result = reader.with(name, body=>{
+                        found = true;
+                        if (body[0] !== 0)
+                        {
+                            compressed = true;
+                            return null;
+                        }
+                        counts.reads++;
+                        counts.borrowedBytes += body.length - 1;
+                        return take(body.subarray(1), true);
+                    });
+                    return compressed ? inflated(key, take) : result ?? null;
+                };
+                const result = read();
+                if (found)
                 {
                     counts.cacheHits++;
-                    return found;
+                    return result;
                 }
-                // A failed link means a miss. No bytes cross on this call.
                 return call('warm', [key]).catch(()=>false).then(ready=>{
                     if (!ready)
                     {
                         return null;
                     }
                     counts.cachePut++;
-                    return source.readCurrent(key, take);
+                    return read();
                 });
             };
             store.readCurrent = current;
@@ -320,8 +375,7 @@ export function storeClient({ call, tell }){
                 space: {
                     with: (name, take)=>read.space.with(name, take),
                     put(name, bytes){
-                        tell('keep', [name, bytes]);
-                        return true;
+                        return write('keep', [name, bytes]);
                     },
                 },
                 prefix: `${KEPT_SPACE}/`,

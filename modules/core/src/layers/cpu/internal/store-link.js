@@ -42,7 +42,8 @@
  */
 
 import { writeRange } from '../../../system/port.js';
-import { readsImmediately, writeInput } from './store-writes.js';
+import { framing } from './record-frame.js';
+import { readsImmediately, reportingWrites, writeInput } from './store-writes.js';
 import { runsJavaScriptCore } from './gc-nudge.js';
 import { errorText } from '../../../system/error-text.js';
 
@@ -62,7 +63,8 @@ import { errorText } from '../../../system/error-text.js';
 /**
  * The link's handlers that answer for the run's store.
  *
- * @param {TranslationStore} store
+ * @param {TranslationStore & Partial<Pick<import('./translation-store.js').SeedableStore,
+ *     'recorded'>>} store
  */
 export function storeHandlers(store){
     return {
@@ -86,6 +88,8 @@ export function storeHandlers(store){
             },
             /** @param {string} key */
             get: key=>store.get(key),
+            /** @param {string} key @param {boolean} written */
+            recorded: (key, written)=>store.recorded?.(key, written),
             /** @param {string} key @param {Uint8Array} bytes @param {{ needs?: string }} [options] */
             put: (key, bytes, options)=>store.put(key, writeInput(store, 'put', bytes), options),
             /** @param {string} key @param {Uint8Array} bytes */
@@ -183,14 +187,19 @@ export function withHeldModules(store, cap, { holderOf, agent = undefined, charg
  * @param {(ReturnType<typeof import('./translation-store.js').recordsIn>
  *     & Pick<TranslationStore, 'recordIndex'>) | null} [records]
  *     the store's records read in place, where they lie in the run's cache: a lookup then
- *     crosses nothing, and only what is written goes across the link
- * @param {(detail: string) => void} [said]  told of a record the link failed to read, which
- *     answers a miss: its region is formed again
+ *     crosses nothing, and a put sends only its key and status
+ * @param {(detail: string) => void} [said]  Reports a failed read or a refused write.
  * @returns {TranslationStore & {
  *     getManyNow: (keys: string[]) => (Uint8Array | null)[] | undefined }}
  */
 export function remoteStore(link, agent = undefined, records = null, said = console.error){
     const post = keepsCodeByBytes(agent) ? link.post : undefined;
+    let refused = 0;
+    /** @param {string} detail */
+    const loss = detail=>{
+        refused++;
+        said(detail);
+    };
     /**
      * A relay cannot forward an address from another link: closing that link gives
      * its stash back even during a call. Fill the outgoing link's own room directly.
@@ -198,19 +207,32 @@ export function remoteStore(link, agent = undefined, records = null, said = cons
      * @param {string} method @param {any[]} args
      */
     const send = (method, args)=>{
-        const bytes = /** @type {Uint8Array} */ (args[1]);
-        if (!bytes.length || bytes.buffer instanceof ArrayBuffer)
+        const bytes = args[1];
+        if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.buffer instanceof ArrayBuffer)
         {
             link.tell(method, args);
             return;
         }
         const { rooms } = link;
-        const room = rooms?.buffer(bytes.length);
+        // A full stash answers null. A record bigger than the whole
+        // stash is refused before Cellar even looks for a room.
+        let room;
+        try
+        {
+            room = rooms?.buffer(bytes.length);
+        }
+        catch (e){
+            if (!(e instanceof RangeError))
+            {
+                throw e;
+            }
+            loss(`the translation store refused ${method} ${args[0]}: ${e.message}`);
+            return;
+        }
         if (!rooms || !room)
         {
-            // The relay reports a rejected write as a store loss. Never
-            // queue borrowed data beyond the lifetime of the incoming link.
-            throw new RangeError('translation store link stash unavailable');
+            loss(`the translation store refused ${method} ${args[0]}: link stash unavailable`);
+            return;
         }
         try
         {
@@ -223,14 +245,27 @@ export function remoteStore(link, agent = undefined, records = null, said = cons
             throw e;
         }
     };
+    const write = reportingWrites(send, loss);
     const written = readsImmediately({
+        stats: ()=>({ refused }),
         /** @param {string} key @param {Uint8Array} bytes @param {{ needs?: string }} [options] */
         put: async(key, bytes, options)=>{
-            send('put', options === undefined ? [key, bytes] : [key, bytes, options]);
+            if (records)
+            {
+                const frame = framing(bytes);
+                const kept = records.publish(key, frame instanceof Promise ? await frame : frame);
+                write('recorded', [key, kept]);
+                if (!kept)
+                {
+                    loss(`the translation store did not write ${key}: no cache room`);
+                }
+                return;
+            }
+            write('put', options === undefined ? [key, bytes] : [key, bytes, options]);
         },
         /** @param {string} key @param {Uint8Array} bytes */
         append: async(key, bytes)=>{
-            send('append', [key, bytes]);
+            write('append', [key, bytes]);
         },
         /** @param {string} key */
         touch: key=>{

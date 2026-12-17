@@ -21,8 +21,6 @@
  * three of them (Doom 3: 900 MB of arrays over a run).
  */
 
-import { ownedBytes } from '../../../system/port.js';
-
 /** Records under this many bytes are kept as they are: a region's few hundred. */
 const SMALLEST_COMPRESSED = 1024;
 
@@ -39,19 +37,19 @@ const asIs = bytes=>({ length: bytes.length + 1, write: into=>{
 } });
 
 /**
- * The record framed directly into the body the store reserves. Plain records are
- * ready at once. CompressionStream needs private input: take ownership of decoded
- * bytes or snapshot a shared lend before returning, including for the plain fallback.
+ * The record framed directly into the body the store reserves. A shared lend
+ * expires before CompressionStream can read it. Write it plain on this turn.
  *
  * @param {Uint8Array} bytes
  * @returns {Framed | Promise<Framed>}
  */
 export function framing(bytes){
-    if (bytes.length < SMALLEST_COMPRESSED || typeof CompressionStream !== 'function')
+    if (!(bytes.buffer instanceof ArrayBuffer) || bytes.length < SMALLEST_COMPRESSED
+        || typeof CompressionStream !== 'function')
     {
         return asIs(bytes);
     }
-    return compressed(bytes.buffer instanceof ArrayBuffer ? bytes : ownedBytes(bytes));
+    return compressed(bytes);
 }
 
 /** @param {Uint8Array} bytes @returns {Promise<Framed>} */
@@ -118,9 +116,10 @@ const lengthOf = framed=>new DataView(framed.buffer, framed.byteOffset, HEAD).ge
  * version's, or a record cut short).
  *
  * @param {Uint8Array} framed
+ * @param {Uint8Array} [room]  Scratch for a frame with a known length.
  * @returns {Uint8Array | null}
  */
-export function unframe(framed){
+export function unframe(framed, room){
     if (framed.length === 0)
     {
         return null;
@@ -133,7 +132,7 @@ export function unframe(framed){
     {
         if (framed[0] === 2 && framed.length > HEAD)
         {
-            return inflateRaw(framed.subarray(HEAD), new Uint8Array(lengthOf(framed)));
+            return inflateRaw(framed.subarray(HEAD), room ?? new Uint8Array(lengthOf(framed)));
         }
         if (framed[0] === 1)
         {
