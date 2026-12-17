@@ -1446,6 +1446,8 @@ from its copy and keeps its own cursor (its write cursor 30 ms ahead).
 
 What the program is given past the bottle's RAM (`memorySize`) in bytes is refused as Windows refuses a commit past RAM + page file (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll); the run account limits at `machineMemory`, else `memorySize`. The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. The commit limit is the RAM and the run's page file (the run's memory's `limit`), the RAM alone where the run has no disk for one; a `machineMemory` past it is that limit, said once as a divergence, as a Windows whose page file the disk cannot hold boots with a smaller one and says so (2026-12-13: an account of 1.25 GiB over a 512 MiB bottle with no disk promised pages nobody had).
 
+A0 clarification, *2026-12-17*: the engine's code span (4 MiB) and process startup span (1 MiB) are reserved address ranges whose blocks are backed as the engine hands them out (`asTaken`), not charged to the RAM whole; charging them whole kept a program that only calls `ExitProcess` from starting in a 32 MiB bottle.
+
 ## B. From measured optimisation work
 
 **The vendored full-system emulator is replaced by a user-mode x86 → wasm translator of this

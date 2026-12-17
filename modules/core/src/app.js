@@ -1588,12 +1588,13 @@ async function buildApp(options){
         next: 0,
         end: 0,
         said: false,
-        /** Lays the span out at `base`: one region, its memory reached as it is taken. @param {number} base */
+        /** Declares the span at `base` without backing its unused frames. @param {number} base */
         open(base){
             this.next = base;
             this.end = base + ENGINE_CODE_BYTES;
             memory.register({ name: 'engine code', base, size: ENGINE_CODE_BYTES,
-                kind: memory.RegionKind.THUNK_CODE, access: memory.Access.READ_WRITE_EXECUTE });
+                kind: memory.RegionKind.THUNK_CODE, access: memory.Access.READ_WRITE_EXECUTE,
+                asTaken: true });
         },
         /** A module's own part of the span while it is placed (`within`): [next, end). */
         slice: /** @type {{ next: number, end: number } | null} */ (null),
@@ -1629,8 +1630,12 @@ async function buildApp(options){
                 return null;
             }
             const at = this.next;
+            // Leave the cursor in place on failure so the caller can try the heap.
+            if (memory.back?.(at, at + size) === false)
+            {
+                return null;
+            }
             this.next += size;
-            memory.back?.(at, this.next);
             return at;
         },
         /**
@@ -2905,6 +2910,8 @@ async function buildApp(options){
         // Executable because the stub that runs before the program lives here
         // too, and it is guest code.
         kind: memory.RegionKind.THUNK_CODE, access: memory.Access.READ_WRITE_EXECUTE,
+        // `allocateFromHeap` backs each block before returning its address.
+        asTaken: true,
     });
     libraryLoader.nextLibraryBase = Math.max(libraryLoader.nextLibraryBase,
         startupArena + STARTUP_ARENA);
@@ -2919,6 +2926,11 @@ async function buildApp(options){
         if (scratch > startupArena + STARTUP_ARENA)
         {
             throw new Error('process startup needs more room than it was given');
+        }
+        if (memory.back?.(at, scratch) === false)
+        {
+            throw Object.assign(new Error('the guest\'s memory cannot hold what the process needs'
+                + ' to start'), { code: 'MACHINE_MEMORY' });
         }
         return at;
     };

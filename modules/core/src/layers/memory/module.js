@@ -339,11 +339,12 @@ export function createMemoryModule(){
                     // the program reaches it - an image from its file as it is touched,
                     // where it can be (`image`, the cpu layer's `mapFile`; `sourced` on
                     // the answer). A reservation, an arena its allocator holds block by
-                    // block, or a span nothing may touch holds nothing.
+                    // block, or a span nothing may touch holds nothing. With
+                    // asTaken the owner backs each allocation before handing it out.
                     const end = region.base + region.size;
                     const framed = /** @type {any} */ (cpu).backsByFrame() === true
                         && region?.kind !== RegionKind.RESERVED && region?.kind !== RegionKind.ARENA
-                        && region?.access !== Access.NONE;
+                        && region?.asTaken !== true && region?.access !== Access.NONE;
                     // A source owns whole frames. Never let a first fill replace
                     // bytes already declared for the neighbours at either edge.
                     // Ordinary backing preserves them and writeInto only fills
@@ -360,6 +361,7 @@ export function createMemoryModule(){
                     }
                     const declared = { ...region };
                     delete declared.image;
+                    delete declared.asTaken;
                     const made = state.regions.register(declared);
                     publish();
                     return { ...made, sourced };

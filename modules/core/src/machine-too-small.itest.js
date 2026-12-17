@@ -36,9 +36,14 @@ test('a bottle too small for its first process reports the refused placement', a
     });
 });
 
-test('the same program runs in 64 MiB without a startup reservation', async t=>{
-    const app = await start(64 << 20);
-    t.after(()=>app.dispose());
-    t.diagnostic('guest bytes at start: ' + app.runCache().account.kinds.guest.bytes);
-    assert.equal(await app.run(), 0);
-});
+for (const size of [32, 64])
+{
+    test(`the same program runs in ${size} MiB without a startup reservation`, async t=>{
+        const app = await start(size << 20);
+        t.after(()=>app.dispose());
+        t.diagnostic('guest bytes at start: ' + app.runCache().account.kinds.guest.bytes);
+        const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
+        t.diagnostic('frame bytes at start: ' + cpu.metrics.guestMemory.given);
+        assert.equal(await app.run(), 0);
+    });
+}

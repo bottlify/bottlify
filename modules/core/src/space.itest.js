@@ -52,9 +52,9 @@ for (const name of ['hello', 'threads', 'crtdata'])
         // one memory), not the RAM's 512 MiB.
         assert.ok(spaced.guest.held >= spaced.guest.given && spaced.guest.held < 128 * MiB,
             `the frames given, the tables and the cache, not the RAM: ${spaced.guest.held}`);
-        // Each region whole from when it is declared - a thread's stack among them - but
-        // the engine's code span and the startup span, held as they are taken.
-        assert.ok(spaced.guest.given > 0 && spaced.guest.given < 16 * MiB,
+        // Stacks are backed in full. Even threads.exe fits below 6 MiB when the
+        // engine code (4 MiB) and startup (1 MiB) spans back only allocated blocks.
+        assert.ok(spaced.guest.given > 0 && spaced.guest.given < 6 * MiB,
             `${spaced.guest.given} bytes of frames given`);
     });
 }

@@ -52,6 +52,10 @@ process whose threads run on more than one executor.
 
 ## Memory zones
 
+A 32 MiB bottle can start a 32-bit program that only calls `ExitProcess`. The minimum depends
+on the program. The engine reserves 4 MiB of address space for its code and 1 MiB for process
+startup. Only the 64 KiB frames covering allocations in those spans count against RAM.
+
 A run holds its memory in two accounts, Cellar's (`createRunAccount`, `src/layers/cache/account.js`),
 neither taking room from the other (`roadmap/decisions.md` A243): the machine's, what lies in the
 guest's memory, bounded by `machineMemory`, and the tab's, what the shell holds outside it, bounded
