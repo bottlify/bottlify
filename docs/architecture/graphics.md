@@ -201,6 +201,11 @@ flowchart TB
   read them back from the device (`readBlocks`, the caller waiting as for `glReadPixels`), and a
   `glCompressedTexSubImage2D` rectangle goes up as blocks of its own (`blockWrites`). ASTC
   transcoded from DXT1 keeps them: it would not read back as the program's blocks.
+  An S3TC level a device takes decoded (a base level of no whole blocks, levels a draw makes,
+  texels written into it) or a read decodes goes into one room the context holds there and
+  reuses (`decodeInRoom`), not into memory made for each level; a level made with no data
+  (`glTexStorage2D`, `glCompressedTexImage2D` with none) holds zero blocks there, so blocks
+  written into it later keep the texture BC.
   An OpenGL buffer object's store is memory held in the run's cache (`opengl/context-arrays.js`
   `storeFor`, the context's `holds`), made by `glBufferData` and `glBufferStorage`, let go of when
   the store is made again, the buffer deleted or its share group collected; where the cache has

@@ -2217,7 +2217,10 @@ export function installTextureCalls(context, kernel){
         }
         // Read once: a compressed level decodes at each read on a device, and
         // from this write on the level is the texels it holds, not its blocks.
-        const into = level.texels ?? new Uint8Array(level.width * level.height * 4);
+        // Decoded into the room the next decode reuses, they are copied.
+        const read = level.texels;
+        const into = read !== null && read === decoded ? read.slice()
+            : read ?? new Uint8Array(level.width * level.height * 4);
         // Decoded texels held in the run's cache become the level's own: no
         // write forgets them now, and the memory goes when the level does.
         if (rgbaCache.get(level)?.bytes === into)
@@ -2754,8 +2757,8 @@ export function installTextureCalls(context, kernel){
         {
             return;
         }
-        image.texture.levels.set(levelKey(level, image.face),
-            s3tcLevel(internal, width, height, border, kept));
+        image.texture.levels.set(levelKey(level, image.face), s3tcLevel(internal, width, height,
+            border, kept ?? blankBlocks(name, internal, width, height)));
         markDirty(image.texture, levelKey(level, image.face), null);
         kernel.shareGroup().used = true;
     }
@@ -2822,6 +2825,67 @@ export function installTextureCalls(context, kernel){
     }
 
     /**
+     * The blocks of a level made with no data, on a device: zero, held, so
+     * that blocks written into it later keep it blocks, as a device that
+     * takes them samples it, rather than decoded with every level of its
+     * texture. Null elsewhere, and where the cache has no room (said there).
+     *
+     * @param {string} name @param {number} internal @param {number} width
+     * @param {number} height
+     * @returns {Uint8Array | null}
+     */
+    function blankBlocks(name, internal, width, height){
+        return kernel.gpuBacked() && kernel.keepTexels
+            ? keptBlocks(name, compressedBytes(internal, width, height)) : null;
+    }
+
+    /**
+     * Where an S3TC level is decoded on its way somewhere else: a device that
+     * takes no blocks of it, a read, a rectangle written into a level's
+     * texels. One room in the run's cache, reused and grown to the largest
+     * level, so a texture decoded makes nothing; `decoded` is the view the
+     * last decode answered, which the next one overwrites.
+     *
+     * @type {import('../../cache/scratch.js').Held | null}
+     */
+    let decodeRoom = null;
+    /** @type {Uint8Array | null} */
+    let decoded = null;
+
+    /**
+     * An S3TC image decoded into the room: valid until the next decode.
+     *
+     * @param {ByteSource} blocks @param {number} format
+     * @param {number} width @param {number} height
+     * @returns {Uint8Array | null} null where the blocks are too few, or the cache has no room
+     */
+    function decodeInRoom(blocks, format, width, height){
+        const length = width * height * 4;
+        if (decodeRoom === null || decodeRoom.bytes.length < length)
+        {
+            decodeRoom?.release();
+            decodeRoom = null;
+            try
+            {
+                decodeRoom = kernel.holdTexels(length);
+            }
+            catch (e){
+                if (/** @type {any} */ (e)?.name !== 'NoRoom')
+                {
+                    throw e;
+                }
+                lose(`an S3TC level found no room in the run's cache for ${length} bytes of`
+                    + ' texels to decode into: it reads as nothing');
+                return null;
+            }
+            decodeRoom.until(kernel);
+        }
+        const view = decodeRoom.bytes.subarray(0, length);
+        decoded = decodeS3tc(blocks, format, width, height, view) ? view : null;
+        return decoded;
+    }
+
+    /**
      * A level of an S3TC format, kept as its blocks.
      *
      * @param {number} internal @param {number} width @param {number} height
@@ -2858,7 +2922,7 @@ export function installTextureCalls(context, kernel){
                 }
                 if (kernel.gpuBacked())
                 {
-                    return decodeS3tc(blocks, internal, width, height);
+                    return decodeInRoom(blocks, internal, width, height);
                 }
                 const held = kernel.holdTexels(width * height * 4);
                 if (!decodeS3tc(blocks, internal, width, height, held.bytes))
@@ -3023,7 +3087,8 @@ export function installTextureCalls(context, kernel){
         }
         if (S3TC_BLOCK_BYTES.has(internal) && !ARRAYS.has(target))
         {
-            return s3tcLevel(internal, width, height, 0, null);
+            return s3tcLevel(internal, width, height, 0,
+                blankBlocks('glTexStorage', internal, width, height));
         }
         const keeping = keptFormatOf(internal, target, depth);
         if (keeping)
@@ -3990,7 +4055,9 @@ export function installTextureCalls(context, kernel){
                 width, height });
             return;
         }
-        const texels = bytes ? decodeS3tc(bytes, format, width, height) : null;
+        // Into the room: the level it is written into decodes nothing there, as
+        // one with blocks on a device stayed blocks above.
+        const texels = bytes ? decodeInRoom(bytes, format, width, height) : null;
         if (texels)
         {
             writeSubImage(existing, x0, y0, width, height, texels);
