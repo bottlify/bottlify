@@ -786,8 +786,40 @@ async function mountOneBundle(deps){
         name: blockCacheName(id, bundle.fingerprint),
         blockCount: bundle.blockCount });
 
+    // A bottle on this device read at once: a program's read of a stored block
+    // not hot in the cache is read from the file into memory held only for
+    // the read, as Windows reads a file, rather than made a body of the cache.
+    const now = spec.local === true ? spec.fetch?.now : undefined;
+    /** @type {import('../layers/filesystem/internal/bundle/source.js').DeviceRead | undefined} */
+    const device = now && ((index, from, to, hand)=>{
+        const block = bundle.block(index);
+        if (block.codec !== Codec.STORED || cache.hot(index))
+        {
+            return false;
+        }
+        const room = cache.passing(to - from);
+        if (room === null)
+        {
+            return false;
+        }
+        try
+        {
+            if (!now(block.offset + from, room))
+            {
+                return false;
+            }
+            hand(room);
+            return true;
+        }
+        finally
+        {
+            cache.passed();
+        }
+    });
+
     const source = createBundleSource({
         bundle,
+        device,
         blocks: cache,
         // A game lives in a directory of its own, the way an installation does.
         // At the root of the volume a program's own directory and the system
@@ -1173,8 +1205,12 @@ async function mountOneBundle(deps){
         // the read that wanted them came back for them -- a start fetched
         // four times its bundle and never got going.
         const window = cache.backed ? windowFor(roundTrip()) : READ_AHEAD_BYTES;
+        // A stored block of a bottle read from the device is read there when it
+        // is wanted: brought in ahead, it would be a body no read takes.
+        const asked = new Set(absent.map(block=>block.index));
         const reaching = withWindow(withReadAhead(absent, bundle, has, expected, window),
-            bundle, has, window);
+            bundle, has, window).filter(block=>!device || asked.has(block.index)
+            || bundle.block(block.index).codec !== Codec.STORED);
         ahead += reaching.length - absent.length;
         if (reaching.length > 0)
         {
@@ -1192,7 +1228,6 @@ async function mountOneBundle(deps){
         // request's, and a room reserved twice is the second taking the first's place
         // while its bytes are still arriving.
         const local = spec.local === true;
-        const asked = new Set(absent.map(block=>block.index));
         for (const index of asked)
         {
             waitedOn.add(index);
@@ -1357,7 +1392,9 @@ async function mountOneBundle(deps){
      * it twice.
      */
     const fill = async()=>{
-        if (!cache.backed || spec.prefetch === false)
+        // A bottle read from the device has nothing to bring: filled, it was a
+        // second copy of itself in the store.
+        if (!cache.backed || spec.prefetch === false || device)
         {
             return;
         }

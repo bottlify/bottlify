@@ -58,6 +58,17 @@ export const BLOCK_MISS = 'BLOCK_MISS';
  *     where it went there; undefined where it is not here
  * @property {string} [prefix]  its blocks' names in the cache's space of blocks
  * @property {(index: number) => boolean} [has]  whether a block is such a body
+ * @property {(index: number) => void} [readThrough]  a read reached the block's
+ *     end: nothing keeps it in memory for the program, which has its bytes
+ */
+
+/**
+ * Bytes `from`..`to` of block `index` read from the device the bundle lies on
+ * and handed to `hand`, valid only inside the call; false where the block is
+ * not read so (one hot in the cache, one stored compressed).
+ *
+ * @typedef {(index: number, from: number, to: number,
+ *     hand: (bytes: Uint8Array) => void) => boolean} DeviceRead
  */
 
 /** The path separator, named so it is not confused with an escape. */
@@ -80,11 +91,14 @@ const SEPARATOR = String.fromCharCode(92);
  *        `prefix`, by their path in the bundle: what a bottle carries for
  *        `C:\WINDOWS\system32` lies in the bundle beside its registry, and is
  *        found where Windows keeps it. No separators at either end of either.
+ * @param {DeviceRead} [options.device]
+ *        A bundle on this device: what is not hot in the cache is read where
+ *        it lies there, as Windows reads a file, rather than kept on the way.
  * @returns {import('../memory-store.js').SourceStore & { unplaced: number,
  *     readInto: NonNullable<import('../memory-store.js').SourceStore['readInto']> }}
  */
 export function createBundleSource({
-    bundle, blocks, prefix = '', relocate = {},
+    bundle, blocks, prefix = '', relocate = {}, device,
 })
 {
     /** @type {import('../memory-store.js').StoredEntry[]} */
@@ -191,10 +205,21 @@ export function createBundleSource({
                 const { block } = range;
                 const into = at;
                 at += range.to - range.from;
+                if (device?.(block.index, range.from, range.to, bytes=>put(bytes, into)))
+                {
+                    continue;
+                }
                 if (blocks.with(block.index, body=>{
                     put(body.subarray(range.from, range.to), into);
                     return true;
-                }) !== true)
+                }) === true)
+                {
+                    if (range.to === block.length)
+                    {
+                        blocks.readThrough?.(block.index);
+                    }
+                }
+                else
                 {
                     missing.push({
                         index: block.index, offset: block.offset, packed: block.packed,

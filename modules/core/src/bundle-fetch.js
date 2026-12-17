@@ -26,9 +26,14 @@ import { openSync } from './system/opfs-file.js';
 
 /**
  * Brings the range at `offset` that `places` cover into them; settles once
- * every view is filled, and fails where the bytes came short or long.
+ * every view is filled, and fails where the bytes came short or long. A file
+ * on this device read on this thread at once also answers `now`: the bytes at
+ * `offset` read into `into` before it returns, false where it cannot read into
+ * that memory (a growable one), so a program's read takes them from the device
+ * as Windows does, with nothing kept on the way.
  *
- * @typedef {(offset: number, places: Places) => Promise<void>} BundleFetch
+ * @typedef {((offset: number, places: Places) => Promise<void>)
+ *     & { now?: (offset: number, into: Uint8Array) => boolean }} BundleFetch
  */
 
 /** How many bytes `places` cover. @param {Places} places */
@@ -174,7 +179,27 @@ export function blobFetcher(file){
  * @returns {BundleFetch}
  */
 function readAccess(access, file){
-    return async(offset, places)=>{
+    /** @param {number} at @param {Uint8Array} place */
+    const readWhole = (at, place)=>{
+        let done = 0;
+        while (done < place.length)
+        {
+            const remaining = done ? place.subarray(done) : place;
+            const read = access.read(remaining, { at });
+            if (read <= 0 || read > remaining.length)
+            {
+                throw new Error(`short read at ${at} in a local bundle`);
+            }
+            at += read;
+            done += read;
+        }
+    };
+    // The browser refuses resizable and growable backing stores.
+    /** @param {Uint8Array} place */
+    const fixed = place=>!(/** @type {any} */ (place.buffer).growable
+        || /** @type {any} */ (place.buffer).resizable);
+    /** @type {BundleFetch} */
+    const fetch = async(offset, places)=>{
         const size = access.getSize();
         const length = placesLength(places);
         if (offset + length > size)
@@ -189,29 +214,27 @@ function readAccess(access, file){
                 at += place;
                 continue;
             }
-            // The browser refuses resizable and growable backing stores.
             // Keep the stream fallback local to this one destination.
-            const memory = /** @type {any} */ (place.buffer);
-            if (memory.growable || memory.resizable)
+            if (!fixed(place))
             {
                 await blobFetcher(await file.getFile())(at, [place]);
-                at += place.length;
-                continue;
             }
-            let done = 0;
-            while (done < place.length)
+            else
             {
-                const remaining = done ? place.subarray(done) : place;
-                const read = access.read(remaining, { at });
-                if (read <= 0 || read > remaining.length)
-                {
-                    throw new Error(`short read at ${at} in a local bundle`);
-                }
-                at += read;
-                done += read;
+                readWhole(at, place);
             }
+            at += place.length;
         }
     };
+    fetch.now = (offset, into)=>{
+        if (!fixed(into))
+        {
+            return false;
+        }
+        readWhole(offset, into);
+        return true;
+    };
+    return fetch;
 }
 
 /**

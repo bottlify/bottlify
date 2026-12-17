@@ -42,7 +42,7 @@
  *           ... index ...
  */
 
-import { createReadStream } from 'node:fs';
+import { createReadStream, readSync } from 'node:fs';
 import { open, stat, readdir, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join, relative, sep } from 'node:path';
@@ -445,7 +445,8 @@ export async function attachTranslations(path, seed, { level = 9, store = false 
  * @returns {import('./bundle-fetch.js').BundleFetch}
  */
 export function fileFetcher(handle){
-    return async(offset, places)=>{
+    /** @type {import('./bundle-fetch.js').BundleFetch} */
+    const fetch = async(offset, places)=>{
         let at = offset;
         for (const place of places)
         {
@@ -462,6 +463,15 @@ export function fileFetcher(handle){
             at += place.length;
         }
     };
+    fetch.now = (offset, into)=>{
+        const read = readSync(handle.fd, into, 0, into.length, offset);
+        if (read !== into.length)
+        {
+            throw new Error(`short read: ${read} of ${into.length} bytes at ${offset}`);
+        }
+        return true;
+    };
+    return fetch;
 }
 
 /**

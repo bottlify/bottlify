@@ -269,6 +269,7 @@ export async function openRunCache(opened = {}){
             drop: name=>{
                 keeper.drop(name);
             },
+            coolNow: name=>keeper.coolNow(name),
             release: prefix=>keeper.release(prefix),
         },
         pages,
@@ -317,7 +318,7 @@ export async function openRunCache(opened = {}){
     const makeRoom = bytes=>keeper.makeRoom(bytes);
     // What another thread asks: `release` drops a prefix's bodies, whoever put them.
     const remote = { reserve, raise: keeper.raise, drop: keeper.drop, makeRoom,
-        evict: keeper.evict, restore: keeper.restore,
+        evict: keeper.evict, restore: keeper.restore, coolNow: keeper.coolNow,
         release: (/** @type {string} */ prefix)=>keeper.release(prefix) };
     /**
      * Where a space's cold frames go and come back from: the keeper's own bodies,
@@ -555,6 +556,9 @@ export async function openRunCache(opened = {}){
          * disk is the origin's store.
          */
         persistent,
+
+        /** Whether a body has a disk to go cold to, the store or the run's folder. */
+        disk: persistent || (folder !== null && diskLost === null),
 
         /**
          * Writes every hot body with no copy on the disk and saves the index

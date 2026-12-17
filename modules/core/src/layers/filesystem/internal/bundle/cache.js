@@ -41,7 +41,7 @@ import { BLOCK_DIRECTORY, blockPrefixOf } from './saved.js';
  * a prefix (`under`); and why its disk refused a body for room, once it has
  * (`full`).
  *
- * @typedef {{ reader: import('@bottlify/cellar').Reader, persistent: boolean,
+ * @typedef {{ reader: import('@bottlify/cellar').Reader, persistent: boolean, disk?: boolean,
  *     persist: () => void, under: (prefix: string) => { bodies: number, bytes: number,
  *     hotBytes: number, placedBytes: number }, full: () => string | null }} BlocksHome
  */
@@ -115,6 +115,8 @@ export function createBlockCache(options){
     // is the blocks a read finds.
     /** @param {number} index */
     const packedName = index=>`${prefix.slice(0, -1)}.packed/${index}`;
+    // One at a time: a read on this thread holds it only inside its call.
+    const passingName = `${prefix.slice(0, -1)}.passing`;
 
     /**
      * The order the last run first asked for its blocks in: what a filler
@@ -158,6 +160,37 @@ export function createBlockCache(options){
          * @param {number} index
          */
         has: index=>blocks.look(nameOf(index)) !== null,
+
+        /** Whether block `index` is a body in memory now, read in place. @param {number} index */
+        hot: index=>blocks.look(nameOf(index)) === 'hot',
+
+        /**
+         * A read reached block `index`'s end: cold now, to its disk, rather
+         * than in memory beside the bytes the program has. Stays where it is
+         * when it is read now or there is no disk: cooled, it would be gone.
+         *
+         * @param {number} index
+         */
+        readThrough(index){
+            if (cache.disk)
+            {
+                blocks.coolNow(nameOf(index));
+            }
+        },
+
+        /**
+         * Memory in the run's cache for bytes on their way from the device to
+         * a read, let go with `passed` before the read returns; null where
+         * there is none.
+         *
+         * @param {number} length @returns {Uint8Array | null}
+         */
+        passing: length=>blocks.hold(passingName, length),
+
+        /** What `passing` gave let go. */
+        passed(){
+            blocks.abandon(passingName);
+        },
 
         /**
          * Block `index` read in place inside `read`, brought back from the
@@ -279,6 +312,10 @@ export function createBlockCache(options){
  * @property {string} prefix  what its blocks are named under in the run cache's space of
  *     blocks (`BLOCK_DIRECTORY`)
  * @property {(index: number) => boolean} has
+ * @property {(index: number) => boolean} hot
+ * @property {(index: number) => void} readThrough
+ * @property {(length: number) => Uint8Array | null} passing
+ * @property {() => void} passed
  * @property {<T>(index: number, read: (body: Uint8Array) => T) => T | undefined} with
  * @property {(index: number, length: number, options?: { urgent?: boolean })
  *     => Uint8Array | null} room

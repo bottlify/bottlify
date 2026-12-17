@@ -427,7 +427,9 @@
  *           `fileFetcher` (`@bottlify/core/bundle/node`) are such.
  * @property {boolean} [bundle.local]  Whether `fetch` reads a file on this device: a
  *           miss then costs no round trip, and a read waits for its own blocks
- *           alone, the blocks around and ahead of them read behind it.
+ *           alone, the blocks around and ahead of them read behind it. Where
+ *           `fetch` also reads at once (`fetch.now`), a stored block is read
+ *           from the file whenever the program reads it, never kept.
  * @property {any} [bundle.store]  Where fetched blocks are kept. `'local'` is
  *           the default and means this machine's OPFS; a directory handle of
  *           your own shaped as OPFS's (synchronous handles on its files) is used

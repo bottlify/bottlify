@@ -567,3 +567,87 @@ for (const stop of [false, true])
         assert.equal(timers.mock.calls.some(call=>call.arguments[1] === 50), false);
     });
 }
+
+// Doom 3 at 512 MB: every block of its bottle on this device the program read was made a
+// body of the run's cache, hot 30 s beside the bytes ReadFile copied out of it - a cache
+// peak of 173 MB in the machine's memory. Windows reads a file on the disk into the
+// caller's buffer.
+test('a program\'s read of a bottle on this device is read where it lies on the device: no body'
+    + ' made, nothing fetched, nothing held after', async()=>{
+    const { file, container } = await containerOf('SSSS');
+    const { asked, fetch } = recording(container);
+    /** @type {number[]} */
+    const read = [];
+    /** @type {any} */ (fetch).now = (/** @type {number} */ offset, /** @type {Uint8Array} */ into)=>{
+        read.push(offset);
+        into.set(container.subarray(offset, offset + into.length));
+        return true;
+    };
+    const run = await mounted(fetch, { local: true });
+    try
+    {
+        /** @type {Uint8Array[]} */
+        const parts = [];
+        assert.deepEqual(await readOf(run.bundle, 100, 3 * BLOCK, part=>parts.push(part)),
+            file.subarray(100, 100 + 3 * BLOCK));
+        assert.equal(asked.filter(({ offset })=>inBlocks(offset, container)).length, 0,
+            'nothing fetched');
+        assert.equal(read.length, 4, 'each block\'s part read from the device');
+        assert.equal(parts.reduce((sum, part)=>sum + part.length, 0), 3 * BLOCK,
+            'only the bytes asked for');
+        const held = run.run.under('blocks/');
+        assert.equal(held.bodies, 0, 'no body of a block made');
+        assert.equal(run.run.reader.figures().holding ?? 0, 0, 'nothing held after the read');
+    }
+    finally
+    {
+        run.close();
+    }
+});
+
+test('a compressed block of a bottle on this device is fetched into the run\'s cache as before,'
+    + ' a stored one beside it read from the device', async()=>{
+    const { file, container } = await containerOf('SZ');
+    const { asked, fetch } = recording(container);
+    /** @type {any} */ (fetch).now = (/** @type {number} */ offset, /** @type {Uint8Array} */ into)=>{
+        into.set(container.subarray(offset, offset + into.length));
+        return true;
+    };
+    const run = await mounted(fetch, { local: true });
+    try
+    {
+        assert.deepEqual(await readOf(run.bundle, 0, file.length), file);
+        assert.equal(asked.filter(({ offset })=>inBlocks(offset, container)).length, 1,
+            'the zstd block alone fetched');
+    }
+    finally
+    {
+        run.close();
+    }
+});
+
+// Only the network is not Windows: a block fetched goes to the device, and once a read
+// reached its end it is not held hot beside the bytes the program has.
+test('a block fetched from a server and read to its end is on the run\'s disk, not hot; read'
+    + ' again it is not fetched again', async()=>{
+    const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
+    const { openRunFolder } = await import('../layers/filesystem/internal/run-folder.js');
+    const { file, container } = await containerOf('SSSS');
+    const { asked, fetch } = recording(container);
+    const runFolder = await openRunFolder({ root: fakeOpfs().root });
+    const run = await mounted(fetch, { home: await openRunCache({ budget: 4 << 20, runFolder }) });
+    try
+    {
+        assert.deepEqual(await readOf(run.bundle, 0, file.length), file);
+        const held = run.run.under('blocks/');
+        assert.equal(held.bodies, 4, 'every block kept');
+        assert.equal(held.hotBytes, 0, 'none of them hot');
+        const fetched = asked.length;
+        assert.deepEqual(await readOf(run.bundle, 0, file.length), file);
+        assert.equal(asked.length, fetched, 'read again from the disk, not fetched');
+    }
+    finally
+    {
+        run.close();
+    }
+});
