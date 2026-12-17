@@ -103,7 +103,8 @@ export const host = (engine, config)=>createCorkHost({ memoryBudget: testAccount
 /**
  * A host call on the process's own executor reading an image whose blocks all left the
  * run's cache, where only that thread's event loop fetches them again (`warmBody` asks,
- * nothing waits): what the read answered, the losses said, the blocks asked for.
+ * nothing waits): what the read answered and its code, the losses said, the blocks asked
+ * for.
  *
  * @param {number} seed  the synthetic image's @param {any} engine  cork's module
  */
@@ -138,12 +139,15 @@ export async function hostReadOfGoneBlocks(seed, engine){
         gone.add(`f/${block}`);
     }
     let threw = '';
+    /** @type {unknown} */
+    let code;
     try
     {
         first.readPhysical(base, 0x1000);
     }
     catch (e){
         threw = /** @type {Error} */ (e).message;
+        code = /** @type {{ code?: unknown }} */ (e).code;
     }
-    return { threw, losses, asked };
+    return { threw, code, losses, asked };
 }

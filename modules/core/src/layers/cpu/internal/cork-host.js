@@ -978,7 +978,9 @@ export function createCorkHost(config){
     const entryWord = frame=>mmuWord + frame * entryWords;
     /**
      * The delta of `address`'s frame, brought back first where it is paged out or
-     * trimmed (`faultIn`); a frame that does not come back is the access's page fault.
+     * trimmed (`faultIn`); a frame that does not come back is the access's page fault,
+     * and to a host call the memory layer's refused access (`GUEST_ACCESS`), which its
+     * program is handed as an access violation rather than the run ending on it.
      *
      * @param {number} address
      */
@@ -987,8 +989,9 @@ export function createCorkHost(config){
         if ((ramWords[mmuWord + frame * entryWords] & FRAME_AWAY) !== 0 && frames !== null
             && !faultIn(frame))
         {
+            // The frame table does not say whether the host meant to write: told as a read.
             throw Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
-                { vector: PAGE_FAULT, address });
+                { vector: PAGE_FAULT, address, code: 'GUEST_ACCESS', length: 1, mode: 'read' });
         }
         // An 8-byte entry read whole, its delta of the whole address.
         return entryWords === 2 ? frameDelta(frameTable(), frame)

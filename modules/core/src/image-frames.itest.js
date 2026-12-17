@@ -243,7 +243,7 @@ for (const seed of [2, 3])
  * it gave none in `ms` (the worker ended then).
  *
  * @param {number} seed @param {number} ms
- * @returns {Promise<{ threw: string, losses: string[], asked: string[] }>}
+ * @returns {Promise<{ threw: string, code: unknown, losses: string[], asked: string[] }>}
  */
 const hostReadOnItsOwnThread = (seed, ms)=>new Promise((resolve, reject)=>{
     const url = (/** @type {string} */ path)=>JSON.stringify(new URL(path, import.meta.url).href);
@@ -269,14 +269,17 @@ const hostReadOnItsOwnThread = (seed, ms)=>new Promise((resolve, reject)=>{
 
 // A block of the image gone from the run's cache, read by a host call on the process's own
 // executor, where only that thread's event loop fetches it again: the call holds the loop,
-// so the read is a loss said and the access's fault, the block asked for so a later access
-// finds it. It waited for room again and again, for ever. At both widths.
+// so the read is a loss said and the access's fault - the memory layer's refused access, which
+// a host call's program is handed as an access violation, not the end of the run - the block
+// asked for so a later access finds it. It waited for room again and again, for ever. At both
+// widths.
 for (const seed of [2, 3])
 {
     test(`a host call reading an image block only its own thread's event loop fetches again is`
         + ` a loss, not a wait for ever: seed ${seed}`, async()=>{
-        const { threw, losses, asked } = await hostReadOnItsOwnThread(seed, 20000);
+        const { threw, code, losses, asked } = await hostReadOnItsOwnThread(seed, 20000);
         assert.match(threw, /no page at 0x40000000/, 'the access faults');
+        assert.equal(code, 'GUEST_ACCESS', 'as a refused access the program is handed');
         assert.equal(losses.length, 1, 'said once');
         assert.match(losses[0],
             /could not be filled: block f\/\d+ is fetched again through this thread's event loop/);

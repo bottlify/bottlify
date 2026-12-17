@@ -551,6 +551,32 @@ test('an access the program\'s own code was refused is traced with its registers
         assert.ok(line.includes('stack 0x12345678'), line);
     });
 
+test('a fetch refused where its frame could not be brought back is dispatched, its code bytes '
+    + 'traced as unread', async()=>{
+    // The code's page is mapped but its frame got no page: reading it again for the
+    // trace is refused as the fetch was, and the program's handlers still see it.
+    const m = machine({ answer: ()=>Disposition.CONTINUE_EXECUTION });
+    /** @type {string[]} */
+    const said = [];
+    const guest = Object.create(m.host.guest);
+    guest.u8 = (/** @type {number} */ at)=>{
+        if (at >= 0x41000 && at < 0x42000)
+        {
+            throw Object.assign(new Error(`cpu: no page at 0x${at.toString(16)}`),
+                { code: 'GUEST_ACCESS', address: at, length: 1, mode: 'read' });
+        }
+        return m.host.guest.u8(at);
+    };
+    const seh = createSeh({ ...m.host, guest,
+        trace: (/** @type {string} */ line)=>said.push(line) });
+    m.registerFrames([0x51000]);
+    const result = await seh.onFault(
+        { vector: 14, eip: 0x41008, errorCode: 0x10, address: 0x41008 },
+        { ...m.registers(), eip: 0x41008, esp: 0x60000 });
+    assert.equal(result.handled, true, 'the program\'s handler took it');
+    assert.ok(said.some(line=>line.includes('code ?? ?? ?? ?? ?? ?? ?? ??')), said.join('\n'));
+});
+
 test('a refused access met in a host function is traced with that function\'s name', async()=>{
     // The address it was raised at is the function's trap, which names
     // nothing: the function and the pointer it was handed are the lead.

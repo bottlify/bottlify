@@ -810,9 +810,25 @@ export function createSeh(host){
         // the call's return address.
         // Met in a host function, that function is named: its address is a
         // trap's, which says nothing.
+        /** A byte as hex; `??` where memory refuses it. @param {number} where */
+        const hexByte = where=>{
+            try
+            {
+                return guest.u8(where).toString(16).padStart(2, '0');
+            }
+            catch (e){
+                // The faulting code's own frame may not come back: the trace says so and
+                // the exception still reaches the program.
+                if (/** @type {{ code?: unknown }} */ (e)?.code !== 'GUEST_ACCESS')
+                {
+                    throw e;
+                }
+                return '??';
+            }
+        };
         /** Bytes as hex, read where they lie. @param {number} where @param {number} length */
         const hexBytes = (where, length)=>Array.from({ length }, (_, index)=>
-            guest.u8(wholeAddress(where) + index).toString(16).padStart(2, '0')).join(' ');
+            hexByte(wholeAddress(where) + index)).join(' ');
         // The call's own bytes and the registers say which slot it went
         // through (`ff 50 18` is [eax+0x18]) and whose table held the null.
         const nullCall = ()=>{
