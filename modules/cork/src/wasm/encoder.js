@@ -174,8 +174,9 @@ const SIMD_LOAD = 0;
 const SIMD_STORE = 11;
 /** An i64's high half, as a mask. */
 const HIGH_HALF = -(2n ** 32n);
-/** A body's touched locals before it touches one: shared, never written. */
-const UNTOUCHED = new Uint8Array(0);
+/** No bytes, shared and never written: a body's touched locals before it touches one, a
+ * released body's buffer. */
+const NONE = new Uint8Array(0);
 /** A reserved function's body until it is written: `unreachable`. */
 const TRAPS = Uint8Array.of(0x00, 0x0b);
 /** Up to how many bytes `insertFrom` copies a piece by hand. */
@@ -200,6 +201,11 @@ const SPARE_KEPT = 4;
 // Four per power of two through 128 KiB keep less than 1 MiB per JS thread.
 // A large batch must not set the idle footprint for the rest of the run.
 const SPARE_LARGEST = 128 * 1024;
+/**
+ * A module's bodies are copied one after another into buffers this big (`place`), the
+ * largest kept spare, so a batch's are the next batch's.
+ */
+const CHUNK = SPARE_LARGEST;
 
 /** Drop only idle buffers, returning the bytes released by this thread. */
 export function trimBodyBuffers(){
@@ -290,7 +296,7 @@ export class Body {
         /** By local index: 1 when the body reads or writes it, 2 when it writes it; made at
          * the first local touched, as a region makes a body for every way out and most
          * touch none. */
-        this.touched = UNTOUCHED;
+        this.touched = NONE;
         /** Where the branches marked unlikely start, in bytes. @type {number[]} */
         this.hints = [];
         /** Whether the body reads where the process's range lies from the global (`rangeAt`). */
@@ -419,7 +425,7 @@ export class Body {
      */
     release(){
         spare(this.buffer);
-        this.buffer = new Uint8Array(0);
+        this.buffer = NONE;
         this.length = 0;
         this.hints = [];
         this.ranged = false;
@@ -595,63 +601,76 @@ export class Body {
         {
             added += places[i + 2] - places[i + 1];
         }
-        const out = bufferOf(Math.max(this.buffer.length, this.length + added));
+        // In this body's own buffer, from the last place to the first: what follows a
+        // place moves on before anything is written over it, and a big body grown into a
+        // second buffer for each insert left one it could not keep each time.
+        this.reserve(added);
+        const out = this.buffer;
         const { buffer } = source;
-        const own = this.buffer;
+        let tail = this.length;
+        let to = this.length + added;
+        for (let i = places.length - 3; i >= 0; i -= 3)
+        {
+            const at = places[i];
+            const start = places[i + 1];
+            const end = places[i + 2];
+            const shift = to - tail;
+            // Most stretches and pieces are a few loads or stores: copied by hand, not
+            // through a call or a view made of each.
+            if (tail - at <= SMALL_COPY)
+            {
+                for (let k = tail - 1; k >= at; k--)
+                {
+                    out[k + shift] = out[k];
+                }
+            }
+            else
+            {
+                out.copyWithin(at + shift, at, tail);
+            }
+            to = at + shift - (end - start);
+            tail = at;
+            if (end - start <= SMALL_COPY)
+            {
+                for (let k = start; k < end; k++)
+                {
+                    out[to + k - start] = buffer[k];
+                }
+            }
+            else
+            {
+                out.set(buffer.subarray(start, end), to);
+            }
+        }
         const pieceHints = source.hints;
         /** @type {number[]} */
         const hints = [];
-        let from = 0;
-        let written = 0;
+        let shift = 0;
         let hint = 0;
         for (let i = 0; i < places.length; i += 3)
         {
             const at = places[i];
             const start = places[i + 1];
             const end = places[i + 2];
-            // By hand, as the pieces: a view of what lies between two places, made for
-            // each, was most of what the insert made.
-            for (let k = from; k < at; k++)
-            {
-                out[written + k - from] = own[k];
-            }
             // The body's own hints before the ones at its place: an insert puts
             // what was there after what it puts in.
             for (; hint < this.hints.length && this.hints[hint] < at; hint++)
             {
-                hints.push(this.hints[hint] + written - from);
-            }
-            written += at - from;
-            from = at;
-            if (end - start <= SMALL_COPY)
-            {
-                // Most pieces are a few loads or stores: copied by hand, not through a view
-                // made of each.
-                for (let k = start; k < end; k++)
-                {
-                    out[written + k - start] = buffer[k];
-                }
-            }
-            else
-            {
-                out.set(buffer.subarray(start, end), written);
+                hints.push(this.hints[hint] + shift);
             }
             for (let k = 0; k < pieceHints.length; k++)
             {
                 if (pieceHints[k] >= start && pieceHints[k] < end)
                 {
-                    hints.push(pieceHints[k] - start + written);
+                    hints.push(pieceHints[k] - start + at + shift);
                 }
             }
-            written += end - start;
+            shift += end - start;
         }
-        out.set(own.subarray(from, this.length), written);
         for (; hint < this.hints.length; hint++)
         {
-            hints.push(this.hints[hint] + written - from);
+            hints.push(this.hints[hint] + shift);
         }
-        spare(own);
-        this.buffer = out;
         this.length += added;
         this.hints = hints;
         this.ranged ||= source.ranged;
@@ -1170,20 +1189,22 @@ export class ModuleBuilder {
         this.imports = [];
         this.importedFunctions = 0;
         this.importedGlobals = 0;
-        /** By function, its body's place in `code`, `end` included.
-         * @type {{ typeIndex: number, locals: number[], at: number, length: number,
+        /** By function, its body, `end` included: a view of `held` (`stored`).
+         * @type {{ typeIndex: number, locals: number[], body: Uint8Array,
          *     hints: number[] }[]} */
         this.functions = [];
         /**
-         * Every function's body, one after another as they are added, in a buffer the
-         * bodies share (`bufferOf`): a body handed over is copied here once and its own
-         * buffer goes to the next body, and `toBytes` lays these out into the module, so
-         * the module's bytes are the one buffer a module leaves behind - where an exact
-         * copy of each body, made to be held until then, was most of a region's garbage
-         * beside its module.
+         * The buffers the bodies lie in until `toBytes` lays them out into the module and
+         * gives these to the next bodies: chunks a body is copied into after the others
+         * (`place`), and a big body's own buffer, taken as it is. One buffer of every body
+         * that doubled as it grew left a copy of the batch in each buffer it outgrew.
+         * @type {Uint8Array[]}
          */
-        this.code = new Body();
-        /** Whether `toBytes` has been asked: the bodies' buffer is given back then. */
+        this.held = [];
+        /** The chunk bodies are copied into now, and its bytes taken. @type {Uint8Array} */
+        this.chunk = NONE;
+        this.chunkUsed = 0;
+        /** Whether `toBytes` has been asked: the bodies' buffers are given back then. */
         this.encoded = false;
         /** @type {number[][]} */
         this.globals = [];
@@ -1322,16 +1343,16 @@ export class ModuleBuilder {
      */
     reserveFunction(typeIndex){
         const index = this.importedFunctions + this.functions.length;
-        this.functions.push({ typeIndex, locals: [], ...this.stored(TRAPS), hints: [] });
+        this.functions.push({ typeIndex, locals: [], body: this.stored(TRAPS), hints: [] });
         return index;
     }
 
     /**
      * @param {number} typeIndex
      * @param {number[]} locals  value types, one entry per local
-     * @param {Body | Uint8Array} body  a finished body, which the module takes: its bytes
-     *     and `end` are copied into the module's and it is released (`Body.release`); or a
-     *     body's bytes as `Body.toBytes()` gives them, copied
+     * @param {Body | Uint8Array} body  a finished body, which the module takes with its
+     *     `end` and releases (`Body.release`); or a body's bytes as `Body.toBytes()` gives
+     *     them, copied
      * @param {{ exportAs?: string, hints?: number[], at?: number }}
      *     [options]  hints: the body's `hints`; at: an index `reserveFunction` handed out,
      *     written here
@@ -1344,7 +1365,7 @@ export class ModuleBuilder {
                 + ' module does not import it as its first global (`RANGE_GLOBAL`)');
         }
         const index = at ?? this.importedFunctions + this.functions.length;
-        const entry = { typeIndex, locals, ...this.stored(body), hints };
+        const entry = { typeIndex, locals, body: this.stored(body), hints };
         if (at === undefined)
         {
             this.functions.push(entry);
@@ -1361,48 +1382,61 @@ export class ModuleBuilder {
     }
 
     /**
-     * A body's bytes put after the others in `code`, `end` included; a Body is released.
+     * A body's bytes kept until the module is encoded, `end` included; a Body is released.
      *
      * @param {Body | Uint8Array} body
-     * @returns {{ at: number, length: number }}
      */
     stored(body){
         if (this.encoded)
         {
             throw new Error('encoder: a function added to a module already encoded');
         }
-        const code = this.code;
-        const at = code.length;
-        if (body instanceof Body)
+        if (!(body instanceof Body))
         {
-            if (body.depth !== 0)
-            {
-                throw new Error(`encoder: block left open (${body.depth} deep)`);
-            }
-            code.reserve(body.length + 1);
-            code.buffer.set(body.buffer.subarray(0, body.length), at);
-            code.buffer[at + body.length] = 0x0b;
-            code.length += body.length + 1;
+            return this.place(body);
+        }
+        if (body.depth !== 0)
+        {
+            throw new Error(`encoder: block left open (${body.depth} deep)`);
+        }
+        body.byte(0x0b);
+        const bytes = body.buffer.subarray(0, body.length);
+        if (body.buffer.length <= SPARE_LARGEST)
+        {
+            const placed = this.place(bytes);
             body.release();
+            return placed;
         }
-        else
+        // A buffer a released body could not keep spare is taken as it is, not copied.
+        this.held.push(body.buffer);
+        body.buffer = NONE;
+        body.release();
+        return bytes;
+    }
+
+    /** Bytes copied after the others into a chunk, a view of them there returned.
+     * @param {Uint8Array} bytes */
+    place(bytes){
+        if (this.chunkUsed + bytes.length > this.chunk.length)
         {
-            code.reserve(body.length);
-            code.buffer.set(body, at);
-            code.length += body.length;
+            this.chunk = bufferOf(Math.max(CHUNK, bytes.length));
+            this.chunkUsed = 0;
+            this.held.push(this.chunk);
         }
-        return { at, length: code.length - at };
+        const at = this.chunkUsed;
+        this.chunk.set(bytes, at);
+        this.chunkUsed += bytes.length;
+        return this.chunk.subarray(at, this.chunkUsed);
     }
 
     /**
      * A function's body, `end` included: a view of the module's own bytes, good until the
-     * next function is added or the module encoded, so one to keep is copied.
+     * module is encoded, so one to keep is copied.
      *
      * @param {number} functionIndex
      */
     bodyOf(functionIndex){
-        const { at, length } = this.functions[functionIndex - this.importedFunctions];
-        return this.code.buffer.subarray(at, at + length);
+        return this.functions[functionIndex - this.importedFunctions].body;
     }
 
     /**
@@ -1448,8 +1482,8 @@ export class ModuleBuilder {
     }
 
     /**
-     * The module's bytes; once asked, the module is done with and its bodies' buffer goes
-     * to the next body (`code`). `before`: bytes left free ahead of them in their buffer,
+     * The module's bytes; once asked, the module is done with and its bodies' buffers go
+     * to the next bodies (`held`). `before`: bytes left free ahead of them in their buffer,
      * which a record of the module lays its header in (`packRegion`) rather than copy them.
      *
      * @param {number} [before]
@@ -1509,8 +1543,7 @@ export class ModuleBuilder {
         let codeLength = 0;
         for (let at = 0; at < this.functions.length; at++)
         {
-            const { locals, at: bodyAt, length, hints: marked } = this.functions[at];
-            const body = this.code.buffer.subarray(bodyAt, bodyAt + length);
+            const { locals, body, hints: marked } = this.functions[at];
             // Runs of one type are one entry: "3 × i32, 1 × f64".
             /** @type {number[][]} */
             const runs = [];
@@ -1612,7 +1645,12 @@ export class ModuleBuilder {
             at += piece.length;
         }
         this.encoded = true;
-        this.code.release();
+        for (const buffer of this.held)
+        {
+            spare(buffer);
+        }
+        this.held = [];
+        this.chunk = NONE;
         hints.release();
         return out;
     }

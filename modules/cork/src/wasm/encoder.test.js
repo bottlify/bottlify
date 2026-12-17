@@ -733,3 +733,205 @@ test('idle body buffers have a byte ceiling across all sizes and never include a
         new Body(1024 * 1024).release();
         assert.equal(trimBodyBuffers(), 0, 'a large batch leaves no spare');
     });
+
+/** A seeded xorshift: `next(below)` an integer under `below`, the same again for a seed. */
+function seeded(/** @type {number} */ seed){
+    let x = seed;
+    return (/** @type {number} */ below)=>{
+        x ^= x << 13;
+        x ^= x >>> 17;
+        x ^= x << 5;
+        return (x >>> 0) % below;
+    };
+}
+
+/**
+ * A batch's module as the region emitter makes one: hundreds of functions, a body each
+ * written from a guess at its size, with pieces put in at its end (`insertFrom`), some
+ * written into an index reserved before (a region calling itself), named and exported.
+ *
+ * @param {number} seed @param {number} regions
+ */
+function batchModule(seed, regions){
+    const next = seeded(seed);
+    const m = new ModuleBuilder();
+    const type = m.type({ params: [ValType.i32], results: [] });
+    for (let r = 0; r < regions; r++)
+    {
+        const at = next(3) === 0 ? m.reserveFunction(type) : undefined;
+        // Most regions come to tens of kilobytes, a few to hundreds.
+        const size = next(20) === 0 ? 100_000 + next(150_000) : 2_000 + next(50_000);
+        const b = new Body(Math.min(1 << 16, 2 ** Math.ceil(Math.log2(Math.max(64,
+            size / 4)))));
+        while (b.length < size)
+        {
+            if (next(50) === 0)
+            {
+                b.i32const(next(1 << 20)).unlikely().if(EMPTY).end();
+            }
+            else
+            {
+                b.localGet(next(3)).i32const(next(1 << 20)).op(0x6a).localSet(next(3));
+            }
+        }
+        const pieces = new Body(1024);
+        const places = [];
+        for (let k = next(8); k > 0; k--)
+        {
+            const from = pieces.length;
+            for (let i = next(200); i > 0; i--)
+            {
+                pieces.i32const(i).drop();
+            }
+            places.push(b.length, from, pieces.length);
+        }
+        b.insertFrom(pieces, places);
+        pieces.release();
+        const index = m.function(type, [ValType.i32, ValType.i32, ValType.i64], b,
+            { hints: b.hints, ...(at === undefined ? {} : { at }) });
+        m.exportFunction(`r${r}`, index);
+        m.nameFunction(index, `r${r.toString(16).padStart(8, '0')}`);
+    }
+    return m;
+}
+
+/**
+ * The typed arrays `run` makes with a buffer of their own, counted by wrapping the
+ * global constructor the encoder reaches: their count, bytes and largest.
+ *
+ * @template T @param {() => T} run
+ */
+function allocations(run){
+    const real = Uint8Array;
+    const made = { buffers: 0, bytes: 0, largest: 0, sizes: /** @type {number[]} */ ([]) };
+    globalThis.Uint8Array = new Proxy(real, {
+        construct(target, args){
+            const array = Reflect.construct(target, args);
+            if (!(args[0] instanceof ArrayBuffer || args[0] instanceof SharedArrayBuffer))
+            {
+                made.buffers++;
+                made.bytes += array.byteLength;
+                made.largest = Math.max(made.largest, array.byteLength);
+                made.sizes.push(array.byteLength);
+            }
+            return array;
+        },
+    });
+    try
+    {
+        return { result: run(), made };
+    }
+    finally
+    {
+        globalThis.Uint8Array = real;
+    }
+}
+
+test('a batch\'s module is made with its own bytes and little beside them', ()=>{
+    trimBodyBuffers();
+    // A worker's second batch: its spare buffers are the first one's.
+    batchModule(7, 400).toBytes(128);
+    const { result: module, made } = allocations(()=>batchModule(7, 400).toBytes(128));
+    assert.ok(WebAssembly.validate(module), 'the batch module is valid');
+    const beside = made.bytes - (module.length + 128);
+    const report = `${made.buffers} buffers, ${made.bytes} bytes for a ${module.length}-byte`
+        + ` module: ${beside} beside it (${(beside / module.length).toFixed(2)}x), the largest`
+        + ` ${made.largest}`;
+    console.log(report);
+    // Beside the module, the chunks its bodies are copied into and the buffers its biggest
+    // bodies grew through: no buffer grows with the batch (it was 2.95x, up to 16 MiB).
+    assert.ok(beside <= module.length * 1.3, report);
+    assert.ok(made.sizes.filter(size=>size !== module.length + 128)
+        .every(size=>size <= 1 << 18), report);
+    trimBodyBuffers();
+});
+
+/**
+ * A module of every kind of part, at random: memories of either width, imported or own
+ * table, globals, functions written as bodies or as bytes, past the biggest buffer a body
+ * spares, reserved and written later, hints, names, exports and elements.
+ *
+ * @param {number} seed
+ */
+function randomModule(seed){
+    const next = seeded(seed);
+    const m = new ModuleBuilder();
+    const types = Array.from({ length: 1 + next(4) }, ()=>m.type({
+        params: Array.from({ length: next(4) },
+            ()=>[ValType.i32, ValType.i64, ValType.f64][next(3)]),
+        results: next(2) === 0 ? [] : [ValType.i32] }));
+    if (next(2) === 0)
+    {
+        m.importGlobal(RANGE_IMPORT.module, RANGE_IMPORT.field, ValType.i32, false);
+    }
+    m.importMemory('env', 'memory', { min: 1 + next(100), ...(next(2) === 0 ? {} : {
+        max: 200, shared: true }), index64: next(2) === 0 });
+    for (let k = next(3); k > 0; k--)
+    {
+        m.importFunction('env', `f${k}`, types[next(types.length)]);
+    }
+    if (next(2) === 0)
+    {
+        m.importTable('env', 'table', 1 + next(1000));
+    }
+    else
+    {
+        m.table(1 + next(1000));
+    }
+    for (let k = next(3); k > 0; k--)
+    {
+        m.global(ValType.i32, next(2) === 0, next(1 << 30));
+    }
+    const reserved = [];
+    for (let k = 1 + next(40); k > 0; k--)
+    {
+        const typeIndex = types[next(types.length)];
+        if (next(4) === 0)
+        {
+            reserved.push(m.reserveFunction(typeIndex));
+            continue;
+        }
+        // Raw bytes: the layout never reads a body, and a big one spans the bodies' buffers.
+        const length = next(10) === 0 ? 100_000 + next(300_000) : next(3000);
+        const b = new Body(1 << next(12));
+        /** @type {number[]} */
+        const hints = [];
+        for (let i = 0; i < length; i++)
+        {
+            if (next(500) === 0)
+            {
+                hints.push(b.length);
+            }
+            b.byte(next(256));
+        }
+        const locals = Array.from({ length: next(12) }, ()=>[ValType.i32, ValType.i64][next(2)]);
+        const at = next(5) === 0 && reserved.length > 0 ? reserved.pop() : undefined;
+        const index = m.function(typeIndex, locals, next(2) === 0 ? b : b.toBytes(),
+            { hints, ...(next(3) === 0 ? { exportAs: `e${k}` } : {}),
+                ...(at === undefined ? {} : { at }) });
+        if (next(2) === 0)
+        {
+            m.nameFunction(index, `n${k}`);
+        }
+        if (next(4) === 0)
+        {
+            m.element(next(100), [index, index]);
+        }
+    }
+    m.exportTable('table');
+    return m.toBytes(next(3) === 0 ? 0 : 128);
+}
+
+// The digest of the modules the encoder made when every body was copied into one buffer
+// that doubled as it grew: the layout of the bodies' buffers changes no byte of a module.
+test('a module\'s bytes are what they were before the bodies\' buffer changed', async()=>{
+    const { createHash } = await import('node:crypto');
+    const hash = createHash('sha256');
+    for (let seed = 1; seed <= 60; seed++)
+    {
+        hash.update(randomModule(seed));
+    }
+    hash.update(batchModule(3, 60).toBytes(128));
+    assert.equal(hash.digest('hex'),
+        'e2f25b396cd6508373c2402c9de93cc00c3ecfc69df4ebfc398c185511e4f4f1');
+});
