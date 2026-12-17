@@ -14,6 +14,7 @@ import { grainsOf } from '@bottlify/cellar';
 
 import { NoRoom, createScratches } from './scratch.js';
 import { testCache } from './testing.fixture.js';
+import { fullOfFrames } from '../../process/full-of-frames.fixture.js';
 
 const MIB = 1 << 20;
 /** A DirectDraw program's screen, 1024 by 768 at four bytes: what it blits every frame. */
@@ -50,7 +51,8 @@ test('a scratch reused call after call is held once in the run\'s cache, counted
     assert.equal(blit.bytes(SCREEN)[SCREEN - 1], 0x5a,
         'what was written stays while it did not grow');
     assert.deepEqual(scratches.figures(), { scratches: 1, holds: 0, held: 1,
-        heldBytes: grainsOf(SCREEN), grows: 1, refused: 0 });
+        heldBytes: grainsOf(SCREEN), grows: 1, refused: 0,
+        byName: { blit: { held: 1, bytes: grainsOf(SCREEN) } } });
     const under = cache.keeper.under('scratch/');
     assert.equal(under.bodies, 1);
     assert.equal(under.hotBytes, grainsOf(SCREEN), 'in the run\'s budget');
@@ -87,11 +89,28 @@ test('a room the cache has none for is refused, counted: no memory stands in for
     const scratch = scratches.scratch('large');
     assert.throws(()=>scratch.bytes(2 * MIB), NoRoom);
     assert.deepEqual(scratches.figures(), { scratches: 1, holds: 0, held: 0, heldBytes: 0,
-        grows: 1, refused: 1 });
+        grows: 1, refused: 1, byName: {} });
     // A room that fits is held once asked for.
     assert.equal(scratch.bytes(4096).buffer instanceof SharedArrayBuffer, true);
     assert.equal(scratches.figures().held, 1);
 });
+
+test('the rooms held are counted by the name they were asked under, until let go of',
+    async()=>{
+        const cache = await testCache();
+        const scratches = createScratches(cache.space('scratch').hold);
+        const levels = [scratches.hold('gl/level', 100), scratches.hold('gl/level', 5000)];
+        scratches.hold('gl/buffer', 64);
+        scratches.scratch('blit').bytes(10);
+        assert.deepEqual(scratches.figures().byName, {
+            'gl/level': { held: 2, bytes: grainsOf(100) + grainsOf(5000) },
+            'gl/buffer': { held: 1, bytes: grainsOf(64) },
+            blit: { held: 1, bytes: grainsOf(10) },
+        });
+        levels.forEach(held=>held.release());
+        scratches.releaseAll();
+        assert.deepEqual(scratches.figures().byName, {}, 'none held, none named');
+    });
 
 test('a scratch reused across calls makes nothing a call', async()=>{
     const cache = await testCache();
@@ -152,7 +171,8 @@ test('a hold is memory of its own length for an object\'s life: held in a block 
     cache.idle(10 * 60_000);
     assert.equal(held.bytes[69_999], 5);
     assert.deepEqual(scratches.figures(), { scratches: 0, holds: 3, held: 2,
-        heldBytes: 2 * grainsOf(70_000), grows: 0, refused: 0 });
+        heldBytes: 2 * grainsOf(70_000), grows: 0, refused: 0,
+        byName: { resource: { held: 2, bytes: 2 * grainsOf(70_000) } } });
     assert.equal(cache.keeper.under('scratch/').bodies, 2);
     held.release();
     held.release();
@@ -169,7 +189,7 @@ test('a hold with no room in the cache is refused, counted', async()=>{
     const scratches = createScratches(cache.space('scratch').hold);
     assert.throws(()=>scratches.hold('resource', 3 * MIB + 5), NoRoom);
     assert.deepEqual(scratches.figures(), { scratches: 0, holds: 1, held: 0, heldBytes: 0,
-        grows: 0, refused: 1 });
+        grows: 0, refused: 1, byName: {} });
 });
 
 test('standalone cache modules sharing a reader own separate holds until disposal', async()=>{
@@ -190,4 +210,25 @@ test('standalone cache modules sharing a reader own separate holds until disposa
     assert.equal(b.bytes[0], 22);
     await second.dispose();
     assert.equal(cache.keeper.under('scratch/').bodies, 0);
+});
+
+test('a hold is room that must be had: the run\'s memory full of cold frames, they go to the '
+    + 'page file for it', { todo: 'scratch.js asks plain room until Cellar\'s urgent room stops'
+    + ' looping' }, async()=>{
+    const ram = await fullOfFrames();
+    try
+    {
+        assert.equal(ram.run.pages.free(), 0, 'the RAM is the frames\'');
+        assert.equal(ram.home.reader.reserve('plain', 64 * 1024, 0), null,
+            'room asked plainly is refused');
+        const api = await createCacheModule().create({ reader: ram.home.reader });
+        const held = api.hold('gl/upload', 64 * 1024);
+        assert.equal(held.bytes.length, 64 * 1024);
+        assert.ok(ram.space.figures().pagesOut >= 1, 'cold frames went to the page file');
+        held.release();
+    }
+    finally
+    {
+        ram.close();
+    }
 });

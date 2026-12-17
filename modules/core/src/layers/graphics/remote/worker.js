@@ -251,8 +251,8 @@ export function serveGraphics(scope, deps){
      * as well, whose thread waits on this one only while a lend is being
      * copied out of guest memory, which grows no scratch of the backend's.
      */
-    const backendRooms = createScratches((key, length)=>(backendCache
-        ? backendCache.space.hold(key, length) : hold?.(key, length) ?? null));
+    const backendRooms = createScratches((key, length, options)=>(backendCache
+        ? backendCache.space.hold(key, length, options) : hold?.(key, length, options) ?? null));
     /**
      * Asked of the page on a running program (`app.debug.dumpFrames`): every
      * Direct3D 8, 9, 10 and 11 device and OpenGL context here writes its next

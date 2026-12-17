@@ -38,12 +38,19 @@ import { grainsOf } from '@bottlify/cellar';
 export const roomFor = length=>grainsOf(Math.max(1, length));
 
 /**
- * Memory of `length` bytes held under `key`, or null where there is none to
- * hold: a `CacheSpace`'s `hold`.
+ * Memory of `length` bytes held under `key`, or null (or the cache's `NoRoom`
+ * thrown, where it was `urgent`) where there is none to hold: a `CacheSpace`'s `hold`.
  *
- * @typedef {(key: string, length: number)
+ * @typedef {(key: string, length: number, options?: { urgent?: boolean })
  *     => { bytes: Uint8Array, release: () => void } | null} Hold
  */
+
+/**
+ * Room a scratch or hold asks for: a call needs it now and its refusal is a
+ * loss, so it is room that must be had (Cellar's urgent room - busy bodies
+ * waited for, pages the guest's frames hold asked of their spaces).
+ */
+export const URGENT = Object.freeze({ urgent: true });
 
 /**
  * @typedef {Object} Scratch
@@ -67,6 +74,8 @@ export const roomFor = length=>grainsOf(Math.max(1, length));
  * @property {number} heldBytes  their bytes
  * @property {number} grows  rooms made larger
  * @property {number} refused  rooms the cache had no room for (`NoRoom`)
+ * @property {Record<string, { held: number, bytes: number }>} byName  rooms held now and
+ *     their bytes by the name a scratch or hold was asked under (`gl/level`): who holds what
  */
 
 /**
@@ -76,9 +85,10 @@ export const roomFor = length=>grainsOf(Math.max(1, length));
  * another kind.
  */
 export class NoRoom extends RangeError {
-    /** @param {string} name @param {number} length */
-    constructor(name, length){
-        super(`no room in the run's cache for ${length} bytes of ${name}`);
+    /** @param {string} name @param {number} length @param {string} [why]  the cache's words */
+    constructor(name, length, why){
+        super(`no room in the run's cache for ${length} bytes of ${name}`
+            + `${why === undefined ? '' : `: ${why}`}`);
         this.name = 'NoRoom';
     }
 }
@@ -91,6 +101,25 @@ export class NoRoom extends RangeError {
  */
 export function createScratches(hold){
     const counts = { scratches: 0, holds: 0, held: 0, heldBytes: 0, grows: 0, refused: 0 };
+    /** Rooms held now by the name asked. @type {Map<string, { held: number, bytes: number }>} */
+    const byName = new Map();
+    /**
+     * A room of `name` held (`sign` 1) or let go of (-1).
+     *
+     * @param {string} name @param {number} size @param {1 | -1} sign
+     */
+    const counted = (name, size, sign)=>{
+        counts.held += sign;
+        counts.heldBytes += sign * size;
+        let one = byName.get(name);
+        if (one === undefined)
+        {
+            one = { held: 0, bytes: 0 };
+            byName.set(name, one);
+        }
+        one.held += sign;
+        one.bytes += sign * size;
+    };
     /** The scratches and holds holding a room now, for `releaseAll`. @type {Set<() => void>} */
     const holding = new Set();
     /**
@@ -98,16 +127,31 @@ export function createScratches(hold){
      * so it goes with the run: one a module kept would hold every run's cache.
      */
     const owned = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
-    /** @param {string} key @param {number} size */
-    const take = (key, size)=>{
-        const got = hold?.(key, size) ?? null;
+    /** @param {string} name @param {string} key @param {number} size */
+    const take = (name, key, size)=>{
+        /** @type {ReturnType<Hold>} */
+        let got;
+        try
+        {
+            // shortcut: plain room until Cellar's urgent room stops looping with the RAM full of
+            // frames (since eafde93); then URGENT here and the scratch.test todo goes.
+            got = hold?.(key, size) ?? null;
+        }
+        catch (e){
+            // The cache's own refusal, which says why (Cellar's `NoRoom`).
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            counts.refused++;
+            throw new NoRoom(key, size, /** @type {Error} */ (e).message);
+        }
         if (got === null)
         {
             counts.refused++;
             throw new NoRoom(key, size);
         }
-        counts.held++;
-        counts.heldBytes += size;
+        counted(name, size, 1);
         return got;
     };
     return {
@@ -129,8 +173,7 @@ export function createScratches(hold){
             const release = ()=>{
                 if (letGo !== null)
                 {
-                    counts.held--;
-                    counts.heldBytes -= room.length;
+                    counted(name, room.length, -1);
                     letGo();
                 }
                 letGo = null;
@@ -147,7 +190,7 @@ export function createScratches(hold){
                         counts.grows++;
                         // A name of its own each time: the cache lets a name's
                         // earlier hold go when it is held anew.
-                        const got = take(`${name}/${number}/${++grows}`, size);
+                        const got = take(name, `${name}/${number}/${++grows}`, size);
                         room = got.bytes;
                         view = room;
                         letGo = got.release;
@@ -173,15 +216,14 @@ export function createScratches(hold){
         hold(name, length){
             const number = ++counts.holds;
             const size = roomFor(length);
-            const got = take(`${name}/${number}`, size);
+            const got = take(name, `${name}/${number}`, size);
             // A block of the cache holds what its last holder left in it.
             const bytes = got.bytes.subarray(0, length).fill(0);
             const release = ()=>{
                 if (holding.delete(release))
                 {
                     owned.unregister(release);
-                    counts.held--;
-                    counts.heldBytes -= size;
+                    counted(name, size, -1);
                     got.release();
                 }
             };
@@ -189,7 +231,8 @@ export function createScratches(hold){
             return { bytes, release, until: owner=>owned.register(owner, release, release) };
         },
         /** @returns {ScratchFigures} */
-        figures: ()=>({ ...counts }),
+        figures: ()=>({ ...counts, byName: Object.fromEntries([...byName]
+            .filter(([, one])=>one.held > 0).map(([name, one])=>[name, { ...one }])) }),
         /** Every room still held let go: the holder goes. */
         releaseAll(){
             for (const release of [...holding])

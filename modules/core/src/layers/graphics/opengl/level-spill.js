@@ -14,8 +14,11 @@
  * lets them go; an upload reads them in place (`readLevel`). An accessor
  * already there (a sized level's RGBA, a view's) is not the level's bytes.
  * Taken back, the bytes are memory held in the run's cache (`holds`), the
- * level's own to write, let go of once nothing reads them.
+ * level's own to write, let go of with them (`held-bytes.js`): handed to the
+ * store again, or let go of by the device once it holds them.
  */
+
+import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
 
 /**
  * A kind of a level's bytes: `bytesOf` names the bytes a value holds and
@@ -87,10 +90,9 @@ export function createLevelSpill({ store, kinds, holds, lose }){
                 + ' back: it reads as nothing');
             return null;
         }
-        held.until(held.bytes);
         store.with(key, bytes=>held.bytes.set(bytes));
         store.drop(key);
-        const value = kind.made(held.bytes, format);
+        const value = kind.made(ownedBytes(held), format);
         plain(image, kind.property, value);
         kind.names.delete(image);
         spilledOf.delete(key);
@@ -183,6 +185,24 @@ export function createLevelSpill({ store, kinds, holds, lose }){
             }
             store.with(waits, read);
             counts.inPlace++;
+        },
+
+        /**
+         * A level's bytes of one kind replaced by `value`, those it had let go
+         * of now: from the store where they wait (its accessor's set), their
+         * hold where they were the level's own (`held-bytes.js`).
+         *
+         * @param {Record<string, any>} image @param {Spillable['property']} property
+         * @param {any} value
+         */
+        replace(image, property, value){
+            const kind = /** @type {Spillable} */ (spillable.find(one=>one.property === property));
+            const was = Object.getOwnPropertyDescriptor(image, property);
+            image[property] = value;
+            if (was && 'value' in was)
+            {
+                letGoOf(kind.bytesOf(was.value));
+            }
         },
 
         /** @param {object} image  whether any of its bytes wait in the store */

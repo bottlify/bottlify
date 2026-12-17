@@ -19,9 +19,12 @@ import { createGlContext } from './context.js';
 import { TEX } from './formats.js';
 import { createLevelSpill } from './level-spill.js';
 import { createTexelStore } from '../internal/texel-store.js';
+import { createGpuRenderer } from './gpu.js';
+import { createBackend } from '../webgpu/backend.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { openRunCache } from '../../../process/run-cache.js';
-import { channelSpace } from '../../cache/module.js';
-import { roomy } from '../../cache/testing.fixture.js';
+import { channelSpace, ownedSpace } from '../../cache/module.js';
+import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { NoRoom } from '../../cache/scratch.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
@@ -370,4 +373,125 @@ test('a refused list hold neither records nor executes a byte upload', ()=>{
     gl.glCallList(list);
     assert.equal(gl.shareGroup.textures.objects.get(texture).levels.size, 0);
     assert.equal(gl.glGetError(), GL.NO_ERROR);
+});
+
+/** @param {() => boolean} done */
+async function until(done){
+    for (let turns = 0; turns < 1000 && !done(); turns++)
+    {
+        await new Promise(resolve=>setTimeout(resolve, 0));
+    }
+}
+
+test('a level brought back from the texel store and spilled again holds nothing in the run\'s '
+    + 'cache once the store has its bytes', async()=>{
+    const run = await openRunCache({ budget: 16 << 20 });
+    const names = channelSpace(run.join(), run.serve('texels'));
+    try
+    {
+        const { live, holds } = counted();
+        const store = createTexelStore({ cache: names });
+        const spill = createLevelSpill({ store, kinds: ['texels'], holds });
+        const texels = Uint8Array.from({ length: 4096 }, (_, at)=>at & 0xff);
+        const level = { texels };
+        spill.spill({}, level);
+        assert.equal(level.texels.length, 4096, 'brought back');
+        assert.deepEqual([...live.values()], [{ name: 'gl/level', length: 4096 }]);
+        assert.equal(spill.spill({}, level), 4096);
+        // The first went back before its room came; the second moves into the cache.
+        await until(()=>store.figures().moved === 1);
+        assert.equal(store.figures().moved, 1);
+        assert.deepEqual([...live.values()], [], 'the level\'s hold let go of with its bytes');
+        assert.deepEqual([...level.texels.subarray(4090)], [...texels.subarray(4090)]);
+    }
+    finally
+    {
+        await names.close();
+        run.close();
+    }
+});
+
+/**
+ * Holds counted while live, let go of only by their own release (`Held.until`
+ * hands the collector the counting release, so a hold the collector would let
+ * go of still counts until it does).
+ */
+function counted(){
+    /** @type {Map<number, { name: string, length: number }>} */
+    const live = new Map();
+    let next = 0;
+    /** @param {string} name @param {number} length */
+    const holds = (name, length)=>{
+        const held = roomy.api.hold(name, length);
+        const number = ++next;
+        live.set(number, { name, length });
+        const release = ()=>{
+            if (live.delete(number))
+            {
+                held.release();
+            }
+        };
+        return { bytes: held.bytes, release, until: (/** @type {object} */ owner)=>
+            held.until(owner) };
+    };
+    return { live, holds };
+}
+
+test('a texture\'s levels given to a device and uploaded hold nothing in the run\'s cache once '
+    + 'their bytes are let go', async()=>{
+    const fake = createFakeDevice({ features: ['texture-compression-bc'] });
+    const backend = createBackend({ scratches: testScratch, device: fake.device,
+        queue: fake.queue, presentTo: ()=>{} });
+    const runCache = await openRunCache({ budget: 64 << 20 });
+    const texels = ownedSpace(runCache.reader,
+        /** @type {NonNullable<ReturnType<typeof runCache.own>>} */ (runCache.own('texels')));
+    const { live, holds } = counted();
+    const renderer = createGpuRenderer({ backend,
+        createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
+        compressedTextures: true, texelCache: texels, holds });
+    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds, gpu: renderer }));
+    gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+    try
+    {
+        gl.glEnable(GL.TEXTURE_2D);
+        const [rgba, blocks, compressing] = gl.glGenTextures(3);
+        for (let level = 0, side = 64; side >= 1; level++, side >>= 1)
+        {
+            gl.glBindTexture(GL.TEXTURE_2D, rgba);
+            gl.glTexImage2D(GL.TEXTURE_2D, level, GL.RGBA, side, side, 0, GL.RGBA,
+                GL.UNSIGNED_BYTE, new Uint8Array(side * side * 4).fill(level + 1));
+            gl.glBindTexture(GL.TEXTURE_2D, blocks);
+            const length = Math.ceil(side / 4) ** 2 * 16;
+            gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, level,
+                GL.COMPRESSED_RGBA_S3TC_DXT5_EXT, side, side, 0, length,
+                new Uint8Array(length).fill(level + 1));
+            gl.glBindTexture(GL.TEXTURE_2D, compressing);
+            gl.glTexImage2D(GL.TEXTURE_2D, level, GL.COMPRESSED_RGBA_S3TC_DXT5_EXT, side, side,
+                0, GL.RGBA, GL.UNSIGNED_BYTE, new Uint8Array(side * side * 4).fill(level + 1));
+        }
+        for (const name of [rgba, blocks, compressing])
+        {
+            gl.glBindTexture(GL.TEXTURE_2D, name);
+            gl.glBegin(GL.TRIANGLES);
+            gl.glTexCoord2f(0, 0);
+            gl.glVertex2f(-1, -1);
+            gl.glTexCoord2f(1, 0);
+            gl.glVertex2f(1, -1);
+            gl.glTexCoord2f(0, 1);
+            gl.glVertex2f(-1, 1);
+            gl.glEnd();
+        }
+        renderer.present(gl);
+        await renderer.settled();
+        assert.equal(gl.glGetError(), GL.NO_ERROR);
+        const stats = /** @type {any} */ (renderer.diagnostics());
+        assert.ok(stats.letGo > 0 && stats.blocksLetGo > 0, 'the device holds them alone');
+        assert.deepEqual([...live.values()].filter(({ name })=>name !== 'gl/upload'), [],
+            'no level\'s bytes held past their upload');
+    }
+    finally
+    {
+        await texels.close();
+        runCache.close();
+    }
 });

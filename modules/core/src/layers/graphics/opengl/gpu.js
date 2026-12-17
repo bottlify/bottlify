@@ -2373,19 +2373,19 @@ export function createGpuRenderer(services){
                 {
                     continue;
                 }
-                // Set, a waiting level's property lets its bytes go from the store.
                 if (texels)
                 {
                     stats.letGo += texels;
-                    image.texels = null;
+                    levelSpill.replace(image, 'texels', null);
                 }
                 if (blocks)
                 {
                     stats.blocksLetGo += blocks;
                     // As BC the device holds the very blocks: the level stays
                     // compressed, its bytes there alone.
-                    image.compressed = blocksGo && image.compressedFormat !== undefined
-                        ? { format: image.compressedFormat, bytes: null } : null;
+                    levelSpill.replace(image, 'compressed',
+                        blocksGo && image.compressedFormat !== undefined
+                            ? { format: image.compressedFormat, bytes: null } : null);
                 }
                 releasedLevels.add(image);
             }

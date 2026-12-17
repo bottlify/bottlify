@@ -5,6 +5,7 @@
  */
 
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+import { letGoOf } from './held-bytes.js';
 
 /**
  * The texels a device keeps past the call that made them - a level no draw
@@ -90,12 +91,21 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
         plainBytes: 0, cachedBytes: 0,
     };
 
-    /** @param {Body} body */
-    const letGo = body=>{
+    /**
+     * A body gone from the store; the hold its bytes lie in goes with them
+     * (`held-bytes.js`) unless they are `handedBack` to the caller (`take`).
+     *
+     * @param {Body} body @param {boolean} [handedBack]
+     */
+    const letGo = (body, handedBack = false)=>{
         if (body.bytes !== null)
         {
             counts.plainBytes -= body.length;
             body.staging?.dispose();
+            if (!handedBack)
+            {
+                letGoOf(body.bytes);
+            }
         }
         else
         {
@@ -156,6 +166,7 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
     const gone = body=>{
         body.staging?.dispose();
         body.staging = undefined;
+        letGoOf(body.bytes);
         body.bytes = null;
         // Its closure may hold the very bytes that went.
         body.restore = null;
@@ -362,7 +373,7 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
             const bytes = plain ?? readBody(key, body, read=>read.slice());
             if (bodies.get(key) === body)
             {
-                letGo(body);
+                letGo(body, plain !== null);
                 bodies.delete(key);
             }
             counts.taken++;

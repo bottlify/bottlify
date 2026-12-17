@@ -49,9 +49,11 @@ import { createScratches } from './scratch.js';
  * @property {(key: string) => void} drop
  * @property {(prefix: string) => void} dropPrefix  every body of the space under `prefix`,
  *     whoever put it; one read now goes when its last reader leaves
- * @property {(key: string, length: number) => { bytes: Uint8Array, release: () => void } | null}
- *     hold  memory of `length` bytes this thread writes and reads in place for as long as it
- *     holds it, counted in the run's budget under the space; null where there is no room
+ * @property {(key: string, length: number, options?: { urgent?: boolean })
+ *     => { bytes: Uint8Array, release: () => void } | null} hold  memory of `length` bytes
+ *     this thread writes and reads in place for as long as it holds it, counted in the run's
+ *     budget under the space; null where there is no room; `urgent`: room that must be had
+ *     (Cellar's urgent room), a refusal thrown as `NoRoom` saying why
  */
 
 /**
@@ -163,9 +165,9 @@ export function cacheSpace(reader, name, { onlyCopy = false, disk = 'never', idl
         dropPrefix: prefix=>{
             reader.dropPrefix(`${name}/${prefix}`);
         },
-        hold: (key, length)=>{
+        hold: (key, length, options)=>{
             const whole = `${name}/${key}`;
-            const bytes = reader.hold(whole, length);
+            const bytes = reader.hold(whole, length, options);
             return bytes ? { bytes, release: ()=>reader.abandon(whole) } : null;
         },
     };
@@ -452,8 +454,8 @@ function ownerNames(reader, prefix, out){
             look: names.look,
             with: names.with,
             dropPrefix: names.dropPrefix,
-            hold: (key, length)=>{
-                const got = out() ? names.hold(key, length) : null;
+            hold: (key, length, options)=>{
+                const got = out() ? names.hold(key, length, options) : null;
                 if (got === null)
                 {
                     return null;
@@ -602,8 +604,8 @@ export function createCacheModule(){
                     // this process, even when two processes on one reader
                     // choose the same key. Scratch keys end in a number.
                     const space = cacheSpace(given, name, options);
-                    space.hold = (key, length)=>
-                        hold?.(`${name.length}/${name}/${key}/held`, length) ?? null;
+                    space.hold = (key, length, asked)=>
+                        hold?.(`${name.length}/${name}/${key}/held`, length, asked) ?? null;
                     return space;
                 },
                 join: ()=>join?.() ?? null,

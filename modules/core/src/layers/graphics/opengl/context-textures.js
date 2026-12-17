@@ -23,6 +23,7 @@
 
 import { GL } from './constants.js';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
+import { ownedBytes } from '../internal/held-bytes.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
 import {
@@ -1287,8 +1288,8 @@ export function installTextureCalls(context, kernel){
     }
 
     /**
-     * Memory for a level's RGBA held in the run's cache and let go of once
-     * nothing reads it (`Held.until`): null where the cache has no room
+     * Memory for a level's RGBA held in the run's cache and let go of with
+     * the bytes (`held-bytes.js`): null where the cache has no room
      * (GL_OUT_OF_MEMORY, said as a loss), the level left as it was.
      *
      * @param {string} name @param {number} length @returns {Uint8Array | null}
@@ -1310,8 +1311,7 @@ export function installTextureCalls(context, kernel){
             setError(GL.OUT_OF_MEMORY);
             return null;
         }
-        held.until(held.bytes);
-        return held.bytes;
+        return ownedBytes(held);
     }
 
     /**
@@ -2818,7 +2818,7 @@ export function installTextureCalls(context, kernel){
 
     /**
      * Memory for `length` bytes of a level's blocks, held in the run's cache
-     * and let go of once nothing reads it (`Held.until`): null where the cache
+     * and let go of with the bytes (`held-bytes.js`): null where the cache
      * has no room (GL_OUT_OF_MEMORY, said as a loss), the level left as it was.
      *
      * @param {string} name @param {number} length @param {ByteSource} [source]
@@ -2849,13 +2849,12 @@ export function installTextureCalls(context, kernel){
             {
                 putBytes(held.bytes, 0, source);
             }
-            held.until(held.bytes);
         }
         catch (e){
             held.release();
             throw e;
         }
-        return held.bytes;
+        return ownedBytes(held);
     }
 
     /**

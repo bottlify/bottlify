@@ -195,7 +195,9 @@ flowchart TB
   S3TC rectangle's blocks, not its texels, and its own copy of every byte array a call hands it.
   An S3TC or sized compressed level's kept blocks are memory held there too
   (`opengl/context-textures.js` `keptBlocks`), and so are a level's bytes taken back from the
-  texel store (`opengl/level-spill.js`), each let go of once nothing reads it; no room for blocks
+  texel store (`opengl/level-spill.js`), each let go of with its bytes, at once: uploaded and let
+  go by the device, or handed to the texel store and moved into the cache, the hold goes too
+  (`internal/held-bytes.js`), never left for the collector; no room for blocks
   is `GL_OUT_OF_MEMORY` and a loss. Once a device that takes S3TC as BC holds a level's blocks,
   they are let go here too (`gpu.js` `blocksGo`): `glGetCompressedTexImage` and `glGetTexImage`
   read them back from the device (`readBlocks`, the caller waiting as for `glReadPixels`), and a
