@@ -12,15 +12,27 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, open as openFile, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import zlib from 'node:zlib';
+import { createMemory } from '@bottlify/cellar';
+import * as engine from '../../../cork/src/index.js';
+import { createCorkHost } from '../layers/cpu/internal/cork-host.js';
+import { createWriteClock } from '../layers/cpu/internal/write-clock.js';
+import { testAccount } from '../layers/cpu/testing.fixture.js';
+import { createHandleTable } from '../layers/kernel/internal/handles.js';
+import { createAccessors } from '../layers/memory/internal/accessors.js';
+import { Access, RegionKind, createRegionMap } from '../layers/memory/internal/regions.js';
+import { createGuest } from '../layers/win32/common/guest.js';
+import { createFileFunctions } from '../layers/win32/kernel32/files.js';
+import { accessibleSpan } from '../layers/win32/kernel32/process-memory.js';
+import { PAGE_STATE, createHeapFunctions } from '../layers/win32/kernel32/heap.js';
 import { mountBundle } from './bundle-mount.js';
 import { openRunCache } from './run-cache.js';
 import { fullOfFrames } from './full-of-frames.fixture.js';
 import { createEvents } from '../events.js';
-import { writeBundle } from '../bundle-node.js';
+import { fileFetcher, writeBundle } from '../bundle-node.js';
 import { Codec, HEADER_SIZE } from '../layers/filesystem/internal/bundle/format.js';
 import { BLOCK_MISS } from '../layers/filesystem/internal/bundle/source.js';
 import { fromBytes, fromRead } from '../bundle-fetch.fixture.js';
@@ -332,7 +344,6 @@ test('a block a read waits on that the run\'s cache refuses even as room that mu
     + ' loss: the read fails saying why, and nothing of it lands outside the cache', async()=>{
     const { container } = await containerOf('SSDZSS');
     const { asked, fetch } = recording(container);
-    const { testAccount } = await import('../layers/cpu/testing.fixture.js');
     const { openAccount } = await import('@bottlify/cellar');
     const account = testAccount({ machineMemory: 32 << 20 });
     const home = await openRunCache({ account: account.machine });
@@ -646,6 +657,184 @@ test('a block fetched from a server and read to its end is on the run\'s disk, n
         const fetched = asked.length;
         assert.deepEqual(await readOf(run.bundle, 0, file.length), file);
         assert.equal(asked.length, fetched, 'read again from the disk, not fetched');
+    }
+    finally
+    {
+        run.close();
+    }
+});
+
+test('device ReadFile writes guest frames directly and falls back at protected pages', async t=>{
+    const { file, container } = await containerOf('SS');
+    const directory = await mkdtemp(join(tmpdir(), 'bottlify-device-'));
+    const device = await openFile(join(directory, 'device.btl'), 'w+');
+    t.after(async()=>{
+        await device.close();
+        await rm(directory, { recursive: true, force: true });
+    });
+    await device.writeFile(container);
+    const fetch = fileFetcher(device);
+    const now = fetch.now;
+    assert.ok(now);
+    const memory = await createMemory({ memory: { hot: 64 << 20 } });
+    t.after(()=>memory.close());
+    const cpu = createCorkHost({ engine, memoryBudget: testAccount(), run: memory,
+        memorySize: 64 << 20, space: 2 ** 31, trapPort: 0x1234,
+        entryVector: 0x7000, initialStack: 0x300000, cork: { hashSlots: 1 << 16 } });
+    const base = 0x10000;
+    const out = base + 0x8000;
+    assert.ok(cpu.back(base, base + 0x10000));
+    const regions = createRegionMap();
+    regions.register({ name: 'arena', base, size: 0x40000, kind: RegionKind.ARENA,
+        access: Access.READ_WRITE_EXECUTE });
+    let charged = 0;
+    const accessors = createAccessors({ regions, raw: /** @type {any} */ (cpu),
+        charge: size=>{
+            charged += size;
+        } });
+    /** @type {import('../layers/win32/kernel32/process-memory.js').PageState} */
+    const pageState = address=>heap[PAGE_STATE](address);
+    const guest = createGuest(accessors, 4,
+        (address, length)=>accessibleSpan(pageState, address, length, 'direct') === length);
+    const clock = createWriteClock({ take: cpu.takeWrites, epochs: ()=>[] });
+    const heap = createHeapFunctions(/** @type {any} */ ({ guest,
+        arena: { base: 0x30000, size: 0x20000 }, watchWrites: clock.watch, back: cpu.back,
+        regionAt: regions.find.bind(regions), pageAccess: cpu.pageAccess }));
+    const open = { node: 'game.dat', position: 0, read: true };
+    const handles = createHandleTable();
+    const handle = handles.open('file', open);
+    /** @type {number[]} */
+    const held = [];
+    let refuse = false;
+    fetch.now = (offset, into)=>{
+        held.push(run.run.under('blocks/').bodies);
+        if (refuse)
+        {
+            refuse = false;
+            return false;
+        }
+        return now(offset, into);
+    };
+    const run = await mounted(fetch, { local: true });
+    try
+    {
+        let error = 0;
+        const fns = createFileFunctions(/** @type {any} */ ({ guest, handles,
+            setLastError: (/** @type {number} */ value)=>{ error = value; },
+            ports: { offsetOf: ()=>0, completed: ()=>{} }, queueApc: ()=>{},
+            files: { readInto: run.bundle.source.readInto } }));
+        /** @param {number} address @param {number} length */
+        const read = (address, length)=>{
+            held.length = 0;
+            open.position = 0;
+            return fns.ReadFile.handler([handle, address, length, out, 0]);
+        };
+        const code = base + BLOCK;
+        const runtime = cpu.cork();
+        guest.setBytes(code, Uint8Array.of(0xb8, 1, 0, 0, 0, 0xf4));
+        runtime.noteHot(code);
+        assert.equal(await runtime.translatePending(), 1);
+        assert.ok(runtime.holdsPage(code / BLOCK));
+        charged = 0;
+        assert.equal(read(code, file.length), 1);
+        assert.equal(charged, file.length + 8, 'the bytes and both stores of the count');
+        assert.equal(guest.u32(out), file.length);
+        assert.deepEqual(guest.view(code, file.length), file);
+        assert.equal(runtime.holdsPage(code / BLOCK), false);
+        assert.deepEqual(held, [0, 0]);
+        assert.equal(run.run.under('blocks/').bodies, 0);
+
+        held.length = 0;
+        open.position = 0;
+        const natives = /** @type {any} */ (fns.CreateFileW).natives;
+        assert.equal(natives.NtReadFile.handler([handle, 0, 0, 0, out, code, 16, 0, 0]), 0);
+        assert.equal(guest.u32(out + 4), 16);
+        assert.equal(fns._lread.handler([handle, code, 16]), 16);
+        assert.deepEqual(guest.view(code, 16), file.subarray(16, 32));
+        const overlapped = out + 64;
+        assert.equal(fns.ReadFileEx.handler([handle, code, 16, overlapped, 1]), 1);
+        assert.deepEqual(guest.view(code, 16), file.subarray(0, 16));
+        guest.set32(out, code + BLOCK);
+        guest.set32(out + 8, code);
+        assert.equal(fns.ReadFileScatter.handler([handle, out, file.length, 0, overlapped]), 1);
+        assert.deepEqual(guest.view(code, BLOCK), file.subarray(BLOCK));
+        assert.deepEqual(guest.view(code + BLOCK, BLOCK), file.subarray(0, BLOCK));
+        assert.deepEqual(held, [0, 0, 0, 0, 0]);
+
+        const watched = heap.VirtualAlloc.handler([0x30000, 2 * BLOCK, 0x203000, 4]);
+        assert.equal(watched, 0x30000);
+        assert.equal(heap.ResetWriteWatch.handler([watched, 2 * BLOCK]), 0);
+        assert.equal(read(watched + BLOCK, 32), 1);
+        assert.deepEqual(held, [1]);
+        guest.set32(out, 2);
+        assert.equal(heap.GetWriteWatch.handler([0, watched, 2 * BLOCK, out + 8, out, out + 4]), 0);
+        assert.equal(guest.u32(out), 1);
+        assert.equal(guest.u32(out + 8), watched + BLOCK);
+
+        const end = base + 0x10000;
+        assert.throws(()=>read(end - 8, 16), /which no region holds/);
+        assert.deepEqual(held, [1]);
+        assert.equal(guest.u32(out), 0);
+        assert.equal(open.position, 0);
+        assert.equal(guest.u32(end - 8), 0);
+        assert.equal(read(0, 16), 0);
+        assert.equal(error, 998);
+        assert.deepEqual(held, []);
+
+        assert.ok(cpu.back(end, end + 0x10000));
+        assert.equal(guest.contiguous(end - 8, 16), null);
+        assert.equal(read(end - 8, 16), 1);
+        assert.deepEqual(held, [1]);
+        assert.deepEqual(guest.view(end - 8, 16), file.subarray(0, 16));
+
+        // A reserved page can share a physical frame with a committed one.
+        const reserved = heap.VirtualAlloc.handler([0x40000, 2 * BLOCK, 0x2000, 4]);
+        assert.equal(reserved, 0x40000);
+        assert.equal(heap.VirtualAlloc.handler([reserved, BLOCK, 0x1000, 4]), reserved);
+        const across = reserved + BLOCK - 8;
+        assert.equal(read(across, 16), 1);
+        assert.deepEqual(held, [1]);
+        assert.equal(guest.u32(out), 16);
+        assert.deepEqual(guest.view(across, 16), file.subarray(0, 16));
+        for (const protection of [0x104, 2, 4])
+        {
+            assert.equal(heap.VirtualProtect.handler([reserved, BLOCK, protection, out]), 1);
+            assert.equal(read(reserved, 16), 1);
+            assert.deepEqual(held, [protection === 4 ? 0 : 1]);
+        }
+
+        let seed = 937;
+        for (let i = 0; i < 16; i++)
+        {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            const size = 1 + seed % BLOCK;
+            const at = code + seed % 113;
+            for (const fallback of [false, true])
+            {
+                guest.fill(at, 0, size);
+                refuse = fallback;
+                charged = 0;
+                assert.equal(read(at, size), 1);
+                assert.equal(charged, size + 8);
+                assert.deepEqual(held, fallback ? [0, 1] : [0]);
+                assert.equal(guest.u32(out), size);
+                assert.equal(open.position, size);
+                assert.deepEqual(guest.view(at, size), file.subarray(0, size));
+                assert.equal(run.run.under('blocks/').bodies, 0);
+            }
+        }
+
+        // A short device read can overwrite code before reporting the failure.
+        guest.setBytes(code, Uint8Array.of(0xb8, 2, 0, 0, 0, 0xf4));
+        runtime.noteHot(code);
+        assert.equal(await runtime.translatePending(), 1);
+        assert.ok(runtime.holdsPage(code / BLOCK));
+        await device.truncate(HEADER_SIZE + 2);
+        assert.equal(read(code, 16), 0);
+        assert.deepEqual(held, [0]);
+        assert.equal(guest.u32(out), 0);
+        assert.equal(guest.u8(code), file[0]);
+        assert.equal(runtime.holdsPage(code / BLOCK), false);
     }
     finally
     {

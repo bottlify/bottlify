@@ -36,6 +36,8 @@ import { writeByParts, writeMade } from '../../../system/port.js';
  *     Owned bytes, even when the range fits in one frame.
  * @property {import('../../../system/port.js').FoldBytes} [foldPhysical]
  * @property {(address: number, length: number) => Uint8Array | null} [contiguousPhysical]
+ * @property {(address: number, length: number) =>
+ *     { bytes: Uint8Array, close: () => void } | null} [writablePhysical]
  * @property {(address: number) => number} [readU32]
  *     A dword read in place, with nothing allocated. Absent in a build whose
  *     memory has no such path.
@@ -154,10 +156,10 @@ function integerPart(value, offset, bytes){
  *     Charges a write to whoever is in flight. Absent where nothing publishes
  *     the account, so the write path keeps a branch rather than a call.
  * @param {import('./reader.js').DwordReader | null} [options.reader]
- * @param {{ writing: (address: number, length: number) => void } | null} [options.holds]
+ * @param {{ writing: (address: number, length: number) => void,
+ *     borrowed?: (address: number, length: number) => boolean } | null} [options.holds]
  *     pages held while another thread reads them (`page-holds.js`): a write over one
  *     waits for it first
- *     The dword reads, checked and made out of the machine's RAM.
  */
 export function createAccessors({ raw, regions, charge = null, reader = null, holds = null }){
 
@@ -615,7 +617,36 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         }
     };
 
+    /**
+     * A direct host write counts just like writePhysical or writeData.
+     * A worker's write needs only a watch mark outside executable regions.
+     * @param {number} address @param {number} length @param {boolean} [direct]
+     */
+    const adopt = (address, length, direct = false)=>{
+        address = wholeAddress(address);
+        if (length <= 0)
+        {
+            return;
+        }
+        regions.assert(address, length, 'write');
+        charge?.(length);
+        if (raw.wrote && (direct || regions.executable(address, length)))
+        {
+            raw.wrote(address, length);
+        }
+        else if (!raw.writeData || regions.executable(address, length))
+        {
+            // Engines without a notification path must see a store.
+            raw.writePhysical(address, raw.readPhysical(address, length));
+        }
+        else
+        {
+            raw.markWritten?.(address, length);
+        }
+    };
+
     return {
+        adopt,
         readBytes: read,
         foldBytes,
         /** @param {number} address @param {number} length */
@@ -624,51 +655,45 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
             readableSpan(address, length);
             return raw.contiguousPhysical?.(address, length) ?? null;
         },
+        /**
+         * A synchronous writer must finish before the frames can move.
+         * Refuse a loan without faulting or disturbing an existing reader.
+         * @param {number} address @param {number} length
+         */
+        writable(address, length){
+            address = wholeAddress(address);
+            if (!raw.wrote || length <= 0 || regions.extent(address, 'write') < address + length
+                || holds?.borrowed?.(address, length))
+            {
+                return null;
+            }
+            const loan = raw.writablePhysical?.(address, length);
+            if (!loan)
+            {
+                return null;
+            }
+            return { bytes: loan.bytes,
+                /** @param {boolean} written */
+                close: written=>{
+                    try
+                    {
+                        if (written)
+                        {
+                            adopt(address, length, true);
+                        }
+                    }
+                    finally
+                    {
+                        loan.close();
+                    }
+                } };
+        },
         writeBytes: write,
         writeInto,
         fillBytes: fill,
         copyBytes: copy,
         /** @param {number} address @param {number} length @param {'read' | 'write'} mode */
         assert: (address, length, mode)=>regions.assert(wholeAddress(address), length, mode),
-
-        /**
-         * Bytes another thread wrote into the guest's memory in place -- a
-         * worker sharing it -- taken as this thread's own write: the range is
-         * the program's to have written, it is charged, and a range the
-         * guest could execute is told to the translator, as a write
-         * through here would have been.
-         *
-         * @param {number} address @param {number} length
-         */
-        adopt(address, length){
-            address = wholeAddress(address);
-            if (length <= 0)
-            {
-                return;
-            }
-            regions.assert(address, length, 'write');
-            if (charge)
-            {
-                charge(length);
-            }
-            // Told, never written again: a copy read and written back would
-            // undo another thread's store between the two, a guest's swap of
-            // the same word on another executor among them.
-            if (raw.wrote && regions.executable(address, length))
-            {
-                raw.wrote(address, length);
-            }
-            else if (!raw.writeData || regions.executable(address, length))
-            {
-                // The bytes written back where they lie: the write copies them
-                // over themselves.
-                raw.writePhysical(address, raw.readPhysical(address, length));
-            }
-            else
-            {
-                raw.markWritten?.(address, length);
-            }
-        },
 
         /**
          * The window the copy above refuses: the engine's own bytes, valid

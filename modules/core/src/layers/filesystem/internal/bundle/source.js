@@ -64,11 +64,11 @@ export const BLOCK_MISS = 'BLOCK_MISS';
 
 /**
  * Bytes `from`..`to` of block `index` read from the device the bundle lies on
- * and handed to `hand`, valid only inside the call; false where the block is
+ * into the destination at `at`. False where the block is
  * not read so (one hot in the cache, one stored compressed).
  *
  * @typedef {(index: number, from: number, to: number,
- *     hand: (bytes: Uint8Array) => void) => boolean} DeviceRead
+ *     put: import('../memory-store.js').Put, at: number) => boolean} DeviceRead
  */
 
 /** The path separator, named so it is not confused with an escape. */
@@ -205,7 +205,7 @@ export function createBundleSource({
                 const { block } = range;
                 const into = at;
                 at += range.to - range.from;
-                if (device?.(block.index, range.from, range.to, bytes=>put(bytes, into)))
+                if (device?.(block.index, range.from, range.to, put, into))
                 {
                     continue;
                 }

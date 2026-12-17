@@ -28,7 +28,7 @@
  * no way to notice.
  */
 
-import { ERROR_DISK_FULL, diskFull } from './vfs.js';
+import { ERROR_DISK_FULL, diskFull, guestPut } from './vfs.js';
 import { guestFields } from '../../../system/port.js';
 import { HANDLE_STDIN, HANDLE_STDOUT, HANDLE_STDERR } from './console.js';
 import { FILE_OBJECT_KINDS } from './handle-tags.js';
@@ -4428,7 +4428,7 @@ export function createFileFunctions(host){
                 // ReadFile answers TRUE with nothing read.
                 finish(read, read === 0 && count > 0 ? STATUS_END_OF_FILE : STATUS_SUCCESS);
             const reading = files.readInto(file.node, at, count,
-                (piece, into)=>guest.setBytes(wholeAddress(buffer) + into, piece));
+                guestPut(guest, wholeAddress(buffer)));
             return typeof (/** @type {any} */ (reading))?.then !== 'function'
                 ? delivered(/** @type {any} */ (reading))
                 : /** @type {any} */ (reading).then(delivered, ()=>STATUS_IO_DEVICE_ERROR);
@@ -5869,11 +5869,10 @@ export function createFileFunctions(host){
                 let reading;
                 try
                 {
-                    reading = files.readInto(file.node, at, length >>> 0, (piece, offset)=>{
-                        intoGuest = true;
-                        guest.setBytes(wholeAddress(buffer) + offset, piece);
-                        intoGuest = false;
-                    });
+                    reading = files.readInto(file.node, at, length >>> 0,
+                        guestPut(guest, wholeAddress(buffer), active=>{
+                            intoGuest = active;
+                        }));
                 }
                 catch (e){
                     if (intoGuest)
@@ -6032,22 +6031,26 @@ export function createFileFunctions(host){
                     ports.completed(handle >>> 0, count, wholeAddress(overlapped));
                     return 1;
                 };
-                // Each piece the volume hands is laid into the segments' pages
-                // where it lies, a page at a time.
+                /** @param {number} at */
+                const destination = at=>guest.u32(wholeAddress(segments)
+                    + Math.floor(at / PAGE_SIZE) * 8) + at % PAGE_SIZE;
                 /** @param {Uint8Array} piece @param {number} offset */
                 const lay = (piece, offset)=>{
                     for (let done = 0; done < piece.length;)
                     {
                         const at = offset + done;
                         const span = Math.min(piece.length - done, PAGE_SIZE - at % PAGE_SIZE);
-                        const page = guest.u32(wholeAddress(segments)
-                            + Math.floor(at / PAGE_SIZE) * 8);
-                        guest.setBytes(page + at % PAGE_SIZE, piece.subarray(done, done + span));
+                        guest.setBytes(destination(at), piece.subarray(done, done + span));
                         done += span;
                     }
                 };
+                // Adjacent segments need not name adjacent pages.
+                const put = guestPut(guest, {
+                    address: (at, size)=>size > PAGE_SIZE - at % PAGE_SIZE ? null : destination(at),
+                    copy: lay,
+                });
                 const reading = files.readInto(file.node,
-                    ports.offsetOf(wholeAddress(overlapped)), length >>> 0, lay);
+                    ports.offsetOf(wholeAddress(overlapped)), length >>> 0, put);
                 return typeof (/** @type {any} */ (reading))?.then === 'function'
                     ? /** @type {Promise<number>} */ (reading).then(deliver)
                     : deliver(/** @type {number} */ (reading));
@@ -6116,7 +6119,7 @@ export function createFileFunctions(host){
                 };
                 const reading = files.readInto(file.node,
                     overlappedPosition(guest.u32, layout, pointer), length >>> 0,
-                    (piece, offset)=>guest.setBytes(wholeAddress(buffer) + offset, piece));
+                    guestPut(guest, wholeAddress(buffer)));
                 if (typeof (/** @type {any} */ (reading))?.then !== 'function')
                 {
                     return deliver(/** @type {any} */ (reading));
@@ -6744,7 +6747,7 @@ export function createFileFunctions(host){
                     return fail(ERROR_ACCESS_DENIED, HFILE_ERROR);
                 }
                 const reading = files.readInto(file.node, file.position, count >>> 0,
-                    (piece, offset)=>guest.setBytes(wholeAddress(buffer) + offset, piece));
+                    guestPut(guest, wholeAddress(buffer)));
                 // A bundle-backed volume can answer with a promise. This family
                 // has no overlapped form and no way to say "later", so the
                 // caller is parked exactly as the modern spelling parks it.

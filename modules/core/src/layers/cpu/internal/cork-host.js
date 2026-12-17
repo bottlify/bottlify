@@ -85,6 +85,8 @@ const TSC_LOOK_EVERY = 8;
 
 /** The translator's page flag that closes a page (`PageFlag.INACCESSIBLE`). */
 const PAGE_INACCESSIBLE = 1;
+/** Both states of a watch (cork's WATCH and WRITTEN). */
+const PAGE_WATCHED = 4 | 64;
 /** cork's NO_EXECUTE: a page that reads and runs nothing. */
 const PAGE_NO_EXECUTE = 16;
 /**
@@ -3619,6 +3621,56 @@ export function createCorkHost(config){
         },
         raiseTrap,
 
+        /**
+         * Keep the frames resident until the synchronous writer is done.
+         * A fault, watch or source needing a private copy takes the normal store.
+         * @param {number} at @param {number} length
+         */
+        writablePhysical(at, length){
+            const start = hostAt(at);
+            const end = start + length;
+            if (!runtime.pages || start < closedBelow || end > (mapped ? space : memorySize))
+            {
+                return null;
+            }
+            section?.enter();
+            let lent = false;
+            try
+            {
+                for (let page = pageOf(start); page < Math.ceil(end / 4096); page++)
+                {
+                    if (runtime.pages.get(page) & (PAGE_INACCESSIBLE | PAGE_HELD | PAGE_WATCHED))
+                    {
+                        return null;
+                    }
+                }
+                if (frames)
+                {
+                    for (let frame = frameOf(start); frame < Math.ceil(end / 0x10000); frame++)
+                    {
+                        if (!isBacked(frame) || (ramWords[entryWord(frame)] & FRAME_AWAY)
+                            || frames.sourceOf(frame * 0x10000))
+                        {
+                            return null;
+                        }
+                    }
+                }
+                const bytes = host.contiguousPhysical(at, length);
+                if (!bytes || bytes.length !== length || acrossEngine(placed(start), length))
+                {
+                    return null;
+                }
+                lent = true;
+                return { bytes, close: ()=>section?.leave() };
+            }
+            finally
+            {
+                if (!lent)
+                {
+                    section?.leave();
+                }
+            }
+        },
         /** A direct range or null. No joining, padding or change of ownership.
          * @param {number} at @param {number} length */
         contiguousPhysical: (at, length)=>{

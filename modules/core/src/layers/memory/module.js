@@ -601,6 +601,9 @@ export function createMemoryModule(){
                     }
                 },
                 /** @param {number} address @param {number} length */
+                writable: (address, length)=>
+                    live() ? state.accessors.writable(address, length) : null,
+                /** @param {number} address @param {number} length */
                 contiguous: (address, length)=>
                     live() ? state.accessors.contiguous(address, length) : null,
                 window: (/** @type {number} */ address, /** @type {number} */ length)=>

@@ -40,7 +40,7 @@ import {
 } from './kernel32/environment.js';
 import { createThreadPool } from './kernel32/pool.js';
 import { DEBUG_ATTACH, DEBUG_BREAK, serveCall } from './kernel32/cross-process.js';
-import { VIRTUAL_MEMORY } from './kernel32/process-memory.js';
+import { VIRTUAL_MEMORY, accessibleSpan } from './kernel32/process-memory.js';
 import { CURRENT_PROCESS, createProcessTarget } from './kernel32/process-target.js';
 import { reportedVersion, windowsVersion } from './kernel32/versions.js';
 import { createSystemFunctions, imageBits } from './kernel32/system.js';
@@ -660,12 +660,13 @@ export function createWin32Module(){
             const blocks = blockLayouts(pointerSize);
 
             const memory = host.requireApi('memory');
-            /**
-             * The guest's memory as every handler reads and writes it, in place
-             * and at this process's pointer width (`common/guest.js`).
-             */
+            // VirtualQuery's page protections are available once kernel32 is built.
+            /** @type {import('./kernel32/process-memory.js').PageState} */
+            const pageState = address=>/** @type {any} */ (libraries['KERNEL32.dll'])[
+                PAGE_STATE](address);
             const guest = createGuest(/** @type {import('./common/guest.js').GuestMemory} */ (
-                /** @type {unknown} */ (memory)), pointerSize);
+                /** @type {unknown} */ (memory)), pointerSize,
+            (address, length)=>accessibleSpan(pageState, address, length, 'direct') === length);
             if (config?.run)
             {
                 const bytes = processBytes(config.run);
@@ -4387,11 +4388,7 @@ export function createWin32Module(){
                         systemTimeMs: ()=>kernel.clock.wallClock(),
                         /** @param {number} address */
                         regionAt: address=>memory.find(address) ?? null,
-                        // The pages as VirtualQuery answers them (heap.js), read
-                        // when asked: kernel32's table is still being built.
-                        /** @param {number} address */
-                        pageState: address=>/** @type {any} */ (libraries['KERNEL32.dll'])[
-                            PAGE_STATE](address),
+                        pageState,
                         /** @param {number} bytes */
                         allocate: bytes=>allocator.allocate(bytes),
                         park: ()=>bridge.park(),
@@ -4445,10 +4442,7 @@ export function createWin32Module(){
                         pointerSize,
                         patchMemory: (address, source, length)=>writeThroughProtection(
                             /** @type {any} */ (memory), address, source, length, guest.copy),
-                        // The pages as VirtualQuery answers them (heap.js), read
-                        // when asked: kernel32's table is still being built.
-                        pageState: address=>/** @type {any} */ (libraries['KERNEL32.dll'])[
-                            PAGE_STATE](address),
+                        pageState,
                         startup: ()=>config?.startup ?? null,
                         divergence: config?.divergence,
                         nativePath: nativePathOf,

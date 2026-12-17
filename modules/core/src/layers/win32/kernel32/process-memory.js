@@ -45,8 +45,9 @@ const MEM_COMMIT = 0x1000;
 const PAGE_NOACCESS = 0x01;
 const PAGE_READONLY = 0x02;
 const PAGE_GUARD = 0x100;
-/** PAGE_READWRITE, PAGE_WRITECOPY, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY. */
-const WRITABLE = 0x04 | 0x08 | 0x40 | 0x80;
+/** Only PAGE_READWRITE and PAGE_EXECUTE_READWRITE need no private copy. */
+const DIRECT = 0x04 | 0x40;
+const WRITABLE = DIRECT | 0x08 | 0x80;
 
 /**
  * The native pair on kernel32's table for ntdll, which exports them: each
@@ -65,7 +66,8 @@ export const VIRTUAL_MEMORY = Symbol('virtual memory');
  * pages (`end`: where the run of pages with the same answer stops).
  *
  * @param {PageState} pageState
- * @param {number} address @param {number} length @param {boolean} write
+ * @param {number} address @param {number} length
+ * @param {boolean | 'direct'} write  A direct write cannot take a copy-on-write fault.
  */
 export function accessibleSpan(pageState, address, length, write){
     const end = address + length;
@@ -87,7 +89,8 @@ export function accessibleSpan(pageState, address, length, write){
         const { state, protect, end: runEnd } = answer;
         const base = protect & 0xff;
         if (state !== MEM_COMMIT || (protect & PAGE_GUARD) !== 0 || base === 0
-            || base === PAGE_NOACCESS || write && (protect & WRITABLE) === 0)
+            || base === PAGE_NOACCESS
+            || write && (protect & (write === 'direct' ? DIRECT : WRITABLE)) === 0)
         {
             break;
         }

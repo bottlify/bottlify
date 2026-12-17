@@ -25,6 +25,50 @@ import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { foldName } from '../../../system/text.js';
 
 /**
+ * A file read may borrow one guest range at a time, never across a wait.
+ * @param {import('../common/guest.js').Guest} guest
+ * @param {number | { address: (at: number, length: number) => number | null,
+ *     copy: (bytes: Uint8Array, at: number) => void }} target
+ * @param {(active: boolean) => void} [writing]  Distinguish a guest fault from a device error.
+ * @returns {import('../../filesystem/internal/memory-store.js').Put}
+ */
+export function guestPut(guest, target, writing){
+    /** @type {ReturnType<NonNullable<typeof guest.writable>>} */
+    let loan = null;
+    /** @param {Uint8Array} bytes @param {number} at */
+    const put = (bytes, at)=>{
+        if (typeof target !== 'number')
+        {
+            target.copy(bytes, at);
+        }
+        else if (bytes.length)
+        {
+            writing?.(true);
+            guest.setBytes(target + at, bytes);
+            writing?.(false);
+        }
+    };
+    return Object.assign(put, {
+        /** @param {number} at @param {number} length */
+        into(at, length){
+            writing?.(true);
+            const start = typeof target === 'number' ? target + at : target.address(at, length);
+            loan = start === null ? null : guest.writable?.(start, length) ?? null;
+            writing?.(false);
+            return loan?.bytes ?? null;
+        },
+        /** @param {number} at @param {number} length */
+        adopted(at, length){
+            const taken = loan;
+            loan = null;
+            writing?.(true);
+            taken?.close(length > 0);
+            writing?.(false);
+        },
+    });
+}
+
+/**
  * @typedef {Object} VfsErrorNames
  * @property {string} NOT_FOUND
  * @property {string} PATH_NOT_FOUND
@@ -650,7 +694,7 @@ export function createVolume(fs, fetchBlocks){
      * holds it: no array of the range is made.
      *
      * @param {any} node @param {number} offset @param {number} length
-     * @param {(bytes: Uint8Array, at: number) => void} put
+     * @param {import('../../filesystem/internal/memory-store.js').Put} put
      * @returns {Promise<number>}
      */
     const readIntoInPieces = async(node, offset, length, put)=>{
@@ -661,8 +705,14 @@ export function createVolume(fs, fetchBlocks){
             const wanted = Math.min(FETCHED_PIECE_BYTES, length - from);
             const piece = ()=>{
                 fs.seek(node, offset + from, SeekFrom.BEGIN);
-                return fs.readInto(node, wanted, (/** @type {Uint8Array} */ bytes,
-                    /** @type {number} */ at)=>put(bytes, from + at));
+                /** @type {typeof put} */
+                const part = (bytes, at)=>put(bytes, from + at);
+                if (put.into && put.adopted)
+                {
+                    part.into = (at, size)=>put.into?.(from + at, size) ?? null;
+                    part.adopted = (at, size)=>put.adopted?.(from + at, size);
+                }
+                return fs.readInto(node, wanted, part);
             };
             let count;
             try

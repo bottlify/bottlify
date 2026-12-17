@@ -1402,6 +1402,8 @@ export function createCpuModule(){
                 /** @param {number} address @param {number} length */
                 readPhysical: (address, length)=>started().readPhysical(address, length),
                 /** @param {number} address @param {number} length */
+                writablePhysical: (address, length)=>started().writablePhysical(address, length),
+                /** @param {number} address @param {number} length */
                 contiguousPhysical: (address, length)=>
                     started().contiguousPhysical(address, length),
                 /** @param {number} address @param {number} length */

@@ -786,29 +786,47 @@ async function mountOneBundle(deps){
         name: blockCacheName(id, bundle.fingerprint),
         blockCount: bundle.blockCount });
 
-    // A bottle on this device read at once: a program's read of a stored block
-    // not hot in the cache is read from the file into memory held only for
-    // the read, as Windows reads a file, rather than made a body of the cache.
+    // A stored block on this device needs no second copy in the cache.
     const now = spec.local === true ? spec.fetch?.now : undefined;
     /** @type {import('../layers/filesystem/internal/bundle/source.js').DeviceRead | undefined} */
-    const device = now && ((index, from, to, hand)=>{
+    const device = now && ((index, from, to, put, at)=>{
         const block = bundle.block(index);
         if (block.codec !== Codec.STORED || cache.hot(index))
         {
             return false;
         }
-        const room = cache.passing(to - from);
+        const length = to - from;
+        const offset = block.offset + from;
+        const view = put.adopted && put.into?.(at, length);
+        if (view)
+        {
+            // A short read can throw after changing part of the destination.
+            let written = true;
+            try
+            {
+                written = now(offset, view);
+            }
+            finally
+            {
+                put.adopted?.(at, written ? length : 0);
+            }
+            if (written)
+            {
+                return true;
+            }
+        }
+        const room = cache.passing(length);
         if (room === null)
         {
             return false;
         }
         try
         {
-            if (!now(block.offset + from, room))
+            if (!now(offset, room))
             {
                 return false;
             }
-            hand(room);
+            put(room, at);
             return true;
         }
         finally

@@ -5,7 +5,7 @@
  */
 
 import { writeRecords } from '../../../system/records.js';
-import { ERROR_DISK_FULL, writeAt } from './vfs.js';
+import { ERROR_DISK_FULL, guestPut, writeAt } from './vfs.js';
 import { verifyGuestRange, writeRange } from '../../../system/port.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { sectionBasic, sectionImage, writeImageInformation } from './section-information.js';
@@ -213,8 +213,14 @@ function readImageSection(host, node, size, asked, page){
         parts.push({ offset, range, bytes });
         // The source may already be a window onto the run. Use the same
         // overlap and exact-window semantics as the guest port.
-        const got = host.files.readInto(node, offset, count, (part, at)=>
-            writeRange(bytes, at, part));
+        const got = host.files.readInto(node, offset, count, Object.assign(
+            (/** @type {Uint8Array} */ part, /** @type {number} */ at)=>writeRange(bytes, at, part),
+            {
+                /** @param {number} at @param {number} length */
+                into: (at, length)=>bytes.subarray(at, at + length),
+                // The header belongs to the run, outside the program's page table.
+                adopted: ()=>{},
+            }));
         return settle(got, length=>length === count ? bytes : bytes.subarray(0, length));
     };
     /** @param {Uint8Array} head @returns {SectionResult | Promise<SectionResult>} */
@@ -1221,13 +1227,7 @@ export function createMappingFunctions(host){
                 const writable = (mapping.node ? mapping.writesFile === true : mapping.writable)
                     && ((access >>> 0) & (FILE_MAP_WRITE | FILE_MAP_ALL_ACCESS)) !== 0;
                 const metrics = host.metrics;
-                /** What the view starts as, `at` bytes into it. @param {Uint8Array} bytes @param {number} at */
-                const put = (bytes, at)=>{
-                    if (bytes.length > 0)
-                    {
-                        guest.setBytes(address + at, bytes);
-                    }
-                };
+                const put = guestPut(guest, address);
                 /** @param {number} filled @param {any} [owner] Parked caller of a file read. */
                 const deliver = (filled, owner)=>{
                     /** @type {any} */

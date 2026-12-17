@@ -33,6 +33,8 @@ import { ByteRange } from '../../../system/byte-range.js';
  * What the view is made over: the memory layer's api, or its accessors.
  *
  * @typedef {import('../../../system/port.js').PortMemory & {
+ *     writable?: (address: number, length: number) =>
+ *         { bytes: Uint8Array, close: (written: boolean) => void } | null,
  *     assert?: (address: number, length: number, mode: 'read' | 'write') => void,
  *     scanCString: (address: number, limit?: number) => { index: number },
  *     scanWideString: (address: number, limit?: number) => number }} GuestMemory
@@ -41,6 +43,7 @@ import { ByteRange } from '../../../system/byte-range.js';
 /**
  * @typedef {Object} GuestText
  * @property {import('../../../system/byte-range.js').ByteRun} [run]  The owning process run.
+ * @property {GuestMemory['writable']} [writable]  A synchronous write into guest RAM.
  * @property {GuestMemory['assert']} [assertRange]  The main memory port checks a whole span
  *     before a split write. Raw read/write adapters cannot preflight access.
  * @property {(address: number, wide: boolean, limit?: number) => number} stringByteLength
@@ -92,9 +95,10 @@ const unterminated = e=>/** @type {{ code?: unknown }} */ (e)?.code === 'UNTERMI
 /**
  * @param {GuestMemory} memory
  * @param {4 | 8} [pointerSize]
+ * @param {(address: number, length: number) => boolean} [canWriteDirectly]
  * @returns {Guest}
  */
-export function createGuest(memory, pointerSize = 4){
+export function createGuest(memory, pointerSize = 4, canWriteDirectly){
     const { writeU8, writeBytes } = memory;
     /** @type {GuestText['stringByteLength']} */
     const stringByteLength = (address, wide, limit = wide ? 8192 : 4096)=>{
@@ -161,6 +165,8 @@ export function createGuest(memory, pointerSize = 4){
     /** @type {Guest} */
     const guest = {
         ...port,
+        writable: (address, length)=>canWriteDirectly && !canWriteDirectly(address, length)
+            ? null : memory.writable?.(address, length) ?? null,
         assertRange: memory.assert,
         stringByteLength,
         text,
