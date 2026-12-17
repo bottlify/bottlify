@@ -7,7 +7,7 @@
 import { createPacer } from './pacer.js';
 import { createFrameLatency } from './latency.js';
 import { baseOf, compositionPlan, needsComposing } from './compose.js';
-import { uploadable } from './uploadable.js';
+import { writeTextureFrom } from './uploadable.js';
 
 /**
  * A surface in guest memory, put on the screen -- and the canvas itself.
@@ -1229,7 +1229,7 @@ export function createPresenter(options = {}){
             veil.rects = rects;
             const bytes = new Uint8Array(desktop.width * 4 * desktop.height);
             convert(from, desktop, bytes);
-            queue.writeTexture({ texture: veil.texture }, uploadable(bytes),
+            writeTextureFrom(queue, { texture: veil.texture }, bytes,
                 { bytesPerRow: desktop.width * 4 },
                 { width: desktop.width, height: desktop.height });
             reshow();

@@ -1619,8 +1619,9 @@ export function createUniformArena(floats, hold){
         // A hold starts on a block of the cache: aligned for floats.
         return { held, floats: new Float32Array(held.bytes.buffer, held.bytes.byteOffset, count) };
     };
-    let current = generation(floats);
-    let storage = current.floats;
+    // A clear or a present needs a frame even when no draw can get uniforms.
+    /** @type {ReturnType<typeof generation> | null} */
+    let current = null;
     /** The generations outgrown since the last reset, whose views draws may still read. */
     const outgrown = /** @type {ReturnType<typeof generation>[]} */ ([]);
     let used = 0;
@@ -1643,7 +1644,7 @@ export function createUniformArena(floats, hold){
         /** Every generation let go of: the device went. */
         release(){
             this.reset();
-            current.held.release();
+            current?.held.release();
         },
         /**
          * @param {number} count
@@ -1652,14 +1653,18 @@ export function createUniformArena(floats, hold){
          * @returns {Float32Array}
          */
         take(count, written = false){
-            if (used + count > storage.length)
+            if (!current)
             {
+                current = generation(Math.max(floats, count));
+            }
+            else if (used + count > current.floats.length)
+            {
+                const next = generation(Math.max(current.floats.length * 2, used + count));
                 outgrown.push(current);
-                current = generation(Math.max(storage.length * 2, used + count));
-                storage = current.floats;
+                current = next;
                 used = 0;
             }
-            const block = storage.subarray(used, used + count);
+            const block = current.floats.subarray(used, used + count);
             if (!written)
             {
                 block.fill(0);
@@ -9905,7 +9910,7 @@ export function createRenderer(options){
      * @param {string} topology
      * @returns {PreparedDraw | null}
      */
-    const prepare = (model, stride, topology)=>{
+    const prepareDraw = (model, stride, topology)=>{
         const processing = model.stageProcessing;
         if (processing.program && (processing.vertexShader !== 0 || processing.pixelShader !== 0))
         {
@@ -10099,6 +10104,22 @@ export function createRenderer(options){
         preparedState.uniforms = blockFor(model, preparedState);
         keepBounded(preparedCache, key, preparedState, PREPARED_CACHE_LIMIT);
         return preparedState;
+    };
+
+    /** @type {typeof prepareDraw} */
+    const prepare = (model, stride, topology)=>{
+        try
+        {
+            return prepareDraw(model, stride, topology);
+        }
+        catch (e){
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            failure(e);
+            return null;
+        }
     };
 
     /**

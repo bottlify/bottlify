@@ -26,7 +26,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
+import { createScratches } from '../../cache/scratch.js';
+import { deviceRooms, testHold, testScratch } from '../../cache/testing.fixture.js';
 import {
     D3DBLEND, D3DCLEAR, D3DCMP, D3DFMT, D3DFMT_INDEX, D3DFOG, D3DLIGHTTYPE, D3DLOCK, D3DMCS,
     D3DPOOL, D3DPT, D3DRS, D3DSWAPEFFECT, D3DTA, D3DTADDRESS, D3DTEXF, D3DTOP, D3DTS, D3DTSS,
@@ -94,7 +95,8 @@ const FVF_TEXTURED_QUAD = FVF.XYZRHW | FVF.DIFFUSE | (1 << FVF.TEXCOUNT_SHIFT);
  *           mips?: boolean,
  *           watchWrites?: () => { take: () => number[] },
  *           probeTexture?: string,
- *           divergence?: (api: string, detail: string)=>void,
+ *           holds?: typeof testHold,
+ *           divergence?: (api: string, detail: string, severity?: 'loss')=>void,
  *           skipTexture?: string, compressedTextures?: boolean,
  *           driverRules?: 'legacy' | 'current',
  *           gpu?: Parameters<typeof createFakeDevice>[0] }} [options]
@@ -124,6 +126,7 @@ function harness(options = {}){
     guest.contiguous = options.dumpDraws ? ()=>null : window;
     guest.view = ()=>assert.fail('requested a joined draw window');
     const d3d = createDirect3D8({ ...deviceRooms(), backend,
+        holds: options.holds ?? testHold,
         watchWrites: options.watchWrites,
         guest,
         createSampler: descriptor=>{
@@ -425,6 +428,37 @@ test('a back buffer copied into a system-memory surface is read back first, not 
         texture.texture.release();
         back.surface.release();
     });
+
+test('a refused uniform hold loses only the draw that needed it', async()=>{
+    const full = createScratches(null);
+    const losses = /** @type {string[]} */ ([]);
+    let refuse = true;
+    const h = harness({
+        holds: (name, length)=>refuse ? full.hold(name, length) : testHold(name, length),
+        divergence: (api, detail, severity)=>{
+            if (severity === 'loss')
+            {
+                losses.push(detail);
+            }
+        },
+    });
+    const { device } = h;
+    assert.equal(device.Clear(0, null, D3DCLEAR.TARGET, argb(0, 0, 0), 1, 0), D3D_OK);
+    assert.equal(device.BeginScene(), D3D_OK);
+    assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
+    assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 2,
+        quad([0, 0, 4, 4], argb(255, 0, 0)), 20), D3D_OK);
+    assert.equal(losses.length, 1);
+    assert.match(losses[0], /d3d\/uniforms/);
+    refuse = false;
+    assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 2,
+        quad([1, 1, 3, 3], argb(0, 0, 255)), 20), D3D_OK);
+    assert.equal(device.EndScene(), D3D_OK);
+    await h.present();
+    const surface = rasterise(h, 4, 4);
+    assert.deepEqual(pixelAt(surface, 0, 0), [0, 0, 0, 255]);
+    assert.deepEqual(pixelAt(surface, 1, 1), [255, 0, 0, 255]);
+});
 
 test('byte-exact: a solid fill is that colour in every pixel it covers, blue byte first', async()=>{
     const h = harness();

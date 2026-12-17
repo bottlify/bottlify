@@ -47,7 +47,7 @@ import {
     D3D10_USAGE, D3D11_RESOURCE_MISC, D3D11_TWIN,
     DXGI_ERROR_INVALID_CALL, DXGI_ERROR_SDK_COMPONENT_MISSING, DXGI_ERROR_UNSUPPORTED, DXGI_FORMAT,
     D3D_FEATURE_LEVEL, E_FAIL,
-    E_INVALIDARG, FORMAT_INFO, FORMAT_KIND, IID, S_FALSE, S_OK,
+    E_INVALIDARG, E_OUTOFMEMORY, FORMAT_INFO, FORMAT_KIND, IID, S_FALSE, S_OK,
 } from './constants.js';
 import {
     SHADER_KIND, SYSTEM_VALUE, declaresBufferViews, readDxbc, parseShaderOfKind,
@@ -868,6 +868,34 @@ function createDevice(options = {}){
                 + ' not applied when it is drawn, read or shown');
         }
     };
+
+    /**
+     * A resource without backing cannot be mapped or shared. Drop its device reference too.
+     *
+     * @param {{ resource?: any }} out @param {SubresourceData[] | null} data
+     */
+    const backResource = (out, data)=>{
+        try
+        {
+            renderer.resourceCreated(out.resource, data);
+            return S_OK;
+        }
+        catch (e){
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            // The swap chain owns its buffers at zero public references.
+            if (out.resource.backBufferIndex === undefined)
+            {
+                out.resource.release();
+            }
+            out.resource = null;
+            options.divergence?.('Direct3D 10', `lost a resource: ${e}`, 'loss');
+            return E_OUTOFMEMORY;
+        }
+    };
+
     /**
      * @param {any} desc
      * @param {number} dimension
@@ -923,7 +951,11 @@ function createDevice(options = {}){
             onLastRef: ()=>released(made),
         });
         const made = out.resource;
-        renderer.resourceCreated(out.resource, data);
+        const result = backResource(out, data);
+        if (result !== S_OK)
+        {
+            return result;
+        }
         if (keyed || (resolved.MiscFlags & D3D10_RESOURCE_MISC.SHARED) !== 0)
         {
             made.share = sharing.share(made, renderer.shareBacking(made), { keyed,
@@ -1334,8 +1366,7 @@ function createDevice(options = {}){
                 onLastRef: ()=>renderer.resourceReleased(made),
             });
             const made = out.resource;
-            renderer.resourceCreated(out.resource, data);
-            return S_OK;
+            return backResource(out, data);
         },
 
         /** @param {any} desc @param {any} data @param {{ resource?: any }} out */
@@ -2597,7 +2628,7 @@ function createDevice(options = {}){
                 onLastRef: request.onLastRef,
             });
             /** @type {any} */ (buffer).backBufferIndex = request.index ?? 0;
-            return buffer;
+            return backResource({ resource: buffer }, null) === S_OK ? buffer : null;
         },
     }, {
         // Direct3D 10's device is Direct3D 11's too; one made by Direct3D 11

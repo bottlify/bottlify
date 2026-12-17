@@ -23,9 +23,10 @@ import { runInNewContext } from 'node:vm';
 
 import {
     D3D10_BIND, D3D10_CPU_ACCESS, D3D10_DRIVER_TYPE, D3D10_MAP, D3D10_SDK_VERSION, D3D10_USAGE,
-    D3D_FEATURE_LEVEL, DXGI_FORMAT, S_OK,
+    D3D_FEATURE_LEVEL, DXGI_FORMAT, E_OUTOFMEMORY, IID, S_OK,
 } from './constants.js';
 import { D3D10CreateDevice, D3D11CreateDevice } from './device.js';
+import { defaultSwapChainDesc } from './dxgi.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { createScratches, roomFor } from '../../cache/scratch.js';
@@ -92,8 +93,9 @@ function guestMemory(){
  * @param {'d3d10' | 'd3d11'} api
  * @param {import('./device.js').DeviceOptions['holds']} holds
  * @param {import('./render.js').GuestStorage} [guest]
+ * @param {import('./device.js').DeviceOptions['divergence']} [divergence]
  */
-function deviceOf(api, holds, guest){
+function deviceOf(api, holds, guest, divergence){
     const gpu = createFakeDevice();
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue,
@@ -102,6 +104,7 @@ function deviceOf(api, holds, guest){
         backend,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         createTexture: gpu.device.createTexture,
+        divergence,
         holds: holds ?? deviceRooms().holds,
         ...(guest ? { guest } : {}),
     };
@@ -491,4 +494,60 @@ test('a resource past a segment of the run\'s cache is held there at its length,
     assert.equal(cache.keeper.under('scratch/').bodies, 0);
     cache.idle(1);
     assert.equal(cache.keeper.figures().segmentBytes, 0, 'its segment went with it');
+});
+
+test('refused resource holds lose buffers and textures without returning a partial resource', ()=>{
+    for (const api of /** @type {const} */ (['d3d10', 'd3d11']))
+    {
+        const full = createScratches(null);
+        const losses = /** @type {string[]} */ ([]);
+        const { device } = deviceOf(api, full.hold, undefined, (name, detail, severity)=>{
+            if (severity === 'loss')
+            {
+                losses.push(detail);
+            }
+        });
+        const out = { resource: {} };
+        const staging = { Usage: D3D10_USAGE.STAGING, BindFlags: 0,
+            CPUAccessFlags: D3D10_CPU_ACCESS.READ, MiscFlags: 0 };
+        assert.equal(device.CreateBuffer({ ...staging, ByteWidth: 4096 }, null, out),
+            E_OUTOFMEMORY);
+        assert.equal(out.resource, null);
+        assert.equal(device.CreateTexture2D({ ...staging, Width: 4, Height: 4, MipLevels: 1,
+            ArraySize: 1, Format: DXGI_FORMAT.R8G8B8A8_UNORM,
+            SampleDesc: { Count: 1, Quality: 0 } }, null, out), E_OUTOFMEMORY);
+        assert.equal(out.resource, null);
+        assert.equal(losses.length, 2);
+        assert.ok(losses.every(detail=>detail.includes('d3d10/resource')));
+    }
+});
+
+test('a refused back buffer loses the present and a later GetBuffer can retry', async()=>{
+    const full = createScratches(null);
+    const rooms = deviceRooms();
+    const losses = /** @type {string[]} */ ([]);
+    let refuse = true;
+    const { device } = deviceOf('d3d10', (name, length)=>refuse
+        ? full.hold(name, length) : rooms.holds(name, length), undefined, (api, detail, severity)=>{
+        if (severity === 'loss')
+        {
+            losses.push(detail);
+        }
+    });
+    const desc = defaultSwapChainDesc();
+    desc.outputWindow = 1;
+    desc.bufferDesc.width = 8;
+    desc.bufferDesc.height = 8;
+    const out = /** @type {any} */ ({});
+    assert.equal(device.factory().CreateSwapChain(device, desc, out), S_OK);
+    const { swapChain } = out;
+    assert.equal(await swapChain.Present(0, 0), E_OUTOFMEMORY);
+    assert.equal(swapChain.GetBuffer(0, IID.ID3D10Texture2D, out), E_OUTOFMEMORY);
+    assert.equal(out.buffer, null);
+    assert.equal(losses.length, 2);
+    refuse = false;
+    assert.equal(swapChain.GetBuffer(0, IID.ID3D10Texture2D, out), S_OK);
+    out.buffer.release();
+    swapChain.release();
+    assert.equal(device.release(), 0);
 });

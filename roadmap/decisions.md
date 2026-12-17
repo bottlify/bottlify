@@ -2958,8 +2958,10 @@ In headless Chrome 159 on Apple GPU with cross-origin isolation, both
 `GPUQueue.writeBuffer` and `GPUQueue.writeTexture` accepted a four-byte view at offset four
 of a fixed SharedArrayBuffer and of shared WebAssembly.Memory. Both rejected the same view
 over a growable SharedArrayBuffer or resizable ArrayBuffer, even with an explicit length.
-The queue requires fixed capacity. Keep one reusable staging buffer in `uploadable.js`
-for these two cases. It retains its largest capacity for the lifetime of that module.
+The queue requires fixed capacity. For these two cases, `uploadable.js` reuses one fixed
+1 MiB staging buffer. Each write copies before it returns, so large uploads go in pieces -
+aligned byte ranges for buffers, bands of block rows per texture layer, and whole block
+columns when even one row is too wide.
 The test wrote RGBA bytes 42, 43, 44, 45 to a buffer and a one-pixel rgba8unorm texture.
 Readback through a mapped GPU buffer matched all eight bytes for all four inputs with
 the adapter. Repeat both direct calls and readback before removing the staging buffer.

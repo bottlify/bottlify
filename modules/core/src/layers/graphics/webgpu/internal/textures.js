@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { uploadable } from './uploadable.js';
+import { writeTextureFrom } from './uploadable.js';
 
 /**
  * Texture upload, by the path that survives a paravirtualised driver chain.
@@ -245,8 +245,8 @@ export function createTextureUploader(options){
         const staged = request.staging === undefined ? info.compressed : request.staging;
         if (!staged)
         {
-            options.queue.writeTexture(destination, uploadable(data),
-                { offset: 0, bytesPerRow, rowsPerImage: rows }, size);
+            writeTextureFrom(options.queue, destination, data,
+                { offset: 0, bytesPerRow, rowsPerImage: rows }, size, info);
             if (options.onUpload)
             {
                 options.onUpload({ staged: false, bytes: needed, format: request.format });

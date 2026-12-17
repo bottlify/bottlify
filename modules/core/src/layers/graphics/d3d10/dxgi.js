@@ -43,7 +43,7 @@ import { attachCom } from './com.js';
 import {
     DXGI_ERROR_INVALID_CALL, DXGI_ERROR_NOT_FOUND, DXGI_ERROR_UNSUPPORTED, DXGI_FORMAT,
     DXGI_MODE_SCALING, DXGI_MODE_SCANLINE_ORDER, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT, DXGI_USAGE,
-    E_INVALIDARG, E_NOINTERFACE, IID, S_OK,
+    E_INVALIDARG, E_NOINTERFACE, E_OUTOFMEMORY, IID, S_OK,
 } from './constants.js';
 import {
     DISPLAY_FORMATS, backBufferUsage, highestAccessibleBuffer, swapChainDescResult,
@@ -861,7 +861,10 @@ function createSwapChain(requested, device, factory, services){
                 swapChain.release();
             },
         });
-        buffers.set(index, buffer);
+        if (buffer)
+        {
+            buffers.set(index, buffer);
+        }
         return buffer;
     };
 
@@ -882,6 +885,18 @@ function createSwapChain(requested, device, factory, services){
         parked ??= device.createSwapChainBuffer({ index: -1, width: desc.bufferDesc.width,
             height: desc.bufferDesc.height, format: desc.bufferDesc.format,
             sampleDesc: desc.sampleDesc, usage: desc.bufferUsage, gdiCompatible: false });
+        // A missing buffer must not leave the chain half rotated.
+        if (!parked)
+        {
+            return;
+        }
+        for (let index = 1; index <= last; index++)
+        {
+            if (!bufferFor(index))
+            {
+                return;
+            }
+        }
         device.CopyResource(parked, bufferFor(0));
         for (let index = 0; index < last; index++)
         {
@@ -924,6 +939,11 @@ function createSwapChain(requested, device, factory, services){
                 return DXGI_ERROR_INVALID_CALL;
             }
             const buffer = bufferFor(index);
+            if (!buffer)
+            {
+                out.buffer = null;
+                return E_OUTOFMEMORY;
+            }
             if (!buffer.supports(iid))
             {
                 out.buffer = null;
@@ -951,11 +971,16 @@ function createSwapChain(requested, device, factory, services){
             {
                 return S_OK;
             }
+            const buffer = bufferFor(0);
+            if (!buffer)
+            {
+                return E_OUTOFMEMORY;
+            }
             presentCount++;
             currentBuffer = (currentBuffer + 1) % Math.max(1, desc.bufferCount);
             // Buffer zero is the one a program draws into whatever the swap
             // effect, so it is the one shown.
-            const held = device.frameQueued?.(device.present(bufferFor(0))) ?? null;
+            const held = device.frameQueued?.(device.present(buffer)) ?? null;
             rotate();
             return held ? held.then(()=>S_OK) : S_OK;
         },
