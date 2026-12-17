@@ -21,7 +21,7 @@
 
 import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, lookFor }
     from './executor-channel.js';
-import { openDoorbell, openWords } from '@bottlify/cellar';
+import { openDoorbell, openWords, serveWhileWaiting } from '@bottlify/cellar';
 import { sharedRecords } from './translation-store.js';
 import { answerStoreAsks } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
@@ -99,6 +99,9 @@ const settledOnce = ()=>{
 const FAILED_ONLY = Object.freeze({ only: { executor: ['failed'] } });
 /** An executor may be stopped on a memory access inside a guest critical section. */
 const MEMORY_ONLY = Object.freeze({ only: { executor: ['held', 'fault'] } });
+/** What an executor asks of the process's account alone, no thread of its put on the process. */
+const ACCOUNT_ONLY = Object.freeze({ only: { executor: ['room', 'refused', 'evict', 'restore',
+    'drop', 'warm', 'lost'] } });
 
 /** How a step answers when nothing is run about it. @param {() => void} reply */
 const DIRECT = reply=>reply();
@@ -571,6 +574,15 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             { cause: e });
     }
 
+    // An executor waits for the process's page file while it holds a frame busy (put out,
+    // read back), and a thread of the process may wait for that very frame: every wait of
+    // the process's thread answers what the executor asks of its account.
+    const unserve = serveWhileWaiting(()=>{
+        if (lost === null && !closing && !link.closed())
+        {
+            link.pump(ACCOUNT_ONLY);
+        }
+    }, { bell: bell.memory });
     const loans = translatorSender(link, worker);
     const executor = {
         index,
@@ -807,6 +819,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             if (closed === null)
             {
                 closing = true;
+                unserve();
                 // What waits on the bell for it (`diagnostics`) waits no more.
                 bell.ring();
                 // Ended and said gone in the run's memory: its link closed, its place given

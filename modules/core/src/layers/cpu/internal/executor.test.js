@@ -21,7 +21,7 @@ import { createBell, createRemoteExecutor, openWorker } from './executor.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './unbroken.js';
 import { placeWords } from '../../../system/placed-words.js';
 import * as engine from '../../../../../cork/src/index.js';
-import { openAccount, openWords } from '@bottlify/cellar';
+import { createMemory, openAccount, openWords } from '@bottlify/cellar';
 import { testAccount, testAccountCalls, testRun } from '../testing.fixture.js';
 import { accountLosses } from '../module.js';
 import { testLog } from '../../log/testing.fixture.js';
@@ -1288,3 +1288,88 @@ test('a warm interpreter crosses on attach and refusal falls back to local compi
         }
         host.release();
     });
+
+// A frame another executor is putting out waits for the process's page file across its
+// link: a fault of the process's on that frame waits for it, so the process's wait answers
+// the executor's page requests, or neither ever ends.
+test('a frame another executor is putting out, touched on the process meanwhile, comes back'
+    + ' at once: the process\'s wait answers the executor\'s page file', { timeout: 60_000 },
+async()=>{
+    const SPACE_RAM = 64 << 20;
+    const run = await createMemory({ memory: { hot: SPACE_RAM } });
+    /** @type {Map<string, Uint8Array>} */
+    const out = new Map();
+    const pageFile = {
+        evict: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>{
+            out.set(name, view.slice());
+            return true;
+        },
+        restore: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>{
+            const kept = out.get(name);
+            kept && view.set(kept);
+            return kept !== undefined;
+        },
+        drop: (/** @type {string} */ name)=>out.delete(name),
+    };
+    const config = { ...CONFIG, run, space: 2 ** 31, memorySize: SPACE_RAM, executors: 2,
+        cork: { ...CONFIG.cork, hashSlots: 1 << 16 } };
+    /** @type {string[]} */
+    const lost = [];
+    const process = createCorkHost({ ...config, engine, pageFile,
+        onLoss: (/** @type {string} */ detail)=>lost.push(detail) });
+    const bell = createBell(run);
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run, bell,
+        account: { ...testAccountCalls, pageFile }, host: process, index: 1,
+        engineUrl: ENGINE_URL, config });
+    try
+    {
+        const frame = 0x40000000;
+        assert.equal(process.back(CODE, CODE + 0x10000), true);
+        // mov ecx, 2^31 - 1; L: dec ecx; jnz L; hlt - a slice that lasts its budget.
+        process.writePhysical(CODE, Uint8Array.of(0xb9, ...u32(0x7fffffff), 0x49, 0x75, 0xfd,
+            0xf4));
+        assert.equal(process.back(frame, frame + 0x10000), true);
+        process.writePhysical(frame + 8, Uint8Array.of(0x5a));
+        remote.onBlock(()=>{
+            process.writeReg32('esp', 0x300000);
+            process.writeReg32('eip', CODE);
+        });
+        /** The executor's slice out to its end, answered. */
+        const ended = async()=>{
+            let slice = null;
+            while (!slice)
+            {
+                await settle();
+                slice = remote.step();
+            }
+            return slice;
+        };
+        // Evicted while the executor is in its slice: not quiet, so not written here; the
+        // executor writes it out as its next slice begins, and waits for the process to
+        // answer its page file.
+        remote.start(50_000_000);
+        while ((remote.epoch() & 1) === 0)
+        {
+            await settle();
+        }
+        process.frames().evictNow(frame, 0x10000);
+        assert.equal(remote.epoch() & 1, 1, 'evicted inside the executor\'s slice');
+        await ended();
+        assert.equal(out.size, 0, 'not put out yet');
+        const seen = bell.rung();
+        remote.start(1000);
+        bell.wait(seen, 10_000);
+        const started = performance.now();
+        assert.deepEqual([...process.readPhysical(frame + 8, 1)], [0x5a]);
+        const waited = performance.now() - started;
+        assert.deepEqual(lost, []);
+        assert.ok(waited < 5000, `the frame came back in ${Math.round(waited)} ms`);
+        assert.equal(process.frames().figures().pagesOut, 1, 'it went out on the executor');
+        await ended();
+    }
+    finally
+    {
+        await remote.close();
+        run.close();
+    }
+});
