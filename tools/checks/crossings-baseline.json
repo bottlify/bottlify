@@ -48,25 +48,11 @@
     "reason": "install resume stamp computed once"
    }
   },
-  "core/src/host/graphics-worker.js": {
-   "postMessage": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "the one 'open' message to the graphics worker"
-   }
-  },
   "core/src/host/opfs-trace.js": {
    "JSON.stringify": {
     "count": 1,
     "repeating": 1,
     "reason": "per traced OPFS call (tracing on): error-site label"
-   }
-  },
-  "core/src/host/pool/pool.js": {
-   "postMessage": {
-    "count": 2,
-    "repeating": 1,
-    "reason": "per translate request through a lent port (its answer a WebAssembly.Module, which only a message carries); terminate once"
    }
   },
   "core/src/host/process-worker.js": {
@@ -77,51 +63,24 @@
    }
   },
   "core/src/host/process.worker.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "plainOf: diagnostics/tables snapshot on request"
-   },
-   "JSON.parse": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "plainOf: diagnostics/tables snapshot on request"
-   },
    "postMessage": {
-    "count": 4,
-    "repeating": 3,
-    "reason": "per frame sent, per message through bind senders; close at teardown"
+    "count": 2,
+    "repeating": 0,
+    "reason": "compiled modules, acknowledged WebAssembly.Memory handles or failure without a working link"
    }
   },
   "core/src/host/remote.js": {
    "postMessage": {
     "count": 2,
     "repeating": 0,
-    "reason": "once a run each: start and run, a journal block attached to the keeper (the first with its link)"
+    "reason": "start plus a link end for a dedicated keeper"
    }
   },
   "core/src/host/serve.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "fallback only when structured clone refuses a message"
-   },
-   "JSON.parse": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "fallback only when structured clone refuses a message"
-   },
    "postMessage": {
     "count": 3,
     "repeating": 0,
-    "reason": "once a run each: the answers to start and run (its exit files moved, a Cellar gap), the page's link handed, a journal block; the JSON fallback where a clone refuses a value"
-   }
-  },
-  "core/src/host/speaker.js": {
-   "postMessage": {
-    "count": 3,
-    "repeating": 0,
-    "reason": "once each: a sound table of a process started beside another, given to the worklet and taken back; stop at teardown"
+    "reason": "startup and link handles, a data-only retry for diagnostics and a separate one-shot file volume handoff that must never clone the volume on refusal"
    }
   },
   "core/src/layers/audio/dsound/effects.js": {
@@ -143,13 +102,6 @@
     "count": 2,
     "repeating": 0,
     "reason": "the worker's post (a browser's or node's, one per run), once each: start, cache segments, a translator lent and recalled, diagnostics; the store goes over the executor's link"
-   }
-  },
-  "core/src/layers/cpu/internal/executor.worker.js": {
-   "postMessage": {
-    "count": 2,
-    "repeating": 0,
-    "reason": "per translate request through a lent pool worker's port: a compiled WebAssembly.Module only a message carries; once each: failed, diagnostics, a lend's end"
    }
   },
   "core/src/layers/filesystem/internal/bundle/format.js": {
@@ -268,13 +220,6 @@
     "reason": "one decoder per captureRecords call, outside the record loop"
    }
   },
-  "core/src/layers/graphics/remote/connect.js": {
-   "postMessage": {
-    "count": 6,
-    "repeating": 0,
-    "reason": "once each: the port wrapper a process's way in posts through, the backend's names, where frames are said taken, a root made, the guest's memory grown, frames asked as bytes"
-   }
-  },
   "core/src/layers/graphics/remote/wire.js": {
    "new TextEncoder": {
     "count": 1,
@@ -284,9 +229,9 @@
   },
   "core/src/layers/graphics/remote/worker.js": {
    "postMessage": {
-    "count": 12,
-    "repeating": 0,
-    "reason": "per frame sent, one in flight: a picture is an ImageBitmap, which only a message carries, and frames as bytes or counted go the same way; the rest open, lost, refused, snap, dump, pick, captured"
+    "count": 1,
+    "repeating": 1,
+    "reason": "ImageBitmap ownership transfer to the presentation device"
    }
   },
   "core/src/layers/graphics/vulkan/fixture.js": {
@@ -400,18 +345,6 @@
     "reason": "HLSL compile: constant binding, once per shader compile"
    }
   },
-  "core/src/layers/win32/d3dx9/image-cache.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per D3DX image load: cache entry header encoded"
-   },
-   "JSON.parse": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per D3DX image load: cache header decoded"
-   }
-  },
   "core/src/layers/win32/d3dx9/preprocess.js": {
    "JSON.stringify": {
     "count": 1,
@@ -431,18 +364,6 @@
     "count": 1,
     "repeating": 0,
     "reason": "error message for an unknown DirectX choice at startup"
-   }
-  },
-  "core/src/layers/win32/msi/remote.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per message sent on the MSI remote channel"
-   },
-   "JSON.parse": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per message received on the MSI remote channel"
    }
   },
   "core/src/layers/win32/msi/sql.js": {
@@ -473,13 +394,6 @@
     "reason": "divergence message on a failed CoGetObject"
    }
   },
-  "core/src/process/beside.js": {
-   "postMessage": {
-    "count": 2,
-    "repeating": 0,
-    "reason": "a client's graphics worker connected, forgotten at teardown"
-   }
-  },
   "core/src/process/bundle-mount.js": {
    "JSON.parse": {
     "count": 1,
@@ -504,13 +418,6 @@
     "count": 2,
     "repeating": 0,
     "reason": "journal line for an unimplemented-import event"
-   }
-  },
-  "core/src/process/live-dump.js": {
-   "postMessage": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "debug commands to the graphics worker, each on explicit request"
    }
   },
   "core/src/settings.js": {
@@ -561,6 +468,13 @@
     "count": 6,
     "repeating": 0,
     "reason": "module top level, decoderFor's one per label, cached, and streamDecoder's one per stream (a registry hive loaded)"
+   }
+  },
+  "core/src/system/translator-loans.js": {
+   "postMessage": {
+    "count": 2,
+    "repeating": 1,
+    "reason": "one shared port for pool and executor. Translation transfers a WebAssembly.Module per request, ending a loan posts once"
    }
   },
   "cork/src/cpuid.js": {

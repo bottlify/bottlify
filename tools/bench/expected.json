@@ -117,30 +117,28 @@
     {
      "retired": 9835879,
      "eax": "b7617bd4",
-     "regions": 516,
+     "regions": 514,
      "mechanisms": {
-      "APART_UNPREDICTED": 655094,
-      "CALL_ELSEWHERE": 3141,
-      "CALL_FORMED": 17,
-      "CALL_INDIRECT": 655094,
-      "CALL_LINKED": 649929,
-      "JUMP_LOOP": 649907,
-      "RET_LEFT": 65,
-      "RET_TO_CALL": 649947,
-      "TRANSFER": 4068
+      "APART_UNPREDICTED": 654924,
+      "CALL_ELSEWHERE": 26396,
+      "CALL_INDIRECT": 654924,
+      "CALL_LINKED": 608700,
+      "JUMP_LOOP": 608645,
+      "RET_LEFT": 165,
+      "RET_TO_CALL": 608700,
+      "TRANSFER": 45795
      }
     },
     {
      "retired": 9835879,
      "eax": "b7617bd4",
-     "regions": 516,
+     "regions": 514,
      "mechanisms": {
-      "APART_UNPREDICTED": 655094,
-      "CALL_ELSEWHERE": 653012,
-      "CALL_FORMED": 17,
-      "CALL_INDIRECT": 655094,
-      "RET_LEFT": 650012,
-      "TRANSFER": 1303904
+      "APART_UNPREDICTED": 654924,
+      "CALL_ELSEWHERE": 618240,
+      "CALL_INDIRECT": 654924,
+      "RET_LEFT": 608865,
+      "TRANSFER": 1264213
      }
     }
    ]
@@ -774,37 +772,37 @@
     {
      "retired": 9407599,
      "eax": "999fcee0",
-     "regions": 11,
+     "regions": 10,
      "mechanisms": {
-      "APART_UNPREDICTED": 133911,
-      "CALL_ELSEWHERE": 217,
-      "CALL_FORMED": 17,
-      "CALL_INDIRECT": 133911,
-      "CALL_LINKED": 133680,
-      "CALL_PREDICTED": 479149,
-      "JUMP_LOOP": 209632,
-      "JUMP_OUT": 87,
-      "RET_FORMED": 479149,
-      "RET_LEFT": 34,
-      "RET_TO_CALL": 133680,
-      "TRANSFER": 32
+      "APART_UNPREDICTED": 129264,
+      "CALL_ELSEWHERE": 397,
+      "CALL_INDIRECT": 129259,
+      "CALL_LEFT": 5,
+      "CALL_LINKED": 128850,
+      "CALL_PREDICTED": 483542,
+      "JUMP_LOOP": 209319,
+      "JUMP_OUT": 10,
+      "RET_FORMED": 483527,
+      "RET_LEFT": 115,
+      "RET_TO_CALL": 128850,
+      "TRANSFER": 126
      }
     },
     {
      "retired": 9407599,
      "eax": "999fcee0",
-     "regions": 11,
+     "regions": 10,
      "mechanisms": {
-      "APART_UNPREDICTED": 135319,
-      "CALL_ELSEWHERE": 135315,
-      "CALL_FORMED": 17,
-      "CALL_INDIRECT": 135319,
-      "CALL_PREDICTED": 477741,
-      "JUMP_LOOP": 164531,
-      "JUMP_OUT": 45196,
-      "RET_FORMED": 477741,
-      "RET_LEFT": 135122,
-      "TRANSFER": 270204
+      "APART_UNPREDICTED": 129263,
+      "CALL_ELSEWHERE": 129253,
+      "CALL_INDIRECT": 129258,
+      "CALL_LEFT": 5,
+      "CALL_PREDICTED": 483543,
+      "JUMP_LOOP": 164463,
+      "JUMP_OUT": 177,
+      "RET_FORMED": 483528,
+      "RET_LEFT": 128964,
+      "TRANSFER": 257915
      }
     }
    ]
@@ -1446,39 +1444,35 @@
     {
      "retired": 8264239,
      "eax": "999fcee0",
-     "regions": 11,
+     "regions": 9,
      "mechanisms": {
-      "APART_BYTES": 17,
-      "APART_UNPREDICTED": 137143,
-      "CALL_ELSEWHERE": 297,
-      "CALL_INDIRECT": 137143,
-      "CALL_LINKED": 136871,
-      "CALL_PREDICTED": 475917,
-      "CALL_REL": 17,
-      "JUMP_LOOP": 204606,
-      "JUMP_OUT": 103,
-      "RET_FORMED": 475917,
-      "RET_LEFT": 30,
-      "RET_TO_CALL": 136854,
-      "TRANSFER": 261
+      "APART_UNPREDICTED": 126560,
+      "CALL_ELSEWHERE": 602,
+      "CALL_INDIRECT": 126560,
+      "CALL_LINKED": 125888,
+      "CALL_PREDICTED": 486270,
+      "JUMP_LOOP": 204337,
+      "JUMP_OUT": 12,
+      "RET_FORMED": 486270,
+      "RET_LEFT": 87,
+      "RET_TO_CALL": 125903,
+      "TRANSFER": 763
      }
     },
     {
      "retired": 8264239,
      "eax": "999fcee0",
-     "regions": 11,
+     "regions": 9,
      "mechanisms": {
-      "APART_BYTES": 17,
-      "APART_UNPREDICTED": 137142,
-      "CALL_ELSEWHERE": 137135,
-      "CALL_INDIRECT": 137142,
-      "CALL_PREDICTED": 475918,
-      "CALL_REL": 17,
-      "JUMP_LOOP": 158918,
-      "JUMP_OUT": 45804,
-      "RET_FORMED": 475918,
-      "RET_LEFT": 136883,
-      "TRANSFER": 273975
+      "APART_UNPREDICTED": 126559,
+      "CALL_ELSEWHERE": 126378,
+      "CALL_INDIRECT": 126559,
+      "CALL_PREDICTED": 486271,
+      "JUMP_LOOP": 158922,
+      "JUMP_OUT": 5330,
+      "RET_FORMED": 486271,
+      "RET_LEFT": 125989,
+      "TRANSFER": 252674
      }
     }
    ]

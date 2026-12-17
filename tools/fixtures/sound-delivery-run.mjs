@@ -19,9 +19,10 @@
  * machine woke the audio thread late (SOUND_DEBUG prints it beside the gaps).
  */
 
-import { MessageChannel, Worker, parentPort, workerData } from 'node:worker_threads';
+import { Worker, parentPort, workerData } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
+import { connectSound } from '../../modules/core/src/layers/audio/output/directory.js';
 import { createApp } from '../../modules/core/src/index.js';
 import { RATE, TONE_HZ, directSoundTone, waveOutTone, wasapiTone } from './tone-program.mjs';
 
@@ -54,15 +55,9 @@ function listen(app, seconds){
     // The most the machine woke the audio thread late, in ms: past a block's
     // worth of slack the gaps are the machine's, not the engine's.
     const late = new SharedArrayBuffer(8);
-    const { port1: tables, port2: tablesThere } = new MessageChannel();
-    const unsubscribe = [
-        app.on('sound-table', (/** @type {any} */ event)=>
-            tables.postMessage({ type: 'table', id: event.id, table: event.table })),
-        app.on('sound-table-closed', (/** @type {any} */ event)=>
-            tables.postMessage({ type: 'untable', id: event.id })),
-    ];
+    const device = connectSound(app.soundOutput());
     const worker = new Worker(`
-        const { workerData, receiveMessageOnPort } = require('node:worker_threads');
+        const { workerData } = require('node:worker_threads');
         const vm = require('node:vm');
         let registered = null;
         class AudioWorkletProcessor {
@@ -74,7 +69,7 @@ function listen(app, seconds){
             sampleRate: ${RATE} });
         vm.runInContext(workerData.worklet, context);
         const processor = new registered({
-            processorOptions: { table: workerData.table, channels: 2 } });
+            processorOptions: { output: workerData.output, channels: 2 } });
         const heard = new Float32Array(workerData.heard);
         const stop = new Int32Array(workerData.stop);
         const late = new Float64Array(workerData.late);
@@ -87,16 +82,11 @@ function listen(app, seconds){
             const wait = due - performance.now();
             if (wait > 0) Atomics.wait(nap, 0, 0, wait);
             late[0] = Math.max(late[0], performance.now() - due);
-            for (let message; (message = receiveMessageOnPort(workerData.tables));)
-            {
-                processor.port.onmessage({ data: message.message });
-            }
             const out = [[new Float32Array(block), new Float32Array(block)]];
             processor.process([], out);
             heard.set(out[0][0], at);
         }
-    `, { eval: true, workerData: { table: app.audio.memory()?.table ?? null, heard, stop, late,
-        worklet: WORKLET, tables: tablesThere }, transferList: [tablesThere] });
+    `, { eval: true, workerData: { output: device.output, heard, stop, late, worklet: WORKLET } });
     // Taken now: a run longer than the listening has the worker gone before it is asked to stop.
     const exited = new Promise(resolve=>worker.once('exit', resolve));
     return {
@@ -104,8 +94,7 @@ function listen(app, seconds){
         lateMs: ()=>new Float64Array(late)[0],
         done: ()=>{
             Atomics.store(new Int32Array(stop), 0, 1);
-            unsubscribe.forEach(off=>off?.());
-            tables.close();
+            device.close();
             return exited;
         },
     };

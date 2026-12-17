@@ -8,11 +8,8 @@
  * Fails when core opens a side of a Cellar link other than through `linkSide`
  * (`modules/core/src/system/run-link.js`).
  *
- * A side opened straight by Cellar's `openLink`, `attach` or `joined` sends a value of any
- * length through the ring, and Cellar refuses one past the record the other side gathers:
- * a game's report on the executor's link and on a process's link ended the run, the refusal
- * thrown by a pump that nothing caught. `linkSide` lays such a value in a place of the run's
- * memory and says what a pump meets as a loss. A file of core's source (tests and fixtures
+ * Cellar places long records in the run arena. The core side additionally reports
+ * typed delivery failures without losing unrelated errors. A file (tests and fixtures
  * aside) that calls one of the three opens must use `linkSide`.
  *
  *     node tools/checks/check-run-links.mjs
@@ -56,7 +53,7 @@ if (isMain(import.meta.url))
     for (const file of bare)
     {
         console.error(`${relative(ROOT, file)}: opens a side of a Cellar link without linkSide`
-            + ' (system/run-link.js): a value past what the other side gathers is refused there');
+            + ' (system/run-link.js): missing delivery failure handling');
     }
     if (bare.length > 0)
     {

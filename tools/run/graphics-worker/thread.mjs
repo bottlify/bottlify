@@ -13,7 +13,9 @@
 import { parentPort, workerData } from 'node:worker_threads';
 
 const { root } = workerData;
-const { serveGraphics } = await import(`${root}modules/core/src/layers/graphics/remote/worker.js`);
+const serveGraphics = workerData.linked
+    ? (await import(`${root}modules/core/src/host/graphics-service.js`)).joinGraphics
+    : (await import(`${root}modules/core/src/layers/graphics/remote/worker.js`)).serveGraphics;
 const { createFakeDevice } = await import(
     `${root}modules/core/src/layers/graphics/webgpu/internal/fake-device.js`);
 

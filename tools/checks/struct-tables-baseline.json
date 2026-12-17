@@ -26,7 +26,7 @@
   "layers/win32/kernel32/fibers.js": 1,
   "layers/win32/kernel32/files.js": 1,
   "layers/win32/kernel32/filetime.js": 3,
-  "layers/win32/kernel32/heap.js": 6,
+  "layers/win32/kernel32/heap.js": 2,
   "layers/win32/kernel32/pool.js": 1,
   "layers/win32/kernel32/seh.js": 2,
   "layers/win32/kernel32/seh64.js": 3,

@@ -206,6 +206,7 @@ export async function layerAt(base){
             currentThread: ()=>thread,
             processors: ()=>1,
             exitThread: ()=>{},
+            onThreadEnd: ()=>{},
             setEvent: ()=>{},
             onTimeout: ()=>{},
         }),

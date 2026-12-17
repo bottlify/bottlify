@@ -7,18 +7,6 @@
     "reason": "a throwaway allocation that makes the collector run; holds no data, the owner decides whether it stays: task 8"
    }
   },
-  "modules/core/src/layers/graphics/remote/ring.js": {
-   "new ArrayBuffer(n)": {
-    "count": 1,
-    "reason": "the reader's copy of a multi-part record, as long as the record: task 7"
-   }
-  },
-  "modules/core/src/layers/graphics/remote/wire.js": {
-   "new ArrayBuffer(n)": {
-    "count": 1,
-    "reason": "the wire encoder's growing batch buffer, 64 KiB doubled: task 7"
-   }
-  },
   "modules/core/src/layers/graphics/webgpu/internal/fake-device.js": {
    "ownedBuffer()": {
     "count": 3,
@@ -28,7 +16,7 @@
   "modules/core/src/layers/graphics/webgpu/internal/uploadable.js": {
    "ownedBuffer()": {
     "count": 1,
-    "reason": "the one staging buffer a GPU queue is handed bytes of shared memory through (it takes no view of shared or resizable memory): the former new ArrayBuffer, named"
+    "reason": "one reusable queue staging buffer for resizable ArrayBuffer or growable SharedArrayBuffer only. Fixed shared views pass directly (A299)"
    }
   }
  }

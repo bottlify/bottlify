@@ -400,6 +400,7 @@ async function build(){
             processors: ()=>1,
             // What the layer's assembly itself asks for.
             exitThread: ()=>{},
+            onThreadEnd: ()=>{},
             setEvent: ()=>{},
             onTimeout: ()=>{},
         }),

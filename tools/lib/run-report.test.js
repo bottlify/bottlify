@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeBuffers, describeProcesses, describeRunCache } from './run-report.mjs';
+import { describeBuffers, describeLinks, describeProcesses, describeRunCache }
+    from './run-report.mjs';
 
 const MIB = 1024 * 1024;
 
@@ -95,4 +96,18 @@ test('describeBuffers: the sum, then the buffers by owner and site, counted, lar
         'buffers listed: 3, 0.2 MiB, unnamed 0.2 MiB',
         '       0.2 MiB      3 x  graphics worker  graphics: unnamed  at copy (y.js:3:4)',
     ]);
+});
+
+test('link calls count promises separately on each side and require a frame denominator', ()=>{
+    const result = { presents: 4, layers: [{ name: 'page-link', metrics: { calls: 5 } }],
+        graphics: { linkToWorker: { calls: 5, promiseCalls: 0 } },
+        executors: { remotes: [{ index: 2, said: { calls: 9, promiseCalls: 2 },
+            spent: { waits: { calls: 23, promiseCalls: 9 } } }] } };
+    const lines = describeLinks(result);
+    assert.match(lines[0], /5 value calls, not measured with promises, not measured per/);
+    assert.match(lines[1], /0 with promises, 0.00 per/);
+    assert.match(lines[2], /to executor 2: 9 value calls, 2 with promises, 0.50 per/);
+    assert.match(lines[3], /from executor 2: 23 value calls, 9 with promises, 2.25 per/);
+    assert.ok(describeLinks({ ...result, presents: 0 }).every(s=>s.includes('not measured per')));
+    assert.deepEqual(describeLinks({}), ['link calls: not measured']);
 });

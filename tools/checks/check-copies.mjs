@@ -12,7 +12,7 @@
  * - `read handed`: a guest block read into a new array (`readBytes`,
  *   `readMemory`, `snapshot` with no array to read into) and handed straight
  *   to another call - which, where it only reads them before the guest runs
- *   again, takes the port's view in place (`view`, `window`).
+ *   again, borrows a contiguous run or reads the frames with foldBytes.
  * - `read kept`: such a read kept in an object, a map or a field: the
  *   resource is then held twice, in guest memory and in a host buffer.
  * - `read indexed`: one value read out of such a read (`readMemory(at, 2)[0]`),
@@ -22,6 +22,9 @@
  * - `copy posted`: a typed array duplicated (`.slice(`, `structuredClone(`,
  *   `.from(`) inside the arguments of a `postMessage`, `post`, `writeBuffer`
  *   or `writeTexture`, which copy what they are handed already.
+ *
+ * The read uses count tracks calls through local functions. This separate
+ * metric overlaps the underlying allocation sites listed above.
  *
  * It reads code, not runs it: a site it counts may be a copy that has to be
  * (the guest writes the block before the reader is done with it). Such a
@@ -43,6 +46,7 @@ import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../lib/common.mjs';
+import { fileReadUses } from './returned-reads.mjs';
 import { blank, compare } from './check-guest-access.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -196,7 +200,15 @@ export function scan(root = SOURCE){
     const files = {};
     for (const path of sources(root).sort())
     {
-        const found = occurrences(readFileSync(path, 'utf8'));
+        const text = readFileSync(path, 'utf8');
+        const found = occurrences(text);
+        if (/\b(readBytes|readMemory|snapshot)\b/.test(text))
+        {
+            for (const count of fileReadUses(text).values())
+            {
+                found['read uses'] = (found['read uses'] ?? 0) + count;
+            }
+        }
         if (Object.keys(found).length > 0)
         {
             files[relative(root, path).split('\\').join('/')] = Object.fromEntries(

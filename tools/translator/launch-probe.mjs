@@ -153,8 +153,6 @@ function parse(argv){
         cats: options(argv, '--cat'),
         // Executors of the program's process, so one title compares on one and
         // on several (`createApp`'s `cpu.cores`).
-        // The whole memory from the start (`cpu.grow` false) rather than one that grows.
-        fixedMemory: argv.includes('--no-grow'),
         executors: number(argv, '--executors', mode.cores),
         // Guest RAM in megabytes, as the launcher's setting gives it.
         memory: argv.includes('--memory') ? number(argv, '--memory', 0) : undefined,
@@ -523,7 +521,7 @@ function lastLines(path, count){
 async function main(){
     const { id, turns, map, grep, calls, heap, profile, log, logLast, watch, peek, dump, which,
         corkConfig, series, raster, draw, corkOut, concurrency, seconds, commandLine, executors,
-        cats, memory, fixedMemory, mode, translationStore, cpuProfile, steam, steamSession, files }
+        cats, memory, mode, translationStore, cpuProfile, steam, steamSession, files }
         = parse(process.argv.slice(2));
     if (!id)
     {
@@ -613,8 +611,7 @@ async function main(){
             ...store === null ? {} : { store },
             ...corkConfig } },
         heapSize: heap,
-        ...executors || fixedMemory ? { cpu: { ...executors ? { cores: executors } : {},
-            ...fixedMemory ? { grow: false } : {} } } : {},
+        ...executors ? { cpu: { cores: executors } } : {},
         ...memory ? { memorySize: memory * 1024 * 1024 } : {},
         ...concurrency ? { concurrency } : {},
         ...(raster && draw ? {} : { graphics: { ...raster ? {} : { raster: false },

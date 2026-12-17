@@ -52,6 +52,7 @@ import { pathToFileURL } from 'node:url';
 import { Session } from 'node:inspector/promises';
 import { CAPTURE, captureRecords } from '../../modules/core/src/layers/graphics/remote/capture.js';
 import { FNV_OFFSET, FNV_PRIME } from '../../modules/core/src/system/hash.js';
+import { IN_PLACE, createMemory } from '@bottlify/cellar';
 import { openRunCache } from '../../modules/core/src/process/run-cache.js';
 import { cacheSpace } from '../../modules/core/src/layers/cache/module.js';
 
@@ -79,9 +80,8 @@ const digestOut = flag('--digest', '');
 const graphics = `${root}modules/core/src/layers/graphics/`;
 const { serveGraphics } = await import(`${graphics}remote/worker.js`);
 const { createFakeDevice } = await import(`${graphics}webgpu/internal/fake-device.js`);
-const { LEND, LEND_SLOTS, createLendingBuffers } = await import(`${graphics}remote/lending.js`);
-const { CALLS_BYTES, KIND, REPLIES_BYTES, createRingMemory, openRingIn, openRingOut } =
-    await import(`${graphics}remote/ring.js`);
+const { createWriteStamps } = await import(`${graphics}remote/write-stamps.js`);
+const { KIND, openRingIn, openRingOut, placeRings } = await import(`${graphics}remote/ring.js`);
 const { createReader } = await import(`${graphics}remote/wire.js`);
 
 /**
@@ -214,6 +214,50 @@ const createDigest = ()=>{
     };
 };
 
+/**
+ * Captures carry lend numbers and ranges but no guest bytes. A replay
+ * reads zeros for every range, growing a reusable window on demand.
+ * Older windows remain readable until the root's last batch is done.
+ *
+ * @param {import('@bottlify/cellar').MemoryHandle} run
+ */
+function replayBorrower(run){
+    const stamps = createWriteStamps(run);
+    /** @type {number[]} */
+    const places = [];
+    let zeros = new Uint8Array(run.memory.buffer, 0, 0);
+    /** @param {number} address @param {number} length */
+    const placed = (address, length)=>{
+        if (length > zeros.length)
+        {
+            const size = Math.max(length, zeros.length * 2, 65536);
+            const at = run.place(size);
+            places.push(at);
+            zeros = new Uint8Array(run.memory.buffer, at, size);
+        }
+        return 0;
+    };
+    return {
+        stamps, placed, memory: ()=>zeros,
+        lends: {
+            expect: ()=>true, begin: ()=>IN_PLACE, over: ()=>0,
+            finish(){}, release(){}, done(){},
+            /** @param {number} at @param {number} length */
+            viewOf: (at, length)=>zeros.subarray(at, at + length),
+            /** @param {number} at @param {number} length @param {Uint8Array} out
+             * @param {number} offset */
+            readInto: (at, length, out, offset)=>out.fill(0, offset, offset + length),
+        },
+        close(){
+            stamps.close();
+            for (const at of places)
+            {
+                run.give(at);
+            }
+        },
+    };
+}
+
 /** @param {boolean} profiled */
 const play = async profiled=>{
     const gpu = createFakeDevice({ quiet: digestOut === '' });
@@ -233,8 +277,22 @@ const play = async profiled=>{
     // A run's cache of this thread's, where the roots and the backend hold
     // their memory as a run's graphics worker holds it in the run's.
     const run = await openRunCache();
+    const machine = await createMemory({ memory: { hot: 256 << 20 } });
+    /**
+     * Each root's rings: its calls, which the capture's batches are put in, and
+     * what its played side says, read after each.
+     *
+     * @type {Map<number, { calls: any, replies: any, places: number[] }>}
+     */
+    const roots = new Map();
     const served = serveGraphics(scope, {
-        driven: true,
+        run: Promise.resolve(machine),
+        driven: { borrow: ()=>replayBorrower(machine), drain(){
+            for (const ends of roots.values())
+            {
+                ends.replies.drain();
+            }
+        } },
         hold: cacheSpace(run.reader, 'rooms').hold,
         gpu: { requestAdapter: async()=>({ features: new Set(), info: { vendor: 'fake' },
             requestDevice: async()=>gpu.device }) },
@@ -242,24 +300,17 @@ const play = async profiled=>{
             Object.assign(gpu.canvas, { width, height,
                 transferToImageBitmap: ()=>({ width, height, close: ()=>{} }) }),
     });
-    scope.onmessage({ data: { type: 'open', frames: 'count' } });
+    if (served.open)
+    {
+        await served.open({ frames: 'count' });
+        scope.onmessage = ({ data })=>served.root(data);
+    }
+    else
+    {
+        // A checkout selected with --root can predate the link protocol.
+        scope.onmessage({ data: { type: 'open', frames: 'count' } });
+    }
     await settle();
-    /**
-     * Each root's rings: its calls, which the capture's batches are put in, and
-     * what its played side says, read after each.
-     *
-     * @type {Map<number, { calls: any, replies: any }>}
-     */
-    const roots = new Map();
-    const said = createReader({ ref: ()=>undefined, service: ()=>undefined, owned: true });
-    /**
-     * A lending root's slots: what the run lent it was read in place, not
-     * captured, so each batch finds every slot lent and reads its bytes out
-     * of a memory of zeros the size of the run's.
-     *
-     * @type {Map<number, Int32Array>}
-     */
-    const lent = new Map();
     let measuring = all;
     /**
      * The device's diagnostics the run asked for while measuring: the first
@@ -279,8 +330,10 @@ const play = async profiled=>{
     {
         if (record.kind === CAPTURE.ROOT)
         {
-            const rings = { calls: createRingMemory(CALLS_BYTES),
-                replies: createRingMemory(REPLIES_BYTES) };
+            const { places, ...rings } = placeRings(machine);
+            // Both sides run on this thread. A full ring serves its peer synchronously.
+            rings.replies.roomBell = rings.replies.bell;
+            const said = createReader({ ref: ()=>undefined, service: ()=>undefined, owned: true });
             // What the played side answers goes nowhere: the capture is what
             // the program did with the answers it had. Its diagnostics are
             // kept, for `--uploads`.
@@ -304,43 +357,34 @@ const play = async profiled=>{
                         frames: frames.length };
                 }
             };
-            const replies = openRingIn(rings.replies, hear);
+            const replies = openRingIn(rings.replies, hear, machine);
             const made = record.json;
-            const lending = made.lending && made.memory > 0 ? createLendingBuffers() : null;
-            if (lending)
-            {
-                lent.set(record.root, new Int32Array(lending.slots));
-            }
             const open = served.roots();
             scope.onmessage({ data: { type: 'root', id: record.root, api: made.api,
-                options: made.options ?? {}, rings, lending, source: made.source,
-                memory: lending ? new Uint8Array(new SharedArrayBuffer(made.memory)) : null } });
+                options: made.options ?? {}, rings, source: made.source } });
             while (served.roots() === open)
             {
                 await settle(1);
+                replies.drain();
+                if (replies.closed())
+                {
+                    throw new Error(`capture root ${record.root} failed to open`);
+                }
             }
-            roots.set(record.root, { calls: openRingOut(rings.calls), replies });
+            const calls = openRingOut(rings.calls, { identity: machine.identity,
+                whileFull: ()=>served.take() });
+            roots.set(record.root, { calls, replies, places });
         }
         else if (record.kind === CAPTURE.CALLS)
         {
             const ends = /** @type {{ calls: any, replies: any }} */ (roots.get(record.root));
-            const states = lent.get(record.root);
-            if (states)
-            {
-                for (let slot = 0; slot < LEND_SLOTS; slot++)
-                {
-                    states[slot * 2] = LEND.LENT;
-                }
-            }
             const began = performance.now();
             ends.calls.put(KIND.BATCH, new Uint8Array(record.buffer), 0);
             served.take();
-            // A batch longer than the ring holds goes in parts as the played
-            // side makes room.
-            while (ends.calls.waiting() > 0)
+            const pending = served.pending();
+            if (pending)
             {
-                await settle(1);
-                served.take();
+                await pending;
             }
             ends.replies.drain();
             batches++;
@@ -371,9 +415,16 @@ const play = async profiled=>{
         }
         else if (record.kind === CAPTURE.CLOSE)
         {
-            roots.get(record.root)?.calls.close();
-            served.take();
-            roots.delete(record.root);
+            const ends = roots.get(record.root);
+            if (ends)
+            {
+                ends.replies.drain();
+                ends.replies.close();
+                ends.calls.close();
+                served.take();
+                ends.places.forEach(at=>machine.give(at));
+                roots.delete(record.root);
+            }
         }
         else if (record.kind === CAPTURE.MARK)
         {
@@ -423,9 +474,13 @@ const play = async profiled=>{
     for (const ends of roots.values())
     {
         ends.replies.drain();
+        ends.replies.close();
         ends.calls.close();
     }
     served.take();
+    served.close();
+    run.close();
+    machine.close();
     return { frames, told, digests };
 };
 

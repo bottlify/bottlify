@@ -16,7 +16,8 @@
  * With `allocations` (`game.mjs --allocations`) every buffer made is counted
  * too, wherever its bytes come from: an ArrayBuffer or a typed array of its
  * own memory, a slice, `from`/`of`, a text encoded, a body read whole
- * (`arrayBuffer()`) - each as `made <how>` under the line that made it.
+ * (`arrayBuffer()`), a stream chunk. The sampled peak counts the distinct
+ * stores seen on delivery, still attached and not collected at each sample.
  */
 
 /**
@@ -32,6 +33,20 @@ const probe = allocations=>`(()=>{
     const made = ${allocations ? 'true' : 'false'};
     Error.stackTraceLimit = Math.max(Error.stackTraceLimit, 8);
     const sites = new Map();
+    const origins = new WeakMap();
+    const platform = { count: 0, bytes: 0, largest: 0, sampledPeak: 0 };
+    const pending = new Set();
+    const sample = ()=>{
+        let bytes = 0;
+        for (const ref of pending) {
+            const size = ref.deref()?.byteLength;
+            if (size) bytes += size;
+            else pending.delete(ref);
+        }
+        platform.sampledPeak = Math.max(platform.sampledPeak, bytes);
+        return platform;
+    };
+    const seen = new WeakSet();
     const shared = buffer=>buffer instanceof Shared();
     // The copying line and the two that called it: the probe's own frames are this
     // script's, which has no URL.
@@ -41,21 +56,26 @@ const probe = allocations=>`(()=>{
             .map(line=>line.trim().replace(/^at /, ''));
         return lines.length === 0 ? 'unknown' : lines.slice(0, 3).join(' <- ');
     };
-    const note = (kind, bytes)=>{
+    const note = (kind, bytes, buffer, at)=>{
+        if (made && buffer && origins.has(buffer) && kind.startsWith('made ')) return;
         // A small buffer made is counted by its kind alone: a stack taken for
         // each of them slowed a run tenfold.
         const key = made && bytes < 1024 && kind.startsWith('made ')
-            ? kind + ' (under 1 KiB, each site together)' : kind + ' ' + caller();
+            ? kind + ' (under 1 KiB, each site together)' : kind + ' ' + (at ?? caller());
+        if (made && buffer && !origins.has(buffer)) origins.set(buffer, key);
         const one = sites.get(key);
-        if (one) { one.count++; one.bytes += bytes; }
-        else sites.set(key, { count: 1, bytes });
+        if (one) {
+            one.count++;
+            one.bytes += bytes;
+            one.largest = Math.max(one.largest, bytes);
+        } else sites.set(key, { count: 1, bytes, largest: bytes });
     };
     const typed = Object.getPrototypeOf(Uint8Array);
     const slice = typed.prototype.slice;
     typed.prototype.slice = function copyProbeSlice(...args){
         const out = slice.apply(this, args);
-        if (shared(this.buffer)) note('slice', out.byteLength);
-        else if (made) note('made slice', out.byteLength);
+        if (shared(this.buffer)) note('slice', out.byteLength, out.buffer);
+        else if (made) note('made slice', out.byteLength, out.buffer);
         return out;
     };
     const set = typed.prototype.set;
@@ -71,7 +91,7 @@ const probe = allocations=>`(()=>{
     typed.from = function copyProbeFrom(source, ...rest){
         if (ArrayBuffer.isView(source) && shared(source.buffer)) note('from', source.byteLength);
         const out = from.call(this, source, ...rest);
-        if (made) note('made from', out.byteLength);
+        if (made) note('made from', out.byteLength, out.buffer);
         return out;
     };
     if (made)
@@ -79,46 +99,56 @@ const probe = allocations=>`(()=>{
         const of = typed.of;
         typed.of = function copyProbeOf(...items){
             const out = of.apply(this, items);
-            note('made of', out.byteLength);
+            note('made of', out.byteLength, out.buffer);
             return out;
         };
         const bufferSlice = ArrayBuffer.prototype.slice;
         ArrayBuffer.prototype.slice = function copyProbeArrayBufferSlice(...args){
             const out = bufferSlice.apply(this, args);
-            note('made buffer-slice', out.byteLength);
+            note('made buffer-slice', out.byteLength, out);
             return out;
         };
         globalThis.ArrayBuffer = new Proxy(ArrayBuffer, {
             construct(target, args, newTarget){
                 const out = Reflect.construct(target, args, newTarget);
-                note('made ArrayBuffer', out.byteLength);
+                note('made ArrayBuffer', out.byteLength, out);
                 return out;
             },
         });
         const encode = TextEncoder.prototype.encode;
         TextEncoder.prototype.encode = function copyProbeEncode(...args){
             const out = encode.apply(this, args);
-            note('made encode', out.byteLength);
+            note('made encode', out.byteLength, out.buffer);
             return out;
         };
-        // Read whole by the platform: the bytes land in a buffer of its making.
-        for (const owner of [globalThis.Response, globalThis.Blob, globalThis.Request])
-        {
-            const read = owner?.prototype?.arrayBuffer;
-            if (typeof read === 'function')
-            {
-                owner.prototype.arrayBuffer = function copyProbeArrayBuffer(...args){
-                    const at = caller();
-                    return read.apply(this, args).then(out=>{
-                        const key = 'made arrayBuffer() ' + at;
-                        const one = sites.get(key);
-                        if (one) { one.count++; one.bytes += out.byteLength; }
-                        else sites.set(key, { count: 1, bytes: out.byteLength });
-                        return out;
-                    });
-                };
-            }
+        // Stream readers can deliver several views of a single backing store.
+        // Count its capacity once, without retaining it or treating a BYOB read as new.
+        const watch = (owner, method, chunk)=>{
+            const read = owner?.prototype?.[method];
+            if (typeof read !== 'function') return;
+            owner.prototype[method] = function copyProbeRead(...args){
+                const at = caller();
+                return read.apply(this, args).then(out=>{
+                    const value = chunk ? out?.value : out;
+                    const buffer = ArrayBuffer.isView(value) ? value.buffer : value;
+                    if (buffer instanceof ArrayBuffer && !seen.has(buffer)) {
+                        seen.add(buffer);
+                        const bytes = buffer.byteLength;
+                        pending.add(new WeakRef(buffer));
+                        platform.count++;
+                        platform.bytes += bytes;
+                        platform.largest = Math.max(platform.largest, bytes);
+                        note('made ' + owner.name + '.' + method, bytes, buffer, at);
+                    }
+                    return out;
+                });
+            };
+        };
+        for (const owner of [globalThis.Response, globalThis.Blob, globalThis.Request]) {
+            watch(owner, 'arrayBuffer', false);
+            watch(owner, 'bytes', false);
         }
+        watch(globalThis.ReadableStreamDefaultReader, 'read', true);
     }
     const sharedSlice = Shared().prototype.slice;
     Shared().prototype.slice = function copyProbeBufferSlice(...args){
@@ -141,18 +171,21 @@ const probe = allocations=>`(()=>{
                 // Memory of its own: not a view over a buffer it was given.
                 if (made && !(source instanceof ArrayBuffer || source instanceof Shared()))
                 {
-                    note('made ' + name, out.byteLength);
+                    note('made ' + name, out.byteLength, out.buffer);
                 }
                 return out;
             },
         });
     }
-    globalThis.__bottlifyCopies = { sites, since: performance.now() };
+    const timer = made ? setInterval(sample, 500) : null;
+    globalThis.__bottlifyCopies = { sites, origins, sample, timer, since: performance.now() };
 })()`;
 
 /**
  * @typedef {{ worker: string, seconds: number,
- *     sites: { kind: string, at: string, count: number, bytes: number }[] }} WorkerCopies
+ *     platform?: { count: number, bytes: number, largest: number, sampledPeak: number },
+ *     sites: { kind: string, at: string, count: number, bytes: number,
+ *     largest?: number }[] }} WorkerCopies
  */
 
 /**
@@ -161,7 +194,7 @@ const probe = allocations=>`(()=>{
  *
  * @param {import('./cdp.mjs').CdpEndpoint} cdp @param {string} pageSessionId
  * @param {{ allocations?: boolean }} [options]  `allocations`: every buffer made, too
- * @returns {Promise<{ collect: () => Promise<WorkerCopies[]> }>}
+ * @returns {Promise<{ collect: () => Promise<WorkerCopies[]>, walk: () => Promise<any[]> }>}
  */
 export async function watchCopies(cdp, pageSessionId, { allocations = false } = {}){
     const PROBE = probe(allocations);
@@ -238,12 +271,15 @@ export async function watchCopies(cdp, pageSessionId, { allocations = false } = 
     await cdp.send('Runtime.evaluate', { expression: PROBE }, pageSessionId);
     workers.set(pageSessionId, 'page');
     const read = `JSON.stringify(globalThis.__bottlifyCopies ? { seconds: (performance.now()
-        - globalThis.__bottlifyCopies.since) / 1000, sites: [...globalThis.__bottlifyCopies.sites] }
+        - globalThis.__bottlifyCopies.since) / 1000, sites: [...globalThis.__bottlifyCopies.sites],
+        platform: globalThis.__bottlifyCopies.sample() }
         : null)`;
-    const readAll = async()=>{
+    const readAll = async(final = false)=>{
         for (const [session, url] of workers)
         {
-            const answer = await cdp.send('Runtime.evaluate', { expression: read,
+            const expression = final
+                ? `clearInterval(globalThis.__bottlifyCopies?.timer); ${read}` : read;
+            const answer = await cdp.send('Runtime.evaluate', { expression,
                 returnByValue: true }, session).catch(()=>null);
             const value = answer?.result?.value ? JSON.parse(answer.result.value) : null;
             if (answer?.result?.value === 'null' && !last.has(session))
@@ -255,7 +291,7 @@ export async function watchCopies(cdp, pageSessionId, { allocations = false } = 
                 unprobed.delete(session);
                 const named = `${url.split('/').pop() ?? url} (${session.slice(0, 6)})`;
                 last.set(session, { worker: named,
-                    seconds: value.seconds,
+                    seconds: value.seconds, platform: allocations ? value.platform : undefined,
                     sites: value.sites.map((/** @type {[string, { count: number, bytes: number }]} */
                         [key, one])=>{
                         // `made <how>` is two words, a copy's kind one.
@@ -272,9 +308,24 @@ export async function watchCopies(cdp, pageSessionId, { allocations = false } = 
     }, 10_000);
     timer.unref?.();
     return {
+        async walk(){
+            const rows = [];
+            for (const [session, url] of [...workers])
+            {
+                const worker = `${url.split('/').pop()} (${session.slice(0, 6)})`;
+                try
+                {
+                    rows.push({ worker, ...await walkBuffers(cdp, session) });
+                }
+                catch (e){
+                    rows.push({ worker, unavailable: String(e) });
+                }
+            }
+            return rows;
+        },
         collect: async()=>{
             clearInterval(timer);
-            await readAll();
+            await readAll(true);
             return [...[...last.values()].filter(one=>one.sites.length > 0),
                 ...[...unprobed.values()].map(why=>({ worker: why, seconds: 0, sites: [],
                     unprobed: true }))];
@@ -301,11 +352,82 @@ export function copyLines(copies, top = 25){
         lines.push(`${one.worker}: ${count} copies and buffers made,`
             + ` ${(bytes / 1048576).toFixed(1)} MB in ${one.seconds.toFixed(0)} s,`
             + ` ${one.sites.length} sites`);
+        if (one.platform)
+        {
+            const { bytes: total, largest, count: delivered, sampledPeak } = one.platform;
+            lines.push(`  platform delivered ${delivered} buffers, ${total} bytes,`
+                + ` largest ${largest}, sampled peak ${sampledPeak}`);
+        }
         for (const site of [...one.sites].sort((a, b)=>b.bytes - a.bytes).slice(0, top))
         {
             lines.push(`  ${(site.bytes / 1048576).toFixed(2).padStart(9)} MB`
-                + ` ${String(site.count).padStart(8)} x  ${site.kind.padEnd(24)} ${site.at}`);
+                + ` ${String(site.count).padStart(8)} x  ${site.kind.padEnd(24)} ${site.at}`
+                + (site.largest === undefined ? '' : ` (largest ${site.largest})`));
         }
     }
     return lines;
+}
+
+/**
+ * Counts ordinary ArrayBuffers still reachable in one realm, including the ones
+ * the platform allocated behind the probe. Do not sum shared stores over realms.
+ * The object group lasts only for the walk. No bytes leave the target realm.
+ *
+ * @param {import('./cdp.mjs').CdpEndpoint} cdp @param {string} session
+ */
+async function walkBuffers(cdp, session){
+    const objectGroup = 'bottlify-heap-walk';
+    const usage = async()=>(await cdp.send('Runtime.getHeapUsage', {}, session)
+        .catch(()=>null))?.backingStorageSize ?? null;
+    const before = await usage();
+    try
+    {
+        const prototype = await cdp.send('Runtime.evaluate',
+            { expression: 'ArrayBuffer.prototype', objectGroup }, session);
+        const prototypeObjectId = prototype.result?.objectId;
+        if (!prototypeObjectId)
+        {
+            throw new Error('ArrayBuffer prototype unavailable');
+        }
+        const found = await cdp.send('Runtime.queryObjects', { prototypeObjectId, objectGroup },
+            session, 120000);
+        if (!found.objects?.objectId)
+        {
+            throw new Error('ArrayBuffer walk unavailable');
+        }
+        const answer = await cdp.send('Runtime.callFunctionOn', {
+            objectId: found.objects.objectId, returnByValue: true,
+            functionDeclaration: `function(){
+                const origins = globalThis.__bottlifyCopies?.origins;
+                const sizes = new Map();
+                const length = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,
+                    'byteLength').get;
+                let count = 0, bytes = 0;
+                for (const buffer of this) {
+                    let size;
+                    try { size = length.call(buffer); } catch { continue; }
+                    if (!size) continue;
+                    count++;
+                    bytes += size;
+                    if (size < 65536) continue;
+                    const site = origins?.get(buffer) ?? 'unattributed';
+                    const key = size + ' ' + site;
+                    const row = sizes.get(key);
+                    if (row) row.count++;
+                    else sizes.set(key, { size, site, count: 1 });
+                }
+                return { bytes, count, largest: [...sizes.values()]
+                    .sort((a, b)=>b.size - a.size).slice(0, 40) };
+            }`,
+        }, session, 120000);
+        if (!answer.result?.value || answer.exceptionDetails)
+        {
+            throw new Error('ArrayBuffer aggregation failed');
+        }
+        return { before, after: await usage(), ...answer.result.value };
+    }
+    finally
+    {
+        await cdp.send('Runtime.releaseObjectGroup', { objectGroup }, session).catch(()=>{});
+    }
 }

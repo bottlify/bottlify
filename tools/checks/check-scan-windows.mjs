@@ -18,7 +18,7 @@
  * bytes of the heap region they were in. A scan reads windows that end at a
  * multiple of their size (`scanWindows`, `readToTerminator`), or asks for one
  * that stops at the region's end: the port's strings (`text`, `cstr`, `wstr`,
- * `stringBytes`, `optionalText`), memory's `readCString` and `readWideString`.
+ * `stringByteLength`, `optionalText`), memory's `readCString` and `readWideString`.
  *
  * A window is a read through the port (`view`, `snapshot`), memory (`window`,
  * `readBytes`, `readMemory`, ...) of more than one element (four bytes, or
@@ -57,11 +57,16 @@ const SRC = process.argv[2] ? resolve(process.argv[2]) : join(ROOT, 'modules', '
  */
 const READS = new Map([
     ['view', 1], ['snapshot', 1], ['window', 1], ['windowMemory', 1],
+    ['guestFields', 1], ['checkedSpan', 1], ['GuestSpan', 1], ['contiguous', 1],
+    ['verifyGuestRange', 1], ['foldBytes', 1], ['sourceAt', 1],
+    ['readU32sInto', 4], ['readF32sInto', 4],
+    // The port fills its caller's vector. GDI+ returns a vector of its own.
+    ['f32s', 4], ['i32s', 4],
     ['readMemory', 1], ['readBytes', 1], ['readDwords', 4], ['readWords', 2], ['readU32s', 4],
 ]);
 const CALL = new RegExp(`(?<![\\w$])(${[...READS.keys()].join('|')})\\s*\\(`, 'g');
 /** The scans that stop where they should: what a fixed window is to be replaced by. */
-const SANCTIONED = /(?<![\w$])(?:scanWindows|readToTerminator|readCString|readWideString)\s*\(|\.(?:text|cstr|wstr|stringBytes|optionalText)\s*\(/g;
+const SANCTIONED = /(?<![\w$])(?:scanWindows|readToTerminator|readCString|readWideString)\s*\(|\.(?:text|cstr|wstr|stringBytes|stringByteLength|optionalText)\s*\(/g;
 
 /**
  * The least of each the tree holds while the rule still reads it: 116 windows
@@ -423,9 +428,26 @@ export function scanTree(src){
             const at = /** @type {number} */ (match.index);
             const open = at + match[0].length - 1;
             const { args } = argumentsAt(code, open);
-            const length = args.length === 2 ? boundOf(code, args[1], at) : null;
+            // Field and span readers take the port before address and size.
+            const read = match[1];
+            if (['guestFields', 'checkedSpan', 'GuestSpan', 'verifyGuestRange', 'sourceAt']
+                .includes(read))
+            {
+                args.shift();
+            }
+            if (read === 'verifyGuestRange' && args[2] && !/^['"]read['"]$/.test(args[2]))
+            {
+                continue;
+            }
+            const into = ['readU32sInto', 'readF32sInto', 'f32s'].includes(read);
+            const extended = into || ['snapshot', 'foldBytes', 'verifyGuestRange'].includes(read);
+            const length = args.length === 2 || (extended && args.length > 2)
+                ? boundOf(code, args[1], at) : null;
             const element = /** @type {number} */ (READS.get(match[1]));
-            if (length === null || length * element <= 4)
+            // Imported sizes and structure layout constants have no numeric
+            // binding in this file. Check them without guessing their value.
+            const symbolic = /^(?:[A-Z][A-Z_0-9]*\.)?[A-Z][A-Z_0-9]*$/.test(args[1] ?? '');
+            if (length === null ? !symbolic : length * element <= 4)
             {
                 continue;
             }
@@ -435,7 +457,11 @@ export function scanTree(src){
             {
                 continue;
             }
-            const holder = holderOf(code, at);
+            // Reads into a named array can be searched later in the block,
+            // even if the return value of the call was never used.
+            const target = into || read === 'snapshot' ? args[2] : null;
+            const holder = target && /^[a-zA-Z_$][\w$]*$/.test(target) ? target
+                : holderOf(code, at);
             const blocks = blocksAround(code, at);
             // What the window is searched in: the rest of the block it was read in.
             const block = blocks[0] ?? { open: 0, close: code.length };
@@ -453,7 +479,9 @@ export function scanTree(src){
             const walked = names.some(name=>
                 new RegExp(`\\bfor\\s*\\(\\s*const\\s+[\\w$]+\\s+of\\s+${name}\\b`).test(rest)
                 || new RegExp(`\\bfor\\s*\\([^;]*;[^;]*\\b${name}\\.length\\b[^;]*;`).test(rest)
-                || new RegExp(`\\bwhile\\s*\\([^)]*\\b${name}\\s*\\[`).test(rest))
+                || new RegExp(`\\bwhile\\s*\\([^)]*\\b${name}\\s*\\[`).test(rest)
+                || new RegExp(`\\b(?:for|while)\\s*\\([^;{]*;[^;{]*\\b${name}\\.byteLength\\b`)
+                    .test(rest))
                 && /[!=]==\s*(0(x0+)?|[A-Z][A-Z0-9_]*)\b(?!\s*[.[(])/.test(rest);
             if (!found && !walked)
             {
@@ -473,10 +501,11 @@ export function scanTree(src){
                     break;
                 }
             }
+            const width = length === null ? args[1] : length * element;
             const line = code.slice(0, at).split('\n').length;
             problems.push(`${path.startsWith(ROOT) ? relative(ROOT, path) : path}:${line}:`
                 + ` ${match[1]}(${args.join(', ')})`
-                + ` reads a window of ${length * element} bytes${looped ? ' at a time' : ''}`
+                + ` reads a window of ${width} bytes${looped ? ' at a time' : ''}`
                 + ' and searches it for a terminator: read windows that end at a multiple'
                 + ' of their size (scanWindows)');
         }

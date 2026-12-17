@@ -32,6 +32,8 @@ const frames = Number(flag('--frames', '600'));
 const draws = Number(flag('--draws', '300'));
 const queries = Number(flag('--queries', '1'));
 
+const { requireGraphicsWorker } = await import(
+    `${root}modules/core/src/host/graphics-worker.js`);
 const { createApp } = await import(`${root}modules/core/src/app.js`);
 const { createFakeDevice } = await import(
     `${root}modules/core/src/layers/graphics/webgpu/internal/fake-device.js`);
@@ -40,8 +42,12 @@ const gpu = createFakeDevice();
 Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
     createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
 const thread = new Worker(new URL('./graphics-worker/thread.mjs', import.meta.url),
-    { workerData: { root } });
-thread.postMessage({ type: 'open', frames: 'pixels' });
+    { workerData: { root, linked: Boolean(requireGraphicsWorker) } });
+if (!requireGraphicsWorker)
+{
+    // Older checkouts selected by --root open before creating the run.
+    thread.postMessage({ type: 'open', frames: 'pixels' });
+}
 /** @type {Map<any, (data: any) => void>} */
 const listeners = new Map();
 /** @type {((ms: number) => void) | null} */
@@ -59,6 +65,9 @@ const workerCpu = ()=>new Promise(done=>{
 });
 // The graphics worker as the engine is handed one: messages relayed both ways.
 const worker = {
+    on: thread.on.bind(thread),
+    off: thread.off.bind(thread),
+    terminate: ()=>thread.terminate(),
     postMessage: (/** @type {any} */ message, /** @type {any[]} */ transfer)=>
         thread.postMessage(message, transfer),
     addEventListener: (/** @type {string} */ _type, /** @type {(event: any) => void} */ listener)=>{
@@ -72,7 +81,10 @@ const worker = {
 const app = await createApp({ executable: framesProgram({ frames, draws, queries }),
     imagePath: 'C:\\frames.exe', device: { device: gpu.device, queue: gpu.queue,
         screen: gpu.screen, canvas: gpu.canvas,
-        adapter: { vendor: 'fake', architecture: '', description: 'stand-in' }, worker } });
+        adapter: { vendor: 'fake', architecture: '', description: 'stand-in' },
+        ...requireGraphicsWorker
+            ? { openWorker: requireGraphicsWorker({ make: ()=>worker, frames: 'pixels' }) }
+            : { worker } } });
 /** @type {string[]} */
 const divergences = [];
 app.on('divergence', (/** @type {any} */ said)=>divergences.push(said.detail));

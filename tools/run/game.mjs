@@ -30,6 +30,7 @@
  *                                  [--user-data-dir DIR] [--port N] [--store local] [--quota MB]
  *                                  [--prefetch]
  *                                  [--cpu-profile SECONDS] [--heap-profile [old]] [--copies]
+ *                                  [--heap-walk [SECONDS]]
  *                                  [--allocations]
  *                                  [--memory-dump SECONDS]
  *                                  [--export-translations FILE]
@@ -62,7 +63,8 @@ import { describeProfile, profileWorkers, summarise, summariseAllocations } from
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
 import { dumpMemory, memoryLines } from '../lib/memory-dump.mjs';
-import { describeBuffers, describeProcesses, describeRunCache } from '../lib/run-report.mjs';
+import { describeBuffers, describeLinks, describeProcesses, describeRunCache }
+    from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -394,9 +396,12 @@ function parse(argv){
         // collection pause was paid for.
         // Every copy of the guest's memory the workers make, by the line that makes
         // it (`copy-probe.mjs`): what keeps the program's bytes outside its memory.
-        copies: argv.includes('--copies') || argv.includes('--allocations'),
+        copies: argv.includes('--copies') || argv.includes('--allocations')
+            || argv.includes('--heap-walk'),
+        // Walk once while the workers live, or at the end if no time was given.
+        heapWalk: argv.includes('--heap-walk') ? number('--heap-walk', 0) || 0 : null,
         // And every buffer the workers make, whatever its bytes are (`copy-probe.mjs`).
-        allocations: argv.includes('--allocations'),
+        allocations: argv.includes('--allocations') || argv.includes('--heap-walk'),
         // At SECONDS into the run, what every browser process holds by allocator
         // (`memory-dump.mjs`): the tab's figure in Task Manager, taken apart.
         memoryDump: number('--memory-dump', 0),
@@ -1384,6 +1389,10 @@ function describe(result, context, calls, symbols){
     say(`  machine memory: ${result.machineMemory ? JSON.stringify(result.machineMemory)
         : 'not measured'}`);
     say(`  tab memory: ${result.tabMemory ? JSON.stringify(result.tabMemory) : 'not measured'}`);
+    for (const line of describeLinks(result))
+    {
+        say(`  ${line}`);
+    }
     for (const line of describeBuffers(result.buffers))
     {
         say(`  ${line}`);
@@ -1448,6 +1457,9 @@ function describe(result, context, calls, symbols){
                 + ` ${ms} ms; ${fences ?? 'not measured'} fences waited`
                 + ` ${fenceMs === undefined ? 'not measured' : fenceMs.toFixed(0)} ms,`
                 + ` batches sent inside a call's record ${openFlushes ?? 'not measured'}`);
+            const ring = graphics.sentToWorker;
+            say(`      ring: ${ring.waited ?? 'not measured'} waits,`
+                + ` ${ring.waitedMs?.toFixed(1) ?? 'not measured'} ms`);
             // Each a task on the other thread: the batches there, these here.
             const back = graphics.receivedFromWorker;
             say(`      messages back: ${back ? Object.entries(back)
@@ -1465,6 +1477,8 @@ function describe(result, context, calls, symbols){
             if (lent)
             {
                 say(`      lends: ${lent.lent} made, ${lent.outstanding} out,`
+                    + ` ${lent.waited ?? 'not measured'} waits,`
+                    + ` ${lent.waitedMs ?? 'not measured'} ms,`
                     + ` ${lent.stashed} copied into the stash by a claim`
                     + ` (${lent.pieced ?? 'not measured'} in pieces,`
                     + ` ${lent.roomless ?? 'not measured'} that found no room and waited for the`
@@ -1997,6 +2011,20 @@ function describe(result, context, calls, symbols){
         }
     }
 
+    for (const one of result.heapWalk ?? [])
+    {
+        if (one.unavailable)
+        {
+            say(`  heap walk ${one.worker} unavailable: ${one.unavailable}`);
+            continue;
+        }
+        say(`  heap walk ${one.worker}: ${one.count} live ArrayBuffers, ${one.bytes} bytes,`
+            + ` backing storage before/after ${one.before ?? '?'} / ${one.after ?? '?'}`);
+        for (const row of one.largest)
+        {
+            say(`    ${row.count} x ${row.size} bytes  ${row.site}`);
+        }
+    }
     if (result.copies)
     {
         say('');
@@ -2357,6 +2385,12 @@ export async function game(options){
             ? await watchCopies(cdp, sessionId, { allocations: options.allocations }) : null;
         /** @type {Promise<any> | null} */
         let memoryDumped = null;
+        /** @type {Promise<any[]> | null} */
+        let walked = null;
+        const walkTimer = copies && options.heapWalk !== null && options.heapWalk > 0
+            ? setTimeout(()=>{
+                walked = copies.walk();
+            }, options.heapWalk * 1000) : null;
         const memoryTimer = options.memoryDump > 0 ? setTimeout(()=>{
             memoryDumped = dumpMemory(cdp).catch(e=>`not measured: ${e?.message ?? e}`);
         }, options.memoryDump * 1000) : null;
@@ -2701,6 +2735,14 @@ export async function game(options){
             result.answeredAfterMs = Date.now() - startedAt;
             if (copies !== null)
             {
+                if (options.heapWalk !== null)
+                {
+                    if (walkTimer !== null)
+                    {
+                        clearTimeout(walkTimer);
+                    }
+                    result.heapWalk = await (walked ?? copies.walk());
+                }
                 result.copies = await copies.collect();
                 result.allocationsCounted = options.allocations;
             }
@@ -2801,6 +2843,10 @@ the run as it stands: ${path}`;
         }
         finally
         {
+            if (walkTimer !== null)
+            {
+                clearTimeout(walkTimer);
+            }
             if (deviceTimer !== null)
             {
                 clearInterval(deviceTimer);

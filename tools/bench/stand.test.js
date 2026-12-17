@@ -17,6 +17,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createCorkHost } from '../../modules/core/src/layers/cpu/internal/cork-host.js';
+import { createMemory } from '@bottlify/cellar';
 import { testAccount } from '../../modules/core/src/layers/cpu/testing.fixture.js';
 import * as engine from '../../modules/cork/src/index.js';
 import { quantile, recordFor, sameWork, warmWorkMs, workOf } from './stand.js';
@@ -49,12 +50,14 @@ for (const [at, cork] of expected.settings.entries())
 }
 
 for (const [what, other] of /** @type {[string, Record<string, any>][]} */ ([
-    ['far chunks', { far: true }], ['no predicted callees', { cork: { callTargets: false } }]]))
+    ['a Cellar space', { space: 64 }], ['no predicted callees', { cork: { callTargets: false } }]]))
 {
-    test(`an arm with ${what} computes what the record does`, async()=>{
+    test(`an arm with ${what} computes what the record does`, async t=>{
+        const run = other.space ? await createMemory({ memory: { hot: 256 << 20 } }) : null;
+        t.after(()=>run?.close());
         for (const name of ['vcall-x87', 'vcall-x64'])
         {
-            const { retired, eax } = await workOf({ ...arm, ...other }, workloadOf(name),
+            const { retired, eax } = await workOf({ ...arm, ...other, run }, workloadOf(name),
                 expected.warm);
             const recorded = expected.workloads[name].work[0];
             assert.deepEqual({ retired, eax }, { retired: recorded.retired, eax: recorded.eax },
@@ -63,13 +66,21 @@ for (const [what, other] of /** @type {[string, Record<string, any>][]} */ ([
     });
 }
 
-test('an arm with far chunks runs its 64-bit workloads with the table of far chunks', ()=>{
-    // The stand's memory is its RAM whole: the table lies past everything.
+test('a 64-bit arm backs independent frames above 4 GiB through the end of its space', async t=>{
+    const run = await createMemory({ memory: { hot: 256 << 20 } });
     const host = createCorkHost({ memoryBudget: testAccount(), engine, memorySize: 16 << 20,
-        trapPort: 0xb077, entryVector: 0x7000, initialStack: 0x800000, bits: 64, far: true,
-        sliceMs: Infinity, cork: { clock: 'virtual', worker: false } });
-    assert.deepEqual(host.farSpace(), { base: 2 ** 32, top: 2 ** 36, chunk: 2 ** 16 });
-    host.dispose?.();
+        trapPort: 0xb077, entryVector: 0x7000, initialStack: 0x800000, bits: 64,
+        space: 2 ** 36, run, sliceMs: Infinity, cork: { clock: 'virtual', worker: false } });
+    t.after(()=>{
+        run.close();
+    });
+    const addresses = [0, 2 ** 32, 2 ** 36 - 65536];
+    for (const [i, address] of addresses.entries())
+    {
+        assert.equal(host.back(address, address + 65536), true);
+        host.writePhysical(address, Uint8Array.of(i + 1));
+    }
+    assert.deepEqual(addresses.map(address=>host.readPhysical(address, 1)[0]), [1, 2, 3]);
 });
 
 test('an iPhone\'s settings are recorded, and the record answers by settings', ()=>{

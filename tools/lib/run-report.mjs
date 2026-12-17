@@ -128,3 +128,38 @@ export function describeBuffers(buffers){
             .map(one=>`  ${mib(one.bytes).padStart(8)} MiB ${String(one.count).padStart(6)} x`
                 + `  ${one.line}`)];
 }
+
+/**
+ * Values asked on each measured side of a link. The total includes synchronous
+ * calls. The promise subset alone measures the rate of promise creation.
+ * @param {any} result
+ */
+export function describeLinks(result){
+    const lines = [];
+    /** @param {string} name @param {any} counts */
+    const describe = (name, counts)=>{
+        if (!counts || !Number.isFinite(counts.calls))
+        {
+            return;
+        }
+        const promises = counts.promiseCalls;
+        const rate = result.presents > 0 && Number.isFinite(promises)
+            ? (promises / result.presents).toFixed(2) : 'not measured';
+        lines.push(`${name}: ${counts.calls} value calls, ${promises ?? 'not measured'} with`
+            + ` promises, ${rate} per presented frame`);
+    };
+    for (const layer of result.layers ?? [])
+    {
+        if (layer.name === 'link' || layer.name === 'page-link')
+        {
+            describe(layer.name, layer.metrics);
+        }
+    }
+    describe('graphics link', result.graphics?.linkToWorker);
+    for (const one of result.executors?.remotes ?? [])
+    {
+        describe(`to executor ${one.index}`, one.said);
+        describe(`from executor ${one.index}`, one.spent?.waits);
+    }
+    return lines.length ? lines : ['link calls: not measured'];
+}
