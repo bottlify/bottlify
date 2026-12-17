@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 /**
  * What a program asks the system about itself: how big the screen is, what
  * colour a button is, where the cursor is, which display modes exist.
@@ -21,8 +22,9 @@
 import { varargsSlots } from '../msvcrt/format.js';
 import { formatWsprintf } from './wsprintf.js';
 import {
-    ANSI_PAGE, LANGID_EN_US, OEM_PAGE, charToOem, decodeAnsi, decodeOem, encodeAnsi, mapCaseAnsi,
-    transcodeSingleByte,
+    ANSI_PAGE, LANGID_EN_US, OEM_PAGE, decodeAnsi, decodeOem, encodeAnsi, encodeAnsiInto,
+    ansiCaseByte,
+    oemToWideInto, transcodeSingleByte, wideToOemInto,
 } from '../kernel32/locale.js';
 import { RT_GROUP_CURSOR, RT_GROUP_ICON, loadResourceObject } from './objects.js';
 import { cursorFilePicture, dibToBgra, groupImageId, iconFilePicture } from './cursors.js';
@@ -52,7 +54,7 @@ import {
     userLayouts,
     writeRect,
 } from './structs.js';
-import { readText, textBytes } from './unicode.js';
+import { readText, writeText } from './unicode.js';
 import { HWND_BROADCAST, createWindowDirectory } from './directory.js';
 import { LOGFONTA, LOGFONTW_SIZE, logFontBytes, readLogFont,
     readLogFontW } from '../gdi32/structs.js';
@@ -61,9 +63,8 @@ import { DISPLAY_DEVICE_NAME, VIDEO_ADAPTER_NAME } from '../devices.js';
 import { createRefusals } from '../common/refusal.js';
 import { afterWait } from './after-wait.js';
 import { WHOLE } from '../common/guest.js';
-import { bufferPort } from '../../../system/port.js';
+import { bufferPort, guestFields, transformGuestRecords, verifyGuestRange } from '../../../system/port.js';
 import { forwarded, wholeAddress, wholeAnswer, wideOf } from '../common/pointers.js';
-import { utf16z } from '../common/utf16.js';
 import { downcaseName, downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
 
@@ -333,14 +334,14 @@ const CARET_BLINK_TIME = 530;
  * The modifiers a 256-byte key state holds: shift and control down, caps lock
  * toggled on -- all a key's character depends on for this layout.
  *
- * @param {Uint8Array | null} state
+ * @param {import('../../../system/port.js').GuestFields | null} state
  * @returns {import('./keys.js').Modifiers}
  */
 const modifiersIn = state=>({
-    shift: state ? (state[0x10] & 0x80) !== 0 : false,
-    capsLock: state ? (state[0x14] & 0x01) !== 0 : false,
-    control: state ? (state[0x11] & 0x80) !== 0 : false,
-    alt: state ? (state[0x12] & 0x80) !== 0 : false,
+    shift: state ? (state.getUint8(0x10) & 0x80) !== 0 : false,
+    capsLock: state ? (state.getUint8(0x14) & 0x01) !== 0 : false,
+    control: state ? (state.getUint8(0x11) & 0x80) !== 0 : false,
+    alt: state ? (state.getUint8(0x12) & 0x80) !== 0 : false,
 });
 
 /** A key-up, in the scan code ToUnicode and ToAscii are handed. */
@@ -949,12 +950,13 @@ const characterBefore = (memory, codePage, start, current)=>{
     {
         return current - 1;
     }
-    const bytes = memory.view(start, current - start);
+    const length = current - start;
+    const fields = guestFields(memory, start, length);
     let at = 0;
     for (;;)
     {
-        const next = at + (isLeadByte(codePage, bytes[at]) ? 2 : 1);
-        if (next >= bytes.length)
+        const next = at + (isLeadByte(codePage, fields.getUint8(at)) ? 2 : 1);
+        if (next >= length)
         {
             return start + at;
         }
@@ -1035,6 +1037,79 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     const layouts = userLayouts(host.pointerSize);
     /** @type {import('../common/guest.js').Guest} */
     const guest = host.guest;
+
+    /**
+     * @param {number} source @param {number} target @param {number} count
+     * @param {number} from @param {number} to
+     */
+    const translateBytes = (source, target, count, from, to)=>{
+        const at = wholeAddress(source);
+        const into = wholeAddress(target);
+        if (at === into)
+        {
+            if (count)
+            {
+                verifyGuestRange(guest, at, count);
+                verifyGuestRange(guest, at, count, 'write');
+                guest.writeInto(at, count, out=>transcodeSingleByte(out, from, to, out), true);
+            }
+            return;
+        }
+        transformGuestRecords(guest, at, into, count, 1, 1, (out, first)=>{
+            guest.snapshot(at + first, out.length, out);
+            transcodeSingleByte(out, from, to, out);
+        });
+    };
+
+    /** @param {number} at @param {number} count @param {boolean} upper */
+    const changeCase = (at, count, upper)=>{
+        if (!count)
+        {
+            return;
+        }
+        verifyGuestRange(guest, at, count);
+        verifyGuestRange(guest, at, count, 'write');
+        guest.writeInto(at, count, out=>{
+            for (let i = 0; i < out.length; i++)
+            {
+                out[i] = ansiCaseByte(out[i], upper);
+            }
+        }, true);
+    };
+
+    /**
+     * @param {number} source @param {number} target @param {number} count
+     * @param {boolean} toWide @param {boolean} terminated
+     */
+    const translateWide = (source, target, count, toWide, terminated)=>{
+        const at = wholeAddress(source);
+        const into = wholeAddress(target);
+        const width = toWide ? 2 : 1;
+        if (terminated)
+        {
+            verifyGuestRange(guest, into, (count + 1) * width, 'write');
+        }
+        if (toWide)
+        {
+            transformGuestRecords(guest, at, into, count, 1, 2, (out, first)=>{
+                const bytes = out.subarray(0, out.length / 2);
+                guest.snapshot(at + first, bytes.length, bytes);
+                oemToWideInto(bytes, out);
+            });
+        }
+        else if (count)
+        {
+            const view = guestFields(guest, at, count * 2);
+            transformGuestRecords(guest, at, into, count, 2, 1, (out, first)=>{
+                wideToOemInto(view, first, out);
+            });
+        }
+        if (terminated)
+        {
+            guest.fill(into + count * width, 0, width);
+        }
+    };
+
     /**
      * A window as the program is told of it: the desktop, the one window
      * here that is not the program's, as none.
@@ -1063,7 +1138,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         {
             return 0;
         }
-        const state = (keyState >>> 0) === 0 ? null : guest.view(wholeAddress(keyState), 256);
+        const state = (keyState >>> 0) === 0 ? null
+            : guestFields(guest, wholeAddress(keyState), 256);
         const character = characterOf(vk & 0xff, modifiersIn(state));
         if (character === null)
         {
@@ -1168,23 +1244,25 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const read = (type, key)=>{
             const found = /** @type {{ rva: number, size: number } | null} */ (
                 host.findResource?.(/** @type {number} */ (instance), type, key) ?? null);
-            return found ? guest.view((base + found.rva) >>> 0, found.size) : null;
+            return found ? { at: (base + found.rva) >>> 0, size: found.size } : null;
         };
         const group = base === 0 || name === undefined
             ? null : read(cursor ? RT_GROUP_CURSOR : RT_GROUP_ICON, name);
-        const id = group ? groupImageId(group, cursor, metric(SM_CXCURSOR)) : null;
+        const id = group ? groupImageId(guestFields(guest, group.at, group.size),
+            cursor, metric(SM_CXCURSOR)) : null;
         const image = id === null ? null : read(cursor ? RT_CURSOR : RT_ICON, id);
-        if (!image || (cursor && image.length < 4))
+        if (!image || (cursor && image.size < 4))
         {
             return null;
         }
-        const picture = dibToBgra(cursor ? image.subarray(4) : image);
+        const skip = cursor ? 4 : 0;
+        const picture = dibToBgra(guestFields(guest, image.at + skip, image.size - skip));
         if (!picture)
         {
             return null;
         }
         const hotSpot = cursor
-            ? { x: image[0] | image[1] << 8, y: image[2] | image[3] << 8 }
+            ? { x: guest.u16(image.at), y: guest.u16(image.at + 2) }
             : { x: picture.width >>> 1, y: picture.height >>> 1 };
         return { ...picture, hotSpot };
     };
@@ -1245,7 +1323,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             return 0;
         }
         const name = `0000${LANGID_EN_US.toString(16).padStart(4, '0')}`;
-        guest.setBytes(wholeAddress(into), textBytes(name, wide));
+        writeText(host, into, name, name.length + 1, wide);
         return 1;
     };
 
@@ -1289,6 +1367,31 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     };
 
     /**
+     * A byte-limited text field. Pad a short value and preserve even a
+     * trailing half of a wide character when the byte limit is odd.
+     * @param {number} at @param {number} size @param {string} text @param {boolean} wide
+     */
+    const textField = (at, size, text, wide)=>{
+        writeRecords(guest, at, size, bytes=>{
+            bytes.fill(0);
+            if (!wide)
+            {
+                encodeAnsiInto(text.slice(0, size), bytes, 0);
+                return;
+            }
+            for (let i = 0; i < text.length && 2 * i < size; i++)
+            {
+                const unit = text.charCodeAt(i);
+                bytes[2 * i] = unit;
+                if (2 * i + 1 < size)
+                {
+                    bytes[2 * i + 1] = unit >>> 8;
+                }
+            }
+        }, size);
+    };
+
+    /**
      * GetMonitorInfo, both spellings. cbSize is the caller saying which
      * structure it allocated; a size that is neither of the two it may be is a
      * caller bug, and answering FALSE is how it finds out rather than by
@@ -1316,9 +1419,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const unit = wide ? 2 : 1;
         if (declared >= MONITORINFO.SIZE + CCHDEVICENAME * unit)
         {
-            const name = new Uint8Array(CCHDEVICENAME * unit);
-            name.set(textBytes(DISPLAY_DEVICE_NAME, wide));
-            guest.setBytes(info + MONITORINFO.SIZE, name);
+            textField(info + MONITORINFO.SIZE, CCHDEVICENAME * unit, DISPLAY_DEVICE_NAME, wide);
         }
         return 1;
     };
@@ -1725,9 +1826,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             }
             if ((at & 0xffff0000) === 0)
             {
-                return mapCaseAnsi(new Uint8Array([at & 0xff]), upper)[0];
+                return ansiCaseByte(at & 0xff, upper);
             }
-            guest.setBytes(at, mapCaseAnsi(guest.stringBytes(at, false, 0x10000), upper));
+            changeCase(at, guest.stringByteLength(at, false, 0x10000), upper);
             return at;
         },
     });
@@ -1743,7 +1844,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             {
                 return 0;
             }
-            guest.setBytes(at, mapCaseAnsi(guest.view(at, length), upper));
+            changeCase(at, length, upper);
             return length;
         },
     });
@@ -2517,6 +2618,23 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     };
 
     /**
+     * An Ex request can stop even in the middle of a field. Only update the
+     * reported bytes, leaving the rest of the caller's structure in place.
+     * @param {number} base @param {number} room @param {number} at @param {number} value
+     */
+    const modeField = (base, room, at, value)=>{
+        if (at + 4 <= room)
+        {
+            guest.set32(base + at, value);
+            return;
+        }
+        for (let index = 0; index < room - at; index++)
+        {
+            guest.set8(base + at + index, value >>> (index * 8) & 0xff);
+        }
+    };
+
+    /**
      * EnumDisplaySettings in either spelling. A caller walks the indices until
      * one answers FALSE, and builds its resolution menu from what it was given
      * on the way; the two named indices answer the mode in effect. An
@@ -2569,21 +2687,23 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const whole = layout.dmDisplayFrequency + 4;
         const given = ex ? guest.u16(devMode + layout.dmSize) : whole;
         const room = Math.min(given, whole);
-        const image = new Uint8Array(whole);
-        image.set(guest.view(devMode, room));
-        const fields = new DataView(image.buffer);
-        fields.setUint16(layout.dmSize, given >= whole ? whole : given, true);
-        fields.setUint16(layout.dmDriverExtra, 0, true);
-        fields.setUint32(layout.dmFields, DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT
+        if (room)
+        {
+            guest.assertRange?.(devMode, room, 'write');
+        }
+        // The size and the zero driver-extra count are two consecutive WORDs.
+        modeField(devMode, room, layout.dmSize, room);
+        modeField(devMode, room, layout.dmFields, DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT
             | DM_DISPLAYFLAGS | DM_DISPLAYFREQUENCY | DM_DISPLAYORIENTATION
-            | (current ? DM_POSITION : 0), true);
-        // dmPosition is the union's first eight bytes, before the orientation.
-        fields.setInt32(layout.dmDisplayOrientation - 8, 0, true);
-        fields.setInt32(layout.dmDisplayOrientation - 4, 0, true);
-        fields.setUint32(layout.dmDisplayOrientation, DMDO_DEFAULT, true);
-        [answer.bitsPerPixel, answer.width, answer.height, 0, answer.refresh]
-            .forEach((one, at)=>fields.setUint32(layout.dmBitsPerPel + at * 4, one >>> 0, true));
-        guest.setBytes(devMode, image.subarray(0, room));
+            | (current ? DM_POSITION : 0));
+        modeField(devMode, room, layout.dmDisplayOrientation - 8, 0);
+        modeField(devMode, room, layout.dmDisplayOrientation - 4, 0);
+        modeField(devMode, room, layout.dmDisplayOrientation, DMDO_DEFAULT);
+        modeField(devMode, room, layout.dmBitsPerPel, answer.bitsPerPixel);
+        modeField(devMode, room, layout.dmPelsWidth, answer.width);
+        modeField(devMode, room, layout.dmPelsHeight, answer.height);
+        modeField(devMode, room, layout.dmDisplayFlags, 0);
+        modeField(devMode, room, layout.dmDisplayFrequency, answer.refresh);
         return 1;
     };
 
@@ -2908,7 +3028,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         if (schemeNames[key] === 0 && host.allocate)
         {
             schemeNames[key] = wholeAddress(host.allocate(2));
-            guest.setBytes(schemeNames[key], new Uint8Array(2));
+            guest.fill(schemeNames[key], 0, 2);
         }
         return schemeNames[key];
     };
@@ -3335,9 +3455,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 highContrast = guest.u32(wholeAddress(value) + 4);
                 return settled(asked, ini);
             case SPI_GETDESKWALLPAPER: {
-                const bytes = textBytes(wallpaper, wide);
-                guest.setBytes(wholeAddress(value), bytes.subarray(0, Math.min(bytes.length,
-                    Math.max(param >>> 0, wide ? 2 : 1))));
+                const unit = wide ? 2 : 1;
+                const size = Math.min((wallpaper.length + 1) * unit, Math.max(param >>> 0, unit));
+                textField(wholeAddress(value), size, wallpaper, wide);
                 return 1;
             }
             case SPI_SETDESKWALLPAPER:
@@ -3530,7 +3650,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const count = guest.u16(wholeAddress(bits) + 4);
         const cursor = (icon >>> 0) === 0;
         const size = width > 0 ? width : metric(cursor ? SM_CXCURSOR : SM_CXICON);
-        return groupImageId(guest.view(wholeAddress(bits), 6 + count * 14), cursor,
+        return groupImageId(guestFields(guest, wholeAddress(bits), 6 + count * 14), cursor,
             size)
             ?? 0;
     };
@@ -4767,9 +4887,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                // Decoded whole before the write: the target may be the source.
-                guest.setBytes(wholeAddress(target), transcodeSingleByte(
-                    guest.view(wholeAddress(source), count >>> 0), OEM_PAGE, ANSI_PAGE));
+                translateBytes(source, target, count >>> 0, OEM_PAGE, ANSI_PAGE);
                 return 1;
             },
         },
@@ -4783,9 +4901,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                // Decoded whole before the write: the target may be the source.
-                guest.setBytes(wholeAddress(target), transcodeSingleByte(
-                    guest.view(wholeAddress(source), count >>> 0), ANSI_PAGE, OEM_PAGE));
+                translateBytes(source, target, count >>> 0, ANSI_PAGE, OEM_PAGE);
                 return 1;
             },
         },
@@ -4802,10 +4918,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                const length = guest.stringBytes(wholeAddress(source), false, WHOLE).length;
-                // Decoded whole before the write: the target may be the source.
-                guest.setBytes(wholeAddress(target), transcodeSingleByte(
-                    guest.view(wholeAddress(source), length + 1), OEM_PAGE, ANSI_PAGE));
+                const length = guest.stringByteLength(wholeAddress(source), false, WHOLE);
+                translateBytes(source, target, length + 1, OEM_PAGE, ANSI_PAGE);
                 return 1;
             },
         },
@@ -4818,10 +4932,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                const length = guest.stringBytes(wholeAddress(source), false, 0x10000).length;
-                // Decoded whole before the write: the target may be the source.
-                guest.setBytes(wholeAddress(target), transcodeSingleByte(
-                    guest.view(wholeAddress(source), length + 1), ANSI_PAGE, OEM_PAGE));
+                const length = guest.stringByteLength(wholeAddress(source), false, 0x10000);
+                translateBytes(source, target, length + 1, ANSI_PAGE, OEM_PAGE);
                 return 1;
             },
         },
@@ -4838,9 +4950,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                const text = decodeOem(guest.view(wholeAddress(source), count >>> 0));
-                guest.setBytes(wholeAddress(target), textBytes(text, true).subarray(0,
-                    text.length * 2));
+                translateWide(source, target, count >>> 0, true, false);
                 return 1;
             },
         },
@@ -4853,9 +4963,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                const length = guest.cstr(wholeAddress(source), 0x10000).length;
-                const text = decodeOem(guest.view(wholeAddress(source), length));
-                guest.setBytes(wholeAddress(target), textBytes(text, true));
+                const n = guest.stringByteLength(wholeAddress(source), false, 0x10000);
+                translateWide(source, target, n, true, true);
                 return 1;
             },
         },
@@ -4872,13 +4981,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                const units = guest.view(wholeAddress(source), (count >>> 0) * 2);
-                let text = '';
-                for (let at = 0; at + 1 < units.length; at += 2)
-                {
-                    text += String.fromCharCode(units[at] | units[at + 1] << 8);
-                }
-                guest.setBytes(wholeAddress(target), charToOem(text));
+                translateWide(source, target, count >>> 0, false, false);
                 return 1;
             },
         },
@@ -4891,10 +4994,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                const text = guest.wstr(wholeAddress(source), 0x20000);
-                const bytes = new Uint8Array(text.length + 1);
-                bytes.set(charToOem(text));
-                guest.setBytes(wholeAddress(target), bytes);
+                const n = guest.stringByteLength(wholeAddress(source), true, 0x20000);
+                translateWide(source, target, n / 2, false, true);
                 return 1;
             },
         },
@@ -5062,7 +5163,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             sig: 'int wvsprintfA(LPSTR lpOut, LPCSTR lpFmt, va_list arglist)',
             /** @param {number[]} args */
             handler: ([out, format, list])=>{
-                const varargs = varargsSlots(guest.view,
+                const varargs = varargsSlots(guest,
                     address=>host.regionAt?.(address) ?? null, wholeAddress(list), VA_LIST_SLOTS);
                 const text = formatWsprintf(ansiOrNull(format), varargs,
                     { readString: ansiOrNull, readWideString: wideOrNull, byteChar });
@@ -5078,7 +5179,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             sig: 'int wvsprintfW(LPWSTR lpOut, LPCWSTR lpFmt, va_list arglist)',
             /** @param {number[]} args */
             handler: ([out, format, list])=>{
-                const varargs = varargsSlots(guest.view,
+                const varargs = varargsSlots(guest,
                     address=>host.regionAt?.(address) ?? null, wholeAddress(list), VA_LIST_SLOTS);
                 const text = formatWsprintf(wideOrNull(format), varargs,
                     { readString: ansiOrNull, readWideString: wideOrNull, byteChar, wide: true });
@@ -5348,7 +5449,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     if (wholeAddress(buffer) !== 0 && (size | 0) > 0)
                     {
-                        guest.setBytes(buffer, new Uint8Array(1));
+                        guest.fill(buffer, 0, 1);
                     }
                     return 0;
                 }
@@ -5356,9 +5457,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 // one fewer -- a caller sizing a buffer from the return value
                 // and then reading it back would otherwise lose its last
                 // character every time.
-                const kept = text.slice(0, (size | 0) - 1);
-                guest.setBytes(buffer, encodeAnsi(`${kept}\0`));
-                return kept.length;
+                return writeText(host, buffer, text, size | 0, false);
             },
         },
 
@@ -5379,13 +5478,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     if (wholeAddress(buffer) !== 0 && (size | 0) > 0)
                     {
-                        guest.setBytes(buffer, new Uint8Array(2));
+                        guest.fill(buffer, 0, 2);
                     }
                     return 0;
                 }
-                const kept = text.slice(0, (size | 0) - 1);
-                guest.setBytes(buffer, utf16z(kept));
-                return kept.length;
+                return writeText(host, buffer, text, size | 0, true);
             },
         },
 
@@ -6052,8 +6149,21 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.setBytes(wholeAddress(state), host.queue?.syncedKeyboard?.()
-                    ?? host.keyboardState?.() ?? new Uint8Array(256));
+                const address = wholeAddress(state);
+                if (host.queue?.writeSyncedKeyboard?.(address, guest.setBytes))
+                {
+                    return 1;
+                }
+                const bytes = (host.queue?.writeSyncedKeyboard ? null
+                    : host.queue?.syncedKeyboard?.()) ?? host.keyboardState?.();
+                if (bytes)
+                {
+                    guest.setBytes(address, bytes);
+                }
+                else
+                {
+                    guest.fill(address, 0, 256);
+                }
                 return 1;
             },
         },

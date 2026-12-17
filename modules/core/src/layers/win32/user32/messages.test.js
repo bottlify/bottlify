@@ -812,3 +812,41 @@ test('a message posted later whose news has someone look again is posted once', 
     assert.deepEqual([queue.peek(ALL)?.wParam, queue.peek(ALL)?.wParam, queue.peek(ALL)],
         [1, 2, null]);
 });
+
+test('a recycled queue id has no pending quit, keyboard, posts, timers or old news', ()=>{
+    /** @type {(thread: any) => void} */
+    let end = ()=>assert.fail('no listener');
+    let thread = { id: 8 };
+    let clock = 0;
+    const queue = createMessageQueue({ currentThread: ()=>thread, now: ()=>clock,
+        onThreadEnd: listener=>{ end = listener; } });
+    queue.setSyncedKeyboard(new Uint8Array(256).fill(0x81));
+    queue.postQuit(7);
+    queue.setTimer(0, 0, 10, 0);
+    queue.post({ hwnd: 0, message: WM_USER, wParam: 5, lParam: 0, thread: 8 });
+    queue.post({ hwnd: 0, message: WM_USER, wParam: 6, lParam: 0, thread: 9 });
+    end(thread);
+    thread = { id: 8 };
+    clock = 100;
+    assert.equal(queue.syncedKeyboard(), null);
+    assert.deepEqual(queue.status(), { inQueue: 0, changed: 0 });
+    assert.equal(queue.peek(ALL), null);
+    thread = { id: 9 };
+    assert.equal(queue.peek(ALL)?.wParam, 6);
+});
+
+test('modal calls wake only on a paint or send for their own thread', ()=>{
+    const queue = createMessageQueue();
+    let count = 0;
+    const stop = queue.whenModal({ id: 7 }, ()=>count++);
+    queue.dirtied(8);
+    queue.sent(8);
+    assert.equal(count, 0);
+    queue.dirtied(7);
+    queue.sent(7);
+    queue.dirtied(null);
+    assert.equal(count, 3);
+    stop();
+    queue.sent(7);
+    assert.equal(count, 3);
+});

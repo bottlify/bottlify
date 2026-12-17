@@ -66,6 +66,7 @@ export function createLazyLibraries({ around = (name, make)=>make() } = {}){
         // Known before its patches run, so one that reads it back - or reads
         // a library that reads it - finds it rather than making it twice.
         made.set(name, library);
+        makers.delete(name);
         for (const apply of patches.get(name) ?? [])
         {
             apply(library);

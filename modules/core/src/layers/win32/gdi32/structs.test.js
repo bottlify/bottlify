@@ -9,9 +9,9 @@ import assert from 'node:assert/strict';
 import {
     BITMAP, BITMAP64, BITMAPCOREHEADER, BITMAPINFOHEADER, DIBSECTION, DIBSECTION64, EXTLOGPEN64,
     LOGBRUSH, LOGBRUSH64, LOGFONTA, LOGFONTW_SIZE, LOGPALETTE, LOGPEN, PALETTEENTRY_SIZE, POINT,
-    SIZE, TEXTMETRICA, readLogPen, writeTextMetricsW,
+    SIZE, TEXTMETRICA, readLogPen, readPoints, writeTextMetricsW,
 } from './structs.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
 
 // sizeof and offsetof of each under wingdi.h, by the compiler's rule for the
 // width it is used at: a ULONG_PTR, a pointer or a HANDLE is eight bytes on
@@ -77,4 +77,19 @@ test('a LOGPEN\'s width is the x of its POINT', ()=>{
     view.setInt32(8, 99, true);
     view.setUint32(12, 0x00ff00, true);
     assert.deepEqual(readLogPen(guestOver(bytes), 0), { style: 5, width: 3, color: 0x00ff00 });
+});
+
+test('POINTs crossing several frame boundaries are emitted exactly once', ()=>{
+    const memory = new Uint8Array(24);
+    const view = new DataView(memory.buffer);
+    const expected = [{ x: -7, y: 123 }, { x: 0x7fffffff, y: -0x80000000 }, { x: 0, y: -1 }];
+    expected.forEach(({ x, y }, i)=>{
+        view.setInt32(i * 8, x, true);
+        view.setInt32(i * 8 + 4, y, true);
+    });
+    for (let cut = 1; cut <= 8; cut++)
+    {
+        const guest = splitGuestOver(memory, 4, [cut, 9, 10, 11, 14, 15, 17, 18, 19]);
+        assert.deepEqual(readPoints(guest, 0, 3), expected);
+    }
 });

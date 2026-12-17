@@ -648,6 +648,15 @@ test('a write into this process goes through code that only executes, and puts i
     assert.equal(writeThroughProtection(memory, 0x7e, Uint8Array.of(1, 2, 3, 4)), false,
         'running out of the region');
 
+    /** @type {unknown[][]} */
+    const copies = [];
+    writeThroughProtection(memory, 0x50, 0x30, 8, (...args)=>copies.push(args));
+    assert.deepEqual(copies, [[0x50, 0x30, 8, true]]);
+    assert.equal(writeThroughProtection(memory, 0x7e, 0x30, 8, ()=>assert.fail('partial')), false);
+    assert.throws(()=>writeThroughProtection(memory, 0x50, 0x30, 8, ()=>{
+        throw Error('move failed');
+    }), /move failed/);
+    assert.equal(regions[0].access, 'rx');
     const host = fakeHost();
     /** @type {any} */ (host).patchMemory = (/** @type {number} */ address)=>address === 0x600;
     // The page at 0x0 is committed and writable, the one at 0x1000 not there.
@@ -811,7 +820,8 @@ test('a STARTUPINFO\'s files the child inherits are its standard handles, nothin
     // the log is a handle the child inherits, the parent's own open file.
     const host = /** @type {any} */ (fakeHost({ files: ['C:\\App\\test.exe'] }));
     const log = { path: 'C:\\App\\log.txt', node: {}, read: true, write: true, position: 12 };
-    host.inheritedHandles = ()=>[{ handle: 0x30, type: 'file', object: log }];
+    const handed = [{ handle: 0x30, type: 'file', object: log }];
+    host.inheritedHandles = ()=>handed;
     const fns = createSpawnFunctions(host);
     const startup = 0x400;
     host.view.setUint32(startup + 44, 0x100, true); // STARTF_USESTDHANDLES
@@ -823,6 +833,7 @@ test('a STARTUPINFO\'s files the child inherits are its standard handles, nothin
     const request = pending(host);
     assert.deepEqual(request.standardHandles, { input: 0, output: 0x30, error: 0x34 },
         'the inherited file is its output; a handle it does not inherit names nothing there');
+    assert.equal(request.inheritedHandles, handed, 'the list is handed over once');
     assert.equal(request.inheritedHandles[0].object, log,
         'the same open file, so its position is shared');
     assert.equal('standardFiles' in request, false, 'no second way of handing a file');
@@ -933,6 +944,12 @@ test('this process and its children are in the interactive session, and no other
     const host = fakeHost();
     const fns = createSpawnFunctions(host);
     const child = host.kernel.processes.create({ imagePath: 'C:/App/child.exe', commandLine: '' });
+    const table = /** @type {any} */ (host.kernel.processes);
+    /** @param {string} mode */
+    table.all = mode=>{
+        assert.equal(mode, 'walk');
+        return table.walk();
+    };
     for (const id of [0x1000, child.id])
     {
         host.view.setUint32(0x100, 0xdeadbeef, true);

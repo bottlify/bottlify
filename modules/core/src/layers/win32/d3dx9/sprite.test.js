@@ -161,6 +161,28 @@ function vector(r, values){
     return at;
 }
 
+test('a large sprite batch stays one draw across record-aligned guest writes', async()=>{
+    const r = rig();
+    const { object } = r.sprites.create(r.device);
+    const invoke = (/** @type {string} */ name, /** @type {number[]} */ args)=>
+        r.invoke(r.sprites.sprite, name, object, args);
+    assert.equal(await invoke('Begin', [0]), 0);
+    const pos = vector(r, [1, 2, 0]);
+    for (let i = 0; i < 520; i++)
+    {
+        r.view.setFloat32(pos, i, true);
+        assert.equal(invoke('Draw', [r.texture, 0, 0, pos, 0xff000000 + i]), 0);
+    }
+    assert.equal(await invoke('End', []), 0);
+    const draws = r.calls.filter(call=>call[0] === 'DrawPrimitiveUP');
+    assert.equal(draws.length, 1);
+    assert.equal(draws[0][2], 1040);
+    for (const i of [0, 389, 390, 519])
+    {
+        assert.deepEqual(draws[0][4][i * 6], [i - 0.5, 1.5, 0xff000000 + i, 0, 0]);
+    }
+});
+
 test('a sprite batch saves the device\'s state, draws a run of one texture at once, and '
     + 'puts the state back', async()=>{
     const r = rig();

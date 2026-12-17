@@ -55,12 +55,6 @@ import {
 import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
-/**
- * How often a thread waiting on a call looks at its own windows when nothing
- * woke it: about a frame, so a window it paints is drawn at the rate one is
- * shown, and a wait costs nothing a frame does not.
- */
-const MODAL_LOOK_MS = 16;
 const E_NOTIMPL = 0x80004001 | 0;
 const E_NOINTERFACE = 0x80004002 | 0;
 const E_POINTER = 0x80004003 | 0;
@@ -548,6 +542,7 @@ export function createClassTable(hooks = {}){
  *     post: (window: number, message: number) => unknown }} [apartmentWindow]
  *     A hidden window on `thread`, whose procedure is `handler`, and a way to
  *     post to it.
+ * @property {(thread: unknown, wake: () => void) => () => void} [whenModal]
  * @property {(thread: unknown) => number | Promise<number>} [modalPump]
  *     What a thread waiting on a call it made runs meanwhile, besides the
  *     calls into its apartment: the messages other threads sent it and its
@@ -926,7 +921,7 @@ export function createRemoting(host){
             await callSlot(pointer, SLOT_RELEASE, [], thread);
             return null;
         }
-        guest.setBytes(block, new Uint8Array(GUID_BYTES + POINTER));
+        guest.fill(block, 0, GUID_BYTES + POINTER);
         await callSlot(pointer, SLOT_ERROR_GET_GUID, [block], thread);
         const guid = guest.guid(block);
         /** @param {number} slot */
@@ -1005,11 +1000,49 @@ export function createRemoting(host){
     const awaitServing = async(thread, pending)=>{
         const home = apartment(thread);
         home.outgoing++;
+        let answered = false;
+        let failed = false;
+        /** @type {any} */
+        let result;
+        /** @type {(() => void) | null} */
+        let resume = null;
+        /** @type {boolean} */
+        let news;
+        const signal = ()=>{
+            const done = resume;
+            resume = null;
+            if (home.waiting === signal)
+            {
+                home.waiting = null;
+            }
+            done?.();
+        };
+        // Subscribe before pumping. A message can arrive while a guest
+        // window procedure is suspended, before resume has been installed.
+        const unlisten = host.whenModal?.(thread, ()=>{
+            news = true;
+            signal();
+        });
+        // One subscription for the entire call. Racing the same promise on
+        // every paint kept each turn's handlers until the remote reply.
+        pending.then(value=>{
+            result = value;
+            answered = true;
+            signal();
+        }, error=>{
+            result = error;
+            failed = true;
+            answered = true;
+            signal();
+        });
         try
         {
-            const answer = pending.then(value=>({ value }));
             for (;;)
             {
+                if (answered)
+                {
+                    break;
+                }
                 if (home.queue.length > 0)
                 {
                     await drain(thread);
@@ -1019,27 +1052,29 @@ export function createRemoting(host){
                 // other threads sent it is answered, as COM's modal loop does:
                 // a dialog whose program calls into another apartment for a
                 // whole file copy is drawn meanwhile.
+                news = false;
                 if (host.modalPump)
                 {
                     await host.modalPump(thread);
                 }
-                const woken = new Promise(resolve=>{
-                    home.waiting = ()=>resolve(null);
-                });
-                const settled = await Promise.race(host.modalPump
-                    ? [answer, woken, new Promise(resolve=>{
-                        setTimeout(()=>resolve(null), MODAL_LOOK_MS);
-                    })]
-                    : [answer, woken]);
-                home.waiting = null;
-                if (settled)
+                if (!answered && !news && home.queue.length === 0)
                 {
-                    return settled.value;
+                    await /** @type {Promise<void>} */ (new Promise(resolve=>{
+                        resume = resolve;
+                        home.waiting = signal;
+                    }));
                 }
             }
+            if (failed)
+            {
+                throw result;
+            }
+            return result;
         }
         finally
         {
+            unlisten?.();
+            signal();
             home.outgoing--;
             // A call that came in as the answer did was queued for this loop,
             // which has ended without running it: it is the idle apartment's
@@ -1114,6 +1149,7 @@ export function createRemoting(host){
         exportInterface: (pointer, iid, transfer)=>exportInterface(pointer, iid, transfer, thread),
         importInterface: (reference, iid)=>importInterface(reference, iid, thread),
         releaseInterface: pointer=>callSlot(pointer, SLOT_RELEASE, [], thread),
+        releaseReference: reference=>releaseReference(reference, thread),
     });
 
     /**
@@ -1173,6 +1209,28 @@ export function createRemoting(host){
         entry.refs++;
         return { endpoint: endpointId, object: entry.id };
     };
+
+    /**
+     * Gives back the reference a reference carries, unused: what
+     * CoReleaseMarshalData does with a packet nobody unmarshaled.
+     *
+     * @param {Reference} reference @param {unknown} [thread]
+     */
+    async function releaseReference(reference, thread = host.callerThread()){
+        if (reference.endpoint !== endpointId)
+        {
+            await awaitServing(thread, send(reference.endpoint,
+                { kind: 'release', object: reference.object, count: 1 }));
+            return S_OK;
+        }
+        const entry = exported.get(reference.object);
+        if (!entry)
+        {
+            return RPC_E_INVALID_OBJREF;
+        }
+        await dropExported(entry, 1, thread);
+        return S_OK;
+    }
 
     /**
      * Gives back remote counts on an exported object, and the object itself
@@ -1601,7 +1659,7 @@ export function createRemoting(host){
         {
             return { hr: E_OUTOFMEMORY };
         }
-        guest.setBytes(rpc, new Uint8Array(MESSAGE.SIZE));
+        guest.fill(rpc, 0, MESSAGE.SIZE);
         guest.setBytes(request, bytes);
         guest.set32(rpc + MESSAGE.DATA_REPRESENTATION, NDR_LOCAL_DATA_REPRESENTATION);
         guest.setPtr(rpc + MESSAGE.BUFFER, request);
@@ -2239,27 +2297,7 @@ export function createRemoting(host){
         /** This process's endpoint in the run's table. */
         endpoint: ()=>endpointId,
 
-        /**
-         * Gives back the reference a reference carries, unused: what
-         * CoReleaseMarshalData does with a packet nobody unmarshaled.
-         *
-         * @param {Reference} reference @param {unknown} [thread]
-         */
-        async releaseReference(reference, thread = host.callerThread()){
-            if (reference.endpoint !== endpointId)
-            {
-                await awaitServing(thread, send(reference.endpoint,
-                    { kind: 'release', object: reference.object, count: 1 }));
-                return S_OK;
-            }
-            const entry = exported.get(reference.object);
-            if (!entry)
-            {
-                return RPC_E_INVALID_OBJREF;
-            }
-            await dropExported(entry, 1, thread);
-            return S_OK;
-        },
+        releaseReference,
 
         diagnostics: ()=>{
             const queued = [...apartments.values()].flatMap(home=>home.queue);

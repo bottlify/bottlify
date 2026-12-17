@@ -704,7 +704,13 @@ test('docfile modes: what is refused, what is reported, what is a temporary', ()
 
     assert.equal(fns.StgCreateDocfile.handler([NAME, CREATE_MODE, 0, OUT]), S_OK);
     host.release(host.u32(OUT));
+    const readFile = host.files.read;
+    host.files.read = (node, offset, length)=>{
+        assert.equal(length, 512, 'only the compound header');
+        return readFile(node, offset, length);
+    };
     assert.equal(fns.StgIsStorageFile.handler([NAME]), S_OK);
+    host.files.read = readFile;
     assert.equal(fns.StgCreateDocfile.handler([NAME, RW, 0, OUT]), STG_E_FILEALREADYEXISTS,
         'STGM_FAILIFTHERE');
     assert.equal(fns.StgOpenStorage.handler([NAME, 0, RW | STGM.CREATE, 0, 0, OUT]),
@@ -756,12 +762,13 @@ test('a docfile in a program\'s ILockBytes is read from it and written back thro
         const { host, fns } = setup();
         /** @type {{ contents: Uint8Array, locks: number, lockHr: number, locked: number }} */
         const array = { contents: new Uint8Array(0), locks: 0, lockHr: 0, locked: 0 };
+        let shortRead = false;
         const lockBytes = host.guestObject([
             ()=>0, ()=>2, ()=>1,
             ([, offset, , buffer, length, count])=>{
                 const data = array.contents.subarray(offset, offset + length);
                 host.bytes.set(data, buffer);
-                host.putU32(count, data.length);
+                host.putU32(count, shortRead ? data.length - 1 : data.length);
                 return 0;
             },
             ([, offset, , buffer, length, count])=>{
@@ -801,6 +808,7 @@ test('a docfile in a program\'s ILockBytes is read from it and written back thro
         assert.equal(array.locked, 0, 'an array that cannot lock is not locked');
         host.release(storage);
 
+        host.guest.snapshot = ()=>{ throw new Error('unexpected docfile snapshot'); };
         assert.equal(await fns.StgOpenStorageOnILockBytes.handler([lockBytes, 0, RW, 0, 0, OUT]),
             S_OK, 'and it opens again from what was written');
         host.release(host.u32(OUT));
@@ -809,6 +817,12 @@ test('a docfile in a program\'s ILockBytes is read from it and written back thro
         assert.equal(await fns.StgCreateDocfileOnILockBytes.handler(
             [lockBytes, STGM.CREATE | RW, 0, OUT]), S_OK);
         assert.equal(array.locked, 1);
+        assert.equal(await host.call_(host.u32(OUT), 'Commit', [0]), S_OK,
+            'an unchanged locked docfile can be committed again');
+        shortRead = true;
+        assert.equal((await host.call_(host.u32(OUT), 'Commit', [0])) >>> 0, 0x800300fb,
+            'even matching bytes do not count as a complete read');
+        shortRead = false;
         array.contents.fill(0);
         assert.equal((await host.call_(host.u32(OUT), 'Commit', [0])) >>> 0, 0x800300fb,
             'STG_E_INVALIDHEADER');
@@ -818,6 +832,30 @@ test('a docfile in a program\'s ILockBytes is read from it and written back thro
         assert.equal(await fns.StgCreateDocfileOnILockBytes.handler(
             [lockBytes, STGM.CREATE | RW, 0, OUT]), STG_E_INVALIDFUNCTION);
     });
+
+test('a failed external ILockBytes returns the temporary blocks and any reference', async()=>{
+    const { host, fns } = setup();
+    let refs = 1;
+    const lockBytes = host.guestObject([
+        ()=>0, ()=>++refs, ()=>--refs,
+        ()=>{ throw new Error('read failed'); },
+        ()=>{ throw new Error('write failed'); },
+        ()=>0, ()=>0, ()=>0, ()=>0,
+        ([, stat])=>{
+            host.putU32(stat + 8, 512);
+            return 0;
+        },
+    ]);
+    const before = host.heap.live.size;
+    await assert.rejects(async()=>fns.StgOpenStorageOnILockBytes.handler(
+        [lockBytes, 0, RW, 0, 0, OUT]), /read failed/);
+    assert.equal(host.heap.live.size, before);
+    assert.equal(refs, 1);
+    await assert.rejects(async()=>fns.StgCreateDocfileOnILockBytes.handler(
+        [lockBytes, STGM.CREATE | RW, 0, OUT]), /write failed/);
+    assert.equal(host.heap.live.size, before);
+    assert.equal(refs, 1);
+});
 
 test('the last Release of a docfile in a program\'s ILockBytes lets go of it before it returns',
     async()=>{
@@ -873,6 +911,28 @@ test('the last Release of a docfile in a program\'s ILockBytes lets go of it bef
         assert.equal(released, 1, 'and only once');
     });
 
+test('HGLOBAL reads move overlapping ranges in either direction without snapshots', ()=>{
+    const { host, fns, call } = setup();
+    const block = host.heap.allocate(8);
+    assert.equal(fns.CreateStreamOnHGlobal.handler([block, 0, OUT]), S_OK);
+    assert.equal(fns.CreateILockBytesOnHGlobal.handler([block, 0, OUT2]), S_OK);
+    const stream = host.u32(OUT);
+    const lock = host.u32(OUT2);
+    host.guest.snapshot = ()=>{ throw new Error('unexpected snapshot'); };
+    host.bytes.set([0, 1, 2, 3, 4, 5, 6, 7], block);
+    assert.equal(call(stream, 'Read', [block + 1, 7, COUNT]), S_OK);
+    assert.equal(host.u32(COUNT), 7);
+    assert.deepEqual([...host.bytes.subarray(block, block + 8)], [0, 0, 1, 2, 3, 4, 5, 6]);
+    assert.equal(call(lock, 'ReadAt', [1, 0, block, 8, COUNT]), S_OK);
+    assert.equal(host.u32(COUNT), 7);
+    assert.deepEqual([...host.bytes.subarray(block, block + 8)], [0, 1, 2, 3, 4, 5, 6, 6]);
+    assert.equal(call(lock, 'ReadAt', [0, 1, block, 8, COUNT]), S_OK);
+    assert.equal(host.u32(COUNT), 0);
+    assert.equal(call(stream, 'Read', [BUFFER, 8, COUNT]), S_OK);
+    assert.equal(host.u32(COUNT), 1);
+    assert.equal(host.bytes[BUFFER], 6);
+});
+
 test('a memory stream lives in a global block the program can lock', ()=>{
     const { host, fns, call } = setup();
     assert.equal(fns.CreateStreamOnHGlobal.handler([0, 1, OUT]), S_OK);
@@ -913,6 +973,36 @@ test('a memory stream lives in a global block the program can lock', ()=>{
     assert.equal(fns.GetHGlobalFromStream.handler([0x1234, OUT2]), E_INVALIDARG);
 });
 
+test('a large OLE stream writes its own bytes into the resized HGLOBAL', ()=>{
+    const { host, fns, call, createStream, write } = setup();
+    assert.equal(fns.CreateILockBytesOnHGlobal.handler([0, 1, OUT]), S_OK);
+    const lock = host.u32(OUT);
+    assert.equal(fns.StgCreateDocfileOnILockBytes.handler([lock, CREATE_MODE, 0, OUT2]), S_OK);
+    const root = host.u32(OUT2);
+    const stream = createStream(root, 'Big');
+    const data = Uint8Array.from({ length: 4097 }, (_, i)=>i & 255);
+    write(stream, data);
+    const source = host.objectAt(stream).state.backing.entry.data;
+    const { setBytes } = host.guest;
+    let seen = false;
+    host.guest.setBytes = (at, bytes)=>{
+        if (bytes.length === data.length)
+        {
+            assert.equal(bytes.buffer, source.buffer);
+            seen = true;
+        }
+        setBytes(at, bytes);
+    };
+    assert.equal(call(root, 'Commit', [0]), S_OK);
+    assert.ok(seen);
+    assert.equal(fns.GetHGlobalFromILockBytes.handler([lock, OUT3]), S_OK);
+    const at = host.u32(OUT3);
+    const block = host.heap.block(at);
+    assert.ok(block);
+    const doc = parseCompoundFile(host.bytes.subarray(at, at + block.size));
+    assert.deepEqual(doc?.children.get('BIG')?.data, data);
+});
+
 test('a docfile lives in an ILockBytes over a global block, and opens again from it', ()=>{
     // ole32's storage32, clipboard and ole2 tests keep docfiles in memory
     // this way: CreateILockBytesOnHGlobal, then StgCreateDocfileOnILockBytes.
@@ -950,12 +1040,20 @@ test('a docfile lives in an ILockBytes over a global block, and opens again from
     const made = host.u32(OUT2);
     write(createStream(made, 'Data'), Uint8Array.of(5, 6, 7));
     assert.equal(call(made, 'Commit', [0]), S_OK);
+    const { snapshot, view } = host.guest;
+    host.guest.snapshot = ()=>{ throw new Error('unexpected docfile snapshot'); };
+    host.guest.view = (at, length)=>{
+        assert.ok(length <= 512, 'only the compound header');
+        return view(at, length);
+    };
     assert.equal(fns.StgIsStorageILockBytes.handler([again]), S_OK);
+    host.guest.view = view;
     assert.equal(fns.GetHGlobalFromILockBytes.handler([again, OUT3]), S_OK);
     const block = host.u32(OUT3);
     assert.deepEqual([...host.bytes.slice(block, block + 4)], [0xd0, 0xcf, 0x11, 0xe0],
         'a compound file in the block');
     assert.equal(fns.StgOpenStorageOnILockBytes.handler([again, 0, RO, 0, 0, OUT2]), S_OK);
+    host.guest.snapshot = snapshot;
     host.putWide(NAME, 'Data');
     assert.equal(call(host.u32(OUT2), 'OpenStream', [NAME, 0, RO, 0, OUT3]), S_OK);
     assert.deepEqual([...read(host.u32(OUT3), 8)], [5, 6, 7]);
@@ -996,6 +1094,36 @@ test('a memory stream seeks in a DWORD, and a seek it refuses keeps the position
     assert.equal(call(stream, 'Stat', [STAT, 0]), S_OK);
     assert.equal(host.u32(STAT + 8), 0);
     assert.equal(host.u32(STAT), 0, 'and a memory stream has no name to report');
+});
+
+test('HGLOBAL CopyTo follows its source through growth and handles an overlapping clone', ()=>{
+    const { host, fns, call } = setup();
+    const original = host.heap.allocate(8);
+    host.bytes.set([1, 2, 3, 4, 5, 6, 7, 8], original);
+    assert.equal(fns.CreateStreamOnHGlobal.handler([original, 1, OUT]), S_OK);
+    const stream = host.u32(OUT);
+    assert.equal(call(stream, 'Clone', [OUT2]), S_OK);
+    const clone = host.u32(OUT2);
+    const { free } = host.heap;
+    host.heap.free = address=>{
+        if (address === original)
+        {
+            host.bytes.fill(0xcc, address, address + 8);
+        }
+        return free(address);
+    };
+    host.guest.snapshot = ()=>{ throw new Error('unexpected stream snapshot'); };
+    assert.equal(call(clone, 'Seek', [9, 0, 0, 0]), S_OK);
+    assert.equal(call(stream, 'CopyTo', [clone, 4, 0, COUNT, COUNT2]), S_OK);
+    assert.equal(fns.GetHGlobalFromStream.handler([stream, OUT3]), S_OK);
+    const block = host.u32(OUT3);
+    assert.notEqual(block, original);
+    assert.deepEqual([...host.bytes.subarray(block + 8, block + 13)], [0, 1, 2, 3, 4]);
+    assert.equal(call(clone, 'Seek', [5, 0, 0, 0]), S_OK);
+    assert.equal(call(stream, 'CopyTo', [clone, 4, 0, COUNT, COUNT2]), S_OK);
+    assert.deepEqual([...host.bytes.subarray(block + 5, block + 9)], [5, 6, 7, 8]);
+    assert.equal(host.u32(COUNT), 4);
+    assert.equal(host.u32(COUNT2), 4);
 });
 
 test('a clone of a memory stream keeps the block after the original goes', ()=>{
@@ -1072,6 +1200,23 @@ test('a class travels through a stream, ours or the program\'s own', async()=>{
     assert.equal(await fns.ReadClassStm.handler([guest, GUID_AT]), S_OK);
     assert.equal(formatGuid(host.bytes.subarray(GUID_AT, GUID_AT + 16)), CLSID_A);
     assert.equal(host.heap.live.size, 0, 'the buffers lent to the guest were taken back');
+});
+
+test('an exception in a guest stream returns each temporary OLE block', async()=>{
+    const { host, fns } = setup();
+    const fail = ()=>{ throw new Error('call failed'); };
+    const stream = host.guestObject([()=>0, ()=>1, ()=>0, fail, fail]);
+    host.putGuid(GUID_AT, CLSID_A);
+    const before = host.heap.live.size;
+    await assert.rejects(async()=>fns.WriteClassStm.handler([stream, GUID_AT]), /call failed/);
+    assert.equal(host.heap.live.size, before);
+    await assert.rejects(async()=>fns.ReadClassStm.handler([stream, GUID_AT]), /call failed/);
+    assert.equal(host.heap.live.size, before);
+    await assert.rejects(async()=>fns.OleSaveToStream.handler([stream, stream]), /call failed/);
+    assert.equal(host.heap.live.size, before);
+    host.call = async()=>{ throw new Error('rejected'); };
+    await assert.rejects(async()=>fns.WriteClassStm.handler([stream, GUID_AT]), /rejected/);
+    assert.equal(host.heap.live.size, before);
 });
 
 test('a 64-bit stream the program made is called at its method\'s whole address', async()=>{

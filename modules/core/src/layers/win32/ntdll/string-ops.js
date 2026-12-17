@@ -17,9 +17,11 @@
 
 import { STATUS } from './status.js';
 import { countedStringAccess } from './strings.js';
-import { unitsFromUtf8, utf8FromUnits } from '../kernel32/utf8.js';
+import { verifyGuestRange, matchingGuestBytes } from '../../../system/port.js';
+import { guestInput } from '../kernel32/byte-input.js';
+import { textFromUtf8, utf8FromUnits } from '../kernel32/utf8.js';
 import { formatMessageText } from '../kernel32/format-message.js';
-import { decodeAnsi, decodeOem, encodeAnsi, encodeOem } from '../kernel32/locale.js';
+import { ANSI_PAGE, OEM_PAGE, ansiUnit, decodeOem, writeSingleByte } from '../kernel32/locale.js';
 import { x65599Step } from '../../../system/hash.js';
 import { downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -105,12 +107,6 @@ export function createStringOperations(host){
     const { readDescriptor, writeDescriptor, countedText } = countedStringAccess(host);
     const { guest } = host;
 
-    /** The characters of a narrow counted string, as bytes. @param {number} at */
-    const narrowBytes = at=>{
-        const { length, buffer } = readDescriptor(wholeAddress(at));
-        return buffer === 0 || length === 0 ? new Uint8Array(0) : guest.view(buffer, length);
-    };
-
     /**
      * A counted string's characters where they lie: where they start and their
      * length in bytes.
@@ -156,6 +152,37 @@ export function createStringOperations(host){
     const upperByte = byte=>(byte >= 0x61 && byte <= 0x7a ? byte - 0x20 : byte);
     /** @param {number} unit */
     const same = unit=>unit;
+
+    /**
+     * RtlCompareString returns the actual difference of the mismatching bytes.
+     * @param {number} first @param {number} second @param {number} insensitive
+     * @param {boolean} [prefix]
+     */
+    const compareNarrow = (first, second, insensitive, prefix = false)=>{
+        const left = span(first);
+        const right = span(second);
+        if (left.length)
+        {
+            verifyGuestRange(guest, left.from, left.length);
+        }
+        if (right.length)
+        {
+            verifyGuestRange(guest, right.from, right.length);
+        }
+        const shared = Math.min(left.length, right.length);
+        const fold = asked(insensitive) ? upperByte : same;
+        const start = asked(insensitive) ? 0
+            : matchingGuestBytes(guest.foldBytes, left.from, right.from, shared);
+        for (let at = start; at < shared; at++)
+        {
+            const delta = fold(guest.u8(left.from + at)) - fold(guest.u8(right.from + at));
+            if (delta)
+            {
+                return delta;
+            }
+        }
+        return left.length - (prefix ? shared : right.length);
+    };
 
     /**
      * Copies characters into a counted string's buffer as far as its room
@@ -246,39 +273,46 @@ export function createStringOperations(host){
      * whole characters as the destination holds, and how many bytes were
      * written. They are SBCS code pages here, a byte a character.
      *
-     * @param {(bytes: Uint8Array) => Uint8Array} convert  all of the source's
-     * @param {number} unitIn  bytes a source character @param {number} unitOut
+     * @param {number} page @param {boolean} wideOut @param {boolean} [upcase]
      */
-    const plain = (convert, unitIn, unitOut)=>({
+    const plain = (page, wideOut, upcase = false)=>({
         argBytes: 20,
         /** @param {number[]} args */
         handler: ([destination, maximum, written, source, length])=>{
+            const unitIn = wideOut ? 1 : 2;
+            const unitOut = wideOut ? 2 : 1;
             const count = Math.floor((length >>> 0) / unitIn);
-            const all = count === 0 ? new Uint8Array(0)
-                : convert(guest.view(wholeAddress(source), count * unitIn));
-            const room = Math.floor((maximum >>> 0) / unitOut) * unitOut;
-            const kept = all.subarray(0, Math.min(all.length, room));
-            if (kept.length > 0)
+            const kept = Math.min(count, Math.floor((maximum >>> 0) / unitOut));
+            if (kept < count)
             {
-                guest.setBytes(wholeAddress(destination), kept);
+                verifyGuestRange(guest, wholeAddress(source), count * unitIn);
+            }
+            if (kept)
+            {
+                // Finish reading before the first write, including for overlapping buffers.
+                const input = wholeAddress(source);
+                const text = wideOut && page === OEM_PAGE
+                    ? guest.foldBytes(input, kept, (value, offset, part)=>
+                        value + decodeOem(part), '')
+                    : guest.text(input, !wideOut, kept * unitIn, true);
+                if (wideOut)
+                {
+                    guest.setText(wholeAddress(destination), text, true, kept, false);
+                }
+                else
+                {
+                    writeSingleByte(guest, wholeAddress(destination),
+                        upcase ? foldName(text) : text, kept, page);
+                }
             }
             if (written !== 0)
             {
-                guest.set32(wholeAddress(written), kept.length);
+                guest.set32(wholeAddress(written), kept * unitOut);
             }
             return STATUS.SUCCESS;
         },
     });
 
-    /** @param {Uint8Array} bytes @returns {string} */
-    const unitsText = bytes=>{
-        let text = '';
-        for (let at = 0; at + 1 < bytes.length; at += 2)
-        {
-            text += String.fromCharCode(bytes[at] | bytes[at + 1] << 8);
-        }
-        return text;
-    };
     /**
      * What RtlFormatMessage leaves in a buffer its text outgrew: the
      * message's own characters as far as they fit, unterminated; an escape
@@ -367,7 +401,7 @@ export function createStringOperations(host){
                     return STATUS.SUCCESS;
                 }
                 return append(destination, wholeAddress(source),
-                    guest.stringBytes(wholeAddress(source), false, 0x10000).length, 1);
+                    guest.stringByteLength(wholeAddress(source), false, 0x10000), 1);
             },
         },
 
@@ -380,7 +414,7 @@ export function createStringOperations(host){
                     return STATUS.SUCCESS;
                 }
                 return append(destination, wholeAddress(source),
-                    guest.stringBytes(wholeAddress(source), true, 0x20000).length, 2);
+                    guest.stringByteLength(wholeAddress(source), true, 0x20000), 2);
             },
         },
 
@@ -410,7 +444,7 @@ export function createStringOperations(host){
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 const at = guest.u32(wholeAddress(pointer));
-                const unit = decodeAnsi(guest.view(at, 1)).charCodeAt(0);
+                const unit = ansiUnit(guest.u8(at));
                 guest.set32(wholeAddress(pointer), at + 1);
                 return unit;
             },
@@ -444,26 +478,21 @@ export function createStringOperations(host){
         RtlCompareString: {
             sig: 'LONG RtlCompareString(const STRING *, const STRING *, BOOLEAN CaseInSensitive)',
             /** @param {number[]} args */
-            handler: ([first, second, insensitive])=>compare(narrowBytes(first),
-                narrowBytes(second), asked(insensitive) ? upperByte : same),
+            handler: ([first, second, insensitive])=>compareNarrow(first, second, insensitive),
         },
 
         RtlEqualString: {
             sig: 'BOOLEAN RtlEqualString(const STRING *, const STRING *, BOOLEAN CaseInSensitive)',
             /** @param {number[]} args */
-            handler: ([first, second, insensitive])=>(compare(narrowBytes(first),
-                narrowBytes(second), asked(insensitive) ? upperByte : same) === 0 ? 1 : 0),
+            handler: ([first, second, insensitive])=>
+                (compareNarrow(first, second, insensitive) === 0 ? 1 : 0),
         },
 
         RtlPrefixString: {
             sig: 'BOOLEAN RtlPrefixString(const STRING *Prefix, const STRING *String, BOOLEAN)',
             /** @param {number[]} args */
-            handler: ([prefix, string, insensitive])=>{
-                const head = narrowBytes(prefix);
-                const whole = narrowBytes(string).subarray(0, head.length);
-                return head.length <= narrowBytes(string).length
-                    && compare(head, whole, asked(insensitive) ? upperByte : same) === 0 ? 1 : 0;
-            },
+            handler: ([prefix, string, insensitive])=>
+                (compareNarrow(prefix, string, insensitive, true) === 0 ? 1 : 0),
         },
 
         RtlCompareUnicodeString: {
@@ -818,12 +847,19 @@ export function createStringOperations(host){
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const bytes = (length >>> 0) === 0 ? new Uint8Array(0)
-                    : guest.view(wholeAddress(source), length >>> 0);
-                const { units, unmapped } = unitsFromUtf8(bytes);
+                const count = length >>> 0;
+                const { text, unmapped } = count === 0 ? { text: '', unmapped: false }
+                    : textFromUtf8(guestInput(guest, wholeAddress(source), count));
                 // A unit at a time: a pair is cut where the buffer ends.
-                return emit(destination, maximum, written,
-                    units.flat().map(unit=>[unit & 0xff, unit >> 8]), 2, unmapped);
+                const kept = destination === 0 ? text.length
+                    : Math.min(text.length, Math.floor((maximum >>> 0) / 2));
+                if (destination !== 0 && kept)
+                {
+                    guest.setText(wholeAddress(destination), text, true, kept, false);
+                }
+                guest.set32(wholeAddress(written), kept * 2);
+                return kept < text.length ? STATUS.BUFFER_TOO_SMALL
+                    : unmapped ? SOME_NOT_MAPPED : STATUS.SUCCESS;
             },
         },
 
@@ -887,26 +923,26 @@ export function createStringOperations(host){
         RtlMultiByteToUnicodeN: signed(
             'NTSTATUS RtlMultiByteToUnicodeN(PWCH, ULONG, '
                 + 'PULONG, const CHAR *, ULONG)',
-            plain(bytes=>utf16(decodeAnsi(bytes)), 1, 2)),
+            plain(ANSI_PAGE, true)),
         RtlOemToUnicodeN: signed(
             'NTSTATUS RtlOemToUnicodeN(PWCH, ULONG, PULONG, PCCH, ULONG)',
-            plain(bytes=>utf16(decodeOem(bytes)), 1, 2)),
+            plain(OEM_PAGE, true)),
         RtlUnicodeToMultiByteN: signed(
             'NTSTATUS RtlUnicodeToMultiByteN(PCHAR, ULONG, '
                 + 'PULONG, PCWCH, ULONG)',
-            plain(bytes=>encodeAnsi(unitsText(bytes)), 2, 1)),
+            plain(ANSI_PAGE, false)),
         RtlUnicodeToOemN: signed(
             'NTSTATUS RtlUnicodeToOemN(PCHAR, ULONG, PULONG, PCWCH, '
                 + 'ULONG)',
-            plain(bytes=>encodeOem(unitsText(bytes)), 2, 1)),
+            plain(OEM_PAGE, false)),
         RtlUpcaseUnicodeToMultiByteN: signed(
             'NTSTATUS RtlUpcaseUnicodeToMultiByteN(PCHAR, '
                 + 'ULONG, PULONG, PCWCH, ULONG)',
-            plain(bytes=>encodeAnsi(foldName(unitsText(bytes))), 2, 1)),
+            plain(ANSI_PAGE, false, true)),
         RtlUpcaseUnicodeToOemN: signed(
             'NTSTATUS RtlUpcaseUnicodeToOemN(PCHAR, ULONG, '
                 + 'PULONG, PCWCH, ULONG)',
-            plain(bytes=>encodeOem(foldName(unitsText(bytes))), 2, 1)),
+            plain(OEM_PAGE, false, true)),
 
         RtlMultiByteToUnicodeSize: {
             sig: 'NTSTATUS RtlMultiByteToUnicodeSize(PULONG Bytes, const CHAR *Source, '

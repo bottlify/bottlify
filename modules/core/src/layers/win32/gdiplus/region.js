@@ -26,6 +26,7 @@ import {
     clonePath, emptyPath, figures, insidePolygons,
 } from './path.js';
 import { pixelRuns } from './raster.js';
+import { guestFields } from '../../../system/port.js';
 import { crc32 } from '../../../system/hash.js';
 import { signed } from '../../../system/signature.js';
 
@@ -377,15 +378,14 @@ const regionData = node=>{
  * The region RegionData describes; null for data GDI+ does not take, and
  * 'empty-path' for a path of no points, which GDI+ refuses to make.
  *
- * @param {Uint8Array} bytes
+ * @param {import('../../../system/port.js').GuestFields} view
  * @returns {Node | null | 'empty-path'}
  */
-const parseRegionData = bytes=>{
-    if (bytes.length < 20)
+const parseRegionData = view=>{
+    if (view.byteLength < 20)
     {
         return null;
     }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const magic = view.getUint32(8, true);
     if (magic !== MAGIC_REGION && magic !== MAGIC_PATH)
     {
@@ -395,7 +395,7 @@ const parseRegionData = bytes=>{
     let emptyPathSeen = false;
     /** @returns {Node | null} */
     const read = ()=>{
-        if (at + 4 > bytes.length)
+        if (at + 4 > view.byteLength)
         {
             return null;
         }
@@ -404,7 +404,7 @@ const parseRegionData = bytes=>{
         switch (type)
         {
             case NODE_RECT: {
-                if (at + 16 > bytes.length)
+                if (at + 16 > view.byteLength)
                 {
                     return null;
                 }
@@ -413,10 +413,14 @@ const parseRegionData = bytes=>{
                 return rectNode(rect);
             }
             case NODE_PATH: {
+                if (at + 4 > view.byteLength)
+                {
+                    return null;
+                }
                 const size = view.getUint32(at, true);
                 const start = at + 4;
                 at = start + size;
-                if (at > bytes.length || size < 12)
+                if (at > view.byteLength || size < 12)
                 {
                     return null;
                 }
@@ -427,14 +431,18 @@ const parseRegionData = bytes=>{
                     emptyPathSeen = true;
                     return { type: 'path', path: emptyPath() };
                 }
+                const types = start + 12 + count * (shorts ? 4 : 8);
+                if (types + count > at)
+                {
+                    return null;
+                }
                 const path = emptyPath(FillModeAlternate);
                 path.points = Array.from({ length: count }, (_, i)=>(shorts
                     ? [view.getInt16(start + 12 + i * 4, true), view.getInt16(start + 14 + i * 4,
                         true)]
                     : [view.getFloat32(start + 12 + i * 8, true),
                         view.getFloat32(start + 16 + i * 8, true)]));
-                const types = start + 12 + count * (shorts ? 4 : 8);
-                path.types = [...bytes.subarray(types, types + count)];
+                path.types = Array.from({ length: count }, (_, i)=>view.getUint8(types + i));
                 return { type: 'path', path };
             }
             case NODE_EMPTY: return { type: 'empty' };
@@ -603,7 +611,7 @@ export function createRegionFunctions(kit, deps){
                 {
                     return InvalidParameter;
                 }
-                const node = parseRegionData(guest.view(data, size | 0));
+                const node = parseRegionData(guestFields(guest, data, size | 0));
                 if (node === 'empty-path')
                 {
                     return GenericError;

@@ -81,26 +81,46 @@ export function halveTexels(data, width, height, bytes, average){
     const w = Math.max(1, width >> 1);
     const h = Math.max(1, height >> 1);
     const out = new Uint8Array(w * h * bytes);
-    for (let y = 0; y < h; y++)
+    halveInto(data, width, height, bytes, average, out, 0);
+    return { data: out, width: w, height: h };
+}
+
+/** @typedef {Uint8Array | import('../../../system/port.js').GuestFields} Texels */
+
+/** @param {Texels} data @param {number} at */
+const byteAt = (data, at)=>data instanceof Uint8Array ? data[at] : data.getUint8(at);
+
+/**
+ * Fill a portion of the next mip. A page may end inside a channel group.
+ * @param {Texels} data @param {number} width @param {number} height
+ * @param {number} bytes @param {boolean} average @param {Uint8Array} out @param {number} offset
+ */
+export function halveInto(data, width, height, bytes, average, out, offset){
+    const row = Math.max(1, width >> 1) * bytes;
+    const right = width === 1 ? 0 : bytes;
+    const down = height === 1 ? 0 : width * bytes;
+    let i = 0;
+    while (i < out.length)
     {
-        const y0 = Math.min(height - 1, y * 2);
-        const y1 = Math.min(height - 1, y * 2 + 1);
-        for (let x = 0; x < w; x++)
+        const pos = offset + i;
+        const y = Math.floor(pos / row);
+        const x = Math.floor((pos % row) / bytes);
+        let at = (y * width + x) * 2 * bytes;
+        const end = Math.min(out.length, (y + 1) * row - offset);
+        let b = pos % bytes;
+        while (i < end)
         {
-            const x0 = Math.min(width - 1, x * 2);
-            const x1 = Math.min(width - 1, x * 2 + 1);
-            const at = (y * w + x) * bytes;
-            for (let b = 0; b < bytes; b++)
+            for (; b < bytes && i < end; b++)
             {
-                out[at + b] = average
-                    ? (data[(y0 * width + x0) * bytes + b] + data[(y0 * width + x1) * bytes + b]
-                        + data[(y1 * width + x0) * bytes + b]
-                        + data[(y1 * width + x1) * bytes + b] + 2) >> 2
-                    : data[(y0 * width + x0) * bytes + b];
+                const first = byteAt(data, at + b);
+                out[i++] = average ? (first + byteAt(data, at + right + b)
+                    + byteAt(data, at + down + b) + byteAt(data, at + down + right + b) + 2) >> 2
+                    : first;
             }
+            at += bytes * 2;
+            b = 0;
         }
     }
-    return { data: out, width: w, height: h };
 }
 
 /**
@@ -108,7 +128,7 @@ export function halveTexels(data, width, height, bytes, average){
  * @typedef {import('../d3dx9/images.js').Image & {
  *     dxgi: number, dimension: number, cube: boolean, arraySize: number,
  *     levels: DxgiLevel[], faces?: DxgiLevel[][], volume?: DxgiLevel[][],
- *     converted?: boolean, extent?: number }} DxgiImage
+ *     converted?: boolean, extent?: number, dataOffset?: number }} DxgiImage
  *   `faces` holds every array slice (a cube's six faces each slice) when
  *   there is more than one; `arraySize` counts them. `converted`: the file's
  *   texels were laid out otherwise and made the DXGI format's. `extent`, of a

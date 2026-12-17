@@ -6,8 +6,22 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeUnits, encodeUnits, foldUnits, markIn, textOfUnits, unitsAt } from './widetext.js';
+import { TextOutput, decodeUnits, foldUnits, markIn, textOfUnits, unitsAt } from './widetext.js';
 import { guestWindow } from './guest-window.fixture.js';
+
+/** @param {number[]} units @param {import('./widetext.js').Encoding} encoding */
+function encodeUnits(units, encoding){
+    const writer = new TextOutput(bytes=>bytes.length);
+    writer.begin(encoding, true);
+    for (const unit of units)
+    {
+        writer.unit(unit);
+    }
+    const ends = [...writer.ends.subarray(0, writer.count)];
+    const bytes = writer.bytes.subarray(0, writer.used);
+    assert.equal(writer.finish(), units.length * 2);
+    return { bytes, ends };
+}
 
 test('a character past U+FFFF is two units that go to UTF-8 and back as one', ()=>{
     const pair = [0xd83d, 0xde00];
@@ -69,4 +83,17 @@ test('the mark names the encoding, UTF-8 before UTF-16', ()=>{
     assert.deepEqual(markIn(Uint8Array.of(0xef, 0xbb, 0xbf)), { encoding: 'utf8', length: 3 });
     assert.deepEqual(markIn(Uint8Array.of(0xff, 0xfe, 0x61)), { encoding: 'utf16', length: 2 });
     assert.equal(markIn(Uint8Array.of(0x61, 0x62)), null);
+});
+
+test('short output accounts for whole expanded input units only', ()=>{
+    for (const [limit, done] of [[0, 0], [1, 0], [2, 2], [5, 2], [6, 6], [7, 8]])
+    {
+        const writer = new TextOutput(bytes=>Math.min(bytes.length, limit));
+        writer.begin('utf8', true);
+        for (const byte of [10, 0, 0x3d, 0xd8, 0, 0xde, 65, 0])
+        {
+            writer.take(Uint8Array.of(byte));
+        }
+        assert.equal(writer.finish(), done);
+    }
 });

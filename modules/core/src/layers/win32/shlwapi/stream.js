@@ -22,7 +22,7 @@
 import { IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { createAdapter } from '../oleaut32/objects.js';
 import { wholeAddress } from '../common/pointers.js';
-import { statstgLayout } from '../common/statstg.js';
+import { writeStreamStat } from '../common/statstg.js';
 import { signed } from '../../../system/signature.js';
 
 export const IID_ISTREAM = '{0000000C-0000-0000-C000-000000000046}';
@@ -52,7 +52,6 @@ const STGM_CONVERT = 0x20000;
 const STGM_DELETEONRELEASE = 0x4000000;
 
 const STATFLAG_NONAME = 1;
-const STGTY_STREAM = 2;
 
 const GENERIC_READ = 0x80000000;
 const GENERIC_WRITE = 0x40000000;
@@ -67,13 +66,24 @@ const FILE_BEGIN = 0;
 
 /** The most CopyTo moves through its buffer at a time. */
 const COPY_CHUNK = 0x10000;
+const STREAM_PAGE = 0x1000;
 
 /**
  * Where a stream's bytes are. Each may answer at once or later.
  *
- * @typedef {Object} StreamBacking
- * @property {(offset: number, length: number) => Promise<Uint8Array> | Uint8Array} read
- * @property {(offset: number, bytes: Uint8Array) => Promise<boolean> | boolean} write
+ * @typedef {Object} MemoryIO
+ * @property {'memory'} kind
+ * @property {(offset: number, length: number) => number} available
+ * @property {(offset: number) => number} address
+ * @property {(offset: number, to: number, count: number) => void} read
+ * @property {(offset: number, from: number, count: number) => boolean} write
+ *
+ * @typedef {Object} FileIO
+ * @property {'file'} kind
+ * @property {(offset: number, block: number, length: number) => Promise<number>} read
+ * @property {(offset: number, block: number, length: number) => Promise<boolean>} write
+ *
+ * @typedef {Object} StreamOperations
  * @property {() => Promise<number> | number} size
  * @property {(size: number) => Promise<boolean> | boolean} resize
  * @property {() => Promise<void> | void} close
@@ -83,6 +93,7 @@ const COPY_CHUNK = 0x10000;
  *           seek by -sizeof(buffer) -- 0xfffffff6 widened unsigned on i386 --
  *           takes back ten bytes (Wine's test_SHCreateMemStream).
  *
+ * @typedef {StreamOperations & (MemoryIO | FileIO)} StreamBacking
  * @typedef {Object} StreamState
  * @property {StreamBacking} backing
  * @property {number} mode
@@ -102,14 +113,6 @@ const COPY_CHUNK = 0x10000;
 
 /** @param {number} low @param {number} high */
 const quad = (low, high)=>(high | 0) * 0x100000000 + (low >>> 0);
-/** @param {number} value */
-const quadBytes = value=>{
-    const bytes = new Uint8Array(8);
-    const view = new DataView(bytes.buffer);
-    view.setUint32(0, value >>> 0, true);
-    view.setUint32(4, Math.floor(value / 0x100000000) >>> 0, true);
-    return bytes;
-};
 
 /**
  * The flags of SHCreateStreamOnFile as CreateFile's: a stream to write can
@@ -148,7 +151,7 @@ export function createStreams(host){
     const answerOutQuad = (address, value)=>{
         if ((address >>> 0) !== 0)
         {
-            guest.setBytes(address, quadBytes(value));
+            guest.set64(address, value);
         }
     };
     /**
@@ -196,44 +199,32 @@ export function createStreams(host){
      * @returns {StreamBacking}
      */
     const fileBacking = (handle, name)=>{
-        /** @param {number} offset */
-        const seek = offset=>scratch(4, async high=>{
+        // The high offset and the transfer count use the same slot. A file
+        // transfer owns its guest block until the last kernel call returns.
+        /** @param {number} offset @param {number} high */
+        const seek = (offset, high)=>{
             guest.set32(high, Math.floor(offset / 0x100000000));
-            await kernel32('SetFilePointer', [handle, offset >>> 0, high, FILE_BEGIN]);
-        });
+            return kernel32('SetFilePointer', [handle, offset >>> 0, high, FILE_BEGIN]);
+        };
         return {
+            kind: 'file',
             name,
-            read: async(offset, length)=>{
-                if (length === 0)
-                {
-                    return new Uint8Array(0);
-                }
-                await seek(offset);
-                return scratch(length + 4, async at=>{
-                    if (!await kernel32('ReadFile', [handle, at + 4, length, at, 0]))
-                    {
-                        return new Uint8Array(0);
-                    }
-                    const count = guest.u32(at);
-                    // A copy: the scratch block is given back before the bytes are used.
-                    return guest.snapshot(at + 4, count);
-                });
+            read: async(offset, block, length)=>{
+                await seek(offset, block);
+                const ok = await kernel32('ReadFile', [handle, block + 4, length, block, 0]);
+                return ok ? guest.u32(block) : 0;
             },
-            write: async(offset, bytes)=>{
-                await seek(offset);
-                return scratch(bytes.length + 4, async at=>{
-                    guest.setBytes(at + 4, bytes);
-                    const done = await kernel32('WriteFile', [handle, at + 4, bytes.length, at, 0]);
-                    return done !== 0
-                        && guest.u32(at) === bytes.length;
-                });
+            write: async(offset, block, length)=>{
+                await seek(offset, block);
+                const ok = await kernel32('WriteFile', [handle, block + 4, length, block, 0]);
+                return ok !== 0 && guest.u32(block) === length;
             },
             size: ()=>scratch(4, async high=>{
                 const low = (await kernel32('GetFileSize', [handle, high])) >>> 0;
                 return quad(low, guest.u32(high));
             }),
             resize: async size=>{
-                await seek(size);
+                await scratch(4, high=>seek(size, high));
                 return (await kernel32('SetEndOfFile', [handle])) !== 0;
             },
             close: async()=>{
@@ -243,43 +234,97 @@ export function createStreams(host){
     };
 
     /**
-     * Bytes the stream owns, as SHCreateMemStream's copy of what it was
-     * given.
+     * Private guest pages. Only their addresses live here. Grow without
+     * moving the prefix, give whole pages back on shrink, and clear gaps
+     * before they become readable even when the heap reuses a dirty page.
      *
-     * @param {Uint8Array} initial
-     * @returns {StreamBacking}
+     * @returns {StreamOperations & MemoryIO}
      */
-    const memoryBacking = initial=>{
-        let bytes = initial.slice();
-        let length = bytes.length;
-        /** @param {number} size */
-        const room = size=>{
-            if (size > bytes.length)
+    const memoryBacking = ()=>{
+        /** @type {number[]} */
+        const pages = [];
+        let length = 0;
+        /** @param {number} offset */
+        const address = offset=>pages[Math.floor(offset / STREAM_PAGE)] + offset % STREAM_PAGE;
+        /** @param {number} keep */
+        const trim = keep=>{
+            while (pages.length > keep)
             {
-                const grown = new Uint8Array(Math.max(size, bytes.length * 2, 64));
-                grown.set(bytes.subarray(0, length));
-                bytes = grown;
+                host.free?.(/** @type {number} */ (pages.pop()));
+            }
+        };
+        /** @param {number} end */
+        const room = end=>{
+            if (end > 0xffffffff || end < 0)
+            {
+                return false;
+            }
+            const before = pages.length;
+            while (pages.length * STREAM_PAGE < end)
+            {
+                const at = host.allocate?.(STREAM_PAGE) ?? 0;
+                if (!at)
+                {
+                    trim(before);
+                    return false;
+                }
+                pages.push(at);
+            }
+            return true;
+        };
+        /** @param {number} end */
+        const clearTo = end=>{
+            for (let at = length; at < end;)
+            {
+                const count = Math.min(STREAM_PAGE - at % STREAM_PAGE, end - at);
+                guest.fill(address(at), 0, count);
+                at += count;
             }
         };
         return {
+            kind: 'memory',
             name: null,
             narrow: true,
-            read: (offset, count)=>bytes.slice(Math.min(offset, length),
-                Math.min(offset + count, length)),
-            write: (offset, data)=>{
-                room(offset + data.length);
-                bytes.set(data, offset);
-                length = Math.max(length, offset + data.length);
+            address,
+            available: (offset, count)=>Math.max(0, Math.min(count, length - offset)),
+            read: (offset, to, count)=>{
+                for (let done = 0; done < count;)
+                {
+                    const size = Math.min(STREAM_PAGE - (offset + done) % STREAM_PAGE,
+                        count - done);
+                    guest.copy(to + done, address(offset + done), size);
+                    done += size;
+                }
+            },
+            write: (offset, from, count)=>{
+                const end = offset + count;
+                if (!room(end))
+                {
+                    return false;
+                }
+                clearTo(offset);
+                for (let done = 0; done < count;)
+                {
+                    const size = Math.min(STREAM_PAGE - (offset + done) % STREAM_PAGE,
+                        count - done);
+                    guest.copy(address(offset + done), from + done, size);
+                    done += size;
+                }
+                length = Math.max(length, end);
                 return true;
             },
             size: ()=>length,
             resize: size=>{
-                room(size);
-                bytes.fill(0, Math.min(size, length), Math.max(size, length));
+                if (!room(size))
+                {
+                    return false;
+                }
+                trim(Math.ceil(size / STREAM_PAGE));
+                clearTo(size);
                 length = size;
                 return true;
             },
-            close: ()=>{},
+            close: ()=>trim(0),
         };
     };
 
@@ -313,14 +358,28 @@ export function createStreams(host){
                 {
                     return STG_E_INVALIDPOINTER;
                 }
-                const bytes = await state.backing.read(state.position, wanted >>> 0);
-                if (bytes.length > 0)
+                const { backing, position } = state;
+                let count = 0;
+                if (backing.kind === 'memory')
                 {
-                    guest.setBytes(buffer, bytes);
+                    count = backing.available(position, wanted >>> 0);
+                    backing.read(position, buffer, count);
                 }
-                state.position += bytes.length;
-                answerOut(countOut, bytes.length);
-                return bytes.length < (wanted >>> 0) ? S_FALSE : S_OK;
+                else if (wanted >>> 0)
+                {
+                    count = await scratch((wanted >>> 0) + 4, async block=>{
+                        const got = await backing.read(position, block, wanted >>> 0);
+                        // Preserve the caller's bytes if ReadFile reports failure.
+                        if (got)
+                        {
+                            guest.copy(buffer, block + 4, got);
+                        }
+                        return got;
+                    });
+                }
+                state.position += count;
+                answerOut(countOut, count);
+                return count < (wanted >>> 0) ? S_FALSE : S_OK;
             } },
         /** A stream opened to read refuses with the count untouched. */
         { sig: 'HRESULT Write(const void *pv, ULONG cb, ULONG *pcbWritten)',
@@ -339,14 +398,21 @@ export function createStreams(host){
                 {
                     return STG_E_INVALIDPOINTER;
                 }
-                // A copy: the backing keeps what is written past the call.
-                const bytes = guest.snapshot(buffer >>> 0, count >>> 0);
-                if (!await state.backing.write(state.position, bytes))
+                const { backing, position } = state;
+                const length = count >>> 0;
+                const ok = backing.kind === 'memory'
+                    ? backing.write(position, wholeAddress(buffer), length)
+                    : await scratch(length + 4, async block=>{
+                        // Take ownership before the seek can suspend this call.
+                        guest.copy(block + 4, buffer, length);
+                        return backing.write(position, block, length);
+                    });
+                if (!ok)
                 {
-                    return STG_E_ACCESSDENIED;
+                    return backing.kind === 'memory' ? E_OUTOFMEMORY : STG_E_ACCESSDENIED;
                 }
-                state.position += bytes.length;
-                answerOut(countOut, bytes.length);
+                state.position += count >>> 0;
+                answerOut(countOut, count >>> 0);
                 return S_OK;
             } },
         { sig: 'HRESULT Seek(LARGE_INTEGER dlibMove, DWORD dwOrigin, '
@@ -376,8 +442,8 @@ export function createStreams(host){
                 {
                     return STG_E_ACCESSDENIED;
                 }
-                return await state.backing.resize(quad(low,
-                    high >>> 0)) ? S_OK : STG_E_ACCESSDENIED;
+                return await state.backing.resize(quad(low, high >>> 0)) ? S_OK
+                    : state.backing.kind === 'memory' ? E_OUTOFMEMORY : STG_E_ACCESSDENIED;
             } },
         /**
          * As many bytes as there are, up to cb; no destination, or nothing
@@ -398,32 +464,70 @@ export function createStreams(host){
             {
                 left = 0;
             }
-            while (left > 0)
+            /** @param {number} block  Only file transfers need a guest block. */
+            const transfer = async block=>{
+                while (left > 0)
+                {
+                    const wanted = Math.min(left, COPY_CHUNK);
+                    const source = state.backing;
+                    const position = state.position;
+                    const count = source.kind === 'file'
+                        ? await source.read(position, block, wanted)
+                        : source.available(position, target?.backing.kind === 'memory'
+                            ? Math.min(wanted, STREAM_PAGE - position % STREAM_PAGE) : wanted);
+                    if (!count)
+                    {
+                        break;
+                    }
+                    state.position += count;
+                    read += count;
+                    left -= count;
+                    if (!target)
+                    {
+                        host.divergence?.('IStream::CopyTo', 'a destination stream of the '
+                            + 'program\'s own is not written: E_NOTIMPL');
+                        status = E_NOTIMPL;
+                        break;
+                    }
+                    const output = target.backing;
+                    if ((target.mode & STGM_ACCESS) === STGM_READ)
+                    {
+                        status = STG_E_ACCESSDENIED;
+                        break;
+                    }
+                    if (output.kind === 'file')
+                    {
+                        if (source.kind === 'memory')
+                        {
+                            source.read(position, block + 4, count);
+                        }
+                        if (!await output.write(target.position, block, count))
+                        {
+                            status = STG_E_ACCESSDENIED;
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        const input = source.kind === 'memory'
+                            ? source.address(position) : block + 4;
+                        if (!output.write(target.position, input, count))
+                        {
+                            status = E_OUTOFMEMORY;
+                            break;
+                        }
+                    }
+                    target.position += count;
+                    written += count;
+                }
+            };
+            if (left > 0 && (state.backing.kind === 'file' || target?.backing.kind === 'file'))
             {
-                const bytes = await state.backing.read(state.position,
-                    Math.min(left, COPY_CHUNK));
-                if (bytes.length === 0)
-                {
-                    break;
-                }
-                state.position += bytes.length;
-                read += bytes.length;
-                left -= bytes.length;
-                if (!target)
-                {
-                    host.divergence?.('IStream::CopyTo', 'a destination stream of the '
-                        + 'program\'s own is not written: E_NOTIMPL');
-                    status = E_NOTIMPL;
-                    break;
-                }
-                if ((target.mode & STGM_ACCESS) === STGM_READ
-                    || !await target.backing.write(target.position, bytes))
-                {
-                    status = STG_E_ACCESSDENIED;
-                    break;
-                }
-                target.position += bytes.length;
-                written += bytes.length;
+                await scratch(Math.min(left, COPY_CHUNK) + 4, transfer);
+            }
+            else
+            {
+                await transfer(0);
             }
             answerOutQuad(readOut, read);
             answerOutQuad(writtenOut, written);
@@ -464,12 +568,10 @@ export function createStreams(host){
                 {
                     return STG_E_INVALIDPOINTER;
                 }
-                const STATSTG = statstgLayout(guest.pointerSize);
-                const record = new Uint8Array(STATSTG.SIZE_OF);
-                const view = new DataView(record.buffer);
-                if ((flags & STATFLAG_NONAME) === 0 && state.backing.name !== null)
+                let nameAt = 0;
+                const name = state.backing.name;
+                if ((flags & STATFLAG_NONAME) === 0 && name !== null)
                 {
-                    const name = state.backing.name;
                     const allocate = host.library?.('ole32.dll')?.CoTaskMemAlloc;
                     const at = allocate ? (/** @type {number} */ (await allocate.handler(
                         [(name.length + 1) * 2])) >>> 0) : 0;
@@ -477,14 +579,25 @@ export function createStreams(host){
                     {
                         return E_OUTOFMEMORY;
                     }
-                    guest.writeWide(at, name);
-                    view.setUint32(STATSTG.NAME, at, true);
+                    nameAt = at;
                 }
-                view.setUint32(STATSTG.TYPE, STGTY_STREAM, true);
-                record.set(quadBytes(await state.backing.size()), STATSTG.SIZE);
-                view.setUint32(STATSTG.MODE, state.mode >>> 0, true);
-                guest.setBytes(out, record);
-                return S_OK;
+                try
+                {
+                    if (nameAt && name !== null)
+                    {
+                        guest.writeWide(nameAt, name);
+                    }
+                    writeStreamStat(guest, out, await state.backing.size(), state.mode, nameAt);
+                    return S_OK;
+                }
+                catch (e){
+                    // The caller owns the name only after the record reaches it.
+                    if (nameAt)
+                    {
+                        await host.library?.('ole32.dll')?.CoTaskMemFree?.handler([nameAt]);
+                    }
+                    throw e;
+                }
             } },
         /** Not made, the out pointer untouched. */
         { sig: 'HRESULT Clone(IStream **ppstm)', name: 'Clone', invoke: ()=>E_NOTIMPL },
@@ -607,8 +720,27 @@ export function createStreams(host){
             sig: 'IStream *SHCreateMemStream(const BYTE *pInit, UINT cbInit)',
             // A copy: the stream's memory is its own past the call.
             /** @param {number[]} args */
-            handler: ([initial, size])=>publishStream(memoryBacking(wholeAddress(initial) === 0
-                ? new Uint8Array(0) : guest.snapshot(wholeAddress(initial), size >>> 0)), 0x2),
+            handler: ([initial, size])=>{
+                const backing = memoryBacking();
+                let stream = 0;
+                try
+                {
+                    const from = wholeAddress(initial);
+                    if (from && !backing.write(0, from, size >>> 0))
+                    {
+                        return 0;
+                    }
+                    stream = publishStream(backing, 0x2);
+                    return stream;
+                }
+                finally
+                {
+                    if (!stream)
+                    {
+                        backing.close();
+                    }
+                }
+            },
         },
     };
 }

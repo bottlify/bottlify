@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createAes } from './aes.js';
+import { aesScheduleBytes, createAes } from './aes.js';
 
 /** @param {string} text */
 const hex = text=>Uint8Array.from(text.match(/../g) ?? [], byte=>parseInt(byte, 16));
@@ -39,4 +39,44 @@ test('AES-128 with appendix B\'s key and input', ()=>{
 
 test('a key of another length is refused', ()=>{
     assert.throws(()=>createAes(new Uint8Array(20)), RangeError);
+});
+
+test('AES reads from overlapping views before overwriting either edge of the block', ()=>{
+    for (const [key, cipher] of VECTORS)
+    {
+        const aes = createAes(hex(key));
+        for (const delta of [-15, -3, 0, 1, 13, 16])
+        {
+            const bytes = new Uint8Array(new SharedArrayBuffer(48));
+            const input = bytes.subarray(16, 32);
+            const output = bytes.subarray(16 + delta, 32 + delta);
+            input.set(hex(PLAIN));
+            assert.equal(aes.encrypt(input, output), output);
+            assert.equal(text(output), cipher);
+            assert.equal(aes.decrypt(output, input), input);
+            assert.equal(text(input), PLAIN);
+            assert.equal(text(aes.encrypt(input, input)), cipher);
+            assert.equal(text(aes.decrypt(input, input)), PLAIN);
+        }
+    }
+});
+
+test('the original key is the prefix of the caller-owned AES schedule', ()=>{
+    for (const [key, cipher] of VECTORS)
+    {
+        const length = key.length / 2;
+        const room = new Uint8Array(aesScheduleBytes(length) + 2).fill(0xcc);
+        const schedule = room.subarray(1, -1);
+        const prefix = schedule.subarray(0, length);
+        prefix.set(hex(key));
+        const aes = createAes(prefix, schedule);
+        assert.equal(text(prefix), key);
+        assert.equal(text(aes.encrypt(hex(PLAIN))), cipher);
+        assert.equal(text(aes.decrypt(hex(cipher))), PLAIN);
+        assert.equal(room[0], 0xcc);
+        assert.equal(room.at(-1), 0xcc);
+        assert.throws(()=>createAes(prefix, schedule.subarray(1)), RangeError);
+        schedule.fill(0);
+        assert.notEqual(text(aes.encrypt(hex(PLAIN))), cipher, 'no independent key schedule');
+    }
 });

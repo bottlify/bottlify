@@ -46,6 +46,13 @@ function hostOver(replace = {}){
         memory: {
             ...memoryLayerAnswers,
             /** @param {number} at @param {number} length */
+            assert(at, length){
+                if (at < 0 || at + length > bytes.length)
+                {
+                    throw new RangeError('outside test memory');
+                }
+            },
+            /** @param {number} at @param {number} length */
             readBytes: (at, length)=>bytes.slice(at, at + length),
             /** @param {number} at @param {Uint8Array} data */
             writeBytes: (at, data)=>bytes.set(data, at),
@@ -1061,9 +1068,11 @@ test('a closed handle\'s flags go with it: its number reused is neither inherite
         const spawned = [];
         const filesystem = await filesystemModule.create({ pageFile: await testPageFile() },
             await logHost());
+        const handles = createHandleTable({ limit: FIRST_HANDLE + 8 });
+        handles.list = ()=>assert.fail('snapshot of the complete handle table');
         const { view, libraries, lastError } = await build({
             filesystem,
-            kernel: { handles: createHandleTable({ limit: FIRST_HANDLE + 8 }),
+            kernel: { handles,
                 processes: createProcessTable(), currentThread: ()=>thread,
                 createEvent: (/** @type {any} */ options)=>({ ...options }) },
             spawned: (/** @type {any} */ request)=>spawned.push(request),
@@ -1165,4 +1174,64 @@ test('ntdll\'s handle calls are the ones kernel32 answers from: NtClose, NtDupli
     }
     assert.equal(ntdll.NtClose.handler([event]) >>> 0, 0xc0000008, 'closed');
     await win32Module.dispose();
+});
+
+test('Sleep(0) walks only as far as a ready peer of sufficient priority', async()=>{
+    const self = { state: 'ready', priority: 1 };
+    const peer = { state: 'ready', priority: 1, awaitingHost: true };
+    let blocks = 0;
+    const { libraries } = await build({
+        kernel: {
+            currentThread: ()=>self,
+            /** @param {string} mode */
+            *threads(mode){
+                assert.equal(mode, 'walk');
+                yield self;
+                yield { state: 'blocked', priority: 2 };
+                yield { state: 'ready', priority: 0 };
+                yield peer;
+                assert.ok(peer.awaitingHost, 'a suitable peer ends the walk');
+            },
+            block: ()=>blocks++,
+        },
+    });
+    try
+    {
+        const sleep = libraries['KERNEL32.dll'].Sleep.handler;
+        sleep([0]);
+        assert.equal(blocks, 0);
+        peer.awaitingHost = false;
+        sleep([0]);
+        assert.equal(blocks, 1);
+    }
+    finally
+    {
+        await win32Module.dispose();
+    }
+});
+
+test('performance information reads the counts without copying either list', async()=>{
+    const { libraries, view } = await build({
+        kernel: {
+            processes: { count: ()=>7, all: ()=>assert.fail('copied processes') },
+            threadCount: ()=>11,
+            threads: ()=>assert.fail('copied threads'),
+        },
+    });
+    try
+    {
+        const at = 0x3000;
+        assert.equal(libraries['KERNEL32.dll'].K32GetPerformanceInfo.handler([at, 56]), 1);
+        assert.equal(view.getUint32(at + 48, true), 7);
+        assert.equal(view.getUint32(at + 52, true), 11);
+        const tail = view.byteLength - 4;
+        view.setUint32(tail, 0x12345678, true);
+        assert.throws(()=>libraries['KERNEL32.dll'].K32GetPerformanceInfo.handler([tail, 56]),
+            /outside test memory/);
+        assert.equal(view.getUint32(tail, true), 0x12345678);
+    }
+    finally
+    {
+        await win32Module.dispose();
+    }
 });

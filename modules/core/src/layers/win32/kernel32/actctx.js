@@ -299,7 +299,8 @@ const CONTEXT_MAGIC = 0xc07e3e11;
  * @property {(path: string, pattern: string) => { name: string, isDirectory: boolean }[]} [list]
  * @property {(path: string) => string} fullPath  a path the way the file calls resolve it
  * @property {() => string} imagePath  the running program's
- * @property {(base: number, type: number, id: number) => Uint8Array | null} [moduleResource]
+ * @property {(base: number, type: number, id: number) =>
+ *     import('../../../system/byte-source.js').ByteSource | null} [moduleResource]
  *     A loaded module's resource, by its base.
  * @property {(address: number) => number | null} [moduleAt]  the base of the module holding it
  * @property {(name: string) => boolean} [answers]  whether the engine's own table has a DLL
@@ -1432,7 +1433,7 @@ export function createActivationContexts(host){
      */
     const findGuid = (flags, extension, id, key, data)=>(key === 0
         ? STATUS_INVALID_PARAMETER
-        : findString(flags, extension, id, formatGuid(guest.view(key, GUID_SIZE)), data));
+        : findString(flags, extension, id, guest.guid(key), data));
 
     /** @param {number} status */
     const errorOf = status=>({
@@ -1880,13 +1881,7 @@ export function createActivationContexts(host){
         }
         const length = guest.u32(address) & 0xffff;
         const buffer = guest.u32(address + 4);
-        const bytes = guest.view(buffer, length & ~1);
-        let text = '';
-        for (let at = 0; at + 1 < bytes.length; at += 2)
-        {
-            text += String.fromCharCode(bytes[at] | bytes[at + 1] << 8);
-        }
-        return text;
+        return guest.text(buffer, true, length, true);
     };
 
     /**
@@ -2269,7 +2264,8 @@ export function createActivationContexts(host){
          * A library's own context, from its RT_MANIFEST 2: its handle, null
          * for a library without one, or why a library with one can have none.
          *
-         * @param {Uint8Array | null} resource @param {string} path
+         * @param {import('../../../system/byte-source.js').ByteSource | null} resource
+         * @param {string} path
          * @returns {Promise<{ handle: number } | { refused: string } | null>}
          */
         async moduleContextFrom(resource, path){

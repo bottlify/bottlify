@@ -19,6 +19,7 @@
  * is CoTaskMemAlloc'd beside the structure and freed with it.
  */
 
+import { verifyGuestRange } from '../../../system/port.js';
 import { createComObject } from '../ole32/objects.js';
 import { formatGuid, parseGuid } from '../../../system/guid.js';
 import { mediaTypes } from '../common/media-type.js';
@@ -143,8 +144,20 @@ export function createMsdmoFunctions(host){
     /** @param {number} address */
     const guidAt = address=>guest.guid(address);
     /** @param {number} address @param {number} count */
-    const typesAt = (address, count)=>(address === 0 || count === 0 ? []
-        : partialTypes(guest.view(address, count * PARTIAL_TYPE_BYTES)));
+    const typesAt = (address, count)=>{
+        /** @type {PartialType[]} */
+        const types = [];
+        if (address && count)
+        {
+            verifyGuestRange(guest, address, count * PARTIAL_TYPE_BYTES);
+            for (let i = 0; i < count; i++)
+            {
+                const at = address + i * PARTIAL_TYPE_BYTES;
+                types.push({ type: guest.guid(at), subtype: guest.guid(at + 16) });
+            }
+        }
+        return types;
+    };
 
     /** @param {string} clsid */
     const objectKey = clsid=>`${ROOT}\\${clsid}`;

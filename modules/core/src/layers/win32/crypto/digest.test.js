@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createMd4, createMd5, createSha1, createSha256, resumeDigest } from './digest.js';
+import { createMd4, createMd5, createSha1, createSha256, feedDigest, resumeDigest }
+    from './digest.js';
 
 const hex = (/** @type {Uint8Array} */ bytes)=>Buffer.from(bytes).toString('hex');
 const ascii = (/** @type {string} */ text)=>new Uint8Array(Buffer.from(text, 'latin1'));
@@ -17,6 +18,23 @@ const DIGESTS = /** @type {const} */ ([
     ['sha1', createSha1],
     ['sha256', createSha256],
 ]);
+
+test('a folded digest releases each fragment before the next overwrites it', ()=>{
+    const source = Buffer.from('abc'.repeat(100));
+    const room = new Uint8Array(71);
+    for (const [name, create] of DIGESTS)
+    {
+        const digest = create();
+        for (let at = 0; at < source.length; at += room.length)
+        {
+            const part = source.subarray(at, at + room.length);
+            room.set(part);
+            assert.equal(feedDigest(digest, at, room.subarray(0, part.length)), digest);
+            room.fill(0);
+        }
+        assert.equal(hex(digest.digest()), createHash(name).update(source).digest('hex'));
+    }
+});
 
 test('each digest answers its published vector for "abc"', ()=>{
     // RFC 1321 appendix A.5; FIPS 180-2 appendices A.1 and B.1.

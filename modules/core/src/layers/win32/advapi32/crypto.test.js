@@ -4,8 +4,11 @@
  * See LICENSE for details
  */
 
-import { guestOver } from '../common/guest.fixture.js';
+import { processBytes } from '../../../system/byte-range.js';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
+import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { createCryptoFunctions } from './crypto.js';
 import { createHive } from './registry.js';
@@ -114,12 +117,13 @@ const BLOB = 0x800;
  * copy, exactly as the real memory layer may, so the module has to copy what
  * it keeps.
  */
-function setup(/** @type {Record<string, any>} */ extra = {}){
+function setup(/** @type {Record<string, any>} */ extra = {}, /** @type {number[]} */ frames = []){
     const bytes = new Uint8Array(0x4000);
+    const guest = frames.length ? splitGuestOver(bytes, 4, frames) : guestOver(bytes);
     /** @type {{ lastError: number, divergences: { api: string, detail: string }[] }} */
     const state = { lastError: 0, divergences: [] };
     const fns = createCryptoFunctions({
-        guest: guestOver(bytes),
+        guest,
         /** @param {number} code */
         setLastError: code=>{
             state.lastError = code;
@@ -177,7 +181,7 @@ function setup(/** @type {Record<string, any>} */ extra = {}){
         return getBytes(BUFFER, getDword(SIZE));
     };
 
-    return { fns, state, bytes, putDword, getDword, putBytes, getBytes, putAnsi,
+    return { fns, state, guest, bytes, putDword, getDword, putBytes, getBytes, putAnsi,
         acquire, hashOf, valueOf };
 }
 
@@ -326,6 +330,7 @@ test('a derived RC4 key encrypts and decrypts back to the plaintext', ()=>{
     // dwFlags top 16 bits name the key length; 128 bits for RC4.
     assert.equal(fns.CryptDeriveKey.handler([prov, CALG_RC4, hash, 128 << 16, OUT]), 1);
     const key = getDword(OUT);
+    assert.equal(fns.CryptDestroyHash.handler([hash]), 1);
     const plain = ascii('attack at dawn');
     putBytes(BUFFER, plain);
     putDword(SIZE, plain.length);
@@ -378,20 +383,36 @@ test('SystemFunction036 fills its buffer from the generator CryptGenRandom draws
     assert.equal(fns.SystemFunction036.handler([0, 16]), 0, 'and nowhere to put it');
 });
 
-test('a plaintext key blob imports, and an exportable one exports back', ()=>{
-    const { fns, acquire, putBytes, putDword, getDword, getBytes } = setup();
+test('a plaintext key straddling a page survives reuse of the input after import', async()=>{
+    const run = await trackedRun();
+    const { fns, acquire, guest, putBytes, putDword, getDword, getBytes } = setup({}, [0x1000]);
+    guest.run = run;
+    const address = 0xff0;
+    guest.view = ()=>assert.fail('the provider does not require a joined view');
+    const { snapshot } = guest;
+    guest.snapshot = (at, length, into)=>{
+        assert.equal(into?.buffer, run.memory.buffer, 'read directly into the key owner');
+        return snapshot(at, length, into);
+    };
     const prov = acquire();
-    const keyBytes = ascii('0123456789abcd'); // a 128-bit RC4 key
+    const keyBytes = ascii('0123456789abcdef'); // a 128-bit RC4 key
     const blob = new Uint8Array(8 + 4 + keyBytes.length);
     blob[0] = PLAINTEXTKEYBLOB;
     blob[1] = 2;
     blob.set(new Uint8Array([CALG_RC4 & 0xff, (CALG_RC4 >>> 8) & 0xff, 0, 0]), 4);
     blob.set(new Uint8Array([keyBytes.length, 0, 0, 0]), 8);
     blob.set(keyBytes, 12);
-    putBytes(BLOB, blob);
+    putBytes(address, blob);
+    assert.equal(guest.contiguous(address + 12, keyBytes.length), null);
     assert.equal(fns.CryptImportKey.handler(
-        [prov, BLOB, blob.length, 0, CRYPT_EXPORTABLE, OUT]), 1);
+        [prov, address, blob.length, 0, CRYPT_EXPORTABLE, OUT]), 1);
+    const original = getDword(OUT);
+    guest.fill(address, 0, blob.length);
+    assert.equal(fns.CryptDuplicateKey.handler([original, 0, 0, OUT]), 1);
     const key = getDword(OUT);
+    assert.equal(run.count(), 1);
+    assert.equal(fns.CryptDestroyKey.handler([original]), 1);
+    assert.equal(run.count(), 1);
 
     putDword(SIZE, 0);
     assert.equal(fns.CryptExportKey.handler([key, 0, PLAINTEXTKEYBLOB, 0, 0, SIZE]), 1);
@@ -399,6 +420,8 @@ test('a plaintext key blob imports, and an exportable one exports back', ()=>{
     assert.equal(needed, blob.length);
     assert.equal(fns.CryptExportKey.handler([key, 0, PLAINTEXTKEYBLOB, 0, BUFFER, SIZE]), 1);
     assert.deepEqual(getBytes(BUFFER, needed), blob);
+    assert.equal(fns.CryptReleaseContext.handler([prov, 0]), 1);
+    run.close();
 });
 
 test('RC4 encrypts the caller\'s buffer in place to the published vector', ()=>{
@@ -422,7 +445,11 @@ test('RC4 encrypts the caller\'s buffer in place to the published vector', ()=>{
 });
 
 test('an RSA public key verifies a real signature and rejects a tampered one', ()=>{
-    const { fns, state, acquire, hashOf, valueOf, putBytes, getDword } = setup();
+    let next = 0x3000;
+    const { fns, guest, state, acquire, hashOf, valueOf, putBytes, getDword } = setup({
+        allocate: (/** @type {number} */ size)=>(size === 20 ? 0x1ff8 : next += 8),
+        free: ()=>{},
+    }, [0x2000]);
     const prov = acquire();
     const message = ascii('verify me');
     const hash = hashOf(prov, CALG_SHA1, message);
@@ -466,6 +493,14 @@ test('an RSA public key verifies a real signature and rejects a tampered one', (
         [hash, DATA, 64, pub, 0, 0]), 1);
     assert.equal(fns.CryptVerifySignatureW.handler([hash, DATA, 64, pub, 0x1234, 0]), 1,
         'the wide form, its description not read');
+
+    assert.equal(fns.CryptCreateHash.handler([prov, CALG_SHA1, 0, 0, OUT]), 1);
+    const supplied = getDword(OUT);
+    putBytes(BUFFER, digest);
+    assert.equal(fns.CryptSetHashParam.handler([supplied, HP_HASHVAL, BUFFER, 0]), 1);
+    assert.equal(guest.contiguous(0x1ff8, digest.length), null);
+    guest.snapshot = ()=>assert.fail('compare the digest where the provider holds it');
+    assert.equal(fns.CryptVerifySignatureA.handler([supplied, DATA, 64, pub, 0, 0]), 1);
 
     const tampered = signature.slice();
     tampered[10] ^= 0xff;
@@ -602,26 +637,35 @@ test('a session key answers its algorithm, length and permissions, and duplicate
 test('RtlGenRandom checks the whole buffer before it draws a byte', ()=>{
     /** @type {number[]} */
     const asked = [];
-    const { fns, state } = setup({
+    const { fns, state, guest } = setup({
         canWrite: (/** @type {number} */ at, /** @type {number} */ length)=>{
             asked.push(length);
             return at + length <= 0x4000;
         },
     });
+    const { writeInto } = guest;
+    let draws = 0;
+    guest.writeInto = (at, length, make)=>{
+        draws++;
+        writeInto(at, length, make);
+    };
     assert.equal(fns.SystemFunction036.handler([BUFFER, 0x7fffffff]), 0);
+    assert.equal(draws, 0);
     assert.equal(state.lastError, 998, 'ERROR_NOACCESS');
     assert.deepEqual(asked, [0x7fffffff], 'one check, nothing drawn');
     assert.equal(fns.SystemFunction036.handler([BUFFER, 16]), 1);
+    assert.equal(draws, 1, 'same bounded writer as CryptGenRandom');
 });
 
 test('a salt and a hash value set by the program are kept in the provider\'s heap, '
-    + 'given back with their key and hash', ()=>{
+    + 'given back with their key and hash', async()=>{
     // The provider keeps them past the call, as Windows keeps a DLL's state in
     // the process's heap: no host buffer holds the program's bytes again.
     /** @type {Map<number, number>} */
     const blocks = new Map();
     let next = 0x3000;
-    const { fns, acquire, getDword, putDword, putBytes, getBytes, bytes } = setup({
+    const run = await trackedRun();
+    const { fns, guest, acquire, getDword, putDword, putBytes, getBytes, bytes } = setup({
         allocate: (/** @type {number} */ length)=>{
             const at = next;
             next += (length + 15) & ~15;
@@ -658,7 +702,78 @@ test('a salt and a hash value set by the program are kept in the provider\'s hea
     putDword(SIZE, 20);
     assert.equal(fns.CryptGetHashParam.handler([hash, HP_HASHVAL, BUFFER, SIZE, 0]), 1);
     assert.deepEqual([...getBytes(BUFFER, 20)], [...value]);
+    guest.run = run;
+    const { snapshot } = guest;
+    guest.snapshot = (at, length, into)=>{
+        assert.equal(into?.buffer, run.memory.buffer);
+        return snapshot(at, length, into);
+    };
+    const derived = [16, 24].map(length=>{
+        assert.equal(fns.CryptDeriveKey.handler(
+            [prov, CALG_RC4, hash, (length * 8 << 16) | CRYPT_EXPORTABLE, OUT]), 1);
+        return getDword(OUT);
+    });
     assert.equal(fns.CryptDestroyHash.handler([hash]), 1);
+    assert.equal(run.count(), 2, 'the two keys are live and the pad has been returned');
     assert.equal(blocks.has(valueBlock[0]), false, 'given back with its hash');
+    bytes.fill(0, valueBlock[0], valueBlock[0] + value.length);
+    const expanded = [0x36, 0x5c].flatMap(pad=>[...createHash('sha1')
+        .update(Uint8Array.from({ length: 64 }, (_, at)=>pad ^ (value[at] ?? 0))).digest()]);
+    const expected = [[...value.subarray(0, 16)], expanded.slice(0, 24)];
+    for (const [index, handle] of derived.entries())
+    {
+        putDword(SIZE, 64);
+        assert.equal(fns.CryptExportKey.handler([handle, 0, PLAINTEXTKEYBLOB, 0, BUFFER, SIZE]), 1);
+        assert.deepEqual([...getBytes(BUFFER + 12, expected[index].length)], expected[index]);
+        assert.equal(fns.CryptDestroyKey.handler([handle]), 1);
+    }
     assert.equal(blocks.size, before, 'nothing left behind, the handle blocks too');
+    run.close();
+});
+
+test('a refused session handle or output returns its unpublished block', async()=>{
+    const run = await trackedRun();
+    const process = processBytes(run);
+    let next = 0x3000;
+    let full = false;
+    const freed = new Set();
+    const { guest, fns, acquire, state, putDword, getDword } = setup({
+        allocate: ()=>full ? 0 : next += 8,
+        free: (/** @type {number} */ at)=>freed.add(at),
+    });
+    guest.run = process;
+    const prov = acquire();
+    putDword(BLOB, PLAINTEXTKEYBLOB | 2 << 8);
+    putDword(BLOB + 4, CALG_RC4);
+    putDword(BLOB + 8, 16);
+    const args = [prov, BLOB, 28, 0, CRYPT_EXPORTABLE, OUT];
+    full = true;
+    assert.equal(fns.CryptImportKey.handler(args), 0);
+    assert.equal(state.lastError, 0x8009000e);
+    assert.equal(getDword(OUT), prov);
+    assert.equal(run.count(), 0);
+
+    full = false;
+    const { set32 } = guest;
+    guest.set32 = (at, value)=>{
+        if (at === OUT)
+        {
+            throw new RangeError('output');
+        }
+        set32(at, value);
+    };
+    assert.throws(()=>fns.CryptImportKey.handler(args), /output/);
+    assert.equal(run.count(), 0);
+    assert.ok(freed.has(next));
+
+    guest.set32 = set32;
+    assert.equal(fns.CryptImportKey.handler(args), 1);
+    const key = getDword(OUT);
+    assert.equal(fns.CryptDuplicateKey.handler([key, 0, 0, OUT]), 1);
+    assert.equal(run.count(), 1);
+    process.scope.close();
+    assert.equal(run.count(), 0);
+    assert.equal(fns.CryptImportKey.handler(args), 0);
+    assert.equal(state.lastError, 0x8009000e);
+    run.close();
 });

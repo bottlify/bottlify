@@ -317,7 +317,7 @@ export function createDataStructureFunctions(host){
     };
 
     /** @param {number} address @param {boolean} wide */
-    const stringLength = (address, wide)=>guest.stringBytes(address, wide, WHOLE).length
+    const stringLength = (address, wide)=>guest.stringByteLength(address, wide, WHOLE)
         / (wide ? 2 : 1);
     /**
      * Str_GetPtrA/W: the string's length with its terminator, or what fitted, terminator counted.

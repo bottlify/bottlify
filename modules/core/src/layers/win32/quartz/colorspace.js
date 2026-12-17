@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { stageRecords } from '../../../system/records.js';
+import { verifyGuestRange } from '../../../system/port.js';
 /**
  * quartz's Color Space Converter on the filter base: it takes one uncompressed
  * RGB video type and passes the frames on as another, as the documentation
@@ -132,68 +134,248 @@ export function convertFrame(source, from, to){
     {
         const at = row * from.stride;
         const into = (turned ? to.height - 1 - row : row) * to.stride;
-        for (let x = 0; x < width; x++)
-        {
-            let rgb;
-            switch (from.kind)
-            {
-                case '8':
-                    rgb = /** @type {Uint32Array} */ (from.palette)[source[at + x] ?? 0];
-                    break;
-                case '555': {
-                    const word = (source[at + x * 2] ?? 0) | (source[at + x * 2 + 1] ?? 0) << 8;
-                    const r = word >>> 10 & 31;
-                    const g = word >>> 5 & 31;
-                    const b = word & 31;
-                    rgb = (r << 3 | r >>> 2) << 16 | (g << 3 | g >>> 2) << 8 | (b << 3 | b >>> 2);
-                    break;
-                }
-                case '565': {
-                    const word = (source[at + x * 2] ?? 0) | (source[at + x * 2 + 1] ?? 0) << 8;
-                    const r = word >>> 11 & 31;
-                    const g = word >>> 5 & 63;
-                    const b = word & 31;
-                    rgb = (r << 3 | r >>> 2) << 16 | (g << 2 | g >>> 4) << 8 | (b << 3 | b >>> 2);
-                    break;
-                }
-                case '24':
-                    rgb = (source[at + x * 3 + 2] ?? 0) << 16 | (source[at + x * 3 + 1] ?? 0) << 8
-                        | (source[at + x * 3] ?? 0);
-                    break;
-                default:
-                    rgb = (source[at + x * 4 + 2] ?? 0) << 16 | (source[at + x * 4 + 1] ?? 0) << 8
-                        | (source[at + x * 4] ?? 0);
-            }
-            const r = rgb >>> 16 & 0xff;
-            const g = rgb >>> 8 & 0xff;
-            const b = rgb & 0xff;
-            switch (to.kind)
-            {
-                case '555': {
-                    const word = (r >>> 3) << 10 | (g >>> 3) << 5 | b >>> 3;
-                    out[into + x * 2] = word & 0xff;
-                    out[into + x * 2 + 1] = word >>> 8;
-                    break;
-                }
-                case '565': {
-                    const word = (r >>> 3) << 11 | (g >>> 2) << 5 | b >>> 3;
-                    out[into + x * 2] = word & 0xff;
-                    out[into + x * 2 + 1] = word >>> 8;
-                    break;
-                }
-                case '24':
-                    out[into + x * 3] = b;
-                    out[into + x * 3 + 1] = g;
-                    out[into + x * 3 + 2] = r;
-                    break;
-                default:
-                    out[into + x * 4] = b;
-                    out[into + x * 4 + 1] = g;
-                    out[into + x * 4 + 2] = r;
-            }
-        }
+        convertPixels(source, at, from, out, into, to, width);
     }
     return out;
+}
+
+/**
+ * A null source represents one split pixel followed by zero extension.
+ * @param {Uint8Array | null} source @param {number} at @param {Layout} from
+ * @param {Uint8Array} out @param {number} into @param {Layout} to
+ * @param {number} width @param {number} [partial]
+ */
+function convertPixels(source, at, from, out, into, to, width, partial = 0){
+    const input = BITS_OF_KIND[from.kind] / 8;
+    const output = BITS_OF_KIND[to.kind] / 8;
+    // RGB24 and RGB32 already have the same channel order. The high
+    // byte of a 32-bit output is reserved, even on a 32-bit input.
+    if (source && input >= 3 && output >= 3)
+    {
+        for (let x = 0; x < width; x++, at += input, into += output)
+        {
+            out[into] = source[at];
+            out[into + 1] = source[at + 1];
+            out[into + 2] = source[at + 2];
+            if (output === 4)
+            {
+                out[into + 3] = 0;
+            }
+        }
+        return;
+    }
+    for (let x = 0; x < width; x++, at += input, into += output)
+    {
+        let value = x === 0 ? partial : 0;
+        if (source)
+        {
+            value = source[at] | 0;
+            if (input >= 2)
+            {
+                value |= source[at + 1] << 8;
+            }
+            if (input >= 3)
+            {
+                value |= source[at + 2] << 16;
+            }
+        }
+        const result = converted(value, from, to);
+        out[into] = result;
+        if (output >= 2)
+        {
+            out[into + 1] = result >>> 8;
+        }
+        if (output >= 3)
+        {
+            out[into + 2] = result >>> 16;
+        }
+        if (output === 4)
+        {
+            out[into + 3] = 0;
+        }
+    }
+}
+
+/**
+ * Convert a little-endian pixel. An incomplete input pixel has zeroes
+ * above the last supplied byte, including index zero in palettised video.
+ * @param {number} value @param {Layout} from @param {Layout} to
+ */
+function converted(value, from, to){
+    let rgb = value & 0xffffff;
+    if (from.kind === '8')
+    {
+        rgb = /** @type {Uint32Array} */ (from.palette)[value] & 0xffffff;
+    }
+    else if (from.kind === '555' || from.kind === '565')
+    {
+        const six = from.kind === '565';
+        const red = value >>> (six ? 11 : 10) & 31;
+        const green = value >>> 5 & (six ? 63 : 31);
+        const blue = value & 31;
+        const g = six ? green << 2 | green >>> 4 : green << 3 | green >>> 2;
+        rgb = (red << 3 | red >>> 2) << 16 | g << 8 | (blue << 3 | blue >>> 2);
+    }
+    if (to.kind === '555' || to.kind === '565')
+    {
+        const six = to.kind === '565';
+        return rgb >>> 19 << (six ? 11 : 10)
+            | (rgb >>> (six ? 10 : 11) & (six ? 63 : 31)) << 5 | (rgb & 255) >>> 3;
+    }
+    return rgb;
+}
+
+/**
+ * Convert disjoint samples in run-backed bands. Equal layouts can be edited
+ * in place. Other overlaps must preserve unread rows before publication.
+ *
+ * @param {Pick<import('./filter.js').FilterHost, 'guest' | 'allocate' | 'free'>} host
+ * @param {number} data @param {number} length @param {number} buffer
+ * @param {Layout} from @param {Layout} to
+ */
+export function writeConverted(host, data, length, buffer, from, to){
+    const { guest } = host;
+    const size = to.stride * to.height;
+    const available = Math.max(0, Math.min(length, from.stride * from.height));
+    const overlap = available > 0 && data < buffer + size && buffer < data + available;
+    const inPlace = data === buffer && from.topDown === to.topDown
+        && from.height === to.height && from.stride === to.stride
+        && BITS_OF_KIND[from.kind] === BITS_OF_KIND[to.kind];
+    const input = BITS_OF_KIND[from.kind] / 8;
+    const output = BITS_OF_KIND[to.kind] / 8;
+    const width = Math.min(from.width, to.width);
+    verifyGuestRange(guest, buffer, size, 'write');
+    if (inPlace)
+    {
+        for (let y = 0; y < to.height; y++)
+        {
+            const start = y * from.stride;
+            const row = buffer + y * to.stride;
+            for (let x = 0; x < width; x++)
+            {
+                const offset = start + x * input;
+                const src = data + offset;
+                let value = 0;
+                if (offset + input <= available)
+                {
+                    value = input === 4 ? guest.u32(src) : input === 3
+                        ? guest.u16(src) | guest.u8(src + 2) << 16
+                        : input === 2 ? guest.u16(src) : guest.u8(src);
+                }
+                else
+                {
+                    for (let i = 0; offset + i < available; i++)
+                    {
+                        value |= guest.u8(src + i) << (8 * i);
+                    }
+                }
+                const result = converted(value, from, to);
+                const dest = row + x * output;
+                if (output === 4)
+                {
+                    guest.set32(dest, result);
+                }
+                else if (output === 1)
+                {
+                    guest.set8(dest, result);
+                }
+                else
+                {
+                    guest.set16(dest, result & 0xffff);
+                    if (output === 3)
+                    {
+                        guest.set8(dest + 2, result >>> 16);
+                    }
+                }
+            }
+            const used = width * output;
+            if (used < to.stride)
+            {
+                guest.fill(row + used, 0, to.stride - used);
+            }
+        }
+        return S_OK;
+    }
+    const saved = overlap ? host.allocate(available) : 0;
+    if (overlap && !saved)
+    {
+        return 0x8007000e | 0;
+    }
+    let into = 0;
+    let kept = 0;
+    let partial = 0;
+
+    /** @param {Uint8Array} out @param {number} offset @param {Uint8Array} bytes */
+    const take = (out, offset, bytes)=>{
+        let at = 0;
+        if (kept)
+        {
+            while (kept < input && at < bytes.length)
+            {
+                partial |= bytes[at++] << (8 * kept++);
+            }
+            if (kept < input)
+            {
+                return out;
+            }
+            convertPixels(null, 0, from, out, into, to, 1, partial);
+            partial = 0;
+            into += output;
+            kept = 0;
+        }
+        const count = Math.floor((bytes.length - at) / input);
+        convertPixels(bytes, at, from, out, into, to, count);
+        at += count * input;
+        into += count * output;
+        while (at < bytes.length)
+        {
+            partial |= bytes[at++] << (8 * kept++);
+        }
+        return out;
+    };
+    try
+    {
+        if (saved)
+        {
+            guest.copy(saved, data, available);
+        }
+        stageRecords(guest, buffer, size, (out, offset)=>{
+            out.fill(0);
+            for (let row = 0; row < out.length; row += to.stride)
+            {
+                const y = (offset + row) / to.stride;
+                const line = from.topDown === to.topDown ? y : to.height - 1 - y;
+                if (line >= from.height)
+                {
+                    continue;
+                }
+                const at = line * from.stride;
+                const count = Math.max(0, Math.min(width * input, available - at));
+                into = row;
+                kept = 0;
+                partial = 0;
+                if (count)
+                {
+                    guest.foldBytes((saved || data) + at, count, take, out);
+                }
+                // A short sample was zero-extended by the converter, including
+                // palette index zero for indexed input.
+                if (count < width * input)
+                {
+                    const missing = width - Math.floor(count / input);
+                    convertPixels(null, 0, from, out, into, to, missing, partial);
+                }
+            }
+        }, to.stride);
+        return S_OK;
+    }
+    finally
+    {
+        if (saved)
+        {
+            host.free(saved);
+        }
+    }
 }
 
 /**
@@ -302,11 +484,12 @@ export function createColorSpaceConverter(base, host, passThru){
             ? { start: Number(guest.i64(scratch + 20)), stop: Number(guest.i64(scratch + 28)) }
             : undefined;
         host.free(scratch);
-        const frame = convertFrame(guest.view(data, Math.max(0, length)), from, to);
         // A sample with a start alone reads its stop as one past it (GetTime's
         // answer), and the output carries both.
         const times = timed === S_OK || timed === VFW_S_NO_STOP_TIME ? { start, stop } : {};
-        return base.deliver(out, { data: frame, ...times, sync, discontinuity, media }, true);
+        return base.deliver(out, { length: to.stride * to.height,
+            write: address=>writeConverted(host, data, length, address, from, to),
+            ...times, sync, discontinuity, media }, true);
     };
 
     const define = base.defineFilter({

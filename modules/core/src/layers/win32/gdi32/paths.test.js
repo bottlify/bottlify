@@ -534,3 +534,31 @@ test('a path keeps a rounded rectangle\'s corners and a pie\'s arc as curves, an
         'the pie\'s arc, then its line to the centre, closed');
     assert.deepEqual(positionOf(machine), [6, 6], 'neither the arc nor the pie moved it');
 });
+
+test('GetPath streams signed points across a block boundary and writes types last', ()=>{
+    const { fns, dc, view, bytes } = machineOf(4, 4);
+    const count = 8200;
+    const points = 0x3001;
+    const types = 0x15001;
+    fns.BeginPath.handler([dc]);
+    fns.MoveToEx.handler([dc, -1, 2, 0]);
+    for (let i = 1; i < count; i++)
+    {
+        fns.LineTo.handler([dc, -i, i * 2]);
+    }
+    fns.EndPath.handler([dc]);
+    bytes[points + count * 8] = 0xab;
+    bytes[types + count] = 0xcd;
+    assert.equal(fns.GetPath.handler([dc, points, types, count]), count);
+    assert.equal(bytes[types], PT_MOVETO);
+    for (const i of [1, 8191, 8192, count - 1])
+    {
+        assert.equal(view.getInt32(points + i * 8, true), -i);
+        assert.equal(view.getInt32(points + i * 8 + 4, true), i * 2);
+        assert.equal(bytes[types + i], PT_LINETO);
+    }
+    assert.equal(bytes[points + count * 8], 0xab);
+    assert.equal(bytes[types + count], 0xcd);
+    assert.equal(fns.GetPath.handler([dc, points, points, count]), count);
+    assert.deepEqual(bytes.subarray(points, points + count), bytes.subarray(types, types + count));
+});

@@ -65,15 +65,14 @@ export function writeDebugGroup(thread, guest, at, flags){
 /**
  * The debug registers a record carries, or null when its flags do not name them.
  *
- * @param {Uint8Array} bytes @param {number} flags
+ * @param {import('../../../system/port.js').GuestFields} view @param {number} flags
  * @returns {DebugRegisters | null}
  */
-export function debugGroupOf(bytes, flags){
+export function debugGroupOf(view, flags){
     if (!hasDebugRegisters(flags))
     {
         return null;
     }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const values = clear();
     NAMES.forEach((name, index)=>{
         values[name] = view.getUint32(FIRST_AT + index * 4, true);

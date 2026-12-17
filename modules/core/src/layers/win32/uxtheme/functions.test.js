@@ -258,6 +258,12 @@ test('a buffered paint draws in the target\'s coordinates and is copied over at 
     assert.equal(fns.BufferedPaintSetAlpha.handler([paint, RECT_IN + 16, 0x80]), S_OK);
     assert.deepEqual(Array.from({ length: 8 }, (_, i)=>memory.i32(BITS + i * 4) >>> 0),
         [...Array(6).fill(0x00336699), 0x80336699, 0x80336699]);
+    memory.putI32s(RECT_IN + 16, [11, 20, 13, 22]);
+    assert.equal(fns.BufferedPaintClear.handler([paint, RECT_IN + 16]), S_OK);
+    assert.equal(fns.BufferedPaintSetAlpha.handler([paint, 0, 0x145]), S_OK);
+    assert.deepEqual(Array.from({ length: 8 }, (_, i)=>memory.i32(BITS + i * 4) >>> 0),
+        [0x45336699, 0x45000000, 0x45000000, 0x45336699,
+            0x45336699, 0x45000000, 0x45000000, 0x45336699]);
     assert.equal(fns.BufferedPaintClear.handler([paint, 0]), S_OK);
     assert.ok(Array.from({ length: 8 }, (_, i)=>memory.i32(BITS + i * 4)).every(v=>v === 0),
         'cleared whole to ARGB 0');

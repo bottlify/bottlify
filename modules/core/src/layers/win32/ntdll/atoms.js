@@ -481,13 +481,8 @@ export function createAtomTableFunctions(host){
         {
             return { status: STATUS.INVALID_PARAMETER };
         }
-        const bytes = guest.view(wholeAddress(pointer), Math.min(length >>> 0,
-            MAX_READ_BYTES) & ~1);
-        let text = '';
-        for (let at = 0; at + 1 < bytes.length; at += 2)
-        {
-            text += String.fromCharCode(bytes[at] | bytes[at + 1] << 8);
-        }
+        const text = guest.text(wholeAddress(pointer), true, Math.min(length >>> 0,
+            MAX_READ_BYTES), true);
         return parseAtomName(text);
     }
 }

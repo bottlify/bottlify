@@ -37,7 +37,7 @@ import { IP_ADDR_STRING, createIphlpapiTables, fromIpAddr } from './tables.js';
 import { wholeAddress } from '../common/pointers.js';
 import { guidBytes } from '../../../system/guid.js';
 import { struct, union } from '../../../system/layout.js';
-import { bufferPort } from '../../../system/port.js';
+import { bufferPort, verifyGuestRange } from '../../../system/port.js';
 
 const NO_ERROR = 0;
 const ERROR_INVALID_PARAMETER = 87;
@@ -665,10 +665,10 @@ export function createIphlpapiFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const named = guest.view(wholeAddress(row), 12);
-                const view = new DataView(named.buffer, named.byteOffset, 12);
-                const luid = view.getBigUint64(0, true);
-                const index = view.getUint32(8, true);
+                const at = wholeAddress(row);
+                verifyGuestRange(guest, at, 12);
+                const luid = guest.u64(at);
+                const index = readU32(at + 8);
                 const one = interfaces().find(each=>(luid !== 0n ? luidOf(each) === luid
                     : each.index === index));
                 if (!one)
@@ -728,16 +728,13 @@ export function createIphlpapiFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const wanted = guest.view(wholeAddress(guid), 16);
-                const one = interfaces().find(each=>guidBytes(each.guid)
-                    .every((byte, i)=>byte === wanted[i]));
+                const wanted = guest.guid(wholeAddress(guid));
+                const one = interfaces().find(each=>each.guid === wanted);
                 if (!one)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const out = new Uint8Array(8);
-                new DataView(out.buffer).setBigUint64(0, luidOf(one), true);
-                guest.setBytes(wholeAddress(luid), out);
+                guest.set64(wholeAddress(luid), luidOf(one));
                 return NO_ERROR;
             },
         },

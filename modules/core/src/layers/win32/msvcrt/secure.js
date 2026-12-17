@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { editRecords, writeRecords } from '../../../system/records.js';
 /**
  * The secure string and memory functions: the copies, appends and
  * conversions that are told the size of the buffer they write.
@@ -18,12 +19,13 @@
  * one -- which is observable, and kept.
  */
 
+import { byteAt, guestInput } from '../kernel32/byte-input.js';
+import { verifyGuestRange } from '../../../system/port.js';
 import { EINVAL, ERANGE } from './globals.js';
 import * as inGuest from './inguest.js';
 import { LOWER, UPPER } from './inguest.js';
 import { guestEntry } from './guest-code.js';
 import { COMPILED } from './inguest.x86.js';
-import { unitsAt } from './widetext.js';
 import { wholeAddress } from '../common/pointers.js';
 import { argBytesOf, signed as signedSpec } from '../../../system/signature.js';
 
@@ -56,40 +58,20 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
         return code;
     };
 
-    /**
-     * A string's units up to its terminator or `limit` units, whichever comes
-     * first, read no further than either: a count may end inside a string
-     * that is not terminated before its region does.
-     *
-     * @param {number} pointer @param {number} unit  Bytes a character.
-     * @param {number} limit
-     * @returns {{ units: number[], terminated: boolean }}
-     */
-    const readUnits = (pointer, unit, limit)=>{
-        const most = Math.min(limit, MAX_STRING);
-        const units = [...unitsAt(guest, pointer, /** @type {1 | 2} */ (unit), most)];
-        return { units, terminated: units.length < most };
-    };
-
-    /** @param {number} pointer @param {number} unit @param {number[]} units */
-    const writeUnits = (pointer, unit, units)=>{
-        if (units.length === 0)
+    /** @param {number} pointer @param {number} unit @param {number} limit */
+    const lengthOf = (pointer, unit, limit)=>{
+        const start = wholeAddress(pointer);
+        const read = unit === 2 ? guest.u16 : guest.u8;
+        let length = 0;
+        while (length < limit && read(start + length * unit) !== 0)
         {
-            return;
+            length++;
         }
-        const bytes = new Uint8Array(units.length * unit);
-        units.forEach((value, index)=>{
-            bytes[index * unit] = value & 0xff;
-            if (unit === 2)
-            {
-                bytes[index * 2 + 1] = value >>> 8 & 0xff;
-            }
-        });
-        guest.setBytes(wholeAddress(pointer), bytes);
+        return length;
     };
 
     /** The first character cleared. @param {number} pointer @param {number} unit */
-    const clear = (pointer, unit)=>writeUnits(pointer, unit, [0]);
+    const clear = (pointer, unit)=>guest.fill(wholeAddress(pointer), 0, unit);
 
     /**
      * Copies a string a character at a time, at most `limit` characters and
@@ -104,32 +86,44 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
      */
     const copyUnits = (destination, source, unit, limit)=>{
         const most = Math.min(limit, MAX_STRING);
-        const gap = wholeAddress(destination) - wholeAddress(source);
+        const from = wholeAddress(source);
+        const to = wholeAddress(destination);
+        const gap = to - from;
         if (gap <= 0 || gap >= most * unit)
         {
-            const { units, terminated } = readUnits(source, unit, most);
-            writeUnits(destination, unit, terminated ? [...units, 0] : units);
+            const length = lengthOf(source, unit, most);
+            const terminated = length < most;
+            const size = (length + Number(terminated)) * unit;
+            if (size)
+            {
+                guest.copy(to, from, size, true);
+            }
             return terminated;
         }
-        // A copy: the forward copy of an overlap is played out on it, then written once.
-        const window = guest.snapshot(wholeAddress(source), gap + most * unit);
-        for (let index = 0; index < most; index++)
+        verifyGuestRange(guest, from, gap + most * unit);
+        const span = guestInput(guest, from, gap);
+        let size = most * unit;
+        let terminated = false;
+        // A wide character can straddle the prefix boundary at an odd gap.
+        // After at most gap characters the same byte pairs repeat.
+        for (let at = 0; at < Math.min(size, gap * unit); at += unit)
         {
-            const from = index * unit;
-            let zero = true;
-            for (let byte = 0; byte < unit; byte++)
+            if (byteAt(span, at % gap) === 0
+                && (unit === 1 || byteAt(span, (at + 1) % gap) === 0))
             {
-                window[gap + from + byte] = window[from + byte];
-                zero = zero && window[from + byte] === 0;
-            }
-            if (zero)
-            {
-                guest.setBytes(wholeAddress(destination), window.subarray(gap, gap + from + unit));
-                return true;
+                size = at + unit;
+                terminated = true;
+                break;
             }
         }
-        guest.setBytes(wholeAddress(destination), window.subarray(gap, gap + most * unit));
-        return false;
+        // Each step reads only bytes already present, never its own output.
+        guest.assertRange?.(to, size, 'write');
+        guest.copy(to, from, Math.min(gap, size));
+        for (let done = gap; done < size; done *= 2)
+        {
+            guest.copy(to + done, to, Math.min(done, size - done));
+        }
+        return terminated;
     };
 
     /**
@@ -168,13 +162,14 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
      * @param {number} pointer @param {number} unit @param {number} room
      */
     const endWithin = (pointer, unit, room)=>{
-        const { units, terminated } = readUnits(pointer, unit, room);
-        if (!terminated)
+        const limit = Math.min(room, MAX_STRING);
+        const length = lengthOf(pointer, unit, limit);
+        if (length === limit)
         {
             clear(pointer, unit);
             return null;
         }
-        return units.length;
+        return length;
     };
 
     /**
@@ -226,12 +221,12 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
     const finishCounted = (start, unit, room, wanted, whole)=>{
         if (wanted < room)
         {
-            writeUnits(start + wanted * unit, unit, [0]);
+            clear(start + wanted * unit, unit);
             return 0;
         }
         if (wanted === TRUNCATE)
         {
-            writeUnits(start + (room - 1) * unit, unit, [0]);
+            clear(start + (room - 1) * unit, unit);
             return STRUNCATE;
         }
         clear(whole, unit);
@@ -332,13 +327,29 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
             {
                 return fail(EINVAL);
             }
-            const { units, terminated } = readUnits(string, unit, size >>> 0);
-            if (!terminated)
+            const limit = Math.min(size >>> 0, MAX_STRING);
+            const length = lengthOf(string, unit, limit);
+            if (length === limit)
             {
                 clear(string, unit);
                 return fail(EINVAL);
             }
-            writeUnits(string, unit, units.map(value=>(value < 0x80 ? table[value] : value)));
+            if (length)
+            {
+                const address = wholeAddress(string);
+                const bytes = length * unit;
+                /** @param {Uint8Array} output */
+                const apply = output=>{
+                    for (let at = 0; at < output.length; at += unit)
+                    {
+                        if (output[at] < 0x80 && (unit === 1 || output[at + 1] === 0))
+                        {
+                            output[at] = table[output[at]];
+                        }
+                    }
+                };
+                editRecords(guest, address, bytes, apply, unit);
+            }
             return 0;
         },
     });
@@ -367,11 +378,25 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
             {
                 return fail(EINVAL);
             }
-            const { units, terminated } = readUnits(string, unit, room);
-            const length = Math.min(units.length, room - 1, most);
-            writeUnits(string, unit, new Array(length).fill(character & (unit === 1 ? 0xff
-                : 0xffff)));
-            if (!terminated)
+            const limit = Math.min(room, MAX_STRING);
+            const found = lengthOf(string, unit, limit);
+            const length = Math.min(found, room - 1, most);
+            if (length > 0 && unit === 1)
+            {
+                guest.fill(wholeAddress(string), character & 0xff, length);
+            }
+            else if (length > 0)
+            {
+                const bytes = length * 2;
+                writeRecords(guest, wholeAddress(string), bytes, output=>{
+                    for (let at = 0; at < output.length; at += 2)
+                    {
+                        output[at] = character;
+                        output[at + 1] = character >>> 8;
+                    }
+                }, unit);
+            }
+            if (found === limit)
             {
                 clear(string, unit);
                 return fail(EINVAL);
@@ -414,15 +439,33 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
             }
             const value = signed && radix === 10 ? BigInt.asIntN(valueSlots * 32, pattern)
                 : pattern;
-            const digits = Array.from((value < 0n ? -value : value).toString(radix),
-                character=>character.charCodeAt(0));
-            const sign = value < 0n ? [0x2d] : [];
-            if (sign.length + digits.length < room)
+            const text = value.toString(radix);
+            const fits = text.length < room;
+            const size = fits ? text.length + 1 : room;
+            writeRecords(guest, wholeAddress(buffer), size, output=>{
+                if (fits)
+                {
+                    for (let i = 0; i < text.length; i++)
+                    {
+                        output[i] = text.charCodeAt(i);
+                    }
+                    output[text.length] = 0;
+                    return;
+                }
+                let at = 0;
+                if (value < 0n)
+                {
+                    output[at++] = 0x2d;
+                }
+                for (let i = text.length - 1; at < room; i--)
+                {
+                    output[at++] = text.charCodeAt(i);
+                }
+            }, size);
+            if (fits)
             {
-                writeUnits(buffer, 1, [...sign, ...digits, 0]);
                 return 0;
             }
-            writeUnits(buffer, 1, [...sign, ...digits.reverse()].slice(0, room));
             clear(buffer, 1);
             return fail(ERANGE);
         },

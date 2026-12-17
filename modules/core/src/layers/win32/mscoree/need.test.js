@@ -5,12 +5,18 @@
  */
 
 import { test } from 'node:test';
+import { fileBytes } from '../../loader/internal/pe.js';
 import assert from 'node:assert/strict';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 import { frameworkNeeded, managedImageOf } from './need.js';
 import { managedExe } from '../../../../../../tools/fixtures/managed-exe.mjs';
 
 test('a managed image is known by its COM descriptor, with its runtime and width', ()=>{
+    for (const bits of /** @type {const} */ ([32, 64]))
+    {
+        const image = managedExe({ bits });
+        assert.deepEqual(managedImageOf(fileBytes(image)), managedImageOf(image));
+    }
     assert.deepEqual(managedImageOf(managedExe()), { bits: 32, runtime: 'v4.0.30319' });
     assert.deepEqual(managedImageOf(managedExe({ bits: 64, runtime: 'v2.0.50727' })),
         { bits: 64, runtime: 'v2.0.50727' });

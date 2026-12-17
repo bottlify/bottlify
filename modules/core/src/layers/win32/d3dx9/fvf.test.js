@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDeclarationFunctions, declarationBytes, declaratorFromFvf, declVertexSize,
-    fvfFromDeclarator, readDeclaration } from './fvf.js';
+    fvfFromDeclarator, readDeclaration, writeDeclaration } from './fvf.js';
 import { D3DXGetFVFVertexSize } from './inguest.js';
 import { guestOver } from '../common/guest.fixture.js';
 
@@ -72,4 +72,24 @@ test('the exports read and write declarations in guest memory, up to D3DDECL_END
     assert.deepEqual(readDeclaration(guestOver(memory), 0x100),
         declaratorFromFvf(0x152));
     assert.deepEqual([...declarationBytes([])], [0xff, 0, 0, 0, 17, 0, 0, 0]);
+});
+
+test('declarations overwrite reused scratch through the terminator only', ()=>{
+    const memory = new Uint8Array(0x1000).fill(0xcc);
+    const guest = guestOver(memory);
+    const start = 0x101;
+    const elements = Array.from({ length: 64 }, (_, i)=>({
+        stream: i % 4, offset: i * 12, type: 2, method: 3, usage: 7, usageIndex: i,
+    }));
+    const end = start + 8 * elements.length;
+    guest.writeInto(0x800, 65 * 8, bytes=>bytes.fill(0xff));
+    guest.setBytes = ()=>assert.fail('write through shared scratch');
+    writeDeclaration(guest, start, elements);
+    assert.deepEqual(readDeclaration(guest, start), elements);
+    assert.deepEqual([...memory.subarray(end, end + 8)], [255, 0, 0, 0, 17, 0, 0, 0]);
+    assert.equal(memory[start - 1], 0xcc);
+    assert.equal(memory[end + 8], 0xcc);
+    writeDeclaration(guest, start, []);
+    assert.deepEqual([...memory.subarray(start, start + 8)], [255, 0, 0, 0, 17, 0, 0, 0]);
+    assert.equal(memory[start + 8], 1);
 });

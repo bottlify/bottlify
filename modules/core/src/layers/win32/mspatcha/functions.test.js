@@ -11,12 +11,15 @@
  * handle, and what it writes into the program's memory.
  */
 
+import { NoRoom } from '@bottlify/cellar';
+import { lzxdStream, writer } from '../cabinet/lzx.fixture.js';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, readIntoPieces } from '../common/guest.fixture.js';
 import { createMspatchaFunctions } from './functions.js';
 import { APPLY_OPTION, PATCH_ERROR, PATCH_OPTION } from './pa19.js';
-import { ascii, buildPatch, storedStream } from './pa19.fixture.js';
+import { ascii, buildPatch, storedStream, tinyPe32 } from './pa19.fixture.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -64,6 +67,8 @@ function setup(initial = {}, pointerSize = 4, origin = 0){
     const handles = new Map();
     /** @type {number[][]} */
     const progress = [];
+    /** @type {{ onProgress?: () => void }} */
+    const hooks = {};
     const state = { lastError: 0xdeadbeef, cancelAt: -1, next: origin + 0x1000,
         heap: origin + 0x8000 };
     /** @param {string} path */
@@ -96,6 +101,7 @@ function setup(initial = {}, pointerSize = 4, origin = 0){
         /** @param {{ key: string }} node @param {number} offset @param {number} length */
         read: (node, offset, length)=>
             /** @type {Uint8Array} */ (store.get(node.key)).slice(offset, offset + length),
+        readInto: readIntoPieces(node=>/** @type {Uint8Array} */ (store.get(node.key))),
         /** @param {{ key: string }} node @param {number} offset @param {Uint8Array} bytes */
         write(node, offset, bytes){
             const was = /** @type {Uint8Array} */ (store.get(node.key));
@@ -119,8 +125,9 @@ function setup(initial = {}, pointerSize = 4, origin = 0){
         },
     };
 
+    const guest = guestOver(memory, pointerSize, [], 0, origin);
     const fns = createMspatchaFunctions({
-        guest: guestOver(memory, pointerSize, [], 0, origin),
+        guest,
         setLastError: code=>{
             state.lastError = code >>> 0;
         },
@@ -137,6 +144,7 @@ function setup(initial = {}, pointerSize = 4, origin = 0){
         },
         call: (entry, args)=>{
             assert.equal(entry, 0x7000, 'the program\'s progress routine');
+            hooks.onProgress?.();
             progress.push(args);
             return progress.length - 1 === state.cancelAt ? 0 : 1;
         },
@@ -166,8 +174,8 @@ function setup(initial = {}, pointerSize = 4, origin = 0){
     const u32 = address=>new DataView(memory.buffer).getUint32(address - origin, true);
     /** @param {string} api @param {number[]} args */
     const call = async(api, args)=>/** @type {any} */ (fns)[api].handler(args);
-    return { fns, store, memory, state, progress, modified, handles, name, wideName, plant,
-        open, u32, call };
+    return { fns, files, store, memory, state, progress, modified, handles, name, wideName, plant,
+        open, u32, call, guest, hooks };
 }
 
 test('every entry point pops the arguments Windows\' signature has', ()=>{
@@ -283,6 +291,78 @@ test('TestApplyPatchToFileA reads the header against the old file and makes noth
     assert.equal(t.store.size, 3);
 });
 
+test('buffer patches consume guest inputs before writing a size that aliases them', async()=>{
+    const t = setup();
+    const run = await trackedRun();
+    t.guest.run = run;
+    t.guest.contiguous = ()=>null;
+    t.guest.view = ()=>assert.fail('joined a patch');
+    t.guest.snapshot = ()=>assert.fail('snapshot without a callback');
+    const patch = t.plant(PATCH);
+    const old = t.plant(OLD);
+    const slot = t.plant(new Uint8Array(4));
+    assert.equal(await t.call('TestApplyPatchToFileByBuffers',
+        [patch, PATCH.length, old, OLD.length, old, 0]), 1);
+    assert.equal(t.u32(old), NEW.length);
+    t.memory.set(OLD, old);
+    assert.equal(await t.call('ApplyPatchToFileByBuffers', [patch, PATCH.length, old, OLD.length,
+        slot, 0, patch, 0, 0, 0, 0]), 1);
+    assert.equal(t.u32(patch), NEW.length);
+    const made = t.u32(slot);
+    assert.deepEqual(t.memory.subarray(made, made + NEW.length), NEW);
+    run.close();
+});
+
+test('a progress callback sees the size and can reuse both patch inputs', async()=>{
+    const t = setup();
+    const run = await trackedRun();
+    t.guest.run = run;
+    const patch = t.plant(PATCH);
+    const old = t.plant(OLD);
+    const size = t.plant(new Uint8Array(4));
+    const slot = t.plant(new Uint8Array(4));
+    const snapshot = t.guest.snapshot;
+    /** @type {number[]} */
+    const saved = [];
+    t.guest.snapshot = (address, count, into)=>{
+        assert.equal(into?.buffer, run.memory.buffer);
+        saved.push(count);
+        return snapshot(address, count, into);
+    };
+    t.hooks.onProgress = ()=>{
+        assert.equal(run.count(), 1);
+        assert.equal(saved.length, 2);
+        assert.ok(saved[0] < PATCH.length);
+        assert.equal(saved[1], OLD.length);
+        assert.equal(t.u32(size), NEW.length);
+        t.memory.fill(0, patch, patch + PATCH.length);
+        t.memory.fill(0, old, old + OLD.length);
+    };
+    assert.equal(await t.call('ApplyPatchToFileByBuffers', [patch, PATCH.length, old, OLD.length,
+        slot, 0, size, 0, 0, 0x7000, 12]), 1);
+    assert.deepEqual(t.progress, [[12, 0, NEW.length], [12, NEW.length, NEW.length]]);
+    const made = t.u32(slot);
+    assert.deepEqual(t.memory.subarray(made, made + NEW.length), NEW);
+    run.close();
+});
+
+test('a short destination never stages either input or allocates decode storage', async()=>{
+    const t = setup();
+    const run = await trackedRun();
+    t.guest.run = { ...run, place: ()=>assert.fail('premature allocation') };
+    t.guest.snapshot = ()=>assert.fail('premature copy');
+    const patch = t.plant(PATCH);
+    const old = t.plant(OLD);
+    const size = t.plant(new Uint8Array(4));
+    const slot = t.plant(Uint8Array.of(0, 2, 0, 0));
+    assert.equal(await t.call('ApplyPatchToFileByBuffers', [patch, PATCH.length, old, OLD.length,
+        slot, NEW.length - 1, size, 0, 0, 0x7000, 0]), 0);
+    assert.equal(t.state.lastError, ERROR_INSUFFICIENT_BUFFER);
+    assert.equal(t.u32(size), NEW.length);
+    assert.equal(t.progress.length, 0);
+    run.close();
+});
+
 test('ApplyPatchToFileByBuffers: a buffer of its own, the size, the time', async()=>{
     const t = setup();
     const patch = t.plant(PATCH);
@@ -308,6 +388,7 @@ test('ApplyPatchToFileByBuffers: the caller\'s buffer, too small, absent, or tes
     const patch = t.plant(PATCH);
     const old = t.plant(OLD);
     const buffer = t.plant(new Uint8Array(64));
+    t.guest.snapshot = ()=>assert.fail('staged an input before checking capacity');
     const slot = t.plant(Uint8Array.from([buffer & 0xff, buffer >> 8, 0, 0]));
     const size = t.plant(new Uint8Array(4));
     assert.equal(await t.call('ApplyPatchToFileByBuffers', [patch, PATCH.length, old, OLD.length,
@@ -317,6 +398,9 @@ test('ApplyPatchToFileByBuffers: the caller\'s buffer, too small, absent, or tes
 
     assert.equal(await t.call('ApplyPatchToFileByBuffers', [patch, PATCH.length, old, OLD.length,
         slot, 8, size, 0, 0, 0, 0]), 0);
+    assert.equal(await t.call('ApplyPatchToFileByBuffers', [patch, PATCH.length, 0, 0,
+        slot, 8, size, 0, 0, 0x7000, 0]), 0);
+    assert.equal(t.progress.length, 0, 'capacity is checked before matching or calling back');
     assert.equal(t.state.lastError, ERROR_INSUFFICIENT_BUFFER);
     assert.equal(t.u32(size), NEW.length, 'the size is told all the same');
 
@@ -372,6 +456,66 @@ test('GetFilePatchSignature: eight hex digits of CRC, thirty-two of MD5, by name
         assert.equal(decodeAnsi(t.memory.subarray(other, other + 32)), md5);
     });
 
+test('a volume signature consumes ordered pieces once across a retried read', async()=>{
+    const path = 'c:\\dir\\large';
+    const file = Uint8Array.from({ length: 0x32000 }, (_, i)=>i * 43);
+    const t = setup({ [path]: file });
+    const output = t.plant(new Uint8Array(64));
+    const args = [t.name(path), PATCH_OPTION.SIGNATURE_MD5, 0, 0, 0, 0, 0, 33, output];
+    const read = t.files.read;
+    let largest = 0;
+    t.files.read = (node, from, size)=>{
+        largest = Math.max(largest, size);
+        return read(node, from, size);
+    };
+    // Standalone adapters without readInto still receive bounded reads.
+    Object.assign(t.files, { readInto: undefined });
+    assert.equal(await t.call('GetFilePatchSignatureA', args), 1);
+    assert.equal(largest, 65536);
+    const expected = t.memory.slice(output, output + 32);
+    t.memory.fill(0, output, output + 32);
+    largest = 0;
+    Object.assign(t.files, {
+        /** @param {unknown} node @param {number} offset @param {number} size
+         * @param {(bytes: Uint8Array, at: number) => void} put */
+        async readInto(node, offset, size, put){
+            assert.equal(offset, 0);
+            if (size === 64)
+            {
+                put(file.subarray(0, 64), 0);
+                return size;
+            }
+            assert.equal(size, file.length);
+            put(file.subarray(0, 1981), 0);
+            await Promise.resolve();
+            put(file.subarray(0, 4096), 0);
+            put(file.subarray(4096), 4096);
+            return file.length;
+        },
+    });
+    assert.equal(await t.call('GetFilePatchSignatureA', args), 1);
+    assert.equal(largest, 0);
+    assert.deepEqual(t.memory.subarray(output, output + 32), expected);
+});
+
+test('a volume signature probes PE32 through the header tables alone', async()=>{
+    const path = 'c:\\dir\\image';
+    const file = tinyPe32();
+    const t = setup({ [path]: file });
+    t.files.read = ()=>assert.fail('the PE probe copied its input');
+    const run = await trackedRun();
+    t.guest.run = { ...run, place: ()=>assert.fail('a contiguous PE table was joined') };
+    const read = t.files.readInto;
+    t.files.readInto = (node, from, size, put)=>{
+        assert.ok(size < file.length);
+        return read(node, from, size, put);
+    };
+    const args = [t.open(path), 0, 0, 0, 0, 0, 0, 9, t.plant(new Uint8Array(9))];
+    assert.equal(await t.call('GetFilePatchSignatureByHandle', args), 0);
+    assert.equal(t.state.lastError, ERROR_CALL_NOT_IMPLEMENTED);
+    run.close();
+});
+
 test('NormalizeFileForPatchSignature is refused', async()=>{
     const t = setup();
     assert.equal(await t.call('NormalizeFileForPatchSignature', [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 0);
@@ -395,3 +539,207 @@ test('past 4 GiB the buffer ApplyPatchToFileByBuffers makes is answered whole', 
         slot, 64, 0, 0, 0, 0, 0]), 1, 'the caller\'s own buffer, read whole');
     assert.deepEqual(t.memory.subarray(at - origin, at - origin + NEW.length), NEW);
 });
+
+test('a full disk deletes a failed named patch and never dates it', async()=>{
+    const t = setup({ 'c:\\dir\\patch.pa': PATCH, 'c:\\dir\\old.txt': OLD });
+    let closed = 0;
+    t.files.close = ()=>{
+        closed++;
+    };
+    t.files.write = ()=>{
+        throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+    };
+    const out = 'c:\\dir\\new.txt';
+    assert.equal(await t.call('ApplyPatchToFileA', [t.name('c:\\dir\\patch.pa'),
+        t.name('c:\\dir\\old.txt'), t.name(out), 0]), 0);
+    assert.equal(t.state.lastError, 112);
+    assert.equal(closed, 3);
+    assert.equal(t.store.has(out), false);
+    assert.equal(t.modified.size, 0);
+});
+
+test('patching by handle stops at the last byte written on a short write', async()=>{
+    const out = 'c:\\dir\\new.txt';
+    const t = setup({ 'c:\\dir\\patch.pa': PATCH, 'c:\\dir\\old.txt': OLD, [out]: OLD });
+    const target = t.open(out);
+    const write = t.files.write;
+    t.files.write = (node, offset, bytes)=>write(node, offset, bytes.subarray(0, 3));
+    const args = [t.open('c:\\dir\\patch.pa'), t.open('c:\\dir\\old.txt'), target, 0];
+    assert.equal(await t.call('ApplyPatchToFileByHandles', args), 0);
+    assert.equal(t.state.lastError, 112);
+    assert.equal(t.handles.get(target)?.position, 3);
+    assert.deepEqual(t.store.get(out)?.subarray(0, 3), NEW.subarray(0, 3));
+    assert.equal(t.modified.size, 0);
+    t.store.set(out, new Uint8Array(100));
+    t.files.write = write;
+    t.files.truncate = ()=>{
+        throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+    };
+    assert.equal(await t.call('ApplyPatchToFileByHandles', args), 0);
+    assert.equal(t.state.lastError, 112);
+    assert.equal(t.handles.get(target)?.position, NEW.length);
+});
+
+test('by name and handle, only the matching delta reaches LZXD, in split chunks', async()=>{
+    const bytes = Uint8Array.from({ length: 32768 + 100 }, (_, i)=>i * 3);
+    const first = writer();
+    first.bits(0, 1);
+    first.bits(3, 3);
+    first.bits(bytes.length, 24);
+    first.raw([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, ...bytes.subarray(0, 32768)]);
+    const second = writer();
+    second.bytes([...bytes.subarray(32768)]);
+    const stream = lzxdStream([first.done(), second.done()]);
+    const patch = buildPatch({ flags: PLAIN, newBytes: bytes,
+        oldFiles: [{ bytes: NEW, stream: new Uint8Array(30000) }, { bytes: OLD, stream }] });
+    const path = 'c:\\dir\\large.pa';
+    const old = 'c:\\dir\\old';
+    const out = 'c:\\dir\\out';
+    const t = setup({ [path]: patch, [old]: OLD, [out]: NEW });
+    const run = await trackedRun();
+    /** @type {number[]} */
+    const placed = [];
+    t.guest.run = { ...run, place: size=>{
+        placed.push(size);
+        return run.place(size);
+    } };
+    t.files.read = ()=>assert.fail('read a whole volume file');
+    const start = patch.length - stream.length - 4;
+    Object.assign(t.files, {
+        /** @param {{key: string}} node @param {number} offset @param {number} size
+         * @param {(bytes: Uint8Array, at: number) => void} put */
+        async readInto(node, offset, size, put){
+            const data = /** @type {Uint8Array} */ (t.store.get(node.key));
+            assert.ok(offset === 0 || offset === start, 'no read of the other delta');
+            for (let at = 0; at < size;)
+            {
+                const end = Math.min(size, at + (at ? 257 : 1));
+                const part = data.slice(offset + at, offset + end);
+                put(part, at);
+                part.fill(0);
+                if (at === 0)
+                {
+                    await Promise.resolve();
+                    put(data.subarray(offset, offset + 1), 0);
+                }
+                at = end;
+            }
+            return size;
+        },
+    });
+    assert.equal(await t.call('ApplyPatchToFileA', [t.name(path), t.name(old), t.name(out), 0]), 1);
+    assert.deepEqual(t.store.get(out), bytes);
+    assert.equal(run.count(), 0);
+    assert.ok(placed.every(size=>size <= bytes.length), 'no placement for the entire patch');
+    const target = t.open(out);
+    assert.equal(await t.call('ApplyPatchToFileByHandles', [t.open(path), t.open(old), target,
+        0]), 1);
+    assert.deepEqual(t.store.get(out), bytes);
+    assert.equal(t.handles.get(target)?.position, bytes.length);
+    patch[start - 1] ^= 1;
+    assert.equal(await t.call('TestApplyPatchToFileA', [t.name(path), t.name(old), 0]), 0);
+    assert.equal(t.state.lastError, PATCH_ERROR.CORRUPT, 'even the skipped stream is checked');
+    run.close();
+});
+
+test('testing a patch never stages a large reference and a refused apply gives it back', async()=>{
+    const bytes = new Uint8Array(1 << 20).fill(17);
+    const patch = buildPatch({ flags: PLAIN, newBytes: NEW,
+        oldFiles: [{ bytes, stream: storedStream(NEW) }] });
+    const path = 'c:\\dir\\p';
+    const old = 'c:\\dir\\o';
+    const out = 'c:\\dir\\n';
+    const t = setup({ [path]: patch, [old]: bytes });
+    const run = await trackedRun();
+    const seen = /** @type {number[]} */ ([]);
+    t.guest.run = { ...run, place: size=>{
+        seen.push(size);
+        if (size === bytes.length)
+        {
+            throw new NoRoom('test', size, 'not-ready');
+        }
+        return run.place(size);
+    } };
+    t.files.read = ()=>assert.fail('materialised a volume file');
+    const args = [t.name(path), t.name(old)];
+    assert.equal(await t.call('TestApplyPatchToFileA', [...args, 0]), 1);
+    assert.deepEqual(seen, []);
+    assert.equal(await t.call('ApplyPatchToFileA', [...args, t.name(out), 0]), 0);
+    assert.equal(t.state.lastError, 8);
+    assert.equal(t.store.has(out), false);
+    assert.equal(run.count(), 0);
+    run.close();
+});
+
+test('a progress callback cannot change the matching stream or its reference', async()=>{
+    const path = 'c:\\dir\\p';
+    const old = 'c:\\dir\\o';
+    const out = 'c:\\dir\\n';
+    const patch = buildPatch({ flags: PLAIN, newBytes: NEW,
+        oldFiles: [{ bytes: OLD, stream: storedStream(NEW),
+            retain: [{ oldOffset: 0, newOffset: 0, length: 3 }] }] });
+    const t = setup({ [path]: patch, [old]: OLD.slice() });
+    const run = await trackedRun();
+    t.guest.run = run;
+    t.hooks.onProgress = ()=>{
+        t.store.get(path)?.fill(0);
+        t.store.get(old)?.fill(0);
+    };
+    assert.equal(await t.call('ApplyPatchToFileExA', [t.name(path), t.name(old), t.name(out),
+        0, 0x7000, 0]), 1);
+    assert.deepEqual(t.store.get(out), NEW);
+    run.close();
+});
+
+test('a failed patch keeps an existing destination and its position, including aliases', async()=>{
+    const patch = 'c:\\dir\\p';
+    const old = 'c:\\dir\\o';
+    const out = 'c:\\dir\\n';
+    const t = setup({ [patch]: PATCH, [old]: OLD, [out]: OLD });
+    const target = t.open(out);
+    const handle = t.handles.get(target);
+    assert.ok(handle);
+    handle.position = 6;
+    const args = [t.open(patch), t.open(old), target, 0];
+    assert.equal(await t.call('ApplyPatchToFileByHandles', [0x999, ...args.slice(1)]), 0);
+    assert.equal(handle.position, 6);
+    assert.deepEqual(t.store.get(out), OLD);
+    t.state.cancelAt = 0;
+    assert.equal(await t.call('ApplyPatchToFileByHandlesEx', [...args, 0x7000, 0]), 0);
+    assert.equal(handle.position, 6);
+    assert.deepEqual(t.store.get(out), OLD);
+    const write = t.files.write;
+    t.files.write = ()=>{
+        throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+    };
+    assert.equal(await t.call('ApplyPatchToFileByHandles', args), 0);
+    assert.equal(handle.position, 6);
+    assert.deepEqual(t.store.get(out), OLD);
+    const names = [t.name(patch), t.name(old), t.name(out), 0];
+    assert.equal(await t.call('ApplyPatchToFileA', names), 0);
+    assert.deepEqual(t.store.get(out), OLD);
+    t.files.write = write;
+    assert.equal(await t.call('ApplyPatchToFileByHandles', [args[0], target, target, 0]), 1);
+    assert.deepEqual(t.store.get(out), NEW);
+});
+
+test('a short named replacement deletes mixed contents and a named input alias is refused',
+    async()=>{
+        const path = 'c:\\dir\\p';
+        const old = 'c:\\dir\\o';
+        const out = 'c:\\dir\\n';
+        const t = setup({ [path]: PATCH, [old]: OLD, [out]: OLD });
+        const write = t.files.write;
+        t.files.write = (node, at, bytes)=>write(node, at, bytes.subarray(0, 3));
+        const args = [t.name(path), t.name(old)];
+        assert.equal(await t.call('ApplyPatchToFileA', [...args, t.name(out), 0]), 0);
+        assert.equal(t.state.lastError, 112);
+        assert.equal(t.store.has(out), false);
+        assert.equal(await t.call('ApplyPatchToFileA', [...args, t.name(old.toUpperCase()), 0]), 0);
+        assert.equal(t.state.lastError, 32);
+        assert.deepEqual(t.store.get(old), OLD);
+        Object.assign(t.files, { fileId: (/** @type {string} */ name)=>name === path ? 1 : 2 });
+        assert.equal(await t.call('ApplyPatchToFileA', [...args, t.name(out), 0]), 0);
+        assert.equal(t.state.lastError, 32);
+        assert.deepEqual(t.store.get(old), OLD);
+    });

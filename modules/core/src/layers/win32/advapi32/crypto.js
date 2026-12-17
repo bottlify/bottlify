@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 /**
  * The advapi32 surface over a CryptoAPI provider: hashing, keys and random.
  *
@@ -24,12 +25,15 @@
  * wrapped for a private key we do not have fails too; neither is faked.
  */
 
-import { createMd5, createSha1, createSha256 } from '../crypto/digest.js';
+import { createMd5, createSha1, createSha256, feedDigest } from '../crypto/digest.js';
 import { createRc4 } from '../crypto/rc4.js';
 import { createProviderRegistry } from './providers.js';
 import { bigIntToBe, bigIntToLe, beToBigInt, leToBigInt, modPow } from '../crypto/rsa.js';
 import { wholeAddress } from '../common/pointers.js';
+import { SharedBlock } from '../common/owned-bytes.js';
+import { roomDenied } from '../../../system/byte-range.js';
 import { keepBlock } from '../common/kept.js';
+import { guestBytesEqual, verifyGuestRange, writeRange } from '../../../system/port.js';
 import { signed } from '../../../system/signature.js';
 
 /** @typedef {import('../crypto/digest.js').Digest} Digest */
@@ -39,9 +43,12 @@ import { signed } from '../../../system/signature.js';
  * Guest integers in key blobs are little-endian.
  * ------------------------------------------------------------------ */
 
-/** @param {Uint8Array} b @param {number} o */
-const readU32LE = (b, o)=>((b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)
-    | (b[o + 3] << 24)) >>> 0);
+/** @typedef {Uint8Array | { at: number, length: number }} ProviderBytes */
+
+/** @param {bigint} low @param {number} offset @param {Uint8Array} part */
+function readInteger(low, offset, part){
+    return low | (leToBigInt(part) << BigInt(offset * 8));
+}
 
 /** @param {Uint8Array} b @param {number} o @param {number} v */
 const writeU32LE = (b, o, v)=>{
@@ -226,6 +233,7 @@ const DIGEST_INFO = new Map([
  * @property {'data' | 'signature' | 'keyexchange'} role
  * @property {number} keyLen in bytes
  * @property {Uint8Array} value
+ * @property {SharedBlock} [owner]  Shared by duplicates with independent cipher states.
  * @property {boolean} exportable
  * @property {RsaPublicKey | null} rsa
  * @property {StreamCipher | null} stream
@@ -282,29 +290,6 @@ export function createCryptoFunctions(host){
     const containers = new Set();
     let next = 4;
 
-    /**
-     * A handle for an object: where the guest can allocate, a pointer to a
-     * block whose first word is not zero, as Windows' handles are pointers
-     * to the provider's own structures -- a program has been seen to read
-     * through one.
-     *
-     * @param {CryptoObject} object @returns {number}
-     */
-    const alloc = object=>{
-        let handle = next;
-        if (host.allocate)
-        {
-            handle = wholeAddress(host.allocate(8));
-            guest.set32(handle, handle);
-        }
-        else
-        {
-            next += 4;
-        }
-        handles.set(handle, object);
-        return handle;
-    };
-
     /** @param {number} code @returns {number} always 0, the failure return */
     const fail = code=>{
         host.setLastError?.(code);
@@ -336,16 +321,18 @@ export function createCryptoFunctions(host){
      *
      * @param {StreamCipher} stream @param {number} data @param {number} length
      */
-    const cipherInPlace = (stream, data, length)=>guest.setMade(data, length,
-        (chunk, offset)=>void stream.transform(guest.view(data + offset, chunk.length), chunk));
+    const cipherInPlace = (stream, data, length)=>guest.writeInto(data, length,
+        chunk=>stream.transform(chunk, chunk), true);
 
+    /** @param {Uint8Array} chunk */
+    const drawRandom = chunk=>void crypto.getRandomValues(chunk);
 
     /**
      * Fills a caller buffer, honouring the size-query convention: a NULL
      * buffer reports the length, a short one reports ERROR_MORE_DATA.
      *
      * @param {number} buffer @param {number} sizePointer
-     * @param {Uint8Array} data @returns {number} 1 on success, 0 on failure
+     * @param {ProviderBytes} data @returns {number} 1 on success, 0 on failure
      */
     const copyOut = (buffer, sizePointer, data)=>{
         if (sizePointer === 0)
@@ -363,7 +350,14 @@ export function createCryptoFunctions(host){
             guest.set32(sizePointer, data.length);
             return fail(ERROR_MORE_DATA);
         }
-        guest.setBytes(buffer, data);
+        if (data instanceof Uint8Array)
+        {
+            guest.setBytes(buffer, data);
+        }
+        else if (data.length)
+        {
+            guest.copy(buffer, data.at, data.length);
+        }
         guest.set32(sizePointer, data.length);
         return 1;
     };
@@ -415,12 +409,12 @@ export function createCryptoFunctions(host){
      * Finalises a hash and caches its value; reading the value is what
      * finalises it, and hashing afterwards is refused.
      *
-     * @param {HashObject} hash @returns {Uint8Array}
+     * @param {HashObject} hash @returns {ProviderBytes}
      */
     const hashValue = hash=>{
         if (hash.valueAt)
         {
-            return guest.view(hash.valueAt, hash.size);
+            return { at: hash.valueAt, length: hash.size };
         }
         if (hash.value === null)
         {
@@ -437,15 +431,18 @@ export function createCryptoFunctions(host){
      * @param {number} from @param {number} length
      */
     const keep = (from, length)=>(host.allocate
-        ? keepBlock(guest, host.allocate, from, length) : 0);
+        ? keepBlock(guest, host, from, length) : 0);
     /**
      * A handle closed: what its object kept in the heap goes with it, and so
      * does the handle's own block where handles are pointers.
      *
-     * @param {number} handle
+     * @param {number} handle @param {CryptoObject} [object]  Also before publication.
      */
-    const drop = handle=>{
-        const object = handles.get(handle);
+    const drop = (handle, object = handles.get(handle))=>{
+        if (object?.kind === 'key')
+        {
+            object.owner?.release();
+        }
         for (const at of [object && 'saltAt' in object ? object.saltAt : 0,
             object && 'valueAt' in object ? object.valueAt : 0, host.allocate ? handle : 0])
         {
@@ -494,80 +491,173 @@ export function createCryptoFunctions(host){
         stream: algid === CALG_RC4 ? createRc4(value) : null,
     });
 
-    /** @param {ProviderObject} prov @param {CryptoObject} child @returns {number} */
-    const track = (prov, child)=>{
-        const handle = alloc(child);
-        prov.children.add(handle);
-        return handle;
+    /**
+     * The two digest blocks used when the hash is shorter than the key.
+     * @param {number} algorithm @param {ProviderBytes} value @param {Uint8Array} material
+     */
+    const expandMaterial = (algorithm, value, material)=>{
+        const pad = new SharedBlock(guest.run, 64);
+        try
+        {
+            const padded = pad.bytes;
+            padded.fill(0, value.length);
+            if (value instanceof Uint8Array)
+            {
+                writeRange(padded, 0, value);
+            }
+            else
+            {
+                guest.snapshot(value.at, value.length, padded);
+            }
+            let at = 0;
+            // The second pad differs only by this XOR. Read the hash once.
+            for (const delta of [0x36, 0x36 ^ 0x5c])
+            {
+                for (let i = 0; i < padded.length; i++)
+                {
+                    padded[i] ^= delta;
+                }
+                const fresh = createDigest(algorithm);
+                if (!fresh)
+                {
+                    return false;
+                }
+                fresh.update(padded);
+                writeRange(material, at, fresh.digest().subarray(0, material.length - at));
+                at += value.length;
+            }
+            return true;
+        }
+        finally
+        {
+            pad.release();
+        }
     };
 
     /**
-     * Derives key material from a hash value, padding it out with the
-     * 0x36 / 0x5C blocks when the hash is shorter than the key.
-     *
-     * @param {HashObject} hash @param {number} keyBytes
-     * @returns {Uint8Array}
+     * A handle points into the provider's heap where one is supplied. Until
+     * the output is written, the new object and its storage are ours to drop.
+     * @param {ProviderObject | null} prov @param {CryptoObject} object @param {number} out
      */
-    const deriveMaterial = (hash, keyBytes)=>{
-        const value = hashValue(hash);
-        if (value.length >= keyBytes)
+    const publish = (prov, object, out)=>{
+        let handle = 0;
+        let published = false;
+        try
         {
-            return value.slice(0, keyBytes);
+            if (host.allocate)
+            {
+                handle = wholeAddress(host.allocate(8));
+                if (!handle)
+                {
+                    return fail(NTE_NO_MEMORY);
+                }
+                guest.set32(handle, handle);
+            }
+            else
+            {
+                handle = next;
+                next += 4;
+            }
+            guest.set32(out, handle);
+            handles.set(handle, object);
+            prov?.children.add(handle);
+            published = true;
+            return 1;
         }
-        const material = new Uint8Array(value.length * 2);
-        let at = 0;
-        for (const padChar of [0x36, 0x5c])
+        finally
         {
-            const padded = new Uint8Array(64);
-            for (let i = 0; i < 64; i++)
+            if (!published)
             {
-                padded[i] = padChar ^ (i < value.length ? value[i] : 0);
+                drop(handle, object);
             }
-            const fresh = createDigest(hash.algid);
-            if (!fresh)
-            {
-                return material.slice(0, keyBytes);
-            }
-            fresh.update(padded);
-            material.set(fresh.digest(), at);
-            at += value.length;
         }
-        return material.slice(0, keyBytes);
     };
 
     /**
-     * Lays out a PKCS#1 v1.5 encoded message: 00 01 <0xff pad> 00 [OID] <hash>.
+     * Imported bytes and a hash supplied by the program can both disappear
+     * while the session handle is live. A final provider digest is immutable.
      *
-     * @param {number} length @param {number} algid
-     * @param {Uint8Array} value @param {boolean} noOid
-     * @returns {Uint8Array | null} null when the algorithm has no OID and one is wanted
+     * @param {ProviderObject} prov @param {number} provHandle @param {number} id
+     * @param {number} flags @param {number} out @param {number} length
+     * @param {ProviderBytes} source @param {number} [algorithm]
      */
-    const encodeEm = (length, algid, value, noOid)=>{
-        const oid = noOid ? [] : (DIGEST_INFO.get(algid) ?? null);
-        if (oid === null)
+    const storeSession = (prov, provHandle, id, flags, out, length, source, algorithm = 0)=>{
+        let owner;
+        let key;
+        try
         {
-            return null;
+            let value;
+            if (source instanceof Uint8Array && source.length >= length)
+            {
+                value = source.subarray(0, length);
+            }
+            else
+            {
+                owner = new SharedBlock(guest.run, length);
+                value = owner.bytes;
+                if (!(source instanceof Uint8Array) && source.length >= length)
+                {
+                    guest.snapshot(source.at, length, value);
+                }
+                else if (!expandMaterial(algorithm, source, value))
+                {
+                    owner.release();
+                    return fail(NTE_BAD_ALGID);
+                }
+            }
+            key = sessionKey(id, value, (flags >>> 0 & CRYPT_EXPORTABLE) !== 0);
+            key.prov = provHandle >>> 0;
+            key.owner = owner;
         }
-        const tLen = oid.length + value.length;
-        if (length < tLen + 11)
+        catch (e){
+            owner?.release();
+            if (roomDenied(e))
+            {
+                return fail(NTE_NO_MEMORY);
+            }
+            throw e;
+        }
+        return publish(prov, key, out);
+    };
+
+    /**
+     * Compare the recovered PKCS#1 v1.5 block in place. The digest can
+     * still live in another guest range kept by CryptSetHashParam.
+     *
+     * @param {Uint8Array} em @param {number} algid
+     * @param {ProviderBytes} value @param {boolean} noOid
+     */
+    const matchesEm = (em, algid, value, noOid)=>{
+        const oid = noOid ? [] : DIGEST_INFO.get(algid);
+        if (!oid || em[0] !== 0 || em[1] !== 1)
         {
-            return null;
+            return false;
         }
-        const em = new Uint8Array(length);
-        em[0] = 0;
-        em[1] = 1;
-        let at = 2;
-        while (at < length - tLen - 1)
+        const separator = em.length - oid.length - value.length - 1;
+        if (separator < 10 || em[separator] !== 0)
         {
-            em[at++] = 0xff;
+            return false;
         }
-        em[at++] = 0;
+        for (let i = 2; i < separator; i++)
+        {
+            if (em[i] !== 0xff)
+            {
+                return false;
+            }
+        }
+        let at = separator + 1;
         for (const byte of oid)
         {
-            em[at++] = byte;
+            if (em[at++] !== byte)
+            {
+                return false;
+            }
         }
-        em.set(value, at);
-        return em;
+        if (!(value instanceof Uint8Array))
+        {
+            return guestBytesEqual(guest.foldBytes, value.at, em.subarray(at));
+        }
+        return value.every((byte, i)=>byte === em[at + i]);
     };
 
     /**
@@ -649,10 +739,13 @@ export function createCryptoFunctions(host){
                 return fail(NTE_BAD_KEYSET);
             }
         }
-        guest.set32(out, alloc({ kind: 'provider', type: provType, container: keyset,
-            verify, children: new Set(), name, refs: 1 }));
-        host.setLastError?.(0);
-        return 1;
+        const result = publish(null, { kind: 'provider', type: provType, container: keyset,
+            verify, children: new Set(), name, refs: 1 }, out);
+        if (result)
+        {
+            host.setLastError?.(0);
+        }
+        return result;
     };
 
     /**
@@ -714,14 +807,11 @@ export function createCryptoFunctions(host){
                 return fail(ERROR_INVALID_PARAMETER);
             }
             const value = hashValue(hash);
-            const recovered = bigIntToBe(modPow(leToBigInt(guest.view(signature, len)),
-                pub.rsa.e, pub.rsa.n), len);
-            /** @param {boolean} noOid */
-            const matches = noOid=>{
-                const em = encodeEm(len, hash.algid, value, noOid);
-                return em !== null && em.every((byte, at)=>byte === recovered[at]);
-            };
-            if (matches(false) || ((dwFlags & CRYPT_NOHASHOID) === 0 && matches(true)))
+            const encoded = guest.foldBytes(signature, len, readInteger, 0n);
+            const recovered = bigIntToBe(modPow(encoded, pub.rsa.e, pub.rsa.n), len);
+            if (matchesEm(recovered, hash.algid, value, false)
+                || ((dwFlags & CRYPT_NOHASHOID) === 0
+                    && matchesEm(recovered, hash.algid, value, true)))
             {
                 return 1;
             }
@@ -968,8 +1058,8 @@ export function createCryptoFunctions(host){
                         return copyOut(buffer, size, dwordBytes(key.permissions
                             ?? (KEY_PERMISSIONS | (key.exportable ? CRYPT_EXPORT : 0))));
                     case KP_SALT:
-                        return copyOut(buffer, size, key.saltAt
-                            ? guest.view(key.saltAt, key.saltLength ?? 0) : new Uint8Array(0));
+                        return copyOut(buffer, size, { at: key.saltAt ?? 0,
+                            length: key.saltAt ? key.saltLength ?? 0 : 0 });
                     case KP_MODE:
                     case KP_MODE_BITS:
                     case KP_PADDING:
@@ -1058,8 +1148,12 @@ export function createCryptoFunctions(host){
                 // just made does.
                 const copy = { ...key, stream: key.stream ? createRc4(key.value) : null,
                     saltAt: key.saltAt ? keep(key.saltAt, key.saltLength ?? 0) : 0 };
-                guest.set32(out, prov ? track(prov, copy) : alloc(copy));
-                return 1;
+                if (key.saltAt && !copy.saltAt)
+                {
+                    return fail(NTE_NO_MEMORY);
+                }
+                copy.owner?.retain();
+                return publish(prov, copy, out);
             },
         },
 
@@ -1127,9 +1221,8 @@ export function createCryptoFunctions(host){
                         `${(algid >>> 0).toString(16)}: keyed hash (HMAC) is not built`);
                     return fail(NTE_BAD_KEY);
                 }
-                guest.set32(out, track(prov, { kind: 'hash', prov: provHandle >>> 0,
-                    algid: algid >>> 0, digest, size, value: null }));
-                return 1;
+                return publish(prov, { kind: 'hash', prov: provHandle >>> 0,
+                    algid: algid >>> 0, digest, size, value: null }, out);
             },
         },
 
@@ -1153,7 +1246,7 @@ export function createCryptoFunctions(host){
                 const len = length >>> 0;
                 if (len > 0)
                 {
-                    hash.digest.update(guest.view(data, len));
+                    guest.foldBytes(data, len, feedDigest, hash.digest);
                 }
                 return 1;
             },
@@ -1261,11 +1354,14 @@ export function createCryptoFunctions(host){
                 {
                     return fail((flags >>> 0) !== 0 ? NTE_BAD_FLAGS : ERROR_INVALID_PARAMETER);
                 }
-                guest.set32(out, track(prov, { kind: 'hash', prov: hash.prov,
+                const valueAt = hash.valueAt ? keep(hash.valueAt, hash.size) : 0;
+                if (hash.valueAt && !valueAt)
+                {
+                    return fail(NTE_NO_MEMORY);
+                }
+                return publish(prov, { kind: 'hash', prov: hash.prov, valueAt,
                     algid: hash.algid, digest: hash.digest.clone(), size: hash.size,
-                    value: hash.value ? hash.value.slice() : null,
-                    valueAt: hash.valueAt ? keep(hash.valueAt, hash.size) : 0 }));
-                return 1;
+                    value: hash.value }, out);
             },
         },
 
@@ -1298,12 +1394,8 @@ export function createCryptoFunctions(host){
                 {
                     return fail(NTE_BAD_FLAGS);
                 }
-                const key = sessionKey(id, deriveMaterial(hash, keyBytes),
-                    (flags >>> 0 & CRYPT_EXPORTABLE) !== 0);
-                const handle = track(prov, key);
-                key.prov = provHandle >>> 0;
-                guest.set32(out, handle);
-                return 1;
+                return storeSession(prov, provHandle, id, flags, out, keyBytes,
+                    hashValue(hash), hash.algid);
             },
         },
 
@@ -1342,10 +1434,8 @@ export function createCryptoFunctions(host){
                 const keyBytes = keyLengthOf(id, flags >>> 0) || (DEFAULT_RC4_BITS >>> 3);
                 const key = sessionKey(id, randomBytes(keyBytes),
                     (flags >>> 0 & CRYPT_EXPORTABLE) !== 0);
-                const handle = track(prov, key);
                 key.prov = provHandle >>> 0;
-                guest.set32(out, handle);
-                return 1;
+                return publish(prov, key, out);
             },
         },
 
@@ -1433,7 +1523,7 @@ export function createCryptoFunctions(host){
                     }
                     if (len > 0)
                     {
-                        hash.digest.update(guest.view(data, len));
+                        guest.foldBytes(data, len, feedDigest, hash.digest);
                     }
                 }
                 if (len > 0)
@@ -1490,7 +1580,7 @@ export function createCryptoFunctions(host){
                         {
                             return fail(NTE_BAD_HASH_STATE);
                         }
-                        hash.digest.update(guest.view(data, len));
+                        guest.foldBytes(data, len, feedDigest, hash.digest);
                     }
                 }
                 guest.set32(sizePointer, len);
@@ -1524,7 +1614,7 @@ export function createCryptoFunctions(host){
                     host.setLastError?.(ERROR_NOACCESS);
                     return 0;
                 }
-                guest.setBytes(buffer, randomBytes(len));
+                writeRecords(guest, buffer, len, drawRandom);
                 return 1;
             },
         },
@@ -1544,7 +1634,7 @@ export function createCryptoFunctions(host){
                 }
                 // Drawn as it is written: a length the buffer does not have
                 // faults where it ends, nothing drawn for the rest.
-                guest.setMade(buffer, len, chunk=>void crypto.getRandomValues(chunk));
+                writeRecords(guest, buffer, len, drawRandom);
                 return 1;
             },
         },
@@ -1574,11 +1664,11 @@ export function createCryptoFunctions(host){
                 {
                     return fail(NTE_BAD_DATA);
                 }
-                // Read where it lies: what is kept of it (a session key's value) is sliced out.
-                const blob = guest.view(data, len);
-                const type = blob[0];
-                const version = blob[1];
-                const aiKeyAlg = readU32LE(blob, 4);
+                const at = wholeAddress(data);
+                verifyGuestRange(guest, at, len);
+                const type = guest.u8(at);
+                const version = guest.u8(at + 1);
+                const aiKeyAlg = guest.u32(at + 4);
                 if (version !== CUR_BLOB_VERSION)
                 {
                     return fail(NTE_BAD_VER);
@@ -1589,9 +1679,9 @@ export function createCryptoFunctions(host){
                     {
                         return fail(NTE_BAD_DATA);
                     }
-                    const magic = readU32LE(blob, 8);
-                    const bitlen = readU32LE(blob, 12);
-                    const pubexp = readU32LE(blob, 16);
+                    const magic = guest.u32(at + 8);
+                    const bitlen = guest.u32(at + 12);
+                    const pubexp = guest.u32(at + 16);
                     if (magic !== RSA1_MAGIC || (bitlen & 7) !== 0)
                     {
                         return fail(NTE_BAD_DATA);
@@ -1601,19 +1691,17 @@ export function createCryptoFunctions(host){
                     {
                         return fail(NTE_BAD_DATA);
                     }
-                    const modulus = blob.subarray(BLOBHEADER_SIZE + RSAPUBKEY_SIZE,
-                        BLOBHEADER_SIZE + RSAPUBKEY_SIZE + modBytes);
+                    const modulus = guest.foldBytes(at + BLOBHEADER_SIZE + RSAPUBKEY_SIZE,
+                        modBytes, readInteger, 0n);
                     const key = { kind: /** @type {const} */ ('key'), prov: 0,
                         algid: aiKeyAlg,
                         role: /** @type {'data' | 'signature' | 'keyexchange'} */
                         (keyRole(aiKeyAlg) ?? 'signature'),
                         keyLen: modBytes, value: new Uint8Array(0), exportable: true,
                         stream: null,
-                        rsa: { n: leToBigInt(modulus), e: BigInt(pubexp), bitlen } };
-                    const handle = track(prov, key);
+                        rsa: { n: modulus, e: BigInt(pubexp), bitlen } };
                     key.prov = provHandle >>> 0;
-                    guest.set32(out, handle);
-                    return 1;
+                    return publish(prov, key, out);
                 }
                 if (type === PLAINTEXTKEYBLOB)
                 {
@@ -1621,19 +1709,13 @@ export function createCryptoFunctions(host){
                     {
                         return fail(NTE_BAD_DATA);
                     }
-                    const keyBytes = readU32LE(blob, 8);
+                    const keyBytes = guest.u32(at + 8);
                     if (len < BLOBHEADER_SIZE + 4 + keyBytes || keyBytes > MAX_KEY_BYTES)
                     {
                         return fail(NTE_BAD_DATA);
                     }
-                    const value = blob.slice(BLOBHEADER_SIZE + 4,
-                        BLOBHEADER_SIZE + 4 + keyBytes);
-                    const key = sessionKey(aiKeyAlg, value,
-                        (flags >>> 0 & CRYPT_EXPORTABLE) !== 0);
-                    const handle = track(prov, key);
-                    key.prov = provHandle >>> 0;
-                    guest.set32(out, handle);
-                    return 1;
+                    return storeSession(prov, provHandle, aiKeyAlg, flags, out, keyBytes,
+                        { at: at + BLOBHEADER_SIZE + 4, length: keyBytes });
                 }
                 if (type === SIMPLEBLOB)
                 {
@@ -1651,9 +1733,9 @@ export function createCryptoFunctions(host){
                     {
                         return fail(NTE_BAD_DATA);
                     }
-                    const magic = readU32LE(blob, 8);
-                    const bitlen = readU32LE(blob, 12);
-                    const pubexp = readU32LE(blob, 16);
+                    const magic = guest.u32(at + 8);
+                    const bitlen = guest.u32(at + 12);
+                    const pubexp = guest.u32(at + 16);
                     const modBytes = bitlen >>> 3;
                     const RSA2_MAGIC = 0x32415352;
                     // header, pubkey, modulus, prime1, prime2, exp1, exp2,
@@ -1664,19 +1746,17 @@ export function createCryptoFunctions(host){
                     {
                         return fail(NTE_BAD_DATA);
                     }
-                    const at = BLOBHEADER_SIZE + RSAPUBKEY_SIZE;
-                    const modulus = blob.subarray(at, at + modBytes);
+                    const modulus = guest.foldBytes(at + BLOBHEADER_SIZE + RSAPUBKEY_SIZE,
+                        modBytes, readInteger, 0n);
                     const key = { kind: /** @type {const} */ ('key'), prov: 0, algid: aiKeyAlg,
                         role: /** @type {'data' | 'signature' | 'keyexchange'} */
                         (keyRole(aiKeyAlg) ?? 'signature'),
                         keyLen: modBytes, value: new Uint8Array(0),
                         exportable: (flags >>> 0 & CRYPT_EXPORTABLE) !== 0, stream: null,
-                        rsa: { n: leToBigInt(modulus), e: BigInt(pubexp), bitlen,
-                            d: leToBigInt(blob.subarray(privAt, privAt + modBytes)) } };
-                    const handle = track(prov, key);
+                        rsa: { n: modulus, e: BigInt(pubexp), bitlen,
+                            d: guest.foldBytes(at + privAt, modBytes, readInteger, 0n) } };
                     key.prov = provHandle >>> 0;
-                    guest.set32(out, handle);
-                    return 1;
+                    return publish(prov, key, out);
                 }
                 return fail(NTE_BAD_TYPE);
             },
@@ -1725,13 +1805,20 @@ export function createCryptoFunctions(host){
                     {
                         return fail(NTE_BAD_KEY);
                     }
-                    const whole = new Uint8Array(BLOBHEADER_SIZE + 4 + key.keyLen);
-                    whole[0] = PLAINTEXTKEYBLOB;
-                    whole[1] = CUR_BLOB_VERSION;
-                    writeU32LE(whole, 4, key.algid);
-                    writeU32LE(whole, 8, key.keyLen);
-                    whole.set(key.value, BLOBHEADER_SIZE + 4);
-                    return copyOut(data, sizePointer, whole);
+                    const size = BLOBHEADER_SIZE + 4 + key.keyLen;
+                    const room = guest.u32(sizePointer);
+                    if (!data || room < size)
+                    {
+                        guest.set32(sizePointer, size);
+                        return !data ? 1 : fail(ERROR_MORE_DATA);
+                    }
+                    verifyGuestRange(guest, data, size, 'write');
+                    guest.set32(data, PLAINTEXTKEYBLOB | CUR_BLOB_VERSION << 8);
+                    guest.set32(data + 4, key.algid);
+                    guest.set32(data + 8, key.keyLen);
+                    guest.setBytes(data + BLOBHEADER_SIZE + 4, key.value);
+                    guest.set32(sizePointer, size);
+                    return 1;
                 }
                 if (type === SIMPLEBLOB)
                 {

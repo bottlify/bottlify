@@ -318,8 +318,46 @@ function world(){
 
 /** IPropertyStorage's slots, and IPropertySetStorage's. */
 const P = Object.freeze({ Release: 2, ReadMultiple: 3, WriteMultiple: 4, DeleteMultiple: 5,
-    ReadPropertyNames: 6, WritePropertyNames: 7, Commit: 9, Revert: 10, Enum: 11, Stat: 14 });
+    ReadPropertyNames: 6, WritePropertyNames: 7, Commit: 9, Revert: 10, Enum: 11,
+    SetTimes: 12, Stat: 14 });
 const SET = Object.freeze({ Release: 2, Create: 3, Open: 4, Delete: 5, Enum: 6 });
+
+test('property times stay in guest memory through partial updates and leave on Release', async()=>{
+    const w = world();
+    const out = w.out();
+    assert.equal(await w.fns.StgCreatePropSetStg.handler([w.STORAGE, 0, out]), S_OK);
+    const sets = w.u32(out);
+    assert.equal(await w.m(sets, SET.Create, w.guid(FMTID_SUMMARY_INFORMATION), 0,
+        PROPSETFLAG_ANSI, STGM_CREATE | STGM_READWRITE_EXCLUSIVE, out), S_OK);
+    const storage = w.u32(out);
+    const stat = w.heap.allocate(64);
+    const time = w.heap.allocate(8);
+    w.bytes.fill(0xff, stat, stat + 64);
+    assert.equal(await w.m(storage, P.Stat, stat), S_OK);
+    assert.ok(w.bytes.subarray(stat + 36, stat + 60).every(value=>value === 0));
+    const before = new Set(w.heap.live.keys());
+    const allocate = w.heap.allocate;
+    w.heap.allocate = ()=>0;
+    assert.equal(await w.m(storage, P.SetTimes, 0, 0, 0), S_OK);
+    assert.equal(await w.m(storage, P.SetTimes, time, 0, 0), 0x8007000e | 0);
+    assert.deepEqual(new Set(w.heap.live.keys()), before);
+    w.heap.allocate = allocate;
+    w.bytes.fill(1, time, time + 8);
+    assert.equal(await w.m(storage, P.SetTimes, time, 0, 0), S_OK);
+    const added = [...w.heap.live.keys()].filter(at=>!before.has(at));
+    assert.equal(added.length, 1);
+    const [times] = added;
+    assert.equal(w.heap.live.get(times), 24);
+    w.bytes.fill(2, time, time + 8);
+    assert.equal(await w.m(storage, P.SetTimes, 0, time, 0), S_OK);
+    assert.equal(await w.m(storage, P.Stat, stat), S_OK);
+    const expected = Uint8Array.from({ length: 24 }, (_, i)=>i >> 3);
+    assert.deepEqual(w.bytes.subarray(times, times + 24), expected);
+    assert.deepEqual(w.bytes.subarray(stat + 36, stat + 60), expected);
+    assert.equal(await w.m(storage, P.Release), 0);
+    assert.equal(w.heap.live.has(times), false);
+    await w.m(sets, SET.Release);
+});
 
 test('a property set keeps what is written to it, and refuses its own identifiers', async()=>{
     // stg_prop.c testProps, through IPropertySetStorage.

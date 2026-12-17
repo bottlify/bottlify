@@ -41,6 +41,7 @@
  *   the caller releases.
  */
 
+import { guestFields } from '../../../system/port.js';
 import { createComObject } from '../ole32/objects.js';
 import { DEVICE, UNKNOWN_RELEASE, createDeviceCalls } from './device.js';
 import { parseConstantTable, registerValues } from './constants.js';
@@ -49,6 +50,9 @@ import { compileShader } from './hlsl-compile.js';
 import { PARAMETER, PC, PT, buildEffect, isSampler, isShader, isTexture } from './effect-model.js';
 import { FX_2_0, readCompiledEffect } from './effect-binary.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
+import { ImageBytes } from '../../media/internal/encoded-image.js';
+import { imageInput } from '../common/image-work.js';
+import { latin1, latinPart, sourceAt } from './source.js';
 import { COMPILED as SETTERS_IN_GUEST } from './effect-setters.x86.js';
 import { COMPILED as SETTERS_LONG } from './effect-setters.x64.js';
 import { COMPILED as COMMIT_IN_GUEST } from './effect-commit.x86.js';
@@ -281,8 +285,7 @@ const COLOR_SCALE = 255;
  *     Promise<number | typeof NO_ROOM | null>} [withHeldFile]
  *     `use` on a file read into the program's heap for the FromFile functions, held
  *     until `use` is done (`vfs.js` withHeldFile); without it they are refused.
- * @property {(module: number, name: string | number, type: number) =>
- *     Promise<Uint8Array | null> | Uint8Array | null} [resource]
+ * @property {import('../common/image-work.js').ResourceReader} [resource]
  *     A module's resource, for the FromResource functions; without it they are refused.
  * @property {(record: { api: string, profile: string, entry: string,
  *     defines: [string, string][], flags: number, source: string,
@@ -534,15 +537,7 @@ export function createEffects(host, helpers, options = {}){
     const wideString = at=>guest.wstr(at, 1024);
     /** Text as D3DX's strings are: a byte a character, then a NUL. @param {string} text */
     const encode = text=>Uint8Array.from([...text, '\0'], c=>c.charCodeAt(0) & 0xff);
-    /** @param {Uint8Array} bytes */
-    const latin1 = bytes=>{
-        let text = '';
-        for (let at = 0; at < bytes.length; at += 8192)
-        {
-            text += String.fromCharCode(...bytes.subarray(at, at + 8192));
-        }
-        return text;
-    };
+    /** @typedef {Uint8Array | import('../common/image-work.js').ResourceRange} Input */
 
     /** The creator's name, one copy for every effect. */
     let creatorAt = 0;
@@ -749,7 +744,7 @@ export function createEffects(host, helpers, options = {}){
         {
             // The value as it was set, which the block applies later: in the heap,
             // where D3DX keeps it.
-            const at = keepBlock(guest, heap().allocate, dataAt(p), p.model.bytes);
+            const at = keepBlock(guest, heap(), dataAt(p), p.model.bytes);
             if (at !== 0)
             {
                 recording.push({ param: p, at });
@@ -928,14 +923,13 @@ export function createEffects(host, helpers, options = {}){
 
     /** @param {number} at @param {number} count */
     const words = (at, count)=>{
-        const bytes = guest.view(at, count * 4);
-        // The words read where they lie in place of a call a word: every value
-        // an effect is set comes through here, bone palettes of hundreds of
-        // words among them, many times a frame. The guest's words are
-        // little-endian as every host this runs on is; bytes not on a word
-        // boundary are copied to one first.
-        const aligned = (bytes.byteOffset & 3) === 0 ? bytes : bytes.slice();
-        return Array.from(new Uint32Array(aligned.buffer, aligned.byteOffset, count));
+        const view = guestFields(guest, at, count * 4);
+        const values = new Array(count);
+        for (let i = 0; i < count; i++)
+        {
+            values[i] = view.getUint32(i * 4, true);
+        }
+        return values;
     };
 
     /** @param {Param} p */
@@ -4215,29 +4209,68 @@ export function createEffects(host, helpers, options = {}){
      * The source an effect is made from, out of what a program handed over: its
      * text, or this layer's container; a compiled fx_2_0 effect is refused.
      *
-     * @param {Uint8Array} bytes
+     * @param {Input} bytes
      * @returns {{ source: string, defines?: [string, string][], files?: any[], flags?: number }
      *     | null}
      */
     const sourceOf = bytes=>{
-        const tag = bytes.length >= 4 ? new DataView(bytes.buffer, bytes.byteOffset, 4)
-            .getUint32(0, true) : 0;
+        const local = bytes instanceof Uint8Array;
+        const size = local ? bytes.length : bytes.size;
+        const tag = size < 4 ? 0 : local
+            ? new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true)
+            : guest.u32(bytes.address);
         if (tag === FX_2_0)
         {
             return null;
         }
         if (tag === CONTAINER)
         {
+            const json = local ? latin1(bytes.subarray(8)) : size < 8 ? ''
+                : guest.foldBytes(bytes.address + 8, size - 8, latinPart, '');
             try
             {
-                return JSON.parse(latin1(bytes.subarray(8)));
+                return JSON.parse(json);
             }
             catch {
                 return null;
             }
         }
+        if (!local)
+        {
+            return { source: sourceAt(guest, bytes.address, size) };
+        }
         const end = bytes.indexOf(0);
         return { source: latin1(end < 0 ? bytes : bytes.subarray(0, end)) };
+    };
+
+    /** Only the binary parser needs a contiguous span. @param {Input} bytes */
+    const compiled = bytes=>{
+        if (bytes instanceof Uint8Array)
+        {
+            return readCompiledEffect(bytes);
+        }
+        const work = new ImageBytes(guest.run);
+        try
+        {
+            const input = imageInput(guest, bytes.address, bytes.size, work);
+            return input && readCompiledEffect(input.bytes);
+        }
+        finally
+        {
+            work.release();
+        }
+    };
+
+    /** @param {{ out: number, errors: number }} target */
+    const clearOutputs = target=>{
+        if (wholeAddress(target.out))
+        {
+            guest.set32(target.out, 0);
+        }
+        if (wholeAddress(target.errors))
+        {
+            guest.set32(target.errors, 0);
+        }
     };
 
     /**
@@ -4246,42 +4279,46 @@ export function createEffects(host, helpers, options = {}){
      * compiler's messages to `errorsOut`.
      *
      * @param {string} api
-     * @param {{ device: number, bytes: Uint8Array | null, defines: number, include: number,
+     * @param {{ device: number, bytes: Input | null, defines: number, include: number,
      *     skip: number, flags: number, pool: number, out: number, errors: number }} a
      * @returns {number | Promise<number>}
      */
     const createEffect = (api, a)=>{
-        for (const out of [a.out, a.errors])
-        {
-            if ((out >>> 0) !== 0)
-            {
-                guest.set32(out, 0);
-            }
-        }
         if ((a.device >>> 0) === 0 || !a.bytes || !host.heap || !host.vtables || !host.callGuest)
         {
+            clearOutputs(a);
             return D3DERR_INVALIDCALL;
         }
-        if (a.bytes.length === 0)
+        if (('address' in a.bytes ? a.bytes.size : a.bytes.length) === 0)
         {
+            clearOutputs(a);
             return E_FAIL;
         }
-        if ((a.out >>> 0) === 0)
+        if (wholeAddress(a.out) === 0)
         {
+            clearOutputs(a);
             return D3D_OK;
         }
         const thread = host.currentThread?.();
         const pool = (a.pool >>> 0) === 0 ? null : pools.get(a.pool >>> 0) ?? null;
         if ((a.pool >>> 0) !== 0 && !pool)
         {
+            clearOutputs(a);
             return D3DERR_INVALIDCALL;
         }
+        // Consume any source that overlaps an output before clearing that slot.
+        const given = sourceOf(a.bytes);
+        const parsed = given ? null : compiled(a.bytes);
+        clearOutputs(a);
         const skip = new Set((a.skip >>> 0) === 0 ? [] : cString(a.skip).split(/[;\s]+/)
             .filter(name=>name !== ''));
-        const given = sourceOf(a.bytes);
         if (!given)
         {
-            const { model, messages } = readCompiledEffect(a.bytes);
+            if (!parsed)
+            {
+                return E_OUTOFMEMORY;
+            }
+            const { model, messages } = parsed;
             if ((a.errors >>> 0) !== 0 && messages !== '')
             {
                 helpers.giveBuffer(a.errors, encode(messages));
@@ -4370,23 +4407,18 @@ export function createEffects(host, helpers, options = {}){
      * D3DXCreateEffectCompiler's work.
      *
      * @param {string} api
-     * @param {{ bytes: Uint8Array | null, defines: number, include: number, flags: number,
+     * @param {{ bytes: Input | null, defines: number, include: number, flags: number,
      *     out: number, errors: number }} a
      * @returns {number | Promise<number>}
      */
     const createCompiler = (api, a)=>{
-        for (const out of [a.out, a.errors])
+        if (!a.bytes || wholeAddress(a.out) === 0 || !host.heap || !host.vtables)
         {
-            if ((out >>> 0) !== 0)
-            {
-                guest.set32(out, 0);
-            }
-        }
-        if (!a.bytes || (a.out >>> 0) === 0 || !host.heap || !host.vtables)
-        {
+            clearOutputs(a);
             return D3DERR_INVALIDCALL;
         }
         const given = sourceOf(a.bytes);
+        clearOutputs(a);
         if (!given)
         {
             host.divergence?.(api, 'answered E_NOTIMPL: a compiled fx_2_0 effect is not read');
@@ -4452,44 +4484,41 @@ export function createEffects(host, helpers, options = {}){
      * an effect up, else the type D3DX also accepts, "RCDATA"-less custom ones not.
      *
      * @param {string} api @param {number} module @param {string | number} name
-     * @returns {Promise<Uint8Array | null>}
+     * @returns {import('../common/image-work.js').Resource}
      */
-    const resourceBytes = async(api, module, name)=>{
+    const resourceBytes = (api, module, name)=>{
         if (!host.resource)
         {
             host.divergence?.(api, 'answered D3DXERR_INVALIDDATA: no resource reader is given '
                 + 'to this layer');
             return null;
         }
-        return host.resource(module, name, 10);
+        return host.resource(wholeAddress(module), name, 10);
     };
 
     /** A resource name: an ordinal or a string. @param {number} at @param {boolean} wide */
-    const resourceName = (at, wide)=>((at >>> 0) < 0x10000 ? at >>> 0
+    const resourceName = (at, wide)=>(wholeAddress(at) < 0x10000 ? wholeAddress(at)
         : wide ? wideString(at) : cString(at));
 
     /**
      * The FromFile and FromResource functions: the bytes found, then as
      * D3DXCreateEffectEx; D3DXERR_INVALIDDATA when there are none.
      *
-     * @param {string} api @param {Promise<Uint8Array | null>} found
+     * @param {string} api @param {import('../common/image-work.js').Resource} found
      * @param {Omit<Parameters<typeof createEffect>[1], 'bytes'>} rest
      */
-    const effectFrom = (api, found, rest)=>{
-        for (const out of [rest.out, rest.errors])
+    const effectFrom = async(api, found, rest)=>{
+        if (!found || 'then' in found)
         {
-            if ((out >>> 0) !== 0)
-            {
-                guest.set32(out, 0);
-            }
+            clearOutputs(rest);
         }
-        return found.then(bytes=>(bytes ? createEffect(api, { ...rest, bytes })
-            : D3DXERR_INVALIDDATA));
+        const bytes = found && 'then' in found ? await found : found;
+        return bytes ? createEffect(api, { ...rest, bytes }) : D3DXERR_INVALIDDATA;
     };
 
     /** @param {number} at @param {number} size */
-    const bytesAt = (at, size)=>((at >>> 0) === 0 ? null
-        : guest.snapshot(at, size >>> 0));
+    const bytesAt = (at, size)=>wholeAddress(at) === 0 ? null
+        : { address: wholeAddress(at), size: size >>> 0 };
 
     const exports = {
         D3DXCreateEffect: { sig: 'HRESULT D3DXCreateEffect(LPDIRECT3DDEVICE9, LPCVOID pSrcData, '
@@ -4552,17 +4581,21 @@ export function createEffects(host, helpers, options = {}){
                             : D3DXERR_INVALIDDATA));
                     } }],
                 [`D3DXCreateEffectCompilerFromResource${suffix}`, { argBytes: 28,
-                    handler: (/** @type {number[]} */ [module, name, defines, include, flags, out,
-                        errors])=>{
+                    handler: async(/** @type {number[]} */ [module, name, defines, include,
+                        flags, out, errors])=>{
                         const api = `D3DXCreateEffectCompilerFromResource${suffix}`;
                         if ((out >>> 0) === 0)
                         {
                             return D3DERR_INVALIDCALL;
                         }
-                        guest.set32(out, 0);
-                        return resourceBytes(api, module, resourceName(name, wide)).then(bytes=>
-                            (bytes ? createCompiler(api, { bytes, defines, include, flags, out,
-                                errors }) : D3DXERR_INVALIDDATA));
+                        const found = resourceBytes(api, module, resourceName(name, wide));
+                        if (!found || 'then' in found)
+                        {
+                            guest.set32(out, 0);
+                        }
+                        const bytes = found && 'then' in found ? await found : found;
+                        return bytes ? createCompiler(api, { bytes, defines, include, flags, out,
+                            errors }) : D3DXERR_INVALIDDATA;
                     } }],
             ];
         })),

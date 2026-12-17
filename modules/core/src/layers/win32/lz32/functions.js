@@ -17,7 +17,7 @@
 
 import { HEADER_SIZE, expand, expandedName, readHeader } from './expand.js';
 import { encodeAnsi } from '../kernel32/locale.js';
-import { NO_ROOM, withFile } from '../kernel32/vfs.js';
+import { NO_ROOM, fileRange, withFile, writeAndClose } from '../kernel32/vfs.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -95,19 +95,19 @@ export function createLzFunctions(host){
             {
                 return store(to, bytes) ? bytes.length : LZERROR_WRITE;
             }
-            const out = host.heap.allocate(header.length);
-            if (out === 0)
+            const out = fileRange(host, header.length);
+            if (!out)
             {
                 return LZERROR_GLOBALLOC;
             }
             try
             {
-                const expanded = expand(bytes, host.guest.view(out, header.length));
+                const expanded = expand(bytes, out.bytes);
                 return store(to, expanded) ? expanded.length : LZERROR_WRITE;
             }
             finally
             {
-                host.heap.free(out);
+                out.dispose();
             }
         };
         /** @param {number | null | typeof NO_ROOM} count */
@@ -124,9 +124,7 @@ export function createLzFunctions(host){
         {
             return false;
         }
-        files.write(node, 0, bytes);
-        files.close(node);
-        return true;
+        return writeAndClose(files, node, bytes);
     };
 
     /** @param {number} address @param {string} path */

@@ -19,10 +19,9 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
-import { formatGuid } from '../../../system/guid.js';
 import { utf16z } from '../common/utf16.js';
 import { struct } from '../../../system/layout.js';
-import { bufferPort } from '../../../system/port.js';
+import { bufferPort, verifyGuestRange } from '../../../system/port.js';
 
 const NO_ERROR = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -780,37 +779,35 @@ export function createIphlpapiTables(host, model){
                     return ERROR_INVALID_PARAMETER;
                 }
                 const pairs = n * PAIR.SIZE;
-                const bytes = new Uint8Array(pairs + n * 2 * SOCKADDR_IN6);
-                const view = new DataView(bytes.buffer);
-                const port = bufferPort(bytes, pointerSize);
-                const at = host.allocate?.(bytes.length) ?? 0;
+                const start = wholeAddress(destinations);
+                guest.assertRange?.(start, n * SOCKADDR_IN6, 'read');
+                const size = pairs + n * 2 * SOCKADDR_IN6;
+                const at = host.allocate?.(size) ?? 0;
                 if (at === 0)
                 {
                     return ERROR_NOT_ENOUGH_MEMORY;
                 }
                 for (let i = 0; i < n; i++)
                 {
-                    const wanted = guest.snapshot(wholeAddress(destinations) + i * SOCKADDR_IN6,
-                        SOCKADDR_IN6).slice();
-                    const sourceAt = pairs + i * 2 * SOCKADDR_IN6;
+                    const sourceAt = at + pairs + i * 2 * SOCKADDR_IN6;
                     const destinationAt = sourceAt + SOCKADDR_IN6;
-                    bytes.set(wanted, destinationAt);
-                    view.setUint16(sourceAt, AF_INET6, true);
-                    const address = new DataView(wanted.buffer);
-                    const mapped = address.getUint32(8, false) === 0
-                        && address.getUint32(12, false) === 0
-                        && address.getUint32(16, false) === 0xffff;
-                    const route = mapped ? bestRoute(address.getUint32(20, false)) : undefined;
+                    guest.copy(destinationAt, start + i * SOCKADDR_IN6, SOCKADDR_IN6, true);
+                    guest.fill(sourceAt, 0, SOCKADDR_IN6);
+                    guest.set16(sourceAt, AF_INET6);
+                    const mapped = readU32(destinationAt + 8) === 0
+                        && readU32(destinationAt + 12) === 0
+                        && readU32(destinationAt + 16) === 0xffff0000;
+                    const route = mapped ? bestRoute(fromIpAddr(readU32(destinationAt + 20)))
+                        : undefined;
                     const from = route ? byIndex(route.index)?.address ?? null : null;
                     if (from !== null)
                     {
-                        view.setUint32(sourceAt + 16, 0xffff, false);
-                        view.setUint32(sourceAt + 20, from, false);
+                        writeU32(sourceAt + 16, 0xffff0000);
+                        writeU32(sourceAt + 20, fromIpAddr(from));
                     }
-                    port.setPtr(i * PAIR.SIZE + PAIR.SourceAddress, at + sourceAt);
-                    port.setPtr(i * PAIR.SIZE + PAIR.DestinationAddress, at + destinationAt);
+                    guest.setPtr(at + i * PAIR.SIZE + PAIR.SourceAddress, sourceAt);
+                    guest.setPtr(at + i * PAIR.SIZE + PAIR.DestinationAddress, destinationAt);
                 }
-                guest.setBytes(at, bytes);
                 guest.setPtr(out, at);
                 writeU32(wholeAddress(outCount), n);
                 return NO_ERROR;
@@ -995,7 +992,7 @@ export function createIphlpapiTables(host, model){
             argBytes: 4,
             /** @param {number[]} args */
             handler: ([out])=>(out === 0 ? ERROR_INVALID_PARAMETER
-                : (guest.setBytes(wholeAddress(out), new Uint8Array(2 * 13 * 4)), NO_ERROR)),
+                : (guest.fill(wholeAddress(out), 0, 2 * 13 * 4), NO_ERROR)),
         },
         /** MIB_ICMP_EX: messages, errors and 256 type counts, in then out. */
         GetIcmpStatisticsEx: {
@@ -1111,14 +1108,15 @@ export function createIphlpapiTables(host, model){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const sockaddr = new DataView(guest.snapshot(wholeAddress(address),
-                    8).slice().buffer);
-                if (sockaddr.getUint16(0, true) !== AF_INET)
+                const input = wholeAddress(address);
+                verifyGuestRange(guest, input, 8);
+                const family = guest.u16(input);
+                if (family !== AF_INET)
                 {
-                    return sockaddr.getUint16(0, true) === AF_INET6
+                    return family === AF_INET6
                         ? ERROR_NETWORK_UNREACHABLE : ERROR_INVALID_PARAMETER;
                 }
-                const route = bestRoute(sockaddr.getUint32(4, false));
+                const route = bestRoute(fromIpAddr(readU32(input + 4)));
                 if (!route)
                 {
                     return ERROR_NETWORK_UNREACHABLE;
@@ -1140,13 +1138,14 @@ export function createIphlpapiTables(host, model){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const sockaddr = new DataView(guest.snapshot(wholeAddress(destination),
-                    8).slice().buffer);
-                if (sockaddr.getUint16(0, true) !== AF_INET)
+                const input = wholeAddress(destination);
+                verifyGuestRange(guest, input, 8);
+                const family = guest.u16(input);
+                if (family !== AF_INET)
                 {
                     return ERROR_NETWORK_UNREACHABLE;
                 }
-                const route = bestRoute(sockaddr.getUint32(4, false));
+                const route = bestRoute(fromIpAddr(readU32(input + 4)));
                 if (!route)
                 {
                     return ERROR_NETWORK_UNREACHABLE;
@@ -1194,8 +1193,9 @@ export function createIphlpapiTables(host, model){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const sockaddr = new DataView(guest.snapshot(wholeAddress(row), 8).slice().buffer);
-                const family = sockaddr.getUint16(0, true);
+                const input = wholeAddress(row);
+                verifyGuestRange(guest, input, 8);
+                const family = guest.u16(input);
                 if (family !== AF_INET && family !== AF_INET6)
                 {
                     return ERROR_INVALID_PARAMETER;
@@ -1205,7 +1205,7 @@ export function createIphlpapiTables(host, model){
                 {
                     return ERROR_FILE_NOT_FOUND;
                 }
-                if (family === AF_INET6 || one.address !== sockaddr.getUint32(4, false))
+                if (family === AF_INET6 || one.address !== fromIpAddr(readU32(input + 4)))
                 {
                     return ERROR_NOT_FOUND;
                 }
@@ -1579,7 +1579,7 @@ export function createIphlpapiTables(host, model){
         {
             return ERROR_INVALID_PARAMETER;
         }
-        const text = formatGuid(guest.snapshot(wholeAddress(guid), 16).slice());
+        const text = guest.guid(wholeAddress(guid));
         if ((length >>> 0) < text.length + 1)
         {
             return ERROR_INSUFFICIENT_BUFFER;

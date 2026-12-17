@@ -29,9 +29,12 @@
  *   to open it.
  */
 
-import { ddbToBgra, dibToBgra, planesToBgra } from './cursors.js';
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+import { HANDLE_CHANGE } from '../../../system/handle-change.js';
+import { guestFields } from '../../../system/port.js';
+import { ddbToBgra, dibToBgra } from './cursors.js';
 import {
-    bitsFromPicture, blankBits, maskFromPixels, pictureFromBits, scaleBits,
+    bitsFromPicture, blankBits, maskFromPixels, maskStride, pictureFromBits, scaleBits,
 } from './icon-bits.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { readText, writeText } from './unicode.js';
@@ -39,6 +42,11 @@ import { charactersOf } from '../common/scan-windows.js';
 import { wholeAddress } from '../common/pointers.js';
 import { ICONINFO } from './structs.js';
 import { signed } from '../../../system/signature.js';
+
+/** @param {string} text @param {number} offset @param {Uint8Array} part */
+function appendCharacters(text, offset, part){
+    return text + charactersOf(part);
+}
 
 /** The resource directories a cursor and an icon are named in. */
 export const RT_GROUP_CURSOR = 12;
@@ -302,23 +310,25 @@ function destroyObjectHandle(host, handle){
  */
 const MAX_MENU_DEPTH = 16;
 
+/** @typedef {import('../../../system/port.js').GuestFields} MenuFields */
+
 /**
  * The text a menu item carries: UTF-16 up to its terminator, read out of the
  * template's own bytes. Null when the bytes end first, which is a template
  * that was cut rather than a menu with an empty string in it.
  *
- * @param {Uint8Array} bytes @param {number} at
+ * @param {MenuFields} bytes @param {number} at
  * @returns {{ text: string, end: number } | null}
  */
 const wideText = (bytes, at)=>{
     let text = '';
     for (let index = at; ; index += 2)
     {
-        if (index + 1 >= bytes.length)
+        if (index + 1 >= bytes.byteLength)
         {
             return null;
         }
-        const unit = bytes[index] | bytes[index + 1] << 8;
+        const unit = bytes.getUint16(index, true);
         if (unit === 0)
         {
             return { text, end: index + 2 };
@@ -338,7 +348,7 @@ const wideText = (bytes, at)=>{
  * level ends at the resource's end whether or not the last item said MF_END,
  * because a bar menu is not required to.
  *
- * @param {Uint8Array} bytes @param {number} start @param {number} depth
+ * @param {MenuFields} bytes @param {number} start @param {number} depth
  * @param {boolean} topLevel
  * @returns {{ items: ParsedMenuItem[], end: number } | null}
  *     Null when the bytes run out mid-item, or the nesting goes too deep.
@@ -353,24 +363,24 @@ const parseMenuLevel = (bytes, start, depth, topLevel)=>{
     let at = start;
     for (;;)
     {
-        if (at + 2 > bytes.length)
+        if (at + 2 > bytes.byteLength)
         {
             // Out of bytes. The top level may simply have ended; a popup that
             // ends without MF_END was cut, and guessing where it stopped would
             // invent items.
             return topLevel ? { items, end: at } : null;
         }
-        const option = bytes[at] | bytes[at + 1] << 8;
+        const option = bytes.getUint16(at, true);
         at += 2;
         const popup = (option & MF_POPUP) !== 0;
         let id = 0;
         if (!popup)
         {
-            if (at + 2 > bytes.length)
+            if (at + 2 > bytes.byteLength)
             {
                 return null;
             }
-            id = bytes[at] | bytes[at + 1] << 8;
+            id = bytes.getUint16(at, true);
             at += 2;
         }
         const named = wideText(bytes, at);
@@ -422,7 +432,7 @@ const parseMenuLevel = (bytes, start, depth, topLevel)=>{
  * level. Offsets are counted from the template's start, which is where the
  * DWORD alignment is reckoned from.
  *
- * @param {Uint8Array} bytes @param {number} start @param {number} depth
+ * @param {MenuFields} bytes @param {number} start @param {number} depth
  * @returns {{ items: ParsedMenuItem[], end: number } | null}
  */
 const parseMenuExLevel = (bytes, start, depth)=>{
@@ -432,20 +442,19 @@ const parseMenuExLevel = (bytes, start, depth)=>{
     {
         return null;
     }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     /** @type {ParsedMenuItem[]} */
     const items = [];
     let at = start;
     for (;;)
     {
-        if (at + 14 > bytes.length)
+        if (at + 14 > bytes.byteLength)
         {
             return null;
         }
-        const type = view.getUint32(at, true);
-        const state = view.getUint32(at + 4, true);
-        const id = view.getUint32(at + 8, true);
-        const flags = bytes[at + 12] | bytes[at + 13] << 8;
+        const type = bytes.getUint32(at, true);
+        const state = bytes.getUint32(at + 4, true);
+        const id = bytes.getUint32(at + 8, true);
+        const flags = bytes.getUint16(at + 12, true);
         const named = wideText(bytes, at + 14);
         if (named === null)
         {
@@ -459,11 +468,11 @@ const parseMenuExLevel = (bytes, start, depth)=>{
         };
         if ((flags & POPUP) !== 0)
         {
-            if (at + 4 > bytes.length)
+            if (at + 4 > bytes.byteLength)
             {
                 return null;
             }
-            item.help = view.getUint32(at, true);
+            item.help = bytes.getUint32(at, true);
             const inner = parseMenuExLevel(bytes, at + 4, depth + 1);
             if (inner === null)
             {
@@ -491,20 +500,20 @@ const parseMenuExLevel = (bytes, start, depth)=>{
  * (`bounded`); a template in memory has only its last item's flag to say
  * where it ends, and a template cut short of it is not a menu.
  *
- * @param {Uint8Array} bytes @param {boolean} [bounded]
+ * @param {MenuFields} bytes @param {boolean} [bounded]
  * @returns {{ items: ParsedMenuItem[], help: number } | null}
  */
 const parseMenuTemplate = (bytes, bounded = true)=>{
-    if (bytes.length < 4)
+    if (bytes.byteLength < 4)
     {
         return null;
     }
-    const version = bytes[0] | bytes[1] << 8;
-    const offset = bytes[2] | bytes[3] << 8;
+    const version = bytes.getUint16(0, true);
+    const offset = bytes.getUint16(2, true);
     if (version === 1)
     {
-        const help = bytes.length < 8 ? 0
-            : (bytes[4] | bytes[5] << 8 | bytes[6] << 16 | bytes[7] << 24) >>> 0;
+        const help = bytes.byteLength < 8 ? 0
+            : bytes.getUint32(4, true);
         const parsed = parseMenuExLevel(bytes, 4 + offset, 0);
         return parsed ? { items: parsed.items, help } : null;
     }
@@ -542,6 +551,32 @@ const iconBits = object=>object.bits
     ?? (object.picture?.bgra ? bitsFromPicture(object.picture)
         : blankBits(object.width ?? 32, object.height ?? 32));
 
+class IconPlanes extends ByteRange {
+    references = 0;
+}
+
+/**
+ * CopyIcon and same-size CopyImage share the immutable planes. A handle
+ * duplicated across processes can outlive the process that made them.
+ * @param {{ bits: { storage?: IconPlanes } }} image @param {number} delta
+ */
+function changeIconHandle(image, delta){
+    const storage = image.bits.storage;
+    if (!storage)
+    {
+        return;
+    }
+    if (storage.references === 0)
+    {
+        storage.detach();
+    }
+    storage.references += delta;
+    if (storage.references === 0)
+    {
+        storage.dispose();
+    }
+}
+
 /** CopyImage's image types it copies, and the flag that lets the original go. */
 const IMAGE_BITMAP = 0;
 const IMAGE_ICON = 1;
@@ -572,6 +607,57 @@ const ERROR_INVALID_CURSOR_HANDLE = 1402;
 export function createObjectFunctions(options){
     const { host, live, clipboardService, menuChanged, send, menuBar } = options;
     const { guest } = host;
+    /**
+     * GetIconInfo needs the original mask and unmasked colour. The displayed
+     * picture can outlive all handles when SetSystemCursor consumes one.
+     * @param {'icon' | 'cursor'} kind @param {{ x: number, y: number }} hotSpot
+     * @param {number} width @param {number} height @param {number} depth
+     * @param {number} and @param {number} xor
+     */
+    const fromPlanes = (kind, hotSpot, width, height, depth, and, xor)=>{
+        const size = maskStride(width) * height;
+        const storage = new IconPlanes(guest.run);
+        let handle = 0;
+        try
+        {
+            storage.reserve(size + (depth === 1 ? size : width * height * 4));
+            const bytes = storage.bytes.fill(0);
+            const mask = depth === 1 ? bytes : bytes.subarray(0, size);
+            const colour = depth === 1 ? null : bytes.subarray(size);
+            if (wholeAddress(and))
+            {
+                guest.snapshot(wholeAddress(and), size, mask);
+            }
+            const pixels = depth === 1 ? mask.subarray(size) : null;
+            const source = wholeAddress(xor);
+            if (pixels && source)
+            {
+                guest.snapshot(source, size, pixels);
+            }
+            const length = ((width * depth + 15) >>> 4) * 2 * height;
+            const image = pixels ?? (source ? guestFields(guest, source, length) : null);
+            const bgra = ddbToBgra(width, height, depth, mask, image, colour);
+            const bits = { width, height, mask, colour, storage };
+            handle = host.handles.open(kind, { hotSpot, width, height, bits,
+                picture: { width, height, hotSpot, bgra }, [HANDLE_CHANGE]: changeIconHandle });
+            return handle;
+        }
+        catch (e){
+            if (roomDenied(e))
+            {
+                return 0;
+            }
+            throw e;
+        }
+        finally
+        {
+            if (!handle && storage.references === 0)
+            {
+                storage.dispose();
+            }
+        }
+    };
+
     /** @type {Map<number, any>} */
     const menus = new Map();
     /** @type {Map<number, any>} */
@@ -738,7 +824,8 @@ export function createObjectFunctions(options){
             return guest.text(ansi, false, MAX_CLIPBOARD_TEXT);
         }
         const oem = clipboard.formats.get(CF_OEMTEXT);
-        return oem ? charactersOf(guest.stringBytes(oem, false, MAX_CLIPBOARD_TEXT)) : null;
+        return oem ? guest.foldBytes(oem, guest.stringByteLength(oem, false, MAX_CLIPBOARD_TEXT),
+            appendCharacters, '') : null;
     };
 
     /**
@@ -1119,11 +1206,11 @@ export function createObjectFunctions(options){
         const MAX_TEMPLATE = 0x10000;
         for (let size = 0x400; size <= MAX_TEMPLATE; size *= 2)
         {
-            /** @type {Uint8Array} */
+            /** @type {MenuFields} */
             let bytes;
             try
             {
-                bytes = guest.view(wholeAddress(address), size);
+                bytes = guestFields(guest, wholeAddress(address), size);
             }
             catch {
                 return 0;
@@ -1132,10 +1219,6 @@ export function createObjectFunctions(options){
             if (parsed)
             {
                 return materializeMenu(parsed.items, false, parsed.help);
-            }
-            if (bytes.length < size)
-            {
-                return 0;
             }
         }
         return 0;
@@ -1164,7 +1247,7 @@ export function createObjectFunctions(options){
             return 0;
         }
         const parsed = parseMenuTemplate(
-            guest.view((base + found.rva) >>> 0, found.size));
+            guestFields(guest, (base + found.rva) >>> 0, found.size));
         return parsed === null ? 0 : materializeMenu(parsed.items, false, parsed.help);
     };
 
@@ -1632,16 +1715,16 @@ export function createObjectFunctions(options){
             {
                 return 0;
             }
-            const bytes = guest.view((base + found.rva) >>> 0, found.size);
+            const bytes = guestFields(guest, (base + found.rva) >>> 0, found.size);
             /** @type {AcceleratorEntry[]} */
             const entries = [];
-            for (let at = 0; at + ACCEL_RESOURCE_SIZE <= bytes.length; at += ACCEL_RESOURCE_SIZE)
+            for (let at = 0; at + ACCEL_RESOURCE_SIZE <= found.size; at += ACCEL_RESOURCE_SIZE)
             {
-                const flags = bytes[at];
+                const flags = bytes.getUint8(at);
                 entries.push({
                     flags: flags & ACCEL_FLAGS,
-                    key: bytes[at + 2] | bytes[at + 3] << 8,
-                    command: bytes[at + 4] | bytes[at + 5] << 8,
+                    key: bytes.getUint16(at + 2, true),
+                    command: bytes.getUint16(at + 4, true),
                 });
                 if ((flags & ACCEL_LAST) !== 0)
                 {
@@ -1761,21 +1844,21 @@ export function createObjectFunctions(options){
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
         }
-        const bytes = guest.view(at, Math.min(length, 0x100000));
-        const image = bytes.subarray(skip);
-        const view = new DataView(image.buffer, image.byteOffset, image.byteLength);
-        const png = image[0] === 0x89 && image[1] === 0x50 && image[2] === 0x4e
-            && image[3] === 0x47;
-        const decoded = png ? null : dibToBgra(image);
-        const width = decoded?.width ?? (png ? view.getUint32(16, false) : 0);
-        const height = decoded?.height ?? (png ? view.getUint32(20, false) : 0);
+        const view = guestFields(guest, at + skip, Math.min(length, 0x100000) - skip);
+        const png = view.getUint32(0, true) === 0x474e5089;
+        const decoded = png ? null : dibToBgra(view);
+        /** @param {number} i PNG IHDR fields are big-endian. */
+        const dimension = i=>((view.getUint8(i) << 24) | (view.getUint8(i + 1) << 16)
+            | (view.getUint8(i + 2) << 8) | view.getUint8(i + 3)) >>> 0;
+        const width = decoded?.width ?? (png ? dimension(16) : 0);
+        const height = decoded?.height ?? (png ? dimension(20) : 0);
         if (width <= 0 || height <= 0)
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
         }
         const hotSpot = icon ? { x: width >> 1, y: height >> 1 }
-            : { x: bytes[0] | bytes[1] << 8, y: bytes[2] | bytes[3] << 8 };
+            : { x: guest.u16(at), y: guest.u16(at + 2) };
         const picture = decoded ? { width, height, hotSpot, bgra: decoded.bgra } : null;
         return host.handles.open(icon ? 'icon' : 'cursor', { hotSpot, width, height, picture });
     };
@@ -1790,16 +1873,16 @@ export function createObjectFunctions(options){
         {
             return 0;
         }
-        const bytes = guest.view(wholeAddress(table), entries * ACCEL_SIZE);
+        const bytes = guestFields(guest, wholeAddress(table), entries * ACCEL_SIZE);
         /** @type {AcceleratorEntry[]} */
         const read = [];
         for (let index = 0; index < entries; index++)
         {
             const at = index * ACCEL_SIZE;
             read.push({
-                flags: bytes[at] & ACCEL_FLAGS,
-                key: bytes[at + 2] | bytes[at + 3] << 8,
-                command: bytes[at + 4] | bytes[at + 5] << 8,
+                flags: bytes.getUint8(at) & ACCEL_FLAGS,
+                key: bytes.getUint16(at + 2, true),
+                command: bytes.getUint16(at + 4, true),
             });
         }
         return openAccelerators(read).handle;
@@ -2951,23 +3034,7 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
-                const size = ((across + 15) >>> 4) * 2 * down;
-                // A plane not given is a bitmap made without bits: all zero.
-                /** @param {number} plane */
-                const read = plane=>((plane >>> 0) === 0
-                    ? new Uint8Array(size) : guest.view(wholeAddress(plane), size));
-                const hotSpot = { x: x | 0, y: y | 0 };
-                const andPlane = read(and);
-                const xorPlane = read(xor);
-                const mask = new Uint8Array(size * 2);
-                mask.set(andPlane);
-                mask.set(xorPlane, size);
-                const bits = { width: across, height: down, colour: null, mask };
-                return host.handles.open('cursor', {
-                    hotSpot, width: across, height: down, bits,
-                    picture: { width: across, height: down, hotSpot,
-                        bgra: planesToBgra(across, down, andPlane, xorPlane) },
-                });
+                return fromPlanes('cursor', { x: x | 0, y: y | 0 }, across, down, 1, and, xor);
             },
         },
 
@@ -2990,30 +3057,8 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
-                /** @param {number} plane @param {number} size */
-                const read = (plane, size)=>((plane >>> 0) === 0
-                    ? new Uint8Array(size) : guest.view(wholeAddress(plane), size));
-                const mask = read(and, ((across + 15) >>> 4) * 2 * down);
-                const colour = read(xor, ((across * depth + 15) >>> 4) * 2 * down);
                 const hotSpot = { x: across >> 1, y: down >> 1 };
-                // A one-bit icon is monochrome: its mask the two planes, no colour.
-                const kept = new Uint8Array(mask.length + (depth === 1 ? colour.length : 0));
-                kept.set(mask);
-                if (depth === 1)
-                {
-                    kept.set(colour, mask.length);
-                }
-                const bits = depth === 1
-                    ? { width: across, height: down, colour: null, mask: kept }
-                    : { width: across, height: down, mask: kept,
-                        colour: bitsFromPicture({ width: across, height: down,
-                            bgra: ddbToBgra(across, down, depth,
-                                new Uint8Array(mask.length), colour) }).colour };
-                return host.handles.open('icon', {
-                    hotSpot, width: across, height: down, bits,
-                    picture: { width: across, height: down, hotSpot,
-                        bgra: ddbToBgra(across, down, depth, mask, colour) },
-                });
+                return fromPlanes('icon', hotSpot, across, down, depth, and, xor);
             },
         },
 
@@ -3120,14 +3165,16 @@ export function createObjectFunctions(options){
                             if (mono)
                             {
                                 const white = set(mask, x, y + height) ? 0xff : 0;
-                                bgra.set([white, white, white, 0xff], to);
+                                bgra.fill(white, to, to + 3);
                             }
                             else
                             {
                                 const from = (y * colour.width + x) * 4;
-                                bgra.set([colour.bgra[from] ?? 0, colour.bgra[from + 1] ?? 0,
-                                    colour.bgra[from + 2] ?? 0, 0xff], to);
+                                bgra[to] = colour.bgra[from] ?? 0;
+                                bgra[to + 1] = colour.bgra[from + 1] ?? 0;
+                                bgra[to + 2] = colour.bgra[from + 2] ?? 0;
                             }
+                            bgra[to + 3] = 0xff;
                         }
                     }
                     picture = { width, height, hotSpot, bgra };
@@ -3227,7 +3274,7 @@ export function createObjectFunctions(options){
                         picture: pictureFromBits(bits, hotSpot), standard: undefined });
                 }
                 const copy = host.handles.open(kind, copied);
-                if ((flags & LR_COPYDELETEORG) !== 0)
+                if (copy && (flags & LR_COPYDELETEORG) !== 0)
                 {
                     destroyObjectHandle(host, handle >>> 0);
                 }

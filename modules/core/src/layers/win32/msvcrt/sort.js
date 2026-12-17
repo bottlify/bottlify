@@ -53,32 +53,6 @@ export function createSortFunctions(host){
 
     const { guest } = host;
 
-    /** The two elements a swap holds, grown for a wider one: no buffer made a swap. */
-    let left = new Uint8Array(16);
-    let right = new Uint8Array(16);
-
-    /**
-     * Two elements exchanged in place, both read before either is written:
-     * the write of one lands on the other.
-     *
-     * @param {number} a @param {number} b @param {number} width
-     */
-    const swap = (a, b, width)=>{
-        if (a === b)
-        {
-            return;
-        }
-        if (left.length < width)
-        {
-            left = new Uint8Array(width);
-            right = new Uint8Array(width);
-        }
-        guest.snapshot(a, width, left);
-        guest.snapshot(b, width, right);
-        guest.setBytes(a, right.subarray(0, width));
-        guest.setBytes(b, left.subarray(0, width));
-    };
-
     /**
      * qsort_s's body.
      *
@@ -90,6 +64,31 @@ export function createSortFunctions(host){
         {
             return;
         }
+        /** @param {number} a @param {number} b */
+        const swap = (a, b)=>{
+            if (a === b)
+            {
+                return;
+            }
+            // Validate both records before moving even the first word.
+            guest.assertRange?.(a, width, 'read');
+            guest.assertRange?.(b, width, 'read');
+            guest.assertRange?.(a, width, 'write');
+            guest.assertRange?.(b, width, 'write');
+            let at = 0;
+            for (; at + 4 <= width; at += 4)
+            {
+                const saved = guest.u32(a + at);
+                guest.set32(a + at, guest.u32(b + at));
+                guest.set32(b + at, saved);
+            }
+            for (; at < width; at++)
+            {
+                const saved = guest.u8(a + at);
+                guest.set8(a + at, guest.u8(b + at));
+                guest.set8(b + at, saved);
+            }
+        };
         /** @type {[number, number][]} */
         const pending = [[base, base + (num - 1) * width]];
         while (pending.length > 0)
@@ -111,22 +110,22 @@ export function createSortFunctions(host){
                                 max = p;
                             }
                         }
-                        swap(max, end, width);
+                        swap(max, end);
                     }
                     break;
                 }
                 let mid = lo + Math.floor(size / 2) * width;
                 if (await compare(lo, mid) > 0)
                 {
-                    swap(lo, mid, width);
+                    swap(lo, mid);
                 }
                 if (await compare(lo, hi) > 0)
                 {
-                    swap(lo, hi, width);
+                    swap(lo, hi);
                 }
                 if (await compare(mid, hi) > 0)
                 {
-                    swap(mid, hi, width);
+                    swap(mid, hi);
                 }
                 let low = lo;
                 let high = hi;
@@ -151,7 +150,7 @@ export function createSortFunctions(host){
                     {
                         break;
                     }
-                    swap(low, high, width);
+                    swap(low, high);
                     if (mid === high)
                     {
                         mid = low;

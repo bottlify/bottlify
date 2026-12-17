@@ -123,6 +123,15 @@ test('a renderer takes its media type, refuses samples while stopped, and ends w
         assert.equal(await m.invoke(filter, IID_IBASE_FILTER, 'Pause'), 1, 'S_FALSE');
         assert.equal(await m.invoke(filter, IID_IBASE_FILTER, 'GetState', [0, 0x7000]),
             0x00040237, 'VFW_S_STATE_INTERMEDIATE');
+        assert.equal(await m.invoke(filter, IID_IBASE_FILTER, 'GetState', [1, 0x7000]),
+            0x00040237);
+        assert.equal(filter.state.state2.waiting.length, 0, 'expired GetState was removed');
+        const paused = m.invoke(filter, IID_IBASE_FILTER, 'GetState', [0xffffffff, 0x7000]);
+        assert.equal(await m.invoke(filter, IID_IBASE_FILTER, 'Run', [0, 0]), 0);
+        assert.equal(filter.state.state2.waiting.length, 0);
+        assert.equal(await paused, 0);
+        assert.equal(await m.invoke(filter, IID_IBASE_FILTER, 'Pause'), 1);
+        const waiting = m.invoke(filter, IID_IBASE_FILTER, 'GetState', [0xfffffffe, 0x7000]);
         let returned = false;
         const held = Promise.resolve(m.invoke(pin, IID_IMEM_INPUT_PIN, 'Receive', [sample]))
             .then(answer=>{
@@ -131,6 +140,7 @@ test('a renderer takes its media type, refuses samples while stopped, and ends w
             });
         await new Promise(done=>setImmediate(done));
         assert.equal(returned, false, 'a paused renderer holds its sample');
+        assert.equal(await waiting, 0);
         assert.equal(await m.invoke(filter, IID_IBASE_FILTER, 'GetState', [0, 0x7000]), 0,
             'and has reached paused');
         assert.equal(await m.invoke(filter, IID_IBASE_FILTER, 'Run', [0, 0]), 0);

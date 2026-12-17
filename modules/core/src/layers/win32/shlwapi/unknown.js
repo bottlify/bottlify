@@ -12,6 +12,7 @@
  * worker takes to keep its host from ending under it.
  */
 
+import { compareGuestBytes, guestBytesEqual } from '../../../system/port.js';
 import { IID_IUNKNOWN, IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { parseGuid } from '../../../system/guid.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
@@ -558,8 +559,7 @@ export function createUnknownFunctions(host){
                 {
                     return E_NOINTERFACE;
                 }
-                const wanted = guest.view(iid, 16);
-                const isUnknown = sameBytes(wanted, IID_IUNKNOWN_BYTES);
+                const isUnknown = guestBytesEqual(guest.foldBytes, iid, IID_IUNKNOWN_BYTES);
                 for (let at = wholeAddress(entries); ; at += 8)
                 {
                     const entry = guest.u32(at);
@@ -567,7 +567,7 @@ export function createUnknownFunctions(host){
                     {
                         return E_NOINTERFACE;
                     }
-                    if (isUnknown || sameBytes(guest.view(entry, 16), wanted))
+                    if (isUnknown || compareGuestBytes(guest.foldBytes, entry, iid, 16) === 0)
                     {
                         const found = (wholeAddress(base) + guest.u32(at + 4)) >>> 0;
                         guest.setPtr(out, found);
@@ -663,8 +663,7 @@ export function createUnknownFunctions(host){
                     if (persist !== 0)
                     {
                         same = await callMethod(persist, SLOT_GET_CLASS_ID, [got], thread) >= 0
-                            && sameBytes(guest.view(got, 16),
-                                guest.view(clsid, 16));
+                            && compareGuestBytes(guest.foldBytes, got, clsid, 16) === 0;
                         await callMethod(persist, SLOT_RELEASE, [], thread);
                     }
                     await callMethod(object, SLOT_RELEASE, [], thread);
@@ -769,6 +768,3 @@ export function createUnknownFunctions(host){
             iid, out]));
     }
 }
-
-/** @param {Uint8Array} a @param {Uint8Array} b */
-const sameBytes = (a, b)=>a.length === b.length && a.every((byte, at)=>byte === b[at]);

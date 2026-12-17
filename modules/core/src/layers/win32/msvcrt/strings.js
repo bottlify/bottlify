@@ -18,6 +18,7 @@
  * position between calls, because that is what the C library promises.
  */
 
+import { compareMapped, transformBytes } from './byte-ranges.js';
 import { EINVAL } from './globals.js';
 import { guestEntry } from './guest-code.js';
 import * as inGuest from './inguest.js';
@@ -261,15 +262,8 @@ export function createStringFunctions(host){
                 {
                     return 0;
                 }
-                // Each chunk read in place before it is written: swapping in place works too.
-                guest.setMade(destination, length, (chunk, offset)=>{
-                    const from = guest.view(source + offset, chunk.length);
-                    for (let at = 0; at < chunk.length; at += 2)
-                    {
-                        chunk[at] = from[at + 1];
-                        chunk[at + 1] = from[at];
-                    }
-                });
+                transformBytes(guest, wholeAddress(destination), wholeAddress(source), length,
+                    'swap');
                 return 0;
             },
         },
@@ -355,17 +349,8 @@ export function createStringFunctions(host){
                         host.errno?.(EINVAL);
                         return NLS_COMPARE_ERROR;
                     }
-                    const a = guest.view(left, length);
-                    const b = guest.view(right, length);
-                    for (let at = 0; at < length; at++)
-                    {
-                        const difference = inGuest.LOWER[a[at]] - inGuest.LOWER[b[at]];
-                        if (difference !== 0)
-                        {
-                            return difference;
-                        }
-                    }
-                    return 0;
+                    return compareMapped(guest, wholeAddress(left), wholeAddress(right),
+                        length, inGuest.LOWER);
                 },
             })),
 

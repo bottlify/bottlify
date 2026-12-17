@@ -19,156 +19,227 @@
  */
 
 /**
- * @template T
+ * @template {{ from: number, to: number }} R
+ * @param {R[]} runs @param {number} address
  */
-export function createPageRuns(){
-    /** @type {PageRun<T>[]} */
-    let runs = [];
-
-    /** The index of the first run that ends past `address`. @param {number} address */
-    const firstEndingAfter = address=>{
-        let low = 0;
-        let high = runs.length;
-        while (low < high)
+export function firstEndingAfter(runs, address){
+    let low = 0;
+    let high = runs.length;
+    while (low < high)
+    {
+        const middle = (low + high) >>> 1;
+        if (runs[middle].to <= address)
         {
-            const middle = (low + high) >>> 1;
-            if (runs[middle].to <= address)
+            low = middle + 1;
+        }
+        else
+        {
+            high = middle;
+        }
+    }
+    return low;
+}
+
+/**
+ * Replace a range in a sorted list owned by the caller.
+ * @template {{ from: number, to: number }} R
+ * @template T
+ * @param {R[]} runs @param {number} from @param {number} to
+ * @param {T | undefined} value @param {(run: R) => T} read
+ * @param {(start: number, end: number, value: T) => R} make
+ */
+export function putPageRun(runs, from, to, value, read, make){
+    if (to <= from)
+    {
+        return;
+    }
+    let first = firstEndingAfter(runs, from);
+    const start = runs[first];
+    if (start && start.from <= from && start.to >= to && read(start) === value)
+    {
+        return;
+    }
+    let after = first;
+    while (after < runs.length && runs[after].from < to)
+    {
+        after++;
+    }
+    const last = runs[after - 1];
+    let right;
+    if (start && start.from < from)
+    {
+        if (start.to > to)
+        {
+            right = make(to, start.to, read(start));
+        }
+        start.to = from;
+        first++;
+    }
+    if (!right && last && last.to > to)
+    {
+        last.from = to;
+        after--;
+    }
+    if (value !== undefined)
+    {
+        const left = runs[first - 1];
+        if (left && left.to === from && read(left) === value)
+        {
+            from = left.from;
+            first--;
+        }
+        const next = runs[after];
+        if (next && next.from === to && read(next) === value)
+        {
+            to = next.to;
+            after++;
+        }
+    }
+    // Move the untouched tail once. No temporary arrays, even when a large
+    // range replaces many small ones.
+    const count = (value === undefined ? 0 : 1) + (right ? 1 : 0);
+    const delta = first + count - after;
+    const length = runs.length;
+    if (delta > 0)
+    {
+        runs.length += delta;
+    }
+    if (delta !== 0 && after < length)
+    {
+        runs.copyWithin(first + count, after, length);
+    }
+    if (delta < 0)
+    {
+        runs.length += delta;
+    }
+    if (value !== undefined)
+    {
+        runs[first++] = make(from, to, value);
+    }
+    if (right)
+    {
+        runs[first] = right;
+    }
+}
+
+/** @template T @param {PageRun<T>} run */
+const valueOfRun = run=>run.value;
+
+/** @template T @param {number} from @param {number} to @param {T} value */
+const makeRun = (from, to, value)=>({ from, to, value });
+
+/** @template T */
+class PageRuns {
+    /** @type {PageRun<T>[]} */
+    #runs;
+
+    /** @param {PageRun<T>[]} [runs] */
+    constructor(runs = []){
+        this.#runs = runs;
+    }
+
+    /** @param {number} from @param {number} to @param {T} value */
+    set(from, to, value){
+        putPageRun(this.#runs, from, to, value, valueOfRun, makeRun);
+    }
+
+    /** @param {number} from @param {number} to */
+    clear(from, to){
+        putPageRun(this.#runs, from, to, undefined, valueOfRun, makeRun);
+    }
+
+    /** @param {number} address @returns {T | undefined} */
+    get(address){
+        const run = this.#runs[firstEndingAfter(this.#runs, address)];
+        return run && run.from <= address ? run.value : undefined;
+    }
+
+    /**
+     * Where the stretch from address with the same effective value ends.
+     *
+     * @param {number} address @param {number} limit @param {T} fallback
+     */
+    extent(address, limit, fallback){
+        let index = firstEndingAfter(this.#runs, address);
+        const first = this.#runs[index];
+        const value = first && first.from <= address ? first.value : fallback;
+        let at = address;
+        while (at < limit)
+        {
+            const run = this.#runs[index];
+            if (run && run.from <= at)
             {
-                low = middle + 1;
+                if (run.value !== value)
+                {
+                    return at;
+                }
+                at = run.to;
+                index++;
             }
             else
             {
-                high = middle;
+                if (fallback !== value)
+                {
+                    return at;
+                }
+                at = run ? run.from : limit;
             }
         }
-        return low;
-    };
+        return Math.min(at, limit);
+    }
+
+    /** @param {number} from @param {number} to @returns {PageRun<T>[]} */
+    within(from, to){
+        /** @type {PageRun<T>[]} */
+        const result = [];
+        if (to > from)
+        {
+            for (let i = firstEndingAfter(this.#runs, from); i < this.size; i++)
+            {
+                const run = this.#runs[i];
+                if (run.from >= to)
+                {
+                    break;
+                }
+                result.push(makeRun(Math.max(run.from, from), Math.min(run.to, to), run.value));
+            }
+        }
+        return result;
+    }
+
+    /** @param {number} from @param {number} to @returns {PageRuns<T>} */
+    cut(from, to){
+        return new PageRuns(this.within(from, to));
+    }
 
     /**
-     * `[from, to)` given `value`, or nothing when `value` is undefined.
+     * Visit clipped runs synchronously, without retaining them.
      *
-     * @param {number} from @param {number} to @param {T | undefined} value
+     * @param {number} from @param {number} to
+     * @param {(start: number, end: number, value: T) => void} visit
      */
-    const put = (from, to, value)=>{
+    visit(from, to, visit){
         if (to <= from)
         {
             return;
         }
-        const first = firstEndingAfter(from);
-        let last = first;
-        /** @type {PageRun<T>[]} */
-        const middle = [];
-        while (last < runs.length && runs[last].from < to)
+        for (let i = firstEndingAfter(this.#runs, from); i < this.size; i++)
         {
-            const run = runs[last];
-            if (run.from < from)
+            const run = this.#runs[i];
+            if (run.from >= to)
             {
-                middle.push({ from: run.from, to: from, value: run.value });
+                break;
             }
-            if (run.to > to)
-            {
-                middle.push({ from: to, to: run.to, value: run.value });
-            }
-            last++;
+            visit(Math.max(run.from, from), Math.min(run.to, to), run.value);
         }
-        if (value !== undefined)
-        {
-            middle.push({ from, to, value });
-            middle.sort((a, b)=>a.from - b.from);
-        }
-        // Merged with the runs on either side where they touch and agree.
-        const start = first > 0 ? first - 1 : first;
-        const end = last < runs.length ? last + 1 : last;
-        /** @type {PageRun<T>[]} */
-        const merged = [];
-        for (const run of [...runs.slice(start, first), ...middle, ...runs.slice(last, end)])
-        {
-            const before = merged[merged.length - 1];
-            if (before && before.to === run.from && before.value === run.value)
-            {
-                merged[merged.length - 1] = { from: before.from, to: run.to, value: run.value };
-            }
-            else
-            {
-                merged.push(run);
-            }
-        }
-        runs = [...runs.slice(0, start), ...merged, ...runs.slice(end)];
-    };
+    }
 
-    return {
-        /** @param {number} from @param {number} to @param {T} value */
-        set: (from, to, value)=>put(from, to, value),
-        /** @param {number} from @param {number} to */
-        clear: (from, to)=>put(from, to, undefined),
-        /**
-         * The value of the page at `address`, or undefined.
-         *
-         * @param {number} address @returns {T | undefined}
-         */
-        get(address){
-            const run = runs[firstEndingAfter(address)];
-            return run && run.from <= address ? run.value : undefined;
-        },
-        /**
-         * Where the stretch from `address` that reads as one value ends,
-         * before `limit`: a page with no value reads as `fallback`.
-         *
-         * @param {number} address @param {number} limit @param {T} fallback
-         * @returns {number}
-         */
-        extent(address, limit, fallback){
-            let index = firstEndingAfter(address);
-            /** @param {number} at */
-            const valueAt = at=>{
-                const run = runs[index];
-                return run && run.from <= at ? run.value : fallback;
-            };
-            const value = valueAt(address);
-            let at = address;
-            while (at < limit)
-            {
-                const run = runs[index];
-                if (run && run.from <= at)
-                {
-                    if (run.value !== value)
-                    {
-                        return at;
-                    }
-                    at = run.to;
-                    index++;
-                }
-                else
-                {
-                    if (fallback !== value)
-                    {
-                        return at;
-                    }
-                    at = run ? run.from : limit;
-                }
-            }
-            return Math.min(at, limit);
-        },
-        /**
-         * The runs that reach into `[from, to)`, cut to it.
-         *
-         * @param {number} from @param {number} to @returns {PageRun<T>[]}
-         */
-        within(from, to){
-            /** @type {PageRun<T>[]} */
-            const found = [];
-            for (let index = firstEndingAfter(from); index < runs.length && runs[index].from < to;
-                index++)
-            {
-                const run = runs[index];
-                found.push({ from: Math.max(run.from, from), to: Math.min(run.to, to),
-                    value: run.value });
-            }
-            return found;
-        },
-        /** How many runs: what a value per page costs here. */
-        get size(){
-            return runs.length;
-        },
-    };
+    get size(){
+        return this.#runs.length;
+    }
+}
+
+/** @template T @returns {PageRuns<T>} */
+export function createPageRuns(){
+    return new PageRuns();
 }

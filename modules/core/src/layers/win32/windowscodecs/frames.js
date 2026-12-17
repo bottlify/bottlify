@@ -25,14 +25,16 @@
  *   not the native format Windows gives most TIFFs; a limit in the docs.
  */
 
-import { bitmapPixels, readJpeg } from '../d3dx9/images.js';
-import { FMT } from '../d3dx9/pixels.js';
+import { writeRange } from '../../../system/port.js';
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+import { encodedImage, ImageBytes, PixelPlane } from '../../media/internal/encoded-image.js';
+import { bitmapPixels } from '../d3dx9/images.js';
 import { readPng, readPngPixels } from '../../media/internal/png.js';
-import { decodeGifFrames, isGif } from '../../media/internal/gif.js';
+import { decodeGifIndexed, isGif } from '../../media/internal/gif.js';
 import { decodeTiff, isTiff } from '../../media/internal/tiff.js';
-import { decodeJpeg, readJpegHeader } from '../../media/internal/jpeg.js';
+import { decodeJpeg } from '../../media/internal/jpeg.js';
 import { GUID } from './layout.js';
-import { convertRow, formatOf } from './formats.js';
+import { formatOf, rowByte, rowBytes } from './formats.js';
 
 /** WINCODEC_ERR_* and the HRESULTs the decoders answer with. */
 export const WINCODEC = Object.freeze({
@@ -63,18 +65,16 @@ export class CodecError extends Error {
 }
 
 /**
- * @typedef {Object} DecodedFrame
- * @property {number} width
- * @property {number} height
- * @property {import('./formats.js').PixelFormat} format
- * @property {Uint8Array} pixels  top-down rows, each rowBytes(format, width), packed
- * @property {number[] | null} palette  0xAARRGGBB
- * @property {number} dpiX
- * @property {number} dpiY
+ * @typedef {{width: number, height: number, dpiX: number, dpiY: number,
+ *     format: import('./formats.js').PixelFormat, pixels: Uint8Array,
+ *     storage?: {hold: () => void, drop: () => void, readonly bytes: number},
+ *     palette: number[] | null}} DecodedFrame
+ * Pixels are packed top-down by rowBytes(format, width). Palette entries are 0xAARRGGBB.
  */
 
 /**
  * @typedef {Object} DecodedImage
+ * @property {ImageBytes} [storage]
  * @property {DecodedFrame[]} frames
  * @property {number[] | null} palette  the container's own (a GIF's global table)
  */
@@ -96,7 +96,7 @@ export class CodecError extends Error {
  * @property {boolean} multiframe
  * @property {boolean} animation
  * @property {boolean} lossless
- * @property {((bytes: Uint8Array) => DecodedImage) | null} decode  null: refused
+ * @property {((bytes: Uint8Array, storage?: ImageBytes) => DecodedImage) | null} decode
  */
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -163,19 +163,30 @@ function field(value, mask){
  * `keepAlpha` give one.
  *
  * @param {import('../d3dx9/images.js').BitmapPixels} dib @param {boolean} keepAlpha
+ * @param {Uint8Array} out
  * @returns {Uint8Array}
  */
-function dibBgra(dib, keepAlpha){
+function dibBgra(dib, keepAlpha, out){
     const { width, height, bits, rowBytes: stride, pixels, palette, masks } = dib;
-    const out = new Uint8Array(width * height * 4);
+    // Packed input ends at the same byte as the output. Each unread
+    // pixel needs at most one byte of indices, so a four-byte write
+    // cannot reach its index, even on the last row.
     if (bits <= 8)
     {
-        const from = pixelFormat(`${bits}bppIndexed`);
-        const to = pixelFormat('32bppBGRA');
+        const mask = (1 << bits) - 1;
+        let to = 0;
         for (let y = 0; y < height; y++)
         {
-            out.set(convertRow(from, to, pixels.subarray(y * stride, (y + 1) * stride), width,
-                palette, null), y * width * 4);
+            for (let bit = 0; bit < width * bits; bit += bits)
+            {
+                const packed = pixels[y * stride + (bit >> 3)];
+                const index = (packed >> (8 - bits - (bit & 7))) & mask;
+                const colour = palette[index] ?? 0xff000000;
+                out[to++] = colour;
+                out[to++] = colour >>> 8;
+                out[to++] = colour >>> 16;
+                out[to++] = colour >>> 24;
+            }
         }
         return out;
     }
@@ -194,7 +205,10 @@ function dibBgra(dib, keepAlpha){
             const to = (y * width + x) * 4;
             if (bits === 24)
             {
-                out.set([pixels[at], pixels[at + 1], pixels[at + 2], 255], to);
+                out[to] = value;
+                out[to + 1] = value >> 8;
+                out[to + 2] = value >> 16;
+                out[to + 3] = 255;
                 continue;
             }
             const alpha = field(value, masks[3]);
@@ -210,55 +224,65 @@ function dibBgra(dib, keepAlpha){
 /** @param {number[]} masks @param {number[]} want */
 const masksAre = (masks, want)=>masks.every((m, i)=>(m >>> 0) === (want[i] ?? 0) >>> 0);
 
-/** @param {Uint8Array} bytes @returns {DecodedImage} */
-function decodeBmp(bytes){
+/** @param {unknown} e */
+function imageError(e){
+    return roomDenied(e) || e instanceof CodecError ? e
+        : new CodecError(WINCODEC.BADIMAGE, /** @type {Error} */ (e).message);
+}
+
+/** @param {number} bits @param {number} compression @param {number[]} masks */
+function nativeBmp(bits, compression, masks){
+    if (compression === 1 || compression === 2)
+    {
+        return null;
+    }
+    if (bits <= 8)
+    {
+        return `${bits}bppIndexed`;
+    }
+    if (bits === 24)
+    {
+        return '24bppBGR';
+    }
+    if (bits === 16 && masksAre(masks, [0x7c00, 0x3e0, 0x1f]))
+    {
+        return '16bppBGR555';
+    }
+    if (bits === 16 && masksAre(masks, [0xf800, 0x7e0, 0x1f]))
+    {
+        return '16bppBGR565';
+    }
+    if (bits === 32 && masksAre(masks, [0xff0000, 0xff00, 0xff]))
+    {
+        return '32bppBGR';
+    }
+    return bits === 32 && masksAre(masks, [0xff0000, 0xff00, 0xff, 0xff000000])
+        ? '32bppBGRA' : null;
+}
+
+/** @param {Uint8Array} bytes @param {ImageBytes} [storage] @returns {DecodedImage} */
+function decodeBmp(bytes, storage){
+    const plane = new PixelPlane(storage);
     let dib;
     try
     {
-        dib = bitmapPixels(bytes);
+        dib = bitmapPixels(bytes, {
+            allocate: (n, w, h, bits, compression, masks)=>plane.input(n,
+                nativeBmp(bits, compression, masks) ? n : w * h * 4),
+        });
     }
     catch (e){
-        throw new CodecError(WINCODEC.BADIMAGE, /** @type {Error} */ (e).message);
+        throw imageError(e);
     }
     const [xppm, yppm] = dib.pixelsPerMetre;
     const dpiX = xppm > 0 && yppm > 0 ? dpiOf(xppm) : 96;
     const dpiY = xppm > 0 && yppm > 0 ? dpiOf(yppm) : 96;
     const { width, height, bits, compression, masks } = dib;
-    /** @param {string} name @param {Uint8Array} pixels @param {number[] | null} palette */
-    const frame = (name, pixels, palette)=>({ frames: [{ width, height, format: pixelFormat(name),
-        pixels, palette, dpiX, dpiY }], palette: null });
-    if (compression === 1 || compression === 2)
-    {
-        // An RLE bitmap comes out as 32bppBGR, its indices looked up, and
-        // keeps its colour table for CopyPalette (Wine's bmpformat test).
-        return frame('32bppBGR', unused(dibBgra(dib, false)), dib.palette);
-    }
-    if (bits <= 8)
-    {
-        return frame(`${bits}bppIndexed`, dib.pixels, dib.palette);
-    }
-    if (bits === 24)
-    {
-        return frame('24bppBGR', dib.pixels, null);
-    }
-    if (bits === 16 && masksAre(masks, [0x7c00, 0x3e0, 0x1f]))
-    {
-        return frame('16bppBGR555', dib.pixels, null);
-    }
-    if (bits === 16 && masksAre(masks, [0xf800, 0x7e0, 0x1f]))
-    {
-        return frame('16bppBGR565', dib.pixels, null);
-    }
-    if (bits === 32 && masksAre(masks, [0xff0000, 0xff00, 0xff]))
-    {
-        return frame('32bppBGR', dib.pixels, null);
-    }
-    if (bits === 32 && masksAre(masks, [0xff0000, 0xff00, 0xff, 0xff000000]))
-    {
-        return frame('32bppBGRA', dib.pixels, null);
-    }
-    // Any other bit fields, an alpha mask among them, come out as 32bppBGR.
-    return frame('32bppBGR', unused(dibBgra(dib, false)), null);
+    const native = nativeBmp(bits, compression, masks);
+    const pixels = native ? dib.pixels : unused(dibBgra(dib, false, plane.pixels));
+    const palette = bits <= 8 ? dib.palette : null;
+    return { frames: [{ width, height, format: pixelFormat(native ?? '32bppBGR'),
+        pixels, palette, dpiX, dpiY }], palette: null };
 }
 
 /** BGRA texels as 32bppBGR's, the fourth byte 0. @param {Uint8Array} bgra */
@@ -270,8 +294,21 @@ function unused(bgra){
     return bgra;
 }
 
-/** @param {Uint8Array} bytes @returns {DecodedImage} */
-function decodePng(bytes){
+/** Exchange red and blue in an owned RGB or RGBA image.
+ * @param {Uint8Array} pixels @param {number} stride
+ */
+function swapRedBlue(pixels, stride){
+    for (let i = 0; i < pixels.length; i += stride)
+    {
+        const red = pixels[i];
+        pixels[i] = pixels[i + 2];
+        pixels[i + 2] = red;
+    }
+    return pixels;
+}
+
+/** @param {Uint8Array} bytes @param {ImageBytes} [storage] @returns {DecodedImage} */
+function decodePng(bytes, storage){
     if (bytes.length >= 26 && !PNG_DEPTHS.get(bytes[25])?.includes(bytes[24]))
     {
         throw new CodecError(WINCODEC.UNKNOWNIMAGEFORMAT,
@@ -281,13 +318,17 @@ function decodePng(bytes){
     {
         throw new CodecError(WINCODEC.UNKNOWNIMAGEFORMAT, 'an indexed PNG with no palette');
     }
+    const plane = new PixelPlane(storage);
     let png;
     try
     {
-        png = readPngPixels(bytes);
+        png = readPngPixels(bytes, (n, w, h, type, bits, key)=>{
+            const expand = type === 4 || (type === 0 && bits === 16 && (key?.length ?? 0) >= 2);
+            return plane.input(n, expand ? w * h * 4 * (bits / 8) : n);
+        });
     }
     catch (e){
-        throw new CodecError(WINCODEC.BADIMAGE, /** @type {Error} */ (e).message);
+        throw imageError(e);
     }
     const { width, height, depth, colour, pixels, transparency } = png;
     const dpi = png.pixelsPerMetre
@@ -297,13 +338,13 @@ function decodePng(bytes){
         pixels: data, palette, dpiX: dpi[0], dpiY: dpi[1] }], palette: null });
     /** Big-endian 16-bit samples as WIC's little-endian ones. */
     const swapped = ()=>{
-        const out = pixels.slice();
-        for (let i = 0; i + 1 < out.length; i += 2)
+        for (let i = 0; i < pixels.length; i += 2)
         {
-            out[i] = pixels[i + 1];
-            out[i + 1] = pixels[i];
+            const high = pixels[i];
+            pixels[i] = pixels[i + 1];
+            pixels[i + 1] = high;
         }
-        return out;
+        return pixels;
     };
     if (colour === 3)
     {
@@ -320,14 +361,14 @@ function decodePng(bytes){
         const level = transparency[0] << 8 | transparency[1];
         if (depth === 16)
         {
-            const words = swapped();
-            const out = new Uint8Array(width * height * 8);
+            const out = plane.pixels;
             for (let i = 0; i < width * height; i++)
             {
                 const value = pixels[i * 2] << 8 | pixels[i * 2 + 1];
                 for (let c = 0; c < 3; c++)
                 {
-                    out.set(words.subarray(i * 2, i * 2 + 2), i * 8 + c * 2);
+                    out[i * 8 + c * 2] = value;
+                    out[i * 8 + c * 2 + 1] = value >> 8;
                 }
                 const alpha = value === level ? 0 : 0xff;
                 out[i * 8 + 6] = alpha;
@@ -356,40 +397,99 @@ function decodePng(bytes){
         {
             return frame('48bppRGB', swapped(), null);
         }
-        // Grey and alpha at 16 bits: four channels of it.
-        const words = swapped();
         if (colour === 6)
         {
-            return frame('64bppRGBA', words, null);
+            return frame('64bppRGBA', swapped(), null);
         }
-        const out = new Uint8Array(width * height * 8);
-        for (let i = 0; i < width * height; i++)
-        {
-            for (let c = 0; c < 3; c++)
-            {
-                out.set(words.subarray(i * 4, i * 4 + 2), i * 8 + c * 2);
-            }
-            out.set(words.subarray(i * 4 + 2, i * 4 + 4), i * 8 + 6);
-        }
-        return frame('64bppRGBA', out, null);
     }
     if (colour === 2)
     {
-        const out = new Uint8Array(width * height * 3);
-        for (let i = 0; i < width * height; i++)
-        {
-            out[i * 3] = pixels[i * 3 + 2];
-            out[i * 3 + 1] = pixels[i * 3 + 1];
-            out[i * 3 + 2] = pixels[i * 3];
-        }
-        return frame('24bppBGR', out, null);
+        return frame('24bppBGR', swapRedBlue(pixels, 3), null);
     }
-    const decoded = readPng(bytes);
-    return frame('32bppBGRA', decoded.bgra, null);
+    if (colour === 6)
+    {
+        return frame('32bppBGRA', swapRedBlue(pixels, 4), null);
+    }
+    // Grey and alpha expand from two channels into four. Convert 16-bit
+    // samples from big endian while writing the destination.
+    const size = depth / 8;
+    const out = plane.pixels;
+    for (let i = 0; i < width * height; i++)
+    {
+        const at = i * 2 * size;
+        const grey = size === 1 ? pixels[at] : pixels[at] << 8 | pixels[at + 1];
+        const alpha = size === 1 ? pixels[at + 1] : pixels[at + 2] << 8 | pixels[at + 3];
+        for (let j = 0; j < size; j++)
+        {
+            const to = i * 4 * size + j;
+            out[to] = out[to + size] = out[to + 2 * size] = grey >> (j * 8);
+            out[to + 3 * size] = alpha >> (j * 8);
+        }
+    }
+    return frame(depth === 8 ? '32bppBGRA' : '64bppRGBA', out, null);
 }
 
-/** @param {Uint8Array} bytes @returns {DecodedImage} */
-function decodeIco(bytes){
+/**
+ * A decoder can outlive any one of its frames. Keep the small, validated
+ * payload and share one expansion across all live handles to the same image.
+ * Asking only for size or palette does not expand pixels.
+ *
+ * @param {Omit<DecodedFrame, 'pixels'>} info
+ * @param {{size: number, load: (into?: Uint8Array) => Uint8Array}} packed
+ * @param {ImageBytes} [owner]
+ * @returns {DecodedFrame}
+ */
+function compactFrame(info, packed, owner){
+    /** @type {ByteRange | undefined} */
+    let expansion;
+    let users = 0;
+    /** @type {Uint8Array | null} */
+    let pixels = null;
+    const storage = {
+        hold: ()=>{ users++; },
+        drop: ()=>{
+            if (--users === 0)
+            {
+                pixels = null;
+                expansion?.dispose();
+                expansion = undefined;
+            }
+        },
+        get bytes(){
+            return packed.size + (pixels?.byteLength ?? 0);
+        },
+    };
+    return {
+        ...info, storage,
+        get pixels(){
+            if (!users)
+            {
+                if (owner?.run)
+                {
+                    throw new Error('a compact frame needs a live reader');
+                }
+                return packed.load();
+            }
+            if (!pixels && owner?.run)
+            {
+                expansion ??= new ByteRange(owner.run);
+                expansion.reserve(rowBytes(info.format, info.width) * info.height);
+            }
+            return pixels ??= packed.load(expansion?.bytes);
+        },
+    };
+}
+
+/**
+ * @param {Uint8Array} data @param {number} height
+ */
+function packedIcon(data, height){
+    return { size: data.length, load: (/** @type {Uint8Array | undefined} */ into)=>
+        iconImage(data, height, into).pixels };
+}
+
+/** @param {Uint8Array} bytes @param {ImageBytes} [storage] @returns {DecodedImage} */
+function decodeIco(bytes, storage){
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     // The header's reserved word and type are not looked at (Wine's icoformat
     // test); a header cut short is a stream that ran out.
@@ -400,6 +500,8 @@ function decodeIco(bytes){
     const count = view.getUint16(4, true);
     /** @type {DecodedFrame[]} */
     const frames = [];
+    /** @type {Uint8Array | undefined} */
+    let encoded;
     for (let i = 0; i < count; i++)
     {
         const entry = 6 + i * 16;
@@ -414,7 +516,22 @@ function decodeIco(bytes){
             throw new CodecError(WINCODEC.BADIMAGE, 'an icon image past the end of its file');
         }
         const image = bytes.subarray(offset, offset + size);
-        frames.push(iconImage(image, bytes[entry + 1] || 256));
+        const height = bytes[entry + 1] || 256;
+        // Validate every directory entry now, preserving Initialize errors.
+        const mark = storage?.head ?? -1;
+        const frame = iconImage(image, height, storage);
+        if (count > 1 && frame.pixels.length >= 1024 && size * 2 <= frame.pixels.length)
+        {
+            const { width, height: rows, format, palette, dpiX, dpiY } = frame;
+            const info = { width, height: rows, format, palette, dpiX, dpiY };
+            storage?.rewind(mark);
+            encoded = encodedImage(image, encoded, storage);
+            frames.push(compactFrame(info, packedIcon(encoded, height), storage));
+        }
+        else
+        {
+            frames.push(frame);
+        }
     }
     return { frames, palette: null };
 }
@@ -424,12 +541,13 @@ function decodeIco(bytes){
  * rows too.
  *
  * @param {Uint8Array} image @param {number} height  the directory's, for a header with none
+ * @param {import('../../media/internal/encoded-image.js').PixelTarget} [target]
  * @returns {DecodedFrame}
  */
-function iconImage(image, height){
+function iconImage(image, height, target){
     if (PNG_SIGNATURE.every((b, i)=>image[i] === b))
     {
-        const decoded = readPng(image);
+        const decoded = readPng(image, target);
         return bgraFrame(decoded.width, decoded.height, decoded.bgra);
     }
     if (image.length < 40)
@@ -438,17 +556,19 @@ function iconImage(image, height){
     }
     const declared = new DataView(image.buffer, image.byteOffset, image.byteLength);
     const rows = Math.abs(declared.getInt32(8, true)) >> 1 || height;
+    const plane = new PixelPlane(target);
     let dib;
     try
     {
-        dib = bitmapPixels(image, { dib: true, height: rows });
+        dib = bitmapPixels(image, { dib: true, height: rows,
+            allocate: (n, w, h)=>plane.input(n, w * h * 4) });
     }
     catch (e){
-        throw new CodecError(WINCODEC.BADIMAGE, /** @type {Error} */ (e).message);
+        throw imageError(e);
     }
     const bits = dib.bits;
-    const bgra = dibBgra(bits === 32 ? { ...dib, masks: [0xff0000, 0xff00, 0xff, 0xff000000] }
-        : dib, true);
+    // A 32-bit ICO already has BGRA bytes irrespective of its declared masks.
+    const bgra = bits === 32 ? dib.pixels : dibBgra(dib, true, plane.pixels);
     const ownAlpha = bits === 32 && bgra.some((v, i)=>(i & 3) === 3 && v !== 0);
     if (!ownAlpha)
     {
@@ -467,15 +587,15 @@ function iconImage(image, height){
     return bgraFrame(dib.width, dib.height, bgra);
 }
 
-/** @param {Uint8Array} bytes @returns {DecodedImage} */
-function decodeGif(bytes){
+/** @param {Uint8Array} bytes @param {ImageBytes} [storage] @returns {DecodedImage} */
+function decodeGif(bytes, storage){
     let gif;
     try
     {
-        gif = decodeGifFrames(bytes);
+        gif = decodeGifIndexed(bytes, false, true, storage);
     }
     catch (e){
-        throw new CodecError(WINCODEC.BADIMAGE, /** @type {Error} */ (e).message);
+        throw imageError(e);
     }
     /** @param {Uint8Array} table @param {number} transparent */
     const coloursOf = (table, transparent)=>Array.from({ length: table.length / 3 }, (_, i)=>
@@ -483,94 +603,96 @@ function decodeGif(bytes){
             | table[i * 3 + 2]) >>> 0);
     // A pixel (aspect + 15) / 64 as wide as it is high is fewer of them an inch.
     const dpiX = gif.aspect ? 96 * 64 / (gif.aspect + 15) : 96;
-    const frames = gif.frames.map(f=>({ width: f.width, height: f.height,
-        format: pixelFormat('8bppIndexed'), pixels: f.indices,
-        palette: coloursOf(f.table, f.transparent), dpiX, dpiY: 96 }));
-    // The decoder's palette is the file's table, or the default one where it
-    // has none, with the first image's transparent index (Wine's gifformat test).
-    return { frames, palette: coloursOf(gif.global ?? gif.fallback,
-        gif.frames[0].transparent) };
+    // The decoder uses the screen table with the first frame's transparency.
+    // WIC and GDI+ replace whole tables on edit.
+    const screen = gif.global ?? gif.fallback;
+    const transparent = gif.frames[0].transparent;
+    const palette = coloursOf(screen, transparent);
+    const frames = gif.frames.map(f=>{
+        const colours = f.table === screen && f.transparent === transparent
+            ? palette : coloursOf(f.table, f.transparent);
+        const info = { width: f.width, height: f.height, format: pixelFormat('8bppIndexed'),
+            palette: colours, dpiX, dpiY: 96 };
+        return f.packed ? compactFrame(info, f.packed, storage)
+            : { ...info, pixels: f.indices };
+    });
+    return { frames, palette };
 }
 
-/** @param {Uint8Array} bytes @returns {DecodedImage} */
-function decodeJpegContainer(bytes){
+/** @param {Uint8Array} bytes @param {ImageBytes} [storage] @returns {DecodedImage} */
+function decodeJpegContainer(bytes, storage){
+    const plane = new PixelPlane(storage);
     let image;
     try
     {
-        if (readJpegHeader(bytes).components === 4)
-        {
-            return jpegCmyk(bytes);
-        }
-        image = readJpeg(bytes);
+        image = decodeJpeg(bytes, (n, count)=>plane.input(n, count === 2 ? n / 2 * 3 : n));
     }
     catch (e){
-        throw new CodecError(WINCODEC.BADIMAGE, /** @type {Error} */ (e).message);
+        throw imageError(e);
     }
-    const { width, height } = image;
-    const bgra = image.levels[0].data;
-    const grey = image.format === FMT.L8;
-    const out = new Uint8Array(width * height * (grey ? 1 : 3));
-    for (let i = 0; i < width * height; i++)
+    // The decoder owns the interleaved samples. Only two-component images
+    // expand: their first component becomes all three BGR channels.
+    const { width, height, samples, components, adobe, transform } = image;
+    const pixels = plane.pixels;
+    const format = components === 1 ? '8bppGray' : components === 4 ? '32bppCMYK' : '24bppBGR';
+    if (components === 2)
     {
-        if (grey)
+        for (let i = 0; i < width * height; i++)
         {
-            out[i] = bgra[i * 4];
-        }
-        else
-        {
-            out.set(bgra.subarray(i * 4, i * 4 + 3), i * 3);
+            pixels[i * 3] = pixels[i * 3 + 1] = pixels[i * 3 + 2] = samples[i * 2];
         }
     }
-    return { frames: [{ width, height, format: pixelFormat(grey ? '8bppGray' : '24bppBGR'),
-        pixels: out, palette: null, dpiX: 96, dpiY: 96 }], palette: null };
-}
-
-/**
- * A four-component JPEG as 32bppCMYK, as Windows' decoder gives it: Adobe
- * writes the inks and black inverted, and YCCK (transform 2) holds the inks
- * as YCbCr with inverted black beside.
- *
- * @param {Uint8Array} bytes @returns {DecodedImage}
- */
-function jpegCmyk(bytes){
-    const { width, height, samples, transform } = decodeJpeg(bytes);
-    const out = new Uint8Array(width * height * 4);
-    const clamp = (/** @type {number} */ v)=>Math.max(0, Math.min(255, Math.round(v)));
-    for (let i = 0; i < width * height; i++)
+    else if (components > 2)
     {
-        const [a, b, d] = [samples[i * 4], samples[i * 4 + 1], samples[i * 4 + 2]];
-        // YCCK's colour, made RGB, is the inks themselves (Wine's jpegformat
-        // test: Y 132, Cb 196, Cr 34 give C 0, M 176, Y 252).
-        const inks = transform === 2
-            ? [clamp(a + 1.402 * (d - 128)),
-                clamp(a - 0.344136 * (b - 128) - 0.714136 * (d - 128)),
-                clamp(a + 1.772 * (b - 128))]
-            : [255 - a, 255 - b, 255 - d];
-        out.set(inks, i * 4);
-        out[i * 4 + 3] = 255 - samples[i * 4 + 3];
+        const cmyk = components === 4;
+        const ycc = cmyk ? transform === 2 : !adobe || transform === 1;
+        const clamp = (/** @type {number} */ v)=>Math.max(0, Math.min(255, Math.round(v)));
+        for (let i = 0; i < pixels.length; i += components)
+        {
+            let r = pixels[i];
+            let g = pixels[i + 1];
+            let b = pixels[i + 2];
+            if (ycc)
+            {
+                const y = r;
+                const cb = g - 128;
+                const cr = b - 128;
+                r = clamp(y + 1.402 * cr);
+                g = clamp(y - 0.344136 * cb - 0.714136 * cr);
+                b = clamp(y + 1.772 * cb);
+            }
+            if (cmyk)
+            {
+                // In YCCK the converted channels already name the inks.
+                // Adobe stores the other CMYK components inverted.
+                pixels[i] = ycc ? r : 255 - r;
+                pixels[i + 1] = ycc ? g : 255 - g;
+                pixels[i + 2] = ycc ? b : 255 - b;
+                pixels[i + 3] = 255 - pixels[i + 3];
+            }
+            else
+            {
+                pixels[i] = b;
+                pixels[i + 1] = g;
+                pixels[i + 2] = r;
+            }
+        }
     }
-    return { frames: [{ width, height, format: pixelFormat('32bppCMYK'), pixels: out,
+    return { frames: [{ width, height, format: pixelFormat(format), pixels,
         palette: null, dpiX: 96, dpiY: 96 }], palette: null };
 }
 
-/** @param {Uint8Array} bytes @returns {DecodedImage} */
-function decodeTiffContainer(bytes){
+/** @param {Uint8Array} bytes @param {ImageBytes} [storage] @returns {DecodedImage} */
+function decodeTiffContainer(bytes, storage){
     let image;
     try
     {
-        image = decodeTiff(bytes);
+        image = decodeTiff(bytes, storage);
     }
     catch (e){
-        throw new CodecError(WINCODEC.BADIMAGE, /** @type {Error} */ (e).message);
+        throw imageError(e);
     }
-    const bgra = new Uint8Array(image.rgba.length);
-    for (let i = 0; i < bgra.length; i += 4)
-    {
-        bgra[i] = image.rgba[i + 2];
-        bgra[i + 1] = image.rgba[i + 1];
-        bgra[i + 2] = image.rgba[i];
-        bgra[i + 3] = image.rgba[i + 3];
-    }
+    const bgra = swapRedBlue(image.rgba, 4);
     return { frames: [bgraFrame(image.width, image.height, bgra)], palette: null };
 }
 
@@ -609,6 +731,35 @@ export const CONTAINERS = [
     encoder: /** @type {Record<string, string>} */ (GUID)[`CLSID_${c.name}Encoder`] }));
 
 /**
+ * Decode while the input is borrowed. All planes and encoded payloads
+ * belong to this decoder, including any made before a later frame fails.
+ * @param {Container} container @param {Uint8Array} bytes
+ * @param {import('../../../system/byte-range.js').ByteRun} [run]
+ * @param {boolean} [probe] @returns {DecodedImage}
+ */
+export function decodeContainer(container, bytes, run, probe = false){
+    if (!container.decode)
+    {
+        throw new CodecError(WINCODEC.COMPONENTNOTFOUND, 'no decoder');
+    }
+    if (!run && !probe)
+    {
+        return container.decode(bytes);
+    }
+    const storage = new ImageBytes(run, probe);
+    try
+    {
+        const image = container.decode(bytes, storage);
+        image.storage = storage;
+        return image;
+    }
+    catch (e){
+        storage.release();
+        throw e;
+    }
+}
+
+/**
  * The container whose patterns a file's first bytes match, or null.
  *
  * @param {Uint8Array} bytes
@@ -627,6 +778,25 @@ export function sniff(bytes){
 }
 
 /**
+ * A sub-byte crop starting partway through the first byte. Keep the high
+ * bits of the final byte and clear the unused low bits of the output.
+ *
+ * @param {import('./formats.js').PixelRow} input @param {number} shift @param {number} bits
+ * @param {Uint8Array} out
+ */
+export function shiftRow(input, shift, bits, out){
+    for (let i = 0; i < out.length; i++)
+    {
+        const next = i + 1 < input.byteLength ? rowByte(input, i + 1) : 0;
+        out[i] = (rowByte(input, i) << shift) | (next >>> (8 - shift));
+    }
+    if (bits & 7)
+    {
+        out[out.length - 1] &= 0xff << (8 - (bits & 7));
+    }
+}
+
+/**
  * A rectangle of a frame's rows, packed: each row of `width` pixels from
  * column `x`, shifted where a pixel is less than a byte.
  *
@@ -635,23 +805,28 @@ export function sniff(bytes){
  * @returns {Uint8Array}
  */
 export function cropRows(pixels, stride, bpp, rect){
-    const out = new Uint8Array(Math.ceil(rect.width * bpp / 8) * rect.height);
     const length = Math.ceil(rect.width * bpp / 8);
+    const out = new Uint8Array(length * rect.height);
+    if (rect.x === 0 && stride === length)
+    {
+        const start = rect.y * stride;
+        writeRange(out, 0, pixels.subarray(start, start + out.length));
+        return out;
+    }
     for (let row = 0; row < rect.height; row++)
     {
         const from = (rect.y + row) * stride;
         const bit = rect.x * bpp;
         if ((bit & 7) === 0)
         {
-            out.set(pixels.subarray(from + (bit >> 3), from + (bit >> 3) + length), row * length);
+            const at = from + Math.floor(bit / 8);
+            writeRange(out, row * length, pixels.subarray(at, at + length));
             continue;
         }
-        for (let x = 0; x < rect.width * bpp; x++)
-        {
-            const source = bit + x;
-            const value = (pixels[from + (source >> 3)] >> (7 - (source & 7))) & 1;
-            out[row * length + (x >> 3)] |= value << (7 - (x & 7));
-        }
+        const start = from + Math.floor(bit / 8);
+        const size = Math.ceil(((bit & 7) + rect.width * bpp) / 8);
+        shiftRow(pixels.subarray(start, start + size), bit & 7, rect.width * bpp,
+            out.subarray(row * length, (row + 1) * length));
     }
     return out;
 }

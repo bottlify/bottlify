@@ -732,3 +732,26 @@ test('a library loaded and freed over and over takes entries from memory that co
     assert.equal(startup, before, 'the startup span untouched');
     assert.equal(live.size, 0, 'every entry given back');
 });
+
+test('a CRT cell is lazy, is returned with its TEB, and starts clean on reuse', ()=>{
+    for (const pointerSize of [4, 8])
+    {
+        const memory = guest();
+        const held = threadMemory(memory);
+        const blocks = build(memory, { pointerSize, threadMemory: held });
+        const make = ()=>blocks.createThreadBlock(
+            { id: 1, stackBase: 0x300000, stackLimit: 0x2f0000 });
+        const first = make();
+        assert.equal(held.out.size, 2);
+        const at = blocks.exceptionCell(first.teb);
+        assert.equal(held.out.get(at), pointerSize);
+        assert.equal(blocks.exceptionCell(first.teb), at);
+        memory.bytes.fill(0xcc, at, at + pointerSize);
+        blocks.releaseThreadBlock(first.teb);
+        assert.equal(held.out.size, 0);
+        assert.equal(blocks.exceptionCell(first.teb), 0);
+        const next = make();
+        assert.equal(blocks.exceptionCell(next.teb), at);
+        assert.ok(memory.bytes.subarray(at, at + pointerSize).every(byte=>byte === 0));
+    }
+});

@@ -4,11 +4,12 @@
  * See LICENSE for details
  */
 
+import { guestFields, guestBytesEqual, verifyGuestRange } from '../../../system/port.js';
 import { createExpander } from '../lz32/expand.js';
 import { readInOrder } from '../kernel32/vfs.js';
 import { windowsVersion } from '../kernel32/versions.js';
 import { DIRECTX_VERSION } from '../advapi32/registry.js';
-import { encodeAnsi } from '../kernel32/locale.js';
+import { ANSI_PAGE, writeSingleByte } from '../kernel32/locale.js';
 import { verLanguageName } from '../kernel32/languages.js';
 import { DISPLAY_DRIVER } from '../user32/display.js';
 import { utf16, utf16z } from '../common/utf16.js';
@@ -224,8 +225,11 @@ const ERROR_PATH_NOT_FOUND = 3;
 const ERROR_RESOURCE_DATA_NOT_FOUND = 1812;
 const ERROR_RESOURCE_TYPE_NOT_FOUND = 1813;
 
-/** @param {Uint8Array} block @param {number} at */
-const field16 = (block, at)=>block[at] | block[at + 1] << 8;
+/** @typedef {Uint8Array | import('../../../system/port.js').GuestFields} Block */
+
+/** @param {Block} block @param {number} at */
+const field16 = (block, at)=>(block instanceof Uint8Array ? block[at] | block[at + 1] << 8
+    : block.getUint16(at, true));
 
 /** Rounds up to the next dword, which every part of this structure sits on. */
 const aligned = (/** @type {number} */ at)=>at + 3 & ~3;
@@ -233,20 +237,20 @@ const aligned = (/** @type {number} */ at)=>at + 3 & ~3;
 /**
  * One node of the tree, and where its parts are.
  *
- * @param {Uint8Array} block
+ * @param {Block} block
  * @param {number} at
  * @returns {{ length: number, valueLength: number, type: number, key: string,
  *             value: number, children: number, end: number } | null}
  */
 function readNode(block, at){
-    if (at + 6 > block.length)
+    if (at + 6 > block.byteLength)
     {
         return null;
     }
     const length = field16(block, at);
     const valueLength = field16(block, at + 2);
     const type = field16(block, at + 4);
-    if (length < 6 || at + length > block.length)
+    if (length < 6 || at + length > block.byteLength)
     {
         return null;
     }
@@ -282,7 +286,7 @@ function readNode(block, at){
 /**
  * Walks a path of keys down the tree.
  *
- * @param {Uint8Array} block
+ * @param {Block} block
  * @param {string[]} path
  * @returns {ReturnType<typeof readNode>}
  */
@@ -566,7 +570,7 @@ export function createVersionFunctions(host){
             return 0;
         }
         // Read in place: walked and answered before the guest runs again.
-        const block = guest.view(base, total);
+        const block = guestFields(guest, base, total);
 
         const path = subBlock.split('\\').filter(step=>step.length > 0);
         const node = find(block, path);
@@ -582,10 +586,9 @@ export function createVersionFunctions(host){
         // structure's rather than whatever the block claims -- a caller copies
         // exactly this many bytes out of it.
         const isRoot = path.length === 0;
-        if (isRoot && node.value + 4 <= block.length)
+        if (isRoot && node.value + 4 <= block.byteLength)
         {
-            const signature = block[node.value] | block[node.value + 1] << 8
-                | block[node.value + 2] << 16 | block[node.value + 3] << 24;
+            const signature = block.getUint32(node.value, true);
             if ((signature >>> 0) !== VS_FFI_SIGNATURE)
             {
                 return 0;
@@ -597,22 +600,19 @@ export function createVersionFunctions(host){
         {
             // In the ANSI page, as WideCharToMultiByte(CP_ACP) writes it, a
             // character the page has no byte for as the default character.
-            let units = '';
-            for (let index = 0; index < node.valueLength; index++)
-            {
-                const unit = field16(block, node.value + index * 2);
-                if (unit === 0)
-                {
-                    break;
-                }
-                units += String.fromCharCode(unit);
-            }
-            const text = new Uint8Array(node.valueLength);
-            text.set(encodeAnsi(units));
-            const mark = guest.view(base + total, ROOM_MARK.length);
-            const roomy = mark.every((byte, index)=>byte === ROOM_MARK[index]);
+            // Some files count text bytes. Keep the declared result size while
+            // reading only complete UTF-16 units belonging to this node.
+            const available = Math.max(0, node.end - node.value) & ~1;
+            const limit = Math.min(node.valueLength * 2, available);
+            const units = limit ? guest.text(answer, true, limit) : '';
+            const roomy = guestBytesEqual(guest.foldBytes, base + total, ROOM_MARK);
             answer = roomy ? base + total + ROOM_MARK.length + (node.value >>> 1) : answer;
-            guest.setBytes(answer, text);
+            verifyGuestRange(guest, answer, node.valueLength, 'write');
+            writeSingleByte(guest, answer, units, units.length, ANSI_PAGE);
+            if (units.length < node.valueLength)
+            {
+                guest.fill(answer + units.length, 0, node.valueLength - units.length);
+            }
         }
         guest.setPtr(buffer, answer);
         guest.set32(length, isRoot ? FIXED_FILE_INFO_SIZE : node.valueLength);
@@ -655,14 +655,11 @@ export function createVersionFunctions(host){
         VerLanguageNameA: signed(
             'DWORD VerLanguageNameA(DWORD wLang, LPSTR szLang, '
                 + 'DWORD cchLang)',
-            verLanguageName((address, text)=>
-                guest.setBytes(address, encodeAnsi(text)))),
+            verLanguageName(guest.setText, false)),
         VerLanguageNameW: signed(
             'DWORD VerLanguageNameW(DWORD wLang, LPSTR szLang, '
                 + 'DWORD cchLang)',
-            verLanguageName((address, text)=>{
-                guest.setBytes(address, utf16(text));
-            })),
+            verLanguageName(guest.setText, true)),
 
         /**
          * Where a file should go and where it already is. The recommended

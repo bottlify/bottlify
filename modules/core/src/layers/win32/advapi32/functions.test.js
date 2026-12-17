@@ -122,6 +122,40 @@ function setup(extra = {}){
     return { memory, hive, fns, create, setString };
 }
 
+test('a registry value takes one guest snapshot and a wide string is narrowed in place', ()=>{
+    const { memory, hive, fns, create } = setup();
+    const key = create('Lifetime');
+    const root = hive.root(HKEY_LOCAL_MACHINE);
+    assert.ok(root);
+    const node = hive.open(root, 'Lifetime');
+    assert.ok(node);
+    const snapshot = memory.guest.snapshot;
+    /** @type {Uint8Array[]} */
+    const copies = [];
+    memory.guest.snapshot = (address, length, into)=>{
+        const bytes = snapshot(address, length, into);
+        copies.push(bytes);
+        return bytes;
+    };
+    memory.putString(NAME, 'Binary');
+    memory.bytes.set([4, 5, 6], INPUT);
+    assert.equal(fns.RegSetValueExA.handler([key, NAME, 0, REG_BINARY, INPUT, 3]), ERROR_SUCCESS);
+    memory.bytes.fill(0, INPUT, INPUT + 3);
+    const data = hive.getValue(node, 'Binary')?.data;
+    assert.deepEqual(data, Uint8Array.of(4, 5, 6));
+    assert.equal(data, copies[0], 'the hive owns the original snapshot');
+    memory.bytes.set([87, 0, 0, 0], NAME);
+    memory.bytes.set([65, 0, 0, 0, 66, 0, 0, 0], INPUT + 1);
+    assert.equal(fns.RegSetValueExW.handler([key, NAME, 0, REG_MULTI_SZ, INPUT + 1, 8]),
+        ERROR_SUCCESS);
+    assert.deepEqual(hive.getValue(node, 'W')?.data, Uint8Array.of(65, 0, 66, 0));
+    assert.equal(copies.length, 1, 'no intermediate copy of the UTF-16 input');
+    const caller = Uint8Array.of(8);
+    hive.setValue(node, 'Local', REG_BINARY, caller, true);
+    caller.fill(0);
+    assert.deepEqual(hive.getValue(node, 'Local')?.data, Uint8Array.of(8));
+});
+
 test('a key made and a value set through the wide calls read back through the narrow ones', ()=>{
     const { memory, fns } = setup();
     /** @param {number} at @param {string} text */
@@ -1763,4 +1797,24 @@ test('no name opens a predefined root as itself, and RegOpenKey hands back the k
     assert.equal(fns.RegCreateKeyExA.handler([key, SUBKEY, 0, 0, 0, 0, 0, 0, 0]), 1010,
         'ERROR_BADKEY for no handle to fill');
     assert.equal(fns.RegCreateKeyA.handler([key, SUBKEY, 0]), 87);
+});
+
+test('a refused hive save returns ERROR_DISK_FULL and permits retrying the same name', ()=>{
+    const memory = fakeMemory();
+    const files = fakeFiles();
+    const fns = createRegistryFunctions({
+        security: new Map(), guest: memory.guest, hive: createRegistryService(createHive()), files,
+    });
+    const write = files.write;
+    files.write = ()=>{ throw Object.assign(new Error('full'), { code: 'DISK_FULL' }); };
+    let closed = 0;
+    files.close = ()=>{ closed++; };
+    memory.putString(NAME, 'C:\\saved-key');
+    const save = ()=>fns.RegSaveKeyA.handler([HKEY_LOCAL_MACHINE, NAME, 0]);
+    assert.equal(save(), 112);
+    assert.equal(closed, 1);
+    assert.equal(files.stored.size, 0);
+    files.write = write;
+    assert.equal(save(), ERROR_SUCCESS);
+    assert.equal(closed, 2);
 });

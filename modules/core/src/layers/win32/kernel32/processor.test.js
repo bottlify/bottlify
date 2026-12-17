@@ -98,7 +98,14 @@ test('narrowing the process narrows every thread of it, and a thread made after 
         // Wine's ntdll test_affinity and kernel32 test_thread_processor: the
         // process's mask is each thread's, a thread created later included.
         const threads = [{ affinityMask: 1 }, {}];
-        const processors = testProcessors({ processors: ()=>4, threads: ()=>threads });
+        const processors = testProcessors({
+            processors: ()=>4,
+            /** @param {string} mode */
+            threads(mode){
+                assert.equal(mode, 'walk');
+                return threads.values();
+            },
+        });
         assert.equal(processors.setProcessMask(0x10), false, 'past the machine');
         assert.equal(processors.setProcessMask(0), false);
         assert.deepEqual(threads, [{ affinityMask: 1 }, {}], 'nothing changed by a refusal');

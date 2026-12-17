@@ -166,10 +166,17 @@ test('in a 64-bit process the method is its vtable\'s entry at a slot of eight, 
         wide.fill(PARAMS, 0, 24);
         wide.setPtr(INSTANCE, VTABLE);
         wide.setPtr(VTABLE + 7 * 8, 0x1_0000_5007);
-        host.answer = ()=>0;
+        wide.fill(RESULT, 0xa5, 25);
+        host.answer = (entry, [, slot])=>{
+            wide.setPtr(slot, 0x1_0000_8000);
+            return 0;
+        };
         await invoker.invoke(library, type, fn, INSTANCE, PROPERTYGET, PARAMS, RESULT,
             EXCEPINFO, ARGERR);
         assert.equal(host.calls[0]?.entry, 0x1_0000_5007);
+        assert.equal(wide.ptr(RESULT + 8), 0x1_0000_8000);
+        assert.equal(wide.u64(RESULT + 16), 0n);
+        assert.equal(wide.u8(RESULT + 24), 0xa5);
     });
 
 test('a method with arguments: variants become the declared types, in declaration order',

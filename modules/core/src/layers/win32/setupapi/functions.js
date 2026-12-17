@@ -4,11 +4,11 @@
  * See LICENSE for details
  */
 
-import { INF_STYLE_OLDNT, INF_STYLE_WIN4, infText, parseInf } from './inf.js';
+import { INF_STYLE_OLDNT, INF_STYLE_WIN4, InfReader, parseInf } from './inf.js';
 import { CabinetError, folderOf } from '../cabinet/cabinet.js';
 import { extractCabinet, readCabinetHead } from '../cabinet/stream.js';
 import { HEADER_SIZE, createExpander, readHeader as lzHeader } from '../lz32/expand.js';
-import { readNamed, streamFile } from '../kernel32/vfs.js';
+import { ERROR_DISK_FULL, diskFull, readInOrder, readNamed } from '../kernel32/vfs.js';
 import {
     commitQueue, lookup, pushCopy, queueFileList, queueInfCopy, queueInstallSection,
     targetDirectory as listTarget,
@@ -63,6 +63,21 @@ const ERROR_ACCESS_DENIED = 5;
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INVALID_DATA = 13;
+const ERROR_WRITE_FAULT = 29;
+// Unwind both the source read and any LZ expansion on the first failed write.
+const SHORT_WRITE = Symbol('short write');
+
+function copyFailure(/** @type {unknown} */ error){
+    if (diskFull(error))
+    {
+        return ERROR_DISK_FULL;
+    }
+    if (error === SHORT_WRITE)
+    {
+        return ERROR_WRITE_FAULT;
+    }
+    throw error;
+}
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_INVALID_USER_BUFFER = 1784;
@@ -436,48 +451,19 @@ export function createSetupapiFunctions(host){
         }
     };
 
-    /**
-     * A whole file off the volume, or its first `length` bytes: bytes, a
-     * promise of them for a file not resident yet, or null for none.
-     *
-     * @param {string | null} path @param {number} [length]
-     * @returns {Uint8Array | Promise<Uint8Array> | null}
-     */
-    const readWhole = (path, length = Infinity)=>{
-        if (path === null)
-        {
-            return null;
-        }
-        // A path the volume refuses outright -- a component of blanks --
-        // names no file, which is the answer the caller is after.
-        let stat;
-        try
-        {
-            stat = host.files.stat(path);
-        }
-        catch {
-            return null;
-        }
-        if (!stat || stat.isDirectory)
-        {
-            return null;
-        }
-        const node = host.files.open(path, { read: true });
-        if (!node)
-        {
-            return null;
-        }
-        const read = host.files.read(node, 0, Math.min(stat.size, length));
-        if (read instanceof Uint8Array)
-        {
-            host.files.close(node);
-            return read;
-        }
-        return read.then(bytes=>{
-            host.files.close(node);
-            return bytes;
-        });
+    /** @param {string | null} path */
+    const readHeader = path=>path === null ? null : readNamed(host.files, path, (node, size)=>
+        host.files.read(node, 0, Math.min(size, HEADER_SIZE)));
+
+    /** @param {any} node @param {number} size @param {InfReader} [expected] */
+    const readInfNode = (node, size, expected)=>{
+        const reader = new InfReader(expected);
+        const count = readInOrder(host.files, node, 0, size, bytes=>reader.push(bytes));
+        return typeof count === 'number' ? reader.finish() : count.then(()=>reader.finish());
     };
+
+    /** @param {string} path */
+    const readInf = path=>readNamed(host.files, path, readInfNode);
 
     /**
      * Creates a directory and every one above it that is missing.
@@ -496,20 +482,13 @@ export function createSetupapiFunctions(host){
         }
     };
 
-    /**
-     * Writes a whole file, answering a Win32 error code.
-     *
-     * @param {string | null} path @param {Uint8Array} bytes
-     */
-    const writeWhole = (path, bytes)=>{
+    /** @param {string} path */
+    const clearLog = path=>{
         const node = openTarget(path);
-        if (typeof node === 'number')
+        if (typeof node !== 'number')
         {
-            return node;
+            host.files.close(node);
         }
-        host.files.write(node, 0, bytes);
-        host.files.close(node);
-        return ERROR_SUCCESS;
     };
 
     /**
@@ -531,16 +510,32 @@ export function createSetupapiFunctions(host){
             ?? ERROR_ACCESS_DENIED;
     };
 
+    /** @param {any} node @param {number} at @param {Uint8Array} bytes */
+    const writePiece = (node, at, bytes)=>{
+        if (host.files.write(node, at, bytes) !== bytes.length)
+        {
+            throw SHORT_WRITE;
+        }
+    };
+
     /**
-     * `from` written to `to` as it is read, an LZ-compressed file expanded on
-     * the way (`createExpander`, which hands any other file on as it is)
-     * unless `raw`, as Windows copies and expands a file a buffer at a time:
-     * no copy of it whole anywhere. The error, or ERROR_SUCCESS.
-     *
+     * Copy only while each source range is valid. Raw copies need no LZ
+     * dictionary and resident files still complete inside the current call.
      * @param {string} from @param {string | null} to @param {boolean} raw
-     * @returns {Promise<number>}
+     * @param {any} input @param {number} size @param {InfReader | null} [reader]
+     * @returns {number | Promise<number>}
      */
-    const copyExpanded = async(from, to, raw)=>{
+    const copyNode = (from, to, raw, input, size, reader = null)=>{
+        if (to && from.slice(0, 2).toLowerCase() === to.slice(0, 2).toLowerCase()
+            && exists(to))
+        {
+            // Opening an alias of the source for truncation would erase the input.
+            const id = host.files.fileId(from);
+            if (id && id === host.files.fileId(to))
+            {
+                return raw ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
+            }
+        }
         const node = openTarget(to);
         if (typeof node === 'number')
         {
@@ -548,25 +543,46 @@ export function createSetupapiFunctions(host){
         }
         let at = 0;
         const write = (/** @type {Uint8Array} */ piece)=>{
-            host.files.write(node, at, piece);
+            reader?.push(piece);
+            writePiece(node, at, piece);
             at += piece.length;
         };
-        const expander = createExpander(write);
+        let answer;
         try
         {
-            if (await streamFile(host.files, from, raw ? write
-                : bytes=>expander.push(bytes)) === null)
-            {
-                return ERROR_FILE_NOT_FOUND;
-            }
-            expander.end();
-            return ERROR_SUCCESS;
+            const expander = raw ? null : createExpander(write);
+            const count = readInOrder(host.files, input, 0, size,
+                expander ? bytes=>expander.push(bytes) : write);
+            const finish = (/** @type {number} */ read)=>{
+                if (read !== size)
+                {
+                    return ERROR_INVALID_DATA;
+                }
+                expander?.end();
+                return ERROR_SUCCESS;
+            };
+            answer = typeof count === 'number' ? finish(count)
+                : count.then(finish).catch(copyFailure);
         }
-        finally
-        {
+        catch (e){
             host.files.close(node);
+            return copyFailure(e);
         }
+        if (answer instanceof Promise)
+        {
+            return answer.finally(()=>host.files.close(node));
+        }
+        host.files.close(node);
+        return answer;
     };
+
+    /** @param {string | null} from @param {string | null} to @param {boolean} raw */
+    const copyFile = (from, to, raw)=>from === null ? ERROR_FILE_NOT_FOUND
+        : readNamed(host.files, from, (input, size)=>copyNode(from, to, raw, input, size))
+            ?? ERROR_FILE_NOT_FOUND;
+
+    /** @param {string} from @param {string | null} to @param {boolean} raw */
+    const copyExpanded = async(from, to, raw)=>copyFile(from, to, raw);
 
     /**
      * `use` on the cabinet at `from`, read by ranges as FDI reads one (`extractCabinet`);
@@ -640,11 +656,12 @@ export function createSetupapiFunctions(host){
                         return null;
                     }
                     found = true;
-                    return { write: (at, bytes)=>{
-                        host.files.write(node, at, bytes);
-                    }, close: ()=>{} };
+                    return { write: (at, bytes)=>writePiece(node, at, bytes), close: ()=>{} };
                 }, { eager: true });
                 return ERROR_SUCCESS;
+            }
+            catch (e){
+                return copyFailure(e);
             }
             finally
             {
@@ -731,6 +748,98 @@ export function createSetupapiFunctions(host){
     };
 
     /**
+     * Match only files of the source size. Once a range is consumed only its
+     * decoded text survives, so an asynchronous read never borrows a stale view.
+     * @param {string} source @param {string} directory @param {number} style
+     * @param {(target: string, code: number) => number} answer
+     * @param {() => number} absent
+     */
+    const copyOem = (source, directory, style, answer, absent)=>readNamed(host.files, source,
+        (input, size)=>{
+            const oem = host.files.list(directory, 'oem*.inf')
+                .filter(entry=>/^oem\d+\.inf$/i.test(entry.name));
+            /** @param {InfReader} [read] @returns {number | Promise<number>} */
+            const install = read=>{
+                if (style & SP_COPY_REPLACEONLY)
+                {
+                    return absent();
+                }
+                const taken = new Set();
+                for (const entry of oem)
+                {
+                    taken.add(entry.name.toLowerCase());
+                }
+                let number = 0;
+                while (taken.has(`oem${number}.inf`))
+                {
+                    number++;
+                }
+                const target = joinPath(directory, `oem${number}.inf`);
+                makeDirectories(directory);
+                // When no existing file can match, decode during the copy.
+                const reader = read ?? new InfReader();
+                const written = copyNode(source, target, true, input, size, read ? null : reader);
+                const finish = (/** @type {number} */ code)=>{
+                    if (code !== ERROR_SUCCESS)
+                    {
+                        return answer(target, code);
+                    }
+                    const parsed = parseInf(reader.finish().text, { dirid });
+                    const catalog = 'inf' in parsed ? parsed.inf.value('Version', 'CatalogFile')
+                        : null;
+                    const path = catalog ? joinPath(directoryOf(source), catalog) : null;
+                    if (path && exists(path))
+                    {
+                        makeDirectories(CATALOG_STORE);
+                        const copied = copyFile(path, joinPath(CATALOG_STORE, `oem${number}.CAT`),
+                            true);
+                        if (copied instanceof Promise)
+                        {
+                            return copied.then(()=>answer(target, code));
+                        }
+                    }
+                    return answer(target, code);
+                };
+                return typeof written === 'number' ? finish(written) : written.then(finish);
+            };
+            if (!oem.some(entry=>!entry.isDirectory && entry.size === size))
+            {
+                return install();
+            }
+            const original = readInfNode(input, size);
+            /** @param {InfReader} expected */
+            const compare = expected=>{
+                let index = 0;
+                const code = style & SP_COPY_NOOVERWRITE ? ERROR_FILE_EXISTS : ERROR_SUCCESS;
+                /** @returns {number | Promise<number>} */
+                const next = ()=>{
+                    while (index < oem.length)
+                    {
+                        const entry = oem[index++];
+                        if (entry.isDirectory || entry.size !== size)
+                        {
+                            continue;
+                        }
+                        const path = joinPath(directory, entry.name);
+                        const found = readNamed(host.files, path, (node, length)=>
+                            readInfNode(node, length, expected));
+                        if (found instanceof Promise)
+                        {
+                            return found.then(reader=>reader.same ? answer(path, code) : next());
+                        }
+                        if (found?.same)
+                        {
+                            return answer(path, code);
+                        }
+                    }
+                    return install(expected);
+                };
+                return next();
+            };
+            return original instanceof Promise ? original.then(compare) : compare(original);
+        }) ?? absent();
+
+    /**
      * Loads an INF, answering the record or the error it failed with.
      *
      * @param {string | undefined} path  Undefined for a name that names no file.
@@ -738,14 +847,14 @@ export function createSetupapiFunctions(host){
      *     | Promise<{ open: OpenInf } | { error: number, line: number }>}
      */
     const loadInf = path=>{
-        const bytes = path === undefined ? null : readWhole(path);
-        if (bytes === null)
+        const document = path === undefined ? null : readInf(path);
+        if (document === null)
         {
             return { error: ERROR_FILE_NOT_FOUND, line: 0 };
         }
-        /** @param {Uint8Array} data */
+        /** @param {InfReader} data */
         const parse = data=>{
-            const result = parseInf(infText(data), { dirid });
+            const result = parseInf(data.text, { dirid });
             if ('error' in result)
             {
                 return result;
@@ -754,7 +863,7 @@ export function createSetupapiFunctions(host){
                 list: [...result.inf.sections.values()],
                 ids: new Map() } };
         };
-        return bytes instanceof Uint8Array ? parse(bytes) : bytes.then(parse);
+        return document instanceof Promise ? document.then(parse) : parse(document);
     };
 
     /**
@@ -787,8 +896,7 @@ export function createSetupapiFunctions(host){
      * @param {boolean} [wide]
      */
     const answerText = (value, buffer, size, required, wide = false)=>{
-        const bytes = encodeIn(value, wide);
-        const characters = wide ? bytes.length / 2 : bytes.length;
+        const characters = value.length + 1;
         if (required !== 0)
         {
             guest.set32(required, characters);
@@ -801,7 +909,7 @@ export function createSetupapiFunctions(host){
         {
             return fail(ERROR_INSUFFICIENT_BUFFER);
         }
-        guest.setBytes(buffer, bytes);
+        guest.setText(buffer, value, wide);
         return 1;
     };
 
@@ -830,9 +938,8 @@ export function createSetupapiFunctions(host){
                 {
                     return 0;
                 }
-                const bytes = encodeIn(value, wide);
-                const at = this.block(Math.max(bytes.length, MAX_PATH * (wide ? 2 : 1)));
-                guest.setBytes(at, bytes);
+                const at = this.block(Math.max(value.length + 1, MAX_PATH) * (wide ? 2 : 1));
+                guest.setText(at, value, wide);
                 return at;
             },
             release(){
@@ -948,14 +1055,24 @@ export function createSetupapiFunctions(host){
                     return null;
                 }
                 writing = node;
+                let status = ERROR_SUCCESS;
                 return {
                     write: (at, bytes)=>{
-                        host.files.write(node, at, bytes);
+                        if (status === ERROR_SUCCESS)
+                        {
+                            try
+                            {
+                                writePiece(node, at, bytes);
+                            }
+                            catch (e){
+                                status = copyFailure(e);
+                            }
+                        }
                     },
                     close: async()=>{
                         writing = null;
                         host.files.close(node);
-                        await extracted(target, ERROR_SUCCESS);
+                        await extracted(target, status);
                     },
                 };
             }, { nextCabinet });
@@ -2487,7 +2604,7 @@ export function createSetupapiFunctions(host){
      * @returns {Promise<{ size: number, type: number, target: number } | null>}
      */
     const compressionAt = async path=>{
-        const head = await readWhole(path, HEADER_SIZE);
+        const head = await readHeader(path);
         if (path === null || head === null)
         {
             return null;
@@ -2510,9 +2627,20 @@ export function createSetupapiFunctions(host){
     /** @param {string} path @param {string} line */
     const appendLog = (path, line)=>{
         const node = host.files.open(path, { write: true, create: true });
-        if (node)
+        if (!node)
         {
-            host.files.write(node, host.files.stat(path)?.size ?? 0, encodeAnsi(line));
+            return ERROR_ACCESS_DENIED;
+        }
+        try
+        {
+            writePiece(node, host.files.stat(path)?.size ?? 0, encodeAnsi(line));
+            return ERROR_SUCCESS;
+        }
+        catch (e){
+            return copyFailure(e);
+        }
+        finally
+        {
             host.files.close(node);
         }
     };
@@ -3013,19 +3141,13 @@ export function createSetupapiFunctions(host){
         {
             return fail(ERROR_SUCCESS);
         }
-        const bytes = readWhole(pathOf(source));
-        if (bytes === null)
-        {
-            return fail(ERROR_FILE_NOT_FOUND);
-        }
         const thread = host.callerThread();
-        /** @param {Uint8Array} data */
-        const place = data=>{
-            const code = writeWhole(targetPath, data);
-            host.setLastErrorFor(thread, code);
-            return code === ERROR_SUCCESS ? 1 : 0;
+        const code = copyFile(pathOf(source), targetPath, true);
+        const finish = (/** @type {number} */ result)=>{
+            host.setLastErrorFor(thread, result);
+            return result === ERROR_SUCCESS ? 1 : 0;
         };
-        return bytes instanceof Uint8Array ? place(bytes) : bytes.then(place);
+        return typeof code === 'number' ? finish(code) : code.then(finish);
     };
 
     /**
@@ -3823,13 +3945,13 @@ export function createSetupapiFunctions(host){
                         return ERROR_INVALID_PARAMETER;
                     }
                     const from = pathOf(source);
-                    return Promise.resolve(readWhole(from, HEADER_SIZE)).then(async head=>{
+                    return Promise.resolve(readHeader(from)).then(async head=>{
                         if (from === null || head === null)
                         {
                             return ERROR_FILE_NOT_FOUND;
                         }
                         const kind = asked ?? (isCabinet(head) ? FILE_COMPRESSION.MSZIP
-                            : FILE_COMPRESSION.WINLZA);
+                            : lzHeader(head) ? FILE_COMPRESSION.WINLZA : FILE_COMPRESSION.NONE);
                         if (kind !== FILE_COMPRESSION.MSZIP && kind !== FILE_COMPRESSION.NTCAB)
                         {
                             return copyExpanded(from, pathOf(target),
@@ -3884,8 +4006,8 @@ export function createSetupapiFunctions(host){
                 log = { actions: `${windows}\\setupact.log`, errors: `${windows}\\setuperr.log` };
                 if (erase !== 0)
                 {
-                    writeWhole(log.actions, new Uint8Array(0));
-                    writeWhole(log.errors, new Uint8Array(0));
+                    clearLog(log.actions);
+                    clearLog(log.errors);
                 }
                 return 1;
             },
@@ -3919,12 +4041,10 @@ export function createSetupapiFunctions(host){
                         return 0;
                     }
                     const message = optionalText(messagePointer, wide) ?? '';
-                    appendLog(log.actions, message);
-                    if ((severity >>> 0) >= 2)
-                    {
-                        appendLog(log.errors, message);
-                    }
-                    return 1;
+                    const actions = appendLog(log.actions, message);
+                    const errors = (severity >>> 0) >= 2 ? appendLog(log.errors, message)
+                        : ERROR_SUCCESS;
+                    return actions || errors ? fail(actions || errors) : 1;
                 },
             }))),
 
@@ -4827,13 +4947,13 @@ export function createSetupapiFunctions(host){
                         const names = [];
                         for (const entry of stat ? host.files.list(directory, '*.inf') : [])
                         {
-                            const bytes = entry.isDirectory ? null
-                                : await readWhole(joinPath(directory, entry.name));
-                            if (bytes === null)
+                            const document = entry.isDirectory ? null
+                                : await readInf(joinPath(directory, entry.name));
+                            if (document === null)
                             {
                                 continue;
                             }
-                            const parsed = parseInf(infText(bytes), { dirid });
+                            const parsed = parseInf(document.text, { dirid });
                             const found = 'inf' in parsed ? parsed.inf.style : INF_STYLE_OLDNT;
                             if ((found & style) !== 0)
                             {
@@ -5067,72 +5187,30 @@ export function createSetupapiFunctions(host){
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const source = name === '' ? null : pathOf(name);
-                const bytes = source === null ? null : readWhole(source);
-                if (bytes === null)
+                if (source === null)
                 {
                     return fail(ERROR_FILE_NOT_FOUND);
                 }
                 const thread = host.callerThread();
-                const sourceDirectory = directoryOf(/** @type {string} */ (source));
-                const infDirectory = `${windows}\\inf`;
-                /** @param {Uint8Array} data */
-                const place = data=>{
-                    /** @param {Uint8Array} a @param {Uint8Array} b */
-                    const same = (a, b)=>a.length === b.length && a.every((byte, i)=>byte === b[i]);
-                    const oem = host.files.list(infDirectory, 'oem*.inf')
-                        .map(entry=>entry.name)
-                        .filter(entry=>/^oem\d+\.inf$/i.test(entry));
-                    const existing = oem.find(entry=>{
-                        const there = readWhole(`${infDirectory}\\${entry}`);
-                        return there instanceof Uint8Array && same(there, data);
-                    });
-                    let code = ERROR_SUCCESS;
-                    let target;
-                    if (existing)
-                    {
-                        target = `${infDirectory}\\${existing}`;
-                        code = ((style >>> 0) & SP_COPY_NOOVERWRITE) ? ERROR_FILE_EXISTS : code;
-                    }
-                    else if ((style >>> 0) & SP_COPY_REPLACEONLY)
-                    {
-                        host.setLastErrorFor(thread, ERROR_FILE_NOT_FOUND);
-                        return 0;
-                    }
-                    else
-                    {
-                        const taken = new Set(oem.map(entry=>entry.toLowerCase()));
-                        let number = 0;
-                        while (taken.has(`oem${number}.inf`))
-                        {
-                            number++;
-                        }
-                        target = `${infDirectory}\\oem${number}.inf`;
-                        makeDirectories(infDirectory);
-                        code = writeWhole(target, data);
-                        const parsed = parseInf(infText(data), { dirid });
-                        const catalog = 'inf' in parsed
-                            ? parsed.inf.value('Version', 'CatalogFile') : null;
-                        const catalogBytes = catalog
-                            ? readWhole(`${sourceDirectory}${catalog}`) : null;
-                        if (code === ERROR_SUCCESS && catalogBytes instanceof Uint8Array)
-                        {
-                            makeDirectories(CATALOG_STORE);
-                            writeWhole(`${CATALOG_STORE}\\oem${number}.CAT`, catalogBytes);
-                        }
-                    }
-                    const written = ansi(target);
+                const absent = ()=>{
+                    host.setLastErrorFor(thread, ERROR_FILE_NOT_FOUND);
+                    return 0;
+                };
+                /** @param {string} target @param {number} code */
+                const answer = (target, code)=>{
+                    const characters = target.length + 1;
                     if (required !== 0)
                     {
-                        guest.set32(required, written.length);
+                        guest.set32(required, characters);
                     }
                     if (dest !== 0)
                     {
-                        if ((destSize >>> 0) < written.length)
+                        if ((destSize >>> 0) < characters)
                         {
                             host.setLastErrorFor(thread, ERROR_INSUFFICIENT_BUFFER);
                             return 0;
                         }
-                        guest.setBytes(dest, written);
+                        guest.writeAnsi(dest, target);
                         if (component !== 0)
                         {
                             guest.setPtr(component,
@@ -5142,7 +5220,7 @@ export function createSetupapiFunctions(host){
                     host.setLastErrorFor(thread, code);
                     return code === ERROR_SUCCESS ? 1 : 0;
                 };
-                return bytes instanceof Uint8Array ? place(bytes) : bytes.then(place);
+                return copyOem(source, joinPath(windows, 'inf'), style, answer, absent);
             },
         },
 

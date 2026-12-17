@@ -21,6 +21,7 @@
 
 import {
     FORMAT_VIDEO_INFO, FORMAT_WAVE_FORMAT_EX, GUID_NULL, MEDIATYPE_AUDIO, MEDIATYPE_VIDEO,
+    waitForFilter, wakeFilter,
 } from './filter.js';
 import { describe } from './describe.js';
 import { IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS } from './interfaces.js';
@@ -28,7 +29,6 @@ import { IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS } from './interfaces.js';
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
 const VFW_S_STATE_INTERMEDIATE = 0x00040237;
-const INFINITE = 0xffffffff;
 const E_POINTER = 0x80004003 | 0;
 const E_UNEXPECTED = 0x8000ffff | 0;
 /** IQualProp: a video renderer's frame counts. */
@@ -141,9 +141,9 @@ export function createRenderers(base, host, passThru){
     const stateOf = filter=>filter.state2;
 
     /** Lets every held Receive return. @param {RendererState} state */
-    const releaseHeld = state=>state.held.splice(0).forEach(done=>done());
+    const releaseHeld = state=>wakeFilter(state.held);
     /** Wakes every GetState waiting. @param {RendererState} state */
-    const wake = state=>state.waiting.splice(0).forEach(done=>done());
+    const wake = state=>wakeFilter(state.waiting);
 
     /** @param {import('./filter.js').Filter} filter */
     const connected = filter=>filter.pins[0]?.peer !== 0;
@@ -168,6 +168,7 @@ export function createRenderers(base, host, passThru){
         const state = stateOf(filter);
         if (to === base.STATE_STOPPED)
         {
+            filter.state = to;
             state.sample = false;
             state.ended = false;
             state.told = false;
@@ -179,6 +180,7 @@ export function createRenderers(base, host, passThru){
         {
             releaseHeld(state);
             filter.state = to;
+            wake(state);
             await tellEnd(filter);
             return S_OK;
         }
@@ -205,13 +207,7 @@ export function createRenderers(base, host, passThru){
         if (timeout > 0)
         {
             const state = stateOf(filter);
-            await new Promise(done=>{
-                state.waiting.push(()=>done(undefined));
-                if (timeout !== INFINITE)
-                {
-                    setTimeout(()=>done(undefined), Math.min(timeout, 0x7fffffff));
-                }
-            });
+            await waitForFilter(state.waiting, timeout);
         }
         return ready(filter) || filter.state !== base.STATE_PAUSED ? S_OK
             : VFW_S_STATE_INTERMEDIATE;
@@ -269,9 +265,12 @@ export function createRenderers(base, host, passThru){
             held: [], waiting: [], drawn: 0, clock: 0 }),
         interfaces: filter=>faces(spec, filter),
         destroy: filter=>{
-            if (stateOf(filter).clock !== 0)
+            const state = stateOf(filter);
+            releaseHeld(state);
+            wake(state);
+            if (state.clock !== 0)
             {
-                void base.release(stateOf(filter).clock);
+                void base.release(state.clock);
             }
         },
         changed,

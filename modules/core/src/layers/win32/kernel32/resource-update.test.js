@@ -13,7 +13,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
+import { isDeepStrictEqual } from 'node:util';
+import { heapGuest, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { createResourceUpdates, peChecksum } from './resource-update.js';
 import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { findResource, listResources } from '../../loader/internal/resources.js';
@@ -90,7 +91,7 @@ const section = (name, at, pages, rawSize = pages * PAGE)=>({
     name, va: at, vsize: pages * PAGE, raw: at, rawSize,
 });
 
-function setup(){
+function setup(full = false){
     /** @type {Map<string, Uint8Array>} */
     const disk = new Map();
     const memory = new Uint8Array(8 << 20);
@@ -120,6 +121,10 @@ function setup(){
             readInto: readIntoPieces(node=>/** @type {Uint8Array} */ (disk.get(node.path))),
             /** @param {any} node @param {number} at @param {Uint8Array} data */
             write: (node, at, data)=>{
+                if (full)
+                {
+                    throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+                }
                 const old = /** @type {Uint8Array} */ (disk.get(node.path));
                 const grown = new Uint8Array(Math.max(old.length, at + data.length));
                 grown.set(old);
@@ -127,10 +132,13 @@ function setup(){
                 disk.set(node.path, grown);
                 return data.length;
             },
+            /** @param {any} node @param {number} size */
+            truncate: (node, size)=>disk.set(node.path, disk.get(node.path)?.slice(0, size)
+                ?? new Uint8Array(0)),
             close: ()=>{},
         }),
         fullPath: name=>(name.includes('\\') ? name : `C:\\WORK\\${name}`),
-        guest: guestOver(memory),
+        guest: heapGuest(memory),
         heap,
         setLastError: code=>errors.push(code),
         handles: {
@@ -384,8 +392,8 @@ test('an image past a mebibyte is read, kept and rewritten in the program heap',
     };
     const handle = fns.BeginUpdateResourceA.handler([NAME, 0]);
     assert.notEqual(handle, 0);
-    assert.deepEqual(memory.subarray(blocks[0], blocks[0] + big.length), big,
-        'Begin read the file into the heap');
+    assert.ok(isDeepStrictEqual(memory.subarray(blocks[0], blocks[0] + big.length),
+        big), 'Begin read the file into the heap');
     assert.deepEqual([...heap.live], [], 'and let it go: the image had no resources to keep');
     const BYTES = put(0x1000, [1, 2, 3, 4, 5]);
     assert.equal(fns.UpdateResourceA.handler([handle, 10, 1, 0, BYTES, 5]), 1);
@@ -486,4 +494,16 @@ test('GetFileMUIInfo reads an image\'s MUI resource into a FILEMUIINFO', ()=>{
     assert.equal(String.fromCharCode(...memory.subarray(info + 72, info + 82).filter((_, at)=>
         at % 2 === 0)), 'en-US');
     assert.deepEqual([dword(info + 84), dword(info + 98)], [1, 6], 'RT_CURSOR, RT_STRING');
+});
+
+test('a refused update keeps the original executable and returns ERROR_DISK_FULL', ()=>{
+    const { fns, disk, PATH, NAME, errors, heap } = setup(true);
+    const original = image([section('.rodata', PAGE, 2), section('.rsrc', 3 * PAGE, 1)]);
+    disk.set(PATH, original);
+    const handle = fns.BeginUpdateResourceA.handler([NAME, 1]);
+    assert.ok(handle > 0);
+    assert.equal(fns.EndUpdateResourceA.handler([handle, 0]), 0);
+    assert.equal(errors.at(-1), 112);
+    assert.equal(disk.get(PATH), original);
+    assert.equal(heap.live.size, 0);
 });

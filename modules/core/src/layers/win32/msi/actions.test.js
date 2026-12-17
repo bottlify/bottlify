@@ -71,7 +71,7 @@ const TABLES = {
 };
 
 /** The package, its files beside it under C:\src, installed with everything heard. */
-async function install(){
+async function install(full = false){
     const db = createEmptyDatabase();
     for (const [name, [columns, rows]] of Object.entries(TABLES))
     {
@@ -90,6 +90,12 @@ async function install(){
         const node = files.open(`C:\\src\\App\\${name}`, { write: true, create: true });
         files.write(node, 0, new TextEncoder().encode(text));
         files.close(node);
+    }
+    if (full)
+    {
+        files.write = ()=>{
+            throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+        };
     }
     const session = createSession({ db, packagePath: 'C:\\src\\test.msi', machine: MACHINE });
     /** @type {{ kind: number, fields: any[], at: string[] }[]} */
@@ -164,4 +170,12 @@ test('an action written into the script starts again when the script carries it 
         && entry.fields[1] === 'WriteRegistryValues').lastIndexOf(true);
     assert.ok(heard.indexOf(/** @type {any} */ (value)) > writing,
         'while it runs, not while it is written down');
+});
+
+test('InstallFiles reports the failed script step and removes the partial output', async()=>{
+    const { code, heard, files } = await install(true);
+    assert.equal(code, 1603);
+    assert.ok(heard.some(({ fields })=>fields.includes(1304)));
+    assert.equal(files.stat('C:\\App\\one.txt'), null);
+    assert.equal(files.stat('C:\\src\\App\\one.txt')?.size, 5);
 });

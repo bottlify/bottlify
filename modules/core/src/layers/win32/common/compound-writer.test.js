@@ -31,6 +31,43 @@ const sample = ()=>storageOf('Root Entry', [
     ...Array.from({ length: 40 }, (_, index)=>streamOf(`s${index}`, pattern(0, index * 37, index))),
 ], CLSID);
 
+test('a synchronous sink takes each mini stream directly and clears gaps in reused storage', ()=>{
+    const a = pattern(0, 65, 1);
+    const b = pattern(0, 4095, 2);
+    const plan = planCompound(storageOf('Root Entry', [streamOf('a', a), streamOf('b', b)]));
+    const out = new Uint8Array(plan.size).fill(0xcc);
+    /** @type {ArrayBufferLike[]} */
+    const seen = [];
+    plan.writeNow((offset, bytes)=>{
+        if (offset > 0)
+        {
+            seen.push(bytes.buffer);
+        }
+        out.set(bytes, offset);
+    }, (offset, length)=>out.fill(0, offset, offset + length));
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0], a.buffer);
+    assert.equal(seen[1], b.buffer);
+    assert.deepEqual(out, plan.bytes());
+});
+
+test('a synchronous compound sink consumes the original large stream and pads its tail', ()=>{
+    const data = pattern(0, 10001, 7);
+    const plan = planCompound(storageOf('Root Entry', [streamOf('data', data)]));
+    let end = 0;
+    plan.writeNow((offset, bytes)=>{
+        if (offset > 0)
+        {
+            assert.equal(bytes.buffer, data.buffer);
+            end = offset + bytes.length;
+        }
+    }, (offset, length)=>{
+        assert.equal(offset, end);
+        assert.equal(offset + length, plan.size);
+    });
+    assert.ok(end > data.length);
+});
+
 test('a tree written reads back through both readers, byte for byte', async()=>{
     const bytes = await compoundBytes(sample());
     assert.equal(bytes.length % 512, 0, 'whole sectors');
@@ -213,6 +250,11 @@ test('gate: the file written into memory is the file written through a sink', as
     {
         const tree = randomTree(seed);
         const now = compoundBytesSync(tree);
+        const plan = planCompound(tree);
+        const into = new Uint8Array(plan.size).fill(0xcc);
+        plan.writeNow((offset, bytes)=>into.set(bytes, offset),
+            (offset, length)=>into.fill(0, offset, offset + length));
+        assert.deepEqual(into, now, `seed ${seed}: synchronous destination`);
         const file = pieceFile();
         const size = await writeCompound(tree, file.sink);
         assert.equal(now.length, size, `seed ${seed}: size`);
@@ -272,3 +314,37 @@ test('the header and a directory entry are laid out as [MS-CFB] 2.2 and 2.6 give
     assert.deepEqual([CFB_ENTRY.name, CFB_ENTRY.right, CFB_ENTRY.child, CFB_ENTRY.stateBits,
         CFB_ENTRY.sizeHigh], [0, 0x48, 0x4c, 0x60, 0x7c]);
 });
+
+test('the async sink takes mini streams in place and finishes each write before the next',
+    async()=>{
+        const a = pattern(0, 65, 1);
+        const b = pattern(0, 4095, 2);
+        for (const large of [false, true])
+        {
+            const tree = storageOf('Root Entry', [streamOf('a', a), streamOf('b', b)]);
+            if (large)
+            {
+                tree.children.push(streamOf('big', pattern(0, 4097, 3)));
+            }
+            const expected = compoundBytesSync(tree);
+            const out = new Uint8Array(expected.length).fill(0xcc);
+            let writing = false;
+            let end = 0;
+            /** @type {ArrayBufferLike[]} */
+            const seen = [];
+            const size = await writeCompound(tree, { write: async(offset, bytes)=>{
+                assert.ok(!writing);
+                writing = true;
+                await Promise.resolve();
+                assert.equal(offset, end);
+                out.set(bytes, offset);
+                end += bytes.length;
+                seen.push(bytes.buffer);
+                writing = false;
+            } });
+            assert.equal(end, size);
+            assert.ok(seen.includes(a.buffer) && seen.includes(b.buffer));
+            assert.deepEqual(out, expected);
+            assert.deepEqual(await compoundBytes(tree), expected);
+        }
+    });

@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { byteAt } from './byte-input.js';
+
 /**
  * The code pages beyond the machine's own ANSI and OEM ones (`locale.js`):
  * other Windows ANSI pages, a few OEM, Mac and ISO ones, and the four East
@@ -26,7 +28,6 @@
  * fit, the letter it decomposes to when the page has that, unless
  * WC_NO_BEST_FIT_CHARS forbids it; otherwise the default character.
  */
-
 import { decoderFor } from '../../../system/text.js';
 
 /** @typedef {ReturnType<typeof decoderFor>} Decoder */
@@ -112,7 +113,7 @@ const WC_NO_BEST_FIT_CHARS = 0x400;
  * @property {number} maxCharSize          1, or 2 for a double-byte page.
  * @property {number[]} leadRanges         CPINFO's LeadByte: first, last, ...
  * @property {(byte: number) => boolean} isLead
- * @property {(bytes: Uint8Array, strict: boolean) => string | null} decode
+ * @property {(bytes: import('./byte-input.js').ByteInput, strict: boolean) => string | null} decode
  *           Null when `strict` and a byte is no character.
  * @property {(text: string, flags: number, fallback: number[] | null) => Encoded} encode
  */
@@ -142,6 +143,10 @@ export function codePages(tables){
     return id=>{
         if (!pages.has(id))
         {
+            if (!DECODERS.has(id))
+            {
+                return null;
+            }
             pages.set(id, build(id, tables));
         }
         return /** @type {CodePage | null} */ (pages.get(id));
@@ -303,18 +308,18 @@ function build(id, tables){
         leadRanges,
         isLead: byte=>leads.has(byte & 0xff),
         decode: (bytes, strict)=>forward.read(table=>{
-            /** @type {number[]} */
-            const units = [];
+            let text = '';
             for (let at = 0; at < bytes.length; at++)
             {
-                const code = table[bytes[at]];
+                const first = byteAt(bytes, at);
+                const code = table[first];
                 if (code === LEAD)
                 {
                     const pair = at + 1 < bytes.length
-                        ? table[0x100 + (bytes[at] << 8 | bytes[at + 1])] : UNDEFINED;
+                        ? table[0x100 + (first << 8 | byteAt(bytes, at + 1))] : UNDEFINED;
                     if (pair !== UNDEFINED)
                     {
-                        units.push(pair);
+                        text += String.fromCharCode(pair);
                         at++;
                         continue;
                     }
@@ -325,15 +330,10 @@ function build(id, tables){
                     {
                         return null;
                     }
-                    units.push(DEFAULT);
+                    text += String.fromCharCode(DEFAULT);
                     continue;
                 }
-                units.push(code);
-            }
-            let text = '';
-            for (let at = 0; at < units.length; at += 4096)
-            {
-                text += String.fromCharCode(...units.slice(at, at + 4096));
+                text += String.fromCharCode(code);
             }
             return text;
         }),

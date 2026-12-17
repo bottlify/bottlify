@@ -18,7 +18,8 @@ const PARKED = Object.freeze({ parked: true });
  * A machine with guest memory, a handle table and the four creates over a
  * named-object table, as kernel32's are.
  */
-function setup(){
+/** @param {ReturnType<typeof createNamedObjects>} [named] */
+function setup(named = createNamedObjects()){
     const memory = new Uint8Array(0x10000);
     const view = new DataView(memory.buffer);
     let next = 0x100;
@@ -87,7 +88,6 @@ function setup(){
             return true;
         },
     };
-    const named = createNamedObjects();
     /**
      * @param {string} kind @param {object} fields
      * @returns {(name: string | null) => number}
@@ -307,4 +307,18 @@ test('a keyed event whose wait timed out is not released; its handle has the rig
         'GENERIC_WRITE is KEYEDEVENT_WAKE');
     assert.equal(call('NtReleaseKeyedEvent', [0, 8, 0, 0x2108]), STATUS.TIMEOUT,
         'a NULL handle is the system\'s keyed event');
+});
+
+test('a native name collision and a refused open need no object reference', ()=>{
+    const probes = /** @type {boolean[]} */ ([]);
+    const { call, attributes } = setup({ ...createNamedObjects(),
+        existing(name, kind, probe = false){
+            probes.push(probe);
+            return true;
+        } });
+    const name = '\\BaseNamedObjects\\busy';
+    assert.equal(call('NtCreateEvent', [0x2000, 0, attributes(name), 0, 0]),
+        STATUS.OBJECT_NAME_COLLISION);
+    assert.equal(call('NtOpenEvent', [0x2004, 0, attributes(name)]), STATUS.ACCESS_DENIED);
+    assert.deepEqual(probes, [true, true]);
 });

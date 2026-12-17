@@ -22,6 +22,14 @@ const SFF_SELECTION = 0x8000;
 /** @param {string} text */
 const latin1 = text=>Uint8Array.from([...text].map(character=>character.charCodeAt(0)));
 
+test('RTF lookahead stays in the input and decodes escaped and literal ANSI bytes alike', ()=>{
+    const data = latin1("{\\rtf1 \\'80\x80\\par last\\");
+    assert.equal(rtfToText({ length: data.length, read: index=>{
+        assert.ok(index >= 0 && index < data.length);
+        return data[index];
+    } }), '€€\r\nlast');
+});
+
 test('an RTF document is read as its text, its tables and properties read past', ()=>{
     const rtf = latin1('{\\rtf1\\ansi\\ansicpg1252\\deff0'
         + '{\\fonttbl{\\f0\\fswiss\\fcharset0 Arial;}}'

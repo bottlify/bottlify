@@ -693,11 +693,11 @@ function win7Functions(host, gdi32, isWindow){
 
     /**
      * Changes each pixel of a 32-bit buffer within a rectangle of the target's
-     * coordinates, the whole buffer for NULL; ARGB in, ARGB out.
+     * coordinates, the whole buffer for NULL. A null alpha clears all channels.
      *
-     * @param {PaintBuffer} buffer @param {number} rect @param {(argb: number) => number} change
+     * @param {PaintBuffer} buffer @param {number} rect @param {number | null} alpha
      */
-    const eachPixel = (buffer, rect, change)=>{
+    const eachPixel = (buffer, rect, alpha)=>{
         if (buffer.format === BPBF_TOPDOWNMONODIB)
         {
             return E_FAIL;
@@ -706,19 +706,30 @@ function win7Functions(host, gdi32, isWindow){
         const [x0, y0, x1, y1] = rect ? rectAt(guest, rect) : buffer.rect;
         const from = Math.max(x0, left) - left;
         const count = Math.min(x1, right) - left - from;
-        const last = count > 0 ? Math.min(y1, bottom) - top : 0;
-        for (let y = Math.max(y0, top) - top; y < last; y++)
+        const first = Math.max(y0, top) - top;
+        const last = Math.min(y1, bottom) - top;
+        if (count <= 0 || first >= last)
+        {
+            return S_OK;
+        }
+        /** @param {Uint8Array} part @param {number} offset */
+        const setAlpha = (part, offset)=>{
+            for (let i = 3 - (offset & 3); i < part.length; i += 4)
+            {
+                part[i] = /** @type {number} */ (alpha);
+            }
+        };
+        for (let y = first; y < last; y++)
         {
             // Only a top-down buffer keeps its top row first.
             const row = buffer.format === BPBF_TOPDOWNDIB ? y : bottom - top - 1 - y;
             const at = buffer.bits + (row * (right - left) + from) * 4;
-            // A working row, changed and written back through the write path.
-            const bytes = guest.snapshot(at, count * 4);
-            const pixels = new Uint32Array(bytes.buffer);
-            pixels.forEach((argb, index)=>{
-                pixels[index] = change(argb) >>> 0;
-            });
-            guest.setBytes(at, bytes);
+            if (alpha === null)
+            {
+                guest.fill(at, 0, count * 4);
+                continue;
+            }
+            guest.writeInto(at, count * 4, setAlpha, true);
         }
         return S_OK;
     };
@@ -892,7 +903,7 @@ function win7Functions(host, gdi32, isWindow){
             /** @param {number[]} args */
             handler: ([handle, rect])=>{
                 const buffer = bufferOf(handle);
-                return buffer ? eachPixel(buffer, rect, ()=>0) : E_INVALIDARG;
+                return buffer ? eachPixel(buffer, rect, null) : E_INVALIDARG;
             },
         },
 
@@ -902,9 +913,7 @@ function win7Functions(host, gdi32, isWindow){
             /** @param {number[]} args */
             handler: ([handle, rect, alpha])=>{
                 const buffer = bufferOf(handle);
-                return buffer
-                    ? eachPixel(buffer, rect, argb=>(argb & 0xffffff | (alpha & 0xff) << 24) >>> 0)
-                    : E_INVALIDARG;
+                return buffer ? eachPixel(buffer, rect, alpha) : E_INVALIDARG;
             },
         },
 

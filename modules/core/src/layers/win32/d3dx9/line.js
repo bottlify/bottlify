@@ -8,7 +8,8 @@ import { createComObject } from '../ole32/objects.js';
 import { DEVICE, STATEBLOCK_APPLY, UNKNOWN_ADDREF, UNKNOWN_RELEASE, createDeviceCalls }
     from './device.js';
 import { wholeAddress } from '../common/pointers.js';
-import { floatBits } from '../../../system/floats.js';
+import { bitsFloat, floatBits } from '../../../system/floats.js';
+import { writeMade } from '../../../system/port.js';
 
 /**
  * ID3DXLine: polylines drawn on the program's device as pre-transformed,
@@ -67,8 +68,46 @@ const FLOAT_RETURN_LENGTH = 17;
  * @property {{ publish: (object: any, interfaceId: string) => number }} [vtables]
  */
 
-/** @param {number} bits */
-const floatOf = bits=>new Float32Array(Uint32Array.of(bits >>> 0).buffer)[0];
+/**
+ * @param {DataView} out @param {number} at @param {number[]} p
+ * @param {number} color @param {number} [dx] @param {number} [dy]
+ */
+function vertex(out, at, p, color, dx = 0, dy = 0){
+    out.setFloat32(at, p[0] + dx, true);
+    out.setFloat32(at + 4, p[1] + dy, true);
+    out.setFloat32(at + 8, p[2], true);
+    out.setFloat32(at + 12, p[3], true);
+    out.setUint32(at + 16, color, true);
+}
+
+/**
+ * @param {DataView} out @param {number} at @param {number[]} a @param {number[]} b
+ * @param {number} color @param {number} width
+ */
+function segment(out, at, a, b, color, width){
+    if (width <= 1)
+    {
+        vertex(out, at, a, color);
+        vertex(out, at + STRIDE, b, color);
+        return 2 * STRIDE;
+    }
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const length = Math.hypot(dx, dy);
+    if (length === 0)
+    {
+        return 0;
+    }
+    const nx = -dy / length * width / 2;
+    const ny = dx / length * width / 2;
+    vertex(out, at, a, color, nx, ny);
+    vertex(out, at + STRIDE, b, color, nx, ny);
+    vertex(out, at + 2 * STRIDE, a, color, -nx, -ny);
+    vertex(out, at + 3 * STRIDE, b, color, nx, ny);
+    vertex(out, at + 4 * STRIDE, b, color, -nx, -ny);
+    vertex(out, at + 5 * STRIDE, a, color, -nx, -ny);
+    return 6 * STRIDE;
+}
 
 /**
  * @param {LineHost} host
@@ -76,10 +115,6 @@ const floatOf = bits=>new Float32Array(Uint32Array.of(bits >>> 0).buffer)[0];
 export function createLines(host){
     const { method } = createDeviceCalls(host);
     const { guest } = host;
-    /** @param {number} at @param {number} count */
-    const floats = (at, count)=>Array.from(new Float32Array(guest.snapshot(at,
-        count * 4)
-        .slice().buffer));
 
     /**
      * Begin's work, once its handler has returned: the state saved, then set.
@@ -91,15 +126,21 @@ export function createLines(host){
         const heap = /** @type {NonNullable<LineHost['heap']>} */ (host.heap);
         /** @param {number} slot @param {number[]} rest */
         const call = (slot, rest)=>method(thread, state.device, slot, rest);
-        const out = heap.allocate(4);
+        const out = heap.allocate(guest.pointerSize);
         if (out === 0)
         {
             return E_OUTOFMEMORY;
         }
-        guest.set32s(out, [0]);
-        // D3DSBT_ALL.
-        state.saved = await call(DEVICE.CreateStateBlock, [1, out]) === D3D_OK ? guest.u32(out) : 0;
-        heap.free(out);
+        try
+        {
+            guest.setPtr(out, 0);
+            state.saved = await call(DEVICE.CreateStateBlock, [1, out]) === D3D_OK
+                ? guest.ptr(out) : 0;
+        }
+        finally
+        {
+            heap.free(out);
+        }
         await call(DEVICE.SetVertexShader, [0]);
         await call(DEVICE.SetPixelShader, [0]);
         await call(DEVICE.SetTexture, [0, 0]);
@@ -121,118 +162,246 @@ export function createLines(host){
         await null;
         if (state.saved)
         {
-            await method(thread, state.saved, STATEBLOCK_APPLY, []);
-            await method(thread, state.saved, UNKNOWN_RELEASE, []);
+            const saved = state.saved;
             state.saved = 0;
+            try
+            {
+                await method(thread, saved, STATEBLOCK_APPLY, []);
+            }
+            finally
+            {
+                await method(thread, saved, UNKNOWN_RELEASE, []);
+            }
         }
         return D3D_OK;
     };
 
     /**
-     * The vertices of a polyline in screen space, as a primitive and its count.
-     *
-     * @param {any} state @param {(number[] | null)[]} points  x, y, z, rhw; null where a
-     *     vertex is behind the eye. @param {number} color
-     * @returns {{ type: number, count: number, data: DataView } | null}
+     * Keep the original failure visible even when restoring the device fails too.
+     * @param {any} state @param {any} thread @param {unknown} reason
+     * @returns {Promise<never>}
      */
-    const geometry = (state, points, color)=>{
-        /** @type {number[][]} */
-        const vertices = [];
-        const thin = state.width <= 1;
-        for (let i = 0; i + 1 < points.length; i++)
-        {
-            const a = points[i];
-            const b = points[i + 1];
-            if (!a || !b)
-            {
-                continue;
-            }
-            if (thin)
-            {
-                vertices.push(a, b);
-                continue;
-            }
-            const dx = b[0] - a[0];
-            const dy = b[1] - a[1];
-            const length = Math.hypot(dx, dy);
-            if (length === 0)
-            {
-                continue;
-            }
-            const nx = -dy / length * state.width / 2;
-            const ny = dx / length * state.width / 2;
-            /** @param {number[]} p @param {number} side */
-            const off = (p, side)=>[p[0] + nx * side, p[1] + ny * side, p[2], p[3]];
-            vertices.push(off(a, 1), off(b, 1), off(a, -1), off(b, 1), off(b, -1), off(a, -1));
-        }
-        if (vertices.length === 0)
-        {
-            return null;
-        }
-        const data = new DataView(new ArrayBuffer(vertices.length * STRIDE));
-        vertices.forEach(([x, y, z, rhw], k)=>{
-            data.setFloat32(k * STRIDE, x, true);
-            data.setFloat32(k * STRIDE + 4, y, true);
-            data.setFloat32(k * STRIDE + 8, z, true);
-            data.setFloat32(k * STRIDE + 12, rhw, true);
-            data.setUint32(k * STRIDE + 16, color >>> 0, true);
-        });
-        // Separate segments, not a strip, so a vertex behind the eye breaks
-        // the line rather than joining across it.
-        return thin ? { type: D3DPT_LINELIST, count: vertices.length / 2, data }
-            : { type: D3DPT_TRIANGLELIST, count: vertices.length / 3, data };
-    };
-
-    /**
-     * A Draw's work: the polyline drawn, inside a Begin and End of its own
-     * when the program made none.
-     *
-     * @param {any} state @param {() => Promise<(number[] | null)[]>} pointsOf
-     * @param {number} color @param {any} thread
-     */
-    const draw = async(state, pointsOf, color, thread)=>{
-        await null;
-        const own = !state.begun;
-        if (own)
-        {
-            const begun = await start(state, thread);
-            if (begun !== D3D_OK)
-            {
-                return begun;
-            }
-        }
-        if (state.pattern !== SOLID)
-        {
-            host.divergence?.('ID3DXLine::Draw', 'a stipple pattern: drawn solid');
-        }
-        if (state.glLines && state.width > 1)
-        {
-            host.divergence?.('ID3DXLine::Draw', 'OpenGL-style lines: the width is laid '
-                + 'across each segment');
-        }
-        let answer = D3D_OK;
-        const shape = geometry(state, await pointsOf(), color);
-        if (shape)
-        {
-            const heap = /** @type {NonNullable<LineHost['heap']>} */ (host.heap);
-            const data = heap.allocate(shape.data.byteLength);
-            if (data === 0)
-            {
-                answer = E_OUTOFMEMORY;
-            }
-            else
-            {
-                guest.setBytes(data, new Uint8Array(shape.data.buffer));
-                answer = await method(thread, state.device, DEVICE.DrawPrimitiveUP,
-                    [shape.type, shape.count, data, STRIDE]);
-                heap.free(data);
-            }
-        }
-        if (own)
+    const failed = async(state, thread, reason)=>{
+        try
         {
             await finish(state, thread);
         }
-        return answer;
+        catch (e){
+            const message = reason instanceof Error ? reason.message : String(reason);
+            throw new AggregateError([reason, e], message, { cause: e });
+        }
+        throw reason;
+    };
+
+    /** @param {any} state @param {any} thread */
+    const begin = async(state, thread)=>{
+        try
+        {
+            const result = await start(state, thread);
+            if (result !== D3D_OK)
+            {
+                state.begun = false;
+            }
+            return result;
+        }
+        catch (e){
+            state.begun = false;
+            return failed(state, thread, e);
+        }
+    };
+
+    /**
+     * Pack visible segments directly into the guest allocation consumed by
+     * DrawPrimitiveUP. Two endpoints carry the polyline across scratch chunks.
+     * @param {number} width @param {number} list @param {number} count
+     * @param {number} color @param {(p: number[]) => boolean} [project]
+     */
+    const geometry = (width, list, count, color, project)=>{
+        const thin = width <= 1;
+        const unit = (thin ? 2 : 6) * STRIDE;
+        let a = [0, 0, 0, 1];
+        let b = [0, 0, 0, 1];
+        /** @param {number[]} point @param {number} index */
+        const take = (point, index)=>{
+            const words = project ? 3 : 2;
+            guest.f32s(list + index * words * 4, words, point);
+            return !project || project(point);
+        };
+        let visible = take(a, 0);
+        const heap = /** @type {NonNullable<LineHost['heap']>} */ (host.heap);
+        const size = (count - 1) * unit;
+        const data = size > 0xffffffff ? 0 : heap.allocate(size);
+        if (!data)
+        {
+            return null;
+        }
+        let written = 0;
+        let used = 0;
+        try
+        {
+            // take and project must not re-enter writeMade or setMade on this shared scratch.
+            writeMade((_, bytes)=>{
+                if (used)
+                {
+                    guest.setBytes(data + written, used === bytes.length
+                        ? bytes : bytes.subarray(0, used));
+                    written += used;
+                }
+            }, 0, size, (bytes, offset)=>{
+                const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+                used = 0;
+                for (let at = 0; at < bytes.length; at += unit)
+                {
+                    const next = take(b, 1 + (offset + at) / unit);
+                    if (visible && next)
+                    {
+                        used += segment(view, used, a, b, color, width);
+                    }
+                    const previous = a;
+                    a = b;
+                    b = previous;
+                    visible = next;
+                }
+            }, unit);
+            return { data, type: thin ? D3DPT_LINELIST : D3DPT_TRIANGLELIST,
+                count: written / unit * (thin ? 1 : 2) };
+        }
+        catch (e){
+            heap.free(data);
+            throw e;
+        }
+    };
+
+    /**
+     * Only the transformed call has to wait for the viewport before packing.
+     * Keep its input in guest memory across that call. The plain call packs
+     * synchronously, so neither path consults changed inputs after a wait.
+     * @param {any} state @param {number} list @param {number} count
+     * @param {number} color @param {any} thread @param {number} [matrix]
+     */
+    const draw = async(state, list, count, color, thread, matrix = 0)=>{
+        const heap = /** @type {NonNullable<LineHost['heap']>} */ (host.heap);
+        const length = count * (matrix ? 12 : 8);
+        if (count)
+        {
+            guest.assertRange?.(list, length, 'read');
+        }
+        const m = matrix ? guest.f32s(matrix, 16, new Array(16)) : null;
+        let held = 0;
+        let viewport = 0;
+        let own = false;
+        let shape = null;
+        try
+        {
+            if (count >= 2 && m)
+            {
+                held = length > 0xffffffff ? 0 : heap.allocate(length);
+                if (!held)
+                {
+                    return E_OUTOFMEMORY;
+                }
+                guest.copy(held, list, length, true);
+            }
+            else if (count >= 2)
+            {
+                shape = geometry(state.width, list, count, color);
+            }
+            await null;
+            if (!state.begun)
+            {
+                own = true;
+                const begun = await start(state, thread);
+                if (begun !== D3D_OK)
+                {
+                    return begun;
+                }
+            }
+            if (state.pattern !== SOLID)
+            {
+                host.divergence?.('ID3DXLine::Draw', 'a stipple pattern: drawn solid');
+            }
+            if (state.glLines && state.width > 1)
+            {
+                host.divergence?.('ID3DXLine::Draw', 'OpenGL-style lines: the width is laid '
+                    + 'across each segment');
+            }
+            if (count < 2)
+            {
+                return D3D_OK;
+            }
+            if (m)
+            {
+                viewport = heap.allocate(24);
+                if (!viewport)
+                {
+                    return E_OUTOFMEMORY;
+                }
+                const status = await method(thread, state.device, DEVICE.GetViewport, [viewport]);
+                if (status !== D3D_OK)
+                {
+                    return status;
+                }
+                const x0 = guest.u32(viewport);
+                const y0 = guest.u32(viewport + 4);
+                const width = guest.u32(viewport + 8);
+                const height = guest.u32(viewport + 12);
+                const minZ = guest.f32(viewport + 16);
+                const maxZ = guest.f32(viewport + 20);
+                heap.free(viewport);
+                viewport = 0;
+                shape = geometry(state.width, held, count, color, point=>{
+                    const [x, y, z] = point;
+                    const w = x * m[3] + y * m[7] + z * m[11] + m[15];
+                    if (!(w > 0))
+                    {
+                        return false;
+                    }
+                    const u = x * m[0] + y * m[4] + z * m[8] + m[12];
+                    const v = x * m[1] + y * m[5] + z * m[9] + m[13];
+                    const depth = x * m[2] + y * m[6] + z * m[10] + m[14];
+                    point[0] = x0 + (u / w + 1) * width / 2;
+                    point[1] = y0 + (1 - v / w) * height / 2;
+                    point[2] = minZ + depth / w * (maxZ - minZ);
+                    point[3] = 1 / w;
+                    return true;
+                });
+                heap.free(held);
+                held = 0;
+            }
+            if (!shape)
+            {
+                return E_OUTOFMEMORY;
+            }
+            return shape.count ? await method(thread, state.device, DEVICE.DrawPrimitiveUP,
+                [shape.type, shape.count, shape.data, STRIDE]) : D3D_OK;
+        }
+        catch (e){
+            if (own)
+            {
+                own = false;
+                return failed(state, thread, e);
+            }
+            throw e;
+        }
+        finally
+        {
+            if (viewport)
+            {
+                heap.free(viewport);
+            }
+            if (held)
+            {
+                heap.free(held);
+            }
+            if (shape)
+            {
+                heap.free(shape.data);
+            }
+            if (own)
+            {
+                await finish(state, thread);
+            }
+        }
     };
 
     /** Lines by the interface pointer a program holds. @type {Map<number, any>} */
@@ -297,7 +466,8 @@ export function createLines(host){
                         return D3DERR_INVALIDCALL;
                     }
                     state.begun = true;
-                    return start(state, host.currentThread?.());
+                    const thread = host.currentThread?.();
+                    return begin(state, thread);
                 } },
             { sig: 'HRESULT Draw(CONST D3DXVECTOR2 *pVertexList, DWORD dwVertexListCount, '
                   + 'D3DCOLOR)',
@@ -306,11 +476,7 @@ export function createLines(host){
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                const flat = floats(list, (count >>> 0) * 2);
-                const points = Array.from({ length: count >>> 0 }, (_, i)=>
-                    [flat[i * 2], flat[i * 2 + 1], 0, 1]);
-                return draw(object.state, async()=>points, color,
-                    host.currentThread?.());
+                return draw(object.state, list, count >>> 0, color, host.currentThread?.());
             } },
             { sig: 'HRESULT DrawTransform(CONST D3DXVECTOR3 *pVertexList, '
                   + 'DWORD dwVertexListCount, CONST D3DXMATRIX *pTransform, D3DCOLOR Color)',
@@ -319,32 +485,7 @@ export function createLines(host){
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                const flat = floats(list, (count >>> 0) * 3);
-                const m = floats(at, 16);
-                const state = object.state;
-                const thread = host.currentThread?.();
-                const pointsOf = async()=>{
-                    const heap = /** @type {NonNullable<LineHost['heap']>} */ (host.heap);
-                    const viewport = heap.allocate(24);
-                    await method(thread, state.device, DEVICE.GetViewport, [viewport]);
-                    const [x0, y0, width, height] = [0, 4, 8, 12].map(o=>guest.u32(viewport + o));
-                    const [minZ, maxZ] = floats(viewport + 16, 2);
-                    heap.free(viewport);
-                    return Array.from({ length: count >>> 0 }, (_, i)=>{
-                        const [x, y, z] = flat.slice(i * 3, i * 3 + 3);
-                        /** @param {number} c */
-                        const column = c=>x * m[c] + y * m[4 + c] + z * m[8 + c] + m[12 + c];
-                        const w = column(3);
-                        if (!(w > 0))
-                        {
-                            return null;
-                        }
-                        return [x0 + (column(0) / w + 1) * width / 2,
-                            y0 + (1 - column(1) / w) * height / 2,
-                            minZ + column(2) / w * (maxZ - minZ), 1 / w];
-                    });
-                };
-                return draw(state, pointsOf, color, thread);
+                return draw(object.state, list, count >>> 0, color, host.currentThread?.(), at);
             } },
             { sig: 'HRESULT SetPattern(DWORD dwPattern)',
                 name: 'SetPattern', invoke: (object, [pattern])=>{
@@ -354,7 +495,7 @@ export function createLines(host){
             { sig: 'DWORD GetPattern()', name: 'GetPattern', invoke: object=>object.state.pattern },
             { sig: 'HRESULT SetPatternScale(FLOAT fPatternScale)',
                 name: 'SetPatternScale', invoke: (object, [scale])=>{
-                    object.state.patternScale = floatOf(scale);
+                    object.state.patternScale = bitsFloat(scale);
                     return D3D_OK;
                 } },
             /** FLOAT GetPatternScale() */
@@ -362,7 +503,7 @@ export function createLines(host){
             /** A width of zero or less is refused. */
             { sig: 'HRESULT SetWidth(FLOAT fWidth)',
                 name: 'SetWidth', invoke: (object, [bits])=>{
-                    const width = floatOf(bits);
+                    const width = bitsFloat(bits);
                     if (!(width > 0))
                     {
                         return D3DERR_INVALIDCALL;

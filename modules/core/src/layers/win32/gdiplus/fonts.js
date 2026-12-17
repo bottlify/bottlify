@@ -17,6 +17,7 @@
  * NotTrueTypeFont, and by name it is a family not found, as GDI+ answers.
  */
 
+import { guestFields } from '../../../system/port.js';
 import { FACES, FF_MODERN, FF_ROMAN, designCell, faceNamed, fontFamilies }
     from '../gdi32/faces.js';
 import { bitsFloat } from '../../../system/floats.js';
@@ -688,7 +689,7 @@ export function createFontFunctions({ host, handle, isGraphics }){
                 {
                     return InvalidParameter;
                 }
-                const added = fontFamilies(guest.view(memory, length | 0));
+                const added = fontFamilies(guestFields(guest, memory, length | 0));
                 if (added.length === 0)
                 {
                     return 1;

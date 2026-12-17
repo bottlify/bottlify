@@ -22,8 +22,8 @@ import { INSTALLSTATE, machineProperties, normalize } from './session.js';
 import { REG_SZ } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import {
-    ERROR_SUCCESS, actionData, errorMessage, installing, progressed, readText,
-    registryRoot,
+    ERROR_INSTALL_FAILURE, ERROR_SUCCESS, actionData, errorMessage, installing, progressed,
+    readText, registryRoot,
     componentWide, registryPath,
     removing, schedule, writeFile, REGISTRY_TICKS,
 } from './steps.js';
@@ -339,7 +339,7 @@ async function editIniFile(engine, path, section, key, value, action){
         deleteFile(files, path);
         return;
     }
-    writeFile(files, path, encodeAnsi(text));
+    return writeFile(files, path, encodeAnsi(text)) ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
 }
 
 /**
@@ -366,7 +366,11 @@ async function removeIniValues(engine){
     {
         if (removing(engine, String(row[7])))
         {
-            await undo(row, undoIniAction(Number(row[6] ?? 0)));
+            const code = await undo(row, undoIniAction(Number(row[6] ?? 0)));
+            if (code !== ERROR_SUCCESS)
+            {
+                return code;
+            }
         }
     }
     for (const row of session.db.table('RemoveIniFile')?.rows ?? [])
@@ -375,7 +379,11 @@ async function removeIniValues(engine){
         if (installing(engine, String(row[7]))
             && (action === INI_ACTION.REMOVE_LINE || action === INI_ACTION.REMOVE_TAG))
         {
-            await undo(row, action);
+            const code = await undo(row, action);
+            if (code !== ERROR_SUCCESS)
+            {
+                return code;
+            }
         }
     }
     return ERROR_SUCCESS;

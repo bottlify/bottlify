@@ -19,7 +19,7 @@ import {
     SIZE,
     TEXTMETRICA,
 } from './structs.js';
-import { guestOver, heapOver, NO_HEAP, piecesVolume } from '../common/guest.fixture.js';
+import { guestOver, heapGuest, heapOver, NO_HEAP, piecesVolume } from '../common/guest.fixture.js';
 import { withHeldFile } from '../kernel32/vfs.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { testHold } from '../../cache/testing.fixture.js';
@@ -632,6 +632,73 @@ test('a pattern brush names its bitmap and no colour, and outlives the bitmap', 
     assert.equal(fns.CreateBrushIndirect.handler([STRUCT]), 0, 'no bitmap, no pattern');
 });
 
+test('section and packed DIB brushes read rows straight into the one retained pattern', ()=>{
+    for (const packed of [false, true])
+    {
+        for (const height of [2, -2])
+        {
+            const memory = fakeMemory();
+            const handles = fakeHandles();
+            const storage = new Uint8Array(24).fill(0xdd);
+            const pixels = storage.subarray(2, 22);
+            let held = 0;
+            let written = 0;
+            const fns = createGdiFunctions({
+                handles,
+                surfaces: fakeSurfaces(),
+                guest: { ...memory.guest, snapshot(at, count, into){
+                    assert.equal(into?.buffer, storage.buffer);
+                    written += count;
+                    return memory.guest.snapshot(at, count, into);
+                } },
+                hold(name, length){
+                    assert.equal(name, 'gdi pattern');
+                    assert.equal(length, pixels.length);
+                    held++;
+                    return { bytes: pixels, release: ()=>held-- };
+                },
+            }).table;
+            putBitmapInfo(memory, { width: 3, height, bitCount: 24 });
+            const bitmap = packed ? 0
+                : fns.CreateDIBSection.handler([0, STRUCT, 0, BITS_POINTER, 0, 0]);
+            const bits = packed ? STRUCT + BITMAPINFOHEADER.SIZE : memory.u32(BITS_POINTER);
+            memory.bytes.fill(0x11, bits, bits + 12);
+            memory.bytes.fill(0x22, bits + 12, bits + 24);
+            const brush = packed ? fns.CreateDIBPatternBrushPt.handler([STRUCT, 0])
+                : fns.CreatePatternBrush.handler([bitmap]);
+            assert.ok(brush);
+            assert.equal(held, 1);
+            assert.equal(written, 20);
+            memory.bytes.fill(0, bits, bits + 24);
+            assert.equal(handles.entries.get(brush)?.object.attributes.pattern.pixels, pixels);
+            assert.deepEqual([...storage], [0xdd, 0xdd,
+                ...new Array(10).fill(height < 0 ? 0x11 : 0x22),
+                ...new Array(10).fill(height < 0 ? 0x22 : 0x11), 0xdd, 0xdd]);
+            assert.equal(fns.DeleteObject.handler([brush]), 1);
+            assert.equal(held, 0);
+        }
+    }
+});
+
+test('a failed DIB read releases the pattern without publishing a brush', ()=>{
+    const memory = fakeMemory();
+    const handles = fakeHandles();
+    let released = 0;
+    const fns = createGdiFunctions({
+        handles,
+        surfaces: fakeSurfaces(),
+        guest: { ...memory.guest, snapshot(){
+            throw new RangeError('missing row');
+        } },
+        hold: (name, length)=>({ bytes: new Uint8Array(length), release: ()=>released++ }),
+    }).table;
+    putBitmapInfo(memory);
+    const before = handles.entries.size;
+    assert.throws(()=>fns.CreateDIBPatternBrushPt.handler([STRUCT, 0]), /missing row/);
+    assert.equal(released, 1);
+    assert.equal(handles.entries.size, before);
+});
+
 test('a DIB pattern brush over a moveable HGLOBAL reads the DIB where the handle locks to', ()=>{
     // CreateDIBPatternBrush and LOGBRUSH's BS_DIBPATTERN take an HGLOBAL: a
     // moveable one is an entry of kernel32's table, its bytes elsewhere.
@@ -783,6 +850,32 @@ test('a device-dependent bitmap\'s bits are held in the run\'s cache for its lif
         guest: memory.guest, handles: fakeHandles(), surfaces: fakeSurfaces(),
     }).table;
     assert.equal(refused.CreateBitmap.handler([16, 4, 1, 8, 0]), 0, 'no room: no bitmap');
+});
+
+test('a bitmap returns its hold if reading its bits or opening the handle fails', ()=>{
+    const memory = fakeMemory();
+    const handles = fakeHandles();
+    let released = 0;
+    const fns = createGdiFunctions({
+        hold: (name, length)=>({ bytes: new Uint8Array(length), release: ()=>released++ }),
+        guest: memory.guest, handles, surfaces: fakeSurfaces(),
+    }).table;
+    const before = handles.entries.size;
+    const missing = memory.bytes.length - 1;
+    assert.throws(()=>fns.CreateBitmap.handler([16, 4, 1, 8, missing]));
+    assert.equal(released, 1);
+    assert.equal(handles.entries.size, before);
+    putBitmapInfo(memory);
+    assert.throws(()=>fns.CreateDIBitmap.handler([0, STRUCT, 4, BITS_POINTER, missing, 0]));
+    assert.equal(released, 2);
+    assert.equal(handles.entries.size, before);
+    handles.open = ()=>{ throw new Error('handle table full'); };
+    assert.throws(()=>fns.CreateBitmap.handler([16, 4, 1, 8, 0]), /handle table full/);
+    assert.equal(released, 3);
+    handles.open = ()=>0;
+    assert.equal(fns.CreateBitmap.handler([16, 4, 1, 8, 0]), 0);
+    assert.equal(released, 4);
+    assert.equal(handles.entries.size, before);
 });
 
 test('CreateBitmap refuses a side past 0x7ffffff with ERROR_INVALID_PARAMETER', ()=>{
@@ -1930,7 +2023,7 @@ test('a font file a program adds is read, drawn, counted and named', async()=>{
         handles: context.handles,
         surfaces: context.surfaces,
         withHeldFile: (path, use)=>withHeldFile(volume, { heap: room.left ? heap : NO_HEAP,
-            guest: guestOver(fileMemory) }, path, use),
+            guest: heapGuest(fileMemory) }, path, use),
         fullPath: path=>(/[\\:]/.test(path) ? path : `C:\\GAME\\${path}`),
         graphics: { addFont: async(family, bytes)=>{
             assert.equal(bytes.buffer, fileMemory.buffer, 'the engine is handed the heap block');
@@ -2216,6 +2309,32 @@ test('a palette-relative bitmap follows the palette filled in after it was made'
         'the same indices, resolved through the palette as it is now');
 });
 
+test('a palette refreshes only the DIB sections that still exist', ()=>{
+    const { fns, memory, hdc, handles } = withDC();
+    memory.putU32s(STRUCT, [0x00020300, 0x00030201, 0x00060504]);
+    const palette = fns.CreatePalette.handler([STRUCT]);
+    assert.ok(fns.SelectPalette.handler([hdc, palette, 0]));
+    putBitmapInfo(memory, { width: 4, height: 1, bitCount: 1 });
+    memory.putU32s(STRUCT + BITMAPINFOHEADER.SIZE, [0x00010000]);
+    const create = ()=>fns.CreateDIBSection.handler([hdc, STRUCT, 1, BITS_POINTER, 0, 0]);
+    const first = create();
+    const second = create();
+    const dc = fns.CreateCompatibleDC.handler([hdc]);
+    const stock = fns.SelectObject.handler([dc, second]);
+    const held = handles.entries.get(palette)?.object.attributes;
+    assert.equal(held.dependents.length, 2);
+    assert.equal(fns.DeleteObject.handler([first]), 1);
+    assert.equal(fns.DeleteObject.handler([second]), 0, 'selected');
+    assert.equal(held.dependents.length, 1);
+    memory.putU32s(STRUCT, [0x00090807, 0x000c0b0a]);
+    assert.equal(fns.SetPaletteEntries.handler([palette, 0, 2, STRUCT]), 2);
+    assert.equal(fns.GetDIBColorTable.handler([dc, 0, 2, OUT]), 2);
+    assert.deepEqual([memory.u32(OUT), memory.u32(OUT + 4)], [0x00070809, 0x000a0b0c]);
+    assert.equal(fns.SelectObject.handler([dc, stock]), second);
+    assert.equal(fns.DeleteObject.handler([second]), 1);
+    assert.equal(held.dependents.length, 0);
+});
+
 test('every DC of a window is one drawable, and any other DC is its own', ()=>{
     // The pixel format belongs to the window: a program sets it on one DC,
     // releases that DC, and creates its context on the next one.
@@ -2261,6 +2380,25 @@ test('a region is readable and fillable from user32, and nothing else is', ()=>{
     assert.deepEqual(gdi.regionBox(region), { left: 0, top: 0, right: 5, bottom: 6 });
     assert.equal(gdi.regionBox(pen), null);
     assert.equal(gdi.setRegion(pen, { left: 0, top: 0, right: 1, bottom: 1 }), false);
+});
+
+test('point conversion checks the whole input, preserving a high address on each write', ()=>{
+    const base = 2 ** 32;
+    const bytes = new Uint8Array(32);
+    const guest = guestOver(bytes, 8, [], 0, base);
+    const gdi = createGdiFunctions({ hold: testHold, guest, handles: fakeHandles(),
+        surfaces: fakeSurfaces() });
+    const fns = gdi.table;
+    const hdc = fns.GetDC.handler([HWND]);
+    fns.SetViewportOrgEx.handler([hdc, 5, 6, 0]);
+    guest.set32s(base, [1, 2, 3, 4]);
+    guest.snapshot = ()=>assert.fail('point conversion needs no snapshot');
+    assert.equal(fns.LPtoDP.handler([hdc, base, 2]), 1);
+    assert.deepEqual([...new Int32Array(bytes.buffer, 0, 4)], [6, 8, 8, 10]);
+    assert.equal(fns.DPtoLP.handler([hdc, base, 2]), 1);
+    assert.deepEqual([...new Int32Array(bytes.buffer, 0, 4)], [1, 2, 3, 4]);
+    assert.throws(()=>fns.LPtoDP.handler([hdc, base, 5]));
+    assert.deepEqual([...new Int32Array(bytes.buffer, 0, 4)], [1, 2, 3, 4]);
 });
 
 test('LPtoDP and DPtoLP map through the origins and the extents the mode sets', ()=>{
@@ -2868,6 +3006,25 @@ test('GetGlyphIndices maps each character, marking the ones outside the font', (
     assert.equal(fns.GetGlyphIndicesA.handler([hdc, TEXT, 2, INDICES, 0]), 2);
     assert.equal(memory.u32(INDICES + 2) & 0xffff, 0x1f, 'the default character');
     assert.equal(fns.GetGlyphIndicesW.handler([0x7777, TEXT, 1, INDICES, 0]), 0xffffffff);
+});
+
+test('glyph output preserves overlapping input and leaves a short destination untouched', ()=>{
+    const { fns, hdc, memory } = withDC();
+    const g = memory.guest;
+    const at = 0x3000;
+    const length = 32769;
+    g.fill(at, 65, length);
+    g.set8(at + length - 1, 66);
+    assert.equal(fns.GetGlyphIndicesA.handler([hdc, at, length, at + 1, 1]), length);
+    assert.equal(g.u16(at + 1), 65);
+    assert.equal(g.u16(at + 1 + (length - 1) * 2), 66);
+    g.writeWide(at, 'ABCD');
+    assert.equal(fns.GetGlyphIndicesW.handler([hdc, at, 4, at + 2, 1]), 4);
+    assert.equal(g.u16(at + 8), 68);
+    const out = memory.bytes.length - 65536;
+    g.fill(out, 0x55, 65536);
+    assert.throws(()=>fns.GetGlyphIndicesA.handler([hdc, at, length, out, 1]));
+    assert.ok(memory.bytes.subarray(out).every(b=>b === 0x55));
 });
 
 test('the glyph-index width calls read a glyph as the character GetGlyphIndices named', ()=>{

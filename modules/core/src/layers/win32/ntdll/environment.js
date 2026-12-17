@@ -39,15 +39,7 @@ const BLOCK_LIMIT = 0x100000;
  */
 export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
     /** @param {number} address @param {number} units */
-    const readUnits = (address, units)=>{
-        const bytes = guest.view(address, units * 2);
-        let text = '';
-        for (let at = 0; at + 1 < bytes.length; at += 2)
-        {
-            text += String.fromCharCode(bytes[at] | bytes[at + 1] << 8);
-        }
-        return text;
-    };
+    const readUnits = (address, units)=>guest.text(address, true, units * 2, true);
     /** A UNICODE_STRING's text. @param {number} address */
     const counted = address=>readUnits(guest.u32(address + 4), guest.u16(address) >>> 1);
 

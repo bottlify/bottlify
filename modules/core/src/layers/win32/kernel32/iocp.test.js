@@ -649,6 +649,7 @@ test('a port is signalled while a packet waits, and the last thread to wait is w
     const { fns, kernel, main, run } = setup();
     const port = makePort(fns);
     const object = kernel.handles.resolve(port, 'iocp');
+    assert.equal(object.runOwned, true, 'the port owns its event without a guest event slot');
     assert.equal(object.signalled, false);
     fns.PostQueuedCompletionStatus.handler([port, 0, 1, 0]);
     assert.equal(object.signalled, true, 'a wait on the handle is satisfied');

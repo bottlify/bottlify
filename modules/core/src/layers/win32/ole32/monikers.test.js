@@ -813,6 +813,21 @@ test('the exports take the stack Windows gives them', ()=>{
     });
 });
 
+test('bind options move between guest allocations without a host snapshot', async()=>{
+    const t = setup();
+    const context = await t.bindContext();
+    const options = t.heap.allocate(36);
+    t.env.guest.snapshot = ()=>assert.fail('staged bind options');
+    t.put(options, 16);
+    t.put(options + 12, 4321);
+    assert.equal(await t.b(context, 'SetBindOptions', options), S_OK);
+    t.put(options + 12, 0);
+    assert.equal(await t.b(context, 'GetBindOptions', options), S_OK);
+    assert.equal(t.u32(options + 12), 4321);
+    await t.callMethod(context, 2, []);
+    assert.equal(t.refs(context), 0);
+});
+
 test('a bind context holds its options, parameters and bound objects', async()=>{
     const t = setup();
     assert.equal(await t.fn('CreateBindCtx', 0, 0), E_INVALIDARG);

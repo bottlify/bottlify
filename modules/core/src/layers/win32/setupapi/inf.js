@@ -77,22 +77,111 @@ const WIN4_SIGNATURES = new Set(['$chicago$', '$windows nt$', '$windows 95$']);
 const isSpace = c=>c === ' ' || c === '\t' || c === '\r';
 
 /**
- * The INF's text: UTF-16 after a byte-order mark, the ANSI page otherwise, as
- * the paths and names a program passes alongside it are read.
- *
- * @param {Uint8Array} bytes
+ * The INF's text, decoded as the volume presents its ranges. A marker or
+ * UTF-16 code unit can straddle two ranges. For OEM identity the ANSI page
+ * maps each byte to a distinct character, and the marker and an odd final
+ * byte must match too, even though neither belongs to the parsed text.
  */
-export function infText(bytes){
-    if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe)
-    {
-        let text = '';
-        for (let at = 2; at + 1 < bytes.length; at += 2)
-        {
-            text += String.fromCharCode(bytes[at] | (bytes[at + 1] << 8));
-        }
-        return text;
+export class InfReader {
+    text = '';
+    /** @type {boolean | null} */
+    wide = null;
+    low = -1;
+    compared = 0;
+    same = true;
+
+    /** @param {InfReader} [expected] */
+    constructor(expected){
+        this.expected = expected;
     }
-    return decodeAnsi(bytes);
+
+    /** @param {string} part */
+    append(part){
+        if (this.expected)
+        {
+            this.same = this.expected.text.startsWith(part, this.compared);
+            this.compared += part.length;
+        }
+        else
+        {
+            this.text += part;
+        }
+    }
+
+    /** @param {Uint8Array} bytes */
+    push(bytes){
+        if (!this.same || !bytes.length)
+        {
+            return;
+        }
+        let at = 0;
+        if (this.wide === null)
+        {
+            if (this.low < 0 && bytes[0] === 0xff)
+            {
+                this.low = 0xff;
+                at++;
+            }
+            if (at === bytes.length)
+            {
+                return;
+            }
+            this.wide = this.low === 0xff && bytes[at] === 0xfe;
+            if (this.wide)
+            {
+                at++;
+            }
+            else if (this.low >= 0)
+            {
+                this.append('\u00ff');
+            }
+            this.low = -1;
+        }
+        if (!this.wide)
+        {
+            if (this.same)
+            {
+                this.append(decodeAnsi(at ? bytes.subarray(at) : bytes));
+            }
+            return;
+        }
+        let part = '';
+        if (this.low >= 0)
+        {
+            part = String.fromCharCode(this.low | (bytes[at++] << 8));
+        }
+        for (; at + 1 < bytes.length; at += 2)
+        {
+            part += String.fromCharCode(bytes[at] | (bytes[at + 1] << 8));
+        }
+        this.low = at < bytes.length ? bytes[at] : -1;
+        this.append(part);
+    }
+
+    finish(){
+        if (this.wide === null)
+        {
+            this.wide = false;
+            if (this.low >= 0)
+            {
+                this.append('\u00ff');
+                this.low = -1;
+            }
+        }
+        if (this.expected)
+        {
+            this.same = this.same && this.wide === this.expected.wide
+                && this.low === this.expected.low && this.compared === this.expected.text.length;
+        }
+        return this;
+    }
+}
+
+/** @param {Uint8Array} bytes */
+export function infText(bytes){
+    const reader = new InfReader();
+    reader.push(bytes);
+    return reader.finish().text;
 }
 
 /**

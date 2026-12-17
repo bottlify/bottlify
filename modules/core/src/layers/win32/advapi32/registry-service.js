@@ -142,11 +142,12 @@ export function createRegistryService(hive){
         /**
          * @param {number} key @param {string} name @param {number} type @param {Uint8Array} data
          * @param {boolean} [exact]  the bytes as they are (`createHive`'s setValue)
+         * @param {'take'} [ownership]  the caller gives up its private array
          * @returns {import('./registry.js').RegistryValue | null}
          */
-        setValue(key, name, type, data, exact = false){
+        setValue(key, name, type, data, exact = false, ownership){
             const at = keyOf(key);
-            return at ? hive.setValue(at, name, type, data, exact) : null;
+            return at ? hive.setValue(at, name, type, data, exact, ownership) : null;
         },
 
         /**

@@ -16,8 +16,10 @@ function machine(){
     let heap = 0x8000;
     /** @type {number[]} */
     const freed = [];
+    const guest = guestOver(memory);
+    guest.view = guest.snapshot = ()=>assert.fail('staged an id list');
     const fns = createIdListFunctions({
-        guest: guestOver(memory),
+        guest,
         allocate: bytes=>{
             const at = heap;
             heap += bytes + 8;

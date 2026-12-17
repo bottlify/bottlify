@@ -32,8 +32,9 @@ function setup(){
     const file = { path: 'C:\\GAME\\WAR3.EXE' };
     /** @type {{ path: string, modified: number }[]} */
     const stamped = [];
+    const guest = guestOver(bytes);
     const fns = createFileTimeFunctions({
-        guest: guestOver(bytes),
+        guest,
         setLastError: code=>{
             errors.push(code);
         },
@@ -58,7 +59,7 @@ function setup(){
             return true;
         },
     });
-    return { fns, bytes, errors, file, stamped };
+    return { fns, bytes, errors, file, stamped, guest };
 }
 
 test('a time set on a file is the time read back from it', ()=>{
@@ -315,7 +316,9 @@ test('SystemTimeToTzSpecificLocalTime with no zone is this machine\'s, which is 
 });
 
 test('SystemTimeToTzSpecificLocalTime applies a zone\'s bias and its daylight rules', ()=>{
-    const { fns, bytes } = setup();
+    const { fns, bytes, guest } = setup();
+    guest.contiguous = ()=>null;
+    guest.view = ()=>assert.fail('joined a split time zone record');
     const ZONE = 0x600;
     const view = new DataView(bytes.buffer);
     // UTC+1, daylight from the last Sunday of March at 02:00 to the last

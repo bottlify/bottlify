@@ -25,7 +25,7 @@
 
 import { decodeAnsi } from '../kernel32/locale.js';
 import { utf16le, utf8 } from '../../../system/text.js';
-import { NO_ROOM, withFile } from '../kernel32/vfs.js';
+import { NO_ROOM, withFile, writeAndClose } from '../kernel32/vfs.js';
 
 /** The type's low bits: what the action is. */
 const TYPE_DLL = 1;
@@ -450,7 +450,10 @@ async function binaryToFile(engine, key, extension = '.tmp'){
     {
         return null;
     }
-    host.files.write(node, 0, bytes);
-    host.files.close(node);
+    if (!writeAndClose(host.files, node, bytes))
+    {
+        host.files.remove(path);
+        return null;
+    }
     return path;
 }

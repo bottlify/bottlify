@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { GuestSpan, sourceFields } from '../../../system/byte-source.js';
 import { createInflater, inflateMszipBlock } from '../../media/internal/inflate.js';
 import { createLzxDecoder } from './lzx.js';
 import { decodeAnsi } from '../kernel32/locale.js';
@@ -19,6 +20,8 @@ import { decodeAnsi } from '../kernel32/locale.js';
  * a compression type this build does not have (Quantum).
  */
 
+/** @typedef {import('../../../system/byte-source.js').ByteSource} Bytes */
+const EMPTY = new Uint8Array(0);
 const SIGNATURE = 0x4643534d; // 'MSCF'
 const HEADER_SIZE = 36;
 
@@ -80,34 +83,53 @@ export class CabinetError extends Error {
  * The CFDATA checksum: the block's bytes XORed as little-endian ULONGs, a
  * short tail folded in as the SDK's own routine folds it.
  *
- * @param {Uint8Array} bytes @param {number} seed
+ * @param {Bytes} bytes @param {number} seed
  */
 export function cabinetChecksum(bytes, seed){
-    let sum = seed >>> 0;
-    const whole = bytes.length & ~3;
-    for (let at = 0; at < whole; at += 4)
+    const whole = bytes.length - bytes.length % 4;
+    if (bytes instanceof GuestSpan)
     {
-        sum ^= bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24);
+        return bytes.guest.foldBytes(bytes.address, bytes.length,
+            (sum, offset, chunk)=>checksumPart(sum, offset, chunk, whole, bytes.length), seed);
     }
-    // The remainder is gathered highest byte first, so one byte left lands
-    // in the low eight bits, two in the low sixteen with the first above.
-    let tail = 0;
-    for (let at = whole; at < bytes.length; at++)
+    return checksumPart(seed, 0, bytes, whole, bytes.length);
+}
+
+/**
+ * Word positions are relative to the block, not the physical page. Only
+ * the final one to three bytes use the format's reversed byte order.
+ * @param {number} sum @param {number} offset @param {Uint8Array} chunk
+ * @param {number} whole @param {number} length
+ */
+function checksumPart(sum, offset, chunk, whole, length){
+    let at = 0;
+    for (; at < chunk.length && ((offset + at) & 3); at++)
     {
-        tail = (tail << 8) | bytes[at];
+        const pos = offset + at;
+        sum ^= chunk[at] << ((pos < whole ? pos & 3 : length - 1 - pos) * 8);
     }
-    return (sum ^ tail) >>> 0;
+    for (; at + 4 <= chunk.length; at += 4)
+    {
+        sum ^= chunk[at] | (chunk[at + 1] << 8) | (chunk[at + 2] << 16) | (chunk[at + 3] << 24);
+    }
+    for (; at < chunk.length; at++)
+    {
+        const pos = offset + at;
+        sum ^= chunk[at] << ((pos < whole ? pos & 3 : length - 1 - pos) * 8);
+    }
+    return sum >>> 0;
 }
 
 /**
  * A name, in the ANSI page a cabinet keeps its names in, which is also the
  * page the names an INF and a program pass beside it are read in.
  *
- * @param {Uint8Array} bytes @param {number} at
+ * @param {Bytes} bytes @param {import('../../../system/port.js').GuestFields} view
+ * @param {number} at
  */
-const cString = (bytes, at)=>{
+const cString = (bytes, view, at)=>{
     let end = at;
-    while (end < bytes.length && bytes[end] !== 0)
+    while (end < bytes.length && view.getUint8(end) !== 0)
     {
         end++;
     }
@@ -115,29 +137,34 @@ const cString = (bytes, at)=>{
     {
         throw new CabinetError('a name runs off the end of the cabinet', 'format');
     }
-    return { text: decodeAnsi(bytes.subarray(at, end)), next: end + 1 };
+    const text = bytes instanceof GuestSpan
+        ? bytes.guest.foldBytes(bytes.address + at, end - at,
+            (name, _, part)=>name + decodeAnsi(part), '')
+        : decodeAnsi(bytes.subarray(at, end));
+    return { text, next: end + 1 };
 };
 
 /**
  * Reads a cabinet's directory: header, folders, files.
  *
- * @param {Uint8Array} bytes
+ * @param {Bytes} bytes
+ * @param {boolean} [directoryOnly] Callback windows expire on the next read.
  * @returns {Cabinet}
  */
-export function readCabinet(bytes){
+export function readCabinet(bytes, directoryOnly = bytes instanceof GuestSpan){
     if (bytes.length < HEADER_SIZE)
     {
         throw new CabinetError('too short for a cabinet header', 'format');
     }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const view = sourceFields(bytes);
     if (view.getUint32(0, true) !== SIGNATURE)
     {
         throw new CabinetError('no MSCF signature', 'format');
     }
     const size = view.getUint32(8, true);
     const filesAt = view.getUint32(16, true);
-    const versionMinor = bytes[24];
-    const versionMajor = bytes[25];
+    const versionMinor = view.getUint8(24);
+    const versionMajor = view.getUint8(25);
     if (versionMajor !== 1 || versionMinor !== 3)
     {
         throw new CabinetError(`cabinet version ${versionMajor}.${versionMinor}`, 'unsupported');
@@ -146,16 +173,28 @@ export function readCabinet(bytes){
     const fileCount = view.getUint16(28, true);
     const flags = view.getUint16(30, true);
     let at = HEADER_SIZE;
-    let reserve = new Uint8Array(0);
+    const kept = directoryOnly || bytes instanceof GuestSpan ? EMPTY : bytes;
+    let reserve = EMPTY;
     let folderReserve = 0;
     let dataReserve = 0;
     if (flags & cfhdrRESERVE_PRESENT)
     {
+        if (at + 4 > bytes.length)
+        {
+            throw new CabinetError('a reserve header runs off the end', 'format');
+        }
         const headerReserve = view.getUint16(at, true);
-        folderReserve = bytes[at + 2];
-        dataReserve = bytes[at + 3];
+        folderReserve = view.getUint8(at + 2);
+        dataReserve = view.getUint8(at + 3);
         at += 4;
-        reserve = bytes.slice(at, at + headerReserve);
+        if (at + headerReserve > bytes.length)
+        {
+            throw new CabinetError('the header reserve runs off the end', 'format');
+        }
+        if (kept !== EMPTY)
+        {
+            reserve = kept.slice(at, at + headerReserve);
+        }
         at += headerReserve;
     }
     /** @type {string | null} */
@@ -166,15 +205,15 @@ export function readCabinet(bytes){
     let nextDisk = null;
     if (flags & cfhdrPREV_CABINET)
     {
-        const cabinet = cString(bytes, at);
+        const cabinet = cString(bytes, view, at);
         previous = cabinet.text;
-        at = cString(bytes, cabinet.next).next;
+        at = cString(bytes, view, cabinet.next).next;
     }
     if (flags & cfhdrNEXT_CABINET)
     {
-        const cabinet = cString(bytes, at);
+        const cabinet = cString(bytes, view, at);
         next = cabinet.text;
-        const disk = cString(bytes, cabinet.next);
+        const disk = cString(bytes, view, cabinet.next);
         nextDisk = disk.text;
         at = disk.next;
     }
@@ -202,7 +241,7 @@ export function readCabinet(bytes){
         {
             throw new CabinetError('the file table runs off the end', 'format');
         }
-        const name = cString(bytes, at + 16);
+        const name = cString(bytes, view, at + 16);
         files.push({
             size: view.getUint32(at, true),
             offset: view.getUint32(at + 4, true),
@@ -216,7 +255,7 @@ export function readCabinet(bytes){
     }
     return {
         size, setId: view.getUint16(32, true), index: view.getUint16(34, true), flags,
-        reserve, folderReserve, dataReserve, previous, next, nextDisk, folders, files, bytes,
+        reserve, folderReserve, dataReserve, previous, next, nextDisk, folders, files, bytes: kept,
     };
 }
 
@@ -241,10 +280,7 @@ export function createFolderDecoder(compression){
     if (method === COMPRESSION.NONE)
     {
         return (block, size)=>{
-            if (block.length !== size)
-            {
-                throw new CabinetError('a stored block whose sizes differ', 'corrupt');
-            }
+            checkStoredSize(block.length, size);
             return block;
         };
     }
@@ -261,24 +297,42 @@ export function createFolderDecoder(compression){
     throw new CabinetError(`compression type ${method}`, 'unsupported');
 }
 
+/** @param {number} packed @param {number} size */
+function checkStoredSize(packed, size){
+    if (packed !== size)
+    {
+        throw new CabinetError('a stored block whose sizes differ', 'corrupt');
+    }
+}
+
 /**
- * One CFDATA block checked and decoded: its checksum, when it has one, is
- * over the compressed bytes first and then the header from cbData on.
- *
- * @param {(block: Uint8Array, size: number) => Uint8Array} decode
- * @param {Uint8Array} header  The block's header from cbData through its reserve.
- * @param {Uint8Array} block @param {number} checksum @param {number} size
- * @param {number} index  For the error.
+ * CFDATA covers the payload first, then the header from cbData on.
+ * @param {Bytes} header @param {Bytes} block @param {number} checksum
+ * @param {number} size @param {number} index @param {boolean} [stored]
  */
-export function decodeBlock(decode, header, block, checksum, size, index){
+export function checkBlock(header, block, checksum, size, index, stored = false){
     if (size === 0)
     {
         throw new CabinetError('a data block continued into the next cabinet', 'unsupported');
     }
     if (checksum !== 0 && cabinetChecksum(header, cabinetChecksum(block, 0)) !== checksum)
     {
-        throw new CabinetError(`data block ${index} fails its checksum`, 'corrupt');
+        throw new CabinetError('data block ' + index + ' fails its checksum', 'corrupt');
     }
+    if (stored)
+    {
+        checkStoredSize(block.length, size);
+    }
+}
+
+/**
+ * @param {(block: Uint8Array, size: number) => Uint8Array} decode
+ * @param {Bytes} header  The header from cbData through its reserve.
+ * @param {Uint8Array} block @param {number} checksum @param {number} size
+ * @param {number} index  For the error.
+ */
+export function decodeBlock(decode, header, block, checksum, size, index){
+    checkBlock(header, block, checksum, size, index);
     try
     {
         return decode(block, size);

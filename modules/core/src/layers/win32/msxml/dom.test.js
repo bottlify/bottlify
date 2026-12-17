@@ -15,9 +15,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import { createComRegistry } from '../ole32/objects.js';
 import { DOCUMENT_CLASSES, IID, registerMsxmlClasses } from './dom.js';
-import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
+import { guestOver, heapGuest, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { withFile as volumeFile } from '../kernel32/vfs.js';
 
 const DOCUMENT30 = '{F5078F32-C551-11D3-89B9-0000F81FE221}';
@@ -216,15 +217,15 @@ test('load reads a file past a mebibyte into the program heap and parses it ther
         readInto: readIntoPieces(()=>file),
     };
     const h = harness({ withFile: (path, use)=>volumeFile(volume, { heap,
-        guest: guestOver(memory) }, path, use) });
+        guest: heapGuest(memory) }, path, use) });
     let allocated = 0;
     const { allocate } = heap;
     heap.allocate = bytes=>(allocated = allocate(bytes));
     const ok = h.out();
     assert.equal(await h.call(h.document, 'load', VT_BSTR, 0, h.bstr('C:\\large.xml'), 0, ok), 0);
     assert.equal(h.view.getInt16(ok, true), -1, 'VARIANT_TRUE');
-    assert.deepEqual(memory.subarray(allocated, allocated + file.length), file,
-        'the file was read into a block of the heap');
+    assert.ok(isDeepStrictEqual(memory.subarray(allocated, allocated + file.length),
+        file), 'the file was read into a block of the heap');
     assert.equal(heap.live.size, 0, 'and let go once parsed');
     heap.allocate = ()=>0;
     assert.equal(await h.call(h.document, 'load', VT_BSTR, 0, h.bstr('C:\\large.xml'), 0, ok),

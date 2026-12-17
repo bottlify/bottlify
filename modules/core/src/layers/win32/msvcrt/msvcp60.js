@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 /**
  * MSVCP60.DLL, Visual C++ 6's standard C++ library, which Windows itself
  * carries from 2000 on, so no setup installs it: `std::basic_string` of char
@@ -303,13 +304,13 @@ export function createMsvcp60Functions(crt, host){
                 guest.fill(at, low, elements.length);
                 return;
             }
-            guest.setMade(at, elements.length, chunk=>{
+            writeRecords(guest, at, elements.length, chunk=>{
                 for (let i = 0; i < chunk.length; i += 2)
                 {
                     chunk[i] = low;
                     chunk[i + 1] = high;
                 }
-            });
+            }, 2);
         };
         /** @param {number} at */
         const lengthAt = at=>{

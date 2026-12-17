@@ -269,13 +269,7 @@ export function createProcessFunctions(host){
         {
             return '';
         }
-        const units = guest.view((base + buffer) >>> 0, length & ~1);
-        let text = '';
-        for (let at = 0; at + 1 < units.length; at += 2)
-        {
-            text += String.fromCharCode(units[at] | units[at + 1] << 8);
-        }
-        return text;
+        return guest.text((base + buffer) >>> 0, true, length, true);
     };
 
     /** A terminated wide copy in the process heap, or 0. @param {string} text */
@@ -1121,12 +1115,7 @@ export function createProcessFunctions(host){
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const units = guest.view(imageName.value, imageName.size & ~1);
-                let image = '';
-                for (let at = 0; at + 1 < units.length; at += 2)
-                {
-                    image += String.fromCharCode(units[at] | units[at + 1] << 8);
-                }
+                const image = guest.text(imageName.value, true, imageName.size, true);
                 const made = spawn(image, wholeAddress(parameters),
                     ((processFlags >>> 0) & PROCESS_CREATE_FLAGS_INHERIT_HANDLES) !== 0);
                 /** @param {Spawned} child */

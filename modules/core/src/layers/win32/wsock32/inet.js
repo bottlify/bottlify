@@ -11,6 +11,19 @@
  * dotted IPv4 tail -- written back in RFC 5952's canonical one.
  */
 
+import { byteAt } from '../kernel32/byte-input.js';
+
+/** @typedef {import('../kernel32/byte-input.js').ByteInput} AddressBytes */
+
+/** @param {AddressBytes} bytes @param {number} [at] */
+export function formatIpv4Text(bytes, at = 0){
+    return `${byteAt(bytes, at)}.${byteAt(bytes, at + 1)}.${byteAt(bytes, at + 2)}.`
+        + byteAt(bytes, at + 3);
+}
+
+/** @param {AddressBytes} bytes @param {number} index */
+const groupAt = (bytes, index)=>byteAt(bytes, index * 2) << 8 | byteAt(bytes, index * 2 + 1);
+
 /**
  * The four bytes of a dotted-decimal address, or null.
  *
@@ -100,35 +113,40 @@ export function parseIpv6Text(text){
  * the longest run of two or more zero groups (the first of equal ones) as
  * `::`, and an IPv4-mapped address's last 32 bits dotted.
  *
- * @param {Uint8Array} bytes
+ * @param {AddressBytes} bytes
  */
 export function formatIpv6Text(bytes){
-    const groups = Array.from({ length: 8 },
-        (_, index)=>bytes[index * 2] << 8 | bytes[index * 2 + 1]);
-    const mapped = groups.slice(0, 5).every(group=>group === 0) && groups[5] === 0xffff;
-    const shown = mapped ? groups.slice(0, 6) : groups;
     let best = -1;
     let bestLength = 1;
-    for (let at = 0; at < shown.length;)
+    let run = 0;
+    for (let at = 0; at < 8; at++)
     {
-        let end = at;
-        while (end < shown.length && shown[end] === 0)
+        const group = groupAt(bytes, at);
+        if (at === 5 && run === 5 && group === 0xffff)
         {
-            end++;
+            return `::ffff:${formatIpv4Text(bytes, 12)}`;
         }
-        if (end - at > bestLength)
+        run = group === 0 ? run + 1 : 0;
+        if (run > bestLength)
         {
-            best = at;
-            bestLength = end - at;
+            best = at + 1 - run;
+            bestLength = run;
         }
-        at = end === at ? at + 1 : end;
     }
-    const hex = (/** @type {number[]} */ list)=>list.map(group=>group.toString(16)).join(':');
-    let text = best < 0 ? hex(shown)
-        : `${hex(shown.slice(0, best))}::${hex(shown.slice(best + bestLength))}`;
-    if (mapped)
+    let text = '';
+    for (let at = 0; at < 8;)
     {
-        text += `${text.endsWith(':') ? '' : ':'}${[...bytes.subarray(12)].join('.')}`;
+        if (at === best)
+        {
+            text += '::';
+            at += bestLength;
+            continue;
+        }
+        if (at && !text.endsWith(':'))
+        {
+            text += ':';
+        }
+        text += groupAt(bytes, at++).toString(16);
     }
     return text;
 }

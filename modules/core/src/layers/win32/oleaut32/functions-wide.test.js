@@ -148,3 +148,16 @@ test('a string and a month table handed out through a slot are whole', ()=>{
     assert.equal(m.call('GetAltMonthNames', [0x409, BASE + OUT]), S_OK);
     assert.equal(m.quad(OUT), 0, 'English has none: NULL, all eight bytes');
 });
+
+test('VarRound clears the full wide scalar variant without changing its neighbours', ()=>{
+    const { call, bytes, view } = setup();
+    bytes.fill(0xa5, VARIANT - 1, VARIANT + 25);
+    view.setUint16(VARIANT, VT_I4, true);
+    view.setBigUint64(VARIANT + 8, 37n, true);
+    assert.equal(call('VarRound', [BASE + VARIANT, 0, BASE + VARIANT]), S_OK);
+    assert.equal(view.getBigUint64(VARIANT, true), BigInt(VT_I4));
+    assert.equal(view.getBigUint64(VARIANT + 8, true), 37n);
+    assert.equal(view.getBigUint64(VARIANT + 16, true), 0n);
+    assert.equal(bytes[VARIANT - 1], 0xa5);
+    assert.equal(bytes[VARIANT + 24], 0xa5);
+});

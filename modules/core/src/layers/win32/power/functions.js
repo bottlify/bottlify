@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { guestBytesEqual } from '../../../system/port.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
 
@@ -178,9 +179,8 @@ export function createPowrprofFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const named = guest.view(scheme, 16);
-                if (subgroup !== 0 || setting !== 0
-                    || !named.every((byte, at)=>byte === BALANCED[at]))
+                const balanced = guestBytesEqual(guest.foldBytes, scheme, BALANCED);
+                if (subgroup !== 0 || setting !== 0 || !balanced)
                 {
                     return ERROR_FILE_NOT_FOUND;
                 }
@@ -243,8 +243,7 @@ export function createPowrprofFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const asked = guest.view(scheme, 16);
-                return asked.every((byte, at)=>byte === BALANCED[at]) ? ERROR_SUCCESS
+                return guestBytesEqual(guest.foldBytes, scheme, BALANCED) ? ERROR_SUCCESS
                     : ERROR_FILE_NOT_FOUND;
             },
         },

@@ -52,6 +52,7 @@ export const DEFAULT_LOAD = Object.freeze({ width: D3DX10_DEFAULT, height: D3DX1
     format: D3DX10_DEFAULT, filter: D3DX10_DEFAULT, mipFilter: D3DX10_DEFAULT });
 
 /**
+ * @template [T=Uint8Array]
  * @typedef {Object} Plan
  * @property {number} dimension  D3D10_RESOURCE_DIMENSION: 2, 3 or 4
  * @property {number} width
@@ -64,7 +65,7 @@ export const DEFAULT_LOAD = Object.freeze({ width: D3DX10_DEFAULT, height: D3DX1
  * @property {number} bind
  * @property {number} cpu
  * @property {number} misc
- * @property {{ data: Uint8Array, pitch: number, slice: number }[]} subresources
+ * @property {{ data: T, length: number, pitch: number, slice: number }[]} subresources
  *     each array slice's levels, largest first
  */
 
@@ -81,7 +82,21 @@ const fileLevel = (image, layer, level)=>{
     if (image.dimension === DIMENSION.TEXTURE3D)
     {
         const slices = /** @type {import('./dds10.js').DxgiLevel[][]} */ (image.volume)[level];
-        const bytes = new Uint8Array(slices.reduce((sum, slice)=>sum + slice.data.length, 0));
+        const first = slices[0];
+        let length = 0;
+        let contiguous = true;
+        for (const { data } of slices)
+        {
+            contiguous &&= data.buffer === first.data.buffer
+                && data.byteOffset === first.data.byteOffset + length;
+            length += data.length;
+        }
+        if (contiguous)
+        {
+            return { width: first.width, height: first.height, depth: slices.length,
+                data: new Uint8Array(first.data.buffer, first.data.byteOffset, length) };
+        }
+        const bytes = new Uint8Array(length);
         let at = 0;
         for (const slice of slices)
         {
@@ -101,9 +116,10 @@ const fileLevel = (image, layer, level)=>{
  * @param {import('./dds10.js').DxgiImage} image
  * @param {LoadInfo} info
  * @param {(detail: string) => void} say  a departure, said
- * @returns {Plan | { hr: number }}
+ * @returns {{ hr: number } | { first: number, loaded: number, filter: number,
+ *     desc: Omit<Plan, 'subresources'> }}
  */
-export function planTexture(image, info, say){
+function textureShape(image, info, say){
     const { dimension } = image;
     if (dimension !== DIMENSION.TEXTURE1D && dimension !== DIMENSION.TEXTURE2D
         && dimension !== DIMENSION.TEXTURE3D)
@@ -168,6 +184,107 @@ export function planTexture(image, info, say){
             mips = loaded;
         }
     }
+    return { first, loaded, filter, desc: {
+        dimension, width, height, depth, mips, arraySize: layers, format,
+        usage: info.usage === D3DX10_DEFAULT ? 0 : info.usage,
+        bind: info.bind === D3DX10_DEFAULT ? BIND_SHADER_RESOURCE : info.bind,
+        cpu: info.cpu === D3DX10_DEFAULT ? 0 : info.cpu,
+        misc: (info.misc === D3DX10_DEFAULT ? 0 : info.misc) | (image.cube ? MISC_TEXTURECUBE : 0),
+    } };
+}
+
+/** @typedef {{ width: number, height: number, bytes: number }} Halve */
+
+/**
+ * Leave unchanged levels at their original guest addresses. Generate
+ * missing byte-channel mips in place from the preceding level.
+ *
+ * @param {import('./dds10.js').DxgiImage} image @param {LoadInfo} info
+ * @param {number} address @param {(detail: string) => void} say
+ * @returns {Plan<number | Halve> | null}
+ */
+export function guestDdsPlan(image, info, address, say){
+    if (image.converted || !image.dataOffset || !image.extent)
+    {
+        return null;
+    }
+    let notice;
+    const shape = textureShape(image, info, message=>{ notice = message; });
+    if ('hr' in shape)
+    {
+        return null;
+    }
+    const { desc, first, filter } = shape;
+    const { width, height, depth, mips, format, arraySize } = desc;
+    if (first !== 0 || width !== image.width || height !== image.height
+        || depth !== (image.depth ?? 1) || format !== image.dxgi
+        || gammaTarget(format, format, filter))
+    {
+        return null;
+    }
+    /** @type {Plan<number | Halve>['subresources']} */
+    const subresources = [];
+    const mipFilter = unasked(info.mipFilter) ? FILTER.LINEAR : info.mipFilter;
+    let offset = image.dataOffset;
+    for (let layer = 0; layer < arraySize; layer++)
+    {
+        for (let level = 0; level < Math.max(mips, image.mipLevels); level++)
+        {
+            const layout = dxgiLayout(format, Math.max(1, width >> level),
+                Math.max(1, height >> level));
+            if (!layout)
+            {
+                return null;
+            }
+            const pitch = layout.rowBytes;
+            const slice = pitch * layout.rows;
+            const length = slice * Math.max(1, depth >> level);
+            if (level < image.mipLevels)
+            {
+                if (level < mips)
+                {
+                    subresources.push({ data: address + offset, length, pitch, slice });
+                }
+                offset += length;
+                continue;
+            }
+            const w = Math.max(1, width >> (level - 1));
+            const h = Math.max(1, height >> (level - 1));
+            if (!canHalve(format, w, h, depth, mipFilter))
+            {
+                return null;
+            }
+            const bytes = pitch / Math.max(1, w >> 1);
+            subresources.push({ data: { width: w, height: h, bytes }, length, pitch, slice });
+        }
+    }
+    if (offset !== image.extent)
+    {
+        return null;
+    }
+    if (notice)
+    {
+        say(notice);
+    }
+    return { ...desc, subresources };
+}
+
+/**
+ * The texture to make of an image, or the HRESULT the program is answered.
+ *
+ * @param {import('./dds10.js').DxgiImage} image
+ * @param {LoadInfo} info
+ * @param {(detail: string) => void} say  a departure, said
+ * @returns {Plan | { hr: number }}
+ */
+export function planTexture(image, info, say){
+    const shape = textureShape(image, info, say);
+    if ('hr' in shape)
+    {
+        return { hr: shape.hr };
+    }
+    const { desc, first, loaded, filter } = shape;
+    const { width, height, depth, format, mips, arraySize: layers } = desc;
     /** @param {number} n @param {number} level */
     const at = (n, level)=>Math.max(1, n >> level);
     /** @type {Plan['subresources']} */
@@ -203,17 +320,18 @@ export function planTexture(image, info, say){
         {
             const { rowBytes, rows } = /** @type {{ rowBytes: number, rows: number }} */ (
                 dxgiLayout(format, level.width, level.height));
-            subresources.push({ data: level.data, pitch: rowBytes, slice: rowBytes * rows });
+            subresources.push({ data: level.data, length: level.data.length,
+                pitch: rowBytes, slice: rowBytes * rows });
         }
     }
-    return {
-        dimension, width, height, depth, mips, arraySize: layers, format,
-        usage: info.usage === D3DX10_DEFAULT ? 0 : info.usage,
-        bind: info.bind === D3DX10_DEFAULT ? BIND_SHADER_RESOURCE : info.bind,
-        cpu: info.cpu === D3DX10_DEFAULT ? 0 : info.cpu,
-        misc: (info.misc === D3DX10_DEFAULT ? 0 : info.misc) | (image.cube ? MISC_TEXTURECUBE : 0),
-        subresources,
-    };
+    return { ...desc, subresources };
+}
+
+/** @param {number} from @param {number} format @param {number} filter */
+function gammaTarget(from, format, filter){
+    const srgbIn = (filter & FILTER.SRGB_IN) !== 0 || isSrgb(from);
+    const srgbOut = (filter & FILTER.SRGB_OUT) !== 0 || isSrgb(format);
+    return srgbIn === srgbOut ? null : srgbIn ? 'linear' : 'srgb';
 }
 
 /**
@@ -228,9 +346,7 @@ export function planTexture(image, info, say){
  * @returns {Uint8Array | null}
  */
 function load(source, from, toWidth, toHeight, toDepth, format, filter){
-    const srgbIn = (filter & FILTER.SRGB_IN) !== 0 || isSrgb(from);
-    const srgbOut = (filter & FILTER.SRGB_OUT) !== 0 || isSrgb(format);
-    const gamma = srgbIn !== srgbOut;
+    const gamma = gammaTarget(from, format, filter);
     const sameSize = source.width === toWidth && source.height === toHeight
         && source.depth === toDepth;
     if (sameSize && from === format && !gamma)
@@ -272,7 +388,7 @@ function load(source, from, toWidth, toHeight, toDepth, format, filter){
         return null;
     }
     let rgba = decodeLevel(from, source.data, source.width, source.height, source.depth);
-    if (gamma && srgbIn)
+    if (gamma === 'linear')
     {
         convertGamma(rgba, true);
     }
@@ -281,11 +397,23 @@ function load(source, from, toWidth, toHeight, toDepth, format, filter){
         rgba = resize(rgba, source.width, source.height, source.depth, toWidth, toHeight, toDepth,
             filter);
     }
-    if (gamma && srgbOut)
+    if (gamma === 'srgb')
     {
         convertGamma(rgba, false);
     }
     return encodeLevel(format, rgba, toWidth, toHeight, toDepth);
+}
+
+/**
+ * @param {number} format @param {number} width @param {number} height
+ * @param {number} depth @param {number} filter
+ */
+function canHalve(format, width, height, depth, filter){
+    const kind = filter & 7;
+    return depth === 1 && (width === 1 || width % 2 === 0)
+        && (height === 1 || height % 2 === 0) && averagesBytes(format)
+        && (kind === FILTER.BOX || kind === FILTER.LINEAR)
+        && !(filter & (FILTER.SRGB_IN | FILTER.SRGB_OUT));
 }
 
 /**
@@ -300,13 +428,9 @@ function load(source, from, toWidth, toHeight, toDepth, format, filter){
  * @returns {Uint8Array}
  */
 function smaller(above, format, width, height, depth, filter){
-    const kind = filter & 7;
-    const halves = depth === 1 && above.depth === 1
-        && width === Math.max(1, above.width >> 1) && height === Math.max(1, above.height >> 1)
-        && (above.width === 1 || above.width % 2 === 0)
-        && (above.height === 1 || above.height % 2 === 0);
-    if (halves && averagesBytes(format) && (kind === FILTER.BOX || kind === FILTER.LINEAR)
-        && !(filter & (FILTER.SRGB_IN | FILTER.SRGB_OUT)))
+    if (depth === 1 && width === Math.max(1, above.width >> 1)
+        && height === Math.max(1, above.height >> 1)
+        && canHalve(format, above.width, above.height, above.depth, filter))
     {
         const { rowBytes } = /** @type {{ rowBytes: number, rows: number }} */ (
             dxgiLayout(format, 1, 1));

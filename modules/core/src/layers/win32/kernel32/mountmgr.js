@@ -34,21 +34,7 @@ const STATUS_INVALID_DEVICE_REQUEST = 0xc0000010;
 const POINT_SIZE = 24;
 const HEADER_SIZE = 8;
 
-/** @param {Uint8Array} a @param {Uint8Array} b @param {boolean} [caseless] */
-const same = (a, b, caseless = false)=>{
-    if (a.length !== b.length)
-    {
-        return false;
-    }
-    if (!caseless)
-    {
-        return a.every((byte, at)=>byte === b[at]);
-    }
-    const text = (/** @type {Uint8Array} */ bytes)=>String.fromCharCode(
-        ...new Uint16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length)))
-        .toUpperCase();
-    return text(a) === text(b);
-};
+/** @typedef {import('../../../system/port.js').GuestFields} Fields */
 
 /**
  * What a control code asks of the mount manager, answered: the status, the
@@ -58,7 +44,7 @@ const same = (a, b, caseless = false)=>{
  *
  * @param {{ link: string, id: Uint8Array, device: string }[]} points
  * @param {number} code
- * @param {Uint8Array | null} input  the input buffer, null for none
+ * @param {Uint8Array | Fields | null} input  the input buffer, null for none
  * @param {number} outLength
  * @returns {{ status: number, information: number, output: Uint8Array | null }}
  */
@@ -68,18 +54,18 @@ export function mountManagerControl(points, code, input, outLength){
         return { status: STATUS_INVALID_DEVICE_REQUEST, information: 0, output: null };
     }
     const refused = { status: STATUS_INVALID_PARAMETER, information: 0, output: null };
-    if (input === null || input.length < POINT_SIZE || outLength < HEADER_SIZE + POINT_SIZE)
+    if (input === null || input.byteLength < POINT_SIZE || outLength < HEADER_SIZE + POINT_SIZE)
     {
         return refused;
     }
-    const view = new DataView(input.buffer, input.byteOffset, input.length);
+    const view = input instanceof Uint8Array
+        ? new DataView(input.buffer, input.byteOffset, input.length) : input;
     /** @param {number} at the field's offset in MOUNTMGR_MOUNT_POINT */
     const field = at=>{
         const offset = view.getUint32(at, true);
         const length = view.getUint16(at + 4, true);
         return length === 0 ? null
-            : offset + length > input.length ? undefined
-                : input.subarray(offset, offset + length);
+            : offset + length > view.byteLength ? undefined : { offset, length };
     };
     const link = field(0);
     const id = field(8);
@@ -88,10 +74,28 @@ export function mountManagerControl(points, code, input, outLength){
     {
         return refused;
     }
-    // Every field the input gives narrows the list; a zeroed input asks for all.
-    const chosen = points.filter(point=>(link === null || same(utf16(point.link), link, true))
-        && (id === null || same(point.id, id))
-        && (device === null || same(utf16(point.device), device, true)));
+    /** @param {{ offset: number, length: number } | null} name */
+    const upper = name=>{
+        if (!name || name.length % 2)
+        {
+            return null;
+        }
+        let text = '';
+        for (let at = 0; at < name.length; at += 2)
+        {
+            text += String.fromCharCode(view.getUint16(name.offset + at, true));
+        }
+        return text.toUpperCase();
+    };
+    const linkName = upper(link);
+    const deviceName = upper(device);
+    // Compare counted UTF-16 fields and the binary id where they lie.
+    const chosen = points.filter(point=>(!link || point.link.length * 2 === link.length
+        && point.link.toUpperCase() === linkName)
+        && (!id || point.id.length === id.length
+            && point.id.every((byte, at)=>byte === view.getUint8(id.offset + at)))
+        && (!device || point.device.length * 2 === device.length
+            && point.device.toUpperCase() === deviceName));
     if (chosen.length === 0)
     {
         return { status: STATUS_OBJECT_NAME_NOT_FOUND, information: 0, output: null };

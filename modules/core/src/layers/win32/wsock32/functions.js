@@ -47,12 +47,13 @@ import {
 import {
     SOCKADDR_IN_SIZE, formatAddress, parseAddress, readSockaddr, swap16, swap32, writeSockaddr,
 } from './sockaddr.js';
-import { formatIpv6Text, parseIpv4Text, parseIpv6Text } from './inet.js';
+import { formatIpv4Text, formatIpv6Text, parseIpv4Text, parseIpv6Text } from './inet.js';
+import { guestInput } from '../kernel32/byte-input.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { createRefusals } from '../common/refusal.js';
-import { bufferPort } from '../../../system/port.js';
+import { bufferPort, guestBytesEqual, verifyGuestRange, writeRange } from '../../../system/port.js';
 import { struct } from '../../../system/layout.js';
-import { formatGuid } from '../../../system/guid.js';
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { utf16z } from '../common/utf16.js';
 import { readToEnd } from '../common/stream-read.js';
 import { signed } from '../../../system/signature.js';
@@ -83,6 +84,8 @@ const SERVENT = {
 };
 /** WSABUF. */
 const WSABUF = struct([['len', 'u32'], ['buf', 'ptr']]);
+/** One of the head and tail descriptors in TRANSMIT_FILE_BUFFERS. */
+const TRANSMIT_BUFFER = struct([['buf', 'ptr'], ['len', 'u32']]);
 /** fd_set: a count, then that many handles (FD_SETSIZE room). */
 const FD_SET = struct([['fd_count', 'u32'], ['fd_array', 'ptr', 64]]);
 
@@ -147,6 +150,120 @@ const TF_REUSE_SOCKET = 0x02;
 const TRANSMIT_CHUNK = 0x10000;
 
 /**
+ * A frame goes directly into the packet owned by the queue.
+ * @param {Uint8Array} out @param {number} offset @param {Uint8Array} bytes
+ */
+function putFrame(out, offset, bytes){
+    writeRange(out, offset, bytes);
+    return out;
+}
+
+/** @typedef {{pointer: number, length: number}} BufferRef */
+
+/**
+ * A single buffer or a vector captured by address. Only TransmitFile has
+ * storage the caller must keep valid until the send completes. For ordinary
+ * sends the unsent tail must leave the caller's memory before a wait.
+ */
+class GuestSend {
+    /**
+     * @param {import('../common/guest.js').Guest} guest
+     * @param {number | BufferRef[]} source
+     * @param {number} [length] @param {boolean} [retained]
+     */
+    constructor(guest, source, length = 0, retained = false){
+        this.guest = guest;
+        this.source = source;
+        this.retained = retained;
+        this.length = length;
+        if (typeof source === 'number')
+        {
+            if (length)
+            {
+                verifyGuestRange(guest, source, length);
+            }
+            return;
+        }
+        for (const block of source)
+        {
+            if (block.length)
+            {
+                verifyGuestRange(guest, block.pointer, block.length);
+                this.length += block.length;
+            }
+        }
+    }
+
+    /** @param {number} offset */
+    streamLength(offset){
+        if (!this.retained || typeof this.source === 'number')
+        {
+            return this.length - offset;
+        }
+        for (const block of this.source)
+        {
+            if (offset < block.length)
+            {
+                return Math.min(block.length - offset, TRANSMIT_CHUNK);
+            }
+            offset -= block.length;
+        }
+        return 0;
+    }
+
+    /** @param {number} offset @param {Uint8Array} out */
+    readInto(offset, out){
+        if (typeof this.source === 'number')
+        {
+            if (out.length)
+            {
+                this.guest.foldBytes(this.source + offset, out.length, putFrame, out);
+            }
+            return;
+        }
+        let written = 0;
+        for (const block of this.source)
+        {
+            if (offset >= block.length)
+            {
+                offset -= block.length;
+                continue;
+            }
+            const n = Math.min(block.length - offset, out.length - written);
+            this.guest.foldBytes(block.pointer + offset, n, putFrame,
+                out.subarray(written, written + n));
+            written += n;
+            if (written === out.length)
+            {
+                return;
+            }
+            offset = 0;
+        }
+    }
+}
+
+/**
+ * The part of an ordinary send that must survive a wait. Its logical length
+ * stays known even if process teardown returns its placement during the wait.
+ */
+class PendingSend extends ByteRange {
+    /** @param {GuestSend} source @param {number} [offset] */
+    constructor(source, offset = 0){
+        super(source.guest.run);
+        this.length = source.length - offset;
+        try
+        {
+            this.reserve(this.length);
+            source.readInto(offset, this.bytes);
+        }
+        catch (e){
+            this.dispose();
+            throw e;
+        }
+    }
+}
+
+/**
  * @typedef {Object} WinsockHost
  * @property {import('../common/guest.js').Guest} guest  its pointer size is the
  *           width of the hostent, servent, protoent, fd_set and WSABUF it lays and reads
@@ -179,13 +296,6 @@ const TRANSMIT_CHUNK = 0x10000;
  *           for one that finished in its own call when the socket's completion
  *           modes skip those. Its WSAOVERLAPPED and event are written here.
  */
-
-/**
- * A GUID as its text, lower case, from the sixteen bytes a structure holds.
- *
- * @param {Uint8Array} bytes
- */
-const guidText = bytes=>formatGuid(bytes).slice(1, -1).toLowerCase();
 
 const AF_INET6 = 23;
 const WSASERVICE_NOT_FOUND = 10108;
@@ -373,7 +483,7 @@ export function createWinsockFunctions(host){
      * the whole of the async-callback invariant at this boundary.
      *
      * @param {number} pointer @param {number} count
-     * @returns {{ pointer: number, length: number }[]}
+     * @returns {BufferRef[]}
      */
     const readBuffers = (pointer, count)=>{
         const buffers = [];
@@ -392,35 +502,33 @@ export function createWinsockFunctions(host){
         buffers.reduce((sum, buffer)=>sum + buffer.length, 0);
 
     /**
-     * Spreads received bytes across a WSABUF array, in order.
-     *
-     * @param {{ pointer: number, length: number }[]} buffers
-     * @param {Uint8Array} bytes
+     * Carry the WSABUF cursor across queue entries. The socket supplies no
+     * more than the length of the array captured on entry.
+     * @param {BufferRef[]} buffers
+     * @returns {(offset: number, part: Uint8Array) => void}
      */
-    const scatter = (buffers, bytes)=>{
-        let at = 0;
-        for (const buffer of buffers)
-        {
-            if (at >= bytes.length)
+    const scatter = buffers=>{
+        let index = 0;
+        let within = 0;
+        return (offset, part)=>{
+            let at = 0;
+            while (at < part.length)
             {
-                break;
+                const buffer = buffers[index];
+                const count = Math.min(buffer.length - within, part.length - at);
+                if (count)
+                {
+                    guest.setBytes(buffer.pointer + within, part.subarray(at, at + count));
+                    within += count;
+                    at += count;
+                }
+                if (within === buffer.length)
+                {
+                    index++;
+                    within = 0;
+                }
             }
-            const part = bytes.subarray(at, at + buffer.length);
-            guest.setBytes(buffer.pointer, part);
-            at += part.length;
-        }
-    };
-
-    /** Gathers a WSABUF array into one buffer. */
-    const gather = (/** @type {{ pointer: number, length: number }[]} */ buffers)=>{
-        const out = new Uint8Array(totalOf(buffers));
-        let at = 0;
-        for (const buffer of buffers)
-        {
-            guest.snapshot(buffer.pointer, buffer.length, out.subarray(at));
-            at += buffer.length;
-        }
-        return out;
+        };
     };
 
     /**
@@ -433,9 +541,10 @@ export function createWinsockFunctions(host){
      *
      * @param {any} socket
      * @param {() => any} attempt  Returns an outcome, or an error of WSAEWOULDBLOCK.
+     * @param {any} [target]  A pending AcceptEx also ends when its target closes.
      * @returns {Promise<any>}
      */
-    const until = async(socket, attempt)=>{
+    const until = async(socket, attempt, target)=>{
         for (;;)
         {
             const outcome = attempt();
@@ -447,7 +556,8 @@ export function createWinsockFunctions(host){
             {
                 return { error: WSAENOTSOCK };
             }
-            await registry.readableSoon(socket);
+            await (target ? registry.anyReadySoon([socket, target], [], null)
+                : registry.readableSoon(socket));
         }
     };
 
@@ -482,15 +592,11 @@ export function createWinsockFunctions(host){
      * @param {number} lengthPointer @param {any} first
      */
     const receiveInto = (socket, wanted, buffer, name, lengthPointer, first)=>blocking(socket,
-        ()=>registry.receive(socket, wanted), outcome=>{
+        ()=>registry.receive(socket, wanted, guest.setBytes, buffer), outcome=>{
             rearm(socket, 'read');
             if (outcome.error)
             {
                 return fail(outcome.error);
-            }
-            if (outcome.value > 0)
-            {
-                guest.setBytes(buffer, outcome.bytes);
             }
             if (name !== 0 && outcome.from)
             {
@@ -505,37 +611,23 @@ export function createWinsockFunctions(host){
             return outcome.truncated ? fail(WSAEMSGSIZE) : ok(outcome.value);
         }, first);
 
+    /** @typedef {PendingSend | GuestSend} Outgoing */
+
     /**
-     * What a send hands over, taken from `at` on each time the connection takes
-     * some: bytes made here, or the program's where they lie, viewed again at
-     * each try since guest code runs between them. The connection copies what
-     * it takes at once.
-     *
-     * @typedef {{ length: number, from: (at: number) => Uint8Array }} Outgoing
+     * @param {any} socket @param {Outgoing} source @param {number} offset
+     * @param {{ host: number, port: number } | null} [target]
      */
-    /** @param {Uint8Array | Outgoing} what @returns {Outgoing} */
-    const outgoing = what=>(what instanceof Uint8Array
-        ? { length: what.length, from: at=>what.subarray(at) } : what);
-    /**
-     * The program's blocks one after another, each viewed where it lies.
-     *
-     * @param {{ at: number, length: number }[]} blocks @returns {Outgoing}
-     */
-    const outgoingBlocks = blocks=>({
-        length: blocks.reduce((sum, block)=>sum + block.length, 0),
-        from: at=>{
-            let start = 0;
-            for (const block of blocks)
+    const sendPart = (socket, source, offset, target = null)=>{
+        if (source instanceof PendingSend)
+        {
+            if (source.bytes.length !== source.length)
             {
-                if (at < start + block.length)
-                {
-                    return guest.view(block.at + at - start, start + block.length - at);
-                }
-                start += block.length;
+                return { error: WSA_OPERATION_ABORTED };
             }
-            return new Uint8Array(0);
-        },
-    });
+            return registry.send(socket, source.bytes, target, offset);
+        }
+        return registry.send(socket, source, target, offset);
+    };
 
     /**
      * A stream send past its first try, waiting for room until every byte is
@@ -543,42 +635,65 @@ export function createWinsockFunctions(host){
      * gone, as on Windows. An error after some went is the answer, the rest
      * lost with the connection.
      *
-     * @param {any} socket @param {Uint8Array | Outgoing} what @param {number} sent
+     * @param {any} socket @param {Outgoing} bytes @param {number} sent
      * @returns {Promise<any>}
      */
-    const sendRest = async(socket, what, sent)=>{
-        const bytes = outgoing(what);
-        while (sent < bytes.length)
+    const sendRest = async(socket, bytes, sent)=>{
+        const total = bytes.length;
+        const start = sent;
+        let tail;
+        try
         {
-            const outcome = registry.send(socket, bytes.from(sent));
-            if (outcome.error === WSAEWOULDBLOCK)
+            if (bytes instanceof GuestSend && !bytes.retained)
             {
-                if (socket.closed)
+                try
                 {
-                    return { error: WSAENOTSOCK };
+                    tail = new PendingSend(bytes, sent);
                 }
-                await registry.writableSoon(socket);
-                continue;
+                catch (e){
+                    if (roomDenied(e))
+                    {
+                        // Already queued bytes cannot be sent a second time.
+                        return sent ? { value: sent } : { error: WSAENOBUFS };
+                    }
+                    throw e;
+                }
             }
-            if (outcome.error)
+            while (sent < total)
             {
-                return outcome;
+                const outcome = sendPart(socket, tail ?? bytes, tail ? sent - start : sent);
+                if (outcome.error === WSAEWOULDBLOCK)
+                {
+                    if (socket.closed)
+                    {
+                        return { error: WSAENOTSOCK };
+                    }
+                    await registry.writableSoon(socket);
+                    continue;
+                }
+                if (outcome.error)
+                {
+                    return outcome;
+                }
+                sent += outcome.value;
             }
-            sent += outcome.value;
+            return { value: sent };
         }
-        return { value: sent };
+        finally
+        {
+            tail?.dispose();
+        }
     };
 
     /**
      * Every byte sent, now or once the connection has room for them.
      *
-     * @param {any} socket @param {Uint8Array | Outgoing} what
+     * @param {any} socket @param {Outgoing} bytes
      * @param {{ host: number, port: number } | null} target
      * @param {(outcome: any) => any} settle
      */
-    const sendAll = (socket, what, target, settle)=>{
-        const bytes = outgoing(what);
-        const first = registry.send(socket, bytes.from(0), target);
+    const sendAll = (socket, bytes, target, settle)=>{
+        const first = sendPart(socket, bytes, 0, target);
         if (first.error === WSAEWOULDBLOCK)
         {
             return sendRest(socket, bytes, 0).then(settle);
@@ -592,7 +707,7 @@ export function createWinsockFunctions(host){
         let sent = first.value;
         while (sent < bytes.length)
         {
-            const outcome = registry.send(socket, bytes.from(sent));
+            const outcome = sendPart(socket, bytes, sent);
             if (outcome.error === WSAEWOULDBLOCK)
             {
                 return sendRest(socket, bytes, sent).then(settle);
@@ -614,7 +729,7 @@ export function createWinsockFunctions(host){
      * hands over what the connection holds, or says it would block and arms
      * FD_WRITE again; a blocking one waits until all of it went.
      *
-     * @param {any} socket @param {Uint8Array} bytes
+     * @param {any} socket @param {Outgoing} bytes
      * @param {{ host: number, port: number } | null} target
      * @param {(outcome: any) => any} settle
      */
@@ -623,7 +738,7 @@ export function createWinsockFunctions(host){
         {
             return sendAll(socket, bytes, target, settle);
         }
-        const outcome = registry.send(socket, bytes, target);
+        const outcome = sendPart(socket, bytes, 0, target);
         if (outcome.error === WSAEWOULDBLOCK)
         {
             rearm(socket, 'write');
@@ -741,6 +856,10 @@ export function createWinsockFunctions(host){
      * @param {any} socket @param {number} event @param {number} error
      */
     const notify = (socket, event, error)=>{
+        if (registry.disposed)
+        {
+            return;
+        }
         const select = socket.asyncSelect;
         if (select)
         {
@@ -1061,8 +1180,13 @@ export function createWinsockFunctions(host){
      * @param {any} [socket] @param {boolean} [atOnce]  Finished in its own call.
      */
     const complete = (overlapped, event, { error, bytes }, socket = null, atOnce = true)=>{
-        const quiet = (guest.u32(overlapped + WSAOVERLAPPED.hEvent) & 1) !== 0;
         inFlight.delete(overlapped);
+        // Closing one socket still reports cancellation to the living process.
+        if (registry.disposed)
+        {
+            return;
+        }
+        const quiet = (guest.u32(overlapped + WSAOVERLAPPED.hEvent) & 1) !== 0;
         if (error === 0)
         {
             failures.delete(overlapped);
@@ -1133,16 +1257,22 @@ export function createWinsockFunctions(host){
         const taken = readBuffers(call.buffers, call.count >>> 0);
         const overlapped = call.overlapped >>> 0;
         const event = overlapped === 0 ? 0 : eventOf(overlapped);
-        const attempt = ()=>registry.receive(socket, totalOf(taken));
+        const total = totalOf(taken);
+        const put = scatter(taken);
+        const attempt = ()=>registry.receive(socket, total, put);
 
         /** @param {any} outcome @returns {{ error: number, bytes: number }} */
         const deliver = outcome=>{
+            // A datagram may have been taken one turn before its address is due.
+            if (registry.disposed)
+            {
+                return { error: WSA_OPERATION_ABORTED, bytes: 0 };
+            }
             rearm(socket, 'read');
             if (outcome.error)
             {
                 return { error: outcome.error, bytes: 0 };
             }
-            scatter(taken, outcome.bytes);
             if (from !== 0 && outcome.from)
             {
                 writeSockaddr(guest, from, outcome.from);
@@ -1209,9 +1339,8 @@ export function createWinsockFunctions(host){
     };
 
     /**
-     * What WSASend and WSASendTo both are: a send never waits here, so an
-     * overlapped one completes at once, in its WSAOVERLAPPED as well as in the
-     * count it was handed.
+     * WSASend and WSASendTo. An overlapped send completes at once when
+     * the queue takes everything and otherwise keeps only the unsent tail.
      *
      * @param {{ handle: number, buffers: number, count: number, sent: number,
      *     to: number, toLength: number, overlapped: number, routine: number }} call
@@ -1239,7 +1368,7 @@ export function createWinsockFunctions(host){
         }
         const overlapped = call.overlapped >>> 0;
         const event = overlapped === 0 ? 0 : eventOf(overlapped);
-        const bytes = gather(readBuffers(call.buffers, call.count >>> 0));
+        const bytes = new GuestSend(guest, readBuffers(call.buffers, call.count >>> 0));
         /** @param {any} outcome */
         const settle = outcome=>{
             if (outcome.error)
@@ -1262,7 +1391,7 @@ export function createWinsockFunctions(host){
         }
         // Overlapped, the send is queued whole: it completes in its
         // WSAOVERLAPPED once the connection has taken every byte.
-        const first = registry.send(socket, bytes, target);
+        const first = sendPart(socket, bytes, 0, target);
         if (first.error && first.error !== WSAEWOULDBLOCK)
         {
             return fail(first.error);
@@ -1272,8 +1401,10 @@ export function createWinsockFunctions(host){
         {
             return settle(first);
         }
+        // Preserve the tail before writing any overlapping status fields.
+        const pending = sendRest(socket, bytes, sent);
         begin(overlapped);
-        inFlight.set(overlapped, sendRest(socket, bytes, sent).then(outcome=>{
+        inFlight.set(overlapped, pending.then(outcome=>{
             complete(overlapped, event, outcome.error
                 ? { error: outcome.error === WSAENOTSOCK ? WSA_OPERATION_ABORTED : outcome.error,
                     bytes: 0 }
@@ -1640,8 +1771,7 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAENOTSOCK);
                 }
-                // Kept until every byte is sent, which may wait.
-                const bytes = guest.snapshot(buffer, length >>> 0);
+                const bytes = new GuestSend(guest, buffer, length >>> 0);
                 return sendNow(socket, bytes, null, settleSend);
             },
         },
@@ -1659,7 +1789,7 @@ export function createWinsockFunctions(host){
                 // A game polls its socket in the loop that waits for a frame:
                 // nothing there on a socket that does not block is answered
                 // before anything is made to wait with.
-                const first = registry.receive(socket, wanted);
+                const first = registry.receive(socket, wanted, guest.setBytes, buffer);
                 if (first.error === WSAEWOULDBLOCK && socket.nonBlocking)
                 {
                     return fail(WSAEWOULDBLOCK);
@@ -1682,8 +1812,7 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEFAULT);
                 }
-                // Kept until every byte is sent, which may wait.
-                const bytes = guest.snapshot(buffer, length >>> 0);
+                const bytes = new GuestSend(guest, buffer, length >>> 0);
                 return sendNow(socket, bytes, target, settleSend);
             },
         },
@@ -1701,7 +1830,7 @@ export function createWinsockFunctions(host){
                 // A game polls its socket in the loop that waits for a frame:
                 // nothing there on a socket that does not block is answered
                 // before anything is made to wait with.
-                const first = registry.receive(socket, wanted);
+                const first = registry.receive(socket, wanted, guest.setBytes, buffer);
                 if (first.error === WSAEWOULDBLOCK && socket.nonBlocking)
                 {
                     return fail(WSAEWOULDBLOCK);
@@ -1858,7 +1987,7 @@ export function createWinsockFunctions(host){
                     }
                     const name = EXTENSION_GUIDS[
                         /** @type {keyof typeof EXTENSION_GUIDS} */ (
-                            guidText(guest.view(input, 16)))];
+                            guest.guid(input).slice(1, -1).toLowerCase())];
                     if (!name)
                     {
                         return fail(WSAEINVAL);
@@ -2479,6 +2608,10 @@ export function createWinsockFunctions(host){
                 }
                 const at = overlapped;
                 const report = ()=>{
+                    if (registry.disposed)
+                    {
+                        return 0;
+                    }
                     const status = guest.u32(at + WSAOVERLAPPED.Internal);
                     guest.set32(transferred, guest.u32(at + WSAOVERLAPPED.InternalHigh));
                     if (flags !== 0)
@@ -2714,8 +2847,8 @@ export function createWinsockFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER, 0);
                 }
-                const bytes = guest.view(address, family === AF_INET ? 4 : 16);
-                const text = family === AF_INET ? [...bytes].join('.') : formatIpv6Text(bytes);
+                const bytes = guestInput(guest, address, family === AF_INET ? 4 : 16);
+                const text = family === AF_INET ? formatIpv4Text(bytes) : formatIpv6Text(bytes);
                 if ((size >>> 0) < text.length + 1)
                 {
                     return fail(ERROR_INVALID_PARAMETER, 0);
@@ -2806,8 +2939,7 @@ export function createWinsockFunctions(host){
                 {
                     return refuseWith(WSAEFAULT);
                 }
-                const id = guest.view(guid, 16);
-                if (!id.every((byte, index)=>byte === MSAFD_TCPIP[index]))
+                if (!guestBytesEqual(guest.foldBytes, guid, MSAFD_TCPIP))
                 {
                     return refuseWith(WSAEINVAL);
                 }
@@ -3142,8 +3274,7 @@ export function createWinsockFunctions(host){
          * The head, the file from where its position stands -- all of it, or
          * the count asked for -- and the tail, sent as one; read through
          * ReadFile, so a file is whatever kernel32 opened. TF_DISCONNECT shuts
-         * the connection down after. An overlapped call completes at once,
-         * as every send here does.
+         * the connection down after. Completion follows the last write.
          */
         TransmitFile: signed(
             'BOOL TransmitFile(SOCKET hSocket, HANDLE hFile, '
@@ -3164,10 +3295,12 @@ export function createWinsockFunctions(host){
                     }
                     // Where the program put the head and the tail: TRANSMIT_FILE_BUFFERS
                     // stay as they are until the call completes.
-                    /** @param {number} at @returns {import('../common/stream-read.js').StreamBlock} */
-                    const given = at=>({ at: guest.u32(at), length: guest.u32(at + 4) });
+                    const descriptor = TRANSMIT_BUFFER.at(POINTER);
+                    /** @param {number} at */
+                    const given = at=>({ pointer: guest.ptr(at + descriptor.buf),
+                        length: guest.u32(at + descriptor.len) });
                     const head = buffers ? given(buffers) : null;
-                    const tail = buffers ? given(buffers + 8) : null;
+                    const tail = buffers ? given(buffers + descriptor.SIZE) : null;
                     const event = !overlapped ? 0 : eventOf(overlapped);
                     const wanted = total >>> 0;
                     const count = !file ? 0 : host.heap.allocate(4);
@@ -3195,16 +3328,31 @@ export function createWinsockFunctions(host){
                         }
                         // Sent from where each part lies; the file's block is kept
                         // until the send is done with it.
-                        const parts = [head, block, tail].filter(/** @returns {part is
-                            import('../common/stream-read.js').StreamBlock} */ part=>part !== null
-                            && part.at !== 0 && part.length > 0);
-                        return sendAll(socket, outgoingBlocks(parts), null, outcome=>{
+                        const body = block && { pointer: block.at, length: block.length };
+                        const parts = [head, body, tail].filter(/** @returns {part is BufferRef} */
+                            part=>part !== null && part.pointer !== 0 && part.length > 0);
+                        const release = ()=>{
                             if (block)
                             {
                                 heap.free(block.at);
                             }
-                            return settleTransmit(outcome);
-                        });
+                        };
+                        let sent;
+                        try
+                        {
+                            const source = new GuestSend(guest, parts, 0, true);
+                            sent = sendAll(socket, source, null, settleTransmit);
+                        }
+                        catch (e){
+                            release();
+                            throw e;
+                        }
+                        if (sent instanceof Promise)
+                        {
+                            return sent.finally(release);
+                        }
+                        release();
+                        return sent;
                     };
 
                     /** What the send of the whole came to. @param {any} outcome */
@@ -3266,27 +3414,7 @@ export function createWinsockFunctions(host){
                 }
                 const event =
                     !overlapped ? 0 : eventOf(overlapped);
-                /** @param {number} handle  What accept produced. */
-                const fold = handle=>{
-                    // The caller supplied the socket the connection is to arrive
-                    // on, so what accept produced is folded onto it rather than
-                    // handed back: AcceptEx has no return value for a handle.
-                    const ready = registry.get(handle);
-                    accepting.local = ready.local;
-                    accepting.remote = ready.remote;
-                    accepting.connected = true;
-                    accepting.peer = ready.peer;
-                    if (ready.peer)
-                    {
-                        ready.peer.peer = accepting;
-                    }
-                    accepting.rx = ready.rx;
-                    // Detached before it is closed. Closing a stream socket tells
-                    // its peer the connection is finished, and this one still
-                    // names the client -- so leaving it attached would greet a
-                    // client with its own connection hanging up at once.
-                    ready.peer = null;
-                    registry.close(ready);
+                const writeAddresses = ()=>{
                     if (buffer !== 0)
                     {
                         const at = buffer + (receiveLength >>> 0);
@@ -3298,12 +3426,12 @@ export function createWinsockFunctions(host){
                         }
                     }
                 };
-                const outcome = registry.accept(listener);
+                const outcome = registry.accept(listener, accepting);
                 // ponytail: completes with no bytes even when a receive area was
                 // given; Windows waits for the first data then.
                 if (!outcome.error)
                 {
-                    fold(outcome.value);
+                    writeAddresses();
                     if (received !== 0)
                     {
                         guest.set32(received, 0);
@@ -3321,15 +3449,15 @@ export function createWinsockFunctions(host){
                 }
                 begin(overlapped);
                 inFlight.set(overlapped, until(listener,
-                    ()=>registry.accept(listener))
+                    ()=>registry.accept(listener, accepting), accepting)
                     .then(arrived=>{
-                        if (arrived.error)
+                        if (arrived.error || accepting.closed)
                         {
                             complete(overlapped, event,
                                 { error: WSA_OPERATION_ABORTED, bytes: 0 }, listener, false);
                             return;
                         }
-                        fold(arrived.value);
+                        writeAddresses();
                         complete(overlapped, event, { error: 0, bytes: 0 }, listener,
                             false);
                     }));
@@ -3389,11 +3517,9 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSAEFAULT, 0);
                 }
-                const event =
-                    !overlapped ? 0 : eventOf(overlapped);
-                // A copy: the payload waits for the delivery past the call.
+                const event = !overlapped ? 0 : eventOf(overlapped);
                 const payload = !data || (dataLength >>> 0) === 0 ? null
-                    : guest.snapshot(data, dataLength >>> 0);
+                    : new GuestSend(guest, data, dataLength >>> 0);
                 /** @param {any} delivery @returns {{ error: number, bytes: number }} */
                 const delivered = delivery=>({
                     error: delivery.error ?? 0, bytes: delivery.value ?? 0,
@@ -3401,17 +3527,17 @@ export function createWinsockFunctions(host){
                 /**
                  * The connection made, then the payload sent whole.
                  *
-                 * @param {any} outcome
+                 * @param {any} outcome @param {Outgoing | null} source
                  * @returns {{ error: number, bytes: number }
                  *     | Promise<{ error: number, bytes: number }>}
                  */
-                const connected = outcome=>{
+                const connected = (outcome, source)=>{
                     notifyConnect(socket, outcome);
                     if (outcome.error)
                     {
                         return { error: outcome.error, bytes: 0 };
                     }
-                    return payload ? sendAll(socket, payload, null, delivered)
+                    return source ? sendAll(socket, source, null, delivered)
                         : { error: 0, bytes: 0 };
                 };
                 /** @param {{ error: number, bytes: number }} result */
@@ -3430,33 +3556,46 @@ export function createWinsockFunctions(host){
                     }
                     return 1;
                 };
-                const outcome = registry.connect(socket, address);
-                if (!(outcome instanceof Promise))
+                // Reserve the payload before the transport starts a dial.
+                // A failed placement then leaves the socket unconnected.
+                /** @type {PendingSend | null} */
+                let kept = null;
+                const reserve = ()=>{
+                    if (payload)
+                    {
+                        kept = new PendingSend(payload);
+                    }
+                };
+                const release = ()=>kept?.dispose();
+                let result;
+                try
                 {
-                    const result = connected(outcome);
-                    if (!(result instanceof Promise))
-                    {
-                        return answer(result);
-                    }
-                    if (!overlapped)
-                    {
-                        return result.then(answer);
-                    }
-                    begin(overlapped);
-                    inFlight.set(overlapped, result.then(made=>{
-                        complete(overlapped, event, made, socket, false);
-                    }));
-                    return fail(WSA_IO_PENDING, 0);
+                    const outcome = registry.connect(socket, address, reserve);
+                    result = outcome instanceof Promise
+                        ? outcome.then(made=>connected(made, kept)) : connected(outcome, payload);
                 }
+                catch (e){
+                    release();
+                    if (roomDenied(e))
+                    {
+                        return fail(WSAENOBUFS, 0);
+                    }
+                    throw e;
+                }
+                if (!(result instanceof Promise))
+                {
+                    release();
+                    return answer(result);
+                }
+                result = result.finally(release);
                 if (!overlapped)
                 {
-                    return outcome.then(made=>connected(made)).then(answer);
+                    return result.then(answer);
                 }
                 begin(overlapped);
-                inFlight.set(overlapped,
-                    outcome.then(made=>connected(made)).then(result=>{
-                        complete(overlapped, event, result, socket, false);
-                    }));
+                inFlight.set(overlapped, result.then(made=>{
+                    complete(overlapped, event, made, socket, false);
+                }));
                 return fail(WSA_IO_PENDING, 0);
             },
         },

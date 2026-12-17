@@ -679,23 +679,21 @@ export function createMonikerFunctions(env){
         {
             return defaults;
         }
-        const options = new Uint8Array(BIND_OPTS.SIZE_OF_V2);
-        options.set(le32(BIND_OPTS.SIZE_OF_V2), BIND_OPTS.CB_STRUCT);
-        return lend(options, async block=>{
+        return lend(BIND_OPTS.SIZE_OF_V2, async block=>{
+            guest.set32(block + BIND_OPTS.CB_STRUCT, BIND_OPTS.SIZE_OF_V2);
             const hr = await call(context, SLOT.GET_BIND_OPTIONS, [block], thread);
             if (hr < 0)
             {
                 return defaults;
             }
-            const bytes = guest.snapshot(block, BIND_OPTS.SIZE_OF_V2);
-            const size = readU32Of(bytes, BIND_OPTS.CB_STRUCT);
+            const size = guest.u32(block + BIND_OPTS.CB_STRUCT);
             return {
-                mode: readU32Of(bytes, BIND_OPTS.MODE),
-                deadline: readU32Of(bytes, BIND_OPTS.DEADLINE),
+                mode: guest.u32(block + BIND_OPTS.MODE),
+                deadline: guest.u32(block + BIND_OPTS.DEADLINE),
                 classContext: size >= BIND_OPTS.SIZE_OF_V2
-                    ? readU32Of(bytes, BIND_OPTS.CLASS_CONTEXT) : defaults.classContext,
+                    ? guest.u32(block + BIND_OPTS.CLASS_CONTEXT) : defaults.classContext,
                 locale: size >= BIND_OPTS.SIZE_OF_V2
-                    ? readU32Of(bytes, BIND_OPTS.LOCALE) : defaults.locale,
+                    ? guest.u32(block + BIND_OPTS.LOCALE) : defaults.locale,
             };
         }, defaults);
     };
@@ -3401,7 +3399,7 @@ export function createMonikerFunctions(env){
 
     /**
      * @typedef {Object} BindContextState
-     * @property {Uint8Array} options  BIND_OPTS3, whole.
+     * @property {number} options  Guest address of the whole BIND_OPTS3.
      * @property {number[]} bound       Objects RegisterObjectBound holds.
      * @property {{ key: string | null, object: number }[]} params
      */
@@ -3469,8 +3467,8 @@ export function createMonikerFunctions(env){
             }
             if (size > BIND_OPTS.FLAGS)
             {
-                object.state.options.set(guest.view(options + BIND_OPTS.FLAGS,
-                    size - BIND_OPTS.FLAGS), BIND_OPTS.FLAGS);
+                guest.copy(object.state.options + BIND_OPTS.FLAGS,
+                    options + BIND_OPTS.FLAGS, size - BIND_OPTS.FLAGS);
             }
             return S_OK;
         } },
@@ -3482,8 +3480,8 @@ export function createMonikerFunctions(env){
             const size = Math.min(guest.u32(options), BIND_OPTS.SIZE_OF);
             if (size > BIND_OPTS.FLAGS)
             {
-                guest.setBytes(options + BIND_OPTS.FLAGS,
-                    object.state.options.subarray(BIND_OPTS.FLAGS, size));
+                guest.copy(options + BIND_OPTS.FLAGS,
+                    object.state.options + BIND_OPTS.FLAGS, size - BIND_OPTS.FLAGS);
             }
             guest.set32(options, size);
             return S_OK;
@@ -3558,12 +3556,23 @@ export function createMonikerFunctions(env){
     ];
 
     env.registry.registerClass(CLSID_BIND_CONTEXT, ()=>{
-        const options = new Uint8Array(BIND_OPTS.SIZE_OF);
-        const view = new DataView(options.buffer);
-        view.setUint32(BIND_OPTS.CB_STRUCT, BIND_OPTS.SIZE_OF, true);
-        view.setUint32(BIND_OPTS.MODE, STGM_READWRITE, true);
-        view.setUint32(BIND_OPTS.CLASS_CONTEXT, CLSCTX_SERVER, true);
-        view.setUint32(BIND_OPTS.LOCALE, env.locale?.() ?? LOCALE_US, true);
+        const options = env.heap.allocate(BIND_OPTS.SIZE_OF);
+        if (!options)
+        {
+            return null;
+        }
+        try
+        {
+            guest.fill(options, 0, BIND_OPTS.SIZE_OF);
+            guest.set32(options + BIND_OPTS.CB_STRUCT, BIND_OPTS.SIZE_OF);
+            guest.set32(options + BIND_OPTS.MODE, STGM_READWRITE);
+            guest.set32(options + BIND_OPTS.CLASS_CONTEXT, CLSCTX_SERVER);
+            guest.set32(options + BIND_OPTS.LOCALE, env.locale?.() ?? LOCALE_US);
+        }
+        catch (e){
+            env.heap.free(options);
+            throw e;
+        }
         /** @type {BindContextState} */
         const state = { options, bound: [], params: [] };
         return {
@@ -3571,6 +3580,7 @@ export function createMonikerFunctions(env){
             interfaces: [{ id: IID_IBINDCTX, methods: BIND_CONTEXT_METHODS }],
             lastRelease: ()=>releaseHeld(state, true, env.callerThread()),
             destroy(){
+                env.heap.free(options);
                 void releaseHeld(state, true, env.callerThread());
             },
         };

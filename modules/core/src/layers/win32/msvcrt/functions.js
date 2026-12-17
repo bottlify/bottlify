@@ -206,6 +206,7 @@ const seededCode = (made, long, argBytes, handler)=>({
  *           runtime's file calls leave there as Windows' leave it.
  * @property {(handle: number, text: string) => void} write   Where stdout goes.
  * @property {(entry: number, args: number[], thread?: any) => Promise<number>} callGuest
+ * @property {(teb: number) => number} [exceptionCell]
  * @property {() => any} [currentThread]
  *            Runs a guest routine and resolves with what it returned.
  * @property {(bytes: number) => number} [allocate]  The process heap. Without
@@ -529,7 +530,7 @@ export function createMsvcrtFunctions(host){
      *
      * @param {number} list
      */
-    const varargsAt = list=>varargsSlots((address, length)=>guest.snapshot(address, length),
+    const varargsAt = list=>varargsSlots(guest,
         address=>host.regionAt?.(address) ?? null, list, VA_LIST_SLOTS,
         guest.pointerSize === 8 ? 2 : 1);
 
@@ -1512,6 +1513,7 @@ export function createMsvcrtFunctions(host){
                 + 'void *from, void *to, BOOL isReference)',
             guestEntry(inGuestRtti.__RTDynamicCast, RTTI_CODE.__RTDynamicCast, host)),
         ...createProcessFunctions({
+            exceptionCell: host.exceptionCell,
             errno,
             guest,
             allocate,

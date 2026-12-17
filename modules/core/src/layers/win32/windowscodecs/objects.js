@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { editRecords } from '../../../system/records.js';
 /**
  * WIC's objects: the imaging factory and what it makes - decoders and their
  * frames, bitmaps and their locks, palettes, format converters, scalers,
@@ -20,16 +21,19 @@
  * not have, and said through the divergence reporter.
  */
 
-import { CodecError, CONTAINERS, WINCODEC, sniff } from './frames.js';
-import { defaultConverts, formatOf, rowBytes } from './formats.js';
+import { CodecError, CONTAINERS, WINCODEC, decodeContainer, sniff } from './frames.js';
+import { defaultConverts, formatOf, premultiplyBgra, rowBytes } from './formats.js';
+import { writePacked } from '../common/packed.js';
 import { GUID, INTERFACES } from './layout.js';
 import { PALETTE_TYPE, medianCut, predefinedPalette } from './palettes.js';
-import { bgraOf, checkedRect, clippedSource, conversionOf, convertedSource, flippedSource,
-    guestSource, heldSource, scaledSource, withBlock } from './sources.js';
+import { PixelWork, bgraOf, checkedRect, clippedSource, conversionOf, convertedSource,
+    flippedSource, guestSource, heldSource, overlappingRows, scaledSource,
+    withBlock } from './sources.js';
 import { E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, S_OK, createKit } from './kit.js';
 import { createInfos } from './info.js';
+import { withGuestBytes } from '../common/guest.js';
 import { wholeAddress } from '../common/pointers.js';
-import { statstgLayout } from '../common/statstg.js';
+import { statstgLayout, writeStreamStat } from '../common/statstg.js';
 import { keepBlock } from '../common/kept.js';
 import { NO_ROOM, readIntoHeap, withBytes, withFile } from '../kernel32/vfs.js';
 
@@ -109,11 +113,7 @@ export function createCodecs(host){
             }
             else if (!object.destroyed)
             {
-                if (object.refCount === 1 && object.lastRelease)
-                {
-                    await object.lastRelease();
-                }
-                object.release();
+                await kit.drop(object);
             }
         }
     };
@@ -140,10 +140,27 @@ export function createCodecs(host){
      * @typedef {{ type: number, colours: number[] }} PaletteState
      */
 
-    /** @param {PaletteState} [initial] @returns {ComObject} */
-    const makePalette = (initial = { type: PALETTE_TYPE.CUSTOM, colours: [] })=>{
+    /** @param {Source} source @param {unknown} caller @param {number} count */
+    const paletteFrom = async(source, caller, count)=>{
+        const work = new PixelWork(guest.run);
+        try
+        {
+            // Median cut reorders the disposable texels while splitting boxes.
+            const bgra = await bgraOf(source, caller, work);
+            return medianCut(bgra, count, false, true, work);
+        }
+        finally
+        {
+            work.release();
+        }
+    };
+
+    // Published tables are shared by bitmaps, frames and palette objects.
+    // Every Initialize replaces the table, never an entry in a published one.
+    /** @returns {ComObject} */
+    const makePalette = ()=>{
         /** @type {PaletteState} */
-        const state = { ...initial, colours: [...initial.colours] };
+        const state = { type: PALETTE_TYPE.CUSTOM, colours: [] };
         /**
          * @param {(colours: number[]) => boolean} test
          * @returns {import('./kit.js').Method}
@@ -184,10 +201,14 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                const bgra = await bgraOf(sourceAt(source), thread());
-                const colours = medianCut(bgra, count - (transparent ? 1 : 0), false);
+                const colours = await paletteFrom(sourceAt(source), thread(),
+                    count - (transparent ? 1 : 0));
+                if (transparent)
+                {
+                    colours.push(0);
+                }
                 state.type = PALETTE_TYPE.CUSTOM;
-                state.colours = transparent ? [...colours, 0] : colours;
+                state.colours = colours;
                 return S_OK;
             },
             InitializeFromPalette: async(object, [palette])=>{
@@ -221,9 +242,12 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                const given = state.colours.slice(0, count);
-                guest.set32s(colours, given);
-                guest.set32(actual, given.length);
+                const given = Math.min(count >>> 0, state.colours.length);
+                for (let i = 0; i < given; i++)
+                {
+                    guest.set32(colours + i * 4, state.colours[i]);
+                }
+                guest.set32(actual, given);
                 return S_OK;
             },
             IsBlackWhite: answer(colours=>state.type === PALETTE_TYPE.FIXED_BW
@@ -245,7 +269,7 @@ export function createCodecs(host){
         const object = ours(pointer);
         if (object?.state && Array.isArray(object.state.colours))
         {
-            return { type: object.state.type, colours: [...object.state.colours] };
+            return { type: object.state.type, colours: object.state.colours };
         }
         return withBlock(access, 8 + 256 * 4, async at=>{
             await method(caller, pointer, 7, [at]);
@@ -269,7 +293,7 @@ export function createCodecs(host){
         if (object?.state && Array.isArray(object.state.colours))
         {
             object.state.type = PALETTE_TYPE.CUSTOM;
-            object.state.colours = [...colours];
+            object.state.colours = colours;
             return S_OK;
         }
         return withBlock(access, Math.max(4, colours.length * 4), async at=>{
@@ -282,9 +306,20 @@ export function createCodecs(host){
     const scratchPalette = async caller=>{
         void caller;
         const object = makePalette();
-        const pointer = host.vtables.publish(object, INTERFACES.IWICPalette.iid);
-        return { pointer, colours: ()=>/** @type {PaletteState} */ (object.state).colours,
-            done: ()=>void object.release() };
+        try
+        {
+            const pointer = host.vtables.publish(object, INTERFACES.IWICPalette.iid);
+            if (!pointer)
+            {
+                throw new CodecError(E_OUTOFMEMORY, 'no memory for a palette interface');
+            }
+            return { pointer, colours: ()=>/** @type {PaletteState} */ (object.state).colours,
+                done: ()=>void object.release() };
+        }
+        catch (e){
+            object.release();
+            throw e;
+        }
     };
 
     // ---- sources -----------------------------------------------------------
@@ -310,6 +345,92 @@ export function createCodecs(host){
             throw new CodecError(WINCODEC.NOTINITIALIZED, 'a source not initialized');
         }
         return guestSource(access, pointer, scratchPalette);
+    };
+
+    /**
+     * Copy directly from a decoded frame or an owned bitmap. Order writes
+     * to preserve unread rows even when the two pitches differ.
+     *
+     * @param {Source} source @param {unknown} caller
+     * @param {import('./sources.js').Rect} r @param {import('./formats.js').PixelFormat} format
+     * @param {number} buffer @param {number} stride @param {boolean} [fresh]
+     */
+    const copyPixels = async(source, caller, r, format, buffer, stride, fresh = false)=>{
+        if (fresh && source.writeFresh)
+        {
+            return source.writeFresh(caller, r, buffer, stride);
+        }
+        const row = rowBytes(format, r.width);
+        if (source.writeTo && await source.writeTo(caller, r, access, buffer, stride, row))
+        {
+            return;
+        }
+        const direct = source.rows?.(r, 'bits');
+        const shift = direct?.shift ?? 0;
+        const bits = direct?.bits ?? row * 8;
+        const input = Math.ceil((shift + bits) / 8);
+        const packed = stride === row && direct?.stride === row;
+        const mapped = !fresh && direct?.mapped;
+        if (direct && !direct.bytes && !mapped && !shift && (packed || r.height === 1))
+        {
+            guest.copy(buffer, direct.offset, row * r.height);
+            return;
+        }
+        const bytes = direct?.bytes;
+        let offset = direct?.offset ?? 0;
+        const pitch = direct?.stride ?? row;
+        const overlap = direct && !bytes && buffer < offset + pitch * (r.height - 1) + input
+            && offset < buffer + stride * (r.height - 1) + row;
+        if (!direct || mapped || (overlap && pitch < input))
+        {
+            const same = convertedSource(source, format, null);
+            await same.writeTo(caller, r, access, buffer, stride, row);
+            return;
+        }
+        if (shift || overlap)
+        {
+            /** @param {number} y */
+            const visit = y=>{
+                const at = offset + y * pitch;
+                if (shift)
+                {
+                    writePacked(guest, bytes ? bytes.subarray(at, at + input) : at,
+                        shift, buffer + y * stride, 0, bits, false);
+                }
+                else
+                {
+                    guest.copy(buffer + y * stride, at, row);
+                }
+            };
+            if (overlap)
+            {
+                overlappingRows(r.height, offset + input, pitch, buffer + row, stride, visit);
+            }
+            else
+            {
+                for (let y = 0; y < r.height; y++)
+                {
+                    visit(y);
+                }
+            }
+            return;
+        }
+        if (bytes && stride === row && pitch === row)
+        {
+            guest.setBytes(buffer, bytes.subarray(offset, offset + row * r.height));
+            return;
+        }
+        for (let y = 0; y < r.height; y++, offset += pitch)
+        {
+            if (bytes)
+            {
+                guest.setBytes(buffer + y * stride, bytes.subarray(offset, offset + row));
+            }
+            else
+            {
+                guest.copy(buffer + y * stride, offset, row);
+            }
+        }
     };
 
     /**
@@ -393,19 +514,7 @@ export function createCodecs(host){
                 {
                     return S_OK;
                 }
-                const rows = await source.copy(caller, r);
-                if (stride === row)
-                {
-                    guest.setBytes(buffer, rows.subarray(0, row * r.height));
-                }
-                else
-                {
-                    for (let y = 0; y < r.height; y++)
-                    {
-                        guest.setBytes(wholeAddress(buffer) + y * stride,
-                            rows.subarray(y * row, (y + 1) * row));
-                    }
-                }
+                await copyPixels(source, caller, r, f, wholeAddress(buffer), stride);
                 return S_OK;
             },
         };
@@ -413,25 +522,43 @@ export function createCodecs(host){
 
     // ---- bitmaps -------------------------------------------------------------
 
+    /** @param {number} address */
+    const releaseSection = address=>{
+        if (host.unmapSection?.(address) === 0)
+        {
+            host.divergence?.('WICCreateBitmapFromSection', 'could not release section view',
+                'loss');
+        }
+    };
+
     /**
      * A bitmap over guest memory: its own block, or a section's view.
      *
      * @param {number} width @param {number} height @param {import('./formats.js').PixelFormat} f
      * @param {{ address?: number, stride?: number, palette?: number[] | null,
-     *     dpi?: [number, number] }} [options]
+     *     pixels?: import('./kit.js').HeldPixels, dpi?: [number, number] }} [options]
      */
     const makeBitmap = (width, height, f, options = {})=>{
         const stride = options.stride ?? Math.ceil(width * f.bpp / 32) * 4;
-        const owned = options.address === undefined;
-        const address = owned ? wholeAddress(host.heap.allocate(Math.max(4, stride * height)))
-            : wholeAddress(/** @type {number} */ (options.address));
+        const pixels = options.pixels;
+        const mapped = options.address !== undefined;
+        const fresh = !mapped && !pixels;
+        const address = wholeAddress(fresh ? host.heap.allocate(Math.max(4, stride * height))
+            : pixels?.at ?? options.address ?? 0);
         if (address === 0)
         {
             throw new CodecError(E_OUTOFMEMORY, 'no memory for a bitmap');
         }
-        if (owned)
+        if (fresh)
         {
-            guest.fill(address, 0, stride * height);
+            try
+            {
+                guest.fill(address, 0, stride * height);
+            }
+            catch (e){
+                host.heap.free(address);
+                throw e;
+            }
         }
         /**
          * @type {{ width: number, height: number, format: import('./formats.js').PixelFormat,
@@ -445,9 +572,16 @@ export function createCodecs(host){
             describe: async()=>({ width, height, format: f.guid, dpiX: state.dpi[0],
                 dpiY: state.dpi[1] }),
             palette: async()=>state.palette,
-            copy: async(caller, r)=>heldSource({ width, height, format: f.guid, dpiX: 0, dpiY: 0 },
-                ()=>null, ()=>({ bytes: guest.view(address, stride * height), stride }))
-                .copy(caller, r),
+            rows: (r, mode)=>{
+                const bit = r.x * f.bpp;
+                if (bit % 8 !== 0 && mode !== 'bits')
+                {
+                    return null;
+                }
+                const offset = address + r.y * stride + Math.floor(bit / 8);
+                return { bytes: null, guest, offset, stride, shift: bit & 7,
+                    bits: r.width * f.bpp, mapped };
+            },
         };
         return make(CLSID.BITMAP, ['IWICBitmap'], {
             ...sourceMethods(state),
@@ -501,7 +635,15 @@ export function createCodecs(host){
                 return S_OK;
             },
         }, state, { destroy: ()=>{
-            if (owned)
+            if (pixels)
+            {
+                pixels.free();
+            }
+            else if (mapped)
+            {
+                releaseSection(address);
+            }
+            else
             {
                 host.heap.free(address);
             }
@@ -577,12 +719,13 @@ export function createCodecs(host){
         const state = /** @type {{ address: number, stride: number }} */ (bitmap.state);
         if (r.width > 0 && r.height > 0)
         {
-            const rows = await source.copy(caller, r);
-            const row = rowBytes(f, r.width);
-            for (let y = 0; y < r.height; y++)
+            try
             {
-                guest.setBytes(state.address + y * state.stride, rows.subarray(y * row,
-                    (y + 1) * row));
+                await copyPixels(source, caller, r, f, state.address, state.stride, true);
+            }
+            catch (e){
+                bitmap.release();
+                throw e;
             }
         }
         return bitmap;
@@ -648,8 +791,7 @@ export function createCodecs(host){
                 }
                 else if (translate === PALETTE_TYPE.MEDIAN_CUT)
                 {
-                    colours = medianCut(await bgraOf(from, caller), 1 << Math.min(8, to.bpp),
-                        false);
+                    colours = await paletteFrom(from, caller, 1 << Math.min(8, to.bpp));
                 }
                 else
                 {
@@ -665,7 +807,11 @@ export function createCodecs(host){
             await hold(state.held, source, caller);
             state.sourcePointer = source;
             state.palette = colours;
-            state.source = convertedSource(from, to, colours);
+            // Owned bitmaps and frames keep their format. An identity
+            // conversion changes at most the palette, never the pixels.
+            state.source = from.rows && d.format === to.guid && !from.prepare
+                ? { ...from, palette: async()=>colours }
+                : convertedSource(from, to, colours);
             return S_OK;
         }, state=>({
             // To a format with no palette, the source's own CopyPalette
@@ -751,11 +897,14 @@ export function createCodecs(host){
      * IStream or a region of one.
      *
      * @typedef {Object} StreamBody
+     * @property {number} [address]  First byte of a stream over the caller's memory.
+     * @property {number} [length]  Bytes available synchronously from that address.
      * @property {(caller: unknown) => Promise<number>} size
-     * @property {(caller: unknown, at: number, length: number) => Promise<Uint8Array>} read
-     * @property {(caller: unknown, at: number, bytes: Uint8Array) => Promise<number>} write
-     *     the bytes written, short at the end of a fixed medium; `bytes` (which
-     *     may be a view of guest memory) is read before anything waits
+     * @property {{node: unknown, offset: number}} [file]
+     * @property {(caller: unknown, at: number, length: number, out: number,
+     *     privateBlock?: boolean) => number | Promise<number>} readInto
+     * @property {(caller: unknown, at: number, source: number, count: number) => Promise<number>}
+     *     write  Consume the guest range before the first callback.
      * @property {(caller: unknown) => Promise<void>} [rewind]
      *     back to the start, where a decoder that read it all leaves a stream of
      *     the program's (Wine's pngformat test asks it be short of the end)
@@ -776,27 +925,39 @@ export function createCodecs(host){
             }
             return guest.u32(at + STATSTG.SIZE) + guest.u32(at + STATSTG.SIZE + 4) * 0x100000000;
         }),
-        read: (caller, at, length)=>withBlock(access, 16 + length, async block=>{
-            const seek = await method(caller, pointer, 5, [at >>> 0, Math.floor(at / 0x100000000),
-                STREAM_SEEK.SET, 0]);
-            if (seek < 0)
-            {
-                throw new CodecError(seek, 'IStream::Seek');
-            }
-            const hr = await method(caller, pointer, 3, [block + 16, length, block]);
-            if (hr < 0)
-            {
-                throw new CodecError(hr, 'IStream::Read');
-            }
-            // A copy: the block is given back before the bytes are used.
-            return guest.snapshot(block + 16, Math.min(length, guest.u32(block)));
-        }),
-        write: (caller, at, bytes)=>withBlock(access, 16 + bytes.length, async block=>{
-            // Taken before anything waits: `bytes` may be a view of guest memory.
-            guest.setBytes(block + 16, bytes);
+        readInto: (caller, at, length, out, privateBlock)=>withBlock(access,
+            privateBlock ? 4 : 16 + length, async block=>{
+                const seek = await method(caller, pointer, 5, [at >>> 0,
+                    Math.floor(at / 0x100000000), STREAM_SEEK.SET, 0]);
+                if (seek < 0)
+                {
+                    throw new CodecError(seek, 'IStream::Seek');
+                }
+                // Failed reads must not publish bytes into the application's
+                // buffer. A decoder owns its destination until it succeeds.
+                const target = privateBlock ? out : block + 16;
+                if (privateBlock)
+                {
+                    guest.fill(target, 0, length);
+                }
+                const hr = await method(caller, pointer, 3, [target, length, block]);
+                if (hr < 0)
+                {
+                    throw new CodecError(hr, 'IStream::Read');
+                }
+                const read = Math.min(length, guest.u32(block));
+                if (!privateBlock && read)
+                {
+                    guest.copy(out, target, read, true);
+                }
+                return read;
+            }),
+        write: (caller, at, source, count)=>withBlock(access, 16 + count, async block=>{
+            // Seek can run application code and change the source.
+            guest.copy(block + 16, source, count, true);
             await method(caller, pointer, 5, [at >>> 0, Math.floor(at / 0x100000000),
                 STREAM_SEEK.SET, 0]);
-            const hr = await method(caller, pointer, 4, [block + 16, bytes.length, block]);
+            const hr = await method(caller, pointer, 4, [block + 16, count, block]);
             if (hr < 0)
             {
                 throw new CodecError(hr, 'IStream::Write');
@@ -810,18 +971,24 @@ export function createCodecs(host){
 
     /** @param {number} address @param {number} length @returns {StreamBody} */
     const memoryBody = (address, length)=>({
+        address, length,
         size: async()=>length,
-        // A copy: a read answers after a wait, when the guest may have written the memory.
-        read: async(_, at, count)=>(at >= length ? new Uint8Array(0)
-            : guest.snapshot(address + at, Math.min(count, length - at))),
-        write: async(_, at, bytes)=>{
+        readInto: (_, at, count, out)=>{
+            const size = Math.max(0, Math.min(count, length - at));
+            if (size)
+            {
+                guest.copy(out, address + at, size, true);
+            }
+            return size;
+        },
+        write: async(_, at, source, count)=>{
             // Memory takes a write whole or not at all, a region's over it too.
-            if (at + bytes.length > length)
+            if (at + count > length)
             {
                 throw new CodecError(STG_E_MEDIUMFULL, 'a write past the end of memory');
             }
-            guest.setBytes(address + at, bytes);
-            return bytes.length;
+            guest.copy(address + at, source, count, true);
+            return count;
         },
     });
 
@@ -833,8 +1000,23 @@ export function createCodecs(host){
      */
     const fileBody = (node, size)=>({
         size: async()=>size,
-        read: async(_, at, count)=>(at >= size ? new Uint8Array(0)
-            : host.files.read(node, at, Math.min(count, size - at))),
+        file: { node, offset: 0 },
+        readInto: async(_, at, count, out)=>{
+            if (at >= size)
+            {
+                return 0;
+            }
+            const result = await withBytes(host.files, access, node, at, Math.min(count, size - at),
+                bytes=>{
+                    guest.setBytes(out, bytes);
+                    return bytes.length;
+                });
+            if (result === NO_ROOM)
+            {
+                throw new CodecError(E_OUTOFMEMORY, 'no room for a file read');
+            }
+            return result;
+        },
         write: async()=>{
             throw new CodecError(STG_E_ACCESSDENIED, 'a file stream opened for reading');
         },
@@ -842,17 +1024,20 @@ export function createCodecs(host){
 
     /** @param {StreamBody} inner @param {number} offset @param {number} limit @returns {StreamBody} */
     const regionBody = (inner, offset, limit)=>({
+        address: inner.address === undefined ? undefined : inner.address + offset,
+        length: inner.length === undefined ? undefined : Math.max(0, Math.min(limit,
+            inner.length - offset)),
         size: async caller=>Math.max(0, Math.min(limit, await inner.size(caller) - offset)),
-        read: (caller, at, count)=>(at >= limit ? Promise.resolve(new Uint8Array(0))
-            : inner.read(caller, offset + at, Math.min(count, limit - at))),
-        write: (caller, at, bytes)=>(at >= limit ? Promise.resolve(0)
-            : inner.write(caller, offset + at, bytes.subarray(0, Math.max(0, limit - at)))),
+        file: inner.file && { node: inner.file.node, offset: inner.file.offset + offset },
+        readInto: (caller, at, count, out, privateBlock)=>(at >= limit ? 0
+            : inner.readInto(caller, offset + at, Math.min(count, limit - at), out, privateBlock)),
+        write: (caller, at, source, count)=>(at >= limit ? Promise.resolve(0)
+            : inner.write(caller, offset + at, source, Math.min(count, limit - at))),
     });
 
     /**
-     * `use` on every byte of a stream of ours or of the program's, read into
-     * a block of the program's heap, as WIC reads a stream it decodes, and
-     * freed once `use` is done. No room is E_OUTOFMEMORY.
+     * Decode synchronously over bounded memory or a file range. A guest
+     * IStream fills the decoder's private block across one or more calls.
      *
      * @template T
      * @param {number} pointer @param {unknown} caller @param {(bytes: Uint8Array) => T} use
@@ -866,7 +1051,21 @@ export function createCodecs(host){
         }
         /** @type {StreamBody} */
         const body = object?.state?.body ?? guestStreamBody(pointer);
+        if (body.address !== undefined && body.length !== undefined)
+        {
+            return withGuestBytes(guest, body.address, body.length, use);
+        }
         const size = await body.size(caller);
+        if (body.file)
+        {
+            const result = await withBytes(host.files, access, body.file.node, body.file.offset,
+                size, use);
+            if (result === NO_ROOM)
+            {
+                throw new CodecError(E_OUTOFMEMORY, 'no room to decode a file');
+            }
+            return result;
+        }
         const block = host.heap.allocate(Math.max(1, size));
         if (block === 0)
         {
@@ -877,16 +1076,16 @@ export function createCodecs(host){
             let total = 0;
             while (total < size)
             {
-                const part = await body.read(caller, total, Math.min(READ_CHUNK, size - total));
-                if (part.length === 0)
+                const count = await body.readInto(caller, total, Math.min(READ_CHUNK, size - total),
+                    block + total, true);
+                if (!count)
                 {
                     break;
                 }
-                guest.setBytes(block + total, part);
-                total += part.length;
+                total += count;
             }
             await body.rewind?.(caller);
-            return use(guest.view(block, total));
+            return withGuestBytes(guest, block, total, use);
         }
         finally
         {
@@ -964,13 +1163,14 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                const bytes = count === 0 ? new Uint8Array(0)
-                    : await live().read(thread(), state.position, count);
-                guest.setBytes(buffer, bytes);
-                state.position += bytes.length;
+                const body = live();
+                const read = count ? body.readInto(thread(), state.position, count,
+                    wholeAddress(buffer)) : 0;
+                const length = typeof read === 'number' ? read : await read;
+                state.position += length;
                 if (done !== 0)
                 {
-                    guest.set32(done, bytes.length);
+                    guest.set32(done, length);
                 }
                 return S_OK;
             }),
@@ -990,7 +1190,7 @@ export function createCodecs(host){
                     return STG_E_MEDIUMFULL;
                 }
                 const written = count === 0 ? 0 : await body.write(caller, state.position,
-                    guest.view(buffer, count));
+                    wholeAddress(buffer), count);
                 state.position += written;
                 if (done !== 0)
                 {
@@ -1034,13 +1234,7 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                const size = await live().size(thread());
-                const statstg = new Uint8Array(72);
-                const view = new DataView(statstg.buffer);
-                view.setUint32(4, 2, true);
-                view.setUint32(8, size >>> 0, true);
-                view.setUint32(12, Math.floor(size / 0x100000000), true);
-                guest.setBytes(out, statstg);
+                writeStreamStat(guest, out, await live().size(thread()));
                 return S_OK;
             }),
             Clone: own('Clone', 13, refused),
@@ -1131,6 +1325,7 @@ export function createCodecs(host){
     const makeDecoder = container=>{
         /** @type {{ image: import('./frames.js').DecodedImage | null, queried: boolean }} */
         const state = { image: null, queried: false };
+        let initializing = false;
         /** @type {Held[]} */
         const held = [];
         /** @type {ComObject | null} */
@@ -1142,22 +1337,23 @@ export function createCodecs(host){
             }
             return state.image;
         };
-        /** @param {Uint8Array} bytes */
-        const decode = bytes=>{
+        /** @param {Uint8Array} bytes @param {boolean} [probe] */
+        const decode = (bytes, probe = false)=>{
             if (!container.decode)
             {
                 diverge(`IWICBitmapDecoder (${container.name})`, 'this container is not decoded');
                 throw new CodecError(WINCODEC.COMPONENTNOTFOUND, 'no decoder');
             }
-            return container.decode(bytes);
+            return decodeContainer(container, bytes, guest.run, probe);
         };
+        const hooks = holding(held);
         const decoder = make(container.decoder, ['IWICBitmapDecoder'], {
             QueryCapability: async(object, [stream, out])=>{
                 if (stream === 0 || out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if (state.image || state.queried)
+                if (initializing || state.image || state.queried)
                 {
                     return WINCODEC.WRONGSTATE;
                 }
@@ -1167,7 +1363,7 @@ export function createCodecs(host){
                 const capability = await withStreamBytes(stream, thread(), bytes=>{
                     try
                     {
-                        decode(bytes);
+                        decode(bytes, true).storage?.release();
                         return WICBitmapDecoderCapabilityCanDecodeAllImages;
                     }
                     catch (e){
@@ -1186,14 +1382,37 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                if (state.image || state.queried)
+                if (initializing || state.image || state.queried)
                 {
                     return WINCODEC.WRONGSTATE;
                 }
                 const caller = thread();
-                state.image = await withStreamBytes(stream, caller, decode);
-                await hold(held, stream, caller);
-                return S_OK;
+                initializing = true;
+                let image;
+                try
+                {
+                    image = await withStreamBytes(stream, caller, decode);
+                    if (object.destroyed)
+                    {
+                        return WINCODEC.WRONGSTATE;
+                    }
+                    await hold(held, stream, caller);
+                    if (object.destroyed)
+                    {
+                        await letGo(held, caller);
+                        return WINCODEC.WRONGSTATE;
+                    }
+                    state.image = image;
+                    return S_OK;
+                }
+                finally
+                {
+                    if (image && image !== state.image)
+                    {
+                        image.storage?.release();
+                    }
+                    initializing = false;
+                }
             },
             GetContainerFormat: (object, [out])=>{
                 if (out === 0)
@@ -1276,9 +1495,8 @@ export function createCodecs(host){
                     // missing; one of a single frame calls the index wrong.
                     return container.multiframe ? WINCODEC.FRAMEMISSING : E_INVALIDARG;
                 }
-                object.addRef();
-                return hand(makeFrame(image.frames[index >>> 0], ()=>void object.release(),
-                    container), 'IWICBitmapFrameDecode', out);
+                return handFrame(image.frames[index >>> 0], object, container,
+                    'IWICBitmapFrameDecode', out);
             },
         }, { ...state, held,
             get image(){
@@ -1286,23 +1504,27 @@ export function createCodecs(host){
             },
             set image(value){
                 state.image = value;
-            } }, holding(held));
+            } }, { lastRelease: hooks.lastRelease, destroy: ()=>{
+            state.image?.storage?.release();
+            state.image = null;
+            hooks.destroy();
+        } });
         return decoder;
     };
 
     /**
      * A decoded frame, keeping its decoder alive as Windows' frames do.
      *
-     * @param {import('./frames.js').DecodedFrame} frame @param {() => void} done
+     * @param {import('./frames.js').DecodedFrame} frame @param {ComObject} owner
      * @param {import('./frames.js').Container} container
-     * @returns {ComObject}
+     * @param {string} name @param {number} destination
      */
-    const makeFrame = (frame, done, container)=>{
+    const handFrame = (frame, owner, container, name, destination)=>{
         const stride = rowBytes(frame.format, frame.width);
         const state = { source: heldSource({ width: frame.width, height: frame.height,
             format: frame.format.guid, dpiX: frame.dpiX, dpiY: frame.dpiY },
         ()=>frame.palette, ()=>({ bytes: frame.pixels, stride })) };
-        return make(CLSID.FRAME, ['IWICBitmapFrameDecode'], {
+        const result = make(CLSID.FRAME, ['IWICBitmapFrameDecode'], {
             ...sourceMethods(state),
             GetMetadataQueryReader: (object, [out])=>{
                 if (out !== 0)
@@ -1334,12 +1556,21 @@ export function createCodecs(host){
                 if (container.name === 'Ico')
                 {
                     // An icon's image is its own thumbnail.
-                    return hand(makeFrame(frame, ()=>{}, container), 'IWICBitmapSource', out);
+                    return handFrame(frame, owner, container, 'IWICBitmapSource', out);
                 }
                 guest.setPtr(out, 0);
                 return WINCODEC.CODECNOTHUMBNAIL;
             },
-        }, state, { destroy: done });
+        }, state, {
+            lastRelease: ()=>owner.refCount === 1 ? owner.lastRelease?.() : undefined,
+            destroy: ()=>{
+                frame.storage?.drop();
+                owner.release();
+            },
+        });
+        owner.addRef();
+        frame.storage?.hold();
+        return hand(result, name, destination);
     };
 
     /**
@@ -1359,7 +1590,7 @@ export function createCodecs(host){
         }
         const decoder = makeDecoder(container);
         /** @type {{ image: import('./frames.js').DecodedImage | null }} */ (decoder.state).image =
-            container.decode(bytes);
+            decodeContainer(container, bytes, guest.run);
         return decoder;
     };
 
@@ -1402,7 +1633,7 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                const at = keepBlock(guest, host.heap.allocate, buffer, size);
+                const at = keepBlock(guest, host.heap, buffer, size);
                 if (at === 0)
                 {
                     return E_OUTOFMEMORY;
@@ -1510,7 +1741,14 @@ export function createCodecs(host){
             guest.setPtr(out, 0);
             const caller = thread();
             const decoder = await withStreamBytes(stream, caller, decoderFor);
-            await hold(decoder.state.held, stream, caller);
+            try
+            {
+                await hold(decoder.state.held, stream, caller);
+            }
+            catch (e){
+                decoder.release();
+                throw e;
+            }
             return hand(decoder, 'IWICBitmapDecoder', out);
         },
         CreateDecoderFromFileHandle: async(object, [handle, vendor, options, out])=>{
@@ -1643,10 +1881,17 @@ export function createCodecs(host){
             }
             const bitmap = makeBitmap(width, height, f);
             const state = /** @type {{ address: number, stride: number }} */ (bitmap.state);
-            for (let y = 0; y < height; y++)
+            try
             {
-                guest.copy(state.address + y * state.stride, wholeAddress(buffer) + y * stride,
-                    row);
+                for (let y = 0; y < height; y++)
+                {
+                    guest.copy(state.address + y * state.stride, wholeAddress(buffer) + y * stride,
+                        row);
+                }
+            }
+            catch (e){
+                bitmap.release();
+                throw e;
             }
             return hand(bitmap, 'IWICBitmap', out);
         },
@@ -1717,23 +1962,50 @@ export function createCodecs(host){
     const bitmapOfBgra = (pixels, name)=>{
         const f = /** @type {import('./formats.js').PixelFormat} */ (formatOf(
             /** @type {Record<string, string>} */ (GUID)[`PixelFormat${name}`]));
-        const bitmap = makeBitmap(pixels.width, pixels.height, f);
-        const address = /** @type {{ address: number }} */ (bitmap.state).address;
-        const length = pixels.width * pixels.height * 4;
-        guest.copy(address, pixels.at, length);
-        pixels.free();
-        if (name === '32bppPBGRA')
+        let bitmap;
+        try
         {
-            const bgra = guest.view(address, length);
-            for (let i = 0; i < bgra.length; i += 4)
+            bitmap = makeBitmap(pixels.width, pixels.height, f,
+                pixels.transfer ? { pixels } : undefined);
+            const address = /** @type {{ address: number }} */ (bitmap.state).address;
+            const length = pixels.width * pixels.height * 4;
+            if (name === '32bppPBGRA')
             {
-                for (let c = 0; c < 3; c++)
+                if (address === pixels.at)
                 {
-                    bgra[i + c] = Math.round(bgra[i + c] * bgra[i + 3] / 255);
+                    editRecords(guest, address, length, bgra=>{
+                        const view = new DataView(bgra.buffer, bgra.byteOffset, bgra.length);
+                        for (let i = 0; i < bgra.length; i += 4)
+                        {
+                            view.setUint32(i, premultiplyBgra(view.getUint32(i, true)), true);
+                        }
+                    }, 4);
+                }
+                else
+                {
+                    for (let i = 0; i < length; i += 4)
+                    {
+                        guest.set32(address + i, premultiplyBgra(guest.u32(pixels.at + i)));
+                    }
                 }
             }
+            else if (!pixels.transfer)
+            {
+                guest.copy(address, pixels.at, length);
+            }
+            return bitmap;
         }
-        return bitmap;
+        catch (e){
+            bitmap?.release();
+            throw e;
+        }
+        finally
+        {
+            if (!pixels.transfer || !bitmap)
+            {
+                pixels.free();
+            }
+        }
     };
 
     const makeFactory = ()=>make(GUID.CLSID_ImagingFactory,
@@ -1804,8 +2076,13 @@ export function createCodecs(host){
      * @param {number[]} args  width, height, format, section, stride, offset, [access,] out
      */
     const bitmapFromSection = args=>{
-        const [width, height, format, section, stride, offset] = args;
-        const out = args[args.length - 1];
+        const width = args[0] >>> 0;
+        const height = args[1] >>> 0;
+        const format = wholeAddress(args[2]);
+        const section = args[3] >>> 0;
+        const stride = args[4] >>> 0;
+        const offset = args[5] >>> 0;
+        const out = wholeAddress(args[args.length - 1]);
         if (format === 0 || out === 0 || section === 0)
         {
             return E_INVALIDARG;
@@ -1819,16 +2096,31 @@ export function createCodecs(host){
         {
             return E_INVALIDARG;
         }
-        const address = host.mapSection?.(section, offset, stride * height) ?? 0;
-        if (address === 0)
+        if (!host.mapSection)
         {
-            if (!host.mapSection)
-            {
-                diverge('WICCreateBitmapFromSection', 'not provided');
-            }
+            diverge('WICCreateBitmapFromSection', 'not provided');
             return E_INVALIDARG;
         }
-        return hand(makeBitmap(width, height, f, { address, stride }), 'IWICBitmap', out);
+        /** @param {number} at */
+        const publish = at=>{
+            const address = wholeAddress(at);
+            if (!address)
+            {
+                return E_INVALIDARG;
+            }
+            let bitmap;
+            try
+            {
+                bitmap = makeBitmap(width, height, f, { address, stride });
+            }
+            catch (e){
+                releaseSection(address);
+                throw e;
+            }
+            return hand(bitmap, 'IWICBitmap', out);
+        };
+        const mapped = host.mapSection(section, offset, stride * height);
+        return typeof mapped === 'number' ? publish(mapped) : mapped.then(publish);
     };
 
     return {

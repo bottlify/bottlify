@@ -29,6 +29,8 @@
  * certificates' distribution points.
  */
 
+import { writeRecords } from '../../../system/records.js';
+import { compareGuestBytes, verifyGuestRange } from '../../../system/port.js';
 import { childrenOf, contents as contentsOf, DerError, encoding as encodingOf, expect,
     readBitString, readNode, readOid, TAG } from '../crypto/der.js';
 import { createMd5, createSha1, createSha256 } from '../crypto/digest.js';
@@ -223,14 +225,17 @@ const BLOB = struct([['cbData', 'u32'], ['pbData', 'ptr']]);
 const ENHKEY_USAGE = struct([['cUsageIdentifier', 'u32'], ['rgpszUsageIdentifier', 'ptr']]);
 
 /**
- * A blob's bytes in place, read before anything else runs; none for a count of 0.
- *
  * @param {import('../common/guest.js').Guest} guest @param {number} at
  */
-function blobView(guest, at){
+function blobRange(guest, at){
     const blob = BLOB.at(guest.pointerSize);
-    const size = guest.u32(at + blob.cbData);
-    return size === 0 ? new Uint8Array(0) : guest.view(guest.ptr(at + blob.pbData), size);
+    const length = guest.u32(at + blob.cbData);
+    const data = length ? guest.ptr(at + blob.pbData) : 0;
+    if (length)
+    {
+        verifyGuestRange(guest, data, length);
+    }
+    return { data, length };
 }
 
 /**
@@ -1855,7 +1860,10 @@ export function createCertificateFunctions(host){
             sig: 'BOOL CertCompareCertificateName(DWORD dwCertEncodingType, '
                 + 'PCERT_NAME_BLOB pCertName1, PCERT_NAME_BLOB pCertName2)',
             handler: (/** @type {number[]} */ [, first, second])=>{
-                return sameBytes(blobView(guest, first), blobView(guest, second)) ? 1 : 0;
+                const a = blobRange(guest, first);
+                const b = blobRange(guest, second);
+                return a.length === b.length
+                    && compareGuestBytes(guest.foldBytes, a.data, b.data, a.length) === 0 ? 1 : 0;
             },
         },
 
@@ -1932,7 +1940,7 @@ export function createCertificateFunctions(host){
                     // The bits, and zeros to the buffer's length: made as they
                     // are written, so a length the buffer does not have faults
                     // where it ends.
-                    guest.setMade(out, length >>> 0, (chunk, offset)=>{
+                    writeRecords(guest, out, length >>> 0, (chunk, offset)=>{
                         chunk.fill(0);
                         chunk.set(bits.subarray(offset, offset + chunk.length));
                     });

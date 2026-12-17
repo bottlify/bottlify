@@ -22,6 +22,7 @@
  * with nothing pointing back here.
  */
 
+import { DISPPARAMS, EXCEPINFO, VARIANT, setScalarVariant } from '../common/variant.js';
 import {
     TKIND_ALIAS, TKIND_DISPATCH, TKIND_ENUM, TKIND_INTERFACE,
     VT_BOOL, VT_BSTR, VT_I2, VT_PTR, VT_R4, VT_R8, VT_SAFEARRAY, VT_UI2, VT_USERDEFINED,
@@ -71,15 +72,8 @@ const DISP_E_NONAMEDARGS = 0x80020007 | 0;
 const DISP_E_EXCEPTION = 0x80020009 | 0;
 const DISP_E_BADPARAMCOUNT = 0x8002000e | 0;
 
-/** Structures, 32-bit. */
-const VARIANT_BYTES = 16;
 const VARIANT_VALUE = 8;
-const EXCEPINFO_BYTES = 32;
-const EXCEPINFO_SCODE = 28;
 const WORD = 4;
-
-/** Room for one slot a method fills: a VARIANT is the largest thing it can be. */
-const SLOT_BYTES = VARIANT_BYTES;
 
 /**
  * @typedef {import('./typelib.js').TypeLibrary} TypeLibrary
@@ -207,49 +201,40 @@ function numberWords(vt, number){
 /**
  * A slot's contents as a variant of the given type.
  *
- * @param {Uint8Array} bytes @param {number} vt
- * @returns {{ vt: number, value: Uint8Array } | null} null for a type that
+ * @param {import('../common/guest.js').Guest} guest @param {number} at @param {number} vt
+ * @returns {{ vt: number, value: number | bigint } | null} null for a type that
  *          cannot be a variant
  */
-function variantOf(bytes, vt){
-    const out = new Uint8Array(8);
+function variantOf(guest, at, vt){
     switch (vt)
     {
         case VT_BSTR:
         case VT_DISPATCH:
         case VT_UNKNOWN:
+            return { vt, value: guest.ptr(at) };
         case VT_I4:
         case VT_UI4:
         case VT_ERROR:
         case VT_R4:
-            out.set(bytes.subarray(0, 4));
-            return { vt, value: out };
+            return { vt, value: guest.u32(at) };
         case VT_INT:
-            out.set(bytes.subarray(0, 4));
-            return { vt: VT_I4, value: out };
+            return { vt: VT_I4, value: guest.u32(at) };
         case VT_UINT:
         case VT_HRESULT:
-            out.set(bytes.subarray(0, 4));
-            return { vt: VT_UI4, value: out };
+            return { vt: VT_UI4, value: guest.u32(at) };
         case VT_I2:
         case VT_UI2:
         case VT_BOOL:
-            out.set(bytes.subarray(0, 2));
-            return { vt, value: out };
+            return { vt, value: guest.u16(at) };
         case VT_I1:
         case VT_UI1:
-            out[0] = bytes[0];
-            return { vt, value: out };
+            return { vt, value: guest.u8(at) };
         case VT_R8:
         case VT_DATE:
         case VT_CY:
-            out.set(bytes.subarray(0, 8));
-            return { vt, value: out };
+            return { vt, value: guest.u64(at) };
         case VT_VARIANT:
-            return {
-                vt: bytes[0] | (bytes[1] << 8),
-                value: bytes.slice(VARIANT_VALUE, VARIANT_BYTES),
-            };
+            return { vt: guest.u16(at), value: guest.u64(at + VARIANT_VALUE) };
         default:
             return null;
     }
@@ -260,6 +245,11 @@ function variantOf(bytes, vt){
  */
 export function createInvoker(host){
     const { guest } = host;
+    const VARIANT_BYTES = VARIANT.sizeOf(guest.pointerSize);
+    const PARAMS = DISPPARAMS.at(guest.pointerSize);
+    const ERROR = EXCEPINFO.at(guest.pointerSize);
+    // One slot per parameter. A VARIANT is the largest value a method can fill.
+    const SLOT_BYTES = VARIANT_BYTES;
 
     /**
      * Reads a variant, and the value behind a reference.
@@ -271,7 +261,7 @@ export function createInvoker(host){
         const declared = guest.u16(pvar);
         const vt = declared & VT_TYPEMASK;
         const byref = (declared & VT_BYREF) !== 0;
-        const at = byref ? guest.u32(pvar + VARIANT_VALUE) : pvar + VARIANT_VALUE;
+        const at = byref ? guest.ptr(pvar + VARIANT_VALUE) : pvar + VARIANT_VALUE;
         if (byref && at === 0)
         {
             return null;
@@ -283,12 +273,12 @@ export function createInvoker(host){
         switch (vt)
         {
             case VT_BSTR:
-                value.pointer = guest.u32(at);
+                value.pointer = guest.ptr(at);
                 value.text = host.readBstr(value.pointer);
                 break;
             case VT_DISPATCH:
             case VT_UNKNOWN:
-                value.pointer = guest.u32(at);
+                value.pointer = guest.ptr(at);
                 break;
             case VT_EMPTY:
             case VT_NULL:
@@ -330,10 +320,10 @@ export function createInvoker(host){
      * @returns {number | Promise<number>} an HRESULT
      */
     const invoke = (library, type, fn, instance, flags, params, result, excepInfo, argErr)=>{
-        const argsAt = guest.u32(params);
-        const namedAt = guest.u32(params + 4);
-        const count = guest.u32(params + 8);
-        const named = guest.u32(params + 12);
+        const argsAt = guest.ptr(params + PARAMS.rgvarg);
+        const namedAt = guest.ptr(params + PARAMS.rgdispidNamedArgs);
+        const count = guest.u32(params + PARAMS.cArgs);
+        const named = guest.u32(params + PARAMS.cNamedArgs);
         // The one named argument with a meaning here is a property's new
         // value, which sits first in the list -- where the last parameter is
         // found anyway.
@@ -436,7 +426,7 @@ export function createInvoker(host){
                 if (element === VT_SAFEARRAY && (value.vt & VT_ARRAY) !== 0)
                 {
                     // SAFEARRAY(T) *: a slot holding the array the variant carries.
-                    guest.copy(slot, argument + VARIANT_VALUE, WORD);
+                    guest.copy(slot, argument + VARIANT_VALUE, guest.pointerSize);
                     words.push(slot);
                     continue;
                 }
@@ -457,14 +447,17 @@ export function createInvoker(host){
 
             if (wanted === VT_VARIANT)
             {
-                words.push(...wordsOf(guest.view(argument, VARIANT_BYTES)));
+                for (let offset = 0; offset < VARIANT_BYTES; offset += WORD)
+                {
+                    words.push(guest.u32(argument + offset));
+                }
                 continue;
             }
             if (wanted === VT_SAFEARRAY && (value.vt & VT_ARRAY) !== 0)
             {
                 // SAFEARRAY(T) is passed as the array itself: the pointer a
                 // VT_ARRAY variant holds, or the one its reference points at.
-                words.push(guest.u32(byref ? value.reference : argument + VARIANT_VALUE));
+                words.push(guest.ptr(byref ? value.reference : argument + VARIANT_VALUE));
                 continue;
             }
             const laid = layOut(wanted, value, temporaryStrings);
@@ -494,22 +487,17 @@ export function createInvoker(host){
                 // A method that failed is reported as an exception carrying
                 // its code, which is what a caller handing an EXCEPINFO asked
                 // for.
-                const info = new Uint8Array(EXCEPINFO_BYTES);
-                new DataView(info.buffer).setInt32(EXCEPINFO_SCODE, hr, true);
+                const info = new Uint8Array(ERROR.SIZE);
+                new DataView(info.buffer).setInt32(ERROR.scode, hr, true);
                 guest.setBytes(excepInfo, info);
                 return DISP_E_EXCEPTION;
             }
             if (retval !== null)
             {
-                const filled = variantOf(guest.view(retval.at, SLOT_BYTES), retval.vt);
+                const filled = variantOf(guest, retval.at, retval.vt);
                 if (result !== 0 && filled !== null)
                 {
-                    host.clearVariant(result);
-                    const variant = new Uint8Array(VARIANT_BYTES);
-                    variant[0] = filled.vt & 0xff;
-                    variant[1] = filled.vt >> 8;
-                    variant.set(filled.value.subarray(0, 8), VARIANT_VALUE);
-                    guest.setBytes(result, variant);
+                    setScalarVariant(guest, result, filled.vt, filled.value, host.clearVariant);
                 }
                 else if (filled === null)
                 {

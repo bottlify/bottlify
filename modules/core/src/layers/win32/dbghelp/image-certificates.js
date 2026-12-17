@@ -4,6 +4,9 @@
  * See LICENSE for details
  */
 
+import { ERROR_DISK_FULL, truncateTo, writeAt } from '../kernel32/vfs.js';
+import { verifyGuestRange } from '../../../system/port.js';
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 /**
  * imagehlp's certificate calls: the WIN_CERTIFICATE entries of a PE file's
  * certificate table, which the security directory (data directory 4) locates
@@ -21,6 +24,7 @@
  */
 
 const ERROR_INVALID_HANDLE = 6;
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_BAD_EXE_FORMAT = 193;
@@ -178,38 +182,62 @@ export function createImageCertificateFunctions(host){
      *
      * @param {ImageFile} file @param {number} fileSize
      * @param {NonNullable<ReturnType<typeof certificateTable>>} table
-     * @param {Uint8Array[]} entries
+     * @param {(Uint8Array | { address: number, length: number })[]} entries
      */
     const rewrite = (file, fileSize, table, entries)=>{
         const atEnd = table.offset !== 0 && table.offset + table.size >= fileSize;
         const start = atEnd ? table.offset : (fileSize + 7) & ~7;
-        const padded = entries.map(one=>{
-            const out = new Uint8Array((one.length + 7) & ~7);
-            out.set(one);
-            return out;
-        });
-        const size = padded.reduce((total, one)=>total + one.length, 0);
-        const out = new Uint8Array(size);
-        let at = 0;
-        for (const one of padded)
-        {
-            out.set(one, at);
-            at += one.length;
-        }
+        const size = entries.reduce((sum, one)=>sum + Math.ceil(one.length / 8) * 8, 0);
         if (size > 0)
         {
-            host.files.write(file.node, start, out);
-            host.files.truncate(file.node, start + size);
+            const out = new ByteRange(guest.run);
+            try
+            {
+                out.reserve(size);
+                let at = 0;
+                for (const one of entries)
+                {
+                    if (one instanceof Uint8Array)
+                    {
+                        out.bytes.set(one, at);
+                    }
+                    else
+                    {
+                        guest.snapshot(one.address, one.length,
+                            out.bytes.subarray(at, at + one.length));
+                    }
+                    const end = at + one.length;
+                    at = Math.ceil(end / 8) * 8;
+                    out.bytes.fill(0, end, at);
+                }
+                if (writeAt(host.files, file.node, start, out.bytes) !== size
+                    || !truncateTo(host.files, file.node, start + size))
+                {
+                    return fail(ERROR_DISK_FULL);
+                }
+            }
+            catch (e){
+                if (roomDenied(e))
+                {
+                    return fail(ERROR_NOT_ENOUGH_MEMORY);
+                }
+                throw e;
+            }
+            finally
+            {
+                out.dispose();
+            }
         }
-        else if (atEnd)
+        else if (atEnd && !truncateTo(host.files, file.node, table.offset))
         {
-            host.files.truncate(file.node, table.offset);
+            return fail(ERROR_DISK_FULL);
         }
         const directory = new Uint8Array(8);
         const view = new DataView(directory.buffer);
         view.setUint32(0, size === 0 ? 0 : start, true);
         view.setUint32(4, size, true);
-        host.files.write(file.node, table.entry, directory);
+        return writeAt(host.files, file.node, table.entry, directory) === directory.length
+            ? 1 : fail(ERROR_DISK_FULL);
     };
 
     return {
@@ -271,9 +299,13 @@ export function createImageCertificateFunctions(host){
                         return fail(ERROR_INVALID_PARAMETER);
                     }
                     // Laid into the rewritten file before the call returns.
-                    const added = guest.view(certificate, length);
-                    rewrite(file, size, table,
-                        [...table.certificates.map(one=>one.bytes), added]);
+                    verifyGuestRange(guest, certificate, length);
+                    const added = { address: certificate, length };
+                    if (!rewrite(file, size, table, [...table.certificates.map(one=>one.bytes),
+                        added]))
+                    {
+                        return 0;
+                    }
                     if (indexAt !== 0)
                     {
                         guest.set32(indexAt, table.certificates.length);
@@ -294,9 +326,8 @@ export function createImageCertificateFunctions(host){
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
-                    rewrite(file, size, table, table.certificates
+                    return rewrite(file, size, table, table.certificates
                         .filter((_, at)=>at !== (index >>> 0)).map(one=>one.bytes));
-                    return 1;
                 }),
         },
     };

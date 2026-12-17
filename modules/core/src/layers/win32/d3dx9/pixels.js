@@ -16,8 +16,10 @@
  * owes.
  */
 
-import { compressedBytes, decodeS3tc, encodeS3tc } from '../../media/internal/s3tc.js';
+import { pixelBytes } from '../../media/internal/encoded-image.js';
+import { compressedBytes, createS3tcDecoder, encodeS3tc } from '../../media/internal/s3tc.js';
 
+/** @typedef {import('../../media/internal/encoded-image.js').PixelTarget} PixelTarget */
 /** @typedef {import('../../media/internal/s3tc.js').S3tcKind} S3tcKind */
 
 /** D3DFORMAT values. */
@@ -113,10 +115,11 @@ const reduce = (value, bits)=>Math.round(value * ((1 << bits) - 1) / 255);
  *
  * @param {number} format @param {Uint8Array} data @param {number} width @param {number} height
  * @param {Uint8Array} [palette]  P8's 256 entries, PALETTEENTRY order (r, g, b, flags).
+ * @param {PixelTarget} [work]
  * @returns {Uint8Array}
  */
-export function decodeTexels(format, data, width, height, palette){
-    const out = new Uint8Array(width * height * 4);
+export function decodeTexels(format, data, width, height, palette, work){
+    const out = pixelBytes(width * height * 4, work);
     if (isCompressed(format))
     {
         decodeBlocks(format, data, width, height, out);
@@ -229,16 +232,17 @@ export function decodeTexels(format, data, width, height, palette){
  * A level in the working form, encoded into `format`, rows packed.
  *
  * @param {number} format @param {Uint8Array} bgra @param {number} width @param {number} height
+ * @param {PixelTarget} [target]
  * @returns {Uint8Array}
  */
-export function encodeTexels(format, bgra, width, height){
+export function encodeTexels(format, bgra, width, height, target){
     if (isCompressed(format))
     {
-        return encodeBlocks(format, bgra, width, height);
+        return encodeBlocks(format, bgra, width, height, target);
     }
     const bytes = /** @type {number} */ (TEXEL_BYTES.get(format));
-    const out = new Uint8Array(width * height * bytes);
-    const view = new DataView(out.buffer);
+    const out = pixelBytes(width * height * bytes, target);
+    const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
     for (let i = 0; i < width * height; i++)
     {
         const b = bgra[i * 4];
@@ -328,18 +332,25 @@ const KIND = new Map(/** @type {[number, S3tcKind][]} */ ([
     [FMT.DXT5, 'dxt5']]));
 
 /**
- * Swaps the first and third byte of every texel: the working form's BGRA and
- * the codec's RGBA, either way.
- *
- * @param {Uint8Array} texels
+ * Consume runs of complete pixels or compressed blocks at their output offsets.
+ * @param {number} format @param {number} width @param {number} height
+ * @param {Uint8Array} out
  */
-function swapRedBlue(texels){
-    for (let at = 0; at < texels.length; at += 4)
+export function levelDecoder(format, width, height, out){
+    const kind = KIND.get(format);
+    if (kind)
     {
-        const red = texels[at];
-        texels[at] = texels[at + 2];
-        texels[at + 2] = red;
+        const { take } = createS3tcDecoder(kind, width, height, out, 'bgra');
+        return { size: blockBytes(format), take };
     }
+    const size = /** @type {number} */ (TEXEL_BYTES.get(format));
+    /** @param {Uint8Array} part @param {number} first */
+    const take = (part, first)=>{
+        const count = part.length / size;
+        decodeTexels(format, part, count, 1, undefined,
+            out.subarray(first * 4, (first + count) * 4));
+    };
+    return { size, take };
 }
 
 /**
@@ -347,23 +358,23 @@ function swapRedBlue(texels){
  * @param {Uint8Array} out
  */
 function decodeBlocks(format, data, width, height, out){
-    if (decodeS3tc(data, /** @type {S3tcKind} */ (KIND.get(format)), width, height, out) === null)
+    const kind = /** @type {S3tcKind} */ (KIND.get(format));
+    if (data.length < compressedBytes(kind, width, height))
     {
         throw new Error(`a ${width}x${height} level of format ${format} in ${data.length} bytes`);
     }
-    swapRedBlue(out);
+    createS3tcDecoder(kind, width, height, out, 'bgra').take(data, 0);
 }
 
 /**
  * @param {number} format @param {Uint8Array} bgra @param {number} width @param {number} height
+ * @param {PixelTarget} [target]
  * @returns {Uint8Array}
  */
-function encodeBlocks(format, bgra, width, height){
+function encodeBlocks(format, bgra, width, height, target){
     const kind = /** @type {S3tcKind} */ (KIND.get(format));
-    const rgba = bgra.slice();
-    swapRedBlue(rgba);
-    const out = new Uint8Array(compressedBytes(kind, width, height));
-    encodeS3tc(rgba, kind, width, height, out);
+    const out = pixelBytes(compressedBytes(kind, width, height), target);
+    encodeS3tc(bgra, kind, width, height, out, undefined, 'bgra');
     return out;
 }
 
@@ -372,12 +383,13 @@ function encodeBlocks(format, bgra, width, height){
  * the edge repeated where a side is odd (D3DX_FILTER_BOX).
  *
  * @param {Uint8Array} bgra @param {number} width @param {number} height
+ * @param {PixelTarget} [target]
  * @returns {{ bgra: Uint8Array, width: number, height: number }}
  */
-export function halve(bgra, width, height){
+export function halve(bgra, width, height, target){
     const w = Math.max(1, width >> 1);
     const h = Math.max(1, height >> 1);
-    const out = new Uint8Array(w * h * 4);
+    const out = pixelBytes(w * h * 4, target);
     for (let y = 0; y < h; y++)
     {
         for (let x = 0; x < w; x++)
@@ -402,20 +414,25 @@ export function halve(bgra, width, height){
  *
  * @param {Uint8Array} bgra @param {number} width @param {number} height
  * @param {number} toWidth @param {number} toHeight
+ * @param {PixelTarget} [target]
  * @returns {Uint8Array}
  */
-export function resample(bgra, width, height, toWidth, toHeight){
+export function resample(bgra, width, height, toWidth, toHeight, target){
     // ponytail: point sampling where D3DX filters (triangle by default); a filter
     // when a program's picture shows the difference.
-    const out = new Uint8Array(toWidth * toHeight * 4);
+    const out = pixelBytes(toWidth * toHeight * 4, target);
     for (let y = 0; y < toHeight; y++)
     {
         const sy = Math.min(height - 1, Math.floor((y + 0.5) * height / toHeight));
         for (let x = 0; x < toWidth; x++)
         {
             const sx = Math.min(width - 1, Math.floor((x + 0.5) * width / toWidth));
-            out.set(bgra.subarray((sy * width + sx) * 4, (sy * width + sx) * 4 + 4),
-                (y * toWidth + x) * 4);
+            const from = (sy * width + sx) * 4;
+            const to = (y * toWidth + x) * 4;
+            for (let c = 0; c < 4; c++)
+            {
+                out[to + c] = bgra[from + c];
+            }
         }
     }
     return out;

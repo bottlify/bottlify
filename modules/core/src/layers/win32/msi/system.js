@@ -24,7 +24,7 @@ import {
 } from '../advapi32/registry.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import {
-    ERROR_SUCCESS, copyFile, installing, removing, schedule,
+    ERROR_INSTALL_FAILURE, ERROR_SUCCESS, copyFile, installing, removing, schedule,
 } from './steps.js';
 import { removeKeyTree, squashGuid } from './registration.js';
 import { parseGuid } from '../../../system/guid.js';
@@ -449,7 +449,7 @@ async function moveFiles(engine){
         const single = !/[*?]/.test(pattern);
         const rename = row[3] === null ? null : String(row[3]).split('|').pop() ?? null;
         const move = (Number(row[6] ?? 0) & MOVE_FILE_MOVE) !== 0;
-        await schedule(engine, 'MoveFiles', async()=>{
+        const code = await schedule(engine, 'MoveFiles', async()=>{
             for (const entry of host.files.list(from.replace(/\\$/, ''), pattern))
             {
                 if (entry.isDirectory)
@@ -458,12 +458,21 @@ async function moveFiles(engine){
                 }
                 const source = `${from}${entry.name}`;
                 const target = `${to}${single && rename ? rename : entry.name}`;
-                if (await copyFile(host.files, source, target) && move)
+                const copied = await copyFile(host.files, source, target);
+                if (copied === false)
+                {
+                    return ERROR_INSTALL_FAILURE;
+                }
+                if (copied && move)
                 {
                     host.files.remove(source);
                 }
             }
         });
+        if (code !== ERROR_SUCCESS)
+        {
+            return code;
+        }
     }
     return ERROR_SUCCESS;
 }

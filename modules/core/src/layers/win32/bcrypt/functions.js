@@ -18,11 +18,17 @@
  * before it falls back to its own code.
  */
 
-import { createAes } from '../crypto/aes.js';
-import { createMd4, createMd5, createSha1, createSha256 } from '../crypto/digest.js';
-import { utf16z } from '../common/utf16.js';
+import { writeRecords } from '../../../system/records.js';
+import { visitRecords } from '../../../system/byte-source.js';
+import { aesScheduleBytes, createAes } from '../crypto/aes.js';
+import { createMd4, createMd5, createSha1, createSha256, feedDigest } from '../crypto/digest.js';
+import { SharedBlock } from '../common/owned-bytes.js';
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+import { verifyGuestRange } from '../../../system/port.js';
+import { wholeAddress } from '../common/pointers.js';
 
 const STATUS_SUCCESS = 0;
+const STATUS_NO_MEMORY = 0xc0000017 | 0;
 const STATUS_INVALID_HANDLE = 0xc0000008 | 0;
 const STATUS_INVALID_PARAMETER = 0xc000000d | 0;
 const STATUS_NOT_FOUND = 0xc0000225 | 0;
@@ -36,6 +42,7 @@ const STATUS_DATA_ERROR = 0xc000003e | 0;
 const BCRYPT_BLOCK_PADDING = 0x1;
 /** AES's block, in bytes. */
 const AES_BLOCK = 16;
+const AES_BATCH = 16 * 1024;
 /** The chaining modes a key runs in (BCRYPT_CHAINING_MODE's values); CBC the default. */
 const CHAINING_MODES = new Set(['ChainingModeCBC', 'ChainingModeECB']);
 
@@ -50,7 +57,10 @@ const BCRYPT_ALG_HANDLE_HMAC_FLAG = 0x8;
 
 /** The hashes, by the name an algorithm handle is opened by. */
 const HASHES = new Map([
-    ['MD4', createMd4], ['MD5', createMd5], ['SHA1', createSha1], ['SHA256', createSha256],
+    ['MD4', { create: createMd4, size: 16 }],
+    ['MD5', { create: createMd5, size: 16 }],
+    ['SHA1', { create: createSha1, size: 20 }],
+    ['SHA256', { create: createSha256, size: 32 }],
 ]);
 
 /** The bytes of each hash's block, the HMAC key's length. */
@@ -95,8 +105,48 @@ const MAX_NAME = 64;
  *
  * @param {BcryptHost} host @param {number} buffer @param {number} count
  */
-const fillRandom = (host, buffer, count)=>host.guest.setMade(buffer, count,
+const fillRandom = (host, buffer, count)=>writeRecords(host.guest, buffer, count,
     chunk=>void crypto.getRandomValues(chunk));
+
+/**
+ * A complete batch, with source and destination allowed to coincide.
+ * @param {ReturnType<typeof createAes>} aes
+ * @param {boolean} encrypting @param {boolean} cbc
+ * @param {Uint8Array} chain @param {Uint8Array} block
+ * @param {Uint8Array} source @param {Uint8Array} out
+ * @param {number} available @param {number} pad
+ */
+function cipherBlocks(aes, encrypting, cbc, chain, block, source, out, available, pad){
+    for (let at = 0; at < out.length; at += AES_BLOCK)
+    {
+        for (let i = 0; i < AES_BLOCK; i++)
+        {
+            const value = at + i < available ? source[at + i] : pad;
+            block[i] = value ^ (encrypting && cbc ? chain[i] : 0);
+        }
+        if (encrypting)
+        {
+            aes.encrypt(block, block);
+            if (cbc)
+            {
+                chain.set(block);
+            }
+        }
+        else
+        {
+            aes.decrypt(block, block);
+            if (cbc)
+            {
+                for (let i = 0; i < AES_BLOCK; i++)
+                {
+                    block[i] ^= chain[i];
+                    chain[i] = source[at + i];
+                }
+            }
+        }
+        out.set(block, at);
+    }
+}
 
 /** @param {BcryptHost} host */
 export function createBcryptFunctions(host){
@@ -106,16 +156,20 @@ export function createBcryptFunctions(host){
     /**
      * Each symmetric key: its cipher, its bytes and its chaining mode.
      *
-     * @type {Map<number, { secret: Uint8Array, aes: ReturnType<typeof createAes>,
+     * @type {Map<number, { secret: SharedBlock, aes: ReturnType<typeof createAes>,
      *     chaining: string }>}
      */
     const keys = new Map();
+    // Synchronous calls on this provider share one wiped batch to avoid
+    // placing work for every block-sized call. The last key returns it.
+    /** @type {ByteRange | null} */
+    let spare = null;
     /**
      * Each hash in progress: its digest so far, for an HMAC the outer
      * digest's key block, and whether it was finished.
      *
      * @type {Map<number, { algorithm: string, digest: import('../crypto/digest.js').Digest,
-     *     outer: Uint8Array | null, finished: boolean }>}
+     *     outer: SharedBlock | null, finished: boolean }>}
      */
     const hashes = new Map();
     let next = HANDLE_BASE;
@@ -124,11 +178,76 @@ export function createBcryptFunctions(host){
         next += HANDLE_STRIDE;
         return made;
     };
-    /** A new digest of a hash algorithm. @param {string} name */
-    const digestOf = name=>/** @type {() => import('../crypto/digest.js').Digest} */ (
-        HASHES.get(name))();
     /** @param {string} name */
-    const digestLength = name=>digestOf(name).digest().length;
+    const hashOf = name=>{
+        const hash = HASHES.get(name);
+        if (!hash)
+        {
+            throw new RangeError('unknown hash algorithm');
+        }
+        return hash;
+    };
+    /** @param {string} name */
+    const digestOf = name=>hashOf(name).create();
+    /** @param {string} name */
+    const digestLength = name=>hashOf(name).size;
+
+    /**
+     * @param {number} out @param {number} at @param {number} length @param {string} chaining
+     */
+    const storeKey = (out, at, length, chaining)=>{
+        let secret;
+        try
+        {
+            secret = new SharedBlock(guest.run, aesScheduleBytes(length));
+            // Only the prefix can be exported. The entire schedule is
+            // shared by duplicates and wiped on the last release.
+            secret.used = length;
+            const prefix = secret.result();
+            guest.snapshot(at, length, prefix);
+            const aes = createAes(prefix, secret.bytes);
+            const made = handle();
+            guest.setPtr(out, made);
+            keys.set(made, { secret, aes, chaining });
+            return STATUS_SUCCESS;
+        }
+        catch (e){
+            secret?.release();
+            if (roomDenied(e))
+            {
+                return STATUS_NO_MEMORY;
+            }
+            throw e;
+        }
+    };
+
+    /**
+     * Fill the outer block once. The inner digest consumes its version now.
+     * @param {string} name @param {import('../crypto/digest.js').Digest} digest
+     * @param {number} secret @param {number} length @param {Uint8Array} padded
+     */
+    const startHmac = (name, digest, secret, length, padded)=>{
+        padded.fill(0);
+        if (length > HASH_BLOCK)
+        {
+            const long = digestOf(name);
+            guest.foldBytes(secret, length, feedDigest, long);
+            padded.set(long.digest());
+        }
+        else if (length)
+        {
+            guest.snapshot(secret, length, padded);
+        }
+        for (let i = 0; i < HASH_BLOCK; i++)
+        {
+            padded[i] ^= 0x36;
+        }
+        digest.update(padded);
+        for (let i = 0; i < HASH_BLOCK; i++)
+        {
+            padded[i] ^= 0x36 ^ 0x5c;
+        }
+    };
 
     /**
      * BCryptEncrypt's and BCryptDecrypt's work: the data through the key in its
@@ -150,7 +269,7 @@ export function createBcryptFunctions(host){
         {
             return STATUS_INVALID_PARAMETER;
         }
-        const length = inputLength;
+        const length = inputLength >>> 0;
         const padded = (flags & BCRYPT_BLOCK_PADDING) !== 0;
         const cbc = held.chaining === 'ChainingModeCBC';
         const chained = cbc && iv !== 0;
@@ -169,58 +288,200 @@ export function createBcryptFunctions(host){
             guest.set32(result, needed);
             return STATUS_SUCCESS;
         }
-        const data = new Uint8Array(needed);
-        if (length > 0)
+        const unpad = !encrypting && padded;
+        if (unpad && !length)
         {
-            data.set(guest.view(input, length));
+            return STATUS_DATA_ERROR;
         }
-        if (encrypting && padded)
+        if (!unpad && (room >>> 0) < needed)
         {
-            data.fill(needed - length, length);
+            guest.set32(result, needed);
+            return STATUS_BUFFER_TOO_SMALL;
         }
-        /** @type {Uint8Array} */
-        let chain = chained ? guest.view(iv, AES_BLOCK)
-            : new Uint8Array(AES_BLOCK);
-        const out = new Uint8Array(needed);
-        for (let at = 0; at < needed; at += AES_BLOCK)
+        let from = wholeAddress(input);
+        const to = wholeAddress(output);
+        const count = wholeAddress(result);
+        if (length)
         {
-            const block = data.slice(at, at + AES_BLOCK);
-            if (encrypting)
+            verifyGuestRange(guest, from, length);
+        }
+        if (spare && spare.run !== guest.run)
+        {
+            spare.dispose();
+            spare = null;
+        }
+        const work = spare ?? new ByteRange(guest.run);
+        spare = null;
+        const body = unpad ? length - AES_BLOCK : needed;
+        const batch = Math.min(body, AES_BATCH);
+        const used = batch + (unpad ? 4 : 2) * AES_BLOCK;
+        try
+        {
+            work.reserve(used);
+            const bytes = work.bytes;
+            const chain = bytes.subarray(0, AES_BLOCK);
+            const block = bytes.subarray(AES_BLOCK, 2 * AES_BLOCK);
+            if (chained)
             {
-                const sealed = held.aes.encrypt(cbc ? block.map((byte, i)=>byte ^ chain[i])
-                    : block);
-                out.set(sealed, at);
-                chain = sealed;
+                guest.snapshot(iv, AES_BLOCK, chain);
             }
             else
             {
-                const opened = held.aes.decrypt(block);
-                out.set(cbc ? opened.map((byte, i)=>byte ^ chain[i]) : opened, at);
-                chain = block;
+                chain.fill(0);
             }
-        }
-        let size = needed;
-        if (!encrypting && padded)
-        {
-            const pad = needed === 0 ? 0 : out[needed - 1];
-            if (pad === 0 || pad > AES_BLOCK
-                || !out.subarray(needed - pad).every(byte=>byte === pad))
+            // Validate the last block before any output. Keep both its
+            // plaintext and the ciphertext needed for the final CBC IV.
+            let size = needed;
+            const tail = unpad ? bytes.subarray(32, 48) : null;
+            const last = unpad ? bytes.subarray(48, 64) : null;
+            if (tail && last)
             {
-                return STATUS_DATA_ERROR;
+                guest.snapshot(from + body, AES_BLOCK, last);
+                held.aes.decrypt(last, tail);
+                if (cbc)
+                {
+                    if (body)
+                    {
+                        guest.snapshot(from + body - AES_BLOCK, AES_BLOCK, block);
+                    }
+                    const previous = body ? block : chain;
+                    for (let i = 0; i < AES_BLOCK; i++)
+                    {
+                        tail[i] ^= previous[i];
+                    }
+                }
+                const pad = tail[AES_BLOCK - 1];
+                if (!pad || pad > AES_BLOCK)
+                {
+                    return STATUS_DATA_ERROR;
+                }
+                for (let i = AES_BLOCK - pad; i < AES_BLOCK; i++)
+                {
+                    if (tail[i] !== pad)
+                    {
+                        return STATUS_DATA_ERROR;
+                    }
+                }
+                size -= pad;
+                if ((room >>> 0) < size)
+                {
+                    guest.set32(result, size);
+                    return STATUS_BUFFER_TOO_SMALL;
+                }
             }
-            size = needed - pad;
+            verifyGuestRange(guest, count, 4, 'write');
+            if (size)
+            {
+                verifyGuestRange(guest, to, size, 'write');
+            }
+            if (chained)
+            {
+                verifyGuestRange(guest, iv, AES_BLOCK, 'write');
+            }
+            const inputBytes = Math.min(length, body);
+            const forward = inputBytes > batch && to > from && to < from + inputBytes;
+            // Keep the preceding result in the other half of the same batch
+            // until its entire destination has been consumed as input.
+            const delayed = forward && to - from <= batch / 2;
+            if (forward && !delayed)
+            {
+                // A wider shift cannot fit. Move within guest memory first.
+                guest.copy(to, from, inputBytes, true);
+                from = to;
+            }
+            const step = delayed ? batch / 2 : batch;
+            let window = bytes.subarray(used - step, used);
+            let prior = delayed ? bytes.subarray(used - batch, used - step) : null;
+            /** @param {Uint8Array} source @param {number} first */
+            const consume = (source, first)=>{
+                const start = first * AES_BLOCK;
+                const target = start || source.length !== step
+                    ? window.subarray(start, start + source.length) : window;
+                cipherBlocks(held.aes, encrypting, cbc, chain, block, source, target,
+                    source.length, 0);
+            };
+            for (let done = 0; done < body; done += step)
+            {
+                const span = Math.min(body - done, step);
+                const available = Math.min(span, inputBytes - done);
+                const whole = available - available % AES_BLOCK;
+                if (whole)
+                {
+                    // The last output slot can carry a torn block until
+                    // that slot itself is filled, including in place.
+                    visitRecords(guest.foldBytes, from + done, whole / AES_BLOCK, AES_BLOCK,
+                        consume, window.subarray(-AES_BLOCK));
+                }
+                if (whole < span)
+                {
+                    const final = window.subarray(whole, span);
+                    const remainder = available - whole;
+                    if (remainder)
+                    {
+                        guest.snapshot(from + done + whole, remainder, final);
+                    }
+                    cipherBlocks(held.aes, encrypting, cbc, chain, block, final, final,
+                        remainder, needed - length);
+                }
+                if (prior && done)
+                {
+                    guest.setBytes(to + done - step, prior);
+                }
+                if (!prior || done + span === body)
+                {
+                    guest.setBytes(to + done, span === step ? window : window.subarray(0, span));
+                }
+                if (prior)
+                {
+                    const swap = prior;
+                    prior = window;
+                    window = swap;
+                }
+            }
+            if (tail && size > body)
+            {
+                guest.setBytes(to + body, tail.subarray(0, size - body));
+            }
+            // Preserve result -> output -> IV precedence even for aliases.
+            if (count + 4 <= to || count >= to + size)
+            {
+                guest.set32(count, size);
+            }
+            else
+            {
+                for (let i = 0; i < 4; i++)
+                {
+                    if (count + i < to || count + i >= to + size)
+                    {
+                        guest.set8(count + i, size >>> (8 * i));
+                    }
+                }
+            }
+            if (chained)
+            {
+                guest.setBytes(iv, last ?? chain);
+            }
+            return STATUS_SUCCESS;
         }
-        guest.set32(result, size);
-        if ((room >>> 0) < size)
+        catch (e){
+            if (roomDenied(e))
+            {
+                return STATUS_NO_MEMORY;
+            }
+            throw e;
+        }
+        finally
         {
-            return STATUS_BUFFER_TOO_SMALL;
+            work.bytes.fill(0, 0, used);
+            if (!spare && keys.size && guest.run && !guest.run.scope?.closed)
+            {
+                spare = work;
+            }
+            else
+            {
+                work.dispose();
+            }
         }
-        guest.setBytes(output, out.subarray(0, size));
-        if (chained)
-        {
-            guest.setBytes(iv, chain);
-        }
-        return STATUS_SUCCESS;
     };
 
 
@@ -293,46 +554,60 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                /** @type {Record<string, () => Uint8Array>} */
-                const properties = {
-                    ObjectLength: ()=>new Uint8Array(Uint32Array.of(HASH_OBJECT_LENGTH).buffer),
-                    HashDigestLength: ()=>new Uint8Array(
-                        Uint32Array.of(digestLength(name)).buffer),
-                    HashBlockLength: ()=>new Uint8Array(Uint32Array.of(HASH_BLOCK).buffer),
-                    AlgorithmName: ()=>utf16z(name),
-                };
-                // An AES algorithm's or key's: its block, its object, its chaining mode.
-                const chaining = key?.chaining ?? algorithms.get(object >>> 0)?.chaining;
-                /** @type {Record<string, () => Uint8Array>} */
-                const cipherProperties = {
-                    ObjectLength: properties.ObjectLength,
-                    BlockLength: ()=>new Uint8Array(Uint32Array.of(AES_BLOCK).buffer),
-                    AlgorithmName: properties.AlgorithmName,
-                    ChainingMode: ()=>utf16z(`${chaining}`),
-                    ...key ? { KeyLength: ()=>new Uint8Array(
-                        Uint32Array.of(key.secret.length * 8).buffer) } : {},
-                    // BCRYPT_KEY_LENGTHS_STRUCT: 128 to 256 bits by 64.
-                    KeyLengths: ()=>new Uint8Array(Uint32Array.of(128, 256, 64).buffer),
-                };
                 const which = guest.wstr(property, MAX_NAME * 2);
-                /** @type {Record<string, () => Uint8Array>} */
-                const table = name === 'AES' ? cipherProperties
-                    : HASHES.has(name) ? properties : {};
-                const value = Object.hasOwn(table, which) ? table[which]() : null;
-                if (!value)
+                const aes = name === 'AES';
+                const hash = HASHES.has(name);
+                if (!aes && !hash)
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
-                guest.set32(result, value.length);
+                /** @type {number | string | null | undefined} */
+                let value;
+                switch (which)
+                {
+                    case 'ObjectLength': value = HASH_OBJECT_LENGTH; break;
+                    case 'AlgorithmName': value = name; break;
+                    case 'HashDigestLength': value = hash ? digestLength(name) : undefined; break;
+                    case 'HashBlockLength': value = hash ? HASH_BLOCK : undefined; break;
+                    case 'BlockLength': value = aes ? AES_BLOCK : undefined; break;
+                    case 'ChainingMode':
+                        value = aes ? key?.chaining ?? algorithms.get(object >>> 0)?.chaining
+                            : undefined;
+                        break;
+                    case 'KeyLength': value = key ? key.secret.used * 8 : undefined; break;
+                    case 'KeyLengths': value = aes ? null : undefined; break;
+                }
+                if (value === undefined)
+                {
+                    return STATUS_NOT_SUPPORTED;
+                }
+                const length = typeof value === 'string' ? (value.length + 1) * 2
+                    : value === null ? 12 : 4;
+                guest.set32(result, length);
                 if (!output)
                 {
                     return STATUS_SUCCESS;
                 }
-                if ((room >>> 0) < value.length)
+                if ((room >>> 0) < length)
                 {
                     return STATUS_BUFFER_TOO_SMALL;
                 }
-                guest.setBytes(output, value);
+                verifyGuestRange(guest, output, length, 'write');
+                if (typeof value === 'string')
+                {
+                    guest.writeWide(output, value, value.length + 1);
+                }
+                else if (value === null)
+                {
+                    // BCRYPT_KEY_LENGTHS_STRUCT, in bits.
+                    guest.set32(output, 128);
+                    guest.set32(wholeAddress(output) + 4, 256);
+                    guest.set32(wholeAddress(output) + 8, 64);
+                }
+                else
+                {
+                    guest.set32(output, value);
+                }
                 return STATUS_SUCCESS;
             },
         },
@@ -358,28 +633,27 @@ export function createBcryptFunctions(host){
                     return STATUS_INVALID_PARAMETER;
                 }
                 const digest = digestOf(opened.name);
-                /** @type {Uint8Array | null} */
                 let outer = null;
-                if (opened.hmac)
+                try
                 {
-                    /** @type {Uint8Array} */
-                    let key = !secretLength ? new Uint8Array(0)
-                        : guest.view(secret, secretLength >>> 0);
-                    if (key.length > HASH_BLOCK)
+                    if (opened.hmac)
                     {
-                        const long = digestOf(opened.name);
-                        long.update(key);
-                        key = long.digest();
+                        outer = new SharedBlock(guest.run, HASH_BLOCK);
+                        startHmac(opened.name, digest, secret, secretLength >>> 0, outer.bytes);
                     }
-                    const padded = new Uint8Array(HASH_BLOCK);
-                    padded.set(key);
-                    digest.update(padded.map(byte=>byte ^ 0x36));
-                    outer = padded.map(byte=>byte ^ 0x5c);
+                    const made = handle();
+                    guest.setPtr(out, made);
+                    hashes.set(made, { algorithm: opened.name, digest, outer, finished: false });
+                    return STATUS_SUCCESS;
                 }
-                const made = handle();
-                hashes.set(made, { algorithm: opened.name, digest, outer, finished: false });
-                guest.setPtr(out, made);
-                return STATUS_SUCCESS;
+                catch (e){
+                    outer?.release();
+                    if (roomDenied(e))
+                    {
+                        return STATUS_NO_MEMORY;
+                    }
+                    throw e;
+                }
             },
         },
 
@@ -395,7 +669,7 @@ export function createBcryptFunctions(host){
                 }
                 if ((length >>> 0) > 0)
                 {
-                    held.digest.update(guest.view(input, length >>> 0));
+                    guest.foldBytes(input, length >>> 0, feedDigest, held.digest);
                 }
                 return STATUS_SUCCESS;
             },
@@ -423,11 +697,13 @@ export function createBcryptFunctions(host){
                 if (held.outer)
                 {
                     const outer = digestOf(held.algorithm);
-                    outer.update(held.outer);
+                    outer.update(held.outer.bytes);
                     outer.update(value);
                     value = outer.digest();
                 }
                 guest.setBytes(output, value);
+                held.outer?.release();
+                held.outer = null;
                 held.finished = true;
                 return STATUS_SUCCESS;
             },
@@ -450,9 +726,9 @@ export function createBcryptFunctions(host){
                     return STATUS_INVALID_PARAMETER;
                 }
                 const made = handle();
-                hashes.set(made, { ...held, digest: held.digest.clone(),
-                    outer: held.outer?.slice() ?? null });
+                const digest = held.digest.clone();
                 guest.setPtr(out, made);
+                hashes.set(made, { ...held, digest, outer: held.outer?.retain() ?? null });
                 return STATUS_SUCCESS;
             },
         },
@@ -512,13 +788,7 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                // A copy: the key keeps its secret past the call.
-                const secretBytes = guest.snapshot(secret, length);
-                const made = handle();
-                keys.set(made, { secret: secretBytes, aes: createAes(secretBytes),
-                    chaining: opened.chaining });
-                guest.setPtr(out, made);
-                return STATUS_SUCCESS;
+                return storeKey(out, secret, length, opened.chaining);
             },
         },
 
@@ -538,8 +808,8 @@ export function createBcryptFunctions(host){
                     return STATUS_INVALID_PARAMETER;
                 }
                 const made = handle();
-                keys.set(made, { ...held });
                 guest.setPtr(out, made);
+                keys.set(made, { ...held, secret: held.secret.retain() });
                 return STATUS_SUCCESS;
             },
         },
@@ -596,13 +866,7 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                // A copy: the key keeps its secret past the call.
-                const secretBytes = guest.snapshot(input + KEY_DATA_BLOB_HEADER, size);
-                const made = handle();
-                keys.set(made, { secret: secretBytes, aes: createAes(secretBytes),
-                    chaining: opened.chaining });
-                guest.setPtr(out, made);
-                return STATUS_SUCCESS;
+                return storeKey(out, input + KEY_DATA_BLOB_HEADER, size, opened.chaining);
             },
         },
 
@@ -626,22 +890,22 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_NOT_SUPPORTED;
                 }
-                const blob = new Uint8Array(KEY_DATA_BLOB_HEADER + held.secret.length);
-                const view = new DataView(blob.buffer);
-                view.setUint32(0, KEY_DATA_BLOB_MAGIC, true);
-                view.setUint32(4, 1, true);
-                view.setUint32(8, held.secret.length, true);
-                blob.set(held.secret, KEY_DATA_BLOB_HEADER);
-                guest.set32(result, blob.length);
+                const bytes = held.secret.result();
+                const length = KEY_DATA_BLOB_HEADER + bytes.length;
+                guest.set32(result, length);
                 if (!output)
                 {
                     return STATUS_SUCCESS;
                 }
-                if ((room >>> 0) < blob.length)
+                if ((room >>> 0) < length)
                 {
                     return STATUS_BUFFER_TOO_SMALL;
                 }
-                guest.setBytes(output, blob);
+                verifyGuestRange(guest, output, length, 'write');
+                guest.set32(output, KEY_DATA_BLOB_MAGIC);
+                guest.set32(output + 4, 1);
+                guest.set32(output + 8, bytes.length);
+                guest.setBytes(output + KEY_DATA_BLOB_HEADER, bytes);
                 return STATUS_SUCCESS;
             },
         },
@@ -659,14 +923,36 @@ export function createBcryptFunctions(host){
         BCryptDestroyKey: {
             sig: 'NTSTATUS BCryptDestroyKey(BCRYPT_KEY_HANDLE hKey)',
             /** @param {number[]} args */
-            handler: ([key])=>(keys.delete(key >>> 0) ? STATUS_SUCCESS : STATUS_INVALID_HANDLE),
+            handler: ([key])=>{
+                const held = keys.get(key >>> 0);
+                if (!held)
+                {
+                    return STATUS_INVALID_HANDLE;
+                }
+                keys.delete(key >>> 0);
+                if (!keys.size)
+                {
+                    spare?.dispose();
+                    spare = null;
+                }
+                held.secret.release();
+                return STATUS_SUCCESS;
+            },
         },
 
         BCryptDestroyHash: {
             sig: 'NTSTATUS BCryptDestroyHash(BCRYPT_HASH_HANDLE hHash)',
             /** @param {number[]} args */
-            handler: ([hash])=>(hashes.delete(hash >>> 0)
-                ? STATUS_SUCCESS : STATUS_INVALID_HANDLE),
+            handler: ([hash])=>{
+                const held = hashes.get(hash >>> 0);
+                if (!held)
+                {
+                    return STATUS_INVALID_HANDLE;
+                }
+                hashes.delete(hash >>> 0);
+                held.outer?.release();
+                return STATUS_SUCCESS;
+            },
         },
 
         BCryptCloseAlgorithmProvider: {

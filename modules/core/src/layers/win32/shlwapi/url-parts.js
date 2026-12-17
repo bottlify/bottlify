@@ -5,6 +5,7 @@
  */
 
 import { utf8 as UTF8 } from '../../../system/text.js';
+import { ansiByteOf } from '../kernel32/locale.js';
 
 /**
  * The URL functions that take a URL apart or put a scheme on one: UrlEscape,
@@ -359,28 +360,95 @@ const PERMUTATION = (()=>{
 })();
 
 /**
- * Pearson's hash, one output byte for each byte asked for, each started from
- * its own place in the permutation: HashData's form, over our table.
+ * Enumerate one period of the Pearson hash. When publication could
+ * change the input, finish every fold before publishing the first word.
+ * The 256 distinct byte seeds bound the stack to 64 scalar results.
  *
- * @param {Uint8Array} input @param {number} size
+ * @param {number} size @param {boolean} overlap
+ * @param {(seed: number) => number} fold
+ * @param {(offset: number, word: number) => void} publish
  */
-export function hashData(input, size){
-    // An output byte depends on its place only through (input[0] + place) & 0xff:
-    // 256 of them at most are worked out, and the rest repeat them.
-    const distinct = new Uint8Array(Math.min(size, 256));
-    for (let at = 0; at < distinct.length; at++)
+export function hashPeriod(size, overlap, fold, publish){
+    const period = Math.min(size, 256);
+    if (overlap && period > 4)
     {
-        let hash = PERMUTATION[((input[0] ?? 0) + at) & 0xff];
-        for (let next = 1; next < input.length; next++)
-        {
-            hash = PERMUTATION[hash ^ input[next]];
-        }
-        distinct[at] = hash;
+        const defer = (/** @type {number} */ seed)=>{
+            const result = fold(seed);
+            if (seed + 4 < period)
+            {
+                defer(seed + 4);
+            }
+            publish(seed, result);
+        };
+        defer(0);
     }
-    const out = new Uint8Array(size);
-    for (let at = 0; at < size; at += distinct.length)
+    else
     {
-        out.set(distinct.subarray(0, Math.min(distinct.length, size - at)), at);
+        for (let seed = 0; seed < period; seed += 4)
+        {
+            publish(seed, fold(seed));
+        }
+    }
+    return period;
+}
+
+/**
+ * Fold four Pearson states in a scalar. On the first piece the seed is
+ * the first output index, thereafter it is the previous packed state.
+ * @param {number} state @param {number} offset @param {Uint8Array} input
+ */
+export function hashWord(state, offset, input){
+    if (!offset)
+    {
+        const first = state + input[0];
+        state = PERMUTATION[first & 255] | PERMUTATION[(first + 1) & 255] << 8
+            | PERMUTATION[(first + 2) & 255] << 16 | PERMUTATION[(first + 3) & 255] << 24;
+    }
+    for (let i = offset ? 0 : 1; i < input.length; i++)
+    {
+        const v = state ^ input[i] * 0x01010101;
+        state = PERMUTATION[v & 255] | PERMUTATION[v >>> 8 & 255] << 8
+            | PERMUTATION[v >>> 16 & 255] << 16 | PERMUTATION[v >>> 24] << 24;
+    }
+    return state >>> 0;
+}
+
+/**
+ * Pearson's hash, one state byte for each distinct output byte. The first
+ * input byte chooses a starting point for each state. Later frames continue
+ * from the previous states. UrlHash uses one ANSI byte per UTF-16 unit.
+ *
+ * @param {Uint8Array} state @param {number} offset @param {Uint8Array | string} input
+ */
+export function hashPart(state, offset, input){
+    if (offset === 0)
+    {
+        const first = typeof input === 'string'
+            ? (input.length ? ansiByteOf(input.charCodeAt(0)) : 0) : (input[0] ?? 0);
+        for (let at = 0; at < state.length; at++)
+        {
+            state[at] = PERMUTATION[(first + at) & 0xff];
+        }
+    }
+    for (let next = offset === 0 ? 1 : 0; next < input.length; next++)
+    {
+        const byte = typeof input === 'string' ? ansiByteOf(input.charCodeAt(next)) : input[next];
+        for (let at = 0; at < state.length; at++)
+        {
+            state[at] = PERMUTATION[state[at] ^ byte];
+        }
+    }
+    return state;
+}
+
+/**
+ * @param {Uint8Array | string} input @param {number} size @param {Uint8Array} [out]
+ */
+export function hashData(input, size, out = new Uint8Array(size)){
+    hashPart(out.subarray(0, Math.min(size, 256)), 0, input);
+    for (let used = 256; used < size; used *= 2)
+    {
+        out.copyWithin(used, 0, Math.min(used, size - used));
     }
     return out;
 }

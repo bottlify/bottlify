@@ -54,6 +54,7 @@ const SLOT_NAME = Object.fromEntries(Object.entries(SLOT).map(([name, slot])=>[s
  * cannot take it.
  *
  * @param {{ files?: Record<string, string>, version?: number,
+ *     resource?: import('../common/image-work.js').ResourceReader,
  *     shaderCompiled?: (record: any) => void }} [options]
  */
 function guest(options = {}){
@@ -240,7 +241,7 @@ function guest(options = {}){
     const published = new Map();
     let nextPointer = 0x3000000;
     const host = { compiles: freshSpace('d3dx-compiles'), images: freshSpace('d3dx-images'),
-        guest: guestOver(memory),
+        guest: guestOver(memory), resource: options.resource,
         heap, callGuest,
         vtables: { publish: (/** @type {any} */ obj, /** @type {string} */ iid)=>{
             nextPointer += 16;
@@ -378,6 +379,7 @@ function guest(options = {}){
             type, rows, columns, elements, annotations, members, flags, bytes };
     };
     return { memory, view, heap, freed, objects, object, device, manager, include, calls, opened,
+        port: host.guest,
         diverged, fns, fn, call, put, putFloats, putInts, out, u32, floats, ints, text, effect,
         /** A call into the guest made at once, outside any handler. @param {number} entry @param {number[]} args */
         callGuestNow: (entry, args)=>callGuest({ entry, args }),
@@ -2424,3 +2426,36 @@ async function commitGate(managed, source, names, setOf, least = { commits: 400,
     assert.ok(guestBegins > least.begins, `${guestBegins} passes begun in the guest`);
     assert.ok(guestTechniques > 80, `${guestTechniques} Begins and Ends in the guest`);
 }
+
+test('effect text uses guest pieces before a compiler or device call', async()=>{
+    const address = 0x1fffe;
+    const g = guest({ resource: ()=>({ address, size: MINIMAL.length }) });
+    g.port.snapshot = ()=>assert.fail('staged an effect');
+    g.port.contiguous = ()=>null;
+    const out = g.out();
+    g.memory.set([...MINIMAL].map(c=>c.charCodeAt(0)), address);
+    assert.equal(await g.fn('D3DXCreateEffectCompilerFromResourceA', 0, 5, 0, 0, 0, out, 0), 0);
+    assert.ok(g.u32(out));
+    assert.equal(await g.fn('D3DXCreateEffectFromResourceW', g.device, 0, 5, 0, 0, 0, 0,
+        out, 0), 0);
+    assert.ok(g.u32(out));
+    assert.equal(await g.fn('D3DXCreateEffect', g.device, address, MINIMAL.length,
+        0, 0, 0, 0, out, 0), 0);
+    assert.ok(g.u32(out));
+});
+
+test('effect and compiler outputs can replace their source after reading it', async()=>{
+    const address = 0x1fffe;
+    const g = guest({ resource: ()=>({ address, size: MINIMAL.length }) });
+    g.port.snapshot = ()=>assert.fail('staged an aliased source');
+    for (const name of ['D3DXCreateEffect', 'D3DXCreateEffectFromResourceA',
+        'D3DXCreateEffectCompilerFromResourceW'])
+    {
+        g.memory.set([...MINIMAL].map(c=>c.charCodeAt(0)), address);
+        const data = name === 'D3DXCreateEffect' ? [address, MINIMAL.length] : [0, 5];
+        const args = name.includes('Compiler') ? [...data, 0, 0, 0, address, 0]
+            : [g.device, ...data, 0, 0, 0, 0, address, 0];
+        assert.equal(await g.fn(name, ...args), 0);
+        assert.ok(g.u32(address));
+    }
+});

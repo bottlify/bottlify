@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 import { createComObject } from '../ole32/objects.js';
 import { DEVICE, STATEBLOCK_APPLY, TEXTURE, UNKNOWN_RELEASE, createDeviceCalls } from './device.js';
 
@@ -71,9 +72,7 @@ export function createSprites(host){
     const { method } = createDeviceCalls(host);
     const { guest } = host;
     /** @param {number} at @param {number} count */
-    const floats = (at, count)=>Array.from(new Float32Array(guest.snapshot(at,
-        count * 4)
-        .slice().buffer));
+    const floats = (at, count)=>guest.f32s(at, count, new Array(count));
     const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
     /**
@@ -136,21 +135,31 @@ export function createSprites(host){
                     sizes.set(texture, [guest.u32(desc + 24), guest.u32(desc + 28)]);
                 }
                 const [width, height] = /** @type {number[]} */ (sizes.get(texture));
-                const vertices = new DataView(new ArrayBuffer((end - first) * 6 * STRIDE));
-                for (let k = first; k < end; k++)
-                {
-                    writeQuad(vertices, (k - first) * 6 * STRIDE, queue[k], width, height);
-                }
-                const data = heap.allocate(vertices.byteLength);
+                const quad = 6 * STRIDE;
+                const size = (end - first) * quad;
+                const data = heap.allocate(size);
                 if (data === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
-                guest.setBytes(data, new Uint8Array(vertices.buffer));
-                await call(device, DEVICE.SetTexture, [0, texture]);
-                await call(device, DEVICE.DrawPrimitiveUP, [D3DPT_TRIANGLELIST, (end - first) * 2,
-                    data, STRIDE]);
-                heap.free(data);
+                try
+                {
+                    writeRecords(guest, data, size, (bytes, offset)=>{
+                        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+                        for (let at = 0; at < bytes.length; at += quad)
+                        {
+                            const index = first + (offset + at) / quad;
+                            writeQuad(view, at, queue[index], width, height);
+                        }
+                    }, quad);
+                    await call(device, DEVICE.SetTexture, [0, texture]);
+                    await call(device, DEVICE.DrawPrimitiveUP,
+                        [D3DPT_TRIANGLELIST, (end - first) * 2, data, STRIDE]);
+                }
+                finally
+                {
+                    heap.free(data);
+                }
                 first = end;
             }
         }
@@ -183,11 +192,25 @@ export function createSprites(host){
         await null;
         const heap = /** @type {NonNullable<SpriteHost['heap']>} */ (host.heap);
         const out = heap.allocate(guest.pointerSize);
-        guest.setPtr(out, 0);
-        // D3DSBT_ALL.
-        const answer = await method(thread, state.device, DEVICE.CreateStateBlock, [1, out]);
-        state.saved = answer === D3D_OK ? guest.ptr(out) : 0;
-        heap.free(out);
+        if (!out)
+        {
+            state.begun = false;
+            return E_OUTOFMEMORY;
+        }
+        try
+        {
+            guest.setPtr(out, 0);
+            const answer = await method(thread, state.device, DEVICE.CreateStateBlock, [1, out]);
+            state.saved = answer === D3D_OK ? guest.ptr(out) : 0;
+        }
+        catch (e){
+            state.begun = false;
+            throw e;
+        }
+        finally
+        {
+            heap.free(out);
+        }
         return D3D_OK;
     };
 
@@ -200,14 +223,26 @@ export function createSprites(host){
     const finish = async(state, thread)=>{
         await null;
         state.begun = false;
-        const answer = await flush(state, thread);
-        if (state.saved)
+        const saved = state.saved;
+        state.saved = 0;
+        try
         {
-            await method(thread, state.saved, STATEBLOCK_APPLY, []);
-            await method(thread, state.saved, UNKNOWN_RELEASE, []);
-            state.saved = 0;
+            return await flush(state, thread);
         }
-        return answer;
+        finally
+        {
+            if (saved)
+            {
+                try
+                {
+                    await method(thread, saved, STATEBLOCK_APPLY, []);
+                }
+                finally
+                {
+                    await method(thread, saved, UNKNOWN_RELEASE, []);
+                }
+            }
+        }
     };
 
     /** Sprites by the interface pointer a program holds. @type {Map<number, any>} */
@@ -235,8 +270,13 @@ export function createSprites(host){
                     {
                         return D3DERR_INVALIDCALL;
                     }
-                    guest.setBytes(out,
-                        new Uint8Array(Float32Array.from(object.state.transform).buffer));
+                    writeRecords(guest, out, 64, bytes=>{
+                        const view = new DataView(bytes.buffer, bytes.byteOffset, 64);
+                        for (let i = 0; i < 16; i++)
+                        {
+                            view.setFloat32(i * 4, object.state.transform[i], true);
+                        }
+                    }, 64);
                     return D3D_OK;
                 } },
             { sig: 'HRESULT SetTransform(CONST D3DXMATRIX *pTransform)',
@@ -336,28 +376,24 @@ export function createSprites(host){
  * @param {number} width @param {number} height  The texture's.
  */
 function writeQuad(view, at, one, width, height){
-    const [left, top, right, bottom] = one.source ?? [0, 0, width, height];
+    const left = one.source?.[0] ?? 0;
+    const top = one.source?.[1] ?? 0;
+    const w = (one.source?.[2] ?? width) - left;
+    const h = (one.source?.[3] ?? height) - top;
     const m = one.transform;
-    const [cx, cy] = one.center;
-    const [px, py, pz] = one.position;
-    /** @param {number} x @param {number} y */
-    const place = (x, y)=>{
-        const sx = x - cx + px;
-        const sy = y - cy + py;
-        return [sx * m[0] + sy * m[4] + m[12] - 0.5, sx * m[1] + sy * m[5] + m[13] - 0.5];
-    };
-    const w = right - left;
-    const h = bottom - top;
-    const corners = [[0, 0], [w, 0], [0, h], [w, 0], [w, h], [0, h]];
-    corners.forEach(([x, y], k)=>{
-        const [sx, sy] = place(x, y);
+    for (let k = 0; k < 6; k++)
+    {
+        const x = k === 1 || k === 3 || k === 4 ? w : 0;
+        const y = k === 2 || k >= 4 ? h : 0;
+        const sx = x - one.center[0] + one.position[0];
+        const sy = y - one.center[1] + one.position[1];
         const o = at + k * STRIDE;
-        view.setFloat32(o, sx, true);
-        view.setFloat32(o + 4, sy, true);
-        view.setFloat32(o + 8, pz, true);
+        view.setFloat32(o, sx * m[0] + sy * m[4] + m[12] - 0.5, true);
+        view.setFloat32(o + 4, sx * m[1] + sy * m[5] + m[13] - 0.5, true);
+        view.setFloat32(o + 8, one.position[2], true);
         view.setFloat32(o + 12, 1, true);
         view.setUint32(o + 16, one.color, true);
         view.setFloat32(o + 20, (left + x) / width, true);
         view.setFloat32(o + 24, (top + y) / height, true);
-    });
+    }
 }

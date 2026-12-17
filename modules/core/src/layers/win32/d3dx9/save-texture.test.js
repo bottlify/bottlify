@@ -6,10 +6,15 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createTextureSaver, writeBmp, writeDds } from './save-texture.js';
+import { createTextureSaver } from './save-texture.js';
+import { writeBmp, writeDds } from './save-texture.fixture.js';
 import { deviceRig } from './device.fixture.js';
 import { readImage } from './images.js';
-import { FMT } from './pixels.js';
+import { FMT, decodeTexels, layoutOf } from './pixels.js';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
+import { freshSpace } from '../../cache/testing.fixture.js';
+import { createD3dxFunctions } from './functions.js';
+import { NoRoom } from '@bottlify/cellar';
 import { argBytesOf } from '../../../system/signature.js';
 
 const D3DERR_INVALIDCALL = 0x8876086c;
@@ -166,3 +171,144 @@ test('a surface is saved as one level: its rectangle, or all of it, read through
         assert.equal(await r.call(saver.D3DXSaveSurfaceToFileW, [wide, IFF_BMP, top, 0, 0]), 0);
         assert.equal(readImage(/** @type {Uint8Array} */ (written.get('w.bmp'))).width, 4);
     });
+
+test('P8 reads split palette entries in place and colour textures ignore the palette', async()=>{
+    const { r, saver, texture, given } = setup();
+    const out = r.heap.allocate(4);
+    const indexed = r.texture(2, 1, 1, 0, FMT.P8, 1);
+    const [top] = r.objects.get(indexed).surfaces;
+    r.memory.set([0, 255], r.objects.get(top).data);
+    const at = 0x7fff;
+    r.memory.set([10, 20, 30, 0], at);
+    r.memory.set([40, 50, 60, 127], at + 1020);
+    const direct = r.host.guest.contiguous;
+    r.host.guest.contiguous = (address, length)=>address === at ? null : direct(address, length);
+    const save = saver.D3DXSaveTextureToFileInMemory;
+    assert.equal(await r.call(save, [out, IFF_BMP, indexed, 0]), D3DERR_INVALIDCALL);
+    assert.equal(await r.call(save, [out, IFF_BMP, indexed, at]), 0);
+    assert.deepEqual([...given[0].subarray(54)], [30, 20, 10, 60, 50, 40, 0, 0]);
+    assert.equal(await r.call(save, [out, IFF_BMP, texture, r.memory.length - 1]), 0);
+});
+
+test('DDS goes straight from the locked levels into the guest buffer it publishes', async()=>{
+    const { r, texture } = setup();
+    const run = await trackedRun();
+    Object.assign(r.host.guest, { run });
+    const saver = /** @type {any} */ (createD3dxFunctions({ ...r.host,
+        compiles: freshSpace('d3dx-compiles'), images: freshSpace('d3dx-images') }));
+    const out = r.heap.allocate(4);
+    const save = ()=>r.call(saver.D3DXSaveTextureToFileInMemory, [out, IFF_DDS, texture, 0]);
+    const guest = r.host.guest;
+    const { copy } = guest;
+    /** @type {number[][]} */
+    const written = [];
+    guest.snapshot = ()=>assert.fail('staged a DDS level');
+    guest.copy = (dest, source, length)=>{
+        written.push([dest, length]);
+        copy(dest, source, length);
+    };
+    assert.equal(await save(), 0);
+    const object = guest.ptr(out);
+    const data = await r.method(object, 3, []);
+    assert.deepEqual(written, [[data + 128, 32], [data + 160, 8]]);
+    assert.equal(await r.method(object, 4, []), 168);
+    assert.equal(readImage(r.memory.subarray(data, data + 168)).mipLevels, 2);
+    assert.equal(run.count(), 0);
+    assert.ok(r.live.has(data));
+    await r.method(object, 2, []);
+    assert.ok(!r.live.has(data));
+    const before = r.live.size;
+    guest.copy = ()=>{ throw new Error('forced DDS failure'); };
+    await assert.rejects(Promise.resolve(save()), /forced DDS failure/);
+    assert.equal(r.calls.at(-1)?.[0], 'UnlockRect');
+    assert.equal(guest.ptr(out), 0);
+    assert.equal(r.live.size, before);
+    guest.copy = copy;
+    r.host.vtables.publish = ()=>{ throw new Error('forced publication failure'); };
+    await assert.rejects(Promise.resolve(save()), /forced publication failure/);
+    assert.equal(r.live.size, before);
+    assert.equal(run.count(), 0);
+    run.place = size=>{ throw new NoRoom('header', size, 'after'); };
+    assert.equal(await save(), 0x8007000e);
+    assert.equal(r.live.size, before);
+    run.close();
+});
+
+test('one DDS file lives through an asynchronous write and is freed on rejection', async()=>{
+    const { r, texture, name } = setup();
+    const run = await trackedRun();
+    Object.assign(r.host.guest, { run });
+    const saver = /** @type {any} */ (createTextureSaver({ ...r.host,
+        writeFile: async(path, file)=>{
+            assert.equal(file.buffer, run.memory.buffer);
+            await Promise.resolve();
+            assert.equal(run.count(), 1);
+            assert.equal(readImage(file).mipLevels, 2);
+            throw new Error('forced write failure');
+        } }, { giveBuffer: ()=>assert.fail() }));
+    await assert.rejects(Promise.resolve(r.call(saver.D3DXSaveTextureToFileA,
+        [name, IFF_DDS, texture, 0])), /forced write failure/);
+    run.close();
+});
+
+test('a bitmap converts one pitched pixel or block row at a time, including its tail', async()=>{
+    const { r, saver, given } = setup();
+    const run = await trackedRun();
+    Object.assign(r.host.guest, { run });
+    const width = 7;
+    const height = 5;
+    for (const format of [FMT.R5G6B5, FMT.A8R8G8B8, FMT.DXT1, FMT.DXT5])
+    {
+        const texture = r.texture(width, height, 1, 0, format, 1);
+        const surface = r.objects.get(r.objects.get(texture).surfaces[0]);
+        const { rowBytes, rows } = layoutOf(format, width, height);
+        surface.pitch = rowBytes + 6;
+        surface.data = r.heap.allocate(rows * surface.pitch);
+        const encoded = Uint8Array.from({ length: rowBytes * rows }, (_, i)=>7 * i + 41);
+        for (let row = 0; row < rows; row++)
+        {
+            r.memory.set(encoded.subarray(row * rowBytes, (row + 1) * rowBytes),
+                surface.data + row * surface.pitch);
+        }
+        assert.equal(await r.call(saver.D3DXSaveTextureToFileInMemory,
+            [r.heap.allocate(4), IFF_BMP, texture, 0]), 0);
+        const expected = writeBmp(decodeTexels(format, encoded, width, height), width, height,
+            format === FMT.A8R8G8B8 || format === FMT.DXT5);
+        assert.deepEqual(given.pop(), expected);
+        assert.equal(run.count(), 0);
+    }
+    run.close();
+});
+
+test('a full 256x256 DDS chain copies guest to guest with only a run header', async()=>{
+    const r = deviceRig();
+    const run = await trackedRun();
+    const guest = r.host.guest;
+    guest.run = run;
+    /** @type {number[]} */
+    const sizes = [];
+    const { place } = run;
+    run.place = size=>{
+        sizes.push(size);
+        return place(size);
+    };
+    const texture = r.texture(256, 256, 0, 0, FMT.A8R8G8B8, 1);
+    const out = r.heap.allocate(4);
+    const { copy } = guest;
+    let total = 0;
+    guest.snapshot = ()=>assert.fail('staged DDS data');
+    guest.copy = (dest, source, length)=>{
+        total += length;
+        copy(dest, source, length);
+    };
+    const saver = /** @type {any} */ (createD3dxFunctions({ ...r.host,
+        compiles: freshSpace('d3dx-compiles'), images: freshSpace('d3dx-images') }));
+    assert.equal(await r.call(saver.D3DXSaveTextureToFileInMemory,
+        [out, IFF_DDS, texture, 0]), 0);
+    assert.equal(total, 349524);
+    assert.deepEqual(sizes, [128 + 8]);
+    const object = guest.ptr(out);
+    assert.equal(await r.method(object, 4, []), 349652);
+    await r.method(object, 2, []);
+    run.close();
+});

@@ -328,7 +328,7 @@ export function createTextFunctions(kit, deps){
         const bottom = Math.ceil(Math.max(...runs.map(r=>r.y))) + Math.ceil(em * 1.5) + pad;
         const width = right - left;
         const height = bottom - top;
-        const cover = withFont(font, em, dc=>{
+        const status = withFont(font, em, dc=>{
             const made = images.dibSection(dc, width, height);
             if (!made)
             {
@@ -336,38 +336,43 @@ export function createTextFunctions(kit, deps){
             }
             const { section, bits } = made;
             const old = gdi32('SelectObject', [dc, section]);
-            gdi32('SetBkMode', [dc, 1]);
-            gdi32('SetTextColor', [dc, 0xffffff]);
-            for (const run of runs)
+            try
             {
-                const at = host.allocate(run.text.length * 2 + 2);
-                guest.writeWide(at, run.text);
-                gdi32('TextOutW', [dc, Math.round(run.x - left), Math.round(run.y - top), at,
-                    run.text.length]);
-                host.free(at);
+                gdi32('SetBkMode', [dc, 1]);
+                gdi32('SetTextColor', [dc, 0xffffff]);
+                for (const run of runs)
+                {
+                    const at = host.allocate(run.text.length * 2 + 2);
+                    if (!at)
+                    {
+                        return null;
+                    }
+                    try
+                    {
+                        guest.writeWide(at, run.text);
+                        gdi32('TextOutW', [dc, Math.round(run.x - left), Math.round(run.y - top),
+                            at, run.text.length]);
+                    }
+                    finally
+                    {
+                        host.free(at);
+                    }
+                }
+                // The glyph DIB remains the coverage source until painting finishes.
+                return graphics.layCoverage(g, brush, { left, top, right, bottom }, bits, clip);
             }
-            // Read where GDI drew them, before the section is deleted.
-            const pixels = guest.view(bits, width * height * 4);
-            const out = new Float32Array(width * height);
-            for (let i = 0; i < out.length; i++)
+            finally
             {
-                const x = left + i % width;
-                const y = top + Math.floor(i / width);
-                const inside = !clip || (x >= clip[0] && y >= clip[1] && x < clip[0] + clip[2]
-                    && y < clip[1] + clip[3]);
-                out[i] = inside ? Math.max(pixels[i * 4], pixels[i * 4 + 1],
-                    pixels[i * 4 + 2]) / 255 : 0;
+                gdi32('SelectObject', [dc, old]);
+                gdi32('DeleteObject', [section]);
             }
-            gdi32('SelectObject', [dc, old]);
-            gdi32('DeleteObject', [section]);
-            return out;
         }, null);
-        if (!cover)
+        if (status === null)
         {
             diverge('GdipDrawString', 'text whose glyphs could not be drawn', 'loss');
             return Ok;
         }
-        return graphics.layCoverage(g, brush, { left, top, right, bottom }, cover);
+        return status;
     };
 
     /**

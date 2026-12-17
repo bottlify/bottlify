@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 /**
  * WIC's component information: what CreateComponentInfo and the component
  * enumerator hand out about the decoders, encoders, the format converter and
@@ -19,6 +20,7 @@ import { CONTAINERS, WINCODEC } from './frames.js';
 import { FORMATS, formatOf } from './formats.js';
 import { GUID, INTERFACES } from './layout.js';
 import { E_INVALIDARG, S_OK } from './kit.js';
+import { guestBytesEqual } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /** WICComponentType. */
@@ -72,34 +74,36 @@ const COMPONENTS = [
         iface: 'IWICPixelFormatInfo2', format: f, formats: [] })),
 ];
 
-/** The bytes of one WICBitmapPattern on a 32-bit process. */
-const PATTERN_SIZE = 24;
+/** @type {Record<string, number[]>} */
+const PACKED = {
+    '16bppBGR555': [5, 5, 5],
+    '16bppBGR565': [5, 6, 5],
+    '16bppBGRA5551': [5, 5, 5, 1],
+    '32bppBGR101010': [10, 10, 10],
+};
 
 /**
- * Which bits of a pixel a channel takes: the packed formats by their fields,
- * the rest in equal parts in memory order, an indexed format's one channel
- * every bit.
+ * Packed channels have individual widths. A three-channel RGB format
+ * padded to a power of two has a fourth, unused channel.
  *
  * @param {import('./formats.js').PixelFormat} f @param {number} channel
- * @returns {Uint8Array | null}
+ * @param {Uint8Array} bytes
  */
-function channelMask(f, channel){
-    if (channel >= f.channels)
+function channelMask(f, channel, bytes){
+    const packed = PACKED[f.name];
+    const padded = f.channels === 3 && f.bpp % 3 !== 0;
+    const width = f.bpp / (padded ? 4 : f.channels);
+    let start = 0;
+    for (let i = 0; i < channel; i++)
     {
-        return null;
+        start += packed?.[i] ?? width;
     }
-    const bytes = new Uint8Array(Math.ceil(f.bpp / 8));
-    /** @type {Record<string, number[][]>} */
-    const packed = { '16bppBGR555': [[0, 5], [5, 5], [10, 5]],
-        '16bppBGR565': [[0, 5], [5, 6], [11, 5]],
-        '16bppBGRA5551': [[0, 5], [5, 5], [10, 5], [15, 1]] };
-    const width = f.bpp / f.channels;
-    const [start, length] = packed[f.name]?.[channel] ?? [channel * width, width];
+    const length = packed?.[channel] ?? width;
+    bytes.fill(0);
     for (let bit = start; bit < start + length; bit++)
     {
         bytes[bit >> 3] |= 1 << (bit & 7);
     }
-    return bytes;
 }
 
 /**
@@ -165,12 +169,16 @@ export function createInfos(kit, host, makers){
                     return E_INVALIDARG;
                 }
                 // With a buffer, the count is what was put in it.
-                const given = formats === 0 ? c.formats : c.formats.slice(0, count);
-                if (formats !== 0)
+                const given = formats ? Math.min(count >>> 0, c.formats.length)
+                    : c.formats.length;
+                if (formats)
                 {
-                    given.forEach((g, i)=>guest.setGuid(formats + i * 16, g));
+                    for (let i = 0; i < given; i++)
+                    {
+                        guest.setGuid(formats + i * 16, c.formats[i]);
+                    }
                 }
-                guest.set32(actual, given.length);
+                guest.set32(actual, given);
                 return S_OK;
             },
         };
@@ -224,7 +232,11 @@ export function createInfos(kit, host, makers){
                             return E_INVALIDARG;
                         }
                         const list = container.patterns;
-                        const total = list.length * PATTERN_SIZE
+                        // WICBitmapPattern aligns the two pointers and the next record.
+                        const pointer = guest.pointerSize;
+                        const first = pointer === 8 ? 16 : 12;
+                        const record = pointer === 8 ? 40 : 24;
+                        const total = list.length * record
                             + list.reduce((sum, p)=>sum + p.length * 2, 0);
                         guest.set32(count, list.length);
                         guest.set32(actual, total);
@@ -236,19 +248,22 @@ export function createInfos(kit, host, makers){
                         {
                             return WINCODEC.INSUFFICIENTBUFFER;
                         }
-                        let bytesAt = patterns + list.length * PATTERN_SIZE;
-                        list.forEach((p, i)=>{
-                            const record = new Uint8Array(PATTERN_SIZE);
-                            const view = new DataView(record.buffer);
-                            view.setUint32(8, p.length, true);
-                            view.setUint32(12, bytesAt, true);
-                            view.setUint32(16, bytesAt + p.length, true);
-                            guest.setBytes(patterns + i * PATTERN_SIZE, record);
-                            guest.setBytes(bytesAt, Uint8Array.from(p));
-                            guest.setBytes(bytesAt + p.length,
-                                new Uint8Array(p.length).fill(0xff));
+                        let bytesAt = patterns + list.length * record;
+                        let at = patterns;
+                        for (const p of list)
+                        {
+                            guest.fill(at, 0, record);
+                            guest.set32(at + 8, p.length);
+                            guest.setPtr(at + first, bytesAt);
+                            guest.setPtr(at + first + pointer, bytesAt + p.length);
+                            for (let i = 0; i < p.length; i++)
+                            {
+                                guest.set8(bytesAt + i, p[i]);
+                            }
+                            guest.fill(bytesAt + p.length, 0xff, p.length);
+                            at += record;
                             bytesAt += p.length * 2;
-                        });
+                        }
                         return S_OK;
                     },
                     MatchesPattern: async(object, [stream, out])=>{
@@ -262,9 +277,10 @@ export function createInfos(kit, host, makers){
                         try
                         {
                             await kit.method(caller, stream, 3, [at, 8, at + 8]);
-                            const head = guest.view(at, Math.min(8, guest.u32(at + 8)));
-                            guest.set32(out, container.patterns.some(p=>p.every((b, i)=>
-                                head[i] === b)) ? 1 : 0);
+                            const length = Math.min(8, guest.u32(at + 8));
+                            const matches = container.patterns.some(p=>p.length <= length
+                                && guestBytesEqual(guest.foldBytes, at, p));
+                            guest.set32(out, matches ? 1 : 0);
                         }
                         finally
                         {
@@ -304,19 +320,20 @@ export function createInfos(kit, host, makers){
                     return S_OK;
                 },
                 GetChannelMask: (object, [channel, size, buffer, actual])=>{
-                    const mask = channelMask(f, channel >>> 0);
-                    if (!mask || actual === 0)
+                    const length = Math.ceil(f.bpp / 8);
+                    if ((channel >>> 0) >= f.channels || actual === 0)
                     {
                         return E_INVALIDARG;
                     }
-                    guest.set32(actual, mask.length);
+                    guest.set32(actual, length);
                     if (buffer !== 0)
                     {
-                        if (size < mask.length)
+                        if (size < length)
                         {
                             return E_INVALIDARG;
                         }
-                        guest.setBytes(buffer, mask);
+                        writeRecords(guest, buffer, length,
+                            mask=>channelMask(f, channel, mask), length);
                     }
                     return S_OK;
                 },

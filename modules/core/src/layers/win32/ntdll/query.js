@@ -21,6 +21,7 @@
  * numbers as the ones reported here.
  */
 
+import { sectionImage, writeImageInformation } from '../kernel32/section-information.js';
 import { blockLayouts } from '../kernel32/teb.js';
 import { STATUS } from './status.js';
 import { verifyVersion, windowsVersion } from '../kernel32/versions.js';
@@ -136,7 +137,6 @@ const PROCESS_EXECUTE_FLAGS = 0x22;
 const PROCESS_IMAGE_FILE_NAME = 27;
 /** SECTION_IMAGE_INFORMATION of the process's own image. */
 const PROCESS_IMAGE_INFORMATION = 37;
-const SECTION_IMAGE_INFORMATION_SIZE = 48;
 const PROCESS_IMAGE_FILE_NAME_WIN32 = 43;
 
 /**
@@ -370,12 +370,11 @@ const NORMAL_BASE_PRIORITY = 8;
  * @property {(record: any, call: import('../kernel32/cross-process.js').CrossCall)
  *     => Promise<import('../kernel32/cross-process.js').CrossAnswer | null> | null} [askChild]
  *           A call made in a child, answered there.
- * @property {() => OpenHandle[]} [openHandles]  The handles this process holds,
+ * @property {VisitHandles} [visitHandles]  The handles this process holds,
  *           what SystemHandleInformation lists; without it the class is unknown.
  * @property {number} [processId]  This process's id, the owner of its handles.
- * @property {() => Uint8Array | null} [imageInformation]  SECTION_IMAGE_INFORMATION
- *           of the program's image (`mapping.js` sectionImageInformation), null
- *           before it is placed.
+ * @property {() => import('../kernel32/section-information.js').ImageSource | null}
+ *           [imageInformation]  The mapped program image, null before it is placed.
  * @property {(child: any) => DebugState} [debugState]  Whether a debugger hears
  *           a process, through which debug object, and whether a process it
  *           starts is debugged with it (NoDebugInherit clear): this process's
@@ -408,101 +407,134 @@ const NORMAL_BASE_PRIORITY = 8;
  */
 
 /**
- * @typedef {{ handle: number, type: string, object: any, access: number | null }} OpenHandle
+ * @typedef {(each: (handle: number, type: string, object: any,
+ *     access: number | null) => void) => void} VisitHandles
  */
 
 /**
- * The SYSTEM_HANDLE_INFORMATION (`extended` false) or
- * SYSTEM_HANDLE_INFORMATION_EX table of a process's handles that name kernel
- * objects: a find handle, an icon or a hook is none on Windows and is not
- * listed. `addressOf` gives each object the address it is said to be at.
+ * Write the 32-bit handle table into the caller's range. The process owns
+ * the handle table for this synchronous query, so the two walks see the
+ * same entries. A size probe needs only the count.
  *
- * @param {OpenHandle[]} handles @param {number} owner
+ * @param {VisitHandles} visit @param {number} owner
  * @param {(object: any) => number} addressOf @param {boolean} extended
- * @returns {Uint8Array}
+ * @param {import('../common/guest.js').Guest} guest
+ * @param {number} buffer @param {number} length @param {number} returned
  */
-function systemHandleInformation(handles, owner, addressOf, extended){
-    const listed = handles.filter(each=>KERNEL_TYPE_OF[each.type] !== undefined);
+function systemHandleInformation(visit, owner, addressOf, extended, guest, buffer, length,
+    returned)
+{
     const { HEADER, SIZE } = extended ? HANDLE_ENTRY_EX : HANDLE_ENTRY;
-    const bytes = new Uint8Array(HEADER + listed.length * SIZE);
-    const view = new DataView(bytes.buffer);
-    view.setUint32(0, listed.length, true);
-    listed.forEach((each, index)=>{
-        const at = HEADER + index * SIZE;
-        const type = typeIndexOf(KERNEL_TYPE_OF[each.type]);
-        const access = (each.access ?? ALL_ACCESS) >>> 0;
-        const object = addressOf(each.object) >>> 0;
+    let count = 0;
+    visit((_, type)=>{
+        if (KERNEL_TYPE_OF[type] !== undefined)
+        {
+            count++;
+        }
+    });
+    const needed = HEADER + count * SIZE;
+    if (returned !== 0)
+    {
+        guest.set32(returned, needed);
+    }
+    if (length < needed)
+    {
+        return STATUS.INFO_LENGTH_MISMATCH;
+    }
+    if (buffer === 0)
+    {
+        return STATUS.ACCESS_VIOLATION;
+    }
+    guest.set32(buffer, count);
+    if (extended)
+    {
+        guest.set32(buffer + 4, 0);
+    }
+    let at = buffer + HEADER;
+    visit((handle, kind, object, access)=>{
+        const name = KERNEL_TYPE_OF[kind];
+        if (name === undefined)
+        {
+            return;
+        }
+        const type = typeIndexOf(name);
         if (extended)
         {
-            view.setUint32(at, object, true);
-            view.setUint32(at + 4, owner >>> 0, true);
-            view.setUint32(at + 8, each.handle >>> 0, true);
-            view.setUint32(at + 12, access, true);
-            view.setUint16(at + 18, type, true);
+            guest.set32(at, addressOf(object));
+            guest.set32(at + 4, owner);
+            guest.set32(at + 8, handle);
+            guest.set32(at + 16, type << 16);
+            guest.set32(at + 20, 0);
+            guest.set32(at + 24, 0);
         }
         else
         {
-            view.setUint32(at, owner >>> 0, true);
-            bytes[at + 4] = type;
-            view.setUint16(at + 6, each.handle & 0xffff, true);
-            view.setUint32(at + 8, object, true);
-            view.setUint32(at + 12, access, true);
+            guest.set32(at, owner);
+            // Type, zero attributes, and the low 16 bits of the handle.
+            guest.set32(at + 4, (handle << 16) | type);
+            guest.set32(at + 8, addressOf(object));
         }
+        guest.set32(at + 12, access ?? ALL_ACCESS);
+        at += SIZE;
     });
-    return bytes;
+    return STATUS.SUCCESS;
+}
+
+/** The idle process starts every process list. */
+const IDLE = { id: 0, parent: 0, path: '', threads: [0] };
+
+/** @param {SystemProcess} entry @param {number} start  first code unit of the file name */
+function processSize(entry, start){
+    const fixed = SYSTEM_PROCESS.SIZE + entry.threads.length * SYSTEM_THREAD.SIZE;
+    return (fixed + (entry.path.length - start + 1) * 2 + 7) & ~7;
 }
 
 /**
- * The SYSTEM_PROCESS_INFORMATION chain for these processes, behind the idle
- * process every Windows lists first, written for a buffer at `base`: an image
- * name's buffer is an address into it.
+ * The caller has already checked the complete length. Keep the image name
+ * in the caller's entry behind its thread records, aligned for the next one.
  *
- * @param {SystemProcess[]} processes
- * @param {number} base
- * @returns {Uint8Array}
+ * @param {import('../common/guest.js').Guest} guest @param {number} base
+ * @param {SystemProcess[]} processes @param {number} length
  */
-export function systemProcessInformation(processes, base){
-    const entries = [{ id: 0, parent: 0, path: '', threads: [0] }, ...processes].map(process=>{
-        const name = process.path.slice(process.path.lastIndexOf('\\') + 1);
-        const nameAt = SYSTEM_PROCESS.SIZE + process.threads.length * SYSTEM_THREAD.SIZE;
-        const size = nameAt + (name.length + 1) * 2 + 7 & ~7;
-        return { ...process, name, nameAt, size };
-    });
-    const bytes = new Uint8Array(entries.reduce((sum, entry)=>sum + entry.size, 0));
-    const view = new DataView(bytes.buffer);
-    let at = 0;
-    entries.forEach((entry, index)=>{
+function writeProcesses(guest, base, processes, length){
+    guest.fill(base, 0, length);
+    let at = base;
+    for (let index = -1; index < processes.length; index++)
+    {
+        const entry = index < 0 ? IDLE : processes[index];
+        const start = entry.path.lastIndexOf('\\') + 1;
+        const size = processSize(entry, start);
         const priority = entry.id === 0 ? 0 : NORMAL_BASE_PRIORITY;
-        const last = index === entries.length - 1;
-        view.setUint32(at + SYSTEM_PROCESS.NEXT_ENTRY_OFFSET, last ? 0 : entry.size, true);
-        view.setUint32(at + SYSTEM_PROCESS.NUMBER_OF_THREADS, entry.threads.length, true);
-        view.setUint32(at + SYSTEM_PROCESS.BASE_PRIORITY, priority, true);
-        view.setUint32(at + SYSTEM_PROCESS.UNIQUE_PROCESS_ID, entry.id >>> 0, true);
-        view.setUint32(at + SYSTEM_PROCESS.INHERITED_FROM_PROCESS_ID, entry.parent >>> 0, true);
-        entry.threads.forEach((thread, slot)=>{
-            const record = at + SYSTEM_PROCESS.SIZE + slot * SYSTEM_THREAD.SIZE;
-            view.setUint32(record + SYSTEM_THREAD.CLIENT_PROCESS, entry.id >>> 0, true);
-            view.setUint32(record + SYSTEM_THREAD.CLIENT_THREAD, thread >>> 0, true);
-            view.setUint32(record + SYSTEM_THREAD.PRIORITY, priority, true);
-            view.setUint32(record + SYSTEM_THREAD.BASE_PRIORITY, priority, true);
-            view.setUint32(record + SYSTEM_THREAD.THREAD_STATE,
-                entry.id === 0 ? THREAD_STATE_RUNNING : THREAD_STATE_WAITING, true);
-        });
-        for (let i = 0; i < entry.name.length; i++)
+        const last = index === processes.length - 1;
+        guest.set32(at + SYSTEM_PROCESS.NEXT_ENTRY_OFFSET, last ? 0 : size);
+        guest.set32(at + SYSTEM_PROCESS.NUMBER_OF_THREADS, entry.threads.length);
+        guest.set32(at + SYSTEM_PROCESS.BASE_PRIORITY, priority);
+        guest.set32(at + SYSTEM_PROCESS.UNIQUE_PROCESS_ID, entry.id);
+        guest.set32(at + SYSTEM_PROCESS.INHERITED_FROM_PROCESS_ID, entry.parent);
+        let cursor = at + SYSTEM_PROCESS.SIZE;
+        for (const thread of entry.threads)
         {
-            view.setUint16(at + entry.nameAt + i * 2, entry.name.charCodeAt(i), true);
+            guest.set32(cursor + SYSTEM_THREAD.CLIENT_PROCESS, entry.id);
+            guest.set32(cursor + SYSTEM_THREAD.CLIENT_THREAD, thread);
+            guest.set32(cursor + SYSTEM_THREAD.PRIORITY, priority);
+            guest.set32(cursor + SYSTEM_THREAD.BASE_PRIORITY, priority);
+            guest.set32(cursor + SYSTEM_THREAD.THREAD_STATE,
+                entry.id === 0 ? THREAD_STATE_RUNNING : THREAD_STATE_WAITING);
+            cursor += SYSTEM_THREAD.SIZE;
         }
-        // The idle process has no name: an empty string with no buffer.
-        if (entry.name.length > 0)
+        const units = entry.path.length - start;
+        if (units > 0)
         {
-            view.setUint16(at + SYSTEM_PROCESS.IMAGE_NAME, entry.name.length * 2, true);
-            view.setUint16(at + SYSTEM_PROCESS.IMAGE_NAME + 2, (entry.name.length + 1) * 2, true);
-            view.setUint32(at + SYSTEM_PROCESS.IMAGE_NAME + 4, base + at + entry.nameAt >>> 0,
-                true);
+            guest.set16(at + SYSTEM_PROCESS.IMAGE_NAME, units * 2);
+            guest.set16(at + SYSTEM_PROCESS.IMAGE_NAME + 2, (units + 1) * 2);
+            guest.set32(at + SYSTEM_PROCESS.IMAGE_NAME + 4, cursor);
+            for (let i = 0; i < units; i++)
+            {
+                guest.set16(cursor + i * 2, entry.path.charCodeAt(start + i));
+            }
         }
-        at += entry.size;
-    });
-    return bytes;
+        at += size;
+    }
 }
 
 /**
@@ -515,6 +547,7 @@ export function systemProcessInformation(processes, base){
  */
 export function createQueryFunctions(host){
     const { guest } = host;
+    const imageSize = sectionImage.sizeOf(guest.pointerSize);
     const machine = host.version ?? windowsVersion();
     const processors = host.processors;
     const layout = blockLayouts(host.pointerSize);
@@ -916,34 +949,27 @@ export function createQueryFunctions(host){
                     // What the Toolhelp snapshot is built on. A process walker
                     // told the class is unknown concludes it is being kept from
                     // looking.
-                    const chain = systemProcessInformation(host.processes(), wholeAddress(buffer));
-                    writeU32If(wholeAddress(returnLength), chain.length);
-                    if ((length >>> 0) < chain.length || buffer === 0)
+                    const processes = host.processes();
+                    let needed = processSize(IDLE, 0);
+                    for (const entry of processes)
+                    {
+                        needed += processSize(entry, entry.path.lastIndexOf('\\') + 1);
+                    }
+                    writeU32If(wholeAddress(returnLength), needed);
+                    if ((length >>> 0) < needed || wholeAddress(buffer) === 0)
                     {
                         return STATUS.INFO_LENGTH_MISMATCH;
                     }
-                    guest.setBytes(wholeAddress(buffer), chain);
+                    writeProcesses(guest, wholeAddress(buffer), processes, needed);
                     return STATUS.SUCCESS;
                 }
                 const extended = (infoClass >>> 0) === SYSTEM_EXTENDED_HANDLE_INFORMATION;
                 if ((extended || (infoClass >>> 0) === SYSTEM_HANDLE_INFORMATION)
-                    && host.openHandles && pointerBytes === 4)
+                    && host.visitHandles && pointerBytes === 4)
                 {
-                    // Every handle at once, its length told when it does not
-                    // fit: a caller allocates what it was told and asks again.
-                    const table = systemHandleInformation(host.openHandles(),
-                        host.processId ?? 0, addressOf, extended);
-                    writeU32If(wholeAddress(returnLength), table.length);
-                    if ((length >>> 0) < table.length)
-                    {
-                        return STATUS.INFO_LENGTH_MISMATCH;
-                    }
-                    if (wholeAddress(buffer) === 0)
-                    {
-                        return STATUS.ACCESS_VIOLATION;
-                    }
-                    guest.setBytes(wholeAddress(buffer), table);
-                    return STATUS.SUCCESS;
+                    return systemHandleInformation(host.visitHandles, host.processId ?? 0,
+                        addressOf, extended, guest, wholeAddress(buffer), length >>> 0,
+                        wholeAddress(returnLength));
                 }
                 const other = host.systemClasses?.[infoClass >>> 0];
                 if (other)
@@ -1058,6 +1084,7 @@ export function createQueryFunctions(host){
                 if ((handle >>> 0) === 0)
                 {
                     const fixed = new Map([[PROCESS_BASIC_INFORMATION, PROCESS_BASIC.SIZE],
+                        [PROCESS_IMAGE_INFORMATION, imageSize],
                         [PROCESS_DEBUG_PORT, 4], [PROCESS_DEBUG_OBJECT_HANDLE, 4],
                         [PROCESS_DEBUG_FLAGS, 4], [PROCESS_EXECUTE_FLAGS, 4]]);
                     const named = wanted === PROCESS_IMAGE_FILE_NAME
@@ -1118,15 +1145,27 @@ export function createQueryFunctions(host){
                     return STATUS.SUCCESS;
                 }
                 const information = wanted === PROCESS_IMAGE_INFORMATION
-                    && (host.pointerSize ?? 4) === 4 ? host.imageInformation?.() ?? null : null;
+                    ? host.imageInformation?.() ?? null : null;
                 if (information)
                 {
-                    if ((length >>> 0) !== SECTION_IMAGE_INFORMATION_SIZE)
+                    if ((length >>> 0) !== imageSize)
                     {
                         return STATUS.INFO_LENGTH_MISMATCH;
                     }
-                    guest.setBytes(wholeAddress(buffer), information);
-                    writeU32If(wholeAddress(returnLength), SECTION_IMAGE_INFORMATION_SIZE);
+                    const at = wholeAddress(buffer);
+                    const returned = wholeAddress(returnLength);
+                    if (!at)
+                    {
+                        return STATUS.ACCESS_VIOLATION;
+                    }
+                    guest.assertRange?.(at, imageSize, 'write');
+                    if (returned)
+                    {
+                        // This API takes PULONG even in a 64-bit process.
+                        guest.assertRange?.(returned, 4, 'write');
+                    }
+                    writeImageInformation(guest, at, information);
+                    writeU32If(returned, imageSize);
                     return STATUS.SUCCESS;
                 }
                 if ((wanted === PROCESS_IMAGE_FILE_NAME || wanted === PROCESS_IMAGE_FILE_NAME_WIN32)

@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
+import { isDeepStrictEqual } from 'node:util';
+import { heapGuest, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { createLzFunctions } from './functions.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -29,15 +30,16 @@ const PACKED = new Uint8Array([
 /**
  * @param {Record<string, Uint8Array>} initial
  * @param {number} [size]  of the guest's memory: its heap is past 0x2000
+ * @param {boolean} [full]
  */
-function setup(initial, size = 0x4000){
+function setup(initial, size = 0x4000, full = false){
     /** @type {Map<string, Uint8Array>} */
     const store = new Map(
         Object.entries(initial).map(([path, bytes])=>[path.toLowerCase(), bytes]));
     const memory = new Uint8Array(size);
     const heap = heapOver(0x2000, size);
     const fns = createLzFunctions({
-        guest: guestOver(memory),
+        guest: heapGuest(memory),
         heap,
         files: {
             /** @param {string} path */
@@ -64,6 +66,10 @@ function setup(initial, size = 0x4000){
             readInto: readIntoPieces(node=>/** @type {Uint8Array} */ (store.get(node.key))),
             /** @param {{ key: string }} node @param {number} offset @param {Uint8Array} bytes */
             write(node, offset, bytes){
+                if (full && bytes.length)
+                {
+                    throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+                }
                 store.set(node.key, bytes.slice());
                 return bytes.length;
             },
@@ -132,8 +138,8 @@ test('a source past a mebibyte is expanded in the program heap and let go once w
     };
     assert.equal(fns.LZCopy.handler([source, destination]), text.length);
     assert.deepEqual(store.get('c:\\big.dat'), text);
-    assert.deepEqual(memory.subarray(blocks[0], blocks[0] + at), packed.subarray(0, at),
-        'the source was read into the heap');
+    assert.ok(isDeepStrictEqual(memory.subarray(blocks[0], blocks[0] + at),
+        packed.subarray(0, at)), 'the source was read into the heap');
     assert.deepEqual(memory.subarray(blocks[1], blocks[1] + text.length), text,
         'and expanded there');
     assert.equal(heap.live.size, 0, 'both let go once written');
@@ -198,4 +204,12 @@ test('every function declares the stack its arguments occupy', ()=>{
     assert.deepEqual(
         Object.fromEntries(Object.entries(fns).map(([name, entry])=>[name, argBytesOf(entry)])),
         { LZOpenFileA: 12, LZOpenFileW: 12, LZCopy: 8, LZClose: 4, GetExpandedNameA: 8 });
+});
+
+test('LZCopy reports LZERROR_WRITE on a full disk and releases the expanded block', ()=>{
+    const { fns, plant, heap } = setup({ 'C:\\setup.dl_': PACKED }, undefined, true);
+    const source = fns.LZOpenFileA.handler([plant('C:\\setup.dl_'), 0x1000, OF_READ]);
+    const target = fns.LZOpenFileA.handler([plant('C:\\setup.dll'), 0x1000, OF_CREATE]);
+    assert.equal(fns.LZCopy.handler([source, target]), -4 >>> 0);
+    assert.equal(heap.live.size, 0);
 });

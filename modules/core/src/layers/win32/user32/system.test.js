@@ -1620,6 +1620,29 @@ test('CharNext walks a string a byte at a time and stops at its end', ()=>{
         'one byte back in a single-byte page');
 });
 
+test('ANSI case and in-place OEM conversion edit the original bytes', ()=>{
+    const { memory, fns } = setup();
+    memory.bytes.set([0x81, 0x61, 0, 0x7a], TEXT_BUFFER);
+    const { guest } = memory;
+    const write = guest.writeInto;
+    let windows = 0;
+    guest.snapshot = ()=>assert.fail('an in-place conversion took a snapshot');
+    guest.writeInto = (at, length, make, preserve)=>{
+        assert.equal(preserve, true);
+        write(at, length, (bytes, offset)=>{
+            assert.equal(bytes.buffer, memory.bytes.buffer);
+            assert.equal(bytes.byteOffset, TEXT_BUFFER + offset);
+            windows++;
+            make(bytes, offset);
+        }, preserve);
+    };
+    assert.equal(fns.OemToCharBuffA.handler([TEXT_BUFFER, TEXT_BUFFER, 3]), 1);
+    assert.equal(fns.CharUpperBuffA.handler([TEXT_BUFFER, 3]), 3);
+    assert.deepEqual([...memory.bytes.subarray(TEXT_BUFFER, TEXT_BUFFER + 4)],
+        [0xdc, 0x41, 0, 0x7a]);
+    assert.equal(windows, 2);
+});
+
 test('OemToCharBuff translates a counted buffer between the OEM and ANSI pages', ()=>{
     // An archive's file names are OEM text: 0x81 is u-umlaut in page 437 and
     // 0xfc in Windows-1252. Counted, so the terminator travels and a byte
@@ -1632,6 +1655,10 @@ test('OemToCharBuff translates a counted buffer between the OEM and ANSI pages',
     assert.equal(fns.CharToOemBuffA.handler([TEXT_BUFFER + 8, TEXT_BUFFER + 8, 3]), 1,
         'and back in place');
     assert.deepEqual([...memory.readMemory(TEXT_BUFFER + 8, 3)], [0x81, 0x61, 0x00]);
+    assert.equal(fns.OemToCharBuffA.handler([TEXT_BUFFER, TEXT_BUFFER + 1, 4]), 1);
+    assert.deepEqual([...memory.readMemory(TEXT_BUFFER + 1, 4)], [0xfc, 0x61, 0, 0x7a]);
+    assert.equal(fns.CharToOemBuffA.handler([TEXT_BUFFER, TEXT_BUFFER + 1, 0]), 1);
+    assert.deepEqual([...memory.readMemory(TEXT_BUFFER + 1, 4)], [0xfc, 0x61, 0, 0x7a]);
     // Wine's text test: a NULL source or target is FALSE, nothing written.
     for (const [source, target] of [[0, 0], [TEXT_BUFFER, 0], [0, TEXT_BUFFER + 8]])
     {
@@ -1678,6 +1705,20 @@ test('the wide and uncounted OEM conversions agree with the counted ANSI ones', 
     {
         assert.equal(fns[name].handler([0, OUT_BUFFER]), 0, `${name} refuses a null`);
     }
+});
+
+test('wide OEM conversion can overlap either way at an odd address', ()=>{
+    const { memory, fns } = setup();
+    const at = TEXT_BUFFER + 1;
+    memory.writeMemory(at, Uint8Array.of(0x81, 0, 0x62, 0x83, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5));
+    assert.equal(fns.OemToCharBuffW.handler([at, at, 4]), 1);
+    assert.deepEqual([...memory.readMemory(at, 9)], [0xfc, 0, 0, 0, 0x62, 0, 0xe2, 0, 0xa5]);
+    assert.equal(fns.CharToOemBuffW.handler([at, at + 3, 4]), 1);
+    assert.deepEqual([...memory.readMemory(at + 3, 4)], [0x81, 0, 0x62, 0x83]);
+    assert.equal(fns.OemToCharW.handler([at + 3, at]), 1);
+    assert.deepEqual([...memory.readMemory(at, 4)], [0xfc, 0, 0, 0]);
+    assert.equal(fns.CharToOemW.handler([at, at + 1]), 1);
+    assert.deepEqual([...memory.readMemory(at + 1, 2)], [0x81, 0]);
 });
 
 test('OemKeyScan answers the scan code and shift state that type an OEM character', ()=>{
@@ -2200,6 +2241,30 @@ test('wsprintf keeps the ANSI page: a byte of the format, a %s or a %c is itself
     assert.equal(fns.wsprintfW.handler([OUT_BUFFER, FORMAT_BUFFER, 0x80, TEXT_BUFFER]), 2);
     assert.deepEqual([...memory.bytes.subarray(OUT_BUFFER, OUT_BUFFER + 6)],
         [0xac, 0x20, 0x22, 0x21, 0, 0]);
+});
+
+test('resource string outputs terminate at the caller limit in both encodings', ()=>{
+    const { memory, fns } = setup({ loadString: ()=>'€xyz' });
+    for (const wide of [false, true])
+    {
+        const fn = wide ? fns.LoadStringW : fns.LoadStringA;
+        memory.bytes.fill(0xcc, OUT_BUFFER, OUT_BUFFER + 8);
+        assert.equal(fn.handler([HINSTANCE, 1, OUT_BUFFER, 2]), 1);
+        assert.deepEqual([...memory.readMemory(OUT_BUFFER, wide ? 5 : 3)],
+            wide ? [0xac, 0x20, 0, 0, 0xcc] : [0x80, 0, 0xcc]);
+    }
+});
+
+test('the wallpaper output respects odd byte limits without writing past them', ()=>{
+    const { memory, fns } = setup();
+    memory.writeMemory(TEXT_BUFFER, Uint8Array.of(0xac, 0x20, 0x34, 0x12, 0, 0));
+    const spi = fns.SystemParametersInfoW;
+    assert.equal(spi.handler([0x14, 0, TEXT_BUFFER, 0]), 1);
+    memory.bytes.fill(0xcc, OUT_BUFFER, OUT_BUFFER + 8);
+    assert.equal(spi.handler([0x73, 3, OUT_BUFFER, 0]), 1);
+    assert.deepEqual([...memory.readMemory(OUT_BUFFER, 4)], [0xac, 0x20, 0x34, 0xcc]);
+    assert.equal(fns.SystemParametersInfoA.handler([0x73, 8, OUT_BUFFER, 0]), 1);
+    assert.deepEqual([...memory.readMemory(OUT_BUFFER, 4)], [0x80, 0x3f, 0, 0xcc]);
 });
 
 test('LoadStringA and GetClassNameA write their text in the ANSI page', ()=>{
@@ -2997,6 +3062,20 @@ test('SetKeyboardState becomes the state GetKeyboardState reads back', ()=>{
     assert.equal(fns.GetKeyboardState.handler([OUT_BUFFER]), 1);
     assert.equal(memory.bytes[OUT_BUFFER + 0x41], 0x80);
     assert.equal(memory.bytes[OUT_BUFFER + 0x14], 0x01, 'the CapsLock toggle');
+});
+
+test('GetKeyboardState writes the queue directly and keeps its table independent', ()=>{
+    const { memory, fns, queue } = setup();
+    queue.syncedKeyboard = ()=>{ throw new Error('unexpected snapshot'); };
+    memory.bytes.fill(0x55, OUT_BUFFER, OUT_BUFFER + 257);
+    assert.equal(fns.GetKeyboardState.handler([OUT_BUFFER]), 1);
+    assert.ok(memory.bytes.subarray(OUT_BUFFER, OUT_BUFFER + 256).every(byte=>byte === 0));
+    queue.setSyncedKeyboard(new Uint8Array(256).fill(0xff));
+    assert.equal(fns.GetKeyboardState.handler([OUT_BUFFER]), 1);
+    assert.equal(memory.bytes[OUT_BUFFER + 255], 0x81);
+    assert.equal(memory.bytes[OUT_BUFFER + 256], 0x55);
+    memory.bytes[OUT_BUFFER + 65] = 0;
+    assert.equal(queue.syncedKeyState(65), 0x8001);
 });
 
 test('the keyboard-state calls refuse a null pointer', ()=>{
@@ -4463,6 +4542,38 @@ test('font smoothing is on or off, its contrast what was set, the hover time 10 
     fns.SystemParametersInfoA.handler([0x200d, 0, 0xffffffff, 0]);
     fns.SystemParametersInfoA.handler([0x0067, 3, 0, 0]);
     assert.deepEqual([get(0x004a), get(0x200c), get(0x0066)], [1, 0xffffffff, 10]);
+});
+
+test('a display mode with an inaccessible tail leaves the first fields untouched', ()=>{
+    const { memory, fns } = setup();
+    const at = memory.bytes.length - DEVMODEA.dmDisplayFrequency;
+    memory.bytes.fill(0xcc, at);
+    assert.throws(()=>fns.EnumDisplaySettingsA.handler([0, 0, at]));
+    assert.ok(memory.bytes.subarray(at).every(byte=>byte === 0xcc));
+});
+
+test('every short display mode preserves the suffix and the unrelated fields', ()=>{
+    const { memory, fns } = setup();
+    for (const [layout, suffix] of /** @type {const} */ ([[DEVMODEA, 'A'], [DEVMODEW, 'W']]))
+    {
+        const out = memory.bytes.subarray(DEVMODE_BUFFER, DEVMODE_BUFFER + layout.SIZE);
+        const whole = layout.dmDisplayFrequency + 4;
+        out.fill(0xcc);
+        assert.equal(fns['EnumDisplaySettings' + suffix].handler([0, 0, DEVMODE_BUFFER]), 1);
+        const expected = out.slice();
+        for (let size = 0; size <= whole; size++)
+        {
+            out.fill(0xcc);
+            out[layout.dmSize] = size;
+            out[layout.dmSize + 1] = 0;
+            const before = out.slice();
+            expected[layout.dmSize] = size;
+            assert.equal(fns['EnumDisplaySettingsEx' + suffix].handler(
+                [0, 0, DEVMODE_BUFFER, 0]), 1);
+            assert.deepEqual(out.subarray(0, size), expected.subarray(0, size));
+            assert.deepEqual(out.subarray(size), before.subarray(size));
+        }
+    }
 });
 
 test('EnumDisplaySettings writes the display\'s members of DEVMODE and no further', ()=>{

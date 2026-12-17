@@ -147,7 +147,7 @@ export function createChangeNotifications(host){
             {
                 return fail(ERROR_DIRECTORY, INVALID_HANDLE_VALUE);
             }
-            const event = kernel.createEvent({ manualReset: true, signalled: false,
+            const event = kernel.createEvent({ runOwned: true, manualReset: true, signalled: false,
                 name: `change notification for ${path}` });
             const state = { watch: { close: ()=>{} }, set: false, missed: false };
             state.watch = volume.watch(path, (subtree >>> 0) !== 0, asked, ()=>{

@@ -87,12 +87,12 @@ const CW_USEDEFAULT = 0x80000000;
  * Guest memory as a flat array. The real memory layer hands back views onto the
  * same bytes, so this one does too.
  */
-function fakeMemory(size = 0x13000){
+function fakeMemory(size = 0x13000, /** @type {4 | 8} */ width = 4){
     const bytes = new Uint8Array(size);
     return {
         bytes,
         /** The handlers' guest, over the same bytes. */
-        guest: guestOver(bytes),
+        guest: guestOver(bytes, width),
         /** @param {number} address @param {number} length */
         // A copy, like the real memory layer: a fake that hands out a window
         // onto its own bytes invents aliasing bugs rather than finding them.
@@ -269,6 +269,7 @@ function paintedHost(fills, presents, clips, scrolls = []){
  * @param {4 | 8} [options.pointerSize] 8: a 64-bit process's user32.
  * @param {(args: number[], thread: number) => any} [options.waitForObjectsOrInput]
  * @param {(thread: number) => void} [options.inputArrived]
+ * @param {(listener: (thread: any) => void) => void} [options.onThreadEnd]
  * @param {number} [options.memorySize] The fake memory's size, for a test that makes many windows.
  * @param {(name: string) => ({ versioned: string, major: number } | null)} [options.windowClass]
  *        The activation context's class redirection.
@@ -278,11 +279,11 @@ function paintedHost(fills, presents, clips, scrolls = []){
 function setup({
     heap = false, reply, waitForObjects, now, hookReply, threadExists, trace, paint = false,
     caller = { current: THREAD }, queueNow, regionBox, setRegion, later, scrolls = [], directory,
-    processId, pointerSize, waitForObjectsOrInput, inputArrived, memorySize, windowClass,
-    registerProcedure,
+    processId, pointerSize, waitForObjectsOrInput, inputArrived, onThreadEnd, memorySize,
+    windowClass, registerProcedure,
 } = {})
 {
-    const memory = fakeMemory(memorySize);
+    const memory = fakeMemory(memorySize, pointerSize);
     const handles = fakeHandles();
     const queue = createMessageQueue(queueNow ? { now: queueNow } : {});
     /** @type {any[]} */
@@ -373,6 +374,7 @@ function setup({
         waitForObjects,
         waitForObjectsOrInput,
         inputArrived,
+        onThreadEnd,
         now,
         allocate: heap ? (/** @type {number} */ bytes)=>{
             const at = heapNext;
@@ -6027,6 +6029,80 @@ test('text ending just short of the end of its memory is read without reading pa
     assert.equal(second.memory.readCString(delivered.lParam, 16), 'title');
 });
 
+test('a queued cross-process message owns its text and data before the sender returns',
+    async()=>{
+        const directory = createWindowDirectory();
+        const sender = setup({ directory, processId: 0x100, memorySize: 0x40000,
+            caller: { current: { name: 'main', id: 0x104 } } });
+        const receiver = setup({ directory, processId: 0x200, heap: true, memorySize: 0x40000,
+            caller: { current: { name: 'other', id: 0x204 } } });
+        const { memory, fns, dispatched, released } = receiver;
+        memory.bytes.fill(0xd5, HEAP_BASE);
+        putClass(memory);
+        fns.RegisterClassA.handler([CLASS_STRUCT]);
+        const target = createWindow(fns, memory);
+        const first = 0x10ffd;
+        sender.memory.guest.snapshot = ()=>assert.fail('there is no whole-message staging buffer');
+        sender.memory.bytes.fill(65, first, first + 0x10010);
+        assert.equal(await sender.fns.SendNotifyMessageA.handler(
+            [target, WM_SETTEXT, 0, first]), 1);
+        sender.memory.bytes.fill(0);
+        fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, PM_REMOVE]);
+        const text = dispatched.find(each=>each.message === WM_SETTEXT);
+        assert.ok(text);
+        assert.equal(memory.bytes[text.lParam], 65);
+        assert.equal(memory.bytes[text.lParam + 0xffff], 65);
+        assert.equal(memory.bytes[text.lParam + 0x10000], 0, 'a clipped text is terminated');
+        assert.ok(released.includes(text.lParam));
+        sender.memory.bytes.set([1, 2, 3, 4, 5, 6], first);
+        sender.memory.putU32s(CLASS_STRUCT, [0xabcdef01, 6, first]);
+        const copydata = 0x004a;
+        assert.equal(await sender.fns.SendNotifyMessageA.handler([target, copydata, 0,
+            CLASS_STRUCT]), 1);
+        sender.memory.bytes.fill(0);
+        fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, PM_REMOVE]);
+        const data = dispatched.find(each=>each.message === copydata);
+        assert.ok(data);
+        assert.equal(memory.readU32(data.lParam), 0xabcdef01);
+        assert.equal(memory.readU32(data.lParam + 4), 6);
+        const at = memory.readU32(data.lParam + 8);
+        assert.deepEqual([...memory.bytes.subarray(at, at + 6)], [1, 2, 3, 4, 5, 6]);
+        assert.ok(released.includes(data.lParam));
+        const before = released.length;
+        memory.guest.setBytes = ()=>{ throw new Error('recipient memory failed'); };
+        sender.memory.putString(first, 'retry');
+        await assert.rejects(async()=>sender.fns.SendNotifyMessageA.handler(
+            [target, WM_SETTEXT, 0, first]), /recipient memory failed/);
+        assert.equal(released.length, before + 1);
+    });
+
+test('a wide message crossing pages has a complete zero unit in the receiving process',
+    async()=>{
+        const directory = createWindowDirectory();
+        const sender = setup({ directory, processId: 0x100,
+            caller: { current: { name: 'main', id: 0x104 } } });
+        const receiver = setup({ directory, processId: 0x200, heap: true,
+            caller: { current: { name: 'other', id: 0x204 } } });
+        const { memory, fns, dispatched } = receiver;
+        memory.bytes.fill(0xd5, HEAP_BASE);
+        putClass(memory);
+        putWide(memory, CLASS_NAME, 'WideWnd');
+        fns.RegisterClassW.handler([CLASS_STRUCT]);
+        const target = fns.CreateWindowExW.handler(
+            [0, CLASS_NAME, 0, 0, 0, 0, 100, 100, 0, 0, HINSTANCE, 0]);
+        const first = 0x10fff;
+        putWide(sender.memory, first, '東京');
+        sender.memory.guest.snapshot = ()=>assert.fail('wide input is transferred by frame');
+        assert.equal(await sender.fns.SendNotifyMessageW.handler(
+            [target, WM_SETTEXT, 0, first]), 1);
+        sender.memory.bytes.fill(0);
+        fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, PM_REMOVE]);
+        const text = dispatched.find(each=>each.message === WM_SETTEXT);
+        assert.ok(text);
+        assert.equal(readWide(memory, text.lParam), '東京');
+        assert.deepEqual([...memory.bytes.subarray(text.lParam + 4, text.lParam + 6)], [0, 0]);
+    });
+
 test('SetWindowTextW fails where there is no heap to put the ANSI text in', ()=>{
     const { fns, memory, hwnd } = withWindow();
     memory.writeMemory(0x10600, new Uint8Array(Buffer.from('Title\0', 'utf16le')));
@@ -8329,3 +8405,57 @@ test('the run is told of a window only when a field of it changed', async()=>{
     assert.equal(told.length, before + 1, 'one unit wider crosses once');
     assert.equal(told.at(-1).rect.right, 76);
 });
+
+test('a thread ending loses its message wait even while the queue stays alive', ()=>{
+    /** @type {((thread: any) => void)[]} */
+    const ended = [];
+    const caller = { current: { id: 0x104, name: 'main' } };
+    let wakes = 0;
+    const { fns, handles, memory, queue } = setup({
+        caller,
+        waitForObjects: ()=>/** @type {any} */ (WAIT_TIMEOUT),
+        waitForObjectsOrInput: ()=>PARKED,
+        onThreadEnd: listener=>ended.push(listener),
+        inputArrived: ()=>wakes++,
+    });
+    memory.putU32s(0x11800, [handles.open('process', {})]);
+    assert.equal(fns.MsgWaitForMultipleObjects.handler([1, 0x11800, 0, 5000, QS_SENDMESSAGE]),
+        PARKED);
+    queue.sent(0x104);
+    assert.equal(wakes, 1);
+    ended.forEach(listener=>listener(caller.current));
+    queue.sent(0x104);
+    assert.equal(wakes, 1, 'a stale mask would signal the dead thread');
+});
+
+test('64-bit MDI uses the same creation layouts for a request, a client and its child',
+    async()=>{
+        const { fns, memory, dispatched } = setup({ heap: true, pointerSize: 8 });
+        memory.putString(CLASS_NAME, 'MainWnd');
+        memory.putU32s(CLASS_STRUCT, [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0, 0x11, 0, 0x22, 0,
+            0x33, 0, 0, 0, CLASS_NAME, 0]);
+        assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
+        const frame = await createWindow(fns, memory);
+        const name = 0x10400;
+        const config = 0x10500;
+        const request = 0x10600;
+        memory.putString(name, 'mdiclient');
+        memory.putU32s(config, [0, 0, 0xf100, 0]);
+        const client = await fns.CreateWindowExA.handler([0x200, name, 0, WS_CHILD | WS_VISIBLE,
+            0, 0, 200, 160, frame, 0xe900, HINSTANCE, config]);
+        assert.notEqual(client, 0);
+        memory.putU32s(request, [CLASS_NAME, 0, TITLE, 0, HINSTANCE, 0, 1, 2, 80, 60, 0, 0,
+            0x1234, 2]);
+        const child = await fns.SendMessageA.handler([client, 0x220, 0, request]);
+        assert.notEqual(child, 0);
+        assert.equal(fns.GetDlgCtrlID.handler([child]), 0xf100);
+        const create = dispatched.find(m=>m.hwnd === child && m.message === 0x0001);
+        assert.ok(create);
+        const guest = memory.guest;
+        const asked = guest.ptr(create.lParam);
+        assert.equal(guest.ptr(asked), CLASS_NAME);
+        assert.equal(guest.ptr(asked + 8), TITLE);
+        assert.equal(guest.ptr(asked + 16), HINSTANCE);
+        assert.equal(guest.u32(asked + 32), 80);
+        assert.equal(guest.u64(asked + 48), 0x200001234n);
+    });

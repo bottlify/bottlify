@@ -290,3 +290,26 @@ test('_popen is refused as system is, and _pclose knows no stream of its', ()=>{
     assert.equal(fns._pclose.handler([0xdeadbeef]) | 0, -1);
     assert.equal(errno.at(-1), EBADF);
 });
+
+test('a suspended signal never restores a cell handed to another thread', async()=>{
+    const memory = fakeMemory();
+    const cell = memory.allocate(4);
+    const thread = { tebAddress: 0x1000 };
+    const fns = /** @type {Record<string, any>} */ (createProcessFunctions({
+        errno: ()=>{}, guest: memory.guest, currentThread: ()=>thread,
+        allocate: ()=>assert.fail('the process block owns the cell'),
+        exceptionCell: teb=>teb === 0x1000 ? cell : 0,
+        callGuest: async()=>{
+            assert.equal(memory.u32(cell), 0);
+            thread.tebAddress = 0;
+            memory.setU32(cell, 42);
+            return 0;
+        },
+    }));
+    assert.equal(fns.__pxcptinfoptrs.handler([]), cell);
+    memory.setU32(cell, 123);
+    fns.signal.handler([11, 0x5000]);
+    assert.equal(await fns.raise.handler([11]), 0);
+    assert.equal(memory.u32(cell), 42);
+    assert.equal(fns.__pxcptinfoptrs.handler([]), 0);
+});

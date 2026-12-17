@@ -12,7 +12,7 @@
  */
 
 import {
-    analyzeFile, characterMapOf, glyphsOf, metricsOf, namesOf, styleOf, tablesOf,
+    FACE_TYPE, analyzeFile, characterMapOf, glyphsOf, metricsOf, namesOf, styleOf, tablesOf,
 } from './sfnt.js';
 
 /** DWRITE_FONT_SIMULATIONS. */
@@ -72,6 +72,8 @@ export function localized(names, ids){
     return [];
 }
 
+/** @typedef {import('./sfnt.js').FontBytes} FontBytes */
+
 /**
  * A face: one face of a file, with its simulations, its tables read.
  *
@@ -80,8 +82,7 @@ export function localized(names, ids){
  * @property {number} index
  * @property {number} simulations
  * @property {number} type       DWRITE_FONT_FACE_TYPE
- * @property {Uint8Array} bytes  the whole file
- * @property {Map<string, Uint8Array>} tables
+ * @property {Map<string, FontBytes>} tables
  * @property {ReturnType<typeof metricsOf>} metrics
  * @property {ReturnType<typeof characterMapOf>} cmap
  * @property {ReturnType<typeof glyphsOf>} glyphs
@@ -96,11 +97,18 @@ export function localized(names, ids){
  * it, and its bytes once read.
  *
  * @typedef {Object} FileRef
- * @property {string} id           the key's identity: loader and key bytes
- * @property {Uint8Array} key
+ * @property {string} id           unique while this file is held
+ * @property {string} lookup       path and time, or opaque key bucket
+ * @property {FileRef} [next]      another opaque key in the same bucket
+ * @property {number} key          guest address, lazy for canonical local files
+ * @property {number} keyLength
+ * @property {bigint} modified
  * @property {number} loader       the loader's pointer, 0 for the local file loader
  * @property {string | null} path  the local file's path
- * @property {Uint8Array | null} bytes
+ * @property {import('./sfnt.js').GuestFont | null} bytes
+ * @property {Map<string, FontBytes>} [guestTables]  directory of a generated system file
+ * @property {Promise<void>} [loading]  pending local read
+ * @property {boolean} [catalogued]     system metadata retained without its heap blocks
  * @property {number} holders     the objects that read it (`hold` in functions.js)
  * @property {ReturnType<typeof import('./system.js').createSystemFace> | null} system
  */
@@ -108,14 +116,31 @@ export function localized(names, ids){
 /**
  * A face read from its file's bytes.
  *
- * @param {FileRef} file @param {Uint8Array} bytes @param {number} index
+ * @param {FileRef} file @param {number} index
  * @param {number} simulations
  * @returns {Face}
  */
-export function readFace(file, bytes, index, simulations){
-    const kind = analyzeFile(bytes);
-    const tables = tablesOf(bytes, kind.faces[index]);
-    return { file, index, simulations, type: kind.faceType, bytes,
+export function readFace(file, index, simulations){
+    /** @type {Map<string, FontBytes>} */
+    let tables;
+    /** @type {number} */
+    let type;
+    if (file.system)
+    {
+        type = FACE_TYPE.TRUETYPE;
+        tables = file.system.tables();
+    }
+    else if (file.bytes)
+    {
+        const kind = analyzeFile(file.bytes);
+        type = kind.faceType;
+        tables = tablesOf(file.bytes, kind.faces[index]);
+    }
+    else
+    {
+        throw new Error('dwrite: a face needs its file');
+    }
+    return { file, index, simulations, type,
         tables, metrics: metricsOf(tables), cmap: characterMapOf(tables.get('cmap')),
         glyphs: glyphsOf(tables), style: styleOf(tables), names: namesOf(tables.get('name')),
         system: file.system };

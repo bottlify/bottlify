@@ -18,7 +18,8 @@
  * uses them cannot drift apart.
  */
 
-import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { verifyGuestRange } from '../../../system/port.js';
+import { ansiUnit, encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
 import { POINT as POINT_LAYOUT, struct } from '../../../system/layout.js';
 
@@ -238,9 +239,19 @@ export function readLogFont(memory, address){
     // rather than NUL-terminated, and a name that fills it has no terminator
     // at all.
     const fields = readLogFontFields(memory, address);
-    const name = memory.view(address + LOGFONTA.lfFaceName, LF_FACESIZE);
-    const end = name.indexOf(0);
-    return { ...fields, faceName: decodeAnsi(name.subarray(0, end < 0 ? LF_FACESIZE : end)) };
+    const at = address + LOGFONTA.lfFaceName;
+    verifyGuestRange(memory, at, LF_FACESIZE);
+    let faceName = '';
+    for (let index = 0; index < LF_FACESIZE; index++)
+    {
+        const byte = memory.u8(at + index);
+        if (byte === 0)
+        {
+            break;
+        }
+        faceName += String.fromCharCode(ansiUnit(byte));
+    }
+    return { ...fields, faceName };
 }
 
 /**
@@ -512,4 +523,33 @@ export function writePoint(memory, address, point){
  */
 export function writeSize(memory, address, size){
     memory.set32s(address, [size.cx, size.cy]);
+}
+
+/**
+ * A POINT list for drawing or recording, checked before allocating its result.
+ * @param {StructMemory} guest @param {number} address @param {number} count
+ */
+export function readPoints(guest, address, count){
+    const total = Math.max(0, Math.floor(count));
+    const at = wholeAddress(address);
+    verifyGuestRange(guest, at, total * 8);
+    /** @type {{ x: number, y: number }[]} */
+    const points = [];
+    guest.foldBytes(at, total * 8, (out, offset, part)=>{
+        const view = new DataView(part.buffer, part.byteOffset, part.byteLength);
+        for (let i = (8 - offset % 8) % 8; i < part.length; i += 8)
+        {
+            if (i + 8 <= part.length)
+            {
+                out.push({ x: view.getInt32(i, true), y: view.getInt32(i + 4, true) });
+            }
+            else
+            {
+                const pos = at + offset + i;
+                out.push({ x: guest.i32(pos), y: guest.i32(pos + 4) });
+            }
+        }
+        return out;
+    }, points);
+    return points;
 }

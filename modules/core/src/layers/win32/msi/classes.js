@@ -21,7 +21,7 @@ import { INSTALLSTATE, normalize } from './session.js';
 import { HKEY_CLASSES_ROOT, REG_SZ } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import {
-    ERROR_SUCCESS, installing, removing, schedule, writeFile,
+    ERROR_INSTALL_FAILURE, ERROR_SUCCESS, installing, removing, schedule, writeFile,
 } from './steps.js';
 import { removeKeyTree } from './registration.js';
 
@@ -84,13 +84,17 @@ export async function publishIcons(engine){
     {
         const name = String(row[0]);
         const path = iconPath(engine, name);
-        await schedule(engine, 'PublishProduct', async()=>{
+        const code = await schedule(engine, 'PublishProduct', async()=>{
             const bytes = await session.db.readStream(`Icon.${name}`);
-            if (bytes)
+            if (bytes && !writeFile(host.files, path, bytes))
             {
-                writeFile(host.files, path, bytes);
+                return ERROR_INSTALL_FAILURE;
             }
         });
+        if (code !== ERROR_SUCCESS)
+        {
+            return code;
+        }
     }
     return ERROR_SUCCESS;
 }

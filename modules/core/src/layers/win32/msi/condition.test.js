@@ -294,6 +294,9 @@ const DERIVED = [
     ['P ~>< 2', { P: '6' }, TRUE],
     ['196613 ~<< 3', {}, FALSE],
     // Case folding on the other comparisons.
+    ['"ÄБ" ~= "äб"', {}, TRUE],
+    ['"İ" ~= "i"', {}, FALSE],
+    ['"İ" ~= "i\u0307"', {}, FALSE],
     ['"abc" ~< "ABD"', {}, TRUE],
     ['"abc" < "ABD"', {}, FALSE],
     ['P ~<< "HEL"', { P: 'hello' }, TRUE],

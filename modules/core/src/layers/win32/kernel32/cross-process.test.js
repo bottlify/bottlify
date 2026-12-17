@@ -189,6 +189,7 @@ test('a wait on a child\'s thread ends once the child says it has, with its code
     };
     const thread = childThread({ exitCode: 259 }, 0x30, 0x84);
     const event = threadEnd(host, thread);
+    assert.equal(event.runOwned, true, 'the child thread owns its exit event');
     assert.equal(threadEnd(host, thread), event, 'one event, however many wait');
     for (let round = 0; round < 3; round++)
     {

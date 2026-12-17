@@ -407,8 +407,7 @@ export function createUiFunctions(host, { A, W }){
                 {
                     return 0;
                 }
-                const bytes = guest.view(guid, 16);
-                const hex = [...bytes].map(byte=>byte.toString(16).padStart(2, '0')).join('');
+                const hex = guest.foldBytes(guid, 16, counterHex, '');
                 return createCounter(W, hex, 0);
             },
         },
@@ -543,4 +542,13 @@ export function createUiFunctions(host, { A, W }){
                     },
                 } }), {})),
     };
+}
+
+/** @param {string} text @param {number} offset @param {Uint8Array} bytes */
+function counterHex(text, offset, bytes){
+    for (let i = 0; i < bytes.length; i++)
+    {
+        text += bytes[i].toString(16).padStart(2, '0');
+    }
+    return text;
 }

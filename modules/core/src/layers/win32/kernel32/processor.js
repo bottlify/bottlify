@@ -152,7 +152,7 @@ export const processorMask = count=>(2 ** count - 1) >>> 0;
  *           process's executors.
  * @property {(thread: any) => number} processorOf  The one a thread runs
  *           on now; 0 for one that runs nowhere.
- * @property {() => any[]} threads  The process's threads.
+ * @property {(mode: 'walk') => Iterable<any>} threads  The process's threads.
  */
 
 /**
@@ -203,7 +203,7 @@ export function createProcessors(kernel){
                 return false;
             }
             narrowed = wanted === systemMask() ? null : wanted;
-            for (const thread of kernel.threads())
+            for (const thread of kernel.threads('walk'))
             {
                 thread.affinityMask = wanted;
             }

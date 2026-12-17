@@ -21,9 +21,9 @@
  */
 
 /** Codes this surface reports. */
-import { forwarded, wholeAddress } from '../common/pointers.js';
-import { utf16z } from '../common/utf16.js';
+import { forwarded, pointerArg, wholeAddress } from '../common/pointers.js';
 
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_RESOURCE_DATA_NOT_FOUND = 1812;
 const ERROR_RESOURCE_TYPE_NOT_FOUND = 1813;
@@ -42,30 +42,23 @@ const MAX_INTEGER_RESOURCE = 0x10000;
 /** A resource name is at most this long; longer is a pointer that is not one. */
 const MAX_NAME = 260;
 
-/**
- * What a found resource is, from the guest's side.
- *
- * @typedef {Object} FoundResource
- * @property {number} rva   Where it sits in the image that holds it.
- * @property {number} size
- * @property {number} base  The module it came out of.
- */
+/** @param {number[] & { high?: number[] }} args @param {number} index */
+const address = (args, index)=>args.high ? pointerArg(args, index) : wholeAddress(args[index]);
 
 /**
  * @typedef {Object} ResourceHost
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {(instance: number, type: number | string, name: number | string,
- *            language?: number | null) => { rva: number, size: number } | null} findResource
+ *            language?: number | null) => number} resourceHandle
  *           The loader's reader, bound to a module. An instance of zero means
  *           the running program, which is what a program passes for its own.
  *           No language means the first there is.
- * @property {(instance: number) => { type: number | string, name: number | string,
- *            language: number }[]} [listResources]
- *           Everything that module carries, for the enumerations. Absent in a
- *           build with no loader behind it, and then a module carries nothing.
- * @property {(instance: number) => number} moduleBase
- *           Where that module was mapped, so an RVA can become an address.
+ * @property {(instance: number, each: (type: number | string, name: number | string,
+ *     language: number | string) => boolean) => void} [visitResources]
+ *           Visit the mapped directory synchronously until the visitor returns false.
+ * @property {(instance: number, handle: number, size: boolean) => number | null} resourceValue
+ *           The size or payload address read from a live resource entry.
  * @property {(entry: number, args: number[], thread?: unknown) => number | Promise<number>} [call]
  *           Runs an enumeration callback. Absent in a build with no bridge.
  * @property {() => unknown} [callerThread]
@@ -81,19 +74,6 @@ const MAX_NAME = 260;
 export function createResourceFunctions(host){
     const { guest } = host;
     /**
-     * Everything FindResource hands out, by the number the guest holds.
-     *
-     * A HRSRC is opaque and is only ever passed back to us, so it can be a
-     * small integer rather than a pointer into anything. Keeping the record
-     * here is what lets SizeofResource answer without finding the resource
-     * again -- and a program calls it on every resource it loads.
-     *
-     * @type {Map<number, FoundResource>}
-     */
-    const found = new Map();
-    let nextHandle = 4;
-
-    /**
      * A resource type or name argument. Below 64 KiB it is an integer; above,
      * a pointer to a string. Reading the wrong one of the two turns a numeric
      * type into a wild pointer. A string that is `#` and decimal digits names
@@ -105,7 +85,7 @@ export function createResourceFunctions(host){
      * @returns {number | string | null}  null for a wide name there is no reader for
      */
     const identifier = (value, wide = false)=>{
-        const raw = value >>> 0;
+        const raw = wholeAddress(value);
         if (raw < MAX_INTEGER_RESOURCE)
         {
             return raw;
@@ -140,18 +120,20 @@ export function createResourceFunctions(host){
      * @param {number | string | null} name
      */
     const missing = (instance, type, name)=>{
-        const listed = host.listResources?.(instance);
-        if (!listed)
-        {
-            return ERROR_RESOURCE_TYPE_NOT_FOUND;
-        }
-        const ofType = listed.filter(entry=>sameKey(entry.type, type));
-        if (ofType.length === 0)
-        {
-            return ERROR_RESOURCE_TYPE_NOT_FOUND;
-        }
-        return ofType.some(entry=>sameKey(entry.name, name))
-            ? ERROR_RESOURCE_LANG_NOT_FOUND : ERROR_RESOURCE_NAME_NOT_FOUND;
+        let error = ERROR_RESOURCE_TYPE_NOT_FOUND;
+        host.visitResources?.(instance, (kind, key)=>{
+            if (sameKey(kind, type))
+            {
+                if (sameKey(key, name))
+                {
+                    error = ERROR_RESOURCE_LANG_NOT_FOUND;
+                    return false;
+                }
+                error = ERROR_RESOURCE_NAME_NOT_FOUND;
+            }
+            return true;
+        });
+        return error;
     };
 
     /**
@@ -176,16 +158,10 @@ export function createResourceFunctions(host){
             }
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const entry = wantedType === null || wantedName === null ? null
-            : host.findResource(instance >>> 0, wantedType, wantedName, language);
-        if (!entry)
-        {
-            return fail(missing(instance >>> 0, wantedType, wantedName));
-        }
-        const handle = nextHandle;
-        nextHandle += 4;
-        found.set(handle, { ...entry, base: host.moduleBase(instance >>> 0) });
-        return handle;
+        const module = wholeAddress(instance);
+        const handle = wantedType === null || wantedName === null ? 0
+            : host.resourceHandle(module, wantedType, wantedName, language);
+        return handle || fail(missing(module, wantedType, wantedName));
     };
 
     /**
@@ -195,51 +171,72 @@ export function createResourceFunctions(host){
      * @returns {number | Promise<number>}
      */
     const enumLanguages = (args, wide)=>{
-        const [instance, type, name, callback] = args;
-        if (!host.call || (callback >>> 0) === 0)
+        const instance = address(args, 0);
+        const type = address(args, 1);
+        const name = address(args, 2);
+        const callback = address(args, 3);
+        if (!host.call || callback === 0)
         {
             return fail(ERROR_RESOURCE_TYPE_NOT_FOUND);
         }
         const wantedType = identifier(type, wide);
         const wantedName = identifier(name, wide);
-        const languages = (host.listResources?.(instance >>> 0) ?? [])
-            .filter(entry=>sameKey(entry.type, wantedType)
-                && sameKey(entry.name, wantedName))
-            .map(entry=>entry.language);
-        if (languages.length === 0)
+        // Guest callbacks may unload the image. Keep only the language
+        // IDs across those calls, never a borrowed window or the full tree.
+        /** @type {number[]} */
+        const languages = [];
+        let error = ERROR_RESOURCE_TYPE_NOT_FOUND;
+        host.visitResources?.(instance, (kind, key, language)=>{
+            if (sameKey(kind, wantedType))
+            {
+                error = ERROR_RESOURCE_NAME_NOT_FOUND;
+                if (sameKey(key, wantedName) && typeof language === 'number')
+                {
+                    languages.push(language);
+                }
+            }
+            return true;
+        });
+        if (!languages.length)
         {
-            return fail(missing(instance >>> 0, wantedType, wantedName));
+            return fail(error);
         }
         const thread = host.callerThread?.();
         const call = /** @type {NonNullable<typeof host.call>} */ (host.call);
-        /** @param {number} at @returns {number | Promise<number>} */
-        const next = at=>{
-            if (at === languages.length)
+        let at = 0;
+        /** @param {number} went @returns {number | Promise<number>} */
+        const resume = went=>((went | 0) === 0 ? 1 : next());
+        /** @returns {number | Promise<number>} */
+        const next = ()=>{
+            while (at < languages.length)
             {
-                return 1;
+                const answer = call(callback,
+                    /** @type {number[]} */ ([forwarded(args, 0), forwarded(args, 1),
+                        forwarded(args, 2), languages[at++], forwarded(args, 4, true)]), thread);
+                if (typeof answer !== 'number')
+                {
+                    return answer.then(resume);
+                }
+                if ((answer | 0) === 0)
+                {
+                    break;
+                }
             }
-            const answer = call(callback >>> 0,
-                /** @type {number[]} */ ([forwarded(args, 0), forwarded(args, 1),
-                    forwarded(args, 2), languages[at], forwarded(args, 4, true)]),
-                thread);
-            /** @param {number} went */
-            const then = went=>((went | 0) === 0 ? 1 : next(at + 1));
-            return typeof answer === 'number' ? then(answer) : answer.then(then);
+            return 1;
         };
-        return next(0);
+        return next();
     };
 
-    /**
-     * A string name as the guest reads it, NUL-terminated in its width.
-     *
-     * @param {string} text @param {boolean} wide
-     */
-    const encodeName = (text, wide)=>{
-        if (!wide)
+    /** @param {(number | string)[]} keys @param {number | string} value */
+    const include = (keys, value)=>{
+        for (const key of keys)
         {
-            return Uint8Array.from([...text].map(c=>c.charCodeAt(0) & 0xff).concat(0));
+            if (sameKey(key, value))
+            {
+                return;
+            }
         }
-        return utf16z(text);
+        keys.push(value);
     };
 
     /**
@@ -255,36 +252,57 @@ export function createResourceFunctions(host){
     const callEach = (keys, wide, callback, argsOf)=>{
         const thread = host.callerThread?.();
         const call = /** @type {NonNullable<typeof host.call>} */ (host.call);
-        /** @param {number} at @returns {number | Promise<number>} */
-        const next = at=>{
-            if (at === keys.length)
+        let at = 0;
+        /** @param {number} went @returns {number | Promise<number>} */
+        const resume = went=>((went | 0) === 0 ? 0 : next());
+        /** @returns {number | Promise<number>} */
+        const next = ()=>{
+            while (at < keys.length)
             {
-                return 1;
-            }
-            const key = keys[at];
-            let pointer = 0;
-            if (typeof key === 'string')
-            {
-                if (!host.allocate)
+                const key = keys[at++];
+                let pointer = 0;
+                let answer;
+                try
                 {
-                    return next(at + 1);
+                    if (typeof key === 'string')
+                    {
+                        if (!host.allocate)
+                        {
+                            continue;
+                        }
+                        pointer = host.allocate((key.length + 1) * (wide ? 2 : 1));
+                        if (!pointer)
+                        {
+                            return fail(ERROR_NOT_ENOUGH_MEMORY);
+                        }
+                        guest.setText(pointer, key, wide);
+                    }
+                    answer = call(callback, argsOf(pointer || Number(key)), thread);
                 }
-                const bytes = encodeName(key, wide);
-                pointer = host.allocate(bytes.length);
-                guest.setBytes(pointer, bytes);
-            }
-            const answer = call(callback >>> 0, argsOf(pointer || Number(key)), thread);
-            /** @param {number} went */
-            const then = went=>{
-                if (pointer !== 0)
+                catch (e){
+                    if (pointer)
+                    {
+                        host.free?.(pointer);
+                    }
+                    throw e;
+                }
+                if (typeof answer !== 'number')
+                {
+                    const done = pointer ? answer.finally(()=>host.free?.(pointer)) : answer;
+                    return done.then(resume);
+                }
+                if (pointer)
                 {
                     host.free?.(pointer);
                 }
-                return (went | 0) === 0 ? 0 : next(at + 1);
-            };
-            return typeof answer === 'number' ? then(answer) : answer.then(then);
+                if ((answer | 0) === 0)
+                {
+                    return 0;
+                }
+            }
+            return 1;
         };
-        return next(0);
+        return next();
     };
 
     /**
@@ -295,21 +313,23 @@ export function createResourceFunctions(host){
      * @returns {number | Promise<number>}
      */
     const enumNames = (args, wide)=>{
-        const [instance, type, callback] = args;
-        if (!host.call || (callback >>> 0) === 0)
+        const instance = address(args, 0);
+        const type = address(args, 1);
+        const callback = address(args, 2);
+        if (!host.call || callback === 0)
         {
             return fail(ERROR_RESOURCE_TYPE_NOT_FOUND);
         }
         const wantedType = identifier(type, wide);
         /** @type {(number | string)[]} */
         const names = [];
-        for (const entry of host.listResources?.(instance >>> 0) ?? [])
-        {
-            if (sameKey(entry.type, wantedType) && !names.some(name=>sameKey(name, entry.name)))
+        host.visitResources?.(instance, (kind, name)=>{
+            if (sameKey(kind, wantedType))
             {
-                names.push(entry.name);
+                include(names, name);
             }
-        }
+            return true;
+        });
         if (names.length === 0)
         {
             return fail(ERROR_RESOURCE_TYPE_NOT_FOUND);
@@ -327,20 +347,18 @@ export function createResourceFunctions(host){
      * @returns {number | Promise<number>}
      */
     const enumTypes = (args, wide)=>{
-        const [instance, callback] = args;
-        if (!host.call || (callback >>> 0) === 0)
+        const instance = address(args, 0);
+        const callback = address(args, 1);
+        if (!host.call || callback === 0)
         {
             return fail(ERROR_RESOURCE_DATA_NOT_FOUND);
         }
         /** @type {(number | string)[]} */
         const types = [];
-        for (const entry of host.listResources?.(instance >>> 0) ?? [])
-        {
-            if (!types.some(type=>sameKey(type, entry.type)))
-            {
-                types.push(entry.type);
-            }
-        }
+        host.visitResources?.(instance, type=>{
+            include(types, type);
+            return true;
+        });
         if (types.length === 0)
         {
             return fail(ERROR_RESOURCE_DATA_NOT_FOUND);
@@ -368,16 +386,16 @@ export function createResourceFunctions(host){
             sig: 'HRSRC FindResourceExA(HMODULE hModule, LPCSTR lpType, LPCSTR lpName, '
                 + 'WORD wLanguage)',
             /** @param {number[]} args */
-            handler: ([instance, type, name, language])=>
-                find(instance, type, name, languageOf(language)),
+            handler: args=>find(address(args, 0), address(args, 1), address(args, 2),
+                languageOf(args[3])),
         },
 
         FindResourceExW: {
             sig: 'HRSRC FindResourceExW(HMODULE hModule, LPCWSTR lpType, LPCWSTR lpName, '
                 + 'WORD wLanguage)',
             /** @param {number[]} args */
-            handler: ([instance, type, name, language])=>
-                find(instance, type, name, languageOf(language), true),
+            handler: args=>find(address(args, 0), address(args, 1), address(args, 2),
+                languageOf(args[3]), true),
         },
 
         /**
@@ -438,22 +456,20 @@ export function createResourceFunctions(host){
         FindResourceA: {
             sig: 'HRSRC FindResourceA(HMODULE hModule, LPCSTR lpName, LPCSTR lpType)',
             /** @param {number[]} args */
-            handler: ([instance, name, type])=>find(instance, type, name, null),
+            handler: args=>find(address(args, 0), address(args, 2), address(args, 1), null),
         },
 
         FindResourceW: {
             sig: 'HRSRC FindResourceW(HMODULE hModule, LPCWSTR lpName, LPCWSTR lpType)',
             /** @param {number[]} args */
-            handler: ([instance, name, type])=>find(instance, type, name, null, true),
+            handler: args=>find(address(args, 0), address(args, 2), address(args, 1), null, true),
         },
 
         SizeofResource: {
             sig: 'DWORD SizeofResource(HMODULE hModule, HRSRC hResInfo)',
             /** @param {number[]} args */
-            handler: ([, resource])=>{
-                const entry = found.get(wholeAddress(resource));
-                return entry ? entry.size : fail(ERROR_RESOURCE_DATA_NOT_FOUND);
-            },
+            handler: args=>host.resourceValue(address(args, 0), address(args, 1), true)
+                ?? fail(ERROR_RESOURCE_DATA_NOT_FOUND),
         },
 
         /**
@@ -464,13 +480,14 @@ export function createResourceFunctions(host){
         LoadResource: {
             sig: 'HGLOBAL LoadResource(HMODULE hModule, HRSRC hResInfo)',
             /** @param {number[]} args */
-            handler: ([, resource])=>{
-                if (wholeAddress(resource) === 0)
+            handler: args=>{
+                const resource = address(args, 1);
+                if (resource === 0)
                 {
                     return 0;
                 }
-                const entry = found.get(wholeAddress(resource));
-                return entry ? (entry.base + entry.rva) >>> 0 : fail(ERROR_RESOURCE_DATA_NOT_FOUND);
+                return host.resourceValue(address(args, 0), resource, false)
+                    ?? fail(ERROR_RESOURCE_DATA_NOT_FOUND);
             },
         },
 
@@ -478,7 +495,7 @@ export function createResourceFunctions(host){
         LockResource: {
             sig: 'LPVOID LockResource(HGLOBAL hResData)',
             /** @param {number[]} args */
-            handler: ([handle])=>wholeAddress(handle),
+            handler: args=>address(args, 0),
         },
 
         /**

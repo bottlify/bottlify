@@ -50,7 +50,7 @@ const TIMER_BASIC_SIZE = 12;
  * @property {{ mutex: Function, event: Function, semaphore: Function, timer: Function,
  *     keyedEvent: Function }} creates
  *     kernel32's creates over a name already read (`threading.js`)
- * @property {(name: string | null, kind: string) => any} existing
+ * @property {(name: string | null, kind: string, probe?: boolean) => any} existing
  * @property {(given: import('./object-attributes.js').ObjectAttributes, kind: string)
  *     => string | number} keyOf  where a native name is kept, or the status refusing it
  *     (`named-objects.js`)
@@ -136,12 +136,13 @@ export function createSyncNatives(host){
             }
             name = key;
         }
-        const found = host.existing(name, kind);
+        const openIf = ((given?.attributes ?? 0) & OBJ_OPENIF) !== 0;
+        const found = host.existing(name, kind, !openIf);
         if (found === TAKEN)
         {
             return STATUS.OBJECT_TYPE_MISMATCH;
         }
-        if (found && (given?.attributes ?? 0) & OBJ_OPENIF)
+        if (found && openIf)
         {
             // Not `make`: a create's own arguments do not apply to an object
             // that already was, and the status says it was.
@@ -185,7 +186,8 @@ export function createSyncNatives(host){
         {
             return name;
         }
-        const found = host.existing(name, kind);
+        const granted = grantedAccess(kind, access);
+        const found = host.existing(name, kind, 'error' in granted);
         if (found === TAKEN)
         {
             return STATUS.OBJECT_TYPE_MISMATCH;
@@ -194,7 +196,6 @@ export function createSyncNatives(host){
         {
             return STATUS.OBJECT_NAME_NOT_FOUND;
         }
-        const granted = grantedAccess(kind, access);
         if ('error' in granted)
         {
             return STATUS.ACCESS_DENIED;
@@ -336,7 +337,7 @@ export function createSyncNatives(host){
         let keyed;
         if ((handle >>> 0) === 0)
         {
-            systemKeyed ??= Object.assign(kernel.createEvent({ manualReset: true,
+            systemKeyed ??= Object.assign(kernel.createEvent({ runOwned: true, manualReset: true,
                 signalled: true, name: 'CritSecOutOfMemoryEvent' }),
             { keyed: { waiting: [], releasing: [] } });
             keyed = systemKeyed;

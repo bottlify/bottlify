@@ -45,14 +45,58 @@
  * above cannot tell the two apart and do not try.
  */
 
+import { deadlineOf } from '@bottlify/cellar';
+import { timerAt } from '@bottlify/cellar/advanced';
 import {
     INADDR_ANY, SD_BOTH, SD_RECEIVE, SD_SEND, SOCK_DGRAM, SOCK_STREAM,
     SO_ERROR, SO_RCVBUF, SO_SNDBUF, WSAEADDRINUSE, WSAECONNREFUSED, WSAECONNRESET, WSAEINVAL,
-    WSAEISCONN,
+    WSAEISCONN, WSAENOBUFS,
     WSAENOTCONN, WSAENOTSOCK, WSAEOPNOTSUPP, WSAEWOULDBLOCK,
 } from './constants.js';
+import { ownedBytes, writeRange } from '../../../system/port.js';
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { addressKey } from './sockaddr.js';
 import { TRANSPORT_LOST, asNetwork } from './transport.js';
+
+/**
+ * A send can supply its bytes directly into the queue's final packet. A
+ * stream may limit a packet to one segment. A datagram is always one packet.
+ * @typedef {Object} SendSource
+ * @property {number} length
+ * @property {(offset: number, out: Uint8Array) => void} readInto
+ * @property {(offset: number) => number} streamLength
+ * @typedef {Uint8Array | SendSource} Payload
+ */
+
+/**
+ * Only accepted bytes pass into the ownership of a transport or receive queue.
+ * @param {Payload} source @param {number} offset @param {number} length
+ */
+function packet(source, offset, length){
+    if (source instanceof Uint8Array)
+    {
+        return ownedBytes(source, offset, offset + length);
+    }
+    const bytes = new Uint8Array(length);
+    source.readInto(offset, bytes);
+    return bytes;
+}
+
+/**
+ * Local senders write directly into the receiver's Cellar placement. An
+ * external transport already hands over its own packet, consumed as is.
+ */
+class Received extends ByteRange {
+    /**
+     * @param {import('../../../system/byte-range.js').ByteRun | undefined} run
+     * @param {import('./sockaddr.js').Address | null} from
+     */
+    constructor(run, from){
+        super(run);
+        this.from = from;
+        this.start = 0;
+    }
+}
 
 /** Where an unbound socket's port comes from. The range Windows uses. */
 const EPHEMERAL_FIRST = 49152;
@@ -90,6 +134,7 @@ const count = (/** @type {number} */ value)=>({ value });
  * @param {Object} deps
  * @param {import('./loopback.js').Adapter
  *         | import('./transport.js').NetworkTransport} [deps.adapter]
+ * @param {import('../../../system/byte-range.js').ByteRun} [deps.run]
  * @param {{ open: (socket: any) => number, close: (handle: number) => void }} [deps.numbers]
  *        Where a socket's number comes from: on Windows a SOCKET is a kernel
  *        handle, numbered with the files and events, which is how a completion
@@ -97,7 +142,7 @@ const count = (/** @type {number} */ value)=>({ value });
  *        when nothing hands one out.
  * @returns {any}
  */
-export function createSocketRegistry({ adapter: supplied, numbers } = {}){
+export function createSocketRegistry({ adapter: supplied, numbers, run } = {}){
     const { adapter, transport } = asNetwork(supplied);
 
     /** @type {Map<number, any>} */
@@ -107,6 +152,7 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
     let nextHandle = 1;
     let nextStream = 1;
     let nextPort = EPHEMERAL_FIRST;
+    let disposed = false;
 
     /**
      * Everything waiting on this socket becoming readable runs and is forgotten.
@@ -183,15 +229,57 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
         return false;
     };
 
+    /** @param {any} socket */
+    const queued = socket=>socket.rxBytes;
+
+    /** @param {any} socket @param {Received} entry */
+    const append = (socket, entry)=>{
+        socket.rx.push(entry);
+        socket.rxBytes += entry.bytes.length;
+        wake(socket);
+    };
+
     /**
-     * How many bytes are queued, whatever shape the queue is. A stream keeps its
-     * count as bytes arrive and leave: a sender asks it at every send.
+     * Reserve on the destination before publishing anything. Even across
+     * registries a queued message survives the end of the sender.
+     * @param {any} socket @param {Payload} source @param {number} offset
+     * @param {number} length @param {import('./sockaddr.js').Address | null} [from]
      */
-    const queued = (/** @type {any} */ socket)=>isStream(socket)
-        ? socket.rxBytes
-        : socket.rx.reduce(
-            (/** @type {number} */ total, /** @type {any} */ datagram)=>
-                total + datagram.bytes.length, 0);
+    const enqueue = (socket, source, offset, length, from = null)=>{
+        const entry = new Received(socket.rxRun, from);
+        try
+        {
+            entry.reserve(length);
+            if (source instanceof Uint8Array)
+            {
+                writeRange(entry.bytes, 0, source.subarray(offset, offset + length));
+            }
+            else
+            {
+                source.readInto(offset, entry.bytes);
+            }
+        }
+        catch (e){
+            entry.dispose();
+            if (roomDenied(e))
+            {
+                return failure(WSAENOBUFS);
+            }
+            throw e;
+        }
+        append(socket, entry);
+        return count(length);
+    };
+
+    /** @param {any} socket */
+    const discard = socket=>{
+        for (const entry of socket.rx)
+        {
+            entry.dispose();
+        }
+        socket.rx.length = 0;
+        socket.rxBytes = 0;
+    };
 
     /** @param {any} socket */
     const readable = socket=>socket.rx.length > 0
@@ -199,45 +287,51 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
         || socket.finished
         || socket.closed;
 
+    /** @typedef {(address: number, bytes: Uint8Array) => void} Put */
+
     /**
-     * Takes up to `length` bytes off a stream, across as many arrived chunks as
-     * it takes. The remainder of a partly-consumed chunk stays at the front.
-     *
-     * @param {any} socket @param {number} length
+     * A guest sink consumes each piece before it leaves the queue. A standalone
+     * caller receives its own bytes. Keep the unconsumed suffix at the front.
+     * @param {any} socket @param {number} length @param {Put | undefined} put
+     * @param {number} address
      */
-    const takeStream = (socket, length)=>{
-        const parts = [];
+    const takeStream = (socket, length, put, address)=>{
+        const size = Math.min(length, socket.rxBytes);
+        const bytes = put ? undefined : new Uint8Array(size);
         let taken = 0;
-        while (taken < length && socket.rx.length > 0)
+        try
         {
-            const chunk = socket.rx[0];
-            const wanted = Math.min(length - taken, chunk.length);
-            parts.push(chunk.subarray(0, wanted));
-            taken += wanted;
-            if (wanted === chunk.length)
+            while (taken < size)
             {
-                socket.rx.shift();
+                const entry = socket.rx[0];
+                const wanted = Math.min(size - taken, entry.bytes.length - entry.start);
+                const part = entry.bytes.subarray(entry.start, entry.start + wanted);
+                if (put)
+                {
+                    put(address + taken, part);
+                }
+                else
+                {
+                    writeRange(/** @type {Uint8Array} */ (bytes), taken, part);
+                }
+                taken += wanted;
+                entry.start += wanted;
+                if (entry.start === entry.bytes.length)
+                {
+                    socket.rx.shift();
+                    entry.dispose();
+                }
             }
-            else
+        }
+        finally
+        {
+            socket.rxBytes -= taken;
+            if (taken > 0 && socket.peer)
             {
-                socket.rx[0] = chunk.subarray(wanted);
+                wake(socket.peer);
             }
         }
-        const out = new Uint8Array(taken);
-        let at = 0;
-        for (const part of parts)
-        {
-            out.set(part, at);
-            at += part.length;
-        }
-        socket.rxBytes -= taken;
-        // Room was made in the connection: a sender here waiting for it, or
-        // watching for FD_WRITE, looks again.
-        if (taken > 0 && socket.peer)
-        {
-            wake(socket.peer);
-        }
-        return out;
+        return bytes ? { value: taken, bytes } : count(taken);
     };
 
     /**
@@ -339,7 +433,60 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
         });
     };
 
+    /**
+     * The listener owns the accepted handle and queue even when the caller
+     * connected through a different process's registry on the same adapter.
+     * @param {number} family @returns {any}
+     */
+    const acceptedSocket = family=>makeSocket(family, SOCK_STREAM);
+
+    /** @param {number} family @param {number} type */
+    const makeSocket = (family, type)=>{
+        const socket = {
+            handle: 0,
+            family,
+            type,
+            local: { host: INADDR_ANY, port: 0 },
+            remote: null,
+            bound: false,
+            listening: false,
+            connected: false,
+            closed: false,
+            // Set when the peer has sent everything it will send. A read of
+            // an empty queue then returns zero rather than blocking.
+            finished: false,
+            nonBlocking: false,
+            peer: null,
+            // The transport's name for this connection, when the other end
+            // is not in this runtime. Exactly one of `peer` and `stream` is
+            // ever set: a socket is local or it is remote, never both.
+            stream: null,
+            rxRun: run,
+            /** @type {Received[]} */
+            rx: [],
+            /** Bytes in the queue, updated on enqueue and consumption. */
+            rxBytes: 0,
+            /** @type {any[]} */
+            backlog: [],
+            /** @type {(() => void)[]} */
+            waiters: [],
+            /** @type {Map<number, number>} */
+            options: new Map(),
+            error: 0,
+            /** Overlapped operations with nowhere to report completion yet. */
+            pending: [],
+        };
+        socket.handle = numbers ? numbers.open(socket) : nextHandle++;
+        sockets.set(socket.handle, socket);
+        return socket;
+    };
+
     const api = {
+        /** Completions still run after disposal, when guest memory is no longer ours. */
+        get disposed(){
+            return disposed;
+        },
+
         /** The address this machine answers to: the network's, or the loopback. */
         localAddress: self,
 
@@ -357,42 +504,7 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
             {
                 return failure(WSAEOPNOTSUPP);
             }
-            const socket = {
-                handle: 0,
-                family,
-                type,
-                local: { host: INADDR_ANY, port: 0 },
-                remote: null,
-                bound: false,
-                listening: false,
-                connected: false,
-                closed: false,
-                // Set when the peer has sent everything it will send. A read of
-                // an empty queue then returns zero rather than blocking.
-                finished: false,
-                nonBlocking: false,
-                peer: null,
-                // The transport's name for this connection, when the other end
-                // is not in this runtime. Exactly one of `peer` and `stream` is
-                // ever set: a socket is local or it is remote, never both.
-                stream: null,
-                /** @type {any[]} */
-                rx: [],
-                /** A stream's bytes in `rx`, kept as they come and go. */
-                rxBytes: 0,
-                /** @type {any[]} */
-                backlog: [],
-                /** @type {(() => void)[]} */
-                waiters: [],
-                /** @type {Map<number, number>} */
-                options: new Map(),
-                error: 0,
-                /** Overlapped operations with nowhere to report completion yet. */
-                pending: [],
-            };
-            socket.handle = numbers ? numbers.open(socket) : nextHandle++;
-            sockets.set(socket.handle, socket);
-            return count(socket.handle);
+            return count(makeSocket(family, type).handle);
         },
 
         /** @param {any} socket @param {{ host: number, port: number }} address */
@@ -433,6 +545,7 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
                 return failure(WSAEADDRINUSE);
             }
             socket.listening = true;
+            socket.acceptedSocket = acceptedSocket;
             transport.listen(true, socket.local.port);
             return count(0);
         },
@@ -443,8 +556,9 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
          * plain send/recv legal on it afterwards.
          *
          * @param {any} socket @param {{ host: number, port: number }} address
+         * @param {() => void} [beforeDial] Reserve pending I/O before any dial side effect.
          */
-        connect(socket, address){
+        connect(socket, address, beforeDial){
             const wanted = normalise(address);
             if (!isStream(socket))
             {
@@ -462,6 +576,7 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
             }
             if (!mine(wanted))
             {
+                beforeDial?.();
                 return dial(socket, wanted);
             }
 
@@ -482,8 +597,7 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
             // The accepted end exists from the moment the connection does, not
             // from the moment accept() gets round to it: bytes the client sends
             // immediately have to land somewhere.
-            const accepted = /** @type {any} */ (api.create(socket.family, SOCK_STREAM));
-            const server = sockets.get(accepted.value);
+            const server = listener.acceptedSocket(socket.family);
             server.local = listener.local;
             server.remote = socket.local;
             server.connected = true;
@@ -498,9 +612,18 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
             return count(0);
         },
 
-        /** @param {any} socket */
-        accept(socket){
-            if (!socket.listening)
+        /**
+         * AcceptEx supplies the target socket. Validate it before consuming
+         * a connection, then move the queue and the live peer as one unit.
+         * @param {any} socket @param {any} [target]
+         */
+        accept(socket, target){
+            if (socket.closed || target?.closed)
+            {
+                return failure(WSAENOTSOCK);
+            }
+            if (!socket.listening || (target && (!isStream(target) || target.connected
+                || target.bound || target.stream !== null)))
             {
                 return failure(WSAEINVAL);
             }
@@ -508,18 +631,46 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
             {
                 return failure(WSAEWOULDBLOCK);
             }
-            return count(socket.backlog.shift().handle);
+            const ready = socket.backlog.shift();
+            if (!target)
+            {
+                return count(ready.handle);
+            }
+            target.local = ready.local;
+            target.remote = ready.remote;
+            target.connected = true;
+            target.finished = ready.finished;
+            target.error = ready.error;
+            target.peer = ready.peer;
+            if (ready.peer)
+            {
+                ready.peer.peer = target;
+                ready.peer = null;
+            }
+            if (ready.stream !== null)
+            {
+                streams.set(ready.stream, target);
+                target.stream = ready.stream;
+                ready.stream = null;
+            }
+            target.rx = ready.rx;
+            target.rxBytes = ready.rxBytes;
+            ready.rx = [];
+            ready.rxBytes = 0;
+            api.close(ready);
+            return count(target.handle);
         },
 
         /**
-         * @param {any} socket @param {Uint8Array} bytes
-         * @param {{ host: number, port: number } | null} [to]
+         * @param {any} socket @param {Payload} bytes
+         * @param {{ host: number, port: number } | null} [to] @param {number} [offset]
          */
-        send(socket, bytes, to = null){
+        send(socket, bytes, to = null, offset = 0){
             if (socket.closed)
             {
                 return failure(WSAENOTSOCK);
             }
+            const length = bytes.length - offset;
             if (isStream(socket))
             {
                 if (!socket.connected || !(socket.peer || socket.stream !== null))
@@ -530,12 +681,11 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
                 {
                     return failure(WSAECONNRESET);
                 }
-                // Copied, not referenced: the guest owns the buffer it handed us
-                // and is free to overwrite it the instant this returns.
+                const offered = bytes instanceof Uint8Array ? length : bytes.streamLength(offset);
                 if (socket.stream !== null)
                 {
-                    transport.send(socket.stream, bytes.slice());
-                    return count(bytes.length);
+                    transport.send(socket.stream, packet(bytes, offset, offered));
+                    return count(offered);
                 }
                 if (socket.peer.closed)
                 {
@@ -548,11 +698,12 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
                 {
                     return failure(WSAEWOULDBLOCK);
                 }
-                const taken = Math.min(bytes.length, free);
-                socket.peer.rx.push(bytes.slice(0, taken));
-                socket.peer.rxBytes += taken;
-                wake(socket.peer);
-                return count(taken);
+                const taken = Math.min(offered, free);
+                if (!taken)
+                {
+                    return count(0);
+                }
+                return enqueue(socket.peer, bytes, offset, taken);
             }
 
             const target = to ?? socket.remote;
@@ -567,28 +718,28 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
             const destination = normalise(target);
             if (!mine(destination))
             {
-                transport.sendTo(socket.local, destination, bytes.slice());
-                return count(bytes.length);
+                transport.sendTo(socket.local, destination, packet(bytes, offset, length));
+                return count(length);
             }
             const peer = adapter.find(addressKey(false, destination));
             if (peer && !peer.closed)
             {
-                peer.rx.push({ from: socket.local, bytes: bytes.slice() });
-                wake(peer);
+                return enqueue(peer, bytes, offset, length, socket.local);
             }
             // A datagram to nobody is not an error. That is what "unreliable"
             // means, and a sender that treated it as one would be wrong about
             // every real network too.
-            return count(bytes.length);
+            return count(length);
         },
 
         /**
          * @param {any} socket @param {number} length
-         * @returns {{ error: number } | { value: number, bytes: Uint8Array,
+         * @param {Put} [put] @param {number} [address]
+         * @returns {{ error: number } | { value: number, bytes?: Uint8Array,
          *            from?: { host: number, port: number }, truncated?: boolean }}
          */
-        receive(socket, length){
-            if (socket.closed)
+        receive(socket, length, put, address = 0){
+            if (socket.closed || socket.rxRun?.scope?.closed)
             {
                 return failure(WSAENOTSOCK);
             }
@@ -600,14 +751,13 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
                 }
                 if (socket.rx.length > 0)
                 {
-                    const bytes = takeStream(socket, length);
-                    return { value: bytes.length, bytes };
+                    return takeStream(socket, length, put, address);
                 }
                 // Nothing queued and the peer has finished: end of stream, which
                 // is a zero-length read and not an error.
                 if (socket.finished)
                 {
-                    return { value: 0, bytes: new Uint8Array(0) };
+                    return put ? count(0) : { value: 0, bytes: new Uint8Array(0) };
                 }
                 return failure(WSAEWOULDBLOCK);
             }
@@ -617,15 +767,27 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
                 return failure(WSAEWOULDBLOCK);
             }
             const datagram = socket.rx.shift();
-            const bytes = datagram.bytes.subarray(0, length);
-            return {
-                value: bytes.length,
-                bytes,
-                from: datagram.from,
-                // The rest of the datagram is dropped, not kept: a datagram is
-                // delivered once, whole or not at all.
-                truncated: datagram.bytes.length > length,
-            };
+            const size = datagram.bytes.length;
+            socket.rxBytes -= size;
+            try
+            {
+                const bytes = datagram.bytes.subarray(0, length);
+                if (put && bytes.length)
+                {
+                    put(address, bytes);
+                }
+                return {
+                    value: bytes.length,
+                    bytes: put ? undefined : datagram.run ? ownedBytes(bytes) : bytes,
+                    from: datagram.from,
+                    truncated: size > length,
+                };
+            }
+            finally
+            {
+                // A short receive drops the rest of the same datagram.
+                datagram.dispose();
+            }
         },
 
         /** @param {any} socket @param {number} how */
@@ -648,14 +810,23 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
             }
             if (how === SD_RECEIVE || how === SD_BOTH)
             {
-                socket.rx = [];
-                socket.rxBytes = 0;
+                discard(socket);
                 if (socket.peer)
                 {
                     wake(socket.peer);
                 }
             }
             return count(0);
+        },
+
+        /** Release queues before the process returns its placements. */
+        dispose(){
+            // Set before close wakes either end of a local connection.
+            disposed = true;
+            for (const socket of sockets.values())
+            {
+                api.close(socket);
+            }
         },
 
         /** @param {any} socket */
@@ -665,6 +836,8 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
                 return failure(WSAENOTSOCK);
             }
             socket.closed = true;
+            discard(socket);
+            socket.rxRun = undefined;
             if (socket.bound)
             {
                 adapter.unbind(addressKey(isStream(socket), socket.local));
@@ -682,8 +855,7 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
             // of those has a client on the other end waiting to hear so.
             for (const waiting of socket.backlog)
             {
-                waiting.closed = true;
-                finish(waiting);
+                api.close(waiting);
             }
             socket.backlog = [];
             finish(socket);
@@ -733,13 +905,16 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
             const watched = [...new Set([...read, ...write])];
             return new Promise(resolve=>{
                 let settled = false;
-                /** @type {any} */
+                /** @type {ReturnType<typeof timerAt> | null} */
                 let timer = null;
                 const detach = ()=>{
                     for (const socket of watched)
                     {
-                        socket.waiters = socket.waiters.filter(
-                            (/** @type {any} */ waiter)=>waiter !== fire);
+                        const at = socket.waiters.indexOf(fire);
+                        if (at >= 0)
+                        {
+                            socket.waiters.splice(at, 1);
+                        }
                     }
                 };
                 const settle = ()=>{
@@ -748,10 +923,7 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
                         return;
                     }
                     settled = true;
-                    if (timer !== null)
-                    {
-                        clearTimeout(timer);
-                    }
+                    timer?.clear();
                     detach();
                     resolve();
                 };
@@ -778,7 +950,7 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
                 }
                 if (timeoutMs !== null)
                 {
-                    timer = setTimeout(settle, timeoutMs);
+                    timer = timerAt(deadlineOf(timeoutMs), settle);
                 }
             });
         },
@@ -886,8 +1058,7 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
                 transport.disconnect(streamId, false);
                 return;
             }
-            const made = /** @type {any} */ (api.create(listener.family, SOCK_STREAM));
-            const server = sockets.get(made.value);
+            const server = listener.acceptedSocket(listener.family);
             server.local = listener.local;
             server.remote = { host: remote.host >>> 0, port: remote.port & 0xffff };
             server.connected = true;
@@ -899,13 +1070,13 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
 
         received(streamId, bytes){
             const socket = streams.get(streamId);
-            if (!socket || socket.closed)
+            if (!socket || socket.closed || !bytes.length)
             {
                 return;
             }
-            socket.rx.push(bytes);
-            socket.rxBytes += bytes.length;
-            wake(socket);
+            const entry = new Received(undefined, null);
+            entry.bytes = bytes;
+            append(socket, entry);
         },
 
         disconnected(streamId, error){
@@ -936,8 +1107,10 @@ export function createSocketRegistry({ adapter: supplied, numbers } = {}){
             {
                 return;
             }
-            socket.rx.push({ from: { host: from.host >>> 0, port: from.port & 0xffff }, bytes });
-            wake(socket);
+            const entry = new Received(undefined, { host: from.host >>> 0,
+                port: from.port & 0xffff });
+            entry.bytes = bytes;
+            append(socket, entry);
         },
 
         lost(error){

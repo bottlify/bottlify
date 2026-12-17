@@ -130,27 +130,47 @@ export function createDataBlockFunctions(host){
         return typeof answer === 'number' ? answer >>> 0 : 0;
     };
 
-    /** A list's bytes in place, read to its terminator. @param {number} list */
-    const listBytes = list=>{
+    /** Length before the zero terminator. @param {number} list */
+    const listSize = list=>{
         let at = wholeAddress(list);
         for (let size = guest.u32(at); size >= HEADER; size = guest.u32(at))
         {
             at += size;
         }
-        return guest.view(list, at - (list >>> 0) + 4);
+        return at - wholeAddress(list);
+    };
+
+    /** @param {number} list @param {number} signature */
+    const findEntry = (list, signature)=>{
+        for (let at = list; at;)
+        {
+            const size = guest.u32(at);
+            if (size < HEADER)
+            {
+                break;
+            }
+            const block = guest.u32(at + 4) === CONTAINER ? at + HEADER : at;
+            if (guest.u32(block + 4) === (signature >>> 0))
+            {
+                return { at, block, size };
+            }
+            at += size;
+        }
+        return null;
     };
 
     /**
-     * The list replaced by one of these blocks, freed when there are none.
-     * The blocks may lie in the old list: it is freed only after the new one
-     * is written.
-     *
-     * @param {number} slot  Where the caller keeps its list.
-     * @param {Uint8Array[]} blocks
+     * Keep addresses through LocalAlloc, which can move the guest memory.
+     * An appended block may itself belong to the old list.
+     * @param {number} slot @param {number} item @param {number} size
+     * @param {{at: number, size: number} | null} [remove]
      */
-    const replaceList = (slot, blocks)=>{
+    const replaceList = (slot, item, size, remove = null)=>{
         const old = guest.ptr(slot);
-        if (blocks.length === 0)
+        const length = old ? listSize(old) : 0;
+        const kept = length - (remove?.size ?? 0);
+        const added = size % 4 === 0 ? size : HEADER + Math.ceil(size / 4) * 4;
+        if (kept + added === 0)
         {
             if (old)
             {
@@ -159,31 +179,43 @@ export function createDataBlockFunctions(host){
             guest.setPtr(slot, 0);
             return true;
         }
-        const entries = blocks.map(stored);
-        const total = entries.reduce((sum, entry)=>sum + entry.length, 0) + 4;
-        const made = kernel32('LocalAlloc', [LMEM_ZEROINIT, total]);
+        const made = kernel32('LocalAlloc', [LMEM_ZEROINIT, kept + added + 4]);
         if (!made)
         {
             return false;
         }
-        let at = made;
-        for (const entry of entries)
+        try
         {
-            guest.setBytes(at, entry);
-            at += entry.length;
+            const before = remove ? remove.at - old : length;
+            if (before)
+            {
+                guest.copy(made, old, before);
+            }
+            if (remove && before < kept)
+            {
+                guest.copy(made + before, remove.at + remove.size, kept - before);
+            }
+            if (added !== size)
+            {
+                guest.set32(made + kept, added);
+                guest.set32(made + kept + 4, CONTAINER);
+            }
+            if (size)
+            {
+                guest.copy(made + kept + (added === size ? 0 : HEADER), item, size);
+            }
+            guest.set32(made + kept + added, 0);
+            guest.setPtr(slot, made);
         }
-        guest.set32(at, 0);
+        catch (e){
+            kernel32('LocalFree', [made]);
+            throw e;
+        }
         if (old)
         {
             kernel32('LocalFree', [old]);
         }
-        guest.setPtr(slot, made);
         return true;
-    };
-    /** @param {number} slot */
-    const blocksIn = slot=>{
-        const list = guest.ptr(slot);
-        return list ? blocksOf(listBytes(list)).map(found=>found.block) : [];
     };
 
     /**
@@ -212,10 +244,10 @@ export function createDataBlockFunctions(host){
         {
             return E_OUTOFMEMORY;
         }
-        guest.fill(at, 0, size);
         function* steps(){
             try
             {
+                guest.fill(at, 0, size);
                 return yield* body(at);
             }
             finally
@@ -249,12 +281,7 @@ export function createDataBlockFunctions(host){
             {
                 return E_FAIL;
             }
-            const text = guest.guid(guid);
-            const out = new Uint8Array((text.length + 1) * (wide ? 2 : 1));
-            Array.from(text).forEach((c, i)=>{
-                out[wide ? i * 2 : i] = c.charCodeAt(0);
-            });
-            guest.setBytes(buffer, out);
+            guest.setText(buffer, guest.guid(guid), wide);
             return S_OK;
         },
     });
@@ -277,7 +304,7 @@ export function createDataBlockFunctions(host){
                 {
                     return 0;
                 }
-                return replaceList(slot, [...blocksIn(slot), guest.view(item, size)]) ? 1 : 0;
+                return replaceList(slot, wholeAddress(item), size) ? 1 : 0;
             },
         },
 
@@ -289,14 +316,8 @@ export function createDataBlockFunctions(host){
                 {
                     return 0;
                 }
-                const blocks = blocksIn(slot);
-                const at = blocks.findIndex(block=>u32Of(block, 4) === signature >>> 0);
-                if (at < 0)
-                {
-                    return 0;
-                }
-                blocks.splice(at, 1);
-                return replaceList(slot, blocks) ? 1 : 0;
+                const found = findEntry(guest.ptr(slot), signature);
+                return found && replaceList(slot, 0, 0, found) ? 1 : 0;
             },
         },
 
@@ -312,9 +333,7 @@ export function createDataBlockFunctions(host){
                 {
                     return 0;
                 }
-                const found = blocksOf(listBytes(list))
-                    .find(entry=>u32Of(entry.block, 4) === signature >>> 0);
-                return found ? wholeAddress(list) + found.at : 0;
+                return findEntry(wholeAddress(list), signature)?.block ?? 0;
             },
         },
 
@@ -343,13 +362,28 @@ export function createDataBlockFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                const entries = wholeAddress(list) === 0 ? []
-                    : blocksOf(listBytes(list)).map(found=>({ at: wholeAddress(list) + found.entry,
-                        size: found.size }));
-                return withScratch(8, function* (count){
-                    guest.set32(count + 4, 0);
-                    for (const { at, size } of [...entries, { at: count + 4, size: 4 }])
+                // Write can call back into the program. Keep the original boundaries
+                // without retaining views or materialising each block in JavaScript.
+                const base = wholeAddress(list);
+                /** @type {number[]} */
+                const sizes = [];
+                for (let at = base; at;)
+                {
+                    const size = guest.u32(at);
+                    if (size < HEADER)
                     {
+                        break;
+                    }
+                    sizes.push(size);
+                    at += size;
+                }
+                return withScratch(8, function* (count){
+                    let cursor = base;
+                    for (let i = 0; i <= sizes.length; i++)
+                    {
+                        const at = i === sizes.length ? count + 4 : cursor;
+                        const size = sizes[i] ?? 4;
+                        cursor += size;
                         const status = yield* method(stream, WRITE, at, size, count);
                         if (status < 0)
                         {
@@ -412,7 +446,7 @@ export function createDataBlockFunctions(host){
                         {
                             return status;
                         }
-                        if (!replaceList(slot, [...blocksIn(slot), guest.view(block, size)]))
+                        if (!replaceList(slot, block, size))
                         {
                             return E_OUTOFMEMORY;
                         }

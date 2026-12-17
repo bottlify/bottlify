@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { IOINFO_LAYOUTS, createDescriptors, createIoFunctions, ioinfoExport } from './io.js';
@@ -1298,4 +1299,125 @@ test('a stream reads ahead into a window in the program heap, let go at the clos
     assert.equal(first.length, 29);
     fns._close.handler([fd]);
     assert.deepEqual(freed, held);
+});
+
+test('_write borrows binary and plain text pieces, stopping on a short write', ()=>{
+    const { memory, files, fns, open, tell } = build();
+    const path = 'C:\\game\\pieces.txt';
+    const fd = open(path, O_CREAT | O_WRONLY | O_APPEND | O_TEXT);
+    const at = memory.put('abcdefgh');
+    const before = memory.guest.foldBytes;
+    memory.guest.foldBytes = (address, length, take, seed)=>{
+        for (let done = 0; done < length; done += 3)
+        {
+            seed = before(address + done, Math.min(3, length - done),
+                (sum, offset, part)=>take(sum, done + offset, part), seed);
+        }
+        return seed;
+    };
+    const write = files.write;
+    let calls = 0;
+    files.write = (node, position, bytes)=>{
+        assert.equal(bytes.buffer, memory.bytes.buffer);
+        calls++;
+        return write(node, position, calls === 2 ? bytes.subarray(0, 1) : bytes);
+    };
+    assert.equal(fns._write.handler([fd, at, 8]), -1);
+    assert.equal(tell(fd), 4);
+    assert.equal(calls, 2, 'nothing written after the short second piece');
+    assert.deepEqual([...files.files[path]], [...bytesOf('abcd')]);
+    const other = open('C:\\game\\raw.bin', O_CREAT | O_WRONLY | O_BINARY);
+    assert.equal(fns._write.handler([other, at, 8]), 8);
+    assert.equal(tell(other), 8);
+});
+
+test('_write keeps a split surrogate pair and one CRLF through many bounded blocks', ()=>{
+    const { memory, files, fns, open } = build();
+    const path = 'C:\\game\\pieces8.txt';
+    const fd = open(path, O_CREAT | O_WRONLY | O_U8TEXT);
+    const at = memory.allocate(0x10000) + 1;
+    const text = 'x'.repeat(4092) + '😀\ny\ud800' + 'a'.repeat(8300);
+    memory.guest.writeWide(at, text);
+    const before = memory.guest.foldBytes;
+    memory.guest.foldBytes = (address, length, take, seed)=>{
+        for (let done = 0; done < length; done += 2729)
+        {
+            seed = before(address + done, Math.min(2729, length - done),
+                (sum, offset, part)=>take(sum, done + offset, part), seed);
+        }
+        return seed;
+    };
+    const write = files.write;
+    const backing = new Set();
+    files.write = (node, position, bytes)=>{
+        assert.ok(bytes.length <= 4096);
+        backing.add(bytes.buffer);
+        return write(node, position, bytes);
+    };
+    assert.equal(fns._write.handler([fd, at, text.length * 2]), text.length * 2);
+    assert.equal(backing.size, 1);
+    assert.deepEqual(files.files[path], new TextEncoder().encode('\ufeff'
+        + text.replace('\n', '\r\n')));
+});
+
+test('a stream consumes its Cellar window directly and a pending fill cannot outlive close',
+    async()=>{
+        const memory = fakeMemory();
+        const run = await trackedRun();
+        const guest = memory.guest;
+        guest.run = run;
+        guest.view = ()=>assert.fail('reassembled the read-ahead window');
+        const files = fakeVolume({ 'C:\\game\\a.txt': bytesOf(MYTEXT) },
+            { directories: ['C:\\', 'C:\\game'] });
+        const descriptors = createDescriptors({ files, errno: ()=>{}, guest,
+            heap: { allocate: ()=>assert.fail('created another heap window'), free(){} } });
+        const fns = /** @type {Record<string, any>} */ (createIoFunctions({ ...memory, files,
+            errno: ()=>{} }, descriptors));
+        const fd = fns._open.handler([memory.put('C:\\game\\a.txt'), O_RDONLY | O_BINARY, 0]);
+        const descriptor = /** @type {any} */ (descriptors.get(fd));
+        const first = await descriptors.pull(descriptor, 64, true);
+        assert.equal(first.buffer, run.memory.buffer);
+        assert.equal(run.count(), 1);
+        const second = await descriptors.pull(descriptor, 64, true);
+        assert.equal(String.fromCharCode(...second), 'second line\n');
+        descriptor.ahead = null;
+        descriptor.position = 0;
+        /** @type {any} */ (files).readInto = async(/** @type {any} */ node,
+            /** @type {number} */ at, /** @type {number} */ length,
+            /** @type {(part: Uint8Array, from: number) => void} */ put)=>
+        {
+            await Promise.resolve();
+            put(Uint8Array.of(42), 0);
+            return 1;
+        };
+        const pending = descriptors.pull(descriptor, 64, true);
+        fns._close.handler([fd]);
+        assert.equal(run.count(), 0);
+        assert.equal((await pending).length, 0);
+        assert.equal(descriptor.ahead, null);
+        run.close();
+    });
+
+test('a full volume rejects a BOM, descriptor writes and growth with ENOSPC', ()=>{
+    const { memory, files, fns, open, tell, errno } = build();
+    const write = files.write;
+    const full = ()=>{ throw Object.assign(new Error('no disk space'), { code: 'DISK_FULL' }); };
+    files.write = full;
+    files.truncate = full;
+    const path = 'C:\\game\\full.bin';
+    assert.equal(open(path, O_CREAT | O_WRONLY | O_U16TEXT), -1);
+    const fd = open(path, O_CREAT | O_RDWR | O_BINARY);
+    assert.equal(fd, 3, 'a failed BOM must give back the descriptor');
+    const data = memory.put('x\n');
+    assert.equal(fns._write.handler([fd, data, 2]), -1);
+    assert.equal(fns._chsize.handler([fd, 10]), -1);
+    assert.equal(tell(fd), 0);
+    const text = open(path, O_WRONLY | O_TEXT);
+    assert.equal(fns._write.handler([text, data, 2]), -1);
+    assert.deepEqual(errno, [28, 28, 28, 28]);
+    files.write = write;
+    assert.equal(fns._write.handler([text, data, 2]), 2);
+    assert.equal(tell(text), 3);
+    assert.equal(fns._write.handler([fd, data, 2]), 2);
+    assert.equal(tell(fd), 2);
 });

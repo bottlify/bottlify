@@ -10,6 +10,7 @@
  * room for anything, no far space and nothing watched does.
  */
 export const memoryLayerAnswers = Object.freeze({
+    assert: ()=>{},
     back: ()=>true,
     unback: ()=>{},
     growing: ()=>false,

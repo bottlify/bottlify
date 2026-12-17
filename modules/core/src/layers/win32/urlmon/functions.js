@@ -42,48 +42,55 @@ const SNIFFED = 256;
  * them, with the names urlmon gives them (MIME Type Detection in Internet
  * Explorer): a signature at the start, or a test of the bytes.
  *
- * @type {ReadonlyArray<readonly [string, (bytes: Uint8Array) => boolean]>}
+ * @type {ReadonlyArray<readonly [string, (text: string) => boolean]>}
  */
 const SNIFFERS = Object.freeze([
-    ['text/html', bytes=>/<(html|head|title|body|script|table|a\s+href|pre|img|plaintext)\b/i
-        .test(latin1(bytes))],
-    ['text/xml', bytes=>/^\s*<\?xml\b/.test(latin1(bytes))],
-    ['text/richtext', bytes=>startsWith(bytes, '{\\rtf')],
-    ['image/gif', bytes=>startsWith(bytes, 'GIF87a') || startsWith(bytes, 'GIF89a')],
-    ['image/pjpeg', bytes=>bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8],
-    ['image/tiff', bytes=>startsWith(bytes, 'II*\0') || startsWith(bytes, 'MM\0*')],
-    ['image/x-png', bytes=>startsWith(bytes, '\x89PNG\r\n\x1a\n')],
-    ['image/bmp', bytes=>startsWith(bytes, 'BM') && bytes.length >= 14],
-    ['video/avi', bytes=>startsWith(bytes, 'RIFF') && latin1(bytes.subarray(8, 12)) === 'AVI '],
-    ['audio/wav', bytes=>startsWith(bytes, 'RIFF') && latin1(bytes.subarray(8, 12)) === 'WAVE'],
-    ['application/postscript', bytes=>startsWith(bytes, '%!')],
-    ['application/pdf', bytes=>startsWith(bytes, '%PDF')],
-    ['application/x-zip-compressed', bytes=>startsWith(bytes, 'PK\x03\x04')],
-    ['application/x-gzip-compressed', bytes=>bytes.length >= 2 && bytes[0] === 0x1f
-        && bytes[1] === 0x8b],
-    ['application/java', bytes=>startsWith(bytes, '\xca\xfe\xba\xbe')],
-    ['application/x-msdownload', bytes=>startsWith(bytes, 'MZ')],
+    ['text/html', text=>/<(html|head|title|body|script|table|a\s+href|pre|img|plaintext)\b/i
+        .test(text)],
+    ['text/xml', text=>/^\s*<\?xml\b/.test(text)],
+    ['text/richtext', text=>text.startsWith('{\\rtf')],
+    ['image/gif', text=>text.startsWith('GIF87a') || text.startsWith('GIF89a')],
+    ['image/pjpeg', text=>text.startsWith('\xff\xd8')],
+    ['image/tiff', text=>text.startsWith('II*\0') || text.startsWith('MM\0*')],
+    ['image/x-png', text=>text.startsWith('\x89PNG\r\n\x1a\n')],
+    ['image/bmp', text=>text.startsWith('BM') && text.length >= 14],
+    ['video/avi', text=>text.startsWith('RIFF') && text.startsWith('AVI ', 8)],
+    ['audio/wav', text=>text.startsWith('RIFF') && text.startsWith('WAVE', 8)],
+    ['application/postscript', text=>text.startsWith('%!')],
+    ['application/pdf', text=>text.startsWith('%PDF')],
+    ['application/x-zip-compressed', text=>text.startsWith('PK\x03\x04')],
+    ['application/x-gzip-compressed', text=>text.startsWith('\x1f\x8b')],
+    ['application/java', text=>text.startsWith('\xca\xfe\xba\xbe')],
+    ['application/x-msdownload', text=>text.startsWith('MZ')],
 ]);
 
-/** @param {Uint8Array} bytes */
-const latin1 = bytes=>String.fromCharCode(...bytes);
-/** @param {Uint8Array} bytes @param {string} text */
-const startsWith = (bytes, text)=>bytes.length >= text.length
-    && [...text].every((char, index)=>bytes[index] === char.charCodeAt(0));
+// Keep a single character per byte, including the C1 range. Both regular
+// expressions and signatures then see the same bounded prefix.
+/** @param {string} text */
+const signature = text=>SNIFFERS.find(([, matches])=>matches(text))?.[0] ?? null;
 
 /**
  * What urlmon makes of data no signature names: text when every byte is one
  * text carries (printable, or tab, line feed, form feed, carriage return,
  * escape), else a stream of bytes.
  *
- * @param {Uint8Array} bytes
+ * @param {string} text
  */
-const textOrBinary = bytes=>([...bytes].every(byte=>byte >= 0x20 || [9, 10, 12, 13, 27]
-    .includes(byte)) ? 'text/plain' : 'application/octet-stream');
+function textOrBinary(text){
+    for (let index = 0; index < text.length; index++)
+    {
+        const byte = text.charCodeAt(index);
+        if (byte < 0x20 && byte !== 9 && byte !== 10 && byte !== 12 && byte !== 13 && byte !== 27)
+        {
+            return 'application/octet-stream';
+        }
+    }
+    return 'text/plain';
+}
 
 /** The data's type by its bytes, or null for none known. @param {Uint8Array} bytes */
 export function sniffMime(bytes){
-    return SNIFFERS.find(([, matches])=>matches(bytes))?.[0] ?? null;
+    return signature(String.fromCharCode(...bytes));
 }
 
 /** The extension of a URL's last path segment, with its dot, or ''. @param {string} url */
@@ -213,11 +220,12 @@ export function createUrlmonFunctions(host){
                 }
                 guest.setPtr(out, 0);
                 const data = buffer !== 0 && (size >>> 0) !== 0
-                    ? guest.view(buffer, Math.min(size >>> 0, SNIFFED)) : null;
+                    ? guest.foldBytes(buffer, Math.min(size >>> 0, SNIFFED),
+                        (text, offset, part)=>text + String.fromCharCode(...part), '') : null;
                 const offered = proposed !== 0 ? guest.wstr(proposed, URL_BYTES) : '';
                 const extension = url !== 0 ? urlExtension(guest.wstr(url, URL_BYTES)) : '';
                 const registered = extension ? contentType?.(extension) ?? null : null;
-                const found = (data && sniffMime(data)) || offered || registered
+                const found = (data && signature(data)) || offered || registered
                     || (data ? textOrBinary(data) : null);
                 if (!found)
                 {

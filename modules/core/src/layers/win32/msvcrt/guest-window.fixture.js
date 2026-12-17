@@ -28,7 +28,10 @@ export function guestWindow(bytes, { base = 0, closed = 0, pointerSize = 4 } = {
     regions.register({ name: 'test', base: base + closed, size: bytes.length - closed,
         kind: RegionKind.STACK, access: Access.READ_WRITE });
     const accessors = createAccessors({ regions, raw: {
+        contiguousPhysical: (address, length)=>bytes.subarray(address - base,
+            address - base + length),
         readPhysical: (address, length)=>bytes.subarray(address - base, address - base + length),
+        snapshotPhysical: (address, length)=>bytes.slice(address - base, address - base + length),
         writePhysical: (address, data)=>bytes.set(data, address - base),
         readU32: address=>view.getUint32(address - base, true),
         writeU32Data: (address, value)=>view.setUint32(address - base, value >>> 0, true),

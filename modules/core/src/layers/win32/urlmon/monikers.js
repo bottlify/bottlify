@@ -25,10 +25,10 @@
  * tells the callback everything inside the call and answers the stream.
  */
 
+import { guestBytesEqual } from '../../../system/port.js';
 import { pathFromFileUrl } from '../shlwapi/path.js';
 import { wholeAddress } from '../common/pointers.js';
 import { guidBytes } from '../../../system/guid.js';
-import { utf16z } from '../common/utf16.js';
 import { FORMATETC, STGMEDIUM } from '../ole32/oleutil.js';
 import { SECURITY_ATTRIBUTES } from '../common/security-attributes.js';
 import { statstgLayout } from '../common/statstg.js';
@@ -87,6 +87,7 @@ const BINDINFO = struct([['cbSize', 'u32'], ['szExtraInfo', 'ptr'], ['stgmedData
     ['dwCodePage', 'u32'], ['securityAttributes', SECURITY_ATTRIBUTES], ['iid', GUID],
     ['pUnk', 'ptr'], ['dwReserved', 'u32']]);
 const WM_USER = 0x400;
+const WM_NCDESTROY = 0x82;
 
 /** IUnknown's three, then: */
 const SLOT = Object.freeze({
@@ -132,10 +133,11 @@ export function canonicalUrl(url, context){
  */
 export const fileUrlPath = url=>pathFromFileUrl(url, code=>String.fromCharCode(code));
 
-/** @param {string} text */
-const wide = text=>{
-    return utf16z(text);
-};
+// Constant interface IDs shared by every bind in this realm.
+const streamId = guidBytes(IID_ISTREAM);
+const callbackId = guidBytes(IID_IBINDSTATUSCALLBACK);
+const urlClass = guidBytes(CLSID_STD_URL_MONIKER);
+const asyncId = guidBytes(IID_IASYNCMONIKER);
 
 /**
  * @typedef {Object} UrlmonHost
@@ -183,12 +185,13 @@ export function createUrlMonikers(host){
     const release = (pointer, thread)=>(pointer === 0 ? Promise.resolve(0)
         : callMethod(pointer, SLOT.RELEASE, [], thread));
     /**
-     * Guest memory for the length of `body`, zeroed.
+     * Guest memory for the length of `body`, zeroed or initialized with text.
      *
      * @template T
      * @param {number} size @param {(at: number) => Promise<T>} body @param {T} failed
+     * @param {string} [text]
      */
-    const lend = async(size, body, failed)=>{
+    const lend = async(size, body, failed, text)=>{
         const at = wholeAddress(host.heap.allocate(size));
         if (at === 0)
         {
@@ -196,7 +199,14 @@ export function createUrlMonikers(host){
         }
         try
         {
-            guest.fill(at, 0, size);
+            if (text === undefined)
+            {
+                guest.fill(at, 0, size);
+            }
+            else
+            {
+                guest.writeWide(at, text);
+            }
             return await body(at);
         }
         finally
@@ -205,13 +215,7 @@ export function createUrlMonikers(host){
         }
     };
     /** @param {string} text @param {(at: number) => Promise<number>} body */
-    const lendWide = (text, body)=>{
-        const bytes = wide(text);
-        return lend(bytes.length, at=>{
-            guest.setBytes(at, bytes);
-            return body(at);
-        }, E_OUTOFMEMORY);
-    };
+    const lendWide = (text, body)=>lend((text.length + 1) * 2, body, E_OUTOFMEMORY, text);
     /** @type {Set<string>} */
     const said = new Set();
     /** @param {string} api @param {string} detail */
@@ -240,9 +244,8 @@ export function createUrlMonikers(host){
         {
             return 0;
         }
-        const iid = guidBytes(IID_IBINDSTATUSCALLBACK);
         const found = await lend(16 + P, async at=>{
-            guest.setBytes(at, iid);
+            guest.setBytes(at, callbackId);
             const answer = await callMethod(unknown, SLOT.QUERY_INTERFACE, [at, at + 16], thread);
             return answer >= 0 ? guest.ptr(at + 16) : 0;
         }, 0);
@@ -300,77 +303,149 @@ export function createUrlMonikers(host){
      * @param {unknown} thread
      */
     const finish = async({ callback, binding, url, opened }, thread)=>{
-        let hr = binding.state.aborted ? E_ABORT : opened.hr;
-        if (hr >= 0)
+        try
         {
-            const size = await sizeOf(opened.stream, thread);
-            const progress = (/** @type {number} */ code, /** @type {string} */ text)=>
-                lendWide(text, at=>callMethod(callback, SLOT.ON_PROGRESS, [size, size, code, at],
-                    thread));
-            await progress(BINDSTATUS_CACHEFILENAMEAVAILABLE, opened.path ?? url);
-            await progress(BINDSTATUS_BEGINDOWNLOADDATA, url);
-            await progress(BINDSTATUS_ENDDOWNLOADDATA, url);
-            if (!binding.state.aborted)
+            let hr = binding.state.aborted ? E_ABORT : opened.hr;
+            if (hr >= 0)
             {
-                await lend(F.SIZE + M.SIZE, async at=>{
-                    // FORMATETC { cfFormat 0, ptd null, dwAspect, lindex -1, tymed },
-                    // then STGMEDIUM { tymed, pstm, pUnkForRelease null }.
-                    const medium = at + F.SIZE;
-                    guest.set32(at + F.dwAspect, DVASPECT_CONTENT);
-                    guest.set32(at + F.lindex, -1);
-                    guest.set32(at + F.tymed, TYMED_ISTREAM);
-                    guest.set32(medium + M.tymed, TYMED_ISTREAM);
-                    guest.setPtr(medium + M.value, opened.stream);
-                    return callMethod(callback, SLOT.ON_DATA_AVAILABLE, [BSCF_FIRSTDATANOTIFICATION
-                        | BSCF_LASTDATANOTIFICATION | BSCF_DATAFULLYAVAILABLE, size, at, medium],
-                    thread);
-                }, 0);
+                const size = await sizeOf(opened.stream, thread);
+                const progress = (/** @type {number} */ code, /** @type {string} */ text)=>
+                    lendWide(text, at=>callMethod(callback, SLOT.ON_PROGRESS,
+                        [size, size, code, at], thread));
+                await progress(BINDSTATUS_CACHEFILENAMEAVAILABLE, opened.path ?? url);
+                await progress(BINDSTATUS_BEGINDOWNLOADDATA, url);
+                await progress(BINDSTATUS_ENDDOWNLOADDATA, url);
+                if (!binding.state.aborted)
+                {
+                    await lend(F.SIZE + M.SIZE, async at=>{
+                        // FORMATETC { cfFormat 0, ptd null, dwAspect, lindex -1, tymed },
+                        // then STGMEDIUM { tymed, pstm, pUnkForRelease null }.
+                        const medium = at + F.SIZE;
+                        guest.set32(at + F.dwAspect, DVASPECT_CONTENT);
+                        guest.set32(at + F.lindex, -1);
+                        guest.set32(at + F.tymed, TYMED_ISTREAM);
+                        guest.set32(medium + M.tymed, TYMED_ISTREAM);
+                        guest.setPtr(medium + M.value, opened.stream);
+                        const flags = BSCF_FIRSTDATANOTIFICATION | BSCF_LASTDATANOTIFICATION
+                            | BSCF_DATAFULLYAVAILABLE;
+                        return callMethod(callback, SLOT.ON_DATA_AVAILABLE,
+                            [flags, size, at, medium], thread);
+                    }, 0);
+                }
+                hr = binding.state.aborted ? E_ABORT : S_OK;
             }
-            hr = binding.state.aborted ? E_ABORT : S_OK;
+            await callMethod(callback, SLOT.ON_STOP_BINDING, [hr, 0], thread);
         }
-        await callMethod(callback, SLOT.ON_STOP_BINDING, [hr, 0], thread);
-        await release(opened.stream, thread);
-        await release(binding.pointer, thread);
-        await release(callback, thread);
+        finally
+        {
+            await release(opened.stream, thread);
+            await release(binding.pointer, thread);
+            await release(callback, thread);
+        }
     };
 
-    /** Binds waiting for the message loop, by the hidden window of their thread. */
-    /** @type {Map<number, (() => Promise<unknown>)[]>} */
-    const queued = new Map();
-    /** The hidden window each thread delivers through, made on first use. */
-    /** @type {Map<unknown, number>} */
-    const windows = new Map();
+    /** @typedef {Parameters<typeof finish>[0]} PendingBind */
+    /** @typedef {{ hwnd: number, pending: PendingBind[] | null }} Delivery */
+    /** @type {WeakMap<object, Delivery>} */
+    const threadWindows = new WeakMap();
+    /** @type {Map<unknown, Delivery>} */
+    const windowsById = new Map();
+
+    // The window handler must not capture the thread or the first bind.
+    /** @param {Delivery} window */
+    const handlerFor = window=>async(/** @type {number} */ message)=>{
+        const thread = host.callerThread();
+        const destroyed = message === WM_NCDESTROY;
+        if (destroyed)
+        {
+            window.hwnd = 0;
+            if (thread && typeof thread === 'object' && threadWindows.get(thread) === window)
+            {
+                threadWindows.delete(thread);
+            }
+            else if (windowsById.get(thread) === window)
+            {
+                windowsById.delete(thread);
+            }
+        }
+        const due = window.pending;
+        if (due && (destroyed || message === WM_USER))
+        {
+            window.pending = null;
+            let failure;
+            for (const bind of due)
+            {
+                if (destroyed)
+                {
+                    bind.binding.state.aborted = true;
+                }
+                try
+                {
+                    await finish(bind, thread);
+                }
+                catch (e){
+                    failure ??= e;
+                }
+            }
+            if (failure)
+            {
+                throw failure;
+            }
+        }
+        return 0;
+    };
+
     /**
-     * @param {unknown} thread @param {() => Promise<unknown>} work
+     * @param {unknown} thread @param {PendingBind} bind
      * @returns {Promise<boolean>} false where there is no window to post to
      */
-    const later = async(thread, work)=>{
+    const later = async(thread, bind)=>{
         if (!host.window)
         {
             return false;
         }
-        let hwnd = windows.get(thread) ?? 0;
-        if (hwnd === 0)
+        const object = thread && typeof thread === 'object' ? thread : null;
+        let window = object ? threadWindows.get(object) : windowsById.get(thread);
+        if (!window?.hwnd)
         {
-            hwnd = (await host.window.create(async()=>{
-                const due = queued.get(hwnd) ?? [];
-                queued.set(hwnd, []);
-                for (const next of due)
-                {
-                    await next();
-                }
-                return 0;
-            }, thread)) >>> 0;
-            if (hwnd === 0)
+            window = { hwnd: 0, pending: null };
+            window.hwnd = (await host.window.create(handlerFor(window), thread)) >>> 0;
+            if (window.hwnd === 0)
             {
                 return false;
             }
-            windows.set(thread, hwnd);
+            if (object)
+            {
+                threadWindows.set(object, window);
+            }
+            else
+            {
+                windowsById.set(thread, window);
+            }
         }
-        const due = queued.get(hwnd) ?? [];
-        due.push(work);
-        queued.set(hwnd, due);
-        host.window.post(hwnd, WM_USER);
+        const due = window.pending ??= [];
+        due.push(bind);
+        const posted = host.window.post(window.hwnd, WM_USER);
+        if (posted === 0 || posted === false)
+        {
+            // This window is gone. Detach first so a delayed message or a
+            // reentrant callback cannot take the same binds a second time.
+            due.pop();
+            window.pending = null;
+            if (object)
+            {
+                threadWindows.delete(object);
+            }
+            else
+            {
+                windowsById.delete(thread);
+            }
+            for (const pending of due)
+            {
+                await finish(pending, thread);
+            }
+            return false;
+        }
         return true;
     };
 
@@ -382,8 +457,7 @@ export function createUrlMonikers(host){
     const bindToStorage = async(url, [context, , iidAt, out])=>{
         const thread = host.callerThread();
         pointerOut(out, 0);
-        const iid = [...guest.snapshot(iidAt, 16)].join(',');
-        if (iid !== [...guidBytes(IID_ISTREAM)].join(','))
+        if (!guestBytesEqual(guest.foldBytes, iidAt, streamId))
         {
             diverge('IMoniker::BindToStorage', 'a URL moniker binds to a stream alone');
             return E_NOINTERFACE;
@@ -405,8 +479,7 @@ export function createUrlMonikers(host){
         await callMethod(callback, SLOT.ON_START_BINDING, [0, binding.pointer], thread);
         const opened = await openStream(url, thread);
         const bind = { callback, binding, url, opened };
-        if ((bindFlags & BINDF_ASYNCHRONOUS) !== 0
-            && await later(thread, ()=>finish(bind, host.callerThread())))
+        if ((bindFlags & BINDF_ASYNCHRONOUS) !== 0 && await later(thread, bind))
         {
             return MK_S_ASYNCHRONOUS;
         }
@@ -439,7 +512,7 @@ export function createUrlMonikers(host){
         });
         return [
             method('GetClassID', 1, ([out])=>{
-                guest.setBytes(out, guidBytes(CLSID_STD_URL_MONIKER));
+                guest.setBytes(out, urlClass);
                 return S_OK;
             }),
             method('IsDirty', 0, ()=>S_FALSE),
@@ -478,14 +551,14 @@ export function createUrlMonikers(host){
             refused('CommonPrefixWith', 2, E_NOTIMPL),
             refused('RelativePathTo', 2, E_NOTIMPL),
             method('GetDisplayName', 3, ([, , out])=>{
-                const bytes = wide(urlOf());
-                const at = wholeAddress(host.heap.allocate(bytes.length));
+                const text = urlOf();
+                const at = wholeAddress(host.heap.allocate((text.length + 1) * 2));
                 pointerOut(out, at);
                 if (at === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
-                guest.setBytes(at, bytes);
+                guest.writeWide(at, text);
                 return S_OK;
             }),
             refused('ParseDisplayName', 5, E_NOTIMPL),
@@ -643,7 +716,7 @@ export function createUrlMonikers(host){
                 }
                 const thread = host.callerThread();
                 return lend(16 + P, async at=>{
-                    guest.setBytes(at, guidBytes(IID_IASYNCMONIKER));
+                    guest.setBytes(at, asyncId);
                     const answer = await callMethod(moniker, SLOT.QUERY_INTERFACE, [at, at + 16],
                         thread);
                     if (answer < 0)
@@ -699,13 +772,13 @@ export function createUrlMonikers(host){
                 }
                 else if (kind === TYMED_FILE && handle !== 0)
                 {
-                    const bytes = wide(guest.wstr(handle, 0x8000));
-                    const copy = wholeAddress(host.heap.allocate(bytes.length));
+                    const text = guest.wstr(handle, 0x8000);
+                    const copy = wholeAddress(host.heap.allocate((text.length + 1) * 2));
                     if (copy === 0)
                     {
                         return E_OUTOFMEMORY;
                     }
-                    guest.setBytes(copy, bytes);
+                    guest.writeWide(copy, text);
                     handle = copy;
                 }
                 else if (kind !== TYMED_NULL)

@@ -33,8 +33,8 @@
  *   `game.exe` find an entry stored as `Game.exe`.
  */
 
+import { guestFields } from '../../../system/port.js';
 import { SYSTEM_DIRECTORY, systemProgramAt } from '../programs/table.js';
-import { decodeAnsi } from './locale.js';
 import { STARTUPINFO, readStartupInfo } from './startup-info.js';
 import { childThread } from './cross-process.js';
 import { createProcessMemory } from './process-memory.js';
@@ -80,11 +80,14 @@ const ENVIRONMENT_LIMIT = 0x10000;
  *     access: string } | undefined | null, protect: (name: string, access: string) => void,
  *     writeBytes: (address: number, bytes: Uint8Array) => void }} memory
  * @param {number} address
- * @param {Uint8Array} bytes
+ * @param {Uint8Array | number} source  Host bytes or a source in the same process.
+ * @param {number} [length] @param {import('../common/guest.js').Guest['copy']} [move]
  */
-export function writeThroughProtection(memory, address, bytes){
+export function writeThroughProtection(memory, address, source, length = 0, move){
     const region = memory.find(address);
-    if (!region || address + bytes.length > region.base + region.size)
+    const count = typeof source === 'number' ? length : source.length;
+    if (!region || address + count > region.base + region.size
+        || (typeof source === 'number' && !move))
     {
         return false;
     }
@@ -96,7 +99,14 @@ export function writeThroughProtection(memory, address, bytes){
     }
     try
     {
-        memory.writeBytes(address, bytes);
+        if (typeof source === 'number')
+        {
+            move?.(address, source, count, true);
+        }
+        else
+        {
+            memory.writeBytes(address, source);
+        }
     }
     finally
     {
@@ -506,13 +516,14 @@ export function createSpawner(host){
  *     every inheritable one, or of those the ones a handle list names.
  * @property {(which: number) => number} [standardHandle]  What this process's
  *     GetStdHandle answers for STD_INPUT_HANDLE, STD_OUTPUT_HANDLE or STD_ERROR_HANDLE.
- * @property {(handles: number[]) => { handle: number, type: string, object: any }[]}
+ * @property {(handles: number[]) => { handle: number, type: string, object: any,
+ *     consoleOnly?: boolean }[]}
  *     [duplicates]  Of these handles, the open files and pipe ends a child is handed
  *     duplicates of whether inheritable or not, each with the flags it has here.
  * @property {() => Record<string, string>} [environment]
  *           This process's variables as they are now, which a child given no
  *           block inherits.
- * @property {(address: number, bytes: Uint8Array) => boolean} [patchMemory]
+ * @property {(address: number, source: number, length: number) => boolean} [patchMemory]
  *           Writes into this process through the pages' protection
  *           (`writeThroughProtection`); false when not all of it is mapped.
  * @property {import('./process-memory.js').PageState} [pageState]  VirtualQuery's
@@ -576,17 +587,12 @@ export function createSpawnFunctions(host){
         const unit = wide ? 2 : 1;
         /** @type {Record<string, string>} */
         const variables = {};
-        let entry = '';
-        for (let at = address; at < address + ENVIRONMENT_LIMIT; at += unit)
+        const end = address + ENVIRONMENT_LIMIT;
+        for (let at = address; at < end;)
         {
-            const bytes = guest.view(at, unit);
-            const code = wide ? bytes[0] | bytes[1] << 8 : bytes[0];
-            if (code !== 0)
-            {
-                entry += wide ? String.fromCharCode(code) : decodeAnsi(bytes);
-                continue;
-            }
-            if (entry === '')
+            const entry = guest.text(at, wide, end - at);
+            at += (entry.length + 1) * unit;
+            if (entry === '' || at > end)
             {
                 break;
             }
@@ -595,7 +601,6 @@ export function createSpawnFunctions(host){
             {
                 variables[entry.slice(0, cut)] = entry.slice(cut + 1);
             }
-            entry = '';
         }
         return variables;
     };
@@ -697,7 +702,9 @@ export function createSpawnFunctions(host){
     /** CreateProcess's flag for a console child that has no console. */
     const DETACHED_PROCESS = 0x00000008;
     /** The console's own standard handles, which a child with no console has none of. */
-    const CONSOLE_HANDLES = new Set([HANDLE_STDIN, HANDLE_STDOUT, HANDLE_STDERR]);
+    /** @param {number} handle */
+    const isConsole = handle=>handle === HANDLE_STDIN || handle === HANDLE_STDOUT
+        || handle === HANDLE_STDERR;
     /**
      * The standard handles a child starts with, as Windows hands them. With
      * STARTF_USESTDHANDLES, the values the STARTUPINFO names, copied as they
@@ -724,7 +731,7 @@ export function createSpawnFunctions(host){
         }
         /** @param {Record<string, number> | undefined} named */
         const consoleless = named=>named && Object.fromEntries(Object.entries(named)
-            .map(([which, handle])=>[which, CONSOLE_HANDLES.has(handle) ? 0 : handle]));
+            .map(([which, handle])=>[which, isConsole(handle) ? 0 : handle]));
         return { ...chosen, standardHandles: consoleless(chosen.standardHandles),
             consoleHandles: consoleless(chosen.consoleHandles) };
     };
@@ -759,15 +766,38 @@ export function createSpawnFunctions(host){
         {
             return { standardHandles: values, duplicates: [] };
         }
-        const duplicates = (host.duplicates?.([...new Set(Object.values(values))]) ?? [])
-            .map(one=>Object.assign(one, { consoleOnly: true }));
-        // A handle duplicated, or the console's own, which a console child
-        // has as well; anything else (INVALID_HANDLE_VALUE, a value naming
-        // nothing) is NULL there.
-        const kept = new Set([...duplicates.map(one=>one.handle),
-            HANDLE_STDIN, HANDLE_STDOUT, HANDLE_STDERR]);
-        const consoleHandles = Object.fromEntries(Object.entries(values)
-            .map(([which, handle])=>[which, kept.has(handle) ? handle : 0]));
+        const asked = [values.input];
+        if (values.output !== values.input)
+        {
+            asked.push(values.output);
+        }
+        if (!asked.includes(values.error))
+        {
+            asked.push(values.error);
+        }
+        const duplicates = host.duplicates?.(asked) ?? [];
+        for (const one of duplicates)
+        {
+            one.consoleOnly = true;
+        }
+        // A console handle or one actually duplicated. Others are NULL.
+        /** @param {number} handle */
+        const kept = handle=>{
+            if (isConsole(handle))
+            {
+                return handle;
+            }
+            for (const one of duplicates)
+            {
+                if (one.handle === handle)
+                {
+                    return handle;
+                }
+            }
+            return 0;
+        };
+        const consoleHandles = { input: kept(values.input), output: kept(values.output),
+            error: kept(values.error) };
         return { consoleHandles, duplicates };
     };
 
@@ -876,16 +906,17 @@ export function createSpawnFunctions(host){
             host.setLastError(ERROR_INVALID_HANDLE);
             return 0;
         }
-        const inheritedHandles = inherit && host.inheritedHandles
-            ? host.inheritedHandles(handleList(startup >>> 0, flags)) : [];
         const standard = standardOf(startup >>> 0, inherit, flags >>> 0);
+        // Console duplicates are only handed on when inheritance is off.
+        const inheritedHandles = inherit && host.inheritedHandles
+            ? host.inheritedHandles(handleList(startup >>> 0, flags)) : standard.duplicates;
         const made = record(named ?? '', line, flags, directory, {
             ...standard.standardHandles ? { standardHandles: standard.standardHandles } : {},
             ...standard.consoleHandles ? { consoleHandles: standard.consoleHandles } : {},
             // What the child's GetStartupInfo answers: values, since the child
             // may be built on another thread from what crosses to it.
             startup: (startup >>> 0) === 0 ? null : readStartupInfo(
-                guest.view(wholeAddress(startup), STARTUPINFO.SIZE),
+                guestFields(guest, wholeAddress(startup), STARTUPINFO.SIZE),
                 address=>(wide ? guest.wstr(address, WHOLE_NAME * 2)
                     : guest.cstr(address, WHOLE_NAME)),
                 host.startup?.()?.desktop ?? null),
@@ -898,13 +929,13 @@ export function createSpawnFunctions(host){
             // them by, and the duplicates of its standard handles a console
             // child takes; a child in a worker of its own takes its open
             // files of them as values (system/inherited-files.js).
-            inheritedHandles: [...inheritedHandles, ...standard.duplicates],
+            inheritedHandles,
             jobList,
         });
         if (!made || made.completed)
         {
             // A child that never runs takes nothing it was handed.
-            dropUnclaimed([...inheritedHandles, ...standard.duplicates]);
+            dropUnclaimed(inheritedHandles);
         }
         if (!made)
         {
@@ -1127,7 +1158,7 @@ export function createSpawnFunctions(host){
             handler: ([id, out])=>{
                 const wanted = id >>> 0;
                 const known = wanted === ((host.processId ?? 0x1000) >>> 0)
-                    || kernel.processes.all().some((/** @type {any} */ made)=>made.id === wanted);
+                    || hasChildProcess(kernel, wanted);
                 if (!known || wholeAddress(out) === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
@@ -1196,4 +1227,21 @@ export function createSpawnFunctions(host){
                 + 'LPSTR/LPWSTR lpImageFileName, DWORD nSize)',
             imageFileName(true)),
     };
+}
+
+/**
+ * These queries see the local children only. processes.find also opens
+ * records from the directory of other machines.
+ *
+ * @param {any} kernel @param {number} id
+ */
+export function hasChildProcess(kernel, id){
+    for (const child of kernel.processes.all('walk'))
+    {
+        if (child.id === id)
+        {
+            return true;
+        }
+    }
+    return false;
 }

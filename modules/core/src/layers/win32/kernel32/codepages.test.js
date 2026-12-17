@@ -19,6 +19,13 @@ const page = id=>{
     return found;
 };
 
+test('unknown code pages leave known decoder entries intact', ()=>{
+    const known = page(932);
+    assert.equal(codePage(0xffffffff), null);
+    assert.equal(codePage(0x10000), null);
+    assert.equal(page(932), known);
+});
+
 test('the double-byte pages know their lead bytes', ()=>{
     assert.deepEqual(page(932).leadRanges, [0x81, 0x9f, 0xe0, 0xfc]);
     assert.equal(page(936).isLead(0xa0), true);

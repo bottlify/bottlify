@@ -103,6 +103,12 @@ const FILE_ENTRY_UNICODE = 0x04;
 const FILE_ATTRIBUTE_DIRECTORY = 0x10;
 
 /**
+ * A retained field can write straight into its space in the finished link.
+ * @typedef {Uint8Array | { length: number,
+ *     write: (into: Uint8Array, offset: number) => void }} LinkPart
+ */
+
+/**
  * What a link is written from. Every field is optional: an empty link is a
  * header and a terminal block, which is what Windows saves for a link nobody
  * set anything on.
@@ -111,7 +117,7 @@ const FILE_ATTRIBUTE_DIRECTORY = 0x10;
  * @property {string} [target]  The path the link points at, as given: with
  *           %VARIABLES% it goes into an environment block as it is, and the
  *           id list and LinkInfo are made from its expansion.
- * @property {Uint8Array | null} [idList]  An id list to write as it is, items
+ * @property {LinkPart | null} [idList]  An id list to write as it is, items
  *           and the terminating zero word, in place of the one made from the
  *           target.
  * @property {string} [description]
@@ -130,7 +136,7 @@ const FILE_ATTRIBUTE_DIRECTORY = 0x10;
  * @property {(text: string) => string} [expand]
  *           Expands %VARIABLES%; without it a target that has them is written
  *           only into its environment block.
- * @property {{ signature: number, bytes: Uint8Array }[]} [blocks]  Extra data
+ * @property {{ signature: number, bytes: LinkPart }[]} [blocks]  Extra data
  *           to carry as it is, each a whole block; one of a signature written
  *           here from the fields is left out.
  */
@@ -195,13 +201,20 @@ const ansiRoundTrips = text=>decodeAnsi(encodeAnsi(text)) === text;
 /** @param {string} text @returns {Uint8Array} */
 const ansiZ = text=>encodeAnsi(`${text}\0`);
 
-/** @param {Uint8Array[]} parts */
+/** @param {LinkPart[]} parts */
 function concat(parts){
     const bytes = new Uint8Array(parts.reduce((sum, part)=>sum + part.length, 0));
     let at = 0;
     for (const part of parts)
     {
-        bytes.set(part, at);
+        if (part instanceof Uint8Array)
+        {
+            bytes.set(part, at);
+        }
+        else
+        {
+            part.write(bytes, at);
+        }
         at += part.length;
     }
     return bytes;
@@ -649,7 +662,7 @@ export function encodeShellLink(fields, stat = ()=>null){
     ];
     const iconLocation = fields.iconLocation ?? '';
 
-    /** @type {Uint8Array[]} */
+    /** @type {LinkPart[]} */
     const extra = [];
     let flags = unicode ? LINK_FLAGS.IS_UNICODE : 0;
     if (variables)

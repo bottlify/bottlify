@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
+import { guestOver, heapGuest, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { withFile } from './vfs.js';
 import { formatGuid, parseGuid } from '../../../system/guid.js';
 import { createActivationContexts, hashKey } from './actctx.js';
@@ -436,7 +436,7 @@ test('a manifest in an image past a mebibyte is read into the program heap, as d
     };
     const t = setup({ 'C:\\app\\lib.dll': image }, {
         withFile: (/** @type {string} */ path, /** @type {(bytes: Uint8Array) => any} */ use)=>
-            withFile(volume, { heap, guest: guestOver(memory) }, path, use) });
+            withFile(volume, { heap, guest: heapGuest(memory) }, path, use) });
     const source = t.putWide(0x200, 'C:\\app\\lib.dll');
     /** @param {number} at @param {number} value */
     const put = (at, value)=>t.view.setUint32(SCRATCH + at, value, true);
@@ -470,7 +470,7 @@ test('a manifest past a mebibyte is read into the program heap and parsed there'
     };
     const t = setup({ 'C:\\app\\large.manifest': text, 'C:\\app\\testdep.manifest': TESTDEP3 },
         { withFile: (/** @type {string} */ path, /** @type {(bytes: Uint8Array) => any} */ use)=>
-            withFile(volume, { heap, guest: guestOver(memory) }, path, use) });
+            withFile(volume, { heap, guest: heapGuest(memory) }, path, use) });
     let allocated = 0;
     const { allocate } = heap;
     heap.allocate = bytes=>(allocated = allocate(bytes));

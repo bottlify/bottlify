@@ -43,6 +43,7 @@
  * comctl32's standard bitmaps, whose images are left blank.
  */
 
+import { guestFields } from '../../../system/port.js';
 import {
     WM_PAINT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_COMMAND,
     COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_BTNTEXT, COLOR_GRAYTEXT,
@@ -309,14 +310,13 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
 
     /** @param {number} address @param {boolean} wide @returns {Button} */
     const readButton = (address, wide)=>{
-        const bytes = guest.view(address, TBBUTTON_SIZE);
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const view = guestFields(guest, address, TBBUTTON_SIZE);
         const string = view.getInt32(16, true);
         return {
             image: view.getInt32(0, true),
             command: view.getInt32(4, true),
-            state: bytes[8],
-            style: bytes[9],
+            state: view.getUint8(8),
+            style: view.getUint8(9),
             data: view.getUint32(12, true),
             // Past the 64K an index can be, iString is the text itself; -1 is
             // no text at all.

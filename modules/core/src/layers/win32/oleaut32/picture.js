@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 /**
  * The standard picture object: what OleCreatePictureIndirect wraps around a
  * bitmap, an icon or a metafile a program already has, and what
@@ -20,11 +21,17 @@
  */
 
 import { after } from '../user32/controls.js';
+import { ICONINFO } from '../user32/structs.js';
+import { BITMAP_LAYOUT } from '../gdi32/structs.js';
 import { decodeJpeg } from '../../media/internal/jpeg.js';
 import { isPng, readPng } from '../../media/internal/png.js';
-import { decodeGifFrames, isGif } from '../../media/internal/gif.js';
+import { decodeGifIndexed, isGif } from '../../media/internal/gif.js';
+import { GuestStream } from '../common/guest-stream.js';
+import { OwnedBytes } from '../common/owned-bytes.js';
 import { wholeAddress } from '../common/pointers.js';
-import { WHOLE } from '../common/guest.js';
+import { WHOLE, withGuestBytes } from '../common/guest.js';
+import { guestFields } from '../../../system/port.js';
+import { roomDenied } from '../../../system/byte-range.js';
 
 export const IID_IPICTURE = '{7BF80980-BF32-101A-8BBB-00AA00300CAB}';
 export const IID_IPICTUREDISP = '{7BF80981-BF32-101A-8BBB-00AA00300CAB}';
@@ -91,7 +98,7 @@ const SAVED_PICTURE = 0x0000746c;
 /** The header a saved picture starts with: the key and the size after it. */
 const SAVED_HEADER = 8;
 /** What readPicture answers for a saved picture with nothing in it. */
-const EMPTY_PICTURE = Symbol('empty picture');
+const INVALID_PICTURE = Symbol('invalid picture');
 /** An Aldus placeable metafile's key, ahead of a Windows metafile and its 22-byte header. */
 const PLACEABLE_KEY = 0x9ac6cdd7;
 const PLACEABLE_HEADER = 22;
@@ -116,6 +123,7 @@ const toHimetric = value=>Math.round(value * HIMETRIC_PER_INCH / PIXELS_PER_INCH
  * @property {number} pixelHeight
  * @property {boolean} own          its handle is given back when the last reference goes
  * @property {boolean} keep         KeepOriginalFormat
+ * @property {OwnedBytes | PictureBlock | null} source
  * @property {Uint8Array | null} original  the bytes it was loaded from
  * @property {number} curDC
  */
@@ -125,6 +133,7 @@ const toHimetric = value=>Math.round(value * HIMETRIC_PER_INCH / PIXELS_PER_INCH
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} free
+ * @property {(address: number, bytes: number, trim?: boolean) => boolean} [resize]
  * @property {(name: string, args: number[]) => any} gdi32
  * @property {(name: string, args: number[]) => any} user32
  * @property {(object: any, interfaceId: string) => number} publish
@@ -135,34 +144,81 @@ const toHimetric = value=>Math.round(value * HIMETRIC_PER_INCH / PIXELS_PER_INCH
  * @property {(api: string, detail: string, kind?: 'loss') => void} [divergence]
  */
 
+/**
+ * An IStream writes into the very guest block later passed to Write.
+ * Keep the address, never a translated view across a call. The first
+ * eight bytes serve as pcbRead while loading and as the persisted header
+ * while saving. A reentrant Release waits for any pending Write.
+ */
+class PictureBlock extends GuestStream {
+    /** @param {PictureHost} host @param {number} [at] @param {number} [used] */
+    constructor(host, at = 0, used = 0){
+        super(host.guest, host, SAVED_HEADER, at, used);
+        this.host = host;
+    }
+
+    /** @param {number} stream @param {boolean} saved @param {number} sizeOut */
+    async write(stream, saved, sizeOut){
+        const { guest } = this.host;
+        this.refs++;
+        try
+        {
+            const header = saved ? SAVED_HEADER : 0;
+            const at = this.start - header;
+            if (saved)
+            {
+                guest.set32(at, SAVED_PICTURE);
+                guest.set32(at + 4, this.used);
+            }
+            const hr = (await this.host.call(guest.method(stream, STREAM_WRITE),
+                [stream, at, this.used + header, 0], this.host.callerThread())) | 0;
+            if (sizeOut && hr >= 0)
+            {
+                guest.set32(sizeOut, this.used);
+            }
+            return hr;
+        }
+        finally
+        {
+            this.dispose();
+        }
+    }
+}
+
 /** @param {PictureHost} host */
 export function createPictureObjects(host){
     const { guest } = host;
+    const iconLayout = ICONINFO.at(guest.pointerSize);
     /**
      * Guest memory holding `bytes` (or that many zeroes, made in the block)
      * while `use` runs, given back after; null when there is none.
      *
      * @template T
      * @param {Uint8Array | number} bytes @param {(address: number) => T} use
+     * @param {number} [tail] Extra zeroed bytes for an output pointer.
      * @returns {T | null}
      */
-    const lend = (bytes, use)=>{
+    const lend = (bytes, use, tail = 0)=>{
         const length = typeof bytes === 'number' ? bytes : bytes.length;
-        const at = wholeAddress(host.allocate(Math.max(length, 4)));
+        const at = wholeAddress(host.allocate(Math.max(length + tail, 4)));
         if (at === 0)
         {
             return null;
         }
-        if (typeof bytes === 'number')
-        {
-            guest.fill(at, 0, length);
-        }
-        else
-        {
-            guest.setBytes(at, bytes);
-        }
         try
         {
+            if (typeof bytes === 'number')
+            {
+                guest.fill(at, 0, length + tail);
+            }
+            else
+            {
+                guest.setBytes(at, bytes);
+                if (tail)
+                {
+                    guest.fill(at + length, 0, tail);
+                }
+            }
             return use(at);
         }
         finally
@@ -175,148 +231,150 @@ export function createPictureObjects(host){
      * `lend` for a call whose answer may still be on its way: the memory is
      * given back once it has come.
      *
-     * @param {Uint8Array} bytes @param {(address: number) => any} use
+     * @param {number} size @param {(address: number) => any} use
      * @returns {number | Promise<number>}
      */
-    const lendUntil = (bytes, use)=>{
-        const at = wholeAddress(host.allocate(Math.max(bytes.length, 4)));
+    const lendUntil = (size, use)=>{
+        const at = wholeAddress(host.allocate(Math.max(size, 4)));
         if (at === 0)
         {
             return E_OUTOFMEMORY;
         }
-        guest.setBytes(at, bytes);
-        let answer;
+        let pending = false;
         try
         {
-            answer = use(at);
+            const answer = use(at);
+            if (typeof answer?.then !== 'function')
+            {
+                return answer | 0;
+            }
+            const result = Promise.resolve(answer).then(value=>value | 0)
+                .finally(()=>host.free(at));
+            pending = true;
+            return result;
         }
-        catch (e){
-            host.free(at);
-            throw e;
+        finally
+        {
+            if (!pending)
+            {
+                host.free(at);
+            }
         }
-        return after(answer, value=>{
-            host.free(at);
-            return value | 0;
-        });
     };
 
     /**
      * A bitmap's size in pixels, through GetObject's BITMAP.
      *
-     * @param {number} bitmap @returns {{ width: number, height: number } | null}
+     * @param {number} bitmap
      */
-    const bitmapSize = bitmap=>lend(24, at=>{
-        if ((host.gdi32('GetObjectW', [bitmap, 24, at]) | 0) === 0)
-        {
-            return null;
-        }
-        return { width: guest.i32(at + 4), height: Math.abs(guest.i32(at + 8)) };
-    });
+    const bitmapSize = bitmap=>{
+        const layout = BITMAP_LAYOUT.at(guest.pointerSize);
+        return lend(layout.SIZE, at=>{
+            if ((host.gdi32('GetObjectW', [bitmap, layout.SIZE, at]) | 0) === 0)
+            {
+                return null;
+            }
+            return { width: guest.i32(at + layout.bmWidth),
+                height: Math.abs(guest.i32(at + layout.bmHeight)),
+                depth: guest.u16(at + layout.bmBitsPixel) * guest.u16(at + layout.bmPlanes) };
+        });
+    };
 
     /**
-     * A bitmap as a BMP file, at its own depth: the file header, a
-     * BITMAPINFOHEADER and, for a depth with indices, its colour table, then
-     * the bits bottom-up, all as GetDIBits gives them. Null when GDI cannot
-     * read the bitmap.
-     *
-     * @param {number} bitmap @returns {Uint8Array | null}
+     * A file can be measured without rendering. A writer calls fill synchronously
+     * while the image handles are live, before handing its block to IStream.
+     * @typedef {(size: number, fill: (at: number) => boolean) => number | Promise<number>} FileUse
      */
-    const bitmapFile = bitmap=>lend(24, at=>{
-        if ((host.gdi32('GetObjectW', [bitmap, 24, at]) | 0) === 0)
+
+    /**
+     * A BMP or a single-image ICO. GDI puts the DIB and optional AND mask
+     * straight into their final positions in the stream's guest block.
+     * @param {number} bitmap @param {boolean} icon @param {number} mask
+     * @param {FileUse} use
+     */
+    const bitmapFile = (bitmap, icon, mask, use)=>{
+        const size = bitmapSize(bitmap);
+        if (!size)
         {
             return null;
         }
-        const width = guest.i32(at + 4);
-        const height = Math.abs(guest.i32(at + 8));
-        const depth = guest.u16(at + 18) * guest.u16(at + 16);
-        // A depth past a colour table's is written at 24 bits.
+        const { width, height, depth } = size;
         const bitCount = depth <= 1 ? 1 : depth <= 4 ? 4 : depth <= 8 ? 8 : 24;
         const colours = bitCount <= 8 ? 1 << bitCount : 0;
-        const stride = ((width * bitCount + 31) >>> 5) * 4;
+        const imageBytes = ((width * bitCount + 31) >>> 5) * 4 * height;
         const infoBytes = 40 + colours * 4;
-        const file = new Uint8Array(14 + infoBytes + stride * height);
-        const view = new DataView(file.buffer);
-        view.setUint16(0, 0x4d42, true);
-        view.setUint32(2, file.length, true);
-        view.setUint32(10, 14 + infoBytes, true);
-        view.setUint32(14, 40, true);
-        view.setInt32(18, width, true);
-        view.setInt32(22, height, true);
-        view.setUint16(26, 1, true);
-        view.setUint16(28, bitCount, true);
-        view.setUint32(34, stride * height, true);
-        view.setUint32(46, colours, true);
-        const filled = lend(file.subarray(14), info=>{
-            const screen = host.user32('GetDC', [0]) >>> 0;
-            const lines = host.gdi32('GetDIBits',
-                [screen, bitmap, 0, height, info + infoBytes, info, DIB_RGB_COLORS]) | 0;
-            host.user32('ReleaseDC', [0, screen]);
-            if (lines !== 0)
+        const maskBytes = mask === 0 ? 0 : ((width + 31) >>> 5) * 4 * height;
+        const header = icon ? 22 : 14;
+        const length = header + infoBytes + imageBytes + maskBytes;
+        return use(length, file=>{
+            guest.fill(file, 0, length);
+            const info = file + header;
+            if (icon)
             {
-                file.set(guest.view(info, file.length - 14), 14);
+                guest.set16(file + 2, 1);
+                guest.set16(file + 4, 1);
+                guest.set8(file + 6, width >= 256 ? 0 : width);
+                guest.set8(file + 7, height >= 256 ? 0 : height);
+                guest.set8(file + 8, bitCount < 8 ? colours : 0);
+                guest.set16(file + 10, 1);
+                guest.set16(file + 12, bitCount);
+                guest.set32(file + 14, length - header);
+                guest.set32(file + 18, header);
             }
-            return lines !== 0;
+            else
+            {
+                guest.set16(file, 0x4d42);
+                guest.set32(file + 2, length);
+                guest.set32(file + 10, header + infoBytes);
+            }
+            guest.set32s(info, [40, width, height, bitCount << 16 | 1, BI_RGB, imageBytes]);
+            guest.set32(info + 32, colours);
+            const bits = info + infoBytes;
+            const screen = host.user32('GetDC', [0]) >>> 0;
+            try
+            {
+                if ((host.gdi32('GetDIBits',
+                    [screen, bitmap, 0, height, bits, info, DIB_RGB_COLORS]) | 0) === 0)
+                {
+                    return false;
+                }
+                // Restore the file's counts after GDI filled the header.
+                guest.set32(info + 32, colours);
+                if (icon)
+                {
+                    guest.set32(info + 8, height * 2);
+                    guest.set32(info + 20, 0);
+                }
+                return mask === 0 || lend(48, at=>{
+                    guest.set32s(at, [40, width, height, 1 << 16 | 1]);
+                    const rows = host.gdi32('GetDIBits',
+                        [screen, mask, 0, height, bits + imageBytes, at, DIB_RGB_COLORS]);
+                    return (rows | 0) !== 0;
+                }) === true;
+            }
+            finally
+            {
+                host.user32('ReleaseDC', [0, screen]);
+            }
         });
-        if (!filled)
-        {
-            return null;
-        }
-        // GetDIBits may write what it understood into the header; the file's
-        // own counts stand.
-        view.setUint32(14 + 32, colours, true);
-        return file;
-    });
+    };
 
-    /**
-     * An icon as an ICO file of one image: its colour bitmap as bitmapFile
-     * writes it, the header's height doubled over the AND mask's rows after
-     * the colour bits, as an icon resource keeps them. Null when GDI cannot
-     * read it.
-     *
-     * @param {number} icon @returns {Uint8Array | null}
-     */
-    const iconFile = icon=>lend(20, at=>{
+    /** @param {number} icon @param {FileUse} use */
+    const iconFile = (icon, use)=>lend(iconLayout.SIZE, at=>{
         if ((host.user32('GetIconInfo', [icon, at]) | 0) === 0)
         {
             return null;
         }
-        const mask = guest.u32(at + 12);
-        const colour = guest.u32(at + 16);
+        const mask = guest.iptr(at + iconLayout.hbmMask);
+        const colour = guest.iptr(at + iconLayout.hbmColor);
         try
         {
-            const image = bitmapFile(colour === 0 ? mask : colour);
-            const size = bitmapSize(colour === 0 ? mask : colour);
-            if (!image || !size)
+            if (mask === 0)
             {
                 return null;
             }
-            const { width, height } = size;
-            const maskStride = ((width + 31) >>> 5) * 4;
-            const maskBits = colour === 0 ? new Uint8Array(0) : maskOf(mask, width, height);
-            if (!maskBits)
-            {
-                return null;
-            }
-            const dib = image.subarray(14);
-            const bitCount = new DataView(dib.buffer, dib.byteOffset, 40).getUint16(14, true);
-            const length = dib.length + (colour === 0 ? 0 : maskStride * height);
-            const file = new Uint8Array(22 + length);
-            const view = new DataView(file.buffer);
-            view.setUint16(2, 1, true);
-            view.setUint16(4, 1, true);
-            file[6] = width >= 256 ? 0 : width;
-            file[7] = height >= 256 ? 0 : height;
-            file[8] = bitCount < 8 ? 1 << bitCount : 0;
-            view.setUint16(10, 1, true);
-            view.setUint16(12, bitCount, true);
-            view.setUint32(14, length, true);
-            view.setUint32(18, 22, true);
-            file.set(dib, 22);
-            // The header names the colour rows and the mask's together.
-            view.setInt32(22 + 8, height * 2, true);
-            view.setUint32(22 + 20, 0, true);
-            file.set(maskBits, 22 + dib.length);
-            return file;
+            return colour === 0 ? bitmapFile(mask, true, 0, use)
+                : bitmapFile(colour, true, mask, use);
         }
         finally
         {
@@ -329,66 +387,40 @@ export function createPictureObjects(host){
     });
 
     /**
-     * A monochrome bitmap's rows, bottom-up, as a 1-bit DIB holds them.
-     *
-     * @param {number} bitmap @param {number} width @param {number} height
-     * @returns {Uint8Array | null}
+     * @param {PictureState} state @param {boolean} saved @param {boolean} copy
+     * @param {FileUse} use
      */
-    const maskOf = (bitmap, width, height)=>{
-        const stride = ((width + 31) >>> 5) * 4;
-        const info = new Uint8Array(48 + stride * height);
-        const view = new DataView(info.buffer);
-        view.setUint32(0, 40, true);
-        view.setInt32(4, width, true);
-        view.setInt32(8, height, true);
-        view.setUint16(12, 1, true);
-        view.setUint16(14, 1, true);
-        return lend(info, at=>{
-            const screen = host.user32('GetDC', [0]) >>> 0;
-            const lines = host.gdi32('GetDIBits',
-                [screen, bitmap, 0, height, at + 48, at, DIB_RGB_COLORS]) | 0;
-            host.user32('ReleaseDC', [0, screen]);
-            // The bits outlive the lent block, freed on return.
-            return lines === 0 ? null : guest.snapshot(at + 48, stride * height);
-        });
-    };
-
-    /**
-     * The file a picture made from a handle is written as: a bitmap's BMP,
-     * an icon's ICO, an enhanced metafile's records; null for a kind with no
-     * file form here.
-     *
-     * @param {PictureState} state @returns {Uint8Array | null}
-     */
-    const fileOfHandle = state=>{
-        switch (state.type)
+    const pictureFile = (state, saved, copy, use)=>{
+        const { original, handle, type } = state;
+        if (original)
         {
-            case PICTYPE.BITMAP:
-                return bitmapFile(state.handle);
-            case PICTYPE.ICON:
-                return iconFile(state.handle);
-            case PICTYPE.ENHMETAFILE:
-                return enhancedBits(state.handle);
-            default:
-                return null;
+            return use(original.length, at=>{
+                guest.setBytes(at, original);
+                return true;
+            });
         }
-    };
-
-    /**
-     * An enhanced metafile's records, as a .emf file holds them; null when
-     * GDI has none for the handle.
-     *
-     * @param {number} metafile @returns {Uint8Array | null}
-     */
-    const enhancedBits = metafile=>{
-        const size = host.gdi32('GetEnhMetaFileBits', [metafile, 0, 0]) >>> 0;
-        if (size === 0)
+        if (!copy)
         {
             return null;
         }
-        // The records outlive the lent block, freed on return.
-        return lend(size, at=>((host.gdi32('GetEnhMetaFileBits',
-            [metafile, size, at]) >>> 0) === size ? guest.snapshot(at, size) : null));
+        switch (type)
+        {
+            case PICTYPE.BITMAP:
+                return bitmapFile(handle, false, 0, use);
+            case PICTYPE.ICON:
+                return iconFile(handle, use);
+            case PICTYPE.ENHMETAFILE:
+            {
+                const size = host.gdi32('GetEnhMetaFileBits', [handle, 0, 0]) >>> 0;
+                return size === 0 ? null : use(size, at=>
+                    (host.gdi32('GetEnhMetaFileBits', [handle, size, at]) >>> 0) === size);
+            }
+            case PICTYPE.NONE:
+            case PICTYPE.UNINITIALIZED:
+                return saved ? use(0, ()=>true) : null;
+            default:
+                return null;
+        }
     };
 
     /**
@@ -408,6 +440,9 @@ export function createPictureObjects(host){
 
     /** @param {PictureState} state */
     const destroy = state=>{
+        state.source?.dispose();
+        state.source = null;
+        state.original = null;
         if (!state.own || state.handle === 0)
         {
             return;
@@ -470,10 +505,13 @@ export function createPictureObjects(host){
                     DI_NORMAL]), ()=>S_OK);
             case PICTYPE.ENHMETAFILE:
             {
-                const rect = new Uint8Array(new Int32Array([x, y, (x | 0) + (cx | 0),
-                    (y | 0) + (cy | 0)]).buffer);
-                return after(lendUntil(rect, at=>host.gdi32('PlayEnhMetaFile',
-                    [hdc, state.handle, at])), ()=>S_OK);
+                return after(lendUntil(16, at=>{
+                    guest.set32(at, x);
+                    guest.set32(at + 4, y);
+                    guest.set32(at + 8, (x | 0) + (cx | 0));
+                    guest.set32(at + 12, (y | 0) + (cy | 0));
+                    return host.gdi32('PlayEnhMetaFile', [hdc, state.handle, at]);
+                }), ()=>S_OK);
             }
             case PICTYPE.METAFILE:
                 host.divergence?.('IPicture::Render',
@@ -488,14 +526,49 @@ export function createPictureObjects(host){
     };
 
     /**
-     * IStream::Write of `bytes` whole.
-     *
-     * @param {number} stream @param {Uint8Array} bytes @param {unknown} thread
-     * @returns {Promise<number> | number}
+     * @param {PictureState} state @param {number} stream @param {boolean} saved
+     * @param {boolean} copy @param {number} [sizeOut]
      */
-    const writeStream = (stream, bytes, thread)=>{
-        const entry = guest.method(stream, STREAM_WRITE);
-        return lendUntil(bytes, at=>host.call(entry, [stream, at, bytes.length, 0], thread));
+    const writeStream = (state, stream, saved, copy, sizeOut = 0)=>{
+        if (state.source instanceof PictureBlock)
+        {
+            return state.source.write(stream, saved, sizeOut);
+        }
+        const header = saved ? SAVED_HEADER : 0;
+        const result = pictureFile(state, saved, copy, (length, fill)=>{
+            const size = header + length;
+            const written = lendUntil(size, at=>{
+                if (saved)
+                {
+                    guest.set32(at, SAVED_PICTURE);
+                    guest.set32(at + 4, length);
+                }
+                if (!fill(at + header))
+                {
+                    return E_FAIL;
+                }
+                return host.call(guest.method(stream, STREAM_WRITE), [stream, at, size, 0],
+                    host.callerThread());
+            });
+            if (sizeOut === 0)
+            {
+                return written;
+            }
+            return after(written, hr=>{
+                if ((hr | 0) >= 0)
+                {
+                    guest.set32(sizeOut, length);
+                }
+                return hr | 0;
+            });
+        });
+        if (result === null)
+        {
+            host.divergence?.(saved ? 'IPersistStream::Save' : 'IPicture::SaveAsFile',
+                `a picture of type ${state.type} is not written as a file`, 'loss');
+            return E_FAIL;
+        }
+        return result;
     };
 
     /** @param {string} name @param {number} argBytes @param {(state: PictureState) => number} get */
@@ -607,21 +680,7 @@ export function createPictureObjects(host){
                 }
                 // A picture made from a handle has no file of its own; it is
                 // written as one only when the caller asks for a copy in memory.
-                const bytes = state.original
-                    ?? ((saveCopy >>> 0) !== 0 ? fileOfHandle(state) : null);
-                if (!bytes)
-                {
-                    host.divergence?.('IPicture::SaveAsFile', `a picture of type ${state.type}`
-                        + ' made from a handle is not written as a file', 'loss');
-                    return E_FAIL;
-                }
-                return after(writeStream(stream, bytes, host.callerThread()), hr=>{
-                    if ((hr | 0) >= 0 && (sizeOut >>> 0) !== 0)
-                    {
-                        guest.set32(sizeOut, bytes.length);
-                    }
-                    return hr | 0;
-                });
+                return writeStream(state, stream, false, (saveCopy >>> 0) !== 0, sizeOut);
             } },
         { name: 'get_Attributes', argBytes: 8,
             /** @param {{ state: PictureState }} object @param {number[]} args */
@@ -678,11 +737,9 @@ export function createPictureObjects(host){
                     }
                     const value = id === 0 ? state.handle : id === 2 ? state.hpal
                         : id === 3 ? state.type : id === 4 ? state.width : state.height;
-                    const variant = new Uint8Array(VARIANT_BYTES);
-                    const view = new DataView(variant.buffer);
-                    view.setUint16(0, id === 3 ? VT_I2 : VT_I4, true);
-                    view.setInt32(8, value | 0, true);
-                    guest.setBytes(result, variant);
+                    guest.fill(result, 0, VARIANT_BYTES);
+                    guest.set16(result, id === 3 ? VT_I2 : VT_I4);
+                    guest.set32(result + 8, value | 0);
                     return S_OK;
                 }
                 if ((flags & DISPATCH_PROPERTYPUT) !== 0 && id === 2)
@@ -705,17 +762,6 @@ export function createPictureObjects(host){
             } },
     ]);
 
-    /**
-     * The bytes IPersistStream::Save writes after its header: the image the
-     * picture was read from, or a bitmap's as a BMP file; empty for an empty
-     * picture, null for one that has no file form here.
-     *
-     * @param {PictureState} state @returns {Uint8Array | null}
-     */
-    const savedBytes = state=>state.original
-        ?? (state.type === PICTYPE.NONE || state.type === PICTYPE.UNINITIALIZED
-            ? new Uint8Array(0) : fileOfHandle(state));
-
     const PERSIST_STREAM_METHODS = Object.freeze([
         ...IUNKNOWN,
         { name: 'GetClassID', argBytes: 8,
@@ -736,12 +782,10 @@ export function createPictureObjects(host){
                 {
                     return E_POINTER;
                 }
-                return readPicture(stream >>> 0, MOST_BYTES, host.callerThread()).then(bytes=>{
-                    const loaded = bytes === EMPTY_PICTURE ? made(PICTYPE.NONE, 0)
-                        : bytes ? fromBytes(bytes) : null;
-                    if (!loaded)
+                return readPicture(stream >>> 0, MOST_BYTES, host.callerThread()).then(loaded=>{
+                    if (!loaded || loaded === INVALID_PICTURE)
                     {
-                        return bytes ? CTL_E_INVALIDPICTURE : E_FAIL;
+                        return loaded ? CTL_E_INVALIDPICTURE : E_FAIL;
                     }
                     destroy(state);
                     Object.assign(state, loaded);
@@ -755,19 +799,7 @@ export function createPictureObjects(host){
                 {
                     return E_POINTER;
                 }
-                const bytes = savedBytes(state);
-                if (!bytes)
-                {
-                    host.divergence?.('IPersistStream::Save', `a picture of type ${state.type}`
-                        + ' is not written as a file', 'loss');
-                    return E_FAIL;
-                }
-                const saved = new Uint8Array(SAVED_HEADER + bytes.length);
-                const view = new DataView(saved.buffer);
-                view.setUint32(0, SAVED_PICTURE, true);
-                view.setUint32(4, bytes.length, true);
-                saved.set(bytes, SAVED_HEADER);
-                return after(writeStream(stream >>> 0, saved, host.callerThread()), hr=>hr | 0);
+                return writeStream(state, stream, true, true);
             } },
         { name: 'GetSizeMax', argBytes: 8,
             /** @param {{ state: PictureState }} object @param {number[]} args */
@@ -776,14 +808,17 @@ export function createPictureObjects(host){
                 {
                     return E_INVALIDARG;
                 }
-                const bytes = savedBytes(state);
-                if (!bytes)
+                if (state.source instanceof PictureBlock)
                 {
-                    return E_FAIL;
+                    guest.set32(wholeAddress(out), SAVED_HEADER + state.source.used);
+                    guest.set32(wholeAddress(out) + 4, 0);
+                    return S_OK;
                 }
-                guest.set32(wholeAddress(out), SAVED_HEADER + bytes.length);
-                guest.set32(wholeAddress(out) + 4, 0);
-                return S_OK;
+                return pictureFile(state, true, true, length=>{
+                    guest.set32(wholeAddress(out), SAVED_HEADER + length);
+                    guest.set32(wholeAddress(out) + 4, 0);
+                    return S_OK;
+                }) ?? E_FAIL;
             } },
     ]);
 
@@ -809,8 +844,19 @@ export function createPictureObjects(host){
             destroy(state);
             return E_NOINTERFACE;
         }
-        const adapter = host.adapt(state, interfaces, ()=>destroy(state));
-        const pointer = host.publish(adapter, iid === IID_IUNKNOWN ? IID_IPICTURE : iid);
+        let pointer;
+        try
+        {
+            const adapter = host.adapt(state, interfaces, ()=>destroy(state));
+            pointer = host.publish(adapter, iid === IID_IUNKNOWN ? IID_IPICTURE : iid);
+        }
+        finally
+        {
+            if (!pointer)
+            {
+                destroy(state);
+            }
+        }
         guest.set32(out, pointer);
         return pointer === 0 ? E_OUTOFMEMORY : S_OK;
     };
@@ -820,7 +866,8 @@ export function createPictureObjects(host){
      * @returns {PictureState}
      */
     const made = (type, handle)=>({ type, handle: handle >>> 0, hpal: 0, width: 0, height: 0,
-        pixelWidth: 0, pixelHeight: 0, own: false, keep: true, original: null, curDC: 0 });
+        pixelWidth: 0, pixelHeight: 0, own: false, keep: true, original: null,
+        source: null, curDC: 0 });
 
     /** @param {PictureState} state @param {number} width @param {number} height */
     const sized = (state, width, height)=>{
@@ -884,22 +931,39 @@ export function createPictureObjects(host){
     };
 
     /**
+     * The bits pointer following the BITMAPINFO has the guest's pointer width.
+     * @param {number} info @param {number} headerBytes
+     * @param {(bits: number) => void} write @param {number} [out]
+     */
+    const fillSection = (info, headerBytes, write, out = info + headerBytes)=>{
+        const bitmap = host.gdi32('CreateDIBSection', [0, info, DIB_RGB_COLORS, out, 0, 0]) >>> 0;
+        if (bitmap !== 0)
+        {
+            try
+            {
+                const bits = guest.ptr(out);
+                if (bits !== 0)
+                {
+                    write(bits);
+                }
+            }
+            catch (e){
+                host.gdi32('DeleteObject', [bitmap]);
+                throw e;
+            }
+        }
+        return bitmap;
+    };
+
+    /**
      * A bitmap of 32-bit pixels, top row first, BGRA, as a DIB section.
      *
      * @param {number} width @param {number} height @param {Uint8Array} bgra
      * @returns {number} the HBITMAP, 0 when it could not be made
      */
-    const bitmapOf = (width, height, bgra)=>lend(48, info=>{
-        guest.set32s(info, [40, width, -height,
-            32 << 16 | 1, BI_RGB, 0, 0, 0, 0, 0, 0]);
-        const bitmap = host.gdi32('CreateDIBSection', [0, info, DIB_RGB_COLORS, info + 44, 0, 0])
-            >>> 0;
-        const bits = bitmap === 0 ? 0 : guest.u32(info + 44);
-        if (bits !== 0)
-        {
-            guest.setBytes(bits, bgra);
-        }
-        return bitmap;
+    const bitmapOf = (width, height, bgra)=>lend(40 + guest.pointerSize, info=>{
+        guest.set32s(info, [40, width, -height, 32 << 16 | 1]);
+        return fillSection(info, 40, bits=>guest.setBytes(bits, bgra));
     }) ?? 0;
 
     /**
@@ -907,20 +971,21 @@ export function createPictureObjects(host){
      * its start, the bits - with the bits copied in; 0 for a format a DIB
      * section cannot hold (run-length encoded) or bits the bytes do not have.
      *
-     * @param {Uint8Array} dib @param {number} offset
+     * @param {Uint8Array | number} dib @param {number} total @param {number} offset
      * @returns {number} the HBITMAP, or 0
      */
-    const dibSectionOf = (dib, offset)=>{
-        if (dib.length < 40)
+    const dibSectionOf = (dib, total, offset)=>{
+        if (total < 40)
         {
             return 0;
         }
-        const view = new DataView(dib.buffer, dib.byteOffset, dib.byteLength);
+        const view = typeof dib === 'number' ? guestFields(guest, dib, 40)
+            : new DataView(dib.buffer, dib.byteOffset, dib.byteLength);
         const width = view.getInt32(4, true);
         const height = Math.abs(view.getInt32(8, true));
         const depth = view.getUint16(14, true);
         const compression = view.getUint32(16, true);
-        if (view.getUint32(0, true) < 40)
+        if (view.getUint32(0, true) < 40 || offset < 40 || offset > total)
         {
             return 0;
         }
@@ -933,80 +998,123 @@ export function createPictureObjects(host){
             return 0;
         }
         const length = ((width * depth + 31) >>> 5) * 4 * height;
-        if (offset < 0 || offset + length > dib.length)
+        if (offset + length > total)
         {
             return 0;
         }
-        const header = new Uint8Array(offset + 4);
-        header.set(dib.subarray(0, offset));
-        return lend(header, info=>{
-            const bitmap = host.gdi32('CreateDIBSection',
-                [0, info, DIB_RGB_COLORS, info + offset, 0, 0]) >>> 0;
-            const bits = bitmap === 0 ? 0 : guest.u32(info + offset);
-            if (bits !== 0)
-            {
-                guest.setBytes(bits, dib.subarray(offset, offset + length));
-            }
-            return bitmap;
-        }) ?? 0;
+        if (typeof dib === 'number')
+        {
+            // The input remains the picture's original file. Give GDI a separate
+            // output slot so it cannot overwrite the first pixels.
+            return lend(guest.pointerSize, out=>fillSection(dib, offset,
+                bits=>guest.copy(bits, dib + offset, length), out)) ?? 0;
+        }
+        return lend(dib.subarray(0, offset), info=>fillSection(info, offset,
+            bits=>guest.setBytes(bits, dib.subarray(offset, offset + length))),
+        guest.pointerSize) ?? 0;
     };
 
     /**
      * An uncompressed DIB section of a run-length encoded DIB's depth and
      * colours, its rows expanded into it by SetDIBits, which reads the runs.
      *
-     * @param {Uint8Array} dib @param {number} offset  where the runs start
+     * @param {Uint8Array | number} dib @param {number} offset  where the runs start
      * @returns {number} the HBITMAP, or 0
      */
-    const expandedSectionOf = (dib, offset)=>{
-        const header = new Uint8Array(offset + 4);
-        header.set(dib.subarray(0, offset));
-        const plain = new DataView(header.buffer);
-        plain.setUint32(16, BI_RGB, true);
-        plain.setUint32(20, 0, true);
-        const bitmap = lend(header, info=>host.gdi32('CreateDIBSection',
-            [0, info, DIB_RGB_COLORS, info + offset, 0, 0]) >>> 0) ?? 0;
+    const expandedSectionOf = (dib, offset)=>lend(typeof dib === 'number' ? offset : dib, info=>{
+        // Only the header needs a writable copy for the temporary BI_RGB.
+        if (typeof dib === 'number')
+        {
+            guest.copy(info, dib, offset);
+        }
+        const length = typeof dib === 'number' ? offset : dib.length;
+        const runs = (typeof dib === 'number' ? dib : info) + offset;
+        const out = Math.ceil((info + length) / guest.pointerSize) * guest.pointerSize;
+        const compression = guest.u32(info + 16);
+        const size = guest.u32(info + 20);
+        guest.set32(info + 16, BI_RGB);
+        guest.set32(info + 20, 0);
+        const bitmap = host.gdi32('CreateDIBSection',
+            [0, info, DIB_RGB_COLORS, out, 0, 0]) >>> 0;
         if (bitmap === 0)
         {
             return 0;
         }
-        const rows = Math.abs(new DataView(dib.buffer, dib.byteOffset, 12).getInt32(8, true));
-        const screen = host.user32('GetDC', [0]) >>> 0;
-        const copied = lend(dib, info=>host.gdi32('SetDIBits',
-            [screen, bitmap, 0, rows, info + offset, info, DIB_RGB_COLORS]) >>> 0) ?? 0;
-        host.user32('ReleaseDC', [0, screen]);
-        if (copied === 0)
+        let copied = 0;
+        try
         {
-            host.gdi32('DeleteObject', [bitmap]);
-            return 0;
-        }
-        return bitmap;
-    };
-
-    /**
-     * A bottom-up 24-bit DIB section of pixels given top row first as BGRA.
-     *
-     * @param {number} width @param {number} height @param {Uint8Array} bgra
-     * @returns {number} the HBITMAP, or 0
-     */
-    const rgbSectionOf = (width, height, bgra)=>{
-        const stride = ((width * 24 + 31) >>> 5) * 4;
-        const dib = new Uint8Array(40 + stride * height);
-        const view = new DataView(dib.buffer);
-        view.setUint32(0, 40, true);
-        view.setInt32(4, width, true);
-        view.setInt32(8, height, true);
-        view.setUint16(12, 1, true);
-        view.setUint16(14, 24, true);
-        for (let y = 0; y < height; y++)
-        {
-            const row = 40 + (height - 1 - y) * stride;
-            for (let x = 0; x < width; x++)
+            guest.set32(info + 16, compression);
+            guest.set32(info + 20, size);
+            const rows = Math.abs(guest.i32(info + 8));
+            const screen = host.user32('GetDC', [0]) >>> 0;
+            try
             {
-                dib.set(bgra.subarray((y * width + x) * 4, (y * width + x) * 4 + 3), row + x * 3);
+                copied = host.gdi32('SetDIBits',
+                    [screen, bitmap, 0, rows, runs, info, DIB_RGB_COLORS]) >>> 0;
+            }
+            finally
+            {
+                host.user32('ReleaseDC', [0, screen]);
+            }
+            return copied === 0 ? 0 : bitmap;
+        }
+        finally
+        {
+            if (copied === 0)
+            {
+                host.gdi32('DeleteObject', [bitmap]);
             }
         }
-        return dibSectionOf(dib, 40);
+    }, 2 * guest.pointerSize - 1) ?? 0;
+
+    /**
+     * Convert samples to bottom-up BGR in whole rows of the target section.
+     * @param {ReturnType<typeof decodeJpeg>} image
+     */
+    const jpegSectionOf = image=>{
+        const { width, height, components: n, samples } = image;
+        const clamp = (/** @type {number} */ v)=>Math.max(0, Math.min(255, Math.round(v)));
+        const ycc = n === 3 ? !image.adobe || image.transform === 1
+            : n === 4 && image.transform === 2;
+        const stride = ((width * 24 + 31) >>> 5) * 4;
+        return lend(40 + guest.pointerSize, info=>{
+            guest.set32s(info, [40, width, height, 24 << 16 | 1]);
+            return fillSection(info, 40, bits=>writeRecords(guest, bits, stride * height,
+                (out, pos)=>{
+                    for (let row = 0; row < out.length; row += stride)
+                    {
+                        const sourceRow = height - 1 - (pos + row) / stride;
+                        let to = row;
+                        let at = sourceRow * width * n;
+                        for (let x = 0; x < width; x++, at += n)
+                        {
+                            let r = samples[at];
+                            let g = n < 3 ? r : samples[at + 1];
+                            let b = n < 3 ? r : samples[at + 2];
+                            if (ycc)
+                            {
+                                const y = r;
+                                const cb = g - 128;
+                                const cr = b - 128;
+                                r = clamp(y + 1.402 * cr);
+                                g = clamp(y - 0.344136 * cb - 0.714136 * cr);
+                                b = clamp(y + 1.772 * cb);
+                            }
+                            if (n === 4)
+                            {
+                                const k = samples[at + 3];
+                                r = clamp(r * k / 255);
+                                g = clamp(g * k / 255);
+                                b = clamp(b * k / 255);
+                            }
+                            out[to++] = b;
+                            out[to++] = g;
+                            out[to++] = r;
+                        }
+                        out.fill(0, to, row + stride);
+                    }
+                }, stride));
+        }) ?? 0;
     };
 
     /**
@@ -1015,66 +1123,136 @@ export function createPictureObjects(host){
      * every entry of the table.
      *
      * @param {number} width @param {number} height
-     * @param {Uint8Array} indices @param {Uint8Array} table
+     * @param {Uint8Array} indices @param {Uint8Array | { at: number, length: number }} table
      * @returns {number} the HBITMAP, or 0
      */
     const indexedSectionOf = (width, height, indices, table)=>{
         const entries = Math.min(256, Math.max(1, Math.floor(table.length / 3)));
         const depth = entries <= 2 ? 1 : entries <= 16 ? 4 : 8;
         const stride = ((width * depth + 31) >>> 5) * 4;
-        const dib = new Uint8Array(40 + entries * 4 + stride * height);
-        const view = new DataView(dib.buffer);
-        view.setUint32(0, 40, true);
-        view.setInt32(4, width, true);
-        view.setInt32(8, height, true);
-        view.setUint16(12, 1, true);
-        view.setUint16(14, depth, true);
-        view.setUint32(32, entries, true);
-        for (let entry = 0; entry < entries; entry++)
-        {
-            dib[40 + entry * 4] = table[entry * 3 + 2];
-            dib[40 + entry * 4 + 1] = table[entry * 3 + 1];
-            dib[40 + entry * 4 + 2] = table[entry * 3];
-        }
-        const bits = 40 + entries * 4;
-        for (let y = 0; y < height; y++)
-        {
-            const row = bits + (height - 1 - y) * stride;
-            for (let x = 0; x < width; x++)
+        const header = 40 + entries * 4;
+        return lend(header + guest.pointerSize, info=>{
+            guest.set32s(info, [40, width, height, depth << 16 | 1]);
+            guest.set32(info + 32, entries);
+            if (table instanceof Uint8Array)
             {
-                const index = indices[y * width + x] & ((1 << depth) - 1);
-                const bit = x * depth;
-                dib[row + (bit >>> 3)] |= index << (8 - depth - (bit & 7));
+                writeRecords(guest, info + 40, entries * 4, (palette, offset)=>{
+                    let at = offset / 4 * 3;
+                    for (let i = 0; i < palette.length; i += 4)
+                    {
+                        palette[i] = table[at + 2];
+                        palette[i + 1] = table[at + 1];
+                        palette[i + 2] = table[at];
+                        palette[i + 3] = 0;
+                        at += 3;
+                    }
+                }, 4);
             }
-        }
-        return dibSectionOf(dib, bits);
+            else
+            {
+                for (let i = 0; i < entries; i++)
+                {
+                    const at = table.at + i * 3;
+                    const rgb = guest.u8(at) << 16 | guest.u8(at + 1) << 8 | guest.u8(at + 2);
+                    guest.set32(info + 40 + i * 4, rgb);
+                }
+            }
+            return fillSection(info, header, at=>writeRecords(guest, at, stride * height,
+                (out, pos)=>{
+                    out.fill(0);
+                    for (let row = 0; row < out.length; row += stride)
+                    {
+                        const source = (height - 1 - (pos + row) / stride) * width;
+                        for (let x = 0; x < width; x++)
+                        {
+                            const index = indices[source + x] & ((1 << depth) - 1);
+                            const bit = x * depth;
+                            out[row + (bit >>> 3)] |= index << (8 - depth - (bit & 7));
+                        }
+                    }
+                }, stride || 1));
+        }) ?? 0;
     };
 
     /**
      * What OleLoadPicture makes of an image's bytes.
      *
-     * @param {Uint8Array} bytes
+     * @param {Uint8Array | PictureBlock} bytes
+     * @param {boolean} [owned] The caller gives the picture its standalone bytes.
      * @returns {PictureState | null}  null for bytes no picture is made of
      */
-    const fromBytes = bytes=>{
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        if (bytes.length >= 8 && view.getUint32(0, true) === SAVED_PICTURE)
+    const fromBytes = (bytes, owned = false)=>{
+        const length = bytes instanceof PictureBlock ? bytes.used : bytes.length;
+        const view = bytes instanceof PictureBlock ? guestFields(guest, bytes.start, length)
+            : new DataView(bytes.buffer, bytes.byteOffset, length);
+        if (length >= SAVED_HEADER && view.getUint32(0, true) === SAVED_PICTURE)
         {
             const size = view.getUint32(4, true);
-            // A picture saved with nothing in it is an empty picture, as
-            // IPersistStream::Save writes one of PICTYPE_NONE.
-            return size === 0 ? made(PICTYPE.NONE, 0)
-                : fromBytes(bytes.subarray(8, 8 + size));
+            if (!size)
+            {
+                return made(PICTYPE.NONE, 0);
+            }
+            if (bytes instanceof PictureBlock)
+            {
+                bytes.start += SAVED_HEADER;
+                bytes.used = Math.min(size, length - SAVED_HEADER);
+                return fromBytes(bytes);
+            }
+            return fromBytes(bytes.subarray(SAVED_HEADER, SAVED_HEADER + size), owned);
         }
+        /** @template T @param {(data: Uint8Array) => T} read @param {number} [limit] */
+        const codec = (read, limit = length)=>{
+            try
+            {
+                return bytes instanceof PictureBlock
+                    ? withGuestBytes(guest, bytes.start, limit, read) : read(bytes);
+            }
+            catch (e){
+                if (roomDenied(e))
+                {
+                    throw e;
+                }
+                return null;
+            }
+        };
+        /** @param {number} offset @param {number} count @param {(at: number) => number} use */
+        const body = (offset, count, use)=>bytes instanceof PictureBlock
+            ? use(bytes.start + offset) : lend(bytes.subarray(offset, offset + count), use) ?? 0;
         const keep = (/** @type {PictureState | null} */ state)=>{
             if (state)
             {
-                state.original = bytes.slice();
                 state.own = true;
+                try
+                {
+                    if (bytes instanceof PictureBlock)
+                    {
+                        state.source = bytes;
+                    }
+                    else if (!guest.run && owned && bytes.buffer instanceof ArrayBuffer
+                        && !bytes.byteOffset && bytes.length === bytes.buffer.byteLength)
+                    {
+                        state.original = bytes;
+                    }
+                    else if (!guest.run && owned && bytes.buffer instanceof ArrayBuffer
+                        && !bytes.byteOffset && 'transferToFixedLength' in bytes.buffer)
+                    {
+                        const buffer = /** @type {any} */ (bytes.buffer);
+                        state.original = new Uint8Array(buffer.transferToFixedLength(bytes.length));
+                    }
+                    else
+                    {
+                        state.source = new OwnedBytes(bytes, guest.run);
+                        state.original = state.source.result();
+                    }
+                }
+                catch (e){
+                    destroy(state);
+                    throw e;
+                }
             }
             return state;
         };
-        if (bytes.length >= 54 && bytes[0] === 0x42 && bytes[1] === 0x4d)
+        if (length >= 54 && view.getUint16(0, true) === 0x4d42)
         {
             // BITMAPFILEHEADER, then the BITMAPINFO and the bits it names.
             const offset = view.getUint32(10, true);
@@ -1083,55 +1261,58 @@ export function createPictureObjects(host){
             // A DIB section of the file's own format and colours, as Windows
             // keeps a bitmap it reads; a compressed one, which a DIB section
             // cannot hold, is drawn into one compatible with the screen.
-            const section = dibSectionOf(bytes.subarray(14), offset - 14);
+            const dib = bytes instanceof PictureBlock ? bytes.start + 14 : bytes.subarray(14);
+            const section = dibSectionOf(dib, length - 14, offset - 14);
             if (section !== 0)
             {
                 return keep(sized(made(PICTYPE.BITMAP, section), width, height));
             }
             const screen = host.user32('GetDC', [0]) >>> 0;
-            const bitmap = lend(bytes.subarray(14), info=>host.gdi32('CreateDIBitmap', [
-                screen, info, CBM_INIT, info + offset - 14, info, DIB_RGB_COLORS]) >>> 0) ?? 0;
+            const bitmap = body(14, length - 14, info=>host.gdi32('CreateDIBitmap', [
+                screen, info, CBM_INIT, info + offset - 14, info, DIB_RGB_COLORS]) >>> 0);
             host.user32('ReleaseDC', [0, screen]);
             return bitmap === 0 ? null : keep(sized(made(PICTYPE.BITMAP, bitmap), width, height));
         }
-        if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8)
+        if (length >= 2 && view.getUint16(0, true) === 0xd8ff)
         {
-            const image = decodeImage(()=>decodeJpeg(bytes));
+            const image = codec(data=>decodeJpeg(data));
             if (!image)
             {
                 return null;
             }
-            // A JPEG's picture is a 24-bit DIB section, the depth of its samples.
-            const bitmap = rgbSectionOf(image.width, image.height, image.bgra);
+            const bitmap = jpegSectionOf(image);
             return bitmap === 0 ? null
                 : keep(sized(made(PICTYPE.BITMAP, bitmap), image.width, image.height));
         }
-        if (isPng(bytes))
+        if (length >= 8 && view.getUint8(0) === 0x89 && codec(isPng, 8))
         {
-            let png;
-            try
+            const png = codec(data=>readPng(data));
+            if (!png)
             {
-                png = readPng(bytes);
-            }
-            catch {
                 return null;
             }
             const bitmap = bitmapOf(png.width, png.height, png.bgra);
             return bitmap === 0 ? null
                 : keep(sized(made(PICTYPE.BITMAP, bitmap), png.width, png.height));
         }
-        if (isGif(bytes))
+        if (length >= 6 && view.getUint8(0) === 0x47 && codec(isGif, 6))
         {
             // An indexed DIB section of the first image, as deep as its colour
             // table needs (1, 4 or 8 bits) and with that table.
-            let frame;
-            try
-            {
-                [frame] = decodeGifFrames(bytes).frames;
-            }
-            catch {
-                return null;
-            }
+            const frame = codec(data=>{
+                const [first] = decodeGifIndexed(data, true).frames;
+                if (!first)
+                {
+                    return null;
+                }
+                // GIF tables may borrow the encoded file. Keep their guest
+                // address, never the temporary codec placement.
+                const { width, height, indices, table } = first;
+                return { width, height, indices,
+                    table: bytes instanceof PictureBlock && table.buffer === data.buffer
+                        ? { at: bytes.start + table.byteOffset - data.byteOffset,
+                            length: table.length } : table };
+            });
             if (!frame)
             {
                 return null;
@@ -1140,24 +1321,28 @@ export function createPictureObjects(host){
             return section === 0 ? null
                 : keep(sized(made(PICTYPE.BITMAP, section), frame.width, frame.height));
         }
-        if (bytes.length >= 22 && view.getUint16(0, true) === 0 && view.getUint16(2, true) === 1
+        if (length >= 22 && view.getUint16(0, true) === 0 && view.getUint16(2, true) === 1
             && view.getUint16(4, true) >= 1)
         {
             // ICONDIR, then the first ICONDIRENTRY: the image's size and where it is.
             const size = view.getUint32(14, true);
             const at = view.getUint32(18, true);
-            const icon = lend(bytes.subarray(at, at + size), image=>host.user32(
-                'CreateIconFromResourceEx', [image, size, 1, 0x00030000, 0, 0, 0]) >>> 0) ?? 0;
+            if (at + size > length)
+            {
+                return null;
+            }
+            const icon = body(at, size, image=>host.user32('CreateIconFromResourceEx',
+                [image, size, 1, 0x00030000, 0, 0, 0]) >>> 0);
             return icon === 0 ? null : keep(iconPicture(icon));
         }
-        if (bytes.length >= PLACEABLE_HEADER && view.getUint32(0, true) === PLACEABLE_KEY)
+        if (length >= PLACEABLE_HEADER && view.getUint32(0, true) === PLACEABLE_KEY)
         {
             // The placeable header's bounding box, in its own units an inch.
             const box = [6, 8, 10, 12].map(at=>view.getInt16(at, true));
             const unitsPerInch = view.getUint16(14, true) || 1440;
-            const body = bytes.subarray(PLACEABLE_HEADER);
-            const metafile = lend(body, at=>host.gdi32('SetMetaFileBitsEx', [body.length, at])
-                >>> 0) ?? 0;
+            const count = length - PLACEABLE_HEADER;
+            const metafile = body(PLACEABLE_HEADER, count,
+                at=>host.gdi32('SetMetaFileBitsEx', [count, at]) >>> 0);
             if (metafile === 0)
             {
                 return null;
@@ -1167,11 +1352,11 @@ export function createPictureObjects(host){
             state.height = Math.round((box[3] - box[1]) * HIMETRIC_PER_INCH / unitsPerInch);
             return keep(state);
         }
-        if (bytes.length >= 44 && view.getUint32(0, true) === 1
+        if (length >= 44 && view.getUint32(0, true) === 1
             && view.getUint32(40, true) === 0x464d4520)
         {
-            const metafile = lend(bytes, at=>host.gdi32('SetEnhMetaFileBits', [bytes.length, at])
-                >>> 0) ?? 0;
+            const metafile = body(0, length,
+                at=>host.gdi32('SetEnhMetaFileBits', [length, at]) >>> 0);
             if (metafile === 0)
             {
                 return null;
@@ -1186,92 +1371,34 @@ export function createPictureObjects(host){
     };
 
     /**
-     * A JPEG's pixels as BGRA, its components made colour as JFIF and Adobe say.
-     *
-     * @param {() => any} decode
-     * @returns {{ width: number, height: number, bgra: Uint8Array } | null}
-     */
-    const decodeImage = decode=>{
-        let image;
-        try
-        {
-            image = decode();
-        }
-        catch {
-            return null;
-        }
-        const { width, height, components: n, samples } = image;
-        const clamp = (/** @type {number} */ v)=>Math.max(0, Math.min(255, Math.round(v)));
-        const ycc = n === 3 ? !image.adobe || image.transform === 1
-            : n === 4 && image.transform === 2;
-        const bgra = new Uint8Array(width * height * 4);
-        for (let i = 0; i < width * height; i++)
-        {
-            const at = i * n;
-            let [r, g, b] = n < 3 ? [samples[at], samples[at], samples[at]]
-                : [samples[at], samples[at + 1], samples[at + 2]];
-            if (ycc)
-            {
-                const [y, cb, cr] = [r, g - 128, b - 128];
-                [r, g, b] = [clamp(y + 1.402 * cr), clamp(y - 0.344136 * cb - 0.714136 * cr),
-                    clamp(y + 1.772 * cb)];
-            }
-            if (n === 4)
-            {
-                const k = samples[at + 3];
-                [r, g, b] = [r * k / 255, g * k / 255, b * k / 255].map(clamp);
-            }
-            bgra.set([b, g, r, 255], i * 4);
-        }
-        return { width, height, bgra };
-    };
-
-    /**
      * Everything a stream has from its position, up to `limit` bytes,
      * through its own Read.
      *
      * @param {number} stream @param {number} limit @param {unknown} thread
-     * @returns {Promise<Uint8Array | null>}
+     * @param {PictureBlock} file
+     * @returns {Promise<boolean>}
      */
-    const readStream = async(stream, limit, thread)=>{
-        const block = wholeAddress(host.allocate(READ_PIECE + 4));
-        if (block === 0)
+    const readStream = async(stream, limit, thread, file)=>{
+        const read = guest.method(stream, STREAM_READ);
+        while (file.used < limit)
         {
-            return null;
-        }
-        try
-        {
-            const read = guest.method(stream, STREAM_READ);
-            // The picture's file becomes its own: each piece is taken from the
-            // block into one buffer, grown by doubling.
-            let bytes = new Uint8Array(READ_PIECE);
-            let total = 0;
-            while (total < limit)
+            const wanted = Math.min(file.capacity - file.used || READ_PIECE,
+                READ_PIECE, limit - file.used);
+            if (!file.reserve(file.used + wanted))
             {
-                const wanted = Math.min(READ_PIECE, limit - total);
-                guest.set32(block + READ_PIECE, 0);
-                const hr = (await host.call(read, [stream, block, wanted, block + READ_PIECE],
-                    thread)) | 0;
-                const count = hr < 0 ? 0 : Math.min(guest.u32(block + READ_PIECE), wanted);
-                if (total + count > bytes.length)
-                {
-                    const grown = new Uint8Array(bytes.length * 2);
-                    grown.set(bytes.subarray(0, total));
-                    bytes = grown;
-                }
-                bytes.set(guest.view(block, count), total);
-                total += count;
-                if (hr < 0 || count < wanted)
-                {
-                    break;
-                }
+                return false;
             }
-            return bytes.subarray(0, total);
+            guest.set32(file.base, 0);
+            const hr = (await host.call(read, [stream, file.start + file.used, wanted, file.base],
+                thread)) | 0;
+            const count = hr < 0 ? 0 : Math.min(guest.u32(file.base), wanted);
+            file.used += count;
+            if (hr < 0 || count < wanted)
+            {
+                break;
+            }
         }
-        finally
-        {
-            host.free(block);
-        }
+        return true;
     };
 
     /**
@@ -1283,36 +1410,68 @@ export function createPictureObjects(host){
      * caller's size of them.
      *
      * @param {number} stream @param {number} limit @param {unknown} thread
-     * @returns {Promise<Uint8Array | null | typeof EMPTY_PICTURE>}
+     * @param {boolean} [report]
+     * @returns {Promise<PictureState | null | typeof INVALID_PICTURE>}
      */
-    const readPicture = async(stream, limit, thread)=>{
-        let head = await readStream(stream, Math.min(SAVED_HEADER, limit), thread);
-        let size = -1;
-        while (head && head.length === SAVED_HEADER
-            && new DataView(head.buffer, head.byteOffset, 8).getUint32(0, true) === SAVED_PICTURE)
+    const readPicture = async(stream, limit, thread, report = false)=>{
+        const file = new PictureBlock(host);
+        let state = null;
+        try
         {
-            size = new DataView(head.buffer, head.byteOffset, 8).getUint32(4, true);
-            if (size === 0)
+            if (!file.reserve(limit > READ_PIECE ? 4096 : limit))
             {
-                return EMPTY_PICTURE;
+                return null;
             }
-            head = await readStream(stream, Math.min(SAVED_HEADER, size), thread);
+            for (;;)
+            {
+                if (!await readStream(stream, Math.min(SAVED_HEADER, limit), thread, file))
+                {
+                    return null;
+                }
+                if (file.used !== SAVED_HEADER || guest.u32(file.start) !== SAVED_PICTURE)
+                {
+                    break;
+                }
+                limit = guest.u32(file.start + 4);
+                if (limit === 0)
+                {
+                    return made(PICTYPE.NONE, 0);
+                }
+                file.used = 0;
+            }
+            if (limit > file.used && !await readStream(stream, limit, thread, file))
+            {
+                return null;
+            }
+            file.finish();
+            state = fromBytes(file);
+            if (!state && report)
+            {
+                let head = '';
+                for (let i = 0; i < Math.min(file.used, 4); i++)
+                {
+                    head += (i ? ' ' : '') + guest.u8(file.start + i).toString(16).padStart(2, '0');
+                }
+                host.divergence?.('OleLoadPicture', `${file.used} bytes that begin ${head}`
+                    + ' make no picture here (BMP, JPEG, PNG, GIF, ICO, WMF and EMF'
+                    + ' are read)', 'loss');
+            }
+            return state ?? INVALID_PICTURE;
         }
-        if (!head)
+        catch (e){
+            if (roomDenied(e))
+            {
+                return null;
+            }
+            throw e;
+        }
+        finally
         {
-            return null;
+            if (state?.source !== file)
+            {
+                file.dispose();
+            }
         }
-        const total = size >= 0 ? size : limit;
-        const rest = total > head.length
-            ? await readStream(stream, total - head.length, thread) : new Uint8Array(0);
-        if (!rest)
-        {
-            return null;
-        }
-        const bytes = new Uint8Array(head.length + rest.length);
-        bytes.set(head);
-        bytes.set(rest, head.length);
-        return bytes;
     };
 
     return {
@@ -1343,13 +1502,43 @@ export function createPictureObjects(host){
         },
 
         /**
+         * The volume has read directly into the final guest allocation.
+         * @param {number} base @param {number} length @param {string} iid @param {number} out
+         */
+        fromHeap(base, length, iid, out){
+            const file = new PictureBlock(host, base, length);
+            let state;
+            try
+            {
+                guest.set32(out, 0);
+                state = fromBytes(file);
+                return state ? publish(state, iid, out) : CTL_E_INVALIDPICTURE;
+            }
+            catch (e){
+                if (roomDenied(e))
+                {
+                    return E_OUTOFMEMORY;
+                }
+                throw e;
+            }
+            finally
+            {
+                if (!(state?.source === file) && file.base)
+                {
+                    file.dispose();
+                }
+            }
+        },
+
+        /**
          * The picture a file's bytes make, saved headers read past as from a
          * stream (OleLoadPicturePath's work once the file is read).
          *
          * @param {Uint8Array} bytes @param {string} iid @param {number} out
+         * @param {boolean} [owned] The caller gives the picture its own read.
          * @returns {number} the HRESULT
          */
-        fromFile(bytes, iid, out){
+        fromFile(bytes, iid, out, owned = false){
             if ((out >>> 0) === 0)
             {
                 return E_POINTER;
@@ -1366,7 +1555,7 @@ export function createPictureObjects(host){
                 }
                 image = image.subarray(SAVED_HEADER, SAVED_HEADER + size);
             }
-            const state = fromBytes(image);
+            const state = fromBytes(image, owned);
             return state ? publish(state, iid, out) : CTL_E_INVALIDPICTURE;
         },
 
@@ -1388,26 +1577,9 @@ export function createPictureObjects(host){
                 return E_POINTER;
             }
             const limit = (size | 0) > 0 ? size | 0 : MOST_BYTES;
-            return readPicture(stream >>> 0, limit, host.callerThread()).then(bytes=>{
-                if (bytes === EMPTY_PICTURE)
-                {
-                    return publish(made(PICTYPE.NONE, 0), iid, out);
-                }
-                if (!bytes)
-                {
-                    return E_OUTOFMEMORY;
-                }
-                const state = fromBytes(bytes);
-                if (!state)
-                {
-                    host.divergence?.('OleLoadPicture', `${bytes.length} bytes that begin `
-                        + `${[...bytes.subarray(0, 4)].map(b=>b.toString(16).padStart(2, '0'))
-                            .join(' ')} make no picture here (BMP, JPEG, PNG, GIF, ICO, WMF and EMF`
-                        + ' are read)', 'loss');
-                    return CTL_E_INVALIDPICTURE;
-                }
-                return publish(state, iid, out);
-            });
+            return readPicture(stream >>> 0, limit, host.callerThread(), true).then(state=>
+                !state ? E_OUTOFMEMORY : state === INVALID_PICTURE ? CTL_E_INVALIDPICTURE
+                    : publish(state, iid, out));
         },
     };
 }

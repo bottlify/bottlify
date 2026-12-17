@@ -6,13 +6,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import { freshSpace } from '../../cache/testing.fixture.js';
 import { createD3dxFunctions } from './functions.js';
 import { parseShader } from '../../graphics/d3d9/shader.js';
 import { translateShader } from '../../graphics/d3d9/wgsl.js';
 import { testCache } from '../../cache/testing.fixture.js';
 import { compileName } from './compile-cache.js';
-import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
+import { guestOver, heapGuest, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { withFile as volumeFile } from '../kernel32/vfs.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -44,15 +45,17 @@ function guest(files = {}, disk = {}, compiles = freshSpace('d3dx-compiles'), wi
     view.setUint32(0x414, CLOSE, true);
     /** @type {string[]} */
     const opened = [];
+    const port = guestOver(memory);
     const fns = /** @type {any} */ (createD3dxFunctions({ images: freshSpace('d3dx-images'),
-        guest: guestOver(memory),
+        guest: port,
         compiles,
         withFile: withFile ?? (async(path, use)=>{
             opened.push(`disk:${path}`);
             return path in disk ? use(Uint8Array.from(disk[path], c=>c.charCodeAt(0))) : null;
         }),
-        resource: (module, name, type)=>(type === 10 && `${module}:${name}` in disk
-            ? Uint8Array.from(disk[`${module}:${name}`], c=>c.charCodeAt(0)) : null),
+        resource: (module, name, type)=>name === 9 ? { address: 0xfffe, size: ASSEMBLY.length }
+            : (type === 10 && `${module}:${name}` in disk
+                ? Uint8Array.from(disk[`${module}:${name}`], c=>c.charCodeAt(0)) : null),
         heap: { allocate: bytes=>{
             const at = free;
             free += bytes + 15 & ~15;
@@ -134,7 +137,7 @@ function guest(files = {}, disk = {}, compiles = freshSpace('d3dx-compiles'), wi
             options.flags ?? 0, out, out + 4, out + 8]);
         return { answer: answer >>> 0, shader: out, errors: out + 4, table: out + 8 };
     };
-    return { compile, buffer, text, put, memory, view, published, opened, fns };
+    return { compile, buffer, text, put, memory, view, published, opened, fns, port };
 }
 
 /** The bytecode in a buffer object. @param {any} object @param {Uint8Array} memory */
@@ -341,7 +344,7 @@ test('a shader source past a mebibyte is read into the program heap, or refused 
             readInto: readIntoPieces(()=>file),
         };
         const g = guest({}, {}, undefined, (path, use)=>volumeFile(volume,
-            { heap, guest: guestOver(memory) }, path, use));
+            { heap, guest: heapGuest(memory) }, path, use));
         let allocated = 0;
         const { allocate } = heap;
         heap.allocate = bytes=>(allocated = allocate(bytes));
@@ -349,8 +352,8 @@ test('a shader source past a mebibyte is read into the program heap, or refused 
         assert.equal(await g.fns.D3DXAssembleShaderFromFileA.handler([g.put('big.psh'), 0, 0, 0,
             out, out + 4]), 0);
         assert.equal(words(g.buffer(out), g.memory)[0], 0xffff0200);
-        assert.deepEqual(memory.subarray(allocated, allocated + file.length), file,
-            'the source was read into a block of the heap');
+        assert.ok(isDeepStrictEqual(memory.subarray(allocated, allocated + file.length),
+            file), 'the source was read into a block of the heap');
         assert.equal(heap.live.size, 0, 'and let go once read');
         heap.allocate = ()=>0;
         assert.equal(await g.fns.D3DXAssembleShaderFromFileA.handler([g.put('big.psh'), 0, 0, 0,
@@ -525,4 +528,14 @@ test('a compile\'s name is what it was before the hash was shared: the cache kee
             ()=>(next(4) === 0 ? next(0x10000) : 0x20 + next(0x5f))));
         assert.equal(compileName(text), before(text), JSON.stringify(text));
     }
+});
+
+test('a shader resource is read as guest pieces without a host image', async()=>{
+    const g = guest();
+    g.memory.set([...ASSEMBLY].map(c=>c.charCodeAt(0)), 0xfffe);
+    g.port.snapshot = ()=>assert.fail('staged a shader resource');
+    g.port.contiguous = ()=>null;
+    assert.equal(await g.fns.D3DXAssembleShaderFromResourceA.handler(
+        [0x400000, 9, 0, 0, 0, 0x800, 0x804]), 0);
+    assert.equal(words(g.buffer(0x800), g.memory)[0], 0xffff0200);
 });

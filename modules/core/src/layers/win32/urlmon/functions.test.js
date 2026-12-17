@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { USER_AGENTS, createUrlmonFunctions, sniffMime, urlExtension } from './functions.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 /** @param {string} windows */
@@ -45,7 +45,8 @@ function mime(){
     const ram = new Uint8Array(0x1000);
     const view = new DataView(ram.buffer);
     let next = 0x800;
-    const { FindMimeFromData } = createUrlmonFunctions({ windows: 'win7', guest: guestOver(ram),
+    const guest = splitGuestOver(ram, 4, [0x401, 0x406, 0x40a, 0x4ff]);
+    const { FindMimeFromData } = createUrlmonFunctions({ windows: 'win7', guest,
         allocate: bytes=>{
             const at = next;
             next += bytes + 8;
@@ -93,6 +94,16 @@ test('FindMimeFromData: the data\'s signature, then the proposal, then the exten
         'nothing to go by');
     assert.equal(m.view.getUint32(0x10, true), 0);
     assert.equal(m.call(0, [], 0) >>> 0, 0x80070057, 'neither URL nor data');
+});
+
+test('FindMimeFromData sees signatures across frames and stops after 256 bytes', ()=>{
+    const m = mime();
+    for (const [prefix, expected] of [['RIFF1234WAVE', 'audio/wav'], ['<HTML>', 'text/html'],
+        ['\x1f\x8b', 'application/x-gzip-compressed'], ['a'.repeat(256) + '\0', 'text/plain']])
+    {
+        assert.equal(m.call(0, [...prefix].map(c=>c.charCodeAt(0)), 0), 0);
+        assert.equal(m.answer(), expected);
+    }
 });
 
 test('the signatures and the URL\'s extension', ()=>{

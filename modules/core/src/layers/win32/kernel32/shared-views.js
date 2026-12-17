@@ -8,14 +8,12 @@
  * Views of one page-file section that see each other's writes, across the
  * processes of a run on the engine's thread and within one of them.
  *
- * Every process here has guest memory of its own, so a view is a copy of the
- * section, and two views of one section are two copies. Windows gives them
- * one set of pages: what a process writes into its view, the other reads in
- * its own at once. Programs that talk through shared memory (a client and its
- * browser host passing a ring of messages, a lock word, a state flag) see
- * nothing of each other otherwise.
+ * With Cellar, complete common anonymous frames in the same RAM
+ * use one physical mapping. Their readers see stores immediately. Only one
+ * representative of the group participates in synchronization with other
+ * ranges. Separate memories and partial frames still need the sparse path.
  *
- * The processes on the engine's thread take turns, so the copies are made to
+ * On the sparse path processes take turns, so the views are made to
  * agree at the edges of a turn. As a turn begins, every other process's view
  * of a shared section is compared with what it held when last looked at, and
  * the bytes that changed go to the section's own copy -- read out of the
@@ -25,90 +23,240 @@
  * whose section moved on are brought up to date. As a turn ends, its own
  * writes go to the section the same way. A reader in one process sees a write
  * of another from its next turn on. Two views of a section in one process
- * agree from one turn to the next, not within one.
+ * agree from one turn to the next on this path.
  *
- * Only a section with two views or more costs anything: a turn compares the
- * views of those alone.
+ * A turn compares only frames with multiple independent views.
  */
 
+import { copyOnWrite, writtenCopy } from './view-rights.js';
+import { RoomRefused } from '@bottlify/cellar';
+import { createSectionStore } from '@bottlify/cellar/advanced';
+
+/** @typedef {ReturnType<ReturnType<typeof createSectionStore>['index']>} PageIndex */
+
 /**
+ * @typedef {ReturnType<typeof import('@bottlify/cellar').openFrames>['share']} Share
+ * @typedef {NonNullable<ReturnType<Share>>} Binding
+ * @typedef {ReturnType<typeof import('@bottlify/cellar').openFrames>['takeResident']} Take
+ *
  * One process's window onto a section.
  *
  * @typedef {Object} SharedView
+ * @property {SharedView[]} [parts]
+ * @property {Share} [share]
+ * @property {Take} [take]
+ * @property {boolean} [external]  Mapping has its own backing or write watch.
+ * @property {Binding} [binding]
+ * @property {Set<SharedView>} [peers]  The first is the group's representative.
  * @property {number} process  Whose turns it agrees at.
- * @property {(address: number, length: number) => Uint8Array} read
+ * @property {import('../../../system/port.js').FoldBytes} foldBytes
  * @property {(address: number, bytes: Uint8Array) => void} write
+ * @property {(address: number, length: number) => void} zero
  * @property {number} address  Where the view is in that process.
  * @property {number} offset   Where it starts in the section.
  * @property {number} length
- * @property {Uint8Array} [seen]     Its bytes as the section had them last.
+ * @property {PageIndex} [seen]  Immutable pages at the last agreement.
  * @property {number} [version]      The section's version they were.
  * @property {any} [section]
+ * @property {import('./heap.js').ViewRegion} [region]
+ * @property {boolean} [cow]  This view has had private protection.
  */
 
 /**
  * @typedef {Object} SharedSection
- * @property {Uint8Array} bytes   The section's own copy.
+ * @property {PageIndex} pages  Only pages written at least once.
+ * @property {Map<number, SharedSection>} frames  The parent mapping's frame directory.
+ * @property {boolean} closed
+ * @property {number} size
  * @property {number} version     Moved on by every turn that changed it.
  * @property {Set<SharedView>} views
  */
 
-export function createSharedViews(){
-    /** Sections by the object a mapping is. @type {WeakMap<object, SharedSection>} */
+const PAGE = 4096;
+const FRAME = 65536;
+
+/**
+ * How much of one borrowed physical piece agrees with the sparse page.
+ * @param {Uint8Array} source @param {Uint8Array | undefined} page @param {number} start
+ */
+function matching(source, page, start){
+    let i = 0;
+    while (i < source.length && source[i] === (page?.[start + i] ?? 0))
+    {
+        i++;
+    }
+    return i;
+}
+
+/** @param {Parameters<typeof createSectionStore>[0]} run */
+export function createSharedViews(run){
+    const store = createSectionStore(run);
+    // Shared only for reading. Install a private index before the first merge.
+    const emptyPages = store.index();
+    /** Sections by the object a mapping is. @type {WeakMap<object, Map<number, SharedSection>>} */
     const sections = new WeakMap();
     /** Those with two views or more: the only ones a turn looks at. @type {Set<SharedSection>} */
     const active = new Set();
-    const counts = { flushed: 0, refreshed: 0, compared: 0 };
+    const counts = { flushed: 0, refreshed: 0, compared: 0, direct: 0, joins: 0,
+        noTransfer: 0, noExclusiveFrame: 0 };
+    // Attempts, including retries. Count per mapping without a transfer
+    // hook, per part with one. Only the longest run can be transferred.
+    const unavailable = { external: 0, missing: 0 };
+    const excluded = { closed: 0, peers: 0, views: 0, cow: 0, pages: 0, partial: 0, otherRun: 0 };
+    /** Previous readers can still hold a translation. @type {Set<Binding>} */
+    const retiring = new Set();
+    /** @type {Set<SharedView>} */
+    const survivors = new Set();
+    /** @param {SharedView} view */
+    const takeBack = view=>{
+        if (!view.peers && view.binding)
+        {
+            if (!view.binding.takeBack())
+            {
+                survivors.add(view);
+                return;
+            }
+            view.binding = undefined;
+        }
+        survivors.delete(view);
+    };
+    const drain = ()=>{
+        for (const view of survivors)
+        {
+            takeBack(view);
+        }
+        for (const binding of retiring)
+        {
+            if (binding.release())
+            {
+                retiring.delete(binding);
+            }
+        }
+    };
+    /** @param {SharedView} view */
+    const release = view=>{
+        survivors.delete(view);
+        if (view.binding && !view.binding.release())
+        {
+            retiring.add(view.binding);
+        }
+        view.binding = undefined;
+    };
+
+    // No work on a turn for a single view. On process exit even that
+    // view must give back its last writes before its memory disappears.
+    /** @type {Set<SharedSection>} */
+    const single = new Set();
 
     /**
-     * Copies what a view's process changed into its section.
+     * A view borrows the section's immutable pages until it writes. Absent
+     * pages are zeros. Preserve sibling edits even in the same word.
      *
      * @param {SharedSection} section @param {SharedView} view
+     * @param {boolean} [sharing]  a second view is about to join
      */
-    const flush = (section, view)=>{
-        // Whether it had the section whole before its own writes went in: a
-        // sibling view flushed just before may have moved the section on.
-        const current = view.version === section.version;
-        // Copied into buffers of their own: a memory's read may be a view
-        // into a larger or shared buffer, which word access cannot take.
-        const now = new Uint8Array(view.length);
-        now.set(view.read(view.address, view.length).subarray(0, view.length));
-        const seen = new Uint8Array(view.length);
-        seen.set(/** @type {Uint8Array} */ (view.seen));
-        counts.compared += view.length;
-        let changed = false;
-        // Word by word while the words agree, which is nearly all of them.
-        const words = view.length >>> 2;
-        const nowWords = new Uint32Array(now.buffer, now.byteOffset, words);
-        const seenWords = new Uint32Array(seen.buffer, seen.byteOffset, words);
-        for (let word = 0; word < words; word++)
+    const flush = (section, view, sharing = false)=>{
+        const region = view.cow ? view.region : null;
+        const copies = region?.copies;
+        // A store of the existing value also breaks sharing. If available,
+        // use the same write watch VirtualQuery uses.
+        if (copies?.watch)
         {
-            if (nowWords[word] !== seenWords[word])
+            for (const number of copies.watch.take(view.address, view.length))
             {
-                for (let at = word * 4; at < word * 4 + 4; at++)
+                const at = number * PAGE;
+                const protection = region?.pages?.get(at) ?? region?.protect ?? 0;
+                if (copyOnWrite(protection))
                 {
-                    if (now[at] !== seen[at])
-                    {
-                        section.bytes[view.offset + at] = now[at];
-                    }
+                    (copies.copied ??= new Set()).add(at);
+                    region?.pages?.set(at, writtenCopy(protection));
                 }
-                changed = true;
             }
         }
-        for (let at = words * 4; at < view.length; at++)
+        const current = view.version === section.version;
+        const length = Math.max(0, Math.min(view.length, section.size - view.offset));
+        const seen = view.seen;
+        let next = seen ?? (sharing ? emptyPages : null);
+        if (next)
         {
-            if (now[at] !== seen[at])
+            view.seen = next;
+        }
+        let changed = false;
+        // Compare and publish one physical piece at a time. A merge can
+        // change the page and its history, so look them up for every piece.
+        /** @param {number} done @param {number} offset @param {Uint8Array} source */
+        const publish = (done, offset, source)=>{
+            const pos = view.offset + done + offset;
+            const key = Math.floor(pos / PAGE);
+            const start = pos % PAGE;
+            const address = view.address + done + offset;
+            const base = address - address % PAGE;
+            if (offset && copies?.copied?.has(base))
             {
-                section.bytes[view.offset + at] = now[at];
-                changed = true;
+                return done;
             }
-        }
-        if (changed)
+            const page = section.pages.get(key);
+            const before = seen ? seen.get(key) : page;
+            if (matching(source, before, start) < source.length)
+            {
+                const protection = region?.pages?.get(base) ?? region?.protect ?? 0;
+                if (copies && copyOnWrite(protection))
+                {
+                    (copies.copied ??= new Set()).add(base);
+                    region?.pages?.set(base, writtenCopy(protection));
+                    return done;
+                }
+                if (next === emptyPages)
+                {
+                    view.seen = next = store.index();
+                }
+                if (!seen)
+                {
+                    next?.observe(key, section.pages);
+                }
+                if (section.pages === emptyPages)
+                {
+                    section.pages = store.index();
+                }
+                section.pages.merge(key, start, source, next ?? undefined);
+                if (!section.pages.size)
+                {
+                    section.pages = emptyPages;
+                }
+                if (!changed)
+                {
+                    // A later merge may fail after this page became visible.
+                    section.version++;
+                    counts.flushed++;
+                    changed = true;
+                }
+            }
+            else if (!seen && page && next)
+            {
+                if (next === emptyPages)
+                {
+                    view.seen = next = store.index();
+                }
+                next.observe(key, section.pages);
+            }
+            return done;
+        };
+        for (let done = 0; done < length;)
         {
-            section.version++;
-            counts.flushed++;
+            const start = (view.offset + done) % PAGE;
+            const address = view.address + done;
+            const count = Math.min(length - done, PAGE - start, PAGE - address % PAGE);
+            if (!copies?.copied?.has(address - address % PAGE))
+            {
+                view.foldBytes(address, count, publish, done);
+            }
+            done += count;
         }
-        view.seen = now;
+        if (next && !next.size)
+        {
+            view.seen = emptyPages;
+        }
+        counts.compared += length;
         if (current)
         {
             view.version = section.version;
@@ -116,98 +264,728 @@ export function createSharedViews(){
     };
 
     /**
-     * Brings a view up to its section.
+     * Copy only pages changed since this view last agreed.
      *
      * @param {SharedSection} section @param {SharedView} view
      */
     const refresh = (section, view)=>{
-        const bytes = section.bytes.slice(view.offset, view.offset + view.length);
-        view.write(view.address, bytes);
-        view.seen = bytes;
+        const end = Math.min(section.size, view.offset + view.length);
+        let seen = view.seen;
+        /** @type {Uint8Array | undefined} */
+        let page;
+        let start = 0;
+        /** @param {number} matched @param {number} offset @param {Uint8Array} piece */
+        const compare = (matched, offset, piece)=>matched === offset
+            ? offset + matching(piece, page, start + offset) : matched;
+        for (let pos = view.offset; pos < end;)
+        {
+            const key = Math.floor(pos / PAGE);
+            start = pos % PAGE;
+            const address = view.address + pos - view.offset;
+            const count = Math.min(end - pos, PAGE - start, PAGE - address % PAGE);
+            page = section.pages.get(key);
+            const copies = view.cow ? view.region?.copies : null;
+            if (copies?.copied?.has(address - address % PAGE))
+            {
+                pos += count;
+                continue;
+            }
+            // A stale view is refreshed in full, even if the guest edited
+            // it outside its turn. Compare before issuing an unchanged write.
+            if (page || view.version !== undefined)
+            {
+                // End the borrow before the first guest write.
+                const same = view.foldBytes(address, count, compare, 0);
+                if (same < count)
+                {
+                    if (page)
+                    {
+                        view.write(address + same, page.subarray(start + same, start + count));
+                    }
+                    else
+                    {
+                        view.zero(address + same, count - same);
+                    }
+                    // Synchronization itself is not a private guest store.
+                    copies?.watch?.take(address, count);
+                }
+                if (page && seen === emptyPages)
+                {
+                    view.seen = seen = store.index();
+                }
+                if (seen && seen !== emptyPages)
+                {
+                    seen.observe(key, section.pages);
+                }
+            }
+            pos += count;
+        }
         view.version = section.version;
+        if (seen && !seen.size)
+        {
+            view.seen = emptyPages;
+        }
         counts.refreshed++;
     };
 
     /**
-     * A section down to one view agrees with nothing any more; what the
-     * others wrote last is brought to the one left first.
+     * With only one mapping, the guest owns all fully covered pages. The
+     * next attach, unmap or exit flushes them before anyone can need them.
+     * Keep boundary pages containing bytes outside the view.
      *
-     * @param {SharedSection} section
+     * @param {SharedSection} section @param {SharedView} view
      */
-    const settle = section=>{
-        if (section.views.size >= 2)
+    const retainSingle = (section, view)=>{
+        if (view.cow)
+        {
+            // Private bytes cannot be the section's only copy.
+            single.add(section);
+            return;
+        }
+        view.seen?.clear();
+        view.seen = undefined;
+        single.add(section);
+        if (section.pages === emptyPages)
         {
             return;
         }
-        for (const view of section.views)
+        const end = view.offset + view.length;
+        if (view.offset === 0 && end >= section.size)
         {
-            // Its own writes since it last agreed go in first, not under.
-            flush(section, view);
-            if (view.version !== section.version)
+            section.pages.clear();
+        }
+        else
+        {
+            for (const key of section.pages.keys())
             {
-                refresh(section, view);
+                if (key * PAGE >= view.offset && Math.min((key + 1) * PAGE, section.size) <= end)
+                {
+                    section.pages.delete(key);
+                }
             }
         }
-        active.delete(section);
+        if (!section.pages.size)
+        {
+            section.pages = emptyPages;
+        }
+    };
+
+    /** @param {SharedView} part */
+    const exclusion = part=>{
+        const section = /** @type {SharedSection | undefined} */ (part.section);
+        if (!section || section.closed)
+        {
+            return 'closed';
+        }
+        if (part.cow)
+        {
+            return 'cow';
+        }
+        if (part.peers || part.binding)
+        {
+            return 'peers';
+        }
+        if (section.views.size !== 1)
+        {
+            return 'views';
+        }
+        if (section.pages.size || part.seen)
+        {
+            return 'pages';
+        }
+        return part.length === FRAME && !(part.offset % FRAME) && !(part.address % FRAME)
+            && part.offset + FRAME <= section.size ? null : 'partial';
+    };
+
+    // Keep every frame attached until all guest accesses and Cellar merges
+    // succeed. A failed unmap leaves the original range writable for retry.
+    /** @param {SharedView} view */
+    const save = view=>{
+        const section = /** @type {SharedSection | undefined} */ (view.section);
+        if (!section || view.peers || (section.closed && section.views.size === 1))
+        {
+            return;
+        }
+        flush(section, view);
+        if (section.views.size === 2)
+        {
+            for (const other of section.views)
+            {
+                // A current, non-private survivor owns its edits in guest memory.
+                if (other !== view && (other.cow || other.version !== section.version))
+                {
+                    flush(section, other);
+                    if (other.version !== section.version)
+                    {
+                        refresh(section, other);
+                    }
+                }
+            }
+        }
+    };
+
+    /** @param {SharedView} view */
+    const discardSnapshot = view=>{
+        const section = /** @type {SharedSection | undefined} */ (view.section);
+        if (section?.views.size === 1 && !view.peers)
+        {
+            retainSingle(section, view);
+        }
+    };
+
+    /** @param {SharedView} view @param {number} process */
+    const includes = (view, process)=>{
+        if (view.process === process)
+        {
+            return true;
+        }
+        if (view.peers)
+        {
+            for (const peer of view.peers)
+            {
+                if (peer.process === process)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    /** @param {SharedSection} section @param {SharedView} view */
+    const join = (section, view)=>{
+        if (!view.share || view.cow || view.address % FRAME || view.offset % FRAME
+            || view.length % FRAME || view.offset + view.length > section.size)
+        {
+            return false;
+        }
+        for (const other of section.views)
+        {
+            if (!other.share || other.cow || other.offset !== view.offset
+                || other.length !== view.length || other.address % FRAME)
+            {
+                continue;
+            }
+            const original = other.binding ?? other.share(other.address, other.length);
+            if (!original)
+            {
+                continue;
+            }
+            other.binding = original;
+            let binding;
+            try
+            {
+                binding = view.share(view.address, view.length, original);
+            }
+            catch (e){
+                takeBack(other);
+                throw e;
+            }
+            if (binding)
+            {
+                survivors.delete(other);
+                view.binding = binding;
+                view.peers = other.peers ??= new Set([other]);
+                view.peers.add(view);
+                counts.direct++;
+                counts.joins++;
+                return true;
+            }
+            takeBack(other);
+        }
+        return false;
+    };
+
+    /**
+     * Keep the shared history on one remaining mapping. No memory read is
+     * needed when the representative exits before its peers.
+     *
+     * @param {SharedSection} section @param {SharedView} view
+     */
+    const unlink = (section, view)=>{
+        const peers = view.peers;
+        if (!peers)
+        {
+            return false;
+        }
+        peers.delete(view);
+        view.peers = undefined;
+        const next = /** @type {SharedView} */ (peers.values().next().value);
+        if (section.views.delete(view))
+        {
+            next.seen = view.seen;
+            next.version = view.version;
+            section.views.add(next);
+        }
+        if (peers.size === 1)
+        {
+            next.peers = undefined;
+            takeBack(next);
+        }
+        counts.direct--;
+        return true;
+    };
+
+    /** @param {SharedView} view */
+    const remove = view=>{
+        const section = /** @type {SharedSection | undefined} */ (view.section);
+        if (!section)
+        {
+            return;
+        }
+        if (view.peers)
+        {
+            release(view);
+            unlink(section, view);
+        }
+        else
+        {
+            if (section.closed && section.views.size === 1)
+            {
+                section.pages.clear();
+            }
+            view.seen?.clear();
+            section.views.delete(view);
+            if (section.views.size < 2)
+            {
+                active.delete(section);
+                if (!section.views.size)
+                {
+                    single.delete(section);
+                }
+                for (const other of section.views)
+                {
+                    retainSingle(section, other);
+                }
+            }
+            if (!section.views.size && !section.pages.size)
+            {
+                section.frames.delete(Math.floor(view.offset / FRAME));
+            }
+            release(view);
+        }
+        view.seen = undefined;
+        view.section = undefined;
+    };
+
+    // Only one transfer may commit. Save all other parts first, including
+    // both short edges. A refused transfer leaves that run intact for save.
+    /** @param {SharedView} view @param {number} count */
+    const saveMapping = (view, count)=>{
+        const parts = view.parts;
+        let first = 0;
+        let length = 0;
+        if (view.take)
+        {
+            let runLength = 0;
+            let eligible = 0;
+            for (let i = 0; i < count; i++)
+            {
+                const reason = exclusion(parts?.[i] ?? view);
+                if (reason)
+                {
+                    excluded[reason]++;
+                    runLength = 0;
+                    continue;
+                }
+                eligible++;
+                runLength++;
+                if (runLength > length)
+                {
+                    first = i + 1 - runLength;
+                    length = runLength;
+                }
+            }
+            excluded.otherRun += eligible - length;
+            if (!length)
+            {
+                counts.noExclusiveFrame++;
+            }
+        }
+        else
+        {
+            counts.noTransfer++;
+            unavailable[view.external ? 'external' : 'missing']++;
+        }
+        for (let i = 0; i < count; i++)
+        {
+            if (i < first || i >= first + length)
+            {
+                save(parts?.[i] ?? view);
+            }
+        }
+        if (length && view.take)
+        {
+            const start = parts?.[first] ?? view;
+            const pages = store.capture(view.take, start.address, length * FRAME, start.offset);
+            for (let i = 0; i < length; i++)
+            {
+                const part = parts?.[first + i] ?? view;
+                if (!pages)
+                {
+                    save(part);
+                }
+                else if (pages[i].size)
+                {
+                    const section = /** @type {SharedSection} */ (part.section);
+                    section.pages = pages[i];
+                    section.version++;
+                    counts.flushed++;
+                }
+            }
+        }
+    };
+
+    /** @param {SharedView} view */
+    const detach = view=>{
+        const parts = view.parts;
+        const count = parts?.length ?? 1;
+        try
+        {
+            saveMapping(view, count);
+        }
+        catch (e){
+            for (let i = 0; i < count; i++)
+            {
+                discardSnapshot(parts?.[i] ?? view);
+            }
+            throw e;
+        }
+        for (let i = 0; i < count; i++)
+        {
+            remove(parts?.[i] ?? view);
+        }
+        view.parts = undefined;
+    };
+
+    /** @param {SharedSection} section @param {number} process */
+    const ownedBy = (section, process)=>{
+        for (const view of section.views)
+        {
+            if (view.process !== process)
+            {
+                return false;
+            }
+            if (view.peers)
+            {
+                for (const peer of view.peers)
+                {
+                    if (peer.process !== process)
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    };
+
+    /** @param {Set<SharedSection>} list @param {number} process */
+    const forgetIn = (list, process)=>{
+        for (const section of list)
+        {
+            // With no remaining handle or outside reader the bytes die here.
+            const drop = section.closed && ownedBy(section, process) ? remove : detach;
+            for (const view of section.views)
+            {
+                if (view.peers)
+                {
+                    for (const peer of view.peers)
+                    {
+                        if (peer.process === process)
+                        {
+                            drop(peer);
+                        }
+                    }
+                }
+                else if (view.process === process)
+                {
+                    drop(view);
+                }
+            }
+        }
+    };
+
+    // Key by section frame, not by a view's length. A short tail never
+    // prevents its complete neighbours from aliasing. Offsets stay absolute.
+    /** @param {Map<number, SharedSection>} frames @param {number} size
+     * @param {SharedView} view */
+    const prepare = (frames, size, view)=>{
+        const key = Math.floor(view.offset / FRAME);
+        let section = frames.get(key);
+        if (!section)
+        {
+            section = { size, frames, closed: false, pages: emptyPages, version: 0,
+                views: new Set() };
+            frames.set(key, section);
+        }
+        view.section = section;
+        view.version = undefined;
+        if (join(section, view))
+        {
+            return;
+        }
+        for (const other of section.views)
+        {
+            flush(section, other, true);
+        }
+        view.seen = section.views.size ? emptyPages : undefined;
+        // A section nobody has written into yet is the zeroes the view
+        // already has.
+        if (section.version > 0)
+        {
+            refresh(section, view);
+        }
+        else
+        {
+            view.version = 0;
+        }
+    };
+
+    // Do not discard a stored frame until the entire mapping has succeeded.
+    /** @param {SharedView} view */
+    const publish = view=>{
+        const section = /** @type {SharedSection} */ (view.section);
+        section.closed = false;
+        if (view.peers)
+        {
+            return;
+        }
+        section.views.add(view);
+        if (section.views.size > 1)
+        {
+            single.delete(section);
+            active.add(section);
+        }
+        else
+        {
+            retainSingle(section, view);
+        }
+    };
+
+    // Never flush an unpublished view. Its bytes may only be partly filled.
+    /** @param {SharedView} view */
+    const cancel = view=>{
+        const section = /** @type {SharedSection | undefined} */ (view.section);
+        if (!section)
+        {
+            return;
+        }
+        if (view.peers)
+        {
+            release(view);
+            unlink(section, view);
+        }
+        else
+        {
+            view.seen?.clear();
+            if (section.views.size === 1)
+            {
+                for (const other of section.views)
+                {
+                    retainSingle(section, other);
+                }
+            }
+            else if (!section.views.size && !section.pages.size)
+            {
+                section.frames.delete(Math.floor(view.offset / FRAME));
+            }
+        }
+        view.seen = undefined;
+        view.section = undefined;
+        view.version = undefined;
+    };
+
+    // Finish all reads and page allocations before breaking a physical alias.
+    /** @param {SharedView} view */
+    const stageCopy = view=>{
+        const section = /** @type {SharedSection | undefined} */ (view.section);
+        if (!section)
+        {
+            return;
+        }
+        takeBack(view);
+        if (!view.peers)
+        {
+            flush(section, view, true);
+            return;
+        }
+        let representative;
+        for (const other of section.views)
+        {
+            flush(section, other, true);
+            if (other.peers === view.peers)
+            {
+                representative = other;
+            }
+        }
+        if (representative && representative.version !== section.version)
+        {
+            refresh(section, representative);
+        }
+    };
+
+    /** @param {SharedView} view @param {boolean} ready */
+    const finishCopy = (view, ready)=>{
+        const section = /** @type {SharedSection | undefined} */ (view.section);
+        if (!section)
+        {
+            return;
+        }
+        if (!ready)
+        {
+            if (section.views.size === 1)
+            {
+                for (const owner of section.views)
+                {
+                    retainSingle(section, owner);
+                }
+            }
+            return;
+        }
+        if (view.binding)
+        {
+            release(view);
+            if (unlink(section, view))
+            {
+                // Cellar separated exactly the frame the representative saw.
+                // Borrow its history without a second guest read or byte copy.
+                view.seen = section.pages.size ? store.index() : emptyPages;
+                for (const key of section.pages.keys())
+                {
+                    view.seen.observe(key, section.pages);
+                }
+                view.version = section.version;
+                section.views.add(view);
+                single.delete(section);
+                active.add(section);
+            }
+        }
+        view.cow = true;
     };
 
     return {
-        /**
-         * A view just mapped: given what the section holds, and agreeing with
-         * the others from here on.
-         *
-         * @param {object} mapping  The section's object, the same in every
-         *        process that names or inherits it.
-         * @param {number} size  The section's size.
-         * @param {SharedView} view
-         */
+        /** @param {object} mapping @param {number} size @param {SharedView} view */
         attach(mapping, size, view){
-            let section = sections.get(mapping);
-            if (!section)
+            let frames = sections.get(mapping);
+            if (!frames)
             {
-                section = { bytes: new Uint8Array(size), version: 0, views: new Set() };
-                sections.set(mapping, section);
+                frames = new Map();
+                sections.set(mapping, frames);
             }
-            view.section = section;
-            for (const other of section.views)
+            if (view.offset % FRAME + view.length <= FRAME)
             {
-                flush(section, other);
+                try
+                {
+                    prepare(frames, size, view);
+                }
+                catch (e){
+                    cancel(view);
+                    throw e;
+                }
+                publish(view);
+                return;
             }
-            // A section nobody has written into yet is the zeroes the view
-            // already has.
-            if (section.version > 0)
+            const parts = view.parts = /** @type {SharedView[]} */ ([]);
+            try
             {
-                refresh(section, view);
+                for (let done = 0; done < view.length;)
+                {
+                    const offset = view.offset + done;
+                    const length = Math.min(FRAME - offset % FRAME, view.length - done);
+                    const part = { ...view, parts: undefined, address: view.address + done,
+                        offset, length };
+                    parts.push(part);
+                    prepare(frames, size, part);
+                    done += length;
+                }
             }
-            else
-            {
-                view.seen = section.bytes.slice(view.offset, view.offset + view.length);
-                view.version = 0;
+            catch (e){
+                for (const part of parts)
+                {
+                    cancel(part);
+                }
+                view.parts = undefined;
+                throw e;
             }
-            section.views.add(view);
-            if (section.views.size > 1)
+            for (const part of parts)
             {
-                active.add(section);
+                publish(part);
             }
         },
 
-        /**
-         * A view unmapped: what it wrote reaches the section first.
-         *
-         * @param {SharedView} view
-         */
-        detach(view){
-            const section = /** @type {SharedSection | undefined} */ (view.section);
-            if (!section || !section.views.has(view))
+        /** @param {SharedView} view @param {number} [from] @param {number} [to] */
+        prepareCopy(view, from = view.address, to = view.address + view.length){
+            const parts = view.parts;
+            const count = parts?.length ?? 1;
+            let ready = false;
+            let first;
+            /** @type {Binding[] | undefined} */
+            let batch;
+            try
+            {
+                for (let i = 0; i < count; i++)
+                {
+                    const part = parts?.[i] ?? view;
+                    if (part.address >= to || part.address + part.length <= from)
+                    {
+                        continue;
+                    }
+                    stageCopy(part);
+                    if (part.binding)
+                    {
+                        if (first)
+                        {
+                            (batch ??= [first]).push(part.binding);
+                        }
+                        else
+                        {
+                            first = part.binding;
+                        }
+                    }
+                }
+                ready = !first || (batch ? first.makePrivateTogether?.(batch) === true
+                    : first.makePrivate());
+                return ready;
+            }
+            catch (e){
+                if (e instanceof RoomRefused)
+                {
+                    return false;
+                }
+                throw e;
+            }
+            finally
+            {
+                for (let i = 0; i < count; i++)
+                {
+                    const part = parts?.[i] ?? view;
+                    if (part.address < to && part.address + part.length > from)
+                    {
+                        finishCopy(part, ready);
+                    }
+                }
+            }
+        },
+
+        detach,
+
+        /** Last handle closed. Existing views remain valid. @param {object} mapping */
+        close(mapping){
+            const frames = sections.get(mapping);
+            if (!frames)
             {
                 return;
             }
-            if (active.has(section))
+            for (const [key, section] of frames)
             {
-                flush(section, view);
+                section.closed = true;
+                if (!section.views.size)
+                {
+                    section.pages.clear();
+                    frames.delete(key);
+                }
             }
-            section.views.delete(view);
-            settle(section);
         },
 
         /** A process's turn begins. @param {number} process */
@@ -216,14 +994,14 @@ export function createSharedViews(){
             {
                 for (const view of section.views)
                 {
-                    if (view.process !== process)
+                    if (view.peers || view.process !== process)
                     {
                         flush(section, view);
                     }
                 }
                 for (const view of section.views)
                 {
-                    if (view.process === process && view.version !== section.version)
+                    if (includes(view, process) && view.version !== section.version)
                     {
                         refresh(section, view);
                     }
@@ -233,11 +1011,12 @@ export function createSharedViews(){
 
         /** A process's turn ends. @param {number} process */
         leave(process){
+            drain();
             for (const section of active)
             {
                 for (const view of section.views)
                 {
-                    if (view.process === process)
+                    if (includes(view, process))
                     {
                         flush(section, view);
                     }
@@ -253,20 +1032,15 @@ export function createSharedViews(){
          * @param {number} process
          */
         forget(process){
-            for (const section of [...active])
-            {
-                for (const view of [...section.views])
-                {
-                    if (view.process === process)
-                    {
-                        section.views.delete(view);
-                    }
-                }
-                settle(section);
-            }
+            forgetIn(single, process);
+            forgetIn(active, process);
+            drain();
         },
 
         /** How much agreeing there was, for the diagnostics. */
-        diagnostics: ()=>({ sections: active.size, ...counts }),
+        diagnostics: ()=>({ sections: active.size, retiring: retiring.size,
+            pending: survivors.size, capture: store.captureFigures(),
+            unavailable: { ...unavailable }, excluded: { ...excluded },
+            ...store.figures(), ...counts }),
     };
 }

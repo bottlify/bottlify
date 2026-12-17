@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { editRecords, writeRecords } from '../../../system/records.js';
 /**
  * GDI+'s Graphics: a surface - a bitmap's pixels, or a DC's - and the
  * state a program draws on it with: world and page transforms, a clip, the
@@ -20,6 +21,7 @@
  * graphics is ObjectBusy.
  */
 
+import { guestFields } from '../../../system/port.js';
 import { Status, fn } from './kit.js';
 import { IDENTITY, MatrixOrderAppend, apply, combine, invert, multiply, rotation } from
     './matrix.js';
@@ -87,8 +89,8 @@ export const pixelsPer = (unit, dpi)=>{
  *
  * @typedef {Object} Target
  * @property {() => Box} bounds  the device pixels there are
- * @property {(box: Box, edit: (pixels: Uint8Array) => void) => void} modify  the box's
- *     pixels as BGRA, straight alpha, handed to `edit` and kept
+ * @property {(box: Box, edit: (pixels: Uint8Array, first: number) => void) => void} modify
+ *     BGRA pixels, straight alpha, with the first pixel's index in the box
  * @property {boolean} opaque  whether the surface keeps no alpha
  * @property {number} hdc  the DC, for a DC's graphics
  * @property {number} image  the bitmap's handle, for an image's
@@ -201,9 +203,7 @@ export function createGraphicsFunctions(kit, deps){
             }
             const width = box.right - box.left;
             const height = box.bottom - box.top;
-            const pixels = images.readBgra(image, box.left, box.top, width, height);
-            edit(pixels);
-            images.writeBgra(image, box.left, box.top, width, height, pixels);
+            images.editBgra(image, box.left, box.top, width, height, edit);
         },
         get opaque(){
             return ((images.get(at)?.format ?? 0) & 0xc0000) === 0;
@@ -246,19 +246,26 @@ export function createGraphicsFunctions(kit, deps){
                 return;
             }
             const old = gdi32('SelectObject', [memory, made.section]);
-            gdi32('BitBlt', [memory, 0, 0, width, height, hdc, box.left, box.top, SRCCOPY]);
-            // A working copy, edited and written back through the write path.
-            const pixels = guest.snapshot(made.bits, width * height * 4);
-            for (let i = 3; i < pixels.length; i += 4)
+            try
             {
-                pixels[i] = 255;
+                gdi32('BitBlt', [memory, 0, 0, width, height, hdc, box.left, box.top, SRCCOPY]);
+                // A shader reads its own sources. Only its destination and the
+                // corresponding coverage and clip indices change between bands.
+                editRecords(guest, made.bits, width * height * 4, (pixels, offset)=>{
+                    for (let i = 3; i < pixels.length; i += 4)
+                    {
+                        pixels[i] = 255;
+                    }
+                    edit(pixels, offset / 4);
+                }, 4);
+                gdi32('BitBlt', [hdc, box.left, box.top, width, height, memory, 0, 0, SRCCOPY]);
             }
-            edit(pixels);
-            guest.setBytes(made.bits, pixels);
-            gdi32('BitBlt', [hdc, box.left, box.top, width, height, memory, 0, 0, SRCCOPY]);
-            gdi32('SelectObject', [memory, old]);
-            gdi32('DeleteObject', [made.section]);
-            gdi32('DeleteDC', [memory]);
+            finally
+            {
+                gdi32('SelectObject', [memory, old]);
+                gdi32('DeleteObject', [made.section]);
+                gdi32('DeleteDC', [memory]);
+            }
         },
         opaque: true,
         hdc,
@@ -339,7 +346,7 @@ export function createGraphicsFunctions(kit, deps){
         texture: at=>{
             const image = images.get(at);
             return image ? { width: image.width, height: image.height,
-                pixels: images.readBgra(image, 0, 0, image.width, image.height) } : null;
+                sample: images.sampler(image, images.get(g.target.image)) } : null;
         },
         /** @param {number} style */
         hatch: style=>hatchPattern(style),
@@ -362,8 +369,8 @@ export function createGraphicsFunctions(kit, deps){
         const offset = offsetOf(g);
         const cover = coverage(polygons, fill, box, aa, offset);
         const mask = clipMask(g, box);
-        g.target.modify(box, pixels=>paint(pixels, cover, mask, box, shader,
-            g.state.compositing === CompositingModeSourceCopy, g.target.opaque, offset));
+        g.target.modify(box, (pixels, first)=>paint(pixels, cover, mask, box, shader,
+            g.state.compositing === CompositingModeSourceCopy, g.target.opaque, offset, first));
         return Ok;
     };
 
@@ -644,28 +651,34 @@ export function createGraphicsFunctions(kit, deps){
         {
             return Ok;
         }
-        const pixels = images.readBgra(image, 0, 0, image.width, image.height);
         const adjust = !attributesAt ? null : attributes(attributesAt);
         const nearest = g.state.interpolation === InterpolationModeNearestNeighbor;
-        const { width, height } = image;
-        const left = Math.min(sx, sx + sw);
-        const right = Math.max(sx, sx + sw);
-        const top = Math.min(sy, sy + sh);
-        const bottom = Math.max(sy, sy + sh);
+        const left = Math.max(0, Math.ceil(Math.min(sx, sx + sw)));
+        const top = Math.max(0, Math.ceil(Math.min(sy, sy + sh)));
+        if (left >= image.width || top >= image.height)
+        {
+            return Ok;
+        }
+        const right = Math.max(left, Math.min(image.width, Math.ceil(Math.max(sx, sx + sw))) - 1);
+        const bottom = Math.max(top, Math.min(image.height, Math.ceil(Math.max(sy, sy + sh))) - 1);
+        const sample = images.sampler(image, images.get(g.target.image), left, top,
+            right - left + 1, bottom - top + 1);
         /** @param {number} x @param {number} y */
-        const texel = (x, y)=>{
-            const cx = Math.max(Math.ceil(left), Math.min(Math.ceil(right) - 1, x, width - 1));
-            const cy = Math.max(Math.ceil(top), Math.min(Math.ceil(bottom) - 1, y, height - 1));
-            const at = (Math.max(0, cy) * width + Math.max(0, cx)) * 4;
-            return [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]];
-        };
+        const texel = (x, y)=>sample(Math.max(left, Math.min(right, x)),
+            Math.max(top, Math.min(bottom, y)));
+        // paint consumes the colour before it asks for another pixel.
+        const colour = [0, 0, 0, 0];
         /** @type {import('./raster.js').Shader} */
         const shader = (x, y)=>{
-            const [u, v] = apply(map, [x, y]);
-            let colour;
+            const u = Math.fround(x * map[0] + y * map[2] + map[4]);
+            const v = Math.fround(x * map[1] + y * map[3] + map[5]);
             if (nearest)
             {
-                colour = texel(Math.floor(u), Math.floor(v));
+                const c = texel(Math.floor(u), Math.floor(v));
+                colour[0] = c & 255;
+                colour[1] = c >>> 8 & 255;
+                colour[2] = c >>> 16 & 255;
+                colour[3] = c >>> 24;
             }
             else
             {
@@ -680,15 +693,19 @@ export function createGraphicsFunctions(kit, deps){
                 const c = texel(x0, y0 + 1);
                 const d = texel(x0 + 1, y0 + 1);
                 // Weighted by alpha, so a transparent neighbour lends no colour.
-                const w = [(1 - tx) * (1 - ty) * a[3], tx * (1 - ty) * b[3], (1 - tx) * ty * c[3],
-                    tx * ty * d[3]];
-                const alpha = w[0] + w[1] + w[2] + w[3];
-                colour = alpha === 0 ? [0, 0, 0, 0] : [0, 1, 2].map(k=>Math.round((a[k] * w[0]
-                    + b[k] * w[1] + c[k] * w[2] + d[k] * w[3]) / alpha));
-                if (alpha !== 0)
+                const wa = (1 - tx) * (1 - ty) * (a >>> 24);
+                const wb = tx * (1 - ty) * (b >>> 24);
+                const wc = (1 - tx) * ty * (c >>> 24);
+                const wd = tx * ty * (d >>> 24);
+                const alpha = wa + wb + wc + wd;
+                for (let k = 0; k < 3; k++)
                 {
-                    colour.push(Math.round(alpha));
+                    const shift = k * 8;
+                    colour[k] = alpha === 0 ? 0 : Math.round(((a >>> shift & 255) * wa
+                        + (b >>> shift & 255) * wb + (c >>> shift & 255) * wc
+                        + (d >>> shift & 255) * wd) / alpha);
                 }
+                colour[3] = Math.round(alpha);
             }
             return adjust ? adjust(colour) : colour;
         };
@@ -1026,7 +1043,9 @@ export function createGraphicsFunctions(kit, deps){
                 const { section, bits } = made;
                 const old = gdi32('SelectObject', [memory, section]);
                 const count = image.width * image.height;
-                guest.setBytes(bits, new Uint8Array(new Uint32Array(count).fill(DC_KEY).buffer));
+                writeRecords(guest, bits, count * 4, chunk=>{
+                    new Uint32Array(chunk.buffer, chunk.byteOffset, chunk.length / 4).fill(DC_KEY);
+                }, 4);
                 g.heldDc = memory;
                 g.release = ()=>{
                     // Only what GDI drew goes back, opaque: the key marks the rest.
@@ -1966,9 +1985,10 @@ export function createGraphicsFunctions(kit, deps){
          * its coverage, laid as a fill is.
          *
          * @param {number} at @param {import('./brush.js').Brush} brush
-         * @param {Box} box @param {Float32Array} cover
+         * @param {Box} box @param {number} bits  top-down glyph DIB
+         * @param {number[] | null} clip  layout rectangle
          */
-        layCoverage: (at, brush, box, cover)=>{
+        layCoverage: (at, brush, box, bits, clip)=>{
             const g = get(at);
             if (!g)
             {
@@ -1989,19 +2009,20 @@ export function createGraphicsFunctions(kit, deps){
                 return Ok;
             }
             const width = clipped.right - clipped.left;
-            const sub = new Float32Array(width * (clipped.bottom - clipped.top));
-            for (let y = clipped.top; y < clipped.bottom; y++)
-            {
-                for (let x = clipped.left; x < clipped.right; x++)
-                {
-                    sub[(y - clipped.top) * width + x - clipped.left] = cover[(y - box.top)
-                        * (box.right - box.left) + x - box.left];
-                }
-            }
+            const pitch = box.right - box.left;
             const mask = clipMask(g, clipped);
             const offset = offsetOf(g);
-            g.target.modify(clipped, pixels=>paint(pixels, sub, mask, clipped, shader,
-                g.state.compositing === CompositingModeSourceCopy, g.target.opaque, offset));
+            const copy = g.state.compositing === CompositingModeSourceCopy;
+            const opaque = g.target.opaque;
+            g.target.modify(clipped, (pixels, first)=>{
+                const top = clipped.top + Math.floor(first / width);
+                const last = first + pixels.length / 4 - 1;
+                const rows = clipped.top + Math.floor(last / width) - top + 1;
+                const bytes = guestFields(guest, bits + (top - box.top) * pitch * 4,
+                    rows * pitch * 4);
+                paint(pixels, { bytes, pitch, left: box.left, top, clip }, mask, clipped,
+                    shader, copy, opaque, offset, first);
+            });
             return Ok;
         },
         dpi: (/** @type {number} */ at)=>get(at)?.dpiY ?? 96,

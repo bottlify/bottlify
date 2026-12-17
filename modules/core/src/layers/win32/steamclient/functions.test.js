@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testPageFile } from '../../../process/page-file.fixture.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
 import { announceSteamClient, createSteamclientFunctions, steamClientDll, steamFilesOf }
     from './functions.js';
 import { INTERFACES } from './interfaces.js';
@@ -310,8 +310,21 @@ function memoryFiles(){
         held,
         /** @param {string} path */
         read: path=>held.get(path) ?? null,
-        /** @param {string} path @param {Uint8Array} bytes */
-        write: (path, bytes)=>(held.set(path, bytes.slice()), true),
+        /** @type {import('./functions.js').SteamFiles['readInto']} */
+        readInto: (path, length, put)=>{
+            const bytes = held.get(path)?.subarray(0, length);
+            if (bytes)
+            {
+                put(bytes, 0);
+            }
+            return bytes?.length ?? 0;
+        },
+        /** @type {import('./functions.js').SteamFiles['write']} */
+        write: (path, source)=>{
+            held.set(path, source instanceof Uint8Array ? source.slice()
+                : source.guest.snapshot(source.at, source.length));
+            return true;
+        },
         /** @param {string} path */
         remove: path=>held.delete(path),
         /** @param {string} folder */
@@ -396,6 +409,22 @@ test('a cloud file a session has not read yet is fetched before it is answered',
     const pending = files.read(`${folder}\\modindex`);
     assert.ok(pending instanceof Promise, 'a miss is waited for, not thrown');
     assert.deepEqual([...await pending], [7, 8, 9]);
+    resident = false;
+    session.readInto = (/** @type {any} */ node, /** @type {number} */ length,
+        /** @type {any} */ put)=>
+    {
+        if (!resident)
+        {
+            throw Object.assign(new Error('not resident'),
+                { code: 'BLOCK_MISS', blocks: [{ index: 0 }] });
+        }
+        return fs.readInto(node, length, put);
+    };
+    const bytes = new Uint8Array(2);
+    const read = files.readInto(`${folder}\\modindex`, 2, (part, at)=>bytes.set(part, at));
+    assert.ok(read instanceof Promise);
+    assert.equal(await read, 2);
+    assert.deepEqual([...bytes], [7, 8]);
 });
 
 test('the guest\'s files hold a cloud file in folders made for it, and list it below', async()=>{
@@ -435,3 +464,36 @@ test('past 4 GiB a 64-bit client\'s objects, outs and callbacks are whole', ()=>
     assert.equal(guest.i32(message + 4), 1101);
     assert.equal(guest.u64(guest.ptr(message + 8)), 620n, 'the data past 4 GiB, whole');
 });
+
+test('cloud files stream split input, refuse partial saves and read only the bytes requested',
+    async()=>{
+        const fs = await filesystemModule.create({ pageFile: await testPageFile() },
+            await logHost());
+        const path = 'C:\\saves\\slot1.sav';
+        const bytes = Uint8Array.of(0, 1, 2, 3, 4, 5);
+        const guest = splitGuestOver(bytes, 4, [2, 4]);
+        guest.snapshot = ()=>{ throw new Error('no input snapshot'); };
+        const source = { guest, at: 1, length: 5 };
+        const session = Object.create(fs);
+        let writes = 0;
+        let refuse = false;
+        session.write = (/** @type {any} */ handle, /** @type {Uint8Array} */ part)=>{
+            assert.equal(part.buffer, bytes.buffer);
+            return ++writes === 2 && refuse ? 0 : fs.write(handle, part);
+        };
+        const files = steamFilesOf(session, createVolume(session, null));
+        assert.ok(files.write(path, source));
+        assert.ok(writes > 1);
+        assert.throws(()=>files.write(path, { ...source, length: 6 }));
+        bytes.fill(0);
+        const length = await files.readInto(path, 3, (part, at)=>guest.setBytes(1 + at, part));
+        assert.equal(length, 3);
+        assert.deepEqual([...bytes], [0, 1, 2, 3, 0, 0]);
+        assert.deepEqual([...(await files.read(path)) ?? []], [1, 2, 3, 4, 5]);
+        writes = 0;
+        refuse = true;
+        assert.equal(files.write(path, source), false);
+        assert.equal(writes, 2);
+        assert.equal((await files.read(path))?.length, 0);
+        assert.ok(files.write(path, { guest, at: 0, length: 0 }));
+    });

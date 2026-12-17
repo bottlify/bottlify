@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { byteAt, guestInput } from '../kernel32/byte-input.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
@@ -24,13 +25,17 @@ const STATUS_SUCCESS = 0;
 const STATUS_INVALID_PARAMETER = 0xc000000d;
 const STATUS_ACCESS_VIOLATION = 0xc0000005;
 
+/** @typedef {import('../kernel32/byte-input.js').ByteInput} AddressBytes */
+
 /**
  * IPv4 as text.
  *
- * @param {Uint8Array} bytes  four, network order
+ * @param {AddressBytes} bytes  four, network order
+ * @param {number} [start]
  */
-export function ipv4ToString(bytes){
-    return [...bytes.subarray(0, 4)].join('.');
+export function ipv4ToString(bytes, start = 0){
+    return byteAt(bytes, start) + '.' + byteAt(bytes, start + 1) + '.'
+        + byteAt(bytes, start + 2) + '.' + byteAt(bytes, start + 3);
 }
 
 /**
@@ -40,18 +45,18 @@ export function ipv4ToString(bytes){
  * compatible (`::`, past the first 96 zero bits, not `::` or `::1`) or
  * translated (`::ffff:0:`).
  *
- * @param {Uint8Array} bytes  sixteen, network order
+ * @param {AddressBytes} bytes  sixteen, network order
  */
 export function ipv6ToString(bytes){
     /** @type {number[]} */
     const groups = [];
     for (let at = 0; at < 16; at += 2)
     {
-        groups.push(bytes[at] << 8 | bytes[at + 1]);
+        groups.push(byteAt(bytes, at) << 8 | byteAt(bytes, at + 1));
     }
     const zeros = (/** @type {number} */ from, /** @type {number} */ to)=>
         groups.slice(from, to).every(group=>group === 0);
-    const tail = ipv4ToString(bytes.subarray(12, 16));
+    const tail = ipv4ToString(bytes, 12);
     // A mapped address whose IPv4 part starts with a zero group is written
     // as groups.
     if (zeros(0, 5) && groups[5] === 0xffff && groups[6] !== 0)
@@ -170,8 +175,26 @@ function readNumber(text, from, strict){
  * @returns {{ bytes: Uint8Array, end: number } | { error: true, end: number }}
  */
 export function parseIpv4(text, strict){
-    /** @type {number[]} */
-    const parts = [];
+    const read = ipv4Word(text, strict);
+    if ('error' in read)
+    {
+        return read;
+    }
+    const { word, end } = read;
+    return { bytes: Uint8Array.of(word, word >>> 8, word >>> 16, word >>> 24), end };
+}
+
+/**
+ * Accumulate the bytes preceding the last part in a little-endian word.
+ * Check their sizes only after the parse so a failure reports the same end.
+ * @param {string} text @param {boolean} strict
+ * @returns {{ word: number, end: number } | { error: true, end: number }}
+ */
+function ipv4Word(text, strict){
+    let word = 0;
+    let leading = 0;
+    let invalid = false;
+    let last;
     let at = 0;
     for (;;)
     {
@@ -184,39 +207,36 @@ export function parseIpv4(text, strict){
         {
             return part;
         }
-        parts.push(part.value);
+        last = part.value;
         at = part.end;
         if (text[at] !== '.')
         {
             break;
         }
-        if (parts.length === 4)
+        if (leading === 3)
         {
             return { error: true, end: at };
         }
+        invalid ||= last > 255;
+        word |= last << (8 * leading);
+        leading++;
         at++;
     }
-    if (strict && parts.length !== 4)
+    if (strict && leading !== 3)
     {
         return { error: true, end: at };
     }
     // The last part fills what the earlier ones did not: a.b.c, a.b, a.
-    const leading = parts.slice(0, -1);
-    const last = /** @type {number} */ (parts.at(-1));
-    const room = 4 - leading.length;
-    if (leading.some(value=>value > 255) || last >= 2 ** (8 * room))
+    const room = 4 - leading;
+    if (invalid || last >= 2 ** (8 * room))
     {
         return { error: true, end: at };
     }
-    const bytes = new Uint8Array(4);
-    leading.forEach((value, index)=>{
-        bytes[index] = value;
-    });
     for (let index = 0; index < room; index++)
     {
-        bytes[3 - index] = Math.floor(last / 2 ** (8 * index)) & 0xff;
+        word |= (last >>> (index * 8) & 0xff) << ((3 - index) * 8);
     }
-    return { bytes, end: at };
+    return { word: word >>> 0, end: at };
 }
 
 /**
@@ -241,12 +261,6 @@ function digitsAt(text, from, radix){
 }
 
 /**
- * The address being parsed: the caller's sixteen bytes read in, parsed over and
- * written back, so one held here serves every call - none is ever kept.
- */
-const scratch = new Uint8Array(16);
-
-/**
  * Reads an IPv6 address at the start of `text` as ntdll does, into `bytes`.
  *
  * What it reads is stored as it is read: each group a following `:` closes,
@@ -268,24 +282,53 @@ const scratch = new Uint8Array(16);
  * @returns {{ bytes: Uint8Array, end: number | null, error?: true, prefixed?: true }}
  */
 export function parseIpv6(text, bytes = new Uint8Array(16)){
+    return { bytes, ...ipv6Into(text, bytes, 0) };
+}
+
+/**
+ * Only completed groups are written. A failed parse leaves the rest of
+ * the caller's address alone, without reading those bytes first.
+ * @param {string} text @param {Uint8Array | IpStringHost['guest']} bytes @param {number} base
+ * @returns {{ end: number | null, error?: true, prefixed?: true }}
+ */
+function ipv6Into(text, bytes, base){
     let at = 0;
     let stored = 0;
     let gap = -1;
     let dotted = 0;
     let tooBig = false;
     /** @param {number | null} end */
-    const fail = end=>/** @type {const} */ ({ bytes, end, error: true });
+    const fail = end=>/** @type {const} */ ({ end, error: true });
     /** @param {number} value */
     const storeGroup = value=>{
-        bytes[stored] = value >> 8 & 0xff;
-        bytes[stored + 1] = value & 0xff;
+        if (bytes instanceof Uint8Array)
+        {
+            bytes[stored] = value >> 8 & 0xff;
+            bytes[stored + 1] = value & 0xff;
+        }
+        else
+        {
+            bytes.set16(base + stored, (value & 0xff) << 8 | (value >> 8 & 0xff));
+        }
     };
     const closeGap = ()=>{
-        if (gap >= 0)
+        if (gap < 0)
         {
-            const after = bytes.slice(gap, stored);
-            bytes.fill(0, gap);
-            bytes.set(after, 16 - after.length);
+            return;
+        }
+        const tail = 16 - (stored - gap);
+        if (bytes instanceof Uint8Array)
+        {
+            bytes.copyWithin(tail, gap, stored);
+            bytes.fill(0, gap, tail);
+        }
+        else
+        {
+            if (stored > gap)
+            {
+                bytes.copy(base + tail, base + gap, stored - gap);
+            }
+            bytes.fill(base + gap, 0, tail - gap);
         }
     };
     if (text[0] === ':')
@@ -343,7 +386,15 @@ export function parseIpv6(text, bytes = new Uint8Array(16)){
                 {
                     return fail(at);
                 }
-                bytes[stored++] = part.value;
+                if (bytes instanceof Uint8Array)
+                {
+                    bytes[stored] = part.value;
+                }
+                else
+                {
+                    bytes.set8(base + stored, part.value);
+                }
+                stored++;
             }
             if (dotted === 4 || text[at] !== '.')
             {
@@ -370,7 +421,7 @@ export function parseIpv6(text, bytes = new Uint8Array(16)){
                 storeGroup(Math.min(after, 0x7fffffff) & 0xffff);
                 stored += 2;
                 closeGap();
-                return { bytes, end, prefixed: true };
+                return { end, prefixed: true };
             }
             if (text[at] !== ':' && stored < 14 && gap < 0)
             {
@@ -405,7 +456,7 @@ export function parseIpv6(text, bytes = new Uint8Array(16)){
         return fail(at);
     }
     closeGap();
-    return { bytes, end: at };
+    return { end: at };
 }
 
 /**
@@ -445,35 +496,9 @@ export function createIpStringFunctions(host){
     const width = wide=>({
         unit: wide ? 2 : 1,
         /** @param {number} at @param {string} text  written with its terminator */
-        write: (at, text)=>{
-            const bytes = new Uint8Array((text.length + 1) * (wide ? 2 : 1));
-            [...text].forEach((character, index)=>{
-                if (wide)
-                {
-                    bytes[index * 2] = character.charCodeAt(0);
-                }
-                else
-                {
-                    bytes[index] = character.charCodeAt(0);
-                }
-            });
-            guest.setBytes(at, bytes);
-        },
+        write: (at, text)=>guest.setText(at, text, wide),
         /** @param {number} at  read to its terminator, at most 128 characters */
-        read: at=>{
-            const raw = guest.view(at, 128 * (wide ? 2 : 1));
-            let text = '';
-            for (let index = 0; index < 128; index++)
-            {
-                const code = wide ? raw[index * 2] | raw[index * 2 + 1] << 8 : raw[index];
-                if (code === 0)
-                {
-                    break;
-                }
-                text += String.fromCharCode(code);
-            }
-            return text;
-        },
+        read: at=>guest.text(at, wide, 128 * (wide ? 2 : 1)),
     });
 
     /**
@@ -482,17 +507,17 @@ export function createIpStringFunctions(host){
      * the longest text's room (16 characters, 46 for IPv6). A NULL buffer
      * is written nothing, and the pointer one before it comes back.
      *
-     * @param {boolean} wide @param {(bytes: Uint8Array) => string} format @param {number} size
+     * @param {boolean} wide @param {(bytes: AddressBytes) => string} format @param {number} size
      */
     const toString = (wide, format, size)=>({
         argBytes: 8,
         /** @param {number[]} args */
         handler: ([address, buffer])=>{
-            if ((buffer >>> 0) === 0 || (address >>> 0) === 0)
+            if (wholeAddress(buffer) === 0 || wholeAddress(address) === 0)
             {
                 return wholeAddress(wholeAddress(buffer) - width(wide).unit);
             }
-            const text = format(guest.view(wholeAddress(address), size));
+            const text = format(guestInput(guest, wholeAddress(address), size));
             width(wide).write(wholeAddress(buffer), text);
             return wholeAddress(buffer) + text.length * width(wide).unit;
         },
@@ -511,8 +536,8 @@ export function createIpStringFunctions(host){
         argBytes,
         /** @param {number[]} args */
         handler: args=>{
-            const buffer = args[bufferArg] >>> 0;
-            const length = args[lengthArg] >>> 0;
+            const buffer = wholeAddress(args[bufferArg]);
+            const length = wholeAddress(args[lengthArg]);
             if (args[0] === 0 || length === 0)
             {
                 return STATUS_INVALID_PARAMETER;
@@ -540,19 +565,20 @@ export function createIpStringFunctions(host){
         argBytes: 16,
         /** @param {number[]} args */
         handler: ([string, strict, terminator, address])=>{
-            if ((string >>> 0) === 0 || (address >>> 0) === 0 || (terminator >>> 0) === 0)
+            if (wholeAddress(string) === 0 || wholeAddress(address) === 0
+                || wholeAddress(terminator) === 0)
             {
                 return STATUS_ACCESS_VIOLATION;
             }
             const text = width(wide).read(wholeAddress(string));
-            const read = parseIpv4(text, (strict & 0xff) !== 0);
-            guest.set32(wholeAddress(terminator),
+            const read = ipv4Word(text, (strict & 0xff) !== 0);
+            guest.setPtr(wholeAddress(terminator),
                 wholeAddress(string) + read.end * width(wide).unit);
             if ('error' in read)
             {
                 return STATUS_INVALID_PARAMETER;
             }
-            guest.setBytes(wholeAddress(address), read.bytes);
+            guest.set32(wholeAddress(address), read.word);
             return STATUS_SUCCESS;
         },
     });
@@ -562,18 +588,18 @@ export function createIpStringFunctions(host){
         argBytes: 12,
         /** @param {number[]} args */
         handler: ([string, terminator, address])=>{
-            if ((string >>> 0) === 0 || (address >>> 0) === 0 || (terminator >>> 0) === 0)
+            if (wholeAddress(string) === 0 || wholeAddress(address) === 0
+                || wholeAddress(terminator) === 0)
             {
                 return STATUS_ACCESS_VIOLATION;
             }
             const text = width(wide).read(wholeAddress(string));
-            const read = parseIpv6(text, guest.snapshot(wholeAddress(address), 16, scratch));
+            const read = ipv6Into(text, guest, wholeAddress(address));
             if (read.end !== null)
             {
-                guest.set32(wholeAddress(terminator),
+                guest.setPtr(wholeAddress(terminator),
                     wholeAddress(string) + read.end * width(wide).unit);
             }
-            guest.setBytes(wholeAddress(address), read.bytes);
             return read.error ? STATUS_INVALID_PARAMETER : STATUS_SUCCESS;
         },
     });
@@ -588,19 +614,20 @@ export function createIpStringFunctions(host){
         argBytes: 16,
         /** @param {number[]} args */
         handler: ([string, strict, address, port])=>{
-            if ((string >>> 0) === 0 || (address >>> 0) === 0 || (port >>> 0) === 0)
+            if (wholeAddress(string) === 0 || wholeAddress(address) === 0
+                || wholeAddress(port) === 0)
             {
                 return STATUS_INVALID_PARAMETER;
             }
             const text = width(wide).read(wholeAddress(string));
-            const read = parseIpv4(text, (strict & 0xff) !== 0);
+            const read = ipv4Word(text, (strict & 0xff) !== 0);
             if ('error' in read)
             {
                 return STATUS_INVALID_PARAMETER;
             }
             // The address is written before the port is read: a bad port
             // leaves it there, and the port untouched.
-            guest.setBytes(wholeAddress(address), read.bytes);
+            guest.set32(wholeAddress(address), read.word);
             const number = read.end === text.length ? 0 : portAt(text, read.end);
             if (number === null)
             {
@@ -616,8 +643,8 @@ export function createIpStringFunctions(host){
         argBytes: 16,
         /** @param {number[]} args */
         handler: ([string, address, scope, port])=>{
-            if ((string >>> 0) === 0 || (address >>> 0) === 0 || (scope >>> 0) === 0
-                || (port >>> 0) === 0)
+            if (wholeAddress(string) === 0 || wholeAddress(address) === 0
+                || wholeAddress(scope) === 0 || wholeAddress(port) === 0)
             {
                 return STATUS_INVALID_PARAMETER;
             }
@@ -625,8 +652,7 @@ export function createIpStringFunctions(host){
             const bracketed = text.startsWith('[');
             const inner = bracketed ? text.slice(1) : text;
             // The address is stored as it is read, whatever comes after it.
-            const read = parseIpv6(inner, guest.snapshot(wholeAddress(address), 16, scratch));
-            guest.setBytes(wholeAddress(address), read.bytes);
+            const read = ipv6Into(inner, guest, wholeAddress(address));
             if (read.error || read.prefixed || read.end === null)
             {
                 return STATUS_INVALID_PARAMETER;
@@ -670,13 +696,13 @@ export function createIpStringFunctions(host){
 
     /** @param {number[]} args  address, port */
     const text4 = args=>{
-        const address = ipv4ToString(guest.view(args[0] >>> 0, 4));
+        const address = ipv4ToString(guestInput(guest, wholeAddress(args[0]), 4));
         const port = hostPort(args[1]);
         return port === 0 ? address : `${address}:${port}`;
     };
     /** @param {number[]} args  address, scope, port */
     const text6 = args=>{
-        const address = ipv6ToString(guest.view(args[0] >>> 0, 16));
+        const address = ipv6ToString(guestInput(guest, wholeAddress(args[0]), 16));
         const scoped = args[1] === 0 ? address : `${address}%${args[1] >>> 0}`;
         const port = hostPort(args[2]);
         return port === 0 ? scoped : `[${scoped}]:${port}`;

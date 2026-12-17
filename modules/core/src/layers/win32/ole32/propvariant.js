@@ -184,7 +184,7 @@ export function createPropVariantFunctions(host){
      *
      * @param {number} address @param {number} unit  1 or 2
      */
-    const terminatedBytes = (address, unit)=>guest.stringBytes(address, unit === 2, WHOLE).length
+    const terminatedBytes = (address, unit)=>guest.stringByteLength(address, unit === 2, WHOLE)
         + unit;
 
     /**
@@ -651,7 +651,7 @@ export function createPropVariantFunctions(host){
                 /** @type {Owed} */
                 const owed = { addRef: [], release: [] };
                 const known = release(wholeAddress(pvar), owed);
-                guest.setBytes(pvar, new Uint8Array(PROPVARIANT_SIZE));
+                guest.fill(pvar, 0, PROPVARIANT_SIZE);
                 if (!known)
                 {
                     return STG_E_INVALIDPARAMETER;

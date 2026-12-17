@@ -6,8 +6,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
+import { mapImage } from '../../loader/internal/image.js';
 import { guestOver } from '../common/guest.fixture.js';
-import { createQueryFunctions, systemProcessInformation } from './query.js';
+import { createQueryFunctions } from './query.js';
 import { STATUS } from './status.js';
 import { LDR_DATA, LDR_ENTRY, PEB, TEB, createProcessBlocks } from '../kernel32/teb.js';
 import { VER, WINDOWS_VERSIONS, setCondition } from '../kernel32/versions.js';
@@ -330,15 +332,42 @@ test('the process reports the block a program would have found itself', ()=>{
 });
 
 test('ProcessImageInformation is the program image\'s SECTION_IMAGE_INFORMATION', ()=>{
-    const information = new Uint8Array(48).fill(7);
-    const host = { ...fakeHost(), imageInformation: ()=>information };
-    const fns = createQueryFunctions(host);
-    assert.equal(fns.NtQueryInformationProcess.handler([-1, 37, BUFFER, 47, RETURN_LENGTH]),
-        STATUS.INFO_LENGTH_MISMATCH);
-    assert.equal(fns.NtQueryInformationProcess.handler([-1, 37, BUFFER, 48, RETURN_LENGTH]),
-        STATUS.SUCCESS);
-    assert.deepEqual([...host.bytes.slice(BUFFER, BUFFER + 48)], [...information]);
-    assert.equal(host.view.getUint32(RETURN_LENGTH, true), 48);
+    const file = buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess'] }, code: ()=>[0x90] });
+    const laid = mapImage(file, undefined, { wide: true });
+    const image = { ...laid.image, imageBase: 0x1_40000000, stackReserve: 0x2_00010000 };
+    const source = { headers: file, size: file.length, image,
+        read: (/** @type {number} */ at, /** @type {number} */ size)=>
+            laid.bytes.subarray(at, at + size) };
+    for (const width of /** @type {const} */ ([4, 8]))
+    {
+        const host = fakeHost();
+        const guest = guestOver(host.bytes, width);
+        guest.setBytes = ()=>assert.fail('staged image information');
+        const query = createQueryFunctions({ ...host, guest, pointerSize: width,
+            imageInformation: ()=>source }).NtQueryInformationProcess.handler;
+        const size = width === 4 ? 48 : 64;
+        host.bytes.fill(0xcc, BUFFER, BUFFER + 65);
+        host.bytes.fill(0xcc, RETURN_LENGTH, RETURN_LENGTH + 8);
+        assert.equal(query([-1, 37, BUFFER, size - 1, RETURN_LENGTH]), STATUS.INFO_LENGTH_MISMATCH);
+        assert.equal(query([-1, 37, 0, size, RETURN_LENGTH]), STATUS.ACCESS_VIOLATION);
+        guest.assertRange = (at, length)=>{
+            if (at === RETURN_LENGTH && length === 4)
+            {
+                throw new Error('length unavailable');
+            }
+        };
+        assert.throws(()=>query([-1, 37, BUFFER, size, RETURN_LENGTH]), /length unavailable/);
+        guest.assertRange = undefined;
+        assert.ok(host.bytes.subarray(BUFFER, BUFFER + 65).every(byte=>byte === 0xcc));
+        assert.equal(query([-1, 37, BUFFER, size, RETURN_LENGTH]), STATUS.SUCCESS);
+        const entry = image.imageBase + image.entryPointRva;
+        assert.equal(guest.ptr(BUFFER), width === 4 ? entry >>> 0 : entry);
+        assert.equal(guest.ptr(BUFFER + width * 2), width === 4 ? 0x10000 : image.stackReserve);
+        assert.equal(guest.u32(BUFFER + size - 8), file.length);
+        assert.equal(guest.u8(BUFFER + size), 0xcc);
+        assert.equal(guest.u32(RETURN_LENGTH), size);
+        assert.equal(guest.u8(RETURN_LENGTH + 4), 0xcc);
+    }
     assert.equal(createQueryFunctions(fakeHost()).NtQueryInformationProcess.handler(
         [-1, 37, BUFFER, 48, 0]), STATUS.INVALID_INFO_CLASS, 'no image placed, unknown');
 });
@@ -584,34 +613,46 @@ test('a thread is not opened by id, and says so', ()=>{
     assert.deepEqual(said, ['NtOpenThread']);
 });
 
-test('SystemProcessInformation chains the idle process and each process with its threads', ()=>{
-    // The class the Toolhelp snapshot is built on: a walker follows
-    // NextEntryOffset, reads the id, the parent, the threads and the name.
-    const base = 0x10000;
-    const chain = systemProcessInformation([
-        { id: 0x1000, parent: 0, path: 'C:\\Games\\game.exe', threads: [0x1004, 0x1008] },
-    ], base);
-    const view = new DataView(chain.buffer);
-    const next = view.getUint32(0, true);
-    assert.equal(view.getUint32(0x44, true), 0, 'the idle process first');
-    assert.equal(view.getUint16(0x38, true), 0, 'with no name');
-    assert.equal(view.getUint32(next, true), 0, 'the last entry ends the chain');
-    assert.equal(view.getUint32(next + 0x04, true), 2, 'two threads');
-    assert.equal(view.getUint32(next + 0x44, true), 0x1000, 'UniqueProcessId');
-    assert.equal(view.getUint32(next + 0xb8 + 0x40 + 0x24, true), 0x1008, 'second thread id');
-    assert.equal(view.getUint32(next + 0xb8 + 0x20, true), 0x1000, 'thread owner');
-    const length = view.getUint16(next + 0x38, true);
-    const name = view.getUint32(next + 0x3c, true) - base;
-    assert.equal(String.fromCharCode(...new Uint16Array(chain.buffer.slice(name, name + length))),
-        'game.exe');
-
+test('SystemProcessInformation writes the exact range including idle, names and padding', ()=>{
     const host = fakeHost();
-    const asked = createQueryFunctions({ ...host, processes: ()=>[
-        { id: 0x1000, parent: 0, path: 'C:\\game.exe', threads: [0x1004] }] });
-    assert.equal(asked.NtQuerySystemInformation.handler([5, BUFFER, 8, BUFFER + 0x400]),
-        STATUS.INFO_LENGTH_MISMATCH, 'too small a buffer is told the size');
-    const needed = host.view.getUint32(BUFFER + 0x400, true);
-    assert.ok(needed > 0xb8 * 2);
+    const processes = [{ id: 0x1000, parent: 0, path: 'C:\\Games\\игра.exe',
+        threads: [0x1004, 0x1008] },
+    { id: 0x2010, parent: 0x1000, path: 'child.exe', threads: [] }];
+    const fns = createQueryFunctions({ ...host, processes: ()=>processes });
+    /** @param {number} address @param {number} size */
+    const ask = (address, size)=>fns.NtQuerySystemInformation.handler(
+        [5, address, size, RETURN_LENGTH]);
+    const { view, bytes } = host;
+    bytes.fill(0xa5, BUFFER, TEB_AT);
+    assert.equal(ask(BUFFER, 8), STATUS.INFO_LENGTH_MISMATCH);
+    const needed = view.getUint32(RETURN_LENGTH, true);
+    assert.equal(needed, 0x100 + 0x150 + 0xd0);
+    assert.equal(bytes[BUFFER], 0xa5);
+    assert.equal(ask(0, needed), STATUS.INFO_LENGTH_MISMATCH);
+    assert.equal(ask(BUFFER, needed - 1), STATUS.INFO_LENGTH_MISMATCH);
+    assert.equal(bytes[BUFFER + needed - 1], 0xa5);
+    host.guest.setBytes = ()=>assert.fail('an intermediate process chain was copied');
+    assert.equal(ask(BUFFER, needed), STATUS.SUCCESS);
+    const first = BUFFER + view.getUint32(BUFFER, true);
+    assert.equal(first, BUFFER + 0x100);
+    assert.equal(view.getUint32(BUFFER + 0x44, true), 0);
+    assert.equal(view.getUint32(BUFFER + 0x3c, true), 0);
+    assert.equal(view.getUint32(first + 4, true), 2);
+    assert.equal(view.getUint32(first + 0x44, true), 0x1000);
+    assert.equal(view.getUint32(first + 0xb8 + 0x40 + 0x24, true), 0x1008);
+    assert.equal(view.getUint32(first + 0xb8 + 0x20, true), 0x1000);
+    const name = view.getUint32(first + 0x3c, true);
+    const length = view.getUint16(first + 0x38, true);
+    assert.equal(view.getUint16(first + 0x3a, true), length + 2);
+    assert.equal(String.fromCharCode(...new Uint16Array(bytes.buffer, name, length / 2)),
+        'игра.exe');
+    assert.equal(view.getUint16(name + length, true), 0);
+    const last = first + view.getUint32(first, true);
+    assert.equal(view.getUint32(last, true), 0);
+    assert.equal(view.getUint32(last + 4, true), 0);
+    assert.equal(view.getUint32(last + 0x48, true), 0x1000);
+    assert.equal(bytes[BUFFER + needed - 1], 0);
+    assert.equal(bytes[BUFFER + needed], 0xa5);
 });
 
 test('the system file cache is sized by a well-formed request, and nothing else is set', ()=>{
@@ -702,7 +743,15 @@ test('SystemHandleInformation lists the process\'s kernel objects and tells its 
         { handle: 0x48, type: 'event', object: event, access: null },
         { handle: 0x4c, type: 'file', object: {}, access: 0x120089 },
     ];
-    const fns = createQueryFunctions({ ...host, openHandles: ()=>handles, processId: 0x1234 });
+    host.guest.setBytes = ()=>assert.fail('a second handle table was copied');
+    const fns = createQueryFunctions({ ...host, processId: 0x1234,
+        visitHandles: each=>{
+            for (const { handle, type, object, access } of handles)
+            {
+                each(handle, type, object, access);
+            }
+        },
+    });
     const query = (/** @type {number} */ infoClass, /** @type {number} */ length)=>
         fns.NtQuerySystemInformation.handler([infoClass, BUFFER, length, RETURN_LENGTH]);
     const { view } = host;
@@ -731,7 +780,10 @@ test('SystemHandleInformation lists the process\'s kernel objects and tells its 
     // The extended table: two words, then 28-byte entries.
     assert.equal(query(64, 8), STATUS.INFO_LENGTH_MISMATCH);
     assert.equal(view.getUint32(RETURN_LENGTH, true), 8 + 3 * 28);
+    host.bytes.fill(0xff, BUFFER, BUFFER + 8 + 3 * 28 + 1);
     assert.equal(query(64, 8 + 3 * 28), STATUS.SUCCESS);
+    assert.equal(view.getUint32(BUFFER + 4, true), 0);
+    assert.equal(host.bytes[BUFFER + 8 + 3 * 28], 0xff);
     assert.equal(view.getUint32(BUFFER, true), 3);
     const wide = (/** @type {number} */ index)=>BUFFER + 8 + index * 28;
     assert.equal(view.getUint32(wide(2), true), fileObject,
@@ -740,6 +792,12 @@ test('SystemHandleInformation lists the process\'s kernel objects and tells its 
     assert.equal(view.getUint32(wide(2) + 8, true), 0x4c);
     assert.equal(view.getUint32(wide(2) + 12, true), 0x120089);
     assert.equal(view.getUint16(wide(2) + 18, true), 29);
+    for (let i = 0; i < 3; i++)
+    {
+        assert.equal(view.getUint16(wide(i) + 16, true), 0);
+        assert.equal(view.getUint32(wide(i) + 20, true), 0);
+        assert.equal(view.getUint32(wide(i) + 24, true), 0);
+    }
 });
 
 test('NtQuerySystemInformation refuses a buffer off a ULONG\'s alignment, writing nothing', ()=>{

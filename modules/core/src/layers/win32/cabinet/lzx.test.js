@@ -243,6 +243,35 @@ test('an LZXD match reaches back into the reference before the output', ()=>{
     assert.equal(text(out), 'quick fox!x qu');
 });
 
+test('LZXD borrows only the matched bytes and repeats the masked output', ()=>{
+    const bytes = new Uint8Array(65536);
+    const start = bytes.length - 6;
+    bytes.set(ascii('abcdef'), start);
+    const clear = [{ offset: start + 2, length: 2 }, { offset: 0, length: 7 },
+        { offset: start + 1, length: 2 }, { offset: start + 5, length: 1 }];
+    /** @type {number[]} */
+    const reads = [];
+    const reference = new Proxy(bytes, {
+        get(source, key){
+            if (key === 'length')
+            {
+                return source.length;
+            }
+            const at = Number(key);
+            assert.ok(at >= start, 'no preload of the reference');
+            reads.push(at);
+            return source[at];
+        },
+    });
+    const stream = oneChunk([{ length: 14, offset: 6 }], 14);
+    const out = decodeLzxd(stream, reference, 14, { clear });
+    assert.deepEqual(reads, [start, start + 4]);
+    assert.deepEqual([...out], [97, 0, 0, 0, 101, 0, 97, 0, 0, 0, 101, 0, 97, 0]);
+    assert.equal(out.buffer.byteLength, 14);
+    assert.equal(text(bytes.subarray(start)), 'abcdef');
+    assert.equal(clear[0].offset, start + 2);
+});
+
 test('what a match reaches before the reference reads as zeros', ()=>{
     const out = decodeLzxd(oneChunk([{ length: 12, offset: 10 }], 12), ascii('abc'), 12);
     assert.deepEqual([...out], [0, 0, 0, 0, 0, 0, 0, 0x61, 0x62, 0x63, 0, 0]);

@@ -24,7 +24,7 @@ import { CLOSE_HANDLE, createFileFunctions, withSystemLibraries } from './kernel
 import { createRichEditControls } from './riched/richedit.js';
 import { createRichedLibraries } from './riched/libraries.js';
 import { createLazyLibraries, CLASS_SERVERS } from './lazy-libraries.js';
-import { createSyncFunctions } from './kernel32/sync.js';
+import { WAIT_WITH_INPUT, createSyncFunctions } from './kernel32/sync.js';
 import { createCodeArena } from './kernel32/code-arena.js';
 import { createGuestHeap } from './kernel32/guest-heap.js';
 import { createCriticalSections } from './kernel32/critical.js';
@@ -52,7 +52,9 @@ import { createPdhFunctions, createPowrprofFunctions } from './power/functions.j
 import { createBcryptFunctions, createBcryptPrimitivesFunctions } from './bcrypt/functions.js';
 import { createGdiplusFunctions } from './gdiplus/functions.js';
 import { createNcryptFunctions, createSecur32Functions } from './secur32/functions.js';
-import { createSpawner, createSpawnFunctions, writeThroughProtection } from './kernel32/spawn.js';
+import {
+    createSpawner, createSpawnFunctions, hasChildProcess, writeThroughProtection,
+} from './kernel32/spawn.js';
 import { createAtomFunctions } from './kernel32/atoms.js';
 import { createSeh } from './kernel32/seh.js';
 import { createUnwinder } from './kernel32/unwind.js';
@@ -202,6 +204,8 @@ import { longFloatResults } from './msvcrt/float.js';
 import { createComObject, createComRegistry } from './ole32/objects.js';
 import { registerQuartzClasses } from './quartz/graph.js';
 import { createFilterStore } from './devenum/devenum.js';
+import { processBytes } from '../../system/byte-range.js';
+import { checkedSpan } from '../../system/byte-source.js';
 import { parseGuid } from '../../system/guid.js';
 import { createMfplatFunctions } from './mfplat/functions.js';
 import { createUiaFunctions } from './uiautomationcore/functions.js';
@@ -232,10 +236,9 @@ import { CLSID_MF_READ_WRITE_CLASS_FACTORY, createMfReadWriteFunctions }
     from './mfreadwrite/functions.js';
 import { createPropsysFunctions } from './propsys/functions.js';
 import { SHARED_RESOURCE_HANDLE } from './ntdll/query.js';
-import { paramsOf, wholeAddress } from './common/pointers.js';
+import { paramsOf, recordAnswer, wholeAddress } from './common/pointers.js';
 import { createEventSignals } from './event-signals.js';
 import { safeArrayLayout } from './common/safearray.js';
-import { SECURITY_ATTRIBUTES } from './common/security-attributes.js';
 import { utf16z } from './common/utf16.js';
 import { runTables } from './common/run-tables.js';
 import { fromBase64 } from '../../system/base64.js';
@@ -345,8 +348,6 @@ const VCRUNTIME_EXPORTS = [
     'memmove', 'memset', 'strchr', 'strrchr', 'strstr', 'wcschr', 'wcsrchr', 'wcsstr',
 ];
 
-/** STARTUPINFO's flag for the standard handles it carries, and a handle's inherit flag. */
-const STARTF_USESTDHANDLES = 0x100;
 const HANDLE_FLAG_INHERIT = 0x1;
 /** STARTUPINFOW, which a custom action's program is started with. */
 const STARTUPINFOW = struct([['cb', 'u32'], ['lpReserved', 'ptr'], ['lpDesktop', 'ptr'],
@@ -357,16 +358,6 @@ const STARTUPINFOW = struct([['cb', 'u32'], ['lpReserved', 'ptr'], ['lpDesktop',
 /** PROCESS_INFORMATION, which CreateProcessW answers into. */
 const PROCESS_INFORMATION = struct([['hProcess', 'handle'], ['hThread', 'handle'],
     ['dwProcessId', 'u32'], ['dwThreadId', 'u32']]);
-/** GetStdHandle's numbers for standard input and output. */
-const STD_INPUT_HANDLE = -10;
-const STD_OUTPUT_HANDLE = -11;
-/**
- * What each pipe to a custom action server holds: enough for any message
- * of its calls (a record with its streams) to be written whole, so a write
- * from the host never waits for the reader.
- */
-const SERVER_PIPE_BYTES = 16 * 1024 * 1024;
-
 /** The reason a DllMain is called with when its library is unloaded, or the process ends. */
 const DLL_PROCESS_DETACH = 0;
 
@@ -570,6 +561,7 @@ export function createWin32Module(){
     let current = null;
     /** Takes this process's windows out of the run's when it ends. */
     let leaveWindows = ()=>{};
+    let leaveViews = ()=>{};
     /**
      * Takes this process's handle table out of the run's when it ends: the
      * table reaches the whole machine, which the run would otherwise hold for
@@ -588,6 +580,7 @@ export function createWin32Module(){
      * whole machine, which the run held for as long as it lasted.
      */
     let leaveNetwork = ()=>{};
+    let leaveBytes = ()=>{};
 
     return {
         name: 'win32',
@@ -673,6 +666,12 @@ export function createWin32Module(){
              */
             const guest = createGuest(/** @type {import('./common/guest.js').GuestMemory} */ (
                 /** @type {unknown} */ (memory)), pointerSize);
+            if (config?.run)
+            {
+                const bytes = processBytes(config.run);
+                guest.run = bytes;
+                leaveBytes = ()=>bytes.scope.close();
+            }
             /**
              * Whether a region holds the address: what an exception's dispatch
              * asks before it reads a frame or calls a handler. `find` answers
@@ -883,9 +882,9 @@ export function createWin32Module(){
                 say: text=>config?.onTrace?.(text) }) : null;
             const namedObjects = steamStart ? {
                 ...runObjects,
-                /** @param {string | null} name @param {string} kind */
-                existing(name, kind){
-                    const found = runObjects.existing(name, kind);
+                /** @param {string | null} name @param {string} kind @param {boolean} [probe] */
+                existing(name, kind, probe = false){
+                    const found = runObjects.existing(name, kind, probe);
                     const offered = found === null && name !== null
                         ? steamStart.provide(name, kind) : null;
                     if (offered)
@@ -893,7 +892,7 @@ export function createWin32Module(){
                         // The client's own hold, which keeps the name for the run.
                         runObjects.remember(name, kind, offered, false, ()=>{});
                     }
-                    return offered ?? found;
+                    return offered && probe ? true : offered ?? found;
                 },
             } : runObjects;
             const dpi = createDpiState();
@@ -932,7 +931,9 @@ export function createWin32Module(){
             };
             // What GetCurrentProcessId answers: a child is the process its parent
             // was told of in PROCESS_INFORMATION, not a second copy of the first.
+            let msiAt = config?.msiAt ?? null;
             const processId = (config?.processId ?? 0x1000) >>> 0;
+            leaveViews = ()=>system?.sharedViews?.forget(processId);
             /**
              * NtClose of one of this process's handles, which every close goes
              * through (`files.js`): CloseHandle's, DuplicateHandle's of its
@@ -947,6 +948,7 @@ export function createWin32Module(){
             // This process's handle table, where another process of the run
             // duplicates a handle into it (DuplicateHandle).
             const table = {
+                holds: (/** @type {any} */ object)=>kernel.handles.holds(object),
                 typeOf: (/** @type {number} */ handle)=>kernel.handles.typeOf(handle),
                 resolve: (/** @type {number} */ handle)=>{
                     try
@@ -1003,19 +1005,25 @@ export function createWin32Module(){
             const libraries = lazyLibraries.table;
             const SAFEARRAY = safeArrayLayout(pointerSize);
             /**
-             * A SAFEARRAY of bytes as oleaut32 makes one, holding `bytes`: a
-             * VT_UI1 vector, its data where its pvData points. 0 when none
-             * could be made.
+             * Make a VT_UI1 vector, copying directly between guest ranges for
+             * InitVariantFromBuffer. The filter mapper supplies its own bytes.
              *
-             * @param {Uint8Array} bytes
+             * @param {Uint8Array | number} source @param {number} length
              */
-            const byteVector = bytes=>{
+            const byteVector = (source, length)=>{
                 const array = libraries['OLEAUT32.dll'].SafeArrayCreateVector
-                    .handler([17, 0, bytes.length]) >>> 0;
-                if (array !== 0 && bytes.length > 0)
+                    .handler([17, 0, length]) >>> 0;
+                if (array !== 0 && length > 0)
                 {
-                    guest.setBytes(memory.readPointer(array + SAFEARRAY.DATA, SAFEARRAY.POINTER),
-                        bytes);
+                    const into = memory.readPointer(array + SAFEARRAY.DATA, SAFEARRAY.POINTER);
+                    if (typeof source === 'number')
+                    {
+                        guest.copy(into, source, length);
+                    }
+                    else
+                    {
+                        guest.setBytes(into, source);
+                    }
                 }
                 return array;
             };
@@ -1065,10 +1073,14 @@ export function createWin32Module(){
              *
              * @type {(() => void)[]}
              */
-            const endTasks = [];
+            const endTasks = [leaveBytes];
             const processEnded = ()=>{
                 endTasks.splice(0).forEach(task=>task());
-                for (const { handle } of kernel.handles.list())
+                // Closing can change the table. Keep the numbers as they
+                // were on entry, without retaining every object through exit.
+                const closing = /** @type {number[]} */ ([]);
+                kernel.handles.visit((/** @type {number} */ handle)=>closing.push(handle));
+                for (const handle of closing)
                 {
                     closeHandle(handle, true);
                 }
@@ -1085,8 +1097,8 @@ export function createWin32Module(){
                     imagePath: config?.imagePath ?? '', commandLine: config?.commandLine ?? '',
                     suspended: false, completed: false, exitCode: kernel.processes.STILL_ACTIVE,
                     started: true,
-                    exited: kernel.createEvent({ manualReset: true, signalled: false,
-                        name: `process ${processId}` }) };
+                    exited: kernel.createEvent({ runOwned: true, manualReset: true,
+                        signalled: false, name: `process ${processId}` }) };
                 processDirectory.set(processId, self);
                 endTasks.push(()=>{
                     self.completed = true;
@@ -1295,12 +1307,35 @@ export function createWin32Module(){
                 /** @param {number} handle @param {number} mask @param {number} flags */
                 setFlags: (handle, mask, flags)=>kernel.handles.setFlags(handle, mask, flags),
                 /** @param {number} handle @param {boolean} [ending]  the process's end */
-                close: (handle, ending)=>kernel.handles.close(handle, ending),
+                close: (handle, ending)=>{
+                    const mapping = kernel.handles.typeOf(handle) === 'mapping';
+                    const closed = kernel.handles.close(handle, ending);
+                    if (mapping && (closed.image || (!closed.node && system?.sharedViews))
+                        && !table.holds(closed))
+                    {
+                        for (const other of system?.processTables?.values() ?? [])
+                        {
+                            if (other !== table && other.holds?.(closed))
+                            {
+                                return closed;
+                            }
+                        }
+                        if (closed.image)
+                        {
+                            closed.image.dispose();
+                        }
+                        else
+                        {
+                            system?.sharedViews?.close(closed);
+                        }
+                    }
+                    return closed;
+                },
                 /** @param {number} handle */
                 typeOf: handle=>kernel.handles.typeOf(handle),
                 /** @param {any} object */
                 holds: object=>kernel.handles.holds(object),
-                list: ()=>kernel.handles.list(),
+                visit: kernel.handles.visit,
             };
 
             const threadState = createThreadState(()=>kernel.currentThread(), guest, blocks.teb);
@@ -1338,13 +1373,19 @@ export function createWin32Module(){
             // The constant tables (code pages, string types), one of each for the
             // run, leaving only when their room is wanted: each costs a make.
             const tables = runTables(host.requireApi('cache').space('tables', { idle: 'stay' }));
+            /** @param {string} name */
+            const clientImage = name=>libraryHome(name) !== null
+                ? config?.steam?.clientFiles?.[name] : null;
             const volume = withSystemLibraries(
                 filesOnly,
                 ()=>systemLibraryNames(),
                 { homeOf: libraryHome, programs: systemProgramFiles, wow64: machine64,
-                    imageOf: name=>(libraryHome(name) !== null
-                        ? config?.steam?.clientFiles?.[name] : null)
-                        ?? modules.systemImage?.(name) ?? null });
+                    borrow: name=>clientImage(name) ? null
+                        : modules.borrowSystemImage?.(name) ?? null,
+                    sizeOf: name=>clientImage(name)?.length
+                        ?? modules.systemImageSize?.(name) ?? null,
+                    imageOf: (name, previous)=>clientImage(name)
+                        ?? modules.systemImage?.(name, previous) ?? null });
             /**
              * Another process's open file, as this process's own open of it:
              * the same file on the terms that open agreed, admitted without
@@ -1410,8 +1451,8 @@ export function createWin32Module(){
                 processDirectory.set(pid, { kind: 'process', id: pid, threadId: pid + 1,
                     imagePath: `${STEAM_PATH}\\steam.exe`, commandLine: '', suspended: false,
                     completed: false, exitCode: kernel.processes.STILL_ACTIVE, started: true,
-                    exited: kernel.createEvent({ manualReset: true, signalled: false,
-                        name: `process ${pid}` }) });
+                    exited: kernel.createEvent({ runOwned: true, manualReset: true,
+                        signalled: false, name: `process ${pid}` }) });
                 announceSteamClient(runHive, { pid, account: config.steam });
             }
             // The descriptors programs set on files are the run's, not a
@@ -1441,21 +1482,13 @@ export function createWin32Module(){
             /** @type {{ text: string | null, version: number }} */
             const pasteboard = { text: null, version: 0 };
             const queue = createMessageQueue({
+                onThreadEnd: kernel.onThreadEnd,
                 now: ()=>kernel.clock.virtualTime(),
                 keyState: config?.keyState,
                 currentThread: ()=>kernel.currentThread(),
             });
             /** The desktop's own timer, made the first time it has to wait. @type {any} */
             let desktopClock = null;
-            /**
-             * Each thread's event a MsgWaitForMultipleObjects held by kernel32
-             * waits for beside its handles, set when input comes to the thread,
-             * and the guest memory the handles are put in with it.
-             *
-             * @type {Map<number, { event: any, handle: number, array: number }>}
-             */
-            const inputWakes = new Map();
-
             /**
              * Where a thread's start routine returns to.
              *
@@ -1490,6 +1523,18 @@ export function createWin32Module(){
                 },
                 loaderLock,
             });
+            /** @param {any} [except] */
+            const hasLiveThread = except=>{
+                for (const other of kernel.threads('walk'))
+                {
+                    if (other !== except && other.state !== 'terminated')
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            };
+
             /**
              * A thread ending itself, by ExitThread, by FreeLibraryAndExitThread
              * or by returning: each library is told DLL_THREAD_DETACH on it
@@ -1502,8 +1547,7 @@ export function createWin32Module(){
              *     promise of telling the libraries and then ending it
              */
             const endThread = (thread, code)=>{
-                const others = kernel.threads().some((/** @type {any} */ other)=>
-                    other !== thread && other.state !== 'terminated');
+                const others = hasLiveThread(thread);
                 // Its running fiber's fibre-local values are called back
                 // first, on the thread, as a C runtime frees a thread's data in
                 // that callback (`kernel32/fls.js`), and the block is let go
@@ -1594,8 +1638,7 @@ export function createWin32Module(){
                 // when any thread may be there, a thread that ended itself
                 // gives its stack back whoever is running.
                 kernel.exitThread(thread, code, true);
-                if (exitCode === null && kernel.threads().every(
-                    (/** @type {any} */ other)=>other.state === 'terminated'))
+                if (exitCode === null && !hasLiveThread())
                 {
                     exitCode = code;
                     processEnded();
@@ -1690,28 +1733,45 @@ export function createWin32Module(){
              * the handle's flags: an open file or a pipe end held for it until
              * it claims them, a synchronisation object, process or thread as
              * it is. Nothing of any other kind.
-             *
-             * @param {{ handle: number, type: string, object: any, flags: number }} entry
-             * @returns {{ handle: number, type: string, object: any, flags: number }[]}
+             * @typedef {{ handle: number, type: string, object: any, flags: number }} Inherited
              */
-            const handedOn = ({ handle, type, object, flags })=>
-                (type === 'file' ? [inheritedFile(handle)]
-                    : type === 'pipe' ? pipes.inherited([handle])
-                        : INHERITED_KINDS.has(type) ? [{ handle, type, object }] : [])
-                    .map(one=>Object.assign(one, { flags }));
             /**
-             * This process's inheritable handles, as its table marks them, or
-             * of those the ones a handle list names: a child on this thread
-             * holds the same objects under the same numbers, as Windows' child
-             * holds them (an NGen worker signals the event its parent named on
-             * its command line).
-             *
-             * @param {number[] | null} only
+             * @param {Inherited[]} result @param {number} handle @param {string} type
+             * @param {any} object @param {number} flags
              */
-            const inheritedObjects = only=>kernel.handles.list().filter(
-                (/** @type {{ handle: number, flags: number }} */ { handle, flags })=>
-                    (flags & HANDLE_FLAG_INHERIT) !== 0 && (only === null || only.includes(handle)))
-                .flatMap(handedOn);
+            const handOn = (result, handle, type, object, flags)=>{
+                if (type === 'file' || type === 'pipe')
+                {
+                    const one = type === 'file' ? inheritedFile(handle)
+                        : pipes.inheritedEnd(handle);
+                    if (one)
+                    {
+                        one.flags = flags;
+                        result.push(/** @type {Inherited} */ (one));
+                    }
+                }
+                else if (INHERITED_KINDS.has(type))
+                {
+                    result.push({ handle, type, object, flags });
+                }
+            };
+            /** @param {number[] | null} only */
+            const inheritedObjects = only=>{
+                const result = /** @type {Inherited[]} */ ([]);
+                /**
+                 * @param {number} handle @param {string} type @param {any} object
+                 * @param {number | null} access @param {number} flags
+                 */
+                const take = (handle, type, object, access, flags)=>{
+                    if ((flags & HANDLE_FLAG_INHERIT) !== 0
+                        && (only === null || only.includes(handle)))
+                    {
+                        handOn(result, handle, type, object, flags);
+                    }
+                };
+                kernel.handles.visit(take);
+                return result;
+            };
             /**
              * An open file a child inherits: Windows duplicates the handle into
              * the child at CreateProcess, so a parent that closes its own at
@@ -1744,6 +1804,7 @@ export function createWin32Module(){
                 return entry;
             };
             const pipes = createNamedPipes({
+                run: config?.run,
                 guest,
                 pointerSize,
                 kernel,
@@ -1900,7 +1961,7 @@ export function createWin32Module(){
                 // handle is the program's mistake, as for the ports' events.
                 events: {
                     create: ()=>kernel.handles.open('event',
-                        kernel.createEvent({ manualReset: true, signalled: false })),
+                        kernel.createEvent({ handleOwned: true, manualReset: true })),
                     /** @param {number} handle */
                     set: handle=>{
                         eventSignals.set(handle);
@@ -1926,7 +1987,7 @@ export function createWin32Module(){
                     publish: (object, iid)=>bridge.publishInterface(object, iid),
                     allocateString: text=>lent(utf16z(text),
                         at=>libraries['OLEAUT32.dll'].SysAllocString.handler([at])),
-                    allocateBytes: byteVector,
+                    allocateBytes: bytes=>byteVector(bytes, bytes.length),
                     createInstance: (clsid, iid,
                         out)=>lent(/** @type {Uint8Array} */ (parseGuid(clsid)), at=>
                         libraries['ole32.dll'].CoCreateInstance.handler([at, 0, 1, iid, out])),
@@ -2027,6 +2088,8 @@ export function createWin32Module(){
                             return {
                                 size: entry.size,
                                 read: async(offset, length)=>volume.read(node, offset, length),
+                                readInto: (offset, length, put)=>
+                                    volume.readInto(node, offset, length, put),
                                 close: ()=>volume.close(node),
                             };
                         },
@@ -2209,7 +2272,7 @@ export function createWin32Module(){
                 allocateAt: (address, bytes, options)=>
                     allocator.allocateAt(address, bytes, options),
                 /** @param {number} address @param {number} bytes */
-                resize: (address, bytes)=>allocator.resize(address, bytes),
+                resize: (address, bytes, trim = false)=>allocator.resize(address, bytes, trim),
                 // What is left of it. A program sizes its own caches from this
                 // through GlobalMemoryStatus, so anything that takes from the arena
                 // and does not give back changes how the program behaves.
@@ -2299,9 +2362,9 @@ export function createWin32Module(){
             // Without one this is a machine with a network card and no cable: every
             // call behaves, and nothing reaches anywhere.
             const network = config?.network ?? createLoopbackAdapter();
-            leaveNetwork = ()=>network.detach?.();
             const sockets = createSocketRegistry({
                 adapter: network,
+                run: guest.run,
                 numbers: {
                     open: (/** @type {any} */ socket)=>kernel.handles.open('socket', socket),
                     // Unless the program closed the number itself (CloseHandle).
@@ -2318,6 +2381,16 @@ export function createWin32Module(){
                     },
                 },
             });
+            leaveNetwork = ()=>{
+                try
+                {
+                    sockets.dispose();
+                }
+                finally
+                {
+                    network.detach?.();
+                }
+            };
             /**
              * Sets a kernel event by its handle, for WSAEventSelect and an ICMP
              * echo's: a stale or mistyped handle is the program's mistake, not
@@ -2885,9 +2958,23 @@ export function createWin32Module(){
                         /** @param {number[]} args */
                         handler: ([hwnd, message, wParam, lParam])=>{
                             const own = apartmentProcedures.get(hwnd >>> 0);
-                            return own && (message >>> 0) === 0x0400
-                                ? own(message >>> 0)
-                                : user32.DefWindowProcA.handler([hwnd, message, wParam, lParam]);
+                            if (own && message === 0x0400)
+                            {
+                                return own(message);
+                            }
+                            if (own && message === 0x0082) // WM_NCDESTROY
+                            {
+                                // Detach first. A cancellation callback may open
+                                // another apartment window while this one closes.
+                                apartmentProcedures.delete(hwnd >>> 0);
+                                const done = own(message);
+                                if (typeof done !== 'number')
+                                {
+                                    return done.then(()=>user32.DefWindowProcA.handler(
+                                        [hwnd, message, wParam, lParam]));
+                                }
+                            }
+                            return user32.DefWindowProcA.handler([hwnd, message, wParam, lParam]);
                         },
                     });
                     // WNDCLASSA as RegisterClassA reads it at the process's width,
@@ -2997,7 +3084,9 @@ export function createWin32Module(){
                     },
                     // FILE_MAP_WRITE | FILE_MAP_READ: the bitmap's lock writes into it.
                     mapSection: (section, offset, bytes)=>libraries['KERNEL32.dll'].MapViewOfFile
-                        .handler([section, 0x2 | 0x4, 0, offset, bytes]) >>> 0,
+                        .handler([section, 0x2 | 0x4, 0, offset, bytes]),
+                    unmapSection: address=>libraries['KERNEL32.dll'].UnmapViewOfFile
+                        .handler([address]),
                     divergence: config?.divergence,
                 };
                 return { ...codecsHost, ...gdiPixels(codecsHost, {
@@ -3594,10 +3683,9 @@ export function createWin32Module(){
                 imagePath: ()=>modules.imagePath(),
                 moduleResource: (base, type, id)=>{
                     const entry = modules.findResource?.(base, type, id) ?? null;
-                    // A copy: callers keep a resource across the guest's running,
-                    // and a view of guest pages is good only until it runs.
-                    return entry ? guest.snapshot((modules.moduleBase?.(base) ?? base) + entry.rva,
-                        entry.size) : null;
+                    // The activation context parses the XML before its first await.
+                    return entry ? checkedSpan(guest,
+                        (modules.moduleBase?.(base) ?? base) + entry.rva, entry.size) : null;
                 },
                 moduleAt: address=>modules.containing?.(address)?.base ?? null,
                 modulePath,
@@ -3616,65 +3704,15 @@ export function createWin32Module(){
                 ()=>libraries['KERNEL32.dll'][name].handler(args))) >>> 0;
 
             /**
-             * Two pipe ends, read and written from the host on a thread's behalf:
-             * a read waits for what comes without parking the thread (`readFor`),
-             * and a write fits what the pipe was made to hold (`SERVER_PIPE_BYTES`),
-             * so neither parks a thread already waiting for its handler.
-             *
-             * @param {unknown} thread @param {number} input @param {number} output
-             * @returns {import('./msi/remote.js').PipeIo}
-             */
-            const pipeIo = (thread, input, output)=>({
-                write: async bytes=>{
-                    const at = heap.allocate(bytes.length + 4);
-                    try
-                    {
-                        guest.setBytes(at + 4, bytes);
-                        return await callAs(thread, 'WriteFile',
-                            [output, at + 4, bytes.length, at, 0]) !== 0
-                            && memory.readU32(at) === bytes.length;
-                    }
-                    finally
-                    {
-                        heap.free(at);
-                    }
-                },
-                read: async most=>{
-                    const at = heap.allocate(most + 4);
-                    try
-                    {
-                        // A copy: the block is given back before the bytes are used.
-                        const done = await bridge.answering(thread, ()=>pipes.readFor(input,
-                            at + 4, most, at));
-                        const count = memory.readU32(at);
-                        return done !== 0 && count > 0 ? guest.snapshot(at + 4, count) : null;
-                    }
-                    finally
-                    {
-                        heap.free(at);
-                    }
-                },
-                close: async()=>{
-                    await callAs(thread, 'CloseHandle', [input]);
-                    await callAs(thread, 'CloseHandle', [output]);
-                },
-            });
-
-            /**
              * A program started by CreateProcessW on a thread's behalf, as
              * Windows Installer starts a custom action's: `settle` waits for
              * it and answers its exit code, `leave` lets it run on; either
-             * gives the handles back. Null when it could not start. With
-             * `stdio`, its standard input and output are a pipe each, whose
-             * other ends `channel` reads and writes, as a custom action
-             * server is started.
+             * gives the handles back. Null when it could not start.
              *
              * @param {string} commandLine @param {string | null} directory
-             * @param {unknown} thread @param {{ stdio?: boolean }} [options]
-             * @returns {Promise<{ settle: () => Promise<number>, leave: () => Promise<number>,
-             *     channel: import('./msi/remote.js').PipeIo | null } | null>}
+             * @param {unknown} thread
              */
-            const startProgram = async(commandLine, directory, thread, { stdio = false } = {})=>{
+            const startProgram = async(commandLine, directory, thread)=>{
                 /** @param {string} name @param {number[]} args */
                 const call = (name, args)=>callAs(thread, name, args);
                 /** @param {string} text */
@@ -3691,30 +3729,11 @@ export function createWin32Module(){
                 guest.fill(startup, 0, S.SIZE + P.SIZE);
                 guest.set32(startup + S.cb, S.SIZE);
                 const information = startup + S.SIZE;
-                /** @type {number[]} */
-                let theirs = [];
-                /** @type {import('./msi/remote.js').PipeIo | null} */
-                let channel = null;
                 try
                 {
-                    if (stdio)
-                    {
-                        const ends = await serverPipes(call);
-                        if (!ends)
-                        {
-                            return null;
-                        }
-                        theirs = [ends.childInput, ends.childOutput];
-                        channel = pipeIo(thread, ends.input, ends.output);
-                        guest.set32(startup + S.dwFlags, STARTF_USESTDHANDLES);
-                        guest.setIptr(startup + S.hStdInput, ends.childInput);
-                        guest.setIptr(startup + S.hStdOutput, ends.childOutput);
-                        guest.setIptr(startup + S.hStdError, ends.childOutput);
-                    }
-                    if (!await call('CreateProcessW', [0, line, 0, 0, stdio ? 1 : 0, 0, 0, folder,
+                    if (!await call('CreateProcessW', [0, line, 0, 0, 0, 0, 0, folder,
                         startup, information]))
                     {
-                        await channel?.close();
                         return null;
                     }
                     const process = memory.readU32(information + P.hProcess);
@@ -3752,66 +3771,16 @@ export function createWin32Module(){
                             await close();
                             return 0;
                         },
-                        channel,
                     };
                 }
                 finally
                 {
-                    // The child holds its own ends now, or never will.
-                    for (const end of theirs)
-                    {
-                        await call('CloseHandle', [end]);
-                    }
                     heap.free(startup);
                     heap.free(line);
                     if (folder)
                     {
                         heap.free(folder);
                     }
-                }
-            };
-
-            /**
-             * The two pipes a custom action server talks through: its input,
-             * which this process writes, and its output, which it reads. The
-             * child's ends are inheritable, this process's are not.
-             *
-             * @param {(name: string, args: number[]) => Promise<number>} call
-             * @returns {Promise<{ input: number, output: number, childInput: number,
-             *     childOutput: number } | null>}
-             */
-            const serverPipes = async call=>{
-                // SECURITY_ATTRIBUTES with bInheritHandle set, and the two ends' slots.
-                const A = SECURITY_ATTRIBUTES.at(pointerSize);
-                const block = heap.allocate(24 + 16);
-                guest.fill(block, 0, 40);
-                guest.set32(block + A.nLength, A.SIZE);
-                guest.set32(block + A.bInheritHandle, 1);
-                try
-                {
-                    if (!await call('CreatePipe', [block + 24, block + 32, block,
-                        SERVER_PIPE_BYTES]))
-                    {
-                        return null;
-                    }
-                    const childInput = memory.readU32(block + 24);
-                    const output = memory.readU32(block + 32);
-                    if (!await call('CreatePipe', [block + 24, block + 32, block,
-                        SERVER_PIPE_BYTES]))
-                    {
-                        await call('CloseHandle', [childInput]);
-                        await call('CloseHandle', [output]);
-                        return null;
-                    }
-                    const input = memory.readU32(block + 24);
-                    const childOutput = memory.readU32(block + 32);
-                    await call('SetHandleInformation', [output, HANDLE_FLAG_INHERIT, 0]);
-                    await call('SetHandleInformation', [input, HANDLE_FLAG_INHERIT, 0]);
-                    return { input, output, childInput, childOutput };
-                }
-                finally
-                {
-                    heap.free(block);
                 }
             };
 
@@ -4026,10 +3995,9 @@ export function createWin32Module(){
                         /** @param {number} address @param {number} length */
                         watchWrites: (address, length)=>
                             memory.watchWrites(address, length) ?? null,
-                        systemCounts: ()=>({
-                            processes: Math.max(1, kernel.processes.all().length),
-                            threads: Math.max(1, kernel.threads().length),
-                        }),
+                        processCount: ()=>kernel.processes.count(),
+                        threadCount: ()=>kernel.threadCount(),
+                        assertWrite: (address, length)=>memory.assert(address, length, 'write'),
                     }),
                     ...createProcessFunctions({
                         guest,
@@ -4092,18 +4060,23 @@ export function createWin32Module(){
                         readyWord: (/** @type {number} */ address)=>kernel.mirrorReady(address),
                         yieldTurn: ()=>{
                             const self = kernel.currentThread();
-                            const mine = self?.priority ?? 0;
-                            const other = kernel.threads().some((/** @type {any} */ thread)=>
-                                thread !== self && thread.state === 'ready'
-                                && !thread.awaitingHost && (thread.priority ?? 0) >= mine);
-                            if (!other || !self)
+                            if (!self)
                             {
                                 return false;
                             }
-                            kernel.block(self, 'Sleep', {
-                                deadline: kernel.clock.virtualTime() + SLEEP_ZERO_ASIDE_MS,
-                                result: 0 });
-                            return true;
+                            const mine = self.priority ?? 0;
+                            for (const thread of kernel.threads('walk'))
+                            {
+                                if (thread !== self && thread.state === 'ready'
+                                    && !thread.awaitingHost && (thread.priority ?? 0) >= mine)
+                                {
+                                    kernel.block(self, 'Sleep', {
+                                        deadline: kernel.clock.virtualTime() + SLEEP_ZERO_ASIDE_MS,
+                                        result: 0 });
+                                    return true;
+                                }
+                            }
+                            return false;
                         },
                         // Where the running thread keeps its TLS slots: TlsSlots in
                         // its own block, where the guest reaches them through FS.
@@ -4111,7 +4084,7 @@ export function createWin32Module(){
                             const teb = kernel.currentThread()?.tebAddress ?? 0;
                             return teb === 0 ? 0 : teb + blocks.teb.TLS_SLOTS;
                         },
-                        allThreads: ()=>kernel.threads(),
+                        allThreads: ()=>kernel.threads('walk'),
                         /** @param {number} bytes */
                         allocate: bytes=>heap.allocate(bytes),
                         /** @param {number} bytes */
@@ -4180,6 +4153,7 @@ export function createWin32Module(){
                         },
                     }),
                     ...conversionsInGuest(createLocaleFunctions({
+                        onThreadEnd: kernel.onThreadEnd,
                         guest,
                         stringLength, tables,
                         setLastError: setError,
@@ -4197,12 +4171,11 @@ export function createWin32Module(){
                         guest,
                         setLastError: setError,
                         /** @param {number} instance @param {any} type @param {any} name */
-                        findResource: (instance, type, name, language = null)=>
-                            modules.findResource?.(instance, type, name, language) ?? null,
-                        /** @param {number} instance */
-                        listResources: instance=>modules.listResources?.(instance) ?? [],
-                        /** @param {number} instance */
-                        moduleBase: instance=>modules.moduleBase?.(instance) ?? 0,
+                        resourceHandle: (instance, type, name, language = null)=>
+                            modules.resourceHandle?.(instance, type, name, language) ?? 0,
+                        resourceValue: (instance, handle, size)=>
+                            modules.resourceValue?.(instance, handle, size) ?? null,
+                        visitResources: (instance, each)=>modules.visitResources?.(instance, each),
                         /**
                          * @param {number} entry @param {number[]} args @param {any} [thread]
                          */
@@ -4232,13 +4205,12 @@ export function createWin32Module(){
                         divergence: config?.divergence,
                     }),
                     ...createMappingFunctions({
-                        guest,
+                        guest, run: config?.run,
                         // A child's views, unmapped where the child runs.
                         processTarget,
                         askChild,
                         pointerSize,
                         machine64,
-                        pipes,
                         divergence: config?.divergence,
                         setLastError: setError,
                         namedObjects,
@@ -4248,10 +4220,10 @@ export function createWin32Module(){
                             memory.watchWrites(address, length) ?? null,
                         handleAccess: (/** @type {number} */ handle)=>
                             kernel.handles.access(handle),
-                        // Views of one page-file section agree at the edges of
-                        // a turn, across the processes on this thread.
+                        // Share whole frames where the machine supplies them.
                         sharedViews: system?.sharedViews
-                            ? { shared: system.sharedViews, process: processId } : undefined,
+                            ? { shared: system.sharedViews, process: processId,
+                                share: memory.shareFrames, take: memory.takeFrames } : undefined,
                         metrics: mappings,
                         /** @param {number} ms @param {() => void} tick */
                         every: (ms, tick)=>{
@@ -4297,7 +4269,7 @@ export function createWin32Module(){
                             /** @param {any} node @param {number} offset @param {Uint8Array} bytes */
                             write: (node, offset, bytes)=>volume.write(node, offset, bytes),
                             /** @param {any} node */
-                            size: node=>volume.standInImage?.(node)?.length
+                            size: node=>volume.standInSize?.(node)
                                 ?? filesystem.size(node),
                             /** @param {any} node */
                             retain: node=>volume.retain(node),
@@ -4447,11 +4419,19 @@ export function createWin32Module(){
                             .GetStdHandle.handler([which]),
                         // The open files and pipe ends among these, inheritable or
                         // not, each with its flags: duplicates a console child takes.
-                        duplicates: asked=>asked.flatMap(handle=>{
-                            const type = kernel.handles.typeOf(handle);
-                            return type === 'file' || type === 'pipe' ? handedOn({ handle, type,
-                                object: null, flags: kernel.handles.flags(handle) ?? 0 }) : [];
-                        }),
+                        duplicates: asked=>{
+                            const result = /** @type {Inherited[]} */ ([]);
+                            for (const handle of asked)
+                            {
+                                const type = kernel.handles.typeOf(handle);
+                                if (type === 'file' || type === 'pipe')
+                                {
+                                    handOn(result, handle, type, null,
+                                        kernel.handles.flags(handle) ?? 0);
+                                }
+                            }
+                            return result;
+                        },
                         kernel,
                         processId,
                         setLastError: setError,
@@ -4463,8 +4443,8 @@ export function createWin32Module(){
                         jobsListed: listed=>jobEvents?.listed(listed) ?? null,
                         spawner,
                         pointerSize,
-                        patchMemory: (address, bytes)=>
-                            writeThroughProtection(/** @type {any} */ (memory), address, bytes),
+                        patchMemory: (address, source, length)=>writeThroughProtection(
+                            /** @type {any} */ (memory), address, source, length, guest.copy),
                         // The pages as VirtualQuery answers them (heap.js), read
                         // when asked: kernel32's table is still being built.
                         pageState: address=>/** @type {any} */ (libraries['KERNEL32.dll'])[
@@ -4621,6 +4601,7 @@ export function createWin32Module(){
                     // the frame an unwind reaches (`kernel32/seh64.js`).
                     ...seh64 ? seh64.crt : {},
                     ...createMsvcrtFunctions({
+                        exceptionCell: config?.exceptionCell,
                         guest,
                         pointerSize,
                         setLastError: setError,
@@ -4799,7 +4780,7 @@ export function createWin32Module(){
                     processId: ()=>processId,
                     // NotifyAddrChange's handle, which a program may wait on.
                     openEvent: (/** @type {string} */ name)=>kernel.handles.open('event',
-                        kernel.createEvent({ manualReset: true, signalled: false, name })),
+                        kernel.createEvent({ handleOwned: true, manualReset: true, name })),
                 }),
                 // TransmitFile is wsock32's and mswsock's, never ws2_32's.
                 'WS2_32.dll': ()=>Object.fromEntries(Object.entries(winsock.sockets)
@@ -5605,13 +5586,45 @@ export function createWin32Module(){
                         return started === null ? null : { settle: started.settle };
                     },
                     // A library of the other width runs in a custom action
-                    // server, talked to through its standard input and output.
+                    // server with a link to this installation.
                     bits: pointerSize === 8 ? 64 : 32,
-                    startServer: async(commandLine, thread)=>{
-                        const started = await startProgram(commandLine, null, thread,
-                            { stdio: true });
-                        return started?.channel ? { channel: started.channel,
-                            settle: started.settle } : null;
+                    run: config?.run,
+                    startServer: (commandLine, at)=>{
+                        const made = spawner.launch('', commandLine, 0, '', {
+                            msiAt: at, parentId: processId,
+                            environment: /** @type {any} */ (
+                                libraries['KERNEL32.dll'])?.[ENVIRONMENT_NOW]?.() ?? {},
+                        });
+                        if (!made)
+                        {
+                            return null;
+                        }
+                        const close = ()=>{
+                            kernel.handles.close(made.handle);
+                            kernel.handles.close(made.threadHandle);
+                        };
+                        if (made.refused)
+                        {
+                            close();
+                            kernel.processes.finish(made, 0);
+                            return null;
+                        }
+                        return { settle: async()=>{
+                            try
+                            {
+                                const ended = kernel.whenSignalled(made.exited);
+                                if (ended === null)
+                                {
+                                    throw new Error('MSI server has no exit event');
+                                }
+                                await ended;
+                                return made.exitCode >>> 0;
+                            }
+                            finally
+                            {
+                                close();
+                            }
+                        } };
                     },
                     divergence: config?.divergence,
                     // The installer's own log, where a failed installation says why.
@@ -5694,8 +5707,7 @@ export function createWin32Module(){
                         resource: (module, name, type)=>{
                             const entry = modules.findResource?.(module, type, name) ?? null;
                             const base = modules.moduleBase?.(module) ?? 0;
-                            // A copy: as moduleResource's, kept across the guest's running.
-                            return entry ? guest.snapshot(base + entry.rva, entry.size) : null;
+                            return entry ? { address: base + entry.rva, size: entry.size } : null;
                         },
                     };
                     const d3dx9 = createD3dxFunctions(d3dxHost);
@@ -5750,7 +5762,7 @@ export function createWin32Module(){
                             heap.free(at);
                         }
                     },
-                    byteArray: byteVector,
+                    byteArrayFrom: byteVector,
                     fileTimeToDate: async fileTime=>{
                         const scratch = heap.allocate(16 + 8);
                         try
@@ -5941,6 +5953,7 @@ export function createWin32Module(){
                 }),
 
                 'USER32.dll': ()=>({ ...createWindowFunctions({
+                    onThreadEnd: kernel.onThreadEnd,
                     guest,
                     canWrite,
                     processId,
@@ -6018,7 +6031,7 @@ export function createWin32Module(){
                             const { high } = /** @type {{ high?: number }} */ (answer);
                             if (high !== undefined && high !== ((value | 0) < 0 ? 0xffffffff : 0))
                             {
-                                wide.r = BigInt(high) << 32n | BigInt(value >>> 0);
+                                recordAnswer(wide, BigInt(high) << 32n | BigInt(value >>> 0));
                             }
                             return value;
                         });
@@ -6028,12 +6041,20 @@ export function createWin32Module(){
                     answering: (thread, fn)=>bridge.answering(thread, fn),
                     divergence: config?.divergence,
                     /** @param {number} id */
-                    threadExists: id=>kernel.threads().some(
-                        (/** @type {{ id: number }} */ thread)=>(thread.id >>> 0) === id),
+                    threadExists: id=>{
+                        for (const thread of kernel.threads('walk'))
+                        {
+                            if ((thread.id >>> 0) === id
+                                && thread.state !== kernel.ThreadState.TERMINATED)
+                            {
+                                return true;
+                            }
+                        }
+                        return false;
+                    },
                     // The processes OpenProcess finds, for AllowSetForegroundWindow.
                     /** @param {number} id */
-                    processExists: id=>kernel.processes.all().some(
-                        (/** @type {any} */ made)=>made.id === id),
+                    processExists: id=>hasChildProcess(kernel, id),
                     setLastError: setError,
                     park: ()=>bridge.park(),
                     idle,
@@ -6043,44 +6064,18 @@ export function createWin32Module(){
                     waitForObjects: args=>
                         libraries['KERNEL32.dll'].WaitForMultipleObjects.handler(args),
                     /**
-                     * A wait on handles kernel32 holds -- a process, a mutex --
-                     * that input to the thread ends as well: its own event is
-                     * waited for beside them, at index `count`, which is what
-                     * MsgWaitForMultipleObjects answers input with, and
-                     * `inputArrived` sets it.
-                     *
-                     * @param {number[]} args  count, the handles, the timeout
-                     * @param {number} thread
+                     * The thread's input joins the caller's handles as the last object.
+                     * @param {number[]} args @param {number} thread @param {{ event?: any }} slot
                      */
-                    waitForObjectsOrInput: ([count, array, timeout], thread)=>{
-                        let held = inputWakes.get(thread);
-                        if (!held)
-                        {
-                            const event = kernel.createEvent({ manualReset: false,
-                                signalled: false, name: `input ${thread}` });
-                            const MAXIMUM_WAIT_OBJECTS = 64;
-                            held = { event, handle: kernel.handles.open('event', event),
-                                array: heap.allocate((MAXIMUM_WAIT_OBJECTS + 1) * pointerSize) };
-                            inputWakes.set(thread, held);
-                        }
-                        // What came before was looked at by the caller just now.
-                        kernel.resetEvent(held.event);
-                        // The caller's handles, a pointer's width each, and the event after them.
-                        guest.copy(held.array, array, count * pointerSize);
-                        guest.setIptr(held.array + count * pointerSize, held.handle);
-                        return libraries['KERNEL32.dll'].WaitForMultipleObjects.handler(
-                            [count + 1, held.array, 0, timeout]);
+                    waitForObjectsOrInput: (args, thread, slot)=>{
+                        const event = slot.event ??= kernel.createEvent({ runOwned: true,
+                            manualReset: false, name: `input ${thread}` });
+                        kernel.resetEvent(event);
+                        return /** @type {any} */ (libraries['KERNEL32.dll'])[WAIT_WITH_INPUT](
+                            args, event);
                     },
-                    /** @param {number | null} thread  null for every thread */
-                    inputArrived: thread=>{
-                        for (const [waiting, held] of inputWakes)
-                        {
-                            if (thread === null || waiting === thread)
-                            {
-                                kernel.setEvent(held.event);
-                            }
-                        }
-                    },
+                    /** @param {number} thread @param {any} event */
+                    inputArrived: (thread, event)=>kernel.setEvent(event),
                     now: ()=>kernel.clock.virtualTime(),
                     created: config?.created ?? (()=>{}),
                     /** @param {number} instance @param {number} id */
@@ -6339,6 +6334,7 @@ export function createWin32Module(){
                         allocate: bytes=>heap.allocate(bytes),
                     }),
                     ...createEventLogFunctions({
+                        onThreadEnd: kernel.onThreadEnd,
                         guest,
                         setLastError: setError,
                         handles,
@@ -6539,6 +6535,7 @@ export function createWin32Module(){
                     com: comHost,
                     // What a thread waiting on a call into another apartment
                     // runs meanwhile: what other threads sent it, and its paints.
+                    whenModal: queue.whenModal,
                     modalPump: (/** @type {unknown} */ thread)=>bridge.answering(thread,
                         ()=>windowService.modalPump?.(thread) ?? 0),
                     apartmentWindow: {
@@ -6746,14 +6743,17 @@ export function createWin32Module(){
                 guest,
                 /** @param {string} layer */
                 need: layer=>config?.onLayerNeeded?.(layer),
-                // msiexec -Embedding: the installation that started it talks
-                // through its standard input and output.
+                // Only the server started by the installation can join its link once.
                 serveCustomActions: async thread=>{
-                    const input = await callAs(thread, 'GetStdHandle', [STD_INPUT_HANDLE]);
-                    const output = await callAs(thread, 'GetStdHandle', [STD_OUTPUT_HANDLE]);
+                    const at = msiAt;
+                    msiAt = null;
+                    if (at === null)
+                    {
+                        return 1;
+                    }
                     const msi = /** @type {ReturnType<typeof createMsiFunctions>} */ (
                         libraries['MSI.dll']);
-                    return msi[SERVE_CUSTOM_ACTIONS](pipeIo(thread, input, output), thread);
+                    return msi[SERVE_CUSTOM_ACTIONS](at, thread);
                 },
                 divergence: config?.divergence,
             }));
@@ -7087,7 +7087,7 @@ export function createWin32Module(){
                 handleType: (/** @type {number} */ handle)=>kernel.handles.typeOf(handle),
                 handleAccess: (/** @type {number} */ handle)=>kernel.handles.access(handle),
                 handleFlags: (/** @type {number} */ handle)=>kernel.handles.flags(handle),
-                openHandles: ()=>kernel.handles.list(),
+                visitHandles: kernel.handles.visit,
                 processId,
                 processorName: config?.processorName,
                 // The name the run's namespace keeps for the object a handle opens.
@@ -7239,7 +7239,8 @@ export function createWin32Module(){
                  */
                 events: ()=>({
                     /** @param {{ manualReset: boolean, signalled: boolean }} options */
-                    create: options=>kernel.handles.open('event', kernel.createEvent(options)),
+                    create: ({ manualReset, signalled })=>kernel.handles.open('event',
+                        kernel.createEvent({ handleOwned: true, manualReset, signalled })),
                     /** @param {number} handle */
                     set: handle=>{
                         // A stale handle is the program's mistake.
@@ -7525,8 +7526,10 @@ export function createWin32Module(){
                  *        Milliseconds of the running film's sound handed over and
                  *        not played yet, which is what holds the picture back to
                  *        it. Only whoever plays it knows.
+                 * @param {import('./quartz/clip.js').FilmAudio} [play]
                  */
-                videoTick: (nowMs, soundOwedMs)=>quartz.tick(nowMs, soundOwedMs ?? null),
+                videoTick: (nowMs, soundOwedMs, play)=>
+                    quartz.tick(nowMs, soundOwedMs ?? null, play),
 
                 /** The registry, whose contents outlive the process (§9). */
                 registry: ()=>runHive,
@@ -7592,11 +7595,13 @@ export function createWin32Module(){
                  * allocators hand out the same address.
                  */
                 heap: ()=>heap,
+                /** Synchronous parsers can use a contiguous file in place. */
+                withFile: withVolumeFile,
                 /**
                  * `use` on a file of the volume read into a block of that heap,
                  * held until what `use` answers settles (`vfs.js` withHeldFile):
                  * how a layer above reads a file a system library reads into the
-                 * process, as DirectMusic's loader reads a segment or a wave.
+                 * process, where its reader must await another call.
                  *
                  * @template T
                  * @param {string} path @param {(bytes: Uint8Array) => T | Promise<T>} use
@@ -7632,7 +7637,7 @@ export function createWin32Module(){
                  */
                 setLastError: code=>setError(code),
                 /** Views of files: how many were mapped, waited for their bytes, or failed. */
-                mappings: ()=>mappings,
+                mappings: ()=>({ ...mappings, shared: system?.sharedViews?.diagnostics() }),
                 /**
                  * The last files CreateFile and NtCreateFile would not open, each
                  * with the error and what was asked: a program that goes silent or
@@ -7987,15 +7992,25 @@ export function createWin32Module(){
         },
 
         async dispose(){
+            leaveViews();
+            leaveViews = ()=>{};
             leaveWindows();
             leaveWindows = ()=>{};
             leaveTable();
             leaveTable = ()=>{};
             leaveNames();
             leaveNames = ()=>{};
-            leaveNetwork();
-            leaveNetwork = ()=>{};
-            current = null;
+            try
+            {
+                leaveNetwork();
+            }
+            finally
+            {
+                leaveNetwork = ()=>{};
+                leaveBytes();
+                leaveBytes = ()=>{};
+                current = null;
+            }
         },
     };
 }

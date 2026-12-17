@@ -77,65 +77,183 @@ const isHigh = unit=>unit >= 0xd800 && unit <= 0xdbff;
 const isLow = unit=>unit >= 0xdc00 && unit <= 0xdfff;
 
 /**
- * The program's UTF-16 as the file keeps it, each LF preceded by CR, and for
- * each unit the length of the bytes up to and including it -- what a short
- * write is counted back in. A pair of surrogates is one character and ends
- * where its second unit does; a surrogate alone is U+FFFD in UTF-8, and a
- * character past Latin-1 is '?' a byte to a character.
- *
- * @param {number[]} units @param {Encoding} encoding
+ * One character translated to the file encoding. Two bytes of input can
+ * require four bytes of output (a UTF-16 LF becomes CR LF).
+ * @param {Uint8Array} out @param {number} at @param {number} code @param {Encoding} encoding
  */
-export function encodeUnits(units, encoding){
-    /** @type {number[]} */
-    const bytes = [];
-    /** @type {number[]} */
-    const ends = [];
-    /** @param {number} code */
-    const put = code=>{
+function encodePoint(out, at, code, encoding){
+    if (code === LF)
+    {
+        out[at++] = CR;
         if (encoding === 'utf16')
         {
-            bytes.push(code & 0xff, code >>> 8 & 0xff);
+            out[at++] = 0;
         }
-        else if (encoding === 'ansi')
+    }
+    if (encoding === 'utf16')
+    {
+        out[at++] = code;
+        out[at++] = code >>> 8;
+    }
+    else if (encoding === 'ansi' || code < 0x80)
+    {
+        out[at++] = code > 0xff ? 0x3f : code;
+    }
+    else if (code < 0x800)
+    {
+        out[at++] = 0xc0 | code >>> 6;
+        out[at++] = 0x80 | code & 0x3f;
+    }
+    else
+    {
+        if (code < 0x10000)
         {
-            bytes.push(code > 0xff ? 0x3f : code);
-        }
-        else if (code < 0x80)
-        {
-            bytes.push(code);
-        }
-        else if (code < 0x800)
-        {
-            bytes.push(0xc0 | code >>> 6, 0x80 | code & 0x3f);
-        }
-        else if (code < 0x10000)
-        {
-            bytes.push(0xe0 | code >>> 12, 0x80 | code >>> 6 & 0x3f, 0x80 | code & 0x3f);
+            out[at++] = 0xe0 | code >>> 12;
         }
         else
         {
-            bytes.push(0xf0 | code >>> 18, 0x80 | code >>> 12 & 0x3f,
-                0x80 | code >>> 6 & 0x3f, 0x80 | code & 0x3f);
+            out[at++] = 0xf0 | code >>> 18;
+            out[at++] = 0x80 | code >>> 12 & 0x3f;
         }
-    };
-    for (let at = 0; at < units.length; at++)
-    {
-        const unit = units[at];
-        if (unit === LF)
-        {
-            put(CR);
-        }
-        if (encoding === 'utf8' && isHigh(unit) && isLow(units[at + 1]))
-        {
-            put(0x10000 + (unit - 0xd800 << 10) + (units[at + 1] - 0xdc00));
-            ends.push(bytes.length, bytes.length);
-            at++;
-            continue;
-        }
-        put(encoding === 'utf8' && (isHigh(unit) || isLow(unit)) ? REPLACEMENT : unit);
-        ends.push(bytes.length);
+        out[at++] = 0x80 | code >>> 6 & 0x3f;
+        out[at++] = 0x80 | code & 0x3f;
     }
-    return { bytes: Uint8Array.from(bytes), ends };
+    return at;
+}
+
+/**
+ * A synchronous volume write keeps at most one block of translated bytes.
+ * Each end is the byte following a complete input unit in that block. A
+ * UTF-8 pair shares its end so a partial write counts neither half.
+ */
+export class TextOutput {
+    /** @param {(bytes: Uint8Array) => number} write */
+    constructor(write){
+        this.write = write;
+        this.bytes = new Uint8Array(4096);
+        this.ends = new Uint16Array(this.bytes.length);
+        /** @type {Encoding} */
+        this.encoding = 'ansi';
+        this.wide = false;
+        this.used = 0;
+        this.count = 0;
+        this.done = 0;
+        this.short = false;
+        this.low = -1;
+        this.high = -1;
+    }
+
+    /** @param {Encoding} encoding @param {boolean} wide */
+    begin(encoding, wide){
+        this.encoding = encoding;
+        this.wide = wide;
+        this.used = 0;
+        this.count = 0;
+        this.done = 0;
+        this.short = false;
+        this.low = -1;
+        this.high = -1;
+    }
+
+    flush(){
+        if (!this.used || this.short)
+        {
+            return;
+        }
+        const stored = this.write(this.bytes.subarray(0, this.used));
+        this.short = stored < this.used;
+        if (this.short)
+        {
+            while (this.count && this.ends[this.count - 1] > stored)
+            {
+                this.count--;
+            }
+        }
+        this.done += this.count * (this.wide ? 2 : 1);
+        this.count = 0;
+        this.used = 0;
+    }
+
+    /** @param {number} code */
+    point(code){
+        if (this.used + 4 > this.bytes.length)
+        {
+            this.flush();
+        }
+        if (!this.short)
+        {
+            this.used = encodePoint(this.bytes, this.used, code, this.encoding);
+            this.ends[this.count++] = this.used;
+            if (code > 0xffff)
+            {
+                this.ends[this.count++] = this.used;
+            }
+        }
+    }
+
+    /** @param {number} value */
+    unit(value){
+        if (this.encoding !== 'utf8')
+        {
+            this.point(value);
+            return;
+        }
+        if (this.high !== -1)
+        {
+            const high = this.high;
+            this.high = -1;
+            if (isLow(value))
+            {
+                this.point(0x10000 + (high - 0xd800 << 10) + value - 0xdc00);
+                return;
+            }
+            this.point(REPLACEMENT);
+        }
+        if (isHigh(value))
+        {
+            this.high = value;
+        }
+        else
+        {
+            this.point(isLow(value) ? REPLACEMENT : value);
+        }
+    }
+
+    /** @param {Uint8Array} bytes */
+    take(bytes){
+        if (!this.wide)
+        {
+            for (let at = 0; at < bytes.length && !this.short; at++)
+            {
+                this.point(bytes[at]);
+            }
+            return;
+        }
+        let at = 0;
+        if (this.low !== -1 && bytes.length)
+        {
+            this.unit(this.low | bytes[at++] << 8);
+            this.low = -1;
+        }
+        while (at + 1 < bytes.length && !this.short)
+        {
+            this.unit(bytes[at] | bytes[at + 1] << 8);
+            at += 2;
+        }
+        if (at < bytes.length)
+        {
+            this.low = bytes[at];
+        }
+    }
+
+    finish(){
+        if (this.high !== -1)
+        {
+            this.point(REPLACEMENT);
+        }
+        this.flush();
+        return this.done;
+    }
 }
 
 /**

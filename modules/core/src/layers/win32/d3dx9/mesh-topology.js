@@ -5,7 +5,7 @@
  */
 
 /**
- * A mesh's topology as D3DX describes it, over plain arrays: adjacency
+ * A mesh's topology as D3DX describes it, over vertex and index data: adjacency
  * (three DWORDs a face, each the face across that edge -- the edge from the
  * face's corner k to corner k + 1 -- or 0xFFFFFFFF), point representatives
  * (each vertex's lowest-numbered vertex at the same point), and the faces
@@ -14,13 +14,29 @@
 
 export const NO_FACE = 0xffffffff;
 
+/** @typedef {import('./mesh-work.js').MeshWork} MeshWork */
+/** @typedef {{ length: number, get: (i: number, axis: number) => number }} Positions */
+
+/** @param {number} count @param {MeshWork} [work] */
+const wordsOf = (count, work)=>work ? work.words(count) : new Uint32Array(count);
+
+/** @param {number} count @param {MeshWork} [work] */
+function sequence(count, work){
+    const values = wordsOf(count, work);
+    for (let i = 0; i < count; i++)
+    {
+        values[i] = i;
+    }
+    return values;
+}
+
 /**
  * A union of vertices that are one point, each set named by its lowest member.
  *
- * @param {number} count
+ * @param {number} count @param {MeshWork} [work]
  */
-function unions(count){
-    const parent = Uint32Array.from({ length: count }, (_, i)=>i);
+function unions(count, work){
+    const parent = sequence(count, work);
     /** @param {number} v */
     const find = v=>{
         let root = v;
@@ -40,38 +56,56 @@ function unions(count){
         find,
         /** @param {number} a @param {number} b */
         join: (a, b)=>{
-            const [x, y] = [find(a), find(b)];
+            const x = find(a);
+            const y = find(b);
             if (x !== y)
             {
                 parent[Math.max(x, y)] = Math.min(x, y);
             }
         },
-        reps: ()=>Array.from({ length: count }, (_, i)=>find(i)),
+        reps: ()=>{
+            for (let i = 0; i < count; i++)
+            {
+                parent[i] = find(i);
+            }
+            return parent;
+        },
     };
+}
+
+/** @typedef {ArrayLike<number> | import('../../../system/port.js').GuestFields} Words */
+
+/** @param {Words} words @param {number} i */
+export function wordAt(words, i){
+    return 'getUint32' in words ? words.getUint32(i * 4, true) : words[i];
 }
 
 /**
  * The point representatives an adjacency implies: across every edge two
  * faces share, the vertices at each end are one point.
  *
- * @param {number[]} indices  Three a face. @param {number[]} adjacency
- * @param {number} vertices
- * @returns {number[]}
+ * @param {ArrayLike<number>} indices  Three a face. @param {Words} adjacency
+ * @param {number} vertices @param {MeshWork} [work]
+ * @returns {Uint32Array}
  */
-export function pointRepsFromAdjacency(indices, adjacency, vertices){
-    const set = unions(vertices);
+export function pointRepsFromAdjacency(indices, adjacency, vertices, work){
+    const set = unions(vertices, work);
     const faces = Math.floor(indices.length / 3);
     for (let face = 0; face < faces; face++)
     {
         for (let edge = 0; edge < 3; edge++)
         {
-            const other = adjacency[face * 3 + edge];
+            const other = wordAt(adjacency, face * 3 + edge);
             if (other === NO_FACE || other >= faces)
             {
                 continue;
             }
-            const back = [0, 1, 2].find(k=>adjacency[other * 3 + k] === face);
-            if (back === undefined)
+            let back = 0;
+            while (back < 3 && wordAt(adjacency, other * 3 + back) !== face)
+            {
+                back++;
+            }
+            if (back === 3)
             {
                 continue;
             }
@@ -85,48 +119,72 @@ export function pointRepsFromAdjacency(indices, adjacency, vertices){
     return set.reps();
 }
 
+/** The next corner of the same triangle. @param {number} i */
+const following = i=>i % 3 === 2 ? i - 2 : i + 1;
+
+/** @param {number} a @param {number} b */
+function edgeHash(a, b){
+    const key = Math.imul(a, 0x9e3779b1) ^ Math.imul(b, 0x85ebca77);
+    return (key ^ (key >>> 16)) >>> 0;
+}
+
 /**
  * The adjacency point representatives imply: two faces are adjacent across
  * an edge whose ends are the same two points, the other way round; the
  * first such face, where more than two share it.
  *
- * @param {number[]} indices @param {number[]} reps
- * @returns {number[]}
+ * @param {ArrayLike<number>} indices
+ * @param {Words | number} reps  A vertex count denotes the identity mapping.
+ * @param {MeshWork} [work]
+ * @returns {Uint32Array}
  */
-export function adjacencyFromPointReps(indices, reps){
-    const faces = Math.floor(indices.length / 3);
-    /** Each directed edge's faces, by its two points. @type {Map<string, number[]>} */
-    const edges = new Map();
-    /** @param {number} face @param {number} edge */
-    const ends = (face, edge)=>[reps[indices[face * 3 + edge]],
-        reps[indices[face * 3 + (edge + 1) % 3]]];
-    for (let face = 0; face < faces; face++)
+export function adjacencyFromPointReps(indices, reps, work){
+    /** @param {number} vertex */
+    const representative = vertex=>typeof reps === 'number'
+        ? (vertex < reps ? vertex : undefined)
+        : 'getUint32' in reps && vertex >= reps.byteLength / 4 ? undefined
+            : wordAt(reps, vertex);
+    const count = Math.floor(indices.length / 3) * 3;
+    // One link per edge and one head per bucket. Entries are edge offsets
+    // plus one, leaving zero for an empty bucket. Inserting in reverse puts
+    // the lowest face first, including on edges shared by several faces.
+    const adjacency = wordsOf(count, work).fill(NO_FACE);
+    const mark = work?.storage.head ?? -1;
+    const heads = wordsOf(count, work).fill(0);
+    const next = wordsOf(count, work);
+    for (let i = count - 1; i >= 0; i--)
     {
-        for (let edge = 0; edge < 3; edge++)
+        const a = representative(indices[i]);
+        const b = representative(indices[following(i)]);
+        if (a === b || a === undefined || b === undefined)
         {
-            const key = ends(face, edge).join(',');
-            const list = edges.get(key) ?? [];
-            list.push(face);
-            edges.set(key, list);
+            continue;
+        }
+        const bucket = edgeHash(a, b) % count;
+        next[i] = heads[bucket];
+        heads[bucket] = i + 1;
+    }
+    for (let i = 0; i < count; i++)
+    {
+        const a = representative(indices[i]);
+        const b = representative(indices[following(i)]);
+        if (a === b || a === undefined || b === undefined)
+        {
+            continue;
+        }
+        const face = Math.floor(i / 3);
+        for (let j = heads[edgeHash(b, a) % count] - 1; j >= 0; j = next[j] - 1)
+        {
+            const other = Math.floor(j / 3);
+            if (other !== face && representative(indices[j]) === b
+                && representative(indices[following(j)]) === a)
+            {
+                adjacency[i] = other;
+                break;
+            }
         }
     }
-    const adjacency = new Array(faces * 3).fill(NO_FACE);
-    for (let face = 0; face < faces; face++)
-    {
-        for (let edge = 0; edge < 3; edge++)
-        {
-            const [a, b] = ends(face, edge);
-            if (a === b)
-            {
-                continue;
-            }
-            const other = edges.get(`${b},${a}`)?.find(f=>f !== face);
-            if (other !== undefined)
-            {
-                adjacency[face * 3 + edge] = other;
-            }
-        }
-    }
+    work?.storage.rewind(mark);
     return adjacency;
 }
 
@@ -134,25 +192,40 @@ export function adjacencyFromPointReps(indices, reps){
  * Point representatives by position: vertices within `epsilon` of each
  * other on every axis are one point.
  *
- * @param {number[][]} positions @param {number} epsilon
- * @returns {number[]}
+ * @param {number[][] | Positions} positions @param {number} epsilon
+ * @param {MeshWork} [work]
+ * @returns {Uint32Array}
  */
-export function pointRepsFromPositions(positions, epsilon){
-    const set = unions(positions.length);
-    const order = positions.map((_, i)=>i).sort((a, b)=>positions[a][0] - positions[b][0]
-        || a - b);
+export function pointRepsFromPositions(positions, epsilon, work){
+    const set = unions(positions.length, work);
+    const mark = work?.storage.head ?? -1;
+    /** @type {Positions['get']} */
+    const get = Array.isArray(positions) ? (i, axis)=>positions[i][axis] : positions.get;
+    const order = sequence(positions.length, work);
+    // Exact matches are contiguous in this order, even for flat meshes
+    // with an entire side at the same x coordinate.
+    order.sort((a, b)=>get(a, 0) - get(b, 0)
+        || get(a, 1) - get(b, 1) || get(a, 2) - get(b, 2) || a - b);
     for (let i = 0; i < order.length; i++)
     {
-        const p = positions[order[i]];
-        for (let j = i + 1; j < order.length && positions[order[j]][0] - p[0] <= epsilon; j++)
+        const a = order[i];
+        const x = get(a, 0);
+        const y = get(a, 1);
+        const z = get(a, 2);
+        for (let j = i + 1; j < order.length && get(order[j], 0) - x <= epsilon; j++)
         {
-            const q = positions[order[j]];
-            if (Math.abs(q[1] - p[1]) <= epsilon && Math.abs(q[2] - p[2]) <= epsilon)
+            const b = order[j];
+            if (Math.abs(get(b, 1) - y) <= epsilon && Math.abs(get(b, 2) - z) <= epsilon)
             {
-                set.join(order[i], order[j]);
+                set.join(a, b);
+            }
+            if (epsilon === 0)
+            {
+                break;
             }
         }
     }
+    work?.storage.rewind(mark);
     return set.reps();
 }
 
@@ -169,18 +242,19 @@ export function pointRepsFromPositions(positions, epsilon){
  * The faces in attribute order, each attribute's faces in the order they
  * were: the new order as old face numbers.
  *
- * @param {number[]} attributes
- * @returns {number[]}
+ * @param {Words} attributes @param {MeshWork} [work]
  */
-export function attributeOrder(attributes){
-    return attributes.map((_, i)=>i).sort((a, b)=>attributes[a] - attributes[b] || a - b);
+export function attributeOrder(attributes, work){
+    const count = 'getUint32' in attributes ? attributes.byteLength / 4 : attributes.length;
+    const order = sequence(count, work);
+    return order.sort((a, b)=>wordAt(attributes, a) - wordAt(attributes, b) || a - b);
 }
 
 /**
  * The attribute table of faces sorted by attribute: a range for each run of
  * one attribute, with the span of vertices its faces use.
  *
- * @param {number[]} attributes  In face order, sorted. @param {number[]} indices
+ * @param {ArrayLike<number>} attributes  In face order, sorted. @param {ArrayLike<number>} indices
  * @returns {AttributeRange[]}
  */
 export function attributeTable(attributes, indices){
@@ -188,9 +262,9 @@ export function attributeTable(attributes, indices){
     const table = [];
     for (let face = 0; face < attributes.length; face++)
     {
-        const corners = indices.slice(face * 3, face * 3 + 3);
-        const low = Math.min(...corners);
-        const high = Math.max(...corners);
+        const at = face * 3;
+        const low = Math.min(indices[at], indices[at + 1], indices[at + 2]);
+        const high = Math.max(indices[at], indices[at + 1], indices[at + 2]);
         const last = table.at(-1);
         if (last && last.id === attributes[face])
         {
@@ -213,17 +287,15 @@ export function attributeTable(attributes, indices){
  * neighbour that is no face, a face that is its own neighbour, and a
  * neighbour that does not name the face back.
  *
- * @param {number[]} adjacency @param {number} faces
+ * @param {Words} adjacency @param {number} faces @param {string[]} [errors]
  * @returns {string[]}
  */
-export function adjacencyErrors(adjacency, faces){
-    /** @type {string[]} */
-    const errors = [];
+export function adjacencyErrors(adjacency, faces, errors = []){
     for (let face = 0; face < faces; face++)
     {
         for (let edge = 0; edge < 3; edge++)
         {
-            const other = adjacency[face * 3 + edge];
+            const other = wordAt(adjacency, face * 3 + edge);
             if (other === NO_FACE)
             {
                 continue;
@@ -236,7 +308,9 @@ export function adjacencyErrors(adjacency, faces){
             {
                 errors.push(`face ${face} is its own neighbour`);
             }
-            else if (![0, 1, 2].some(k=>adjacency[other * 3 + k] === face))
+            else if (wordAt(adjacency, other * 3) !== face
+                && wordAt(adjacency, other * 3 + 1) !== face
+                && wordAt(adjacency, other * 3 + 2) !== face)
             {
                 errors.push(`face ${face} names face ${other} as a neighbour, which does not `
                     + 'name it back');

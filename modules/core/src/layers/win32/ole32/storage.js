@@ -24,8 +24,8 @@
 
 import { GUID_NULL, GUID_SIZE, formatGuid } from '../../../system/guid.js';
 import {
-    MAX_NAME_LENGTH, createEntry, createRoot, isCompoundFile, nameKey,
-    parseCompoundFile, serializeCompoundFile,
+    HEADER_SIZE, MAX_NAME_LENGTH, createEntry, createRoot, hasCompoundSignature, isCompoundFile,
+    nameKey, parseCompoundFile, planCompoundFile, serializeCompoundFile,
 } from './cfb.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { statstgLayout } from '../common/statstg.js';
@@ -212,8 +212,7 @@ const MAX_PATH = 260;
  *           lives in instead of a file, held until the last object goes.
  * @property {() => void} [done]  Told when the last object goes.
  * @property {(thread: unknown) => Promise<number>} [push]
- *           Writes the tree out to an ILockBytes the program implemented,
- *           through its methods; `lockBytes` is then the copy written into.
+ *           Writes the tree through the methods of a program's ILockBytes.
  * @property {(thread: unknown) => Promise<unknown>} [release]
  *           Lets go of that ILockBytes, once the last object has gone and the
  *           tree was written: waited on inside the last Release, so the
@@ -224,15 +223,20 @@ const MAX_PATH = 260;
  * What an IStream reads and writes. A docfile stream is over an entry, a
  * memory stream over a block the guest owns.
  *
+ * @typedef {Uint8Array | {address: number, length: number}} StreamBytes
+ */
+
+/**
  * @typedef {Object} StreamBacking
  * @property {string | null} name  None for a memory stream, whose Stat names nothing.
  * @property {() => number} size
  * @property {(offset: number, length: number) => Uint8Array} read
- * @property {(offset: number, bytes: Uint8Array) => boolean} write
+ * @property {(offset: number, bytes: StreamBytes) => boolean} write
  *           False when the backing cannot grow to hold it.
  * @property {(size: number) => boolean} resize
  * @property {import('./cfb.js').CfbEntry | null} entry  For Stat's times.
  * @property {() => number} [handle]  The HGLOBAL, for a memory stream.
+ * @property {() => number} [address]  Resolve the current address immediately before use.
  * @property {() => () => void} [retain]
  *           One more stream over the backing; answers what that stream calls
  *           when it goes.
@@ -367,6 +371,11 @@ export function createStorageFunctions(host){
         return object && object.clsid === clsid && !object.destroyed ? object.state : null;
     };
 
+    /** @param {ReturnType<typeof planCompoundFile>} plan @param {number} at */
+    const writePlanAt = (plan, at)=>plan.writeNow(
+        (offset, bytes)=>guest.setBytes(at + offset, bytes),
+        (offset, length)=>guest.fill(at + offset, 0, length));
+
     /**
      * Writes the tree back to its file. Direct mode has no other moment: a
      * program that crashes between two commits loses what it wrote, which
@@ -377,8 +386,17 @@ export function createStorageFunctions(host){
     const flush = document=>{
         if (document.lockBytes)
         {
-            const bytes = serializeCompoundFile(document.root);
-            if (!document.lockBytes.resize(bytes.length) || !document.lockBytes.write(0, bytes))
+            const backing = document.lockBytes;
+            const plan = planCompoundFile(document.root);
+            if (!backing.resize(plan.size))
+            {
+                diverge('IStorage::Commit', 'a docfile did not fit its ILockBytes');
+            }
+            else if (backing.address)
+            {
+                writePlanAt(plan, backing.address());
+            }
+            else if (!backing.write(0, plan.bytes()))
             {
                 diverge('IStorage::Commit', 'a docfile did not fit its ILockBytes');
             }
@@ -436,7 +454,7 @@ export function createStorageFunctions(host){
      * @param {number} flags
      */
     const writeStat = (at, about, flags)=>{
-        guest.setBytes(at, new Uint8Array(STATSTG.SIZE_OF));
+        guest.fill(at, 0, STATSTG.SIZE_OF);
         if ((flags & STATFLAG_NONAME) === 0 && about.name !== null)
         {
             const name = allocateWide(about.name);
@@ -501,24 +519,62 @@ export function createStorageFunctions(host){
         name: entry.name,
         entry,
         size: ()=>entry.data.length,
-        read: (offset, length)=>entry.data.slice(offset, offset + length),
-        write: (offset, bytes)=>{
-            if (offset + bytes.length > entry.data.length)
+        read: (offset, length)=>entry.data.subarray(offset, offset + length),
+        write: (offset, source)=>{
+            const length = source.length;
+            let data = entry.data;
+            if (offset + length > data.length)
             {
-                const grown = new Uint8Array(offset + bytes.length);
-                grown.set(entry.data);
-                entry.data = grown;
+                data = new Uint8Array(offset + length);
+                data.set(entry.data);
             }
-            entry.data.set(bytes, offset);
+            if (source instanceof Uint8Array)
+            {
+                data.set(source, offset);
+            }
+            else
+            {
+                guest.snapshot(source.address, length, data.subarray(offset, offset + length));
+            }
+            entry.data = data;
             return true;
         },
         resize: size=>{
+            if (size === entry.data.length)
+            {
+                return true;
+            }
             const resized = new Uint8Array(size);
             resized.set(entry.data.subarray(0, Math.min(size, entry.data.length)));
             entry.data = resized;
             return true;
         },
     });
+
+    /**
+     * Synchronous output only. A guest destination can be inside the HGLOBAL.
+     * @param {StreamBacking} backing @param {number} offset
+     * @param {number} into @param {number} wanted
+     */
+    const readInto = (backing, offset, into, wanted)=>{
+        const count = Math.min(wanted, Math.max(0, backing.size() - offset));
+        if (count > 0)
+        {
+            if (backing.address)
+            {
+                guest.copy(into, backing.address() + offset, count);
+            }
+            else if (backing.entry)
+            {
+                guest.setBytes(into, backing.entry.data.subarray(offset, offset + count));
+            }
+            else
+            {
+                guest.setBytes(into, backing.read(offset, count));
+            }
+        }
+        return count;
+    };
 
     /**
      * Seek on a memory stream, whose position is a DWORD, as ole32's
@@ -571,16 +627,11 @@ export function createStorageFunctions(host){
             {
                 return STG_E_INVALIDPOINTER;
             }
-            const available = Math.max(0, state.backing.size() - state.position);
-            const bytes = state.backing.read(state.position, Math.min(wanted, available));
-            if (bytes.length > 0)
-            {
-                guest.setBytes(pv, bytes);
-            }
-            state.position += bytes.length;
+            const count = readInto(state.backing, state.position, pv, wanted);
+            state.position += count;
             if ((pcbRead >>> 0) !== 0)
             {
-                guest.set32(pcbRead, bytes.length);
+                guest.set32(pcbRead, count);
             }
             // S_OK even when short: a docfile stream reports the count and
             // leaves "was that the end" to the caller, and programs written
@@ -603,7 +654,8 @@ export function createStorageFunctions(host){
             {
                 return STG_E_INVALIDPOINTER;
             }
-            if (count > 0 && !state.backing.write(state.position, guest.view(pv, count)))
+            if (count > 0 && !state.backing.write(state.position,
+                { address: wholeAddress(pv), length: count }))
             {
                 return E_OUTOFMEMORY;
             }
@@ -684,13 +736,16 @@ export function createStorageFunctions(host){
                     ? Number.MAX_SAFE_INTEGER
                     : low >>> 0;
                 const available = Math.max(0, state.backing.size() - state.position);
-                const bytes = state.backing.read(state.position, Math.min(wanted, available));
-                state.position += bytes.length;
+                const length = Math.min(wanted, available);
+                const bytes = length && state.backing.address
+                    ? { address: state.backing.address() + state.position, length }
+                    : state.backing.read(state.position, length);
+                state.position += length;
                 /** @param {number} written */
                 const report = written=>{
                     if ((pcbRead >>> 0) !== 0)
                     {
-                        guest.set64(pcbRead, BigInt(bytes.length));
+                        guest.set64(pcbRead, BigInt(length));
                     }
                     if ((pcbWritten >>> 0) !== 0)
                     {
@@ -763,11 +818,27 @@ export function createStorageFunctions(host){
     };
 
     /**
+     * Return a temporary block on both a failed call and a fault in its setup.
+     * @template T
+     * @param {number} block @param {() => Promise<T>} use
+     */
+    const usingBlock = async(block, use)=>{
+        try
+        {
+            return await use();
+        }
+        finally
+        {
+            host.heap.free(block);
+        }
+    };
+
+    /**
      * Writes into a stream the guest holds: one of ours directly, one of the
      * program's own through its vtable.
      *
      * @param {number} pointer
-     * @param {Uint8Array} bytes
+     * @param {StreamBytes} bytes
      * @param {unknown} [thread]  Whose call this is, when it is not the one in flight.
      * @returns {number | Promise<number>} how many bytes went in
      */
@@ -788,20 +859,27 @@ export function createStorageFunctions(host){
             return 0;
         }
         // A buffer and a count slot the guest's Write can reach.
-        const block = host.heap.allocate(bytes.length + WORD);
+        const length = bytes.length;
+        const block = host.heap.allocate(length + WORD);
         if (block === 0)
         {
             return 0;
         }
-        guest.setBytes(block, bytes);
-        guest.set32(block + bytes.length, 0);
-        const entry = guest.method(pointer, SLOT_STREAM_WRITE);
-        return host.call(entry, [pointer, block, bytes.length, block + bytes.length], thread)
-            .then(hr=>{
-                const written = (hr | 0) < 0 ? 0 : guest.u32(block + bytes.length);
-                host.heap.free(block);
-                return written;
-            });
+        const call = host.call;
+        return usingBlock(block, async()=>{
+            if (bytes instanceof Uint8Array)
+            {
+                guest.setBytes(block, bytes);
+            }
+            else
+            {
+                guest.copy(block, bytes.address, length);
+            }
+            guest.set32(block + length, 0);
+            const entry = guest.method(pointer, SLOT_STREAM_WRITE);
+            const hr = await call(entry, [pointer, block, length, block + length], thread);
+            return (hr | 0) < 0 ? 0 : guest.u32(block + length);
+        });
     };
 
     /**
@@ -830,14 +908,14 @@ export function createStorageFunctions(host){
         {
             return new Uint8Array(0);
         }
-        guest.set32(block + length, 0);
-        const entry = guest.method(pointer, SLOT_STREAM_READ);
-        return host.call(entry, [pointer, block, length, block + length]).then(hr=>{
+        const call = host.call;
+        return usingBlock(block, async()=>{
+            guest.set32(block + length, 0);
+            const entry = guest.method(pointer, SLOT_STREAM_READ);
+            const hr = await call(entry, [pointer, block, length, block + length]);
             const read = (hr | 0) < 0 ? 0 : Math.min(length, guest.u32(block + length));
-            // A copy: the block is given back before the bytes are used.
-            const bytes = guest.snapshot(block, read);
-            host.heap.free(block);
-            return bytes;
+            // The caller uses the bytes after returning the block.
+            return guest.snapshot(block, read);
         });
     };
 
@@ -1377,13 +1455,11 @@ export function createStorageFunctions(host){
     };
 
     /**
-     * Reads a file whole; null when it is not there. The bytes may still be
-     * on their way, in which case the caller parks on them.
-     *
-     * @param {string} path
+     * A file or its prefix, null when it is not there.
+     * @param {string} path @param {number} [limit]
      * @returns {Uint8Array | Promise<Uint8Array> | null}
      */
-    const fileBytes = path=>{
+    const fileBytes = (path, limit = Infinity)=>{
         const files = host.files;
         const entry = files?.stat(path);
         if (!files || !entry?.exists || entry.isDirectory)
@@ -1395,7 +1471,15 @@ export function createStorageFunctions(host){
         {
             return null;
         }
-        const bytes = files.read(node, 0, entry.size);
+        let bytes;
+        try
+        {
+            bytes = files.read(node, 0, Math.min(entry.size, limit));
+        }
+        catch (e){
+            files.close(node);
+            throw e;
+        }
         if (bytes instanceof Promise)
         {
             return bytes.finally(()=>files.close(node));
@@ -1503,26 +1587,55 @@ export function createStorageFunctions(host){
             name: null,
             entry: null,
             handle: ()=>handle,
+            address: at,
             size: ()=>(alive() ? size : 0),
             // Nothing is read or written for no bytes: a moveable handle's
             // block is NULL while it is empty.
-            // A copy: the compound file keeps what it reads past the call.
+            // Independent bytes for callers that retain the result.
             read: (offset, length)=>(length === 0 ? new Uint8Array(0)
                 : guest.snapshot(at() + offset, length)),
             write: (offset, bytes)=>{
-                if (!alive() || !grow(offset + bytes.length))
+                if (!alive())
                 {
                     return false;
                 }
+                const end = offset + bytes.length;
+                const old = at();
+                // A clone can read from the very block that grow moves. Its
+                // live prefix survives at the same relative offset.
+                let relative = -1;
+                if (!(bytes instanceof Uint8Array) && end > blockSize())
+                {
+                    const from = bytes.address;
+                    if (from >= old && from + bytes.length <= old + size)
+                    {
+                        relative = from - old;
+                    }
+                    else if (from < old + blockSize() && from + bytes.length > old)
+                    {
+                        // A range partly outside the preserved prefix must be saved.
+                        bytes = guest.snapshot(from, bytes.length);
+                    }
+                }
+                if (!grow(end))
+                {
+                    return false;
+                }
+                const base = at();
+                if (bytes instanceof Uint8Array)
+                {
+                    guest.setBytes(base + offset, bytes);
+                }
+                else
+                {
+                    const from = relative < 0 ? bytes.address : base + relative;
+                    guest.copy(base + offset, from, bytes.length);
+                }
                 if (offset > size)
                 {
-                    guest.fill(at() + size, 0, offset - size);
+                    guest.fill(base + size, 0, offset - size);
                 }
-                if (bytes.length !== 0)
-                {
-                    guest.setBytes(at() + offset, bytes);
-                }
-                size = Math.max(size, offset + bytes.length);
+                size = Math.max(size, end);
                 return true;
             },
             resize: wanted=>{
@@ -1571,15 +1684,10 @@ export function createStorageFunctions(host){
                     return STG_E_INVALIDPOINTER;
                 }
                 const offset = (high >>> 0) === 0 ? low >>> 0 : Infinity;
-                const bytes = offset >= backing.size() ? new Uint8Array(0)
-                    : backing.read(offset, Math.min(cb >>> 0, backing.size() - offset));
-                if (bytes.length > 0)
-                {
-                    guest.setBytes(pv, bytes);
-                }
+                const count = readInto(backing, offset, pv, cb >>> 0);
                 if ((pcbRead >>> 0) !== 0)
                 {
-                    guest.set32(pcbRead, bytes.length);
+                    guest.set32(pcbRead, count);
                 }
                 return S_OK;
             } },
@@ -1593,7 +1701,8 @@ export function createStorageFunctions(host){
                 }
                 const count = wholeAddress(cb);
                 if ((high >>> 0) !== 0
-                || (count > 0 && !backing.write(low >>> 0, guest.view(pv, count))))
+                || (count > 0 && !backing.write(low >>> 0,
+                    { address: wholeAddress(pv), length: count })))
                 {
                     return STG_E_MEDIUMFULL;
                 }
@@ -1631,6 +1740,16 @@ export function createStorageFunctions(host){
      * @returns {StreamBacking | null}
      */
     const lockBytesAt = pointer=>stateAt(pointer, CLSID_LOCKBYTES)?.backing ?? null;
+
+    /**
+     * Borrow only during the synchronous parse. The tree owns its stream data.
+     * @param {StreamBacking} backing @param {number} [limit]
+     */
+    const compoundSource = (backing, limit = Infinity)=>{
+        const count = Math.min(backing.size(), limit);
+        return count && backing.address ? { guest, address: backing.address(), length: count }
+            : backing.read(0, count);
+    };
 
     /**
      * A docfile in an ILockBytes' byte array: written there when committed
@@ -1681,9 +1800,9 @@ export function createStorageFunctions(host){
         {
             return E_OUTOFMEMORY;
         }
-        guest.setBytes(block, new Uint8Array(STATSTG.SIZE_OF + WORD));
         try
         {
+            guest.fill(block, 0, STATSTG.SIZE_OF + WORD);
             const stated = await callGuest(pointer, SLOT_LOCKBYTES.STAT, [block, STATFLAG_NONAME],
                 thread);
             if (stated < 0)
@@ -1702,8 +1821,7 @@ export function createStorageFunctions(host){
                     return locked;
                 }
             }
-            /** @type {Uint8Array} */
-            let contents = new Uint8Array(0);
+            let root = create ? createRoot() : null;
             if (size > 0)
             {
                 const buffer = host.heap.allocate(size + WORD);
@@ -1711,48 +1829,33 @@ export function createStorageFunctions(host){
                 {
                     return E_OUTOFMEMORY;
                 }
-                guest.set32(buffer + size, 0);
-                const read = await callGuest(pointer, SLOT_LOCKBYTES.READ_AT,
-                    [...quad(0), buffer, size, buffer + size], thread);
-                // A copy: the compound file is kept as a model past the call.
-                contents = read < 0 ? contents
-                    : guest.snapshot(buffer, guest.u32(buffer + size));
-                host.heap.free(buffer);
+                try
+                {
+                    guest.set32(buffer + size, 0);
+                    const read = await callGuest(pointer, SLOT_LOCKBYTES.READ_AT,
+                        [...quad(0), buffer, size, buffer + size], thread);
+                    if (read >= 0)
+                    {
+                        const count = Math.min(size, guest.u32(buffer + size));
+                        root = parseCompoundFile({ guest, address: buffer, length: count });
+                    }
+                }
+                finally
+                {
+                    host.heap.free(buffer);
+                }
             }
-            const root = create ? createRoot() : parseCompoundFile(contents);
             if (!root)
             {
                 return STG_E_FILEALREADYEXISTS;
             }
             await callGuest(pointer, SLOT_LOCKBYTES.ADD_REF, [], thread);
-            /** A copy the tree is serialized into, and the program's array behind it. */
-            let copy = contents;
-            /** @type {StreamBacking} */
-            const backing = {
-                name: null, entry: null, size: ()=>copy.length,
-                read: (offset, length)=>copy.slice(offset, offset + length),
-                write: (offset, bytes)=>{
-                    if (offset + bytes.length > copy.length)
-                    {
-                        const grown = new Uint8Array(offset + bytes.length);
-                        grown.set(copy);
-                        copy = grown;
-                    }
-                    copy.set(bytes, offset);
-                    return true;
-                },
-                resize: length=>{
-                    const resized = new Uint8Array(length);
-                    resized.set(copy.subarray(0, Math.min(length, copy.length)));
-                    copy = resized;
-                    return true;
-                },
-            };
             let written = false;
             /** @type {Document} */
             const document = {
-                root, path: null, lockBytes: backing, deleteOnRelease: false, objects: 0,
-                push: caller=>pushToGuest(pointer, copy, written && locks !== 0, caller)
+                root, path: null, deleteOnRelease: false, objects: 0,
+                push: caller=>pushToGuest(pointer, planCompoundFile(document.root),
+                    written && locks !== 0, caller)
                     .then(hr=>{
                         written ||= hr >= 0;
                         return hr;
@@ -1766,12 +1869,23 @@ export function createStorageFunctions(host){
                     void release?.(host.callerThread?.());
                 },
             };
-            flush(document);
-            const pushed = await /** @type {NonNullable<Document['push']>} */ (document.push)(thread);
-            if (pushed < 0)
+            let pushed = false;
+            try
             {
-                await callGuest(pointer, SLOT_LOCKBYTES.RELEASE, [], thread);
-                return pushed;
+                const push = /** @type {NonNullable<Document['push']>} */ (document.push);
+                const hr = await push(thread);
+                if (hr < 0)
+                {
+                    return hr;
+                }
+                pushed = true;
+            }
+            finally
+            {
+                if (!pushed)
+                {
+                    await callGuest(pointer, SLOT_LOCKBYTES.RELEASE, [], thread);
+                }
             }
             return publishStorage({ document, entry: root, mode, name: null }, out);
         }
@@ -1786,37 +1900,42 @@ export function createStorageFunctions(host){
      * written before is read back first: one whose header someone else
      * wrote over is not overwritten.
      *
-     * @param {number} pointer @param {Uint8Array} bytes @param {boolean} check
-     * @param {unknown} thread
+     * @param {number} pointer @param {ReturnType<typeof planCompoundFile>} plan
+     * @param {boolean} check @param {unknown} thread
      */
-    const pushToGuest = async(pointer, bytes, check, thread)=>{
-        const buffer = host.heap.allocate(bytes.length + WORD);
+    const pushToGuest = async(pointer, plan, check, thread)=>{
+        const size = plan.size;
+        const buffer = host.heap.allocate(size + WORD + (check ? SIGNATURE_BYTES : 0));
         if (buffer === 0)
         {
             return E_OUTOFMEMORY;
         }
         try
         {
+            // Finish the snapshot before a guest callback can edit a stream.
+            writePlanAt(plan, buffer);
+            const count = buffer + size;
             if (check)
             {
-                guest.set32(buffer + SIGNATURE_BYTES, 0);
-                await callGuest(pointer, SLOT_LOCKBYTES.READ_AT,
-                    [...quad(0), buffer, SIGNATURE_BYTES, buffer + SIGNATURE_BYTES], thread);
-                if (!isCompoundFile(guest.view(buffer, SIGNATURE_BYTES)))
+                const signature = count + WORD;
+                guest.set32(count, 0);
+                const read = await callGuest(pointer, SLOT_LOCKBYTES.READ_AT,
+                    [...quad(0), signature, SIGNATURE_BYTES, count], thread);
+                if (read < 0 || guest.u32(count) !== SIGNATURE_BYTES
+                    || !hasCompoundSignature({ guest, address: signature,
+                        length: SIGNATURE_BYTES }))
                 {
                     return STG_E_INVALIDHEADER;
                 }
             }
-            const sized = await callGuest(pointer, SLOT_LOCKBYTES.SET_SIZE, quad(bytes.length),
-                thread);
+            const sized = await callGuest(pointer, SLOT_LOCKBYTES.SET_SIZE, quad(size), thread);
             if (sized < 0)
             {
                 return sized;
             }
-            guest.setBytes(buffer, bytes);
-            guest.set32(buffer + bytes.length, 0);
+            guest.set32(count, 0);
             const hr = await callGuest(pointer, SLOT_LOCKBYTES.WRITE_AT,
-                [...quad(0), buffer, bytes.length, buffer + bytes.length], thread);
+                [...quad(0), buffer, size, count], thread);
             return hr < 0 ? hr : S_OK;
         }
         finally
@@ -1970,7 +2089,7 @@ export function createStorageFunctions(host){
                 {
                     return STG_E_INVALIDNAME;
                 }
-                const bytes = fileBytes(path);
+                const bytes = fileBytes(path, HEADER_SIZE);
                 if (bytes === null)
                 {
                     return STG_E_FILENOTFOUND;
@@ -2036,7 +2155,7 @@ export function createStorageFunctions(host){
                     return docfileOnGuest(wholeAddress(plkbyt), false, grfMode >>> 0,
                         wholeAddress(out));
                 }
-                const root = parseCompoundFile(lockBytes.read(0, lockBytes.size()));
+                const root = parseCompoundFile(compoundSource(lockBytes));
                 return root ? publishDocfileOn(lockBytes, root, grfMode >>> 0, wholeAddress(out))
                     : STG_E_FILEALREADYEXISTS;
             },
@@ -2053,7 +2172,7 @@ export function createStorageFunctions(host){
                         'an ILockBytes a program implemented is not read');
                     return S_FALSE;
                 }
-                return isCompoundFile(lockBytes.read(0, lockBytes.size())) ? S_OK : S_FALSE;
+                return isCompoundFile(compoundSource(lockBytes, HEADER_SIZE)) ? S_OK : S_FALSE;
             },
         },
 
@@ -2157,7 +2276,8 @@ export function createStorageFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                const written = writeToStream(wholeAddress(pStm), guest.view(rclsid, GUID_SIZE));
+                const written = writeToStream(wholeAddress(pStm),
+                    { address: wholeAddress(rclsid), length: GUID_SIZE });
                 /** @param {number} count */
                 const check = count=>(count === GUID_SIZE ? S_OK : STG_E_ACCESSDENIED);
                 return typeof written === 'number' ? check(written) : written.then(check);
@@ -2245,19 +2365,19 @@ export function createStorageFunctions(host){
                 }
                 const call = host.call;
                 const thread = host.callerThread?.();
-                const entry = guest.method(object, SLOT_GETCLASSID);
-                return call(entry, [object, slot], thread).then(hr=>{
+                return usingBlock(slot, async()=>{
+                    const entry = guest.method(object, SLOT_GETCLASSID);
+                    const hr = await call(entry, [object, slot], thread);
                     if ((hr | 0) < 0)
                     {
-                        host.heap.free(slot);
                         return hr | 0;
                     }
-                    const written = writeToStream(stream, guest.view(slot, GUID_SIZE), thread);
-                    host.heap.free(slot);
-                    return Promise.resolve(written).then(count=>(count === GUID_SIZE
-                        ? call(guest.method(object, SLOT_SAVE), [object, stream, 1], thread)
-                        : STG_E_ACCESSDENIED));
-                });
+                    const written = await writeToStream(stream,
+                        { address: slot, length: GUID_SIZE }, thread);
+                    return written === GUID_SIZE ? S_OK : STG_E_ACCESSDENIED;
+                }).then(hr=>hr === S_OK
+                    ? call(guest.method(object, SLOT_SAVE), [object, stream, 1], thread)
+                    : hr);
             },
         },
 

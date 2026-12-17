@@ -103,3 +103,19 @@ test('a gigabyte given one value is one run, and given it again costs nothing mo
     }
     assert.equal(runs.size, 1, 'a thousand commits of it leave one run, not a million entries');
 });
+
+test('split reservations own their clipped runs and a visitor reads only the overlap', ()=>{
+    const pages = createPageRuns();
+    pages.set(0, 100, true);
+    pages.clear(40, 60);
+    const part = pages.cut(10, 90);
+    pages.clear(0, 100);
+    /** @type {unknown[][]} */
+    const spans = [];
+    part.visit(30, 70, (from, to, value)=>spans.push([from, to, value]));
+    assert.deepEqual(spans, [[30, 40, true], [60, 70, true]]);
+    assert.equal(pages.size, 0);
+    part.set(40, 60, true);
+    assert.deepEqual(part.within(0, 100), [{ from: 10, to: 90, value: true }]);
+    assert.deepEqual(part.within(50, 50), []);
+});

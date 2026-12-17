@@ -34,7 +34,10 @@ function caretOver({ thread = { current: 'main' } } = {}){
     /** @type {string[]} */
     const said = [];
     let painted = 0;
+    /** @type {(thread: unknown) => void} */
+    let ended = ()=>assert.fail('no listener');
     const caret = createCaret({
+        onThreadEnd: listener=>{ ended = listener; },
         live: hwnd=>windows.get(hwnd >>> 0) ?? null,
         caller: ()=>thread.current,
         threadOf: record=>record.thread,
@@ -59,7 +62,7 @@ function caretOver({ thread = { current: 'main' } } = {}){
         return [view.getInt32(0, true), view.getInt32(4, true)];
     };
     return { caret, table: /** @type {any} */ (caret.table), windows, inverted, errors, said,
-        point, thread,
+        point, thread, ended,
         painted: ()=>painted };
 }
 
@@ -248,3 +251,18 @@ test('the window manager takes a window\'s caret off for BeginPaint and back at 
         fns.DestroyWindow.handler([hwnd]);
         assert.equal(fns.DestroyCaret.handler([]), 0, 'gone with the window');
     });
+
+test('an exiting thread takes down its visible caret and forgets its coordinates', ()=>{
+    const m = caretOver();
+    assert.equal(m.table.CreateCaret.handler([0x10, 0, 1, 2]), 1);
+    m.table.SetCaretPos.handler([7, 9]);
+    m.table.ShowCaret.handler([0]);
+    m.ended('other');
+    assert.equal(m.inverted.length, 1);
+    m.ended('main');
+    m.ended('main');
+    assert.equal(m.inverted.length, 2);
+    m.table.GetCaretPos.handler([POINT]);
+    assert.deepEqual(m.point(), [0, 0]);
+    assert.equal(m.table.ShowCaret.handler([0]), 0);
+});

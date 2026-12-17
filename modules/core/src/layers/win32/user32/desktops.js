@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 /**
  * Window stations and desktops: the objects a process's windows live inside.
  *
@@ -22,7 +23,7 @@
 
 import { threadIdOf } from './messages.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
-import { readText, textBytes } from './unicode.js';
+import { readText, writeText } from './unicode.js';
 
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_NOT_ENOUGH_MEMORY = 8;
@@ -76,6 +77,7 @@ const MAX_NAME = 256;
  *         typeOf?: (handle: number) => string | null,
  *         resolve?: (handle: number, type: string) => any },
  *     callerThread?: () => unknown,
+ *     onThreadEnd?: (listener: (thread: unknown) => void) => void,
  *     setLastError?: (code: number) => void,
  *     call?: (entry: number, args: number[], thread?: unknown) => number | Promise<number>,
  *     allocate?: (bytes: number) => number,
@@ -120,6 +122,14 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
      * @type {Map<number | null, number>}
      */
     const threadDesktops = new Map();
+    host.onThreadEnd?.(thread=>{
+        const id = threadIdOf(thread);
+        if (id !== null)
+        {
+            // The desktop handle may also belong to a live thread.
+            threadDesktops.delete(id);
+        }
+    });
     /** The handle GetProcessWindowStation gives out, made when first asked for. */
     let stationHandle = 0;
     /** Stations made beside WinSta0 (CreateWindowStation), by name without regard to case. */
@@ -245,9 +255,16 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        if ([...threadDesktops.values()].includes(handle >>> 0) || (handle >>> 0) === stationHandle)
+        if ((handle >>> 0) === stationHandle)
         {
             return fail(ERROR_BUSY);
+        }
+        for (const active of threadDesktops.values())
+        {
+            if (active === (handle >>> 0))
+            {
+                return fail(ERROR_BUSY);
+            }
         }
         opened.delete(handle >>> 0);
         host.handles.close(handle >>> 0);
@@ -266,42 +283,52 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        /** @type {Uint8Array} */
-        let bytes;
+        let text = '';
+        let size;
         switch (index | 0){
             case UOI_FLAGS:
-                bytes = new Uint8Array(USEROBJECTFLAGS_SIZE);
-                bytes.set(new Uint8Array(Uint32Array.of(entry.inherit ? 1 : 0, 0,
-                    entry.object.flags).buffer));
+                size = USEROBJECTFLAGS_SIZE;
                 break;
             case UOI_NAME:
-                bytes = textBytes(entry.object.name, unicode);
-                break;
             case UOI_TYPE:
-                bytes = textBytes(entry.object.kind === 'desktop' ? 'Desktop' : 'WindowStation',
-                    unicode);
+                text = (index | 0) === UOI_NAME ? entry.object.name
+                    : entry.object.kind === 'desktop' ? 'Desktop' : 'WindowStation';
+                size = (text.length + 1) * (unicode ? 2 : 1);
                 break;
             case UOI_USER_SID:
-                bytes = new Uint8Array(0);
+                size = 0;
                 break;
             case UOI_IO:
-                bytes = new Uint8Array(4);
-                bytes[0] = entry.object === input ? 1 : 0;
+                size = 4;
                 break;
             default:
                 return fail(ERROR_INVALID_PARAMETER);
         }
-        if ((needed >>> 0) !== 0)
+        if (wholeAddress(needed) !== 0)
         {
-            guest.set32(wholeAddress(needed), bytes.length);
+            guest.set32(wholeAddress(needed), size);
         }
-        if ((length >>> 0) < bytes.length || ((into >>> 0) === 0 && bytes.length > 0))
+        const target = wholeAddress(into);
+        if ((length >>> 0) < size || (target === 0 && size > 0))
         {
             return fail(ERROR_INSUFFICIENT_BUFFER);
         }
-        if (bytes.length > 0)
+        if ((index | 0) === UOI_FLAGS)
         {
-            guest.setBytes(wholeAddress(into), bytes);
+            writeRecords(guest, target, USEROBJECTFLAGS_SIZE, bytes=>{
+                const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+                view.setUint32(0, entry.inherit ? 1 : 0, true);
+                view.setUint32(4, 0, true);
+                view.setUint32(8, entry.object.flags, true);
+            }, USEROBJECTFLAGS_SIZE);
+        }
+        else if ((index | 0) === UOI_IO)
+        {
+            guest.set32(target, entry.object === input ? 1 : 0);
+        }
+        else if (size)
+        {
+            writeText(host, target, text, text.length + 1, unicode);
         }
         return 1;
     };
@@ -321,19 +348,28 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             return fail(ERROR_INVALID_PARAMETER);
         }
         const thread = host.callerThread?.();
-        const names = objects.map(each=>textBytes(each.name, unicode));
+        // Entries are append-only. A callback can create another desktop,
+        // which belongs to the next enumeration.
+        const count = objects.length;
         return (async()=>{
             let answer = 1;
-            for (const bytes of names)
+            for (let i = 0; i < count; i++)
             {
-                const at = host.allocate?.(bytes.length) ?? 0;
+                const { name } = objects[i];
+                const at = host.allocate?.((name.length + 1) * (unicode ? 2 : 1)) ?? 0;
                 if (at === 0)
                 {
                     return fail(ERROR_NOT_ENOUGH_MEMORY);
                 }
-                guest.setBytes(at, bytes);
-                answer = await call(callback >>> 0, [at, lParam], thread) >>> 0;
-                host.release?.(at);
+                try
+                {
+                    writeText(host, at, name, name.length + 1, unicode);
+                    answer = await call(callback >>> 0, [at, lParam], thread) >>> 0;
+                }
+                finally
+                {
+                    host.release?.(at);
+                }
                 if (answer === 0)
                 {
                     break;

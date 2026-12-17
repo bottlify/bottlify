@@ -43,13 +43,30 @@ const GROUP_ENTRY_SIZE = 14;
 function putMasked(out, at, screen, b, g, r){
     if (!screen)
     {
-        out.set([b, g, r, 255], at);
+        out[at] = b;
+        out[at + 1] = g;
+        out[at + 2] = r;
+        out[at + 3] = 255;
         return;
     }
     // Opaque black for every non-zero colour put a box around a colour
     // cursor whose masked pixels hold a dark grey rather than black: Windows
     // draws those as the screen XOR (4, 4, 4), which is the screen.
-    out.set([0, 0, 0, Math.max(b, g, r)], at);
+    // The destination is zeroed and each pixel is written once.
+    out[at + 3] = Math.max(b, g, r);
+}
+
+/** @typedef {Uint8Array | import('../../../system/port.js').GuestFields} ImageBytes */
+
+/** @param {ImageBytes} bytes */
+function fieldsOf(bytes){
+    return bytes instanceof Uint8Array
+        ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) : bytes;
+}
+
+/** @param {ImageBytes | null} pixels @param {number} at */
+function pixelByte(pixels, at){
+    return pixels instanceof Uint8Array ? pixels[at] : pixels?.getUint8(at) ?? 0;
 }
 
 /**
@@ -57,7 +74,7 @@ function putMasked(out, at, screen, b, g, r){
  * top first, each padded to a WORD.
  *
  * @param {number} width @param {number} height
- * @param {Uint8Array} and @param {Uint8Array} xor
+ * @param {Uint8Array} and @param {ImageBytes | null} xor
  * @returns {Uint8Array}
  */
 export function planesToBgra(width, height, and, xor){
@@ -69,7 +86,7 @@ export function planesToBgra(width, height, and, xor){
         {
             const at = y * stride + (x >>> 3);
             const bit = 7 - (x & 7);
-            const white = ((xor[at] >>> bit) & 1) !== 0 ? 255 : 0;
+            const white = ((pixelByte(xor, at) >>> bit) & 1) !== 0 ? 255 : 0;
             putMasked(out, (y * width + x) * 4, ((and[at] >>> bit) & 1) !== 0,
                 white, white, white);
         }
@@ -85,16 +102,14 @@ const SIXTEEN_COLOURS = Object.freeze([
 ]);
 
 /**
- * An icon made from a monochrome AND plane and an XOR bitmap of `depth`
- * bits, as CreateIcon takes them: device-dependent, rows top first, each
- * padded to a WORD. One bit is monochrome, four index the sixteen colours,
- * sixteen are 5-5-5, twenty-four and thirty-two are blue, green, red.
- *
+ * CreateIcon combines a monochrome AND plane with a device-dependent
+ * XOR bitmap. Both have rows top first, padded to a WORD.
  * @param {number} width @param {number} height @param {number} depth
- * @param {Uint8Array} and @param {Uint8Array} xor
+ * @param {Uint8Array} and @param {ImageBytes | null} xor
+ * @param {Uint8Array | null} [colour] Unmasked BGRX pixels kept by the icon.
  * @returns {Uint8Array}
  */
-export function ddbToBgra(width, height, depth, and, xor){
+export function ddbToBgra(width, height, depth, and, xor, colour = null){
     if (depth === 1)
     {
         return planesToBgra(width, height, and, xor);
@@ -102,36 +117,48 @@ export function ddbToBgra(width, height, depth, and, xor){
     const maskStride = ((width + 15) >>> 4) * 2;
     const stride = ((width * depth + 15) >>> 4) * 2;
     const out = new Uint8Array(width * height * 4);
-    /** @param {number} row @param {number} x @returns {number[]} blue, green, red */
-    const colourAt = (row, x)=>{
-        if (depth >= 24)
-        {
-            const at = row + x * (depth >>> 3);
-            return [xor[at], xor[at + 1], xor[at + 2]];
-        }
-        if (depth === 16)
-        {
-            const value = xor[row + x * 2] | xor[row + x * 2 + 1] << 8;
-            return [(value & 31) << 3, (value >>> 5 & 31) << 3, (value >>> 10 & 31) << 3];
-        }
-        if (depth === 4)
-        {
-            const byte = xor[row + (x >>> 1)];
-            const [r, g, b] = SIXTEEN_COLOURS[(x & 1) === 0 ? byte >>> 4 : byte & 15];
-            return [b, g, r];
-        }
-        // ponytail: eight bits index the device's palette, read as grey here;
-        // the system palette when a title draws one.
-        return [xor[row + x], xor[row + x], xor[row + x]];
-    };
     for (let y = 0; y < height; y++)
     {
+        const row = y * stride;
         for (let x = 0; x < width; x++)
         {
-            const [b, g, r] = colourAt(y * stride, x);
+            let b;
+            let g;
+            let r;
+            if (depth >= 24)
+            {
+                const at = row + x * (depth >>> 3);
+                b = pixelByte(xor, at);
+                g = pixelByte(xor, at + 1);
+                r = pixelByte(xor, at + 2);
+            }
+            else if (depth === 16)
+            {
+                const at = row + x * 2;
+                const value = pixelByte(xor, at) | pixelByte(xor, at + 1) << 8;
+                b = (value & 31) << 3;
+                g = (value >>> 5 & 31) << 3;
+                r = (value >>> 10 & 31) << 3;
+            }
+            else if (depth === 4)
+            {
+                const byte = pixelByte(xor, row + (x >>> 1));
+                [r, g, b] = SIXTEEN_COLOURS[(x & 1) === 0 ? byte >>> 4 : byte & 15];
+            }
+            else
+            {
+                // ponytail: device palette indices are approximated as grey.
+                r = g = b = pixelByte(xor, row + x);
+            }
+            const to = (y * width + x) * 4;
+            if (colour)
+            {
+                colour[to] = b;
+                colour[to + 1] = g;
+                colour[to + 2] = r;
+            }
             const bit = 7 - (x & 7);
-            putMasked(out, (y * width + x) * 4,
-                ((and[y * maskStride + (x >>> 3)] >>> bit) & 1) !== 0, b, g, r);
+            putMasked(out, to, ((and[y * maskStride + (x >>> 3)] >>> bit) & 1) !== 0, b, g, r);
         }
     }
     return out;
@@ -144,20 +171,20 @@ export function ddbToBgra(width, height, depth, and, xor){
  * PNG-compressed entry, a compression, a depth -- which the page then shows
  * as its own cursor.
  *
- * @param {Uint8Array} bytes
+ * @param {ImageBytes} bytes
  * @returns {{ width: number, height: number, bgra: Uint8Array } | null}
  */
 export function dibToBgra(bytes){
-    if (bytes.length < BITMAPINFOHEADER_SIZE)
+    if (bytes.byteLength < BITMAPINFOHEADER_SIZE)
     {
         return null;
     }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const view = fieldsOf(bytes);
     const headerSize = view.getUint32(0, true);
     const width = view.getInt32(4, true);
     const height = view.getInt32(8, true) / 2;
     const depth = view.getUint16(14, true);
-    if (headerSize < BITMAPINFOHEADER_SIZE || headerSize > bytes.length
+    if (headerSize < BITMAPINFOHEADER_SIZE || headerSize > bytes.byteLength
         || view.getUint32(16, true) !== BI_RGB || ![1, 4, 8, 24, 32].includes(depth)
         || width <= 0 || width > MAX_SIDE || height <= 0 || height > MAX_SIDE
         || !Number.isInteger(height))
@@ -169,7 +196,7 @@ export function dibToBgra(bytes){
     const xorStride = ((width * depth + 31) >>> 5) * 4;
     const andAt = xorAt + xorStride * height;
     const andStride = ((width + 31) >>> 5) * 4;
-    if (andAt > bytes.length)
+    if (andAt > bytes.byteLength)
     {
         return null;
     }
@@ -178,7 +205,7 @@ export function dibToBgra(bytes){
     {
         for (let at = xorAt + 3; at < andAt && !alpha; at += 4)
         {
-            alpha = bytes[at] !== 0;
+            alpha = view.getUint8(at) !== 0;
         }
     }
     const out = new Uint8Array(width * height * 4);
@@ -192,16 +219,23 @@ export function dibToBgra(bytes){
             const bit = x * depth;
             const colour = depth >= 24
                 ? row + (bit >>> 3)
-                : headerSize + Math.min((bytes[row + (bit >>> 3)] >>> (8 - depth - (bit & 7)))
+                : headerSize + Math.min((view.getUint8(row + (bit >>> 3))
+                    >>> (8 - depth - (bit & 7)))
                     & ((1 << depth) - 1), colours - 1) * 4;
-            const [b, g, r] = [bytes[colour], bytes[colour + 1], bytes[colour + 2]];
+            const b = view.getUint8(colour);
+            const g = view.getUint8(colour + 1);
+            const r = view.getUint8(colour + 2);
             if (alpha)
             {
-                out.set([b, g, r, bytes[colour + 3]], to);
+                out[to] = b;
+                out[to + 1] = g;
+                out[to + 2] = r;
+                out[to + 3] = view.getUint8(colour + 3);
                 continue;
             }
             const mask = maskRow + (x >>> 3);
-            const screen = mask < bytes.length && ((bytes[mask] >>> (7 - (x & 7))) & 1) !== 0;
+            const screen = mask < bytes.byteLength
+                && ((view.getUint8(mask) >>> (7 - (x & 7))) & 1) !== 0;
             putMasked(out, to, screen, b, g, r);
         }
     }
@@ -336,17 +370,17 @@ function firstFrame(bytes, from, to, tag, view){
  * offers at the size asked for -- the deepest of those -- or its first
  * image when none is that size; null for an empty or short directory.
  *
- * @param {Uint8Array} bytes @param {boolean} cursor @param {number} size
+ * @param {ImageBytes} bytes @param {boolean} cursor @param {number} size
  * @returns {number | null}
  */
 export function groupImageId(bytes, cursor, size){
-    if (bytes.length < GROUP_HEADER_SIZE)
+    if (bytes.byteLength < GROUP_HEADER_SIZE)
     {
         return null;
     }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const view = fieldsOf(bytes);
     const count = Math.min(view.getUint16(4, true),
-        Math.floor((bytes.length - GROUP_HEADER_SIZE) / GROUP_ENTRY_SIZE));
+        Math.floor((bytes.byteLength - GROUP_HEADER_SIZE) / GROUP_ENTRY_SIZE));
     /** @type {number | null} */
     let chosen = null;
     let chosenDepth = -1;
@@ -355,7 +389,7 @@ export function groupImageId(bytes, cursor, size){
         const at = GROUP_HEADER_SIZE + index * GROUP_ENTRY_SIZE;
         // A cursor's entry names its width in a WORD; an icon's in a BYTE,
         // where 0 means 256.
-        const width = cursor ? view.getUint16(at, true) : bytes[at] || MAX_SIDE;
+        const width = cursor ? view.getUint16(at, true) : view.getUint8(at) || MAX_SIDE;
         const depth = view.getUint16(at + 6, true);
         const id = view.getUint16(at + 12, true);
         if (index === 0)

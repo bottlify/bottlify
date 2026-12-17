@@ -143,12 +143,42 @@ function buildCode(lengths){
 }
 
 /**
+ * A delta stream or reference read in place. Only output needs a contiguous history.
+ * @typedef {Object} LzxRegion
+ * @property {number} length
+ * @property {(at: number) => number} read
+ * @property {(at: number) => number} word
+ * @property {(at: number, into: Uint8Array) => void} copyInto
+ * @property {(start: number, end: number) => LzxRegion} subarray
+ * @typedef {Uint8Array | LzxRegion} LzxInput
+ */
+
+/** @param {LzxInput} input @param {number} at */
+const wordOf = (input, at)=>(input instanceof Uint8Array
+    ? input[at] | input[at + 1] << 8 : input.word(at));
+
+/** @param {LzxInput} input @param {number} at */
+const dwordOf = (input, at)=>(wordOf(input, at) | wordOf(input, at + 2) << 16) >>> 0;
+
+/** @param {LzxInput} input @param {number} at @param {Uint8Array} out */
+function copyPart(input, at, out){
+    if (input instanceof Uint8Array)
+    {
+        out.set(input.subarray(at, at + out.length));
+    }
+    else
+    {
+        input.copyInto(at, out);
+    }
+}
+
+/**
  * Reads one frame's or chunk's bits: 16-bit little-endian words, most
  * significant bit first. Past the end it reads zeros, as a compressor's final
  * flush may leave the last code's padding to the reader; a reader that has
  * run far past the end has been fed something else.
  *
- * @param {Uint8Array} input
+ * @param {LzxInput} input
  */
 function bitReader(input){
     let at = 0;
@@ -156,8 +186,8 @@ function bitReader(input){
     let count = 0;
 
     const fill = ()=>{
-        const word = (at < input.length ? input[at] : 0)
-            | (at + 1 < input.length ? input[at + 1] << 8 : 0);
+        const word = at + 1 < input.length ? wordOf(input, at)
+            : at >= input.length ? 0 : input instanceof Uint8Array ? input[at] : input.read(at);
         at += 2;
         if (at > input.length + 8)
         {
@@ -229,7 +259,7 @@ function bitReader(input){
         alignIfPadded(){
             if (count === 0)
             {
-                if (at + 1 < input.length && (input[at] | input[at + 1]) === 0)
+                if (at + 1 < input.length && wordOf(input, at) === 0)
                 {
                     at += 2;
                 }
@@ -253,23 +283,106 @@ function bitReader(input){
 /** @typedef {ReturnType<typeof bitReader>} BitReader */
 
 /**
- * What an LZX stream carries from one block, frame or chunk to the next, and
- * the decoding of its blocks into the window -- the part both framings share.
+ * LZXD output never wraps. A match can start in unwritten space (zeros),
+ * cross the borrowed reference, then repeat bytes it just wrote. The
+ * reference's ignored ranges are zeros too, without changing the source.
  *
- * The window is a power of two and is written circularly. A stream with a
- * reference holds the reference and the whole output without wrapping, so
- * what a match reaches before the reference is window never written: zeros.
+ * @param {LzxInput} reference
+ * @param {Uint8Array} output
+ * @param {{ offset: number, length: number }[]} [clear]
+ */
+function deltaWindow(reference, output, clear){
+    /** @type {{ start: number, end: number }[]} */
+    const holes = [];
+    if (clear?.length)
+    {
+        for (const range of [...clear].sort((a, b)=>a.offset - b.offset))
+        {
+            const last = holes[holes.length - 1];
+            const end = range.offset + range.length;
+            if (last && last.end >= range.offset)
+            {
+                last.end = Math.max(last.end, end);
+            }
+            else
+            {
+                holes.push({ start: range.offset, end });
+            }
+        }
+    }
+
+    /** @param {number} to @param {number} offset @param {number} length */
+    const match = (to, offset, length)=>{
+        const end = to + length;
+        if (to < offset)
+        {
+            let at = reference.length + to - offset;
+            const limit = Math.min(end, offset);
+            let low = 0;
+            let high = holes.length;
+            while (low < high)
+            {
+                const mid = (low + high) >>> 1;
+                if (holes[mid].end <= at)
+                {
+                    low = mid + 1;
+                }
+                else
+                {
+                    high = mid;
+                }
+            }
+            while (to < limit)
+            {
+                while (low < holes.length && holes[low].end <= at)
+                {
+                    low++;
+                }
+                const hole = holes[low];
+                const copy = at >= 0 && (!hole || at < hole.start);
+                const next = at < 0 ? 0 : !hole ? Infinity : copy ? hole.start : hole.end;
+                const count = Math.min(limit - to, next - at);
+                if (copy)
+                {
+                    if (reference instanceof Uint8Array)
+                    {
+                        for (let i = 0; i < count; i++)
+                        {
+                            output[to + i] = reference[at + i];
+                        }
+                    }
+                    else
+                    {
+                        reference.copyInto(at, output.subarray(to, to + count));
+                    }
+                }
+                to += count;
+                at += count;
+            }
+        }
+        for (; to < end; to++)
+        {
+            output[to] = output[to - offset];
+        }
+    };
+    return { output, match };
+}
+
+/**
+ * What an LZX stream carries from one block, frame or chunk to the next.
+ * A cabinet writes a circular history. For LZXD the same power of two
+ * governs distances, but only the output needs storage.
  *
  * @param {number} windowBits  The window is `2^windowBits` bytes.
  * @param {number} slots  Position slots the main tree has elements for.
- * @param {boolean} delta  LZXD's rules rather than a cabinet's.
+ * @param {ReturnType<typeof deltaWindow>} [delta]
  */
 function createBlockDecoder(windowBits, slots, delta){
     const windowSize = 2 ** windowBits;
     const windowMask = windowSize - 1;
     const mainElements = NUM_CHARS + slots * 8;
 
-    const window = new Uint8Array(windowSize);
+    const window = delta?.output ?? new Uint8Array(windowSize);
     const mainLengths = new Uint8Array(mainElements);
     const lengthLengths = new Uint8Array(NUM_SECONDARY_LENGTHS);
 
@@ -334,7 +447,7 @@ function createBlockDecoder(windowBits, slots, delta){
         }
     };
 
-    /** @param {BitReader} reader @param {Uint8Array} input */
+    /** @param {BitReader} reader @param {LzxInput} input */
     const readBlockHeader = (reader, input)=>{
         if (oddPad)
         {
@@ -379,10 +492,9 @@ function createBlockDecoder(windowBits, slots, delta){
             {
                 throw new LzxError('an uncompressed block with no offsets');
             }
-            const view = new DataView(input.buffer, input.byteOffset + at, 12);
-            r0 = view.getUint32(0, true);
-            r1 = view.getUint32(4, true);
-            r2 = view.getUint32(8, true);
+            r0 = dwordOf(input, at);
+            r1 = dwordOf(input, at + 4);
+            r2 = dwordOf(input, at + 8);
             // An offset of zero would copy a byte onto itself; the Patch
             // API's decoder refuses one rather than produce garbage.
             if (delta && (r0 === 0 || r1 === 0 || r2 === 0))
@@ -403,7 +515,7 @@ function createBlockDecoder(windowBits, slots, delta){
      * reader stands, and steps over the pad byte if that ends the block on
      * an odd one.
      *
-     * @param {BitReader} reader @param {Uint8Array} input @param {number} count
+     * @param {BitReader} reader @param {LzxInput} input @param {number} count
      */
     const copyRaw = (reader, input, count)=>{
         const at = reader.byteAt();
@@ -411,10 +523,18 @@ function createBlockDecoder(windowBits, slots, delta){
         {
             throw new LzxError('an uncompressed block past its frame');
         }
-        for (let i = 0; i < count; i++)
+        if (delta)
         {
-            window[position] = input[at + i];
-            position = (position + 1) & windowMask;
+            copyPart(input, at, window.subarray(position, position + count));
+            position += count;
+        }
+        else
+        {
+            for (let i = 0; i < count; i++)
+            {
+                window[position] = input instanceof Uint8Array ? input[at + i] : input.read(at + i);
+                position = (position + 1) & windowMask;
+            }
         }
         reader.resumeAt(at + count);
         blockRemaining -= count;
@@ -443,7 +563,7 @@ function createBlockDecoder(windowBits, slots, delta){
             if (element < NUM_CHARS)
             {
                 window[position] = element;
-                position = (position + 1) & windowMask;
+                position = delta ? position + 1 : (position + 1) & windowMask;
                 produced++;
                 continue;
             }
@@ -505,12 +625,20 @@ function createBlockDecoder(windowBits, slots, delta){
             {
                 throw new LzxError('a match past its block or frame');
             }
-            let from = (position - offset) & windowMask;
-            for (let i = 0; i < length; i++)
+            if (delta)
             {
-                window[position] = window[from];
-                position = (position + 1) & windowMask;
-                from = (from + 1) & windowMask;
+                delta.match(position, offset % windowSize, length);
+                position += length;
+            }
+            else
+            {
+                let from = (position - offset) & windowMask;
+                for (let i = 0; i < length; i++)
+                {
+                    window[position] = window[from];
+                    position = (position + 1) & windowMask;
+                    from = (from + 1) & windowMask;
+                }
             }
             produced += length;
         }
@@ -532,15 +660,6 @@ function createBlockDecoder(windowBits, slots, delta){
         readBlockHeader,
         copyRaw,
         decodeElements,
-        /**
-         * Puts the reference where the output's history begins.
-         *
-         * @param {Uint8Array} reference  No longer than the window.
-         */
-        preload(reference){
-            window.set(reference, 0);
-            position = reference.length & windowMask;
-        },
         /**
          * The window's bytes from a position, unwrapped.
          *
@@ -605,7 +724,7 @@ export function createLzxDecoder(windowBits){
     {
         throw new LzxError(`a window of 2^${windowBits} bytes is outside LZX's 2^15..2^21`);
     }
-    const blocks = createBlockDecoder(windowBits, positionSlots(windowBits), false);
+    const blocks = createBlockDecoder(windowBits, positionSlots(windowBits));
 
     let headerRead = false;
     let translationSize = 0;
@@ -620,7 +739,7 @@ export function createLzxDecoder(windowBits){
         /**
          * Decodes one CFDATA frame.
          *
-         * @param {Uint8Array} input  The frame's compressed bytes.
+         * @param {LzxInput} input  The frame's compressed bytes.
          * @param {number} size  The output the frame represents.
          * @returns {Uint8Array}
          */
@@ -681,16 +800,45 @@ export const LZXD_WINDOW = Object.freeze({ normal: 2 ** 23, large: 2 ** 25 });
  * 2^17 that holds the reference, rounded up to a whole chunk, and the
  * output, up to the largest window allowed.
  *
- * @param {Uint8Array} input  The whole stream: chunk after chunk.
- * @param {Uint8Array} reference  What the window holds before the output.
+ * @param {LzxInput} input  The whole stream: chunk after chunk.
+ * @param {LzxInput} reference  What the window holds before the output.
  * @param {number} size  The output's length.
- * @param {{ large?: boolean }} [options]  `large`: windows up to 32 MiB.
+ * @param {{ large?: boolean, clear?: { offset: number, length: number }[],
+ *     into?: Uint8Array }} [options]
+ *     Read these reference ranges as zeros. Large windows hold up to 32 MiB.
  * @returns {Uint8Array}
  */
-export function decodeLzxd(input, reference, size, { large = false } = {}){
-    if (size === 0)
+export function decodeLzxd(input, reference, size, options = {}){
+    const decoder = createLzxd(reference, size, options);
+    let next = 0;
+    while (!decoder.done)
     {
-        return new Uint8Array(0);
+        if (next + 2 > input.length)
+        {
+            throw new LzxError('the stream ends before its output does');
+        }
+        const length = wordOf(input, next);
+        if (next + 2 + length > input.length)
+        {
+            throw new LzxError('a chunk past the end of the stream');
+        }
+        decoder.push(input.subarray(next + 2, next + 2 + length));
+        next += 2 + length;
+    }
+    return decoder.finish();
+}
+
+/**
+ * Accept one length-delimited LZXD chunk at a time. No input survives push.
+ * The decoder keeps the block state, the reference and the output history.
+ * @param {LzxInput} reference @param {number} size
+ * @param {{ large?: boolean, clear?: { offset: number, length: number }[],
+ *     into?: Uint8Array }} [options]
+ */
+export function createLzxd(reference, size, { large = false, clear, into } = {}){
+    if (into && into.length !== size)
+    {
+        throw new RangeError('wrong LZXD output size');
     }
     const limit = large ? LZXD_WINDOW.large : LZXD_WINDOW.normal;
     const span = Math.ceil(reference.length / FRAME_SIZE) * FRAME_SIZE + size;
@@ -699,90 +847,73 @@ export function decodeLzxd(input, reference, size, { large = false } = {}){
     {
         slotBits++;
     }
-    // The window itself holds the reference and the output whole, whatever
-    // the slots reach, so nothing is overwritten and nothing wraps.
+    // The logical window spans both files, even when the slots reach less.
     let windowBits = slotBits;
     while (2 ** windowBits < reference.length + size)
     {
         windowBits++;
     }
-    const blocks = createBlockDecoder(windowBits, positionSlots(slotBits), true);
-    blocks.preload(reference);
+    // Matches before the start and ignored reference ranges leave zeros.
+    const delta = deltaWindow(reference, into ? into.fill(0) : new Uint8Array(size), clear);
+    const blocks = createBlockDecoder(windowBits, positionSlots(slotBits), delta);
 
-    let next = 0;
     let produced = 0;
-    let chunkEnd = 0;
-    /** @type {Uint8Array} */
-    let chunk = input;
-
-    /**
-     * Moves to the next chunk, once the one before has given every bit it
-     * had and no more.
-     *
-     * @param {BitReader | null} previous
-     */
-    const openChunk = previous=>{
-        if (previous?.overran())
-        {
-            throw new LzxError('a chunk read past its end');
-        }
-        if (next + 2 > input.length)
-        {
-            throw new LzxError('the stream ends before its output does');
-        }
-        const length = input[next] | (input[next + 1] << 8);
-        if (next + 2 + length > input.length)
-        {
-            throw new LzxError('a chunk past the end of the stream');
-        }
-        chunk = input.subarray(next + 2, next + 2 + length);
-        next += 2 + length;
-        chunkEnd = Math.min(size, produced + FRAME_SIZE);
-        return bitReader(chunk);
-    };
-
-    let reader = openChunk(null);
-    const translationSize = readTranslationSize(reader);
-    while (produced < size)
-    {
-        if (produced >= chunkEnd)
-        {
-            reader = openChunk(reader);
-        }
-        if (blocks.blockRemaining === 0)
-        {
-            blocks.readBlockHeader(reader, chunk);
-        }
-        const room = Math.min(blocks.blockRemaining, size - produced);
-        const want = Math.min(room, chunkEnd - produced);
-        if (blocks.uncompressed)
-        {
-            if (blocks.blockRemaining > size - produced)
+    let translationSize = 0;
+    return {
+        get done(){
+            return produced >= size;
+        },
+        /** @param {LzxInput} chunk */
+        push(chunk){
+            const reader = bitReader(chunk);
+            if (produced === 0)
             {
-                throw new LzxError('an uncompressed block past the output');
+                translationSize = readTranslationSize(reader);
             }
-            blocks.copyRaw(reader, chunk, want);
-            produced += want;
-        }
-        else
-        {
-            produced += blocks.decodeElements(reader, want, room);
-        }
-    }
-    if (reader.overran())
-    {
-        throw new LzxError('a chunk read past its end');
-    }
-
-    const out = blocks.copyOut(reference.length, size);
-    if (translationSize !== 0)
-    {
-        const translated = Math.min(size, TRANSLATED_FRAMES * FRAME_SIZE);
-        for (let start = 0; start < translated; start += FRAME_SIZE)
-        {
-            untranslate(out.subarray(start, Math.min(translated, start + FRAME_SIZE)), start,
-                translationSize);
-        }
-    }
-    return out;
+            const chunkEnd = Math.min(size, produced + FRAME_SIZE);
+            while (produced < chunkEnd)
+            {
+                if (blocks.blockRemaining === 0)
+                {
+                    blocks.readBlockHeader(reader, chunk);
+                }
+                const room = Math.min(blocks.blockRemaining, size - produced);
+                const want = Math.min(room, chunkEnd - produced);
+                if (blocks.uncompressed)
+                {
+                    if (blocks.blockRemaining > size - produced)
+                    {
+                        throw new LzxError('an uncompressed block past the output');
+                    }
+                    blocks.copyRaw(reader, chunk, want);
+                    produced += want;
+                }
+                else
+                {
+                    produced += blocks.decodeElements(reader, want, room);
+                }
+            }
+            if (reader.overran())
+            {
+                throw new LzxError('a chunk read past its end');
+            }
+        },
+        finish(){
+            if (produced < size)
+            {
+                throw new LzxError('the stream ends before its output does');
+            }
+            const out = delta.output;
+            if (translationSize !== 0)
+            {
+                const translated = Math.min(size, TRANSLATED_FRAMES * FRAME_SIZE);
+                for (let start = 0; start < translated; start += FRAME_SIZE)
+                {
+                    const end = Math.min(translated, start + FRAME_SIZE);
+                    untranslate(out.subarray(start, end), start, translationSize);
+                }
+            }
+            return out;
+        },
+    };
 }

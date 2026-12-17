@@ -526,3 +526,24 @@ test('writeShellLink puts the link on the volume, with the target read off it', 
     assert.equal(writeShellLink(volume, 'C:\\Missing\\Game.lnk', { target: 'C:\\x.exe' }), false,
         'a directory that is not there is the caller\'s to make');
 });
+
+test('a retained list and extra field write only to the finished link', ()=>{
+    const idList = Uint8Array.of(3, 0, 97, 0, 0);
+    const signature = 0xa0000005;
+    const block = Uint8Array.of(8, 0, 0, 0, 5, 0, 0, 160);
+    /** @type {Uint8Array[]} */
+    const writes = [];
+    /** @param {Uint8Array} data @returns {import('./shell-link.js').LinkPart} */
+    const field = data=>({
+        length: data.length,
+        write: (into, at)=>{
+            writes.push(into);
+            into.set(data, at);
+        },
+    });
+    const output = encodeShellLink({ idList: field(idList),
+        blocks: [{ signature, bytes: field(block) }] });
+    assert.deepEqual(output, encodeShellLink({ idList, blocks: [{ signature, bytes: block }] }));
+    assert.equal(writes.length, 2);
+    assert.ok(writes.every(bytes=>bytes === output));
+});

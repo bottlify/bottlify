@@ -34,8 +34,8 @@ test('a stream is named by its first bytes, as Windows\' check bytes name it', (
 });
 
 /** A flat memory and objects called by method name, with a file of the volume. */
-function machine(){
-    const memory = new Uint8Array(1 << 16);
+function machine(size = 1 << 16){
+    const memory = new Uint8Array(size);
     let next = 0x100;
     /** @type {any[]} */
     const published = [];
@@ -132,3 +132,100 @@ test('File Source has its pin once a file is loaded, offering the stream\'s type
         assert.equal(await m.invoke(pin, IID_IASYNC_READER, 'Length', [total, total + 8]), 0);
         assert.equal(m.view.getUint32(total, true), 39, 'its whole length');
     });
+
+test('File Source streams short reads straight into the sample and reports their actual size',
+    async()=>{
+        const m = machine();
+        const { guest } = m.host;
+        const out = m.host.allocate(8);
+        await m.invoke(m.filter, IID_IFILE_SOURCE_FILTER, 'Load', [m.wide('C:\\film.avi'), 0]);
+        await m.invoke(m.filter, IID_IBASE_FILTER, 'FindPin', [m.wide('Output'), out]);
+        const pin = m.objectAt(guest.ptr(out));
+        /** @type {import('./filesource.js').OpenFile} */
+        const file = m.filter.state.state2.file;
+        file.read = async()=>assert.fail('readInto available');
+        file.readInto = async(offset, count, put)=>{
+            assert.equal(offset, 3);
+            assert.equal(count, 7);
+            put(Uint8Array.of(9, 8), 0);
+            await Promise.resolve();
+            put(Uint8Array.of(7, 6), 2);
+            return 4;
+        };
+        const target = m.host.allocate(8);
+        m.memory.fill(0xcc, target, target + 8);
+        assert.equal(await m.invoke(pin, IID_IASYNC_READER, 'SyncRead', [3, 0, 7, target]), 1);
+        assert.deepEqual([...m.memory.subarray(target, target + 5)], [9, 8, 7, 6, 0xcc]);
+        const sample = m.host.allocate(4);
+        const methods = m.host.allocate(13 * 4);
+        guest.setPtr(sample, methods);
+        for (const slot of [3, 4, 5, 12])
+        {
+            guest.setPtr(methods + slot * 4, slot);
+        }
+        let actual = -1;
+        let capacity = 8;
+        m.host.callGuest = async(slot, [, first, second])=>{
+            switch (slot)
+            {
+                case 3: guest.setPtr(first, target); break;
+                case 4: return capacity;
+                case 5: guest.set64(first, 30_000_000); guest.set64(second, 100_000_000); break;
+                case 12: actual = first; break;
+                default: assert.fail('unexpected sample method');
+            }
+            return 0;
+        };
+        m.memory.fill(0xcc, target, target + 8);
+        assert.equal(await m.invoke(pin, IID_IASYNC_READER, 'SyncReadAligned', [sample]), 1);
+        assert.equal(actual, 4);
+        assert.deepEqual([...m.memory.subarray(target, target + 5)], [9, 8, 7, 6, 0xcc]);
+        capacity = 3;
+        m.memory.fill(0xcc, target, target + 8);
+        assert.equal(await m.invoke(pin, IID_IASYNC_READER, 'SyncReadAligned', [sample]),
+            0x8004020d | 0);
+        assert.equal(m.memory[target], 0xcc);
+        assert.equal(await m.invoke(pin, IID_IASYNC_READER, 'SyncRead', [0, -1, 7, target]),
+            0x80070057 | 0);
+    });
+
+test('a legacy File Source reader caps each request and also respects a short read', async()=>{
+    const m = machine(1 << 18);
+    const out = m.host.allocate(8);
+    await m.invoke(m.filter, IID_IFILE_SOURCE_FILTER, 'Load', [m.wide('C:\\film.avi'), 0]);
+    await m.invoke(m.filter, IID_IBASE_FILTER, 'FindPin', [m.wide('Output'), out]);
+    const pin = m.objectAt(m.host.guest.ptr(out));
+    /** @type {import('./filesource.js').OpenFile} */
+    const file = m.filter.state.state2.file;
+    file.size = 0x20000;
+    file.read = async(offset, count)=>{
+        assert.ok(count <= 0x10000);
+        return new Uint8Array(offset === 0 ? count : 5).fill(offset === 0 ? 1 : 2);
+    };
+    const target = m.host.allocate(file.size);
+    assert.equal(await m.invoke(pin, IID_IASYNC_READER, 'SyncRead', [0, 0, file.size, target]), 1);
+    assert.deepEqual([...m.memory.subarray(target + 0xffff, target + 0x10006)],
+        [1, 2, 2, 2, 2, 2, 0]);
+});
+
+test('a timed-out reader leaves the next sample for the first live wait', async()=>{
+    const m = machine();
+    const out = m.host.allocate(24);
+    await m.invoke(m.filter, IID_IFILE_SOURCE_FILTER, 'Load', [m.wide('C:\\film.avi'), 0]);
+    await m.invoke(m.filter, IID_IBASE_FILTER, 'FindPin', [m.wide('Output'), out]);
+    const pin = m.objectAt(m.view.getUint32(out, true));
+    /** @param {number} ms @param {number} at */
+    const wait = (ms, at)=>m.invoke(pin, IID_IASYNC_READER, 'WaitForNext', [ms, at, at + 4]);
+    assert.equal(await wait(1, out), 0x8004022e | 0);
+    const first = wait(0xffffffff, out);
+    const second = wait(0xffffffff, out + 8);
+    const sample = m.host.allocate(8);
+    assert.equal(await m.invoke(pin, IID_IASYNC_READER, 'Request', [sample, 42]), 0);
+    await new Promise(done=>setImmediate(done));
+    assert.equal(m.view.getUint32(out, true), sample);
+    assert.equal(m.view.getUint32(out + 4, true), 42);
+    assert.equal(await first, 0);
+    assert.equal(await m.invoke(pin, IID_IASYNC_READER, 'BeginFlush'), 0);
+    assert.equal(await second, 0x80040227 | 0);
+    assert.equal(m.filter.state.state2.waiting.length, 0);
+});

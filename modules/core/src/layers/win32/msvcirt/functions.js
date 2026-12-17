@@ -816,8 +816,13 @@ export function createIostreamFunctions(host){
                 }
                 else
                 {
-                    back += guest.view(u32(fb + SB.GPTR), unread)
-                        .reduce((count, c)=>count + (c === 0x0a ? 1 : 0), 0);
+                    back += guest.foldBytes(u32(fb + SB.GPTR), unread, (count, offset, part)=>{
+                        for (const c of part)
+                        {
+                            count += Number(c === 0x0a);
+                        }
+                        return count;
+                    }, 0);
                 }
                 if (((yield* wait(host.crt.seek(fd, -back, SEEK.CUR))) | 0) < 0)
                 {

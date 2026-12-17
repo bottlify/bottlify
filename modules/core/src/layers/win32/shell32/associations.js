@@ -209,10 +209,19 @@ export function createAssociations(host){
     };
     /** @param {string} text */
     const ansi = text=>Uint8Array.from(`${text}\0`, c=>c.charCodeAt(0) & 0xff);
-    /** @param {Uint8Array} bytes */
-    const text = bytes=>{
-        const end = bytes.indexOf(0);
-        return String.fromCharCode(...bytes.subarray(0, end < 0 ? bytes.length : end));
+    /** @param {number} at @param {number} length */
+    const text = (at, length)=>{
+        let value = '';
+        for (let offset = 0; offset < length; offset++)
+        {
+            const byte = guest.u8(at + offset);
+            if (!byte)
+            {
+                break;
+            }
+            value += String.fromCharCode(byte);
+        }
+        return value;
     };
 
     /**
@@ -272,7 +281,7 @@ export function createAssociations(host){
         {
             return null;
         }
-        return { value: text(guest.view(scratch + 0x200, 0x200)),
+        return { value: text(scratch + 0x200, 0x200),
             expand: type === REG_EXPAND_SZ };
     });
 
@@ -289,7 +298,7 @@ export function createAssociations(host){
     /** @param {string} path @returns {string | null} its first subkey */
     const firstSubkey = path=>withKey(path, (key, scratch)=>(call('RegEnumKeyA',
         [key, 0, scratch + 0x200, 0x100]) === ERROR_SUCCESS
-        ? text(guest.view(scratch + 0x200, 0x100)) : null));
+        ? text(scratch + 0x200, 0x100) : null));
 
     /**
      * The command a verb of a class runs, and the verb found: the one asked

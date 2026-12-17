@@ -45,7 +45,17 @@ const isSet = a=>a.noop || a.matrix !== null || a.threshold !== null || a.gamma 
     || a.key !== null || a.remap !== null || a.channel !== null;
 
 /**
- * A colour through an adjustment, [b, g, r, a] numbers 0 to 255.
+ * @param {number[]} m @param {number} column
+ * @param {number} r @param {number} g @param {number} b @param {number} alpha
+ */
+function matrixChannel(m, column, r, g, b, alpha){
+    const value = r * m[column] + g * m[5 + column] + b * m[10 + column]
+        + alpha * m[15 + column] + m[20 + column];
+    return Math.round(Math.max(0, Math.min(1, value)) * 255);
+}
+
+/**
+ * Adjust the caller's reusable [b, g, r, a] pixel in place.
  *
  * @param {Adjustment} a @param {number[]} colour
  * @returns {number[]}
@@ -55,15 +65,19 @@ function adjust(a, colour){
     {
         return colour;
     }
-    let [b, g, r, alpha] = colour;
+    let b = colour[0];
+    let g = colour[1];
+    let r = colour[2];
+    let alpha = colour[3];
     if (a.key)
     {
-        const [low, high] = a.key;
-        /** @param {number} v @param {number} shift */
-        const within = (v, shift)=>v >= (low >>> shift & 0xff) && v <= (high >>> shift & 0xff);
-        if (within(r, 16) && within(g, 8) && within(b, 0))
+        const low = a.key[0];
+        const high = a.key[1];
+        if (r >= (low >>> 16 & 255) && r <= (high >>> 16 & 255)
+            && g >= (low >>> 8 & 255) && g <= (high >>> 8 & 255)
+            && b >= (low & 255) && b <= (high & 255))
         {
-            return [0, 0, 0, 0];
+            return colour.fill(0);
         }
     }
     if (a.remap)
@@ -71,8 +85,10 @@ function adjust(a, colour){
         const mapped = a.remap.get((alpha << 24 | r << 16 | g << 8 | b) >>> 0);
         if (mapped !== undefined)
         {
-            [b, g, r, alpha] = [mapped & 0xff, mapped >>> 8 & 0xff, mapped >>> 16 & 0xff,
-                mapped >>> 24];
+            b = mapped & 255;
+            g = mapped >>> 8 & 255;
+            r = mapped >>> 16 & 255;
+            alpha = mapped >>> 24;
         }
     }
     if (a.matrix)
@@ -82,23 +98,34 @@ function adjust(a, colour){
         if (!(grey && flags === ColorMatrixFlagsSkipGrays))
         {
             const m = grey && flags === ColorMatrixFlagsAltGray && gray ? gray : color;
-            const input = [r / 255, g / 255, b / 255, alpha / 255, 1];
-            const out = [0, 1, 2, 3].map(c=>input.reduce((sum, v, row)=>sum + v * m[row * 5 + c],
-                0));
-            [r, g, b, alpha] = out.map(v=>Math.round(Math.max(0, Math.min(1, v)) * 255));
+            const red = r / 255;
+            const green = g / 255;
+            const blue = b / 255;
+            const opacity = alpha / 255;
+            r = matrixChannel(m, 0, red, green, blue, opacity);
+            g = matrixChannel(m, 1, red, green, blue, opacity);
+            b = matrixChannel(m, 2, red, green, blue, opacity);
+            alpha = matrixChannel(m, 3, red, green, blue, opacity);
         }
     }
     if (a.gamma !== null)
     {
-        const gamma = a.gamma;
-        [r, g, b] = [r, g, b].map(v=>Math.round(255 * (v / 255) ** gamma));
+        r = Math.round(255 * (r / 255) ** a.gamma);
+        g = Math.round(255 * (g / 255) ** a.gamma);
+        b = Math.round(255 * (b / 255) ** a.gamma);
     }
     if (a.threshold !== null)
     {
         const t = a.threshold * 255;
-        [r, g, b] = [r, g, b].map(v=>(v > t ? 255 : 0));
+        r = r > t ? 255 : 0;
+        g = g > t ? 255 : 0;
+        b = b > t ? 255 : 0;
     }
-    return [b, g, r, alpha];
+    colour[0] = b;
+    colour[1] = g;
+    colour[2] = r;
+    colour[3] = alpha;
+    return colour;
 }
 
 /** @param {import('./kit.js').Kit} kit */
@@ -156,8 +183,9 @@ export function createImageAttributesFunctions(kit){
                 {
                     return InvalidParameter;
                 }
-                kit.add('attributes', { ...attributes, kinds: attributes.kinds.map(a=>({ ...a,
-                    remap: a.remap && new Map(a.remap) })) }, out);
+                // Like the matrices, a remap table is replaced wholesale.
+                kit.add('attributes', { ...attributes, kinds: attributes.kinds.map(a=>({ ...a })) },
+                    out);
                 return Ok;
             })),
         /** Status GdipDisposeImageAttributes(GpImageAttributes *attributes) */
@@ -277,9 +305,13 @@ export function createImageAttributesFunctions(kit){
                 {
                     return InvalidParameter;
                 }
-                const values = kit.i32s(map, (size >>> 0) * 2);
-                a.remap = new Map(Array.from({ length: size >>> 0 }, (_, i)=>[values[i * 2] >>> 0,
-                    values[i * 2 + 1] >>> 0]));
+                const remap = new Map();
+                for (let i = 0; i < (size >>> 0); i++)
+                {
+                    const at = map + i * 8;
+                    remap.set(guest.u32(at), guest.u32(at + 4));
+                }
+                a.remap = remap;
                 return Ok;
             }, a=>{
                 a.remap = null;
@@ -355,12 +387,19 @@ export function createImageAttributesFunctions(kit){
                     return InvalidParameter;
                 }
                 const a = attributes.kinds[type >>> 0];
-                const entries = kit.i32s(palette + 8, count).map(c=>{
-                    const [b, g, r, alpha] = adjust(a, [c & 0xff, c >>> 8 & 0xff, c >>> 16 & 0xff,
-                        c >>> 24 & 0xff]);
-                    return (alpha << 24 | r << 16 | g << 8 | b) >>> 0;
-                });
-                guest.set32s(palette + 8, entries);
+                const colour = [0, 0, 0, 0];
+                for (let i = 0; i < count; i++)
+                {
+                    const entry = palette + 8 + i * 4;
+                    const c = guest.u32(entry);
+                    colour[0] = c & 255;
+                    colour[1] = c >>> 8 & 255;
+                    colour[2] = c >>> 16 & 255;
+                    colour[3] = c >>> 24;
+                    adjust(a, colour);
+                    guest.set32(entry, colour[3] << 24 | colour[2] << 16
+                        | colour[1] << 8 | colour[0]);
+                }
                 return Ok;
             })),
     };

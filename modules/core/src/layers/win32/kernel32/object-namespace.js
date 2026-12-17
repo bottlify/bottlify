@@ -110,7 +110,7 @@ export const nameIn = (directory, key)=>{
     }
     const prefix = directory === '\\' ? '\\' : `${directory}\\`;
     return key.startsWith(prefix) && key.length > prefix.length
-        && !key.slice(prefix.length).includes('\\') ? key.slice(prefix.length) : null;
+        && !key.includes('\\', prefix.length) ? key.slice(prefix.length) : null;
 };
 
 /**
@@ -136,14 +136,14 @@ export function bootNamespace(table){
  * null for a name nothing holds - free for a create, not found for an open.
  *
  * @typedef {{ key: string, directory: string, name: string,
- *     held: { kind: string, object: any } | null }} Place
+ *     held: { key?: string, kind: string, object: any } | null }} Place
  */
 
 /**
  * The namespace over a process's view of the table.
  *
  * @param {Object} host
- * @param {(key: string, insensitive: boolean) => { kind: string, object: any } | null} host.at
+ * @param {(key: string, insensitive: boolean) => Place["held"]} host.at
  *     what the table keeps under a key, matched in any case where asked
  * @param {(handle: number) => { kind: string | null, object: any }} host.handle
  *     what a handle of this process names: no kind for none
@@ -156,32 +156,33 @@ export function createObjectNamespace(host){
      * names.
      *
      * @param {{ path: string }} start  a directory
-     * @param {string[]} parts
+     * @param {string} path  Path relative to start.
      * @param {boolean} insensitive
      * @param {boolean} openLink  a link last is the object, not its target
      * @returns {Place | { status: number }}
      */
-    const walk = (start, parts, insensitive, openLink)=>{
+    const walk = (start, path, insensitive, openLink)=>{
         let at = start;
         let directory = start.path;
-        let left = parts;
+        let offset = 0;
         let links = 0;
         for (;;)
         {
-            if (left.length === 0)
+            if (path.length === 0)
             {
                 // The path is a directory itself (\, or a link to one).
                 return { key: directory, directory, name: '',
                     held: { kind: DIRECTORY, object: at } };
             }
-            const [name, ...rest] = left;
+            const end = path.indexOf('\\', offset);
+            const name = end < 0 ? path.slice(offset) : path.slice(offset, end);
             if (name === '')
             {
                 return { status: STATUS.OBJECT_NAME_INVALID };
             }
             const key = keyIn(directory, name);
             const held = host.at(key, insensitive);
-            if (held?.kind === SYMBOLIC_LINK && (rest.length > 0 || !openLink))
+            if (held?.kind === SYMBOLIC_LINK && (end >= 0 || !openLink))
             {
                 if (++links > MOST_LINKS)
                 {
@@ -195,10 +196,19 @@ export function createObjectNamespace(host){
                 }
                 at = rootDirectory();
                 directory = '\\';
-                left = [...target.slice(1).split('\\').filter((/** @type {string} */ part)=>part !== ''), ...rest];
+                // Only a link rewrites the path. Collapse separators in
+                // its target alone. Empty components in the caller's tail
+                // still fail when reached, even after a link to the root.
+                const base = target.replace(/\\+/g, '\\').slice(1).replace(/\\$/, '');
+                if (end >= 0 && !base && end + 1 === path.length)
+                {
+                    return { status: STATUS.OBJECT_NAME_INVALID };
+                }
+                path = end < 0 ? base : base ? base + path.slice(end) : path.slice(end + 1);
+                offset = 0;
                 continue;
             }
-            if (rest.length === 0)
+            if (end < 0)
             {
                 return { key, directory, name, held };
             }
@@ -208,7 +218,7 @@ export function createObjectNamespace(host){
             }
             at = held.object;
             directory = held.object.path;
-            left = rest;
+            offset = end + 1;
         }
     };
 
@@ -232,7 +242,7 @@ export function createObjectNamespace(host){
                 return name;
             }
             const found = walk(host.at(SESSION_OBJECTS, false)?.object ?? { path: SESSION_OBJECTS },
-                name.split('\\'), false, false);
+                name, false, false);
             return 'status' in found ? found : found.key;
         },
 
@@ -265,15 +275,13 @@ export function createObjectNamespace(host){
                 {
                     return { status: STATUS_OBJECT_PATH_SYNTAX_BAD };
                 }
-                return walk(root.object, name === '' ? [] : name.split('\\'), insensitive,
-                    openLink);
+                return walk(root.object, name, insensitive, openLink);
             }
             if (!name.startsWith('\\'))
             {
                 return { status: STATUS_OBJECT_PATH_SYNTAX_BAD };
             }
-            return walk(rootDirectory(), name === '\\' ? [] : name.slice(1).split('\\'),
-                insensitive, openLink);
+            return walk(rootDirectory(), name.slice(1), insensitive, openLink);
         },
     };
 }

@@ -271,24 +271,46 @@ const threadObjectLives = (kernel, thread)=>thread.state !== 'terminated'
  * @returns {import('../ntdll/query.js').SystemProcess[]}
  */
 export function listProcesses(kernel, self){
-    const own = kernel.processes.all();
-    // This process's children, then every other process of the run its
-    // directory holds: a grandchild is in a snapshot of the run as on Windows.
-    const others = kernel.processes.run().filter((/** @type {any} */ record)=>
-        (record.id >>> 0) !== (self.id >>> 0) && !own.includes(record));
-    return [
-        { ...self, threads: kernel.threads()
-            .filter((/** @type {any} */ thread)=>threadObjectLives(kernel, thread))
-            .map((/** @type {any} */ thread)=>thread.id >>> 0)
-            .sort((/** @type {number} */ a, /** @type {number} */ b)=>a - b) },
-        ...[...own, ...others]
-            .filter((/** @type {any} */ child)=>!child.completed
-                && child.exitCode === kernel.processes.STILL_ACTIVE)
-            .map((/** @type {any} */ child)=>({
-                id: child.id >>> 0, parent: own.includes(child) ? self.id : child.parentId >>> 0,
-                path: String(child.imagePath ?? ''), threads: [child.threadId >>> 0],
-            })),
-    ];
+    /** @type {number[]} */
+    const threads = [];
+    for (const thread of kernel.threads('walk'))
+    {
+        if (threadObjectLives(kernel, thread))
+        {
+            threads.push(thread.id >>> 0);
+        }
+    }
+    threads.sort((a, b)=>a - b);
+    const listed = [{ ...self, threads }];
+    // The run directory also holds our own children. Compare against
+    // the ids already in the result, without building a second index.
+    for (const child of kernel.processes.all('walk'))
+    {
+        if (!child.completed && child.exitCode === kernel.processes.STILL_ACTIVE)
+        {
+            listed.push({ id: child.id >>> 0, parent: self.id, path: String(child.imagePath ?? ''),
+                threads: [child.threadId >>> 0] });
+        }
+    }
+    const local = listed.length;
+    next: for (const child of kernel.processes.run('walk'))
+    {
+        if (child.completed || child.exitCode !== kernel.processes.STILL_ACTIVE)
+        {
+            continue;
+        }
+        const id = child.id >>> 0;
+        for (let i = 0; i < local; i++)
+        {
+            if (listed[i].id === id)
+            {
+                continue next;
+            }
+        }
+        listed.push({ id, parent: child.parentId >>> 0, path: String(child.imagePath ?? ''),
+            threads: [child.threadId >>> 0] });
+    }
+    return listed;
 }
 
 /**
@@ -563,7 +585,7 @@ export function createThreadingFunctions(host){
     let never = null;
     /** An event nothing ever sets, made the first time it is needed. */
     const neverSignalled = ()=>{
-        never ??= kernel.createEvent({ manualReset: true, signalled: false,
+        never ??= kernel.createEvent({ runOwned: true, manualReset: true, signalled: false,
             name: 'GetOverlappedResult' });
         return never;
     };
@@ -619,7 +641,7 @@ export function createThreadingFunctions(host){
     // The table itself is shared with the file-mapping surface and lives
     // outside this call -- see named-objects.js for why one namespace covers
     // every kind. This closure only needs its two operations.
-    const { existing } = host.namedObjects;
+    const { existing, runOwned } = host.namedObjects;
     /** @param {string | null} name @param {string} kind @param {any} made @param {boolean} reused */
     const remember = (name, kind, made, reused)=>
         host.namedObjects.remember(name, kind, made, reused, host.setLastError);
@@ -638,13 +660,14 @@ export function createThreadingFunctions(host){
             host.setLastError(ERROR_INVALID_PARAMETER);
             return 0;
         }
-        const found = existing(name, kind);
+        // Preserve the name errors even when the requested rights are invalid.
+        const access = grantedAccess(kind, desired);
+        const found = existing(name, kind, 'error' in access);
         if (!found || found === TAKEN)
         {
             host.setLastError(found === TAKEN ? ERROR_INVALID_HANDLE : ERROR_FILE_NOT_FOUND);
             return 0;
         }
-        const access = grantedAccess(kind, desired);
         if ('error' in access)
         {
             host.setLastError(access.error);
@@ -716,7 +739,9 @@ export function createThreadingFunctions(host){
                 host.setLastError(ERROR_INVALID_HANDLE);
                 return 0;
             }
-            const mutex = found ?? kernel.createMutex({ name: name ?? 'mutex' });
+            const mutex = found ?? kernel.createMutex({ handleOwned: true,
+                name: name ?? 'mutex',
+                runOwned: runOwned && name !== null });
             if (owned && found === null)
             {
                 kernel.wait(mutex, host.currentThread());
@@ -741,10 +766,10 @@ export function createThreadingFunctions(host){
                 host.setLastError(ERROR_INVALID_HANDLE);
                 return 0;
             }
-            const event = found ?? kernel.createEvent({
+            const event = found ?? kernel.createEvent({ handleOwned: true,
                 manualReset: manual,
                 signalled: initial,
-                name: name ?? 'event',
+                name: name ?? 'event', runOwned: runOwned && name !== null,
             });
             keepDescriptor(sd, event, found);
             remember(name, 'event', event, found !== null);
@@ -782,8 +807,8 @@ export function createThreadingFunctions(host){
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;
             }
-            const semaphore = found ?? kernel.createSemaphore({
-                initial, maximum, name: name ?? 'semaphore',
+            const semaphore = found ?? kernel.createSemaphore({ handleOwned: true,
+                initial, maximum, name: name ?? 'semaphore', runOwned: runOwned && name !== null,
             });
             keepDescriptor(sd, semaphore, found);
             remember(name, 'semaphore', semaphore, found !== null);
@@ -808,7 +833,7 @@ export function createThreadingFunctions(host){
                 host.setLastError(ERROR_INVALID_HANDLE);
                 return 0;
             }
-            const keyed = found ?? Object.assign(kernel.createEvent({
+            const keyed = found ?? Object.assign(kernel.createEvent({ runOwned: true,
                 manualReset: true, signalled: true, name: name ?? 'keyed event',
             }), { keyed: { waiting: [], releasing: [] } });
             keepDescriptor(sd, keyed, found);
@@ -1111,16 +1136,8 @@ export function createThreadingFunctions(host){
         // source's slot, the first free one, as Windows hands it: the entry
         // is the duplicate's from then on, with what it held. The table
         // refuses a source protected from close, and a pseudo-handle is none.
-        const moved = closing && !into && !pseudo(source) && (()=>{
-            try
-            {
-                kernel.handles.close(source >>> 0);
-                return kernel.handles.adopt(source >>> 0, kind, held, rights.granted, flags);
-            }
-            catch {
-                return false;
-            }
-        })();
+        const moved = closing && !into && !pseudo(source)
+            && kernel.handles.replace(source >>> 0, rights.granted, flags);
         if (moved)
         {
             return written(target, source >>> 0);
@@ -1219,15 +1236,26 @@ export function createThreadingFunctions(host){
             sig: 'BOOL SwitchToThread(void)',
             handler: ()=>{
                 const self = host.currentThread();
-                const ready = kernel.threads().filter((/** @type {any} */ thread)=>
-                    thread !== self && thread.state === 'ready' && !thread.awaitingHost);
-                if (ready.length === 0)
+                let ready = false;
+                let lowerOnly = true;
+                const mine = self?.priority ?? 0;
+                for (const thread of kernel.threads('walk'))
+                {
+                    if (thread === self || thread.state !== 'ready' || thread.awaitingHost)
+                    {
+                        continue;
+                    }
+                    ready = true;
+                    if ((thread.priority ?? 0) >= mine)
+                    {
+                        lowerOnly = false;
+                        break;
+                    }
+                }
+                if (!ready)
                 {
                     return 0;
                 }
-                const mine = self?.priority ?? 0;
-                const lowerOnly = ready.every((/** @type {any} */ thread)=>
-                    (thread.priority ?? 0) < mine);
                 kernel.block(self, 'SwitchToThread', {
                     deadline: kernel.clock.virtualTime() + (lowerOnly ? SWITCH_ASIDE_MS : 0),
                     result: 1,
@@ -1952,14 +1980,28 @@ export function createThreadingFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const all = [(host.processId ?? 0x1000) >>> 0,
-                    ...kernel.processes.all()
-                        .filter((/** @type {any} */ child)=>!child.completed
-                            && child.exitCode === kernel.processes.STILL_ACTIVE)
-                        .map((/** @type {any} */ child)=>child.id >>> 0)];
-                const count = wholeAddress(ids) === 0
-                    ? 0 : Math.min(all.length, Math.floor((size >>> 0) / 4));
-                guest.set32s(wholeAddress(ids), all.slice(0, count));
+                const out = wholeAddress(ids);
+                const limit = out === 0 ? 0 : (size >>> 2);
+                let count = 0;
+                if (limit > 0)
+                {
+                    guest.set32(out, (host.processId ?? 0x1000) >>> 0);
+                    count++;
+                }
+                if (limit > 1)
+                {
+                    for (const child of kernel.processes.all('walk'))
+                    {
+                        if (!child.completed && child.exitCode === kernel.processes.STILL_ACTIVE)
+                        {
+                            guest.set32(out + count * 4, child.id >>> 0);
+                            if (++count === limit)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
                 guest.set32(wholeAddress(needed), count * 4);
                 return 1;
             },
@@ -1976,10 +2018,12 @@ export function createThreadingFunctions(host){
             /** @param {number[]} args */
             handler: ([desired, inherit, id])=>{
                 const wanted = id >>> 0;
-                const own = kernel.threads().find((/** @type {any} */ thread)=>
-                    (thread.id >>> 0) === wanted && threadObjectLives(kernel, thread));
-                if (own)
+                for (const own of kernel.threads('walk'))
                 {
+                    if ((own.id >>> 0) !== wanted || !threadObjectLives(kernel, own))
+                    {
+                        continue;
+                    }
                     // The handle carries the rights asked for: a wait on it
                     // needs SYNCHRONIZE, a query of its information
                     // THREAD_QUERY_INFORMATION or the limited form.
@@ -1994,12 +2038,19 @@ export function createThreadingFunctions(host){
                 }
                 // A child's thread, or one of any process of the run (a
                 // grandchild's first thread, found in a snapshot of the run).
-                const child = [...kernel.processes.all(), ...kernel.processes.run()]
-                    .find((/** @type {any} */ made)=>
-                        (made.threadId >>> 0) === wanted || made.threads?.has(wanted));
-                if (child)
+                for (const child of kernel.processes.all('walk'))
                 {
-                    return kernel.handles.open('process-thread', childThread(child, wanted));
+                    if ((child.threadId >>> 0) === wanted || child.threads?.has(wanted))
+                    {
+                        return kernel.handles.open('process-thread', childThread(child, wanted));
+                    }
+                }
+                for (const child of kernel.processes.run('walk'))
+                {
+                    if ((child.threadId >>> 0) === wanted || child.threads?.has(wanted))
+                    {
+                        return kernel.handles.open('process-thread', childThread(child, wanted));
+                    }
                 }
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;

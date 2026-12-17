@@ -4,14 +4,17 @@
  * See LICENSE for details
  */
 
+import { trackedRun } from '../../../system/byte-range.fixture.js';
+import { NoRoom } from '@bottlify/cellar';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateRawSync } from 'node:zlib';
-import { COMPRESSION } from './cabinet.js';
+import { COMPRESSION, readCabinet } from './cabinet.js';
 import { buildCabinet } from './cabinet.fixture.js';
 import { FDIERROR, FDINT, createCabinetFunctions } from './functions.js';
 import { windowsVersion } from '../kernel32/versions.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
+import { FDINOTIFICATION } from './structs.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 /** @param {number} length @param {number} seed */
@@ -39,11 +42,12 @@ const NOTIFICATION = {
  *
  * @param {Uint8Array} cabinet
  * @param {(kind: number, fields: Record<string, any>) => number} [onNotify]
- * @param {4 | 8} [pointerSize]
+ * @param {4 | 8} [pointerSize] @param {number[]} [frames]
  */
-function setup(cabinet, onNotify, pointerSize = 4){
-    const memory = new Uint8Array(0x40000);
-    const guest = guestOver(memory, pointerSize);
+function setup(cabinet, onNotify, pointerSize = 4, frames){
+    const memory = new Uint8Array(Math.max(0x40000, cabinet.length + 0x20000));
+    const guest = frames ? splitGuestOver(memory, pointerSize, frames)
+        : guestOver(memory, pointerSize);
     const place = NOTIFICATION[pointerSize];
     let top = 0x2000;
     /** @type {Map<number, Uint8Array[]>} */
@@ -63,15 +67,23 @@ function setup(cabinet, onNotify, pointerSize = 4){
         }
         return String.fromCharCode(...memory.subarray(at, end));
     };
+    /** @type {number[]} */
     const calls = [];
+    /** @type {number[]} */
+    const reads = [];
+    /** @type {number[]} */
+    const ends = [];
+    const live = new Set();
+    /** @type {import('./functions.js').CabinetHost} */
     const host = {
         guest,
         allocate: (/** @type {number} */ bytes)=>{
             const at = top;
             top += (bytes + 15) & ~15;
+            live.add(at);
             return at;
         },
-        free: ()=>{},
+        free: (/** @type {number} */ at)=>void live.delete(at),
         callerThread: ()=>({}),
         call: (/** @type {number} */ entry, /** @type {number[]} */ args)=>{
             calls.push(entry);
@@ -106,8 +118,10 @@ function setup(cabinet, onNotify, pointerSize = 4){
                 {
                     const [handle, buffer, length] = args;
                     const at = positions.get(handle) ?? 0;
-                    const part = cabinet.subarray(at, at + length);
+                    reads.push(at);
+                    const part = cabinet.subarray(at, at + Math.min(length, 79));
                     memory.set(part, buffer);
+                    ends.push(at + part.length);
                     positions.set(handle, at + part.length);
                     return part.length;
                 }
@@ -162,7 +176,8 @@ function setup(cabinet, onNotify, pointerSize = 4){
     memory.set([...CAB].map(character=>character.charCodeAt(0)), 0x200);
     memory.set([...'C:\\dir\\'].map(character=>character.charCodeAt(0)), 0x300);
     memory.set([...'data.cab'].map(character=>character.charCodeAt(0)), 0x340);
-    return { fns, ctx, memory, view, written, notifications, erf };
+    return { fns, ctx, memory, view, written, notifications, erf, guest, calls, reads,
+        host, live, ends };
 }
 
 const sample = ()=>{
@@ -231,6 +246,207 @@ test('a file answered with no handle is skipped, and -1 stops the copy', async()
     assert.equal(stop.view.getUint32(stop.erf, true), FDIERROR.USER_ABORT);
     assert.equal(stop.view.getUint32(stop.erf + 8, true), 1, 'fError set');
 });
+
+test('short callback reads fill guest memory once and split records use Cellar', async()=>{
+    const run = await trackedRun();
+    for (const split of [false, true])
+    {
+        const bytes = sample();
+        const { guest, fns, ctx, reads, written, ends } = setup(bytes);
+        guest.run = run;
+        guest.view = ()=>assert.fail('joined a file');
+        const snapshot = guest.snapshot;
+        let copied = 0;
+        guest.snapshot = (address, count, into)=>{
+            assert.ok(split && into?.buffer === run.memory.buffer);
+            copied += count;
+            return snapshot(address, count, into);
+        };
+        if (split)
+        {
+            guest.contiguous = ()=>null;
+        }
+        assert.equal(await fns.FDICopy.handler([ctx, 0x340, 0x300, 0, ENTRIES.notify, 0, 0]), 1);
+        assert.equal(reads.filter(at=>at === 0).length, 1);
+        assert.ok(reads.includes(79));
+        const folder = readCabinet(bytes).folders[0];
+        assert.equal(copied, split ? bytes.length - folder.dataOffset - 8 * folder.blocks : 0);
+        assert.deepEqual(reads, [0, ...ends.slice(0, -1)]);
+        assert.equal(ends.at(-1), bytes.length);
+        assert.deepEqual([...written.values()][0][0], pattern(30000, 1));
+        assert.equal(run.count(), 0);
+    }
+    run.close();
+});
+
+test('FDICopy reuses its guest window across a large directory and stored block edges',
+    async()=>{
+        const data = pattern(8 * 32768 - 3, 10);
+        const blocks = Array.from({ length: 8 }, (_, i)=>{
+            const packed = data.subarray(i * 32768, (i + 1) * 32768);
+            return { packed, size: packed.length };
+        });
+        for (const reserve of [undefined, pattern(65535, 91)])
+        {
+            const cab = buildCabinet({ folders: [{ compression: 0, blocks }], reserve,
+                dataReserve: 3,
+                files: [{ name: 'first', offset: 0, folder: 0, size: 41991 },
+                    { name: 'next', offset: 41991, folder: 0, size: data.length - 41991 }] });
+            const frames = Array.from({ length: 96 }, (_, i)=>(i + 1) * 4093);
+            const { guest, fns, ctx, reads, written, ends, live } =
+                setup(cab, undefined, 8, frames);
+            const run = await trackedRun();
+            guest.run = { ...run, place: ()=>assert.fail('never gather a stored block') };
+            guest.view = guest.snapshot = ()=>assert.fail('never gather a guest window');
+            const move = guest.copy;
+            let moved = 0;
+            guest.copy = (to, from, size)=>{
+                moved += size;
+                move(to, from, size);
+            };
+            const args = [ctx, 0x340, 0x300, 0, ENTRIES.notify, 0, 0];
+            assert.equal(await fns.FDICopy.handler(args), 1);
+            assert.deepEqual(reads, [0, ...ends.slice(0, -1)]);
+            assert.equal(ends.at(-1), cab.length);
+            let at = 0;
+            for (const parts of written.values())
+            {
+                for (const bytes of parts)
+                {
+                    assert.deepEqual(bytes, data.subarray(at, at + bytes.length));
+                    at += bytes.length;
+                }
+            }
+            assert.equal(at, data.length);
+            if (!reserve)
+            {
+                assert.equal(moved, data.length, 'only move the final output');
+            }
+            assert.equal(live.size, 0);
+            run.close();
+        }
+    });
+
+test('FDICopy verifies a stored payload and its reserve before any guest output', async()=>{
+    const data = pattern(8195, 1);
+    const cab = buildCabinet({
+        folders: [{ compression: 0, blocks: [{ packed: data, size: data.length }] }],
+        dataReserve: 3,
+        files: [{ name: 'one', offset: 0, folder: 0, size: data.length }],
+    });
+    for (const offset of [readCabinet(cab).folders[0].dataOffset + 8, cab.length - 2])
+    {
+        cab[offset] ^= 128;
+        const { guest, fns, ctx, calls, view, erf, live } = setup(cab);
+        guest.contiguous = ()=>null;
+        guest.snapshot = ()=>assert.fail('no checksum snapshot');
+        assert.equal(await fns.FDICopy.handler([ctx, 0x340, 0x300, 0, ENTRIES.notify, 0, 0]), 0);
+        assert.equal(view.getUint32(erf, true), FDIERROR.CORRUPT_CABINET);
+        assert.ok(!calls.includes(ENTRIES.write));
+        assert.equal(calls.at(-1), ENTRIES.close);
+        assert.equal(live.size, 0);
+        cab[offset] ^= 128;
+    }
+});
+
+test('a next disk label and the directory have independent notification strings', async()=>{
+    const cab = buildCabinet({ next: ['second.cab', 'Disk 2'], folders: [], files: [] });
+    for (const width of /** @type {const} */ ([4, 8]))
+    {
+        const { fns, ctx, notifications, live } = setup(cab, undefined, width);
+        assert.equal(await fns.FDICopy.handler([ctx, 0x340, 0x300, 0, ENTRIES.notify, 0, 0]), 1);
+        const [kind, { psz1, psz2, psz3 }] = notifications[0];
+        assert.equal(kind, FDINT.CABINET_INFO);
+        assert.deepEqual([psz1, psz2, psz3], ['second.cab', 'Disk 2', 'C:\\dir\\']);
+        assert.equal(live.size, 0);
+    }
+});
+
+test('FDICopy lends notification strings only until the asynchronous callback returns',
+    async()=>{
+        const { guest, fns, ctx, host, live } = setup(sample(), undefined, 8);
+        const n = FDINOTIFICATION.at(8);
+        const call = host.call;
+        let last = 0;
+        host.call = async(entry, args)=>{
+            assert.ok(!live.has(last));
+            if (entry === ENTRIES.notify)
+            {
+                const [kind, at] = args;
+                last = at;
+                assert.equal(live.size, 3, 'input, output and one notification');
+                assert.equal(guest.ptr(at + n.psz1), at + n.SIZE);
+                await Promise.resolve();
+                assert.ok(live.has(at));
+                if (kind === FDINT.CABINET_INFO)
+                {
+                    assert.equal(guest.cstr(guest.ptr(at + n.psz2)), '');
+                    assert.equal(guest.cstr(guest.ptr(at + n.psz3)), 'C:\\dir\\');
+                }
+                else
+                {
+                    assert.match(guest.cstr(at + n.SIZE), /^[ab]\.bin$/);
+                }
+            }
+            return call(entry, args);
+        };
+        assert.equal(await fns.FDICopy.handler([ctx, 0x340, 0x300, 0, ENTRIES.notify, 0, 0]), 1);
+        assert.equal(live.size, 0);
+    });
+
+test('FDICopy cleans up the path and notification if a callback or allocation fails', async()=>{
+    for (const fail of [ENTRIES.open, ENTRIES.seek, ENTRIES.notify])
+    {
+        const { fns, ctx, host, live, calls, view, erf } = setup(sample());
+        const call = host.call;
+        host.call = (entry, args)=>{
+            if (entry === fail)
+            {
+                throw new NoRoom('callback', 16, 'nothing');
+            }
+            return call(entry, args);
+        };
+        assert.equal(await fns.FDICopy.handler([ctx, 0x340, 0x300, 0, ENTRIES.notify, 0, 0]), 0);
+        assert.equal(view.getUint32(erf, true), FDIERROR.ALLOC_FAIL);
+        assert.equal(live.size, 0);
+        assert.equal(calls.includes(ENTRIES.close), fail !== ENTRIES.open);
+    }
+});
+
+test('a refused split record closes the cabinet and reports allocation failure', async()=>{
+    const run = await trackedRun();
+    const { guest, fns, ctx, calls, view, erf } = setup(sample());
+    guest.run = { ...run, place: size=>{ throw new NoRoom('input', size, 'nothing'); } };
+    guest.contiguous = ()=>null;
+    assert.equal(await fns.FDICopy.handler([ctx, 0x340, 0x300, 0, ENTRIES.notify, 0, 0]), 0);
+    assert.equal(view.getUint32(erf, true), FDIERROR.ALLOC_FAIL);
+    assert.equal(calls.at(-1), ENTRIES.close);
+    assert.equal(run.count(), 0);
+    run.close();
+});
+
+test('FDIIsCabinet returns no result on allocation failure without touching the old ERF',
+    async()=>{
+        const { fns, ctx, memory, erf, host, live, calls } = setup(sample());
+        memory.fill(0xa5, erf, erf + 12);
+        memory.fill(0xcc, 0x400, 0x420);
+        const call = host.call;
+        for (const fail of [ENTRIES.seek, ENTRIES.read])
+        {
+            host.call = (entry, args)=>{
+                if (entry === fail)
+                {
+                    throw new NoRoom('probe', 4, 'nothing');
+                }
+                return call(entry, args);
+            };
+            assert.equal(await fns.FDIIsCabinet.handler([ctx, 1, 0x400]), 0);
+            assert.ok(memory.subarray(erf, erf + 12).every(b=>b === 0xa5));
+            assert.ok(memory.subarray(0x400, 0x420).every(b=>b === 0xcc));
+            assert.equal(live.size, 0);
+            assert.ok(!calls.includes(ENTRIES.close), 'the handle belongs to the caller');
+        }
+    });
 
 test('FDIIsCabinet answers for a cabinet and says what is not one', async()=>{
     const { fns, ctx, view, erf } = setup(sample());

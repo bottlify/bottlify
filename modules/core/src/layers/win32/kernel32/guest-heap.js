@@ -174,9 +174,11 @@ const OWN = Symbol('guest heap');
  * @property {(address: number) => BlockInfo | null} blockContaining
  * @property {(address: number) => BlockInfo | null} blockAtOrBefore
  * @property {(address: number) => Generator<BlockInfo>} blocksAbove
- * @property {(address: number, bytes: number) => boolean} resize
+ * @property {(address: number, bytes: number, trim?: boolean) => boolean} resize
  * @property {() => { base: number, size: number }[]} freeSpans
  * @property {(owner: any) => number[]} owned
+ * @property {(owner: any, header: number) => number} ownedBytes
+ * @property {() => number} freeTotal
  * @property {() => number} handedTo  the first arena address never inside a block
  * @property {() => number} [dirtyTo]  where the bytes a gone process left in the arena end
  * @property {() => { blocks: number, used: number, free: number, largestFree: number }}
@@ -577,6 +579,37 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
         };
     };
 
+    /**
+     * A guest allocation can change a slot without calling the host. Read
+     * those words directly and list addresses only for an actual walk.
+     *
+     * @param {number} owner @param {number} header @param {number[]} [addresses]
+     */
+    const scanCells = (owner, header, addresses)=>{
+        const heap = heaps.get(owner);
+        if (!heap)
+        {
+            return 0;
+        }
+        let bytes = 0;
+        for (const { slabs: held } of heap.classes)
+        {
+            for (const slab of held)
+            {
+                for (let index = 0; index < slab.next; index++)
+                {
+                    const word = memory.readU16(slotOf(slab, index));
+                    if (word !== 0)
+                    {
+                        bytes += word - 1 + header;
+                        addresses?.push(slab.base + index * slab.cellSize);
+                    }
+                }
+            }
+        }
+        return bytes;
+    };
+
     return {
         /**
          * A heap: its control block's address, which is its handle. 0 when
@@ -678,11 +711,11 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
                 blockContaining: address=>allocator.blockContaining(address),
                 blockAtOrBefore: address=>allocator.blockAtOrBefore(address),
                 blocksAbove: address=>allocator.blocksAbove(address),
-                resize(address, bytes){
+                resize(address, bytes, trim = false){
                     const cell = cellAt(address);
                     if (cell === null)
                     {
-                        return allocator.resize(address, bytes);
+                        return allocator.resize(address, bytes, trim);
                     }
                     if (bytes > cell.slab.cellSize || blockOfCell(cell) === null)
                     {
@@ -694,26 +727,12 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
                 freeSpans: ()=>allocator.freeSpans(),
                 owned(owner){
                     const own = allocator.owned(owner);
-                    const heap = heaps.get(owner);
-                    if (heap === undefined)
-                    {
-                        return own;
-                    }
-                    for (const { slabs: held } of heap.classes)
-                    {
-                        for (const slab of held)
-                        {
-                            for (let index = 0; index < slab.next; index++)
-                            {
-                                if (memory.readU16(slotOf(slab, index)) !== 0)
-                                {
-                                    own.push(slab.base + index * slab.cellSize);
-                                }
-                            }
-                        }
-                    }
+                    scanCells(owner, 0, own);
                     return own;
                 },
+                ownedBytes: (owner, header)=>allocator.ownedBytes(owner, header)
+                    + scanCells(owner, header),
+                freeTotal: ()=>allocator.freeTotal(),
                 handedTo: ()=>allocator.handedTo(),
                 dirtyTo: ()=>allocator.dirtyTo?.() ?? arena.base,
                 diagnostics: ()=>allocator.diagnostics(),

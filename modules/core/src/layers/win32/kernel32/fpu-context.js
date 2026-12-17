@@ -19,6 +19,8 @@
  * one path left the groups out.
  */
 
+import { withGuestBytes } from '../common/guest.js';
+
 /** ContextFlags' floating-point groups (winnt.h). */
 export const CONTEXT_FLOATING_POINT = 0x10008;
 export const CONTEXT_EXTENDED_REGISTERS = 0x10020;
@@ -62,21 +64,45 @@ export function writeFloatGroups(images, guest, at, flags){
 }
 
 /**
- * The groups a record's flags name, taken out of its bytes: the extended
- * registers where they are named (the x87 registers are among them), else the
- * FLOATING_SAVE_AREA; null where the flags name neither.
- *
- * @param {Uint8Array} bytes @param {number} flags
+ * Prefer extended registers to FLOATING_SAVE_AREA. Reuse the dispatch
+ * image until resume, even if a handler replaced its contents.
+ * @param {import('../../../system/port.js').Port} guest
+ * @param {number} at @param {number} flags @param {FloatImages | null} [images]
  * @returns {FloatImages | null}
  */
-export function floatGroupsOf(bytes, flags){
+export function floatGroupsOf(guest, at, flags, images){
     if ((flags & CONTEXT_EXTENDED_REGISTERS) === CONTEXT_EXTENDED_REGISTERS)
     {
-        return { extended: bytes.slice(EXTENDED_AT, EXTENDED_AT + EXTENDED_BYTES) };
+        const extended = images?.extended ?? new Uint8Array(EXTENDED_BYTES);
+        guest.snapshot(at + EXTENDED_AT, EXTENDED_BYTES, extended);
+        return { extended };
     }
     if ((flags & CONTEXT_FLOATING_POINT) === CONTEXT_FLOATING_POINT)
     {
-        return { floatSave: bytes.slice(FLOAT_SAVE_AT, FLOAT_SAVE_AT + FLOAT_SAVE_BYTES) };
+        const floatSave = images?.floatSave ?? new Uint8Array(FLOAT_SAVE_BYTES);
+        guest.snapshot(at + FLOAT_SAVE_AT, FLOAT_SAVE_BYTES, floatSave);
+        return { floatSave };
     }
     return null;
+}
+
+/**
+ * Restore synchronously from the selected group. Only a disjoint image needs
+ * a temporary placement for the processor's contiguous register interface.
+ * @param {import('../common/guest.js').Guest} guest
+ * @param {number} at @param {number} flags
+ * @param {FloatState | null | undefined} state @param {any} context
+ */
+export function restoreFloatGroups(guest, at, flags, state, context){
+    if ((flags & CONTEXT_EXTENDED_REGISTERS) === CONTEXT_EXTENDED_REGISTERS)
+    {
+        return !!state && withGuestBytes(guest, at + EXTENDED_AT, EXTENDED_BYTES,
+            extended=>state.restore(context, { extended }));
+    }
+    if ((flags & CONTEXT_FLOATING_POINT) === CONTEXT_FLOATING_POINT)
+    {
+        return !!state && withGuestBytes(guest, at + FLOAT_SAVE_AT, FLOAT_SAVE_BYTES,
+            floatSave=>state.restore(context, { floatSave }));
+    }
+    return true;
 }

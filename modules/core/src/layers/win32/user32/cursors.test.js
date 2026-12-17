@@ -6,6 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestFields } from '../../../system/port.js';
+import { splitGuestOver } from '../common/guest.fixture.js';
 import { ddbToBgra, dibToBgra, groupImageId, planesToBgra } from './cursors.js';
 
 /** The four pixels of the two masks: black, white, the screen, the screen inverted. */
@@ -146,4 +148,19 @@ test('a group directory offers the deepest image of the size asked for, or its f
     assert.equal(groupImageId(group([[256, 32, 4], [32, 4, 5]], false), false, 256), 4,
         'an icon entry names 256 as 0');
     assert.equal(groupImageId(new Uint8Array(4), true, 32), null);
+});
+
+test('an icon consumes split colour planes before the caller reuses the bytes', ()=>{
+    const mask = Uint8Array.of(0x20, 0, 0x80, 0);
+    for (const depth of [4, 8, 16, 24, 32])
+    {
+        const stride = Math.ceil(3 * depth / 16) * 2;
+        const data = Uint8Array.from({ length: 2 * stride }, (_, i)=>i * 13 + 19);
+        const expected = ddbToBgra(3, 2, depth, mask, data);
+        const guest = splitGuestOver(data, 4, [1, 2, stride + 1]);
+        guest.view = ()=>assert.fail('joined a plane');
+        const result = ddbToBgra(3, 2, depth, mask, guestFields(guest, 0, data.length));
+        data.fill(0);
+        assert.deepEqual(result, expected);
+    }
 });

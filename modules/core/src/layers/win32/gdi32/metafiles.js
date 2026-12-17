@@ -33,12 +33,13 @@
  * metafile DC whose viewport is the picture's -- the conversion Windows makes.
  */
 
+import { guestFields, verifyGuestRange } from '../../../system/port.js';
 import {
     EMR, ETO_CLIPPED, ETO_OPAQUE, IDENTITY, META, MM_ANISOTROPIC, MM_ISOTROPIC, blankWmf,
     buildEmf, compose, createPage, embeddedEmf, emfPalette, emfRecord, emfRecords, emfRefusal,
     emfToWmf, isWmf, pointsIn, readEmfHeader, viewOf, wmfRecords,
 } from './emf.js';
-import { logFontBytes } from './structs.js';
+import { logFontBytes, readPoints } from './structs.js';
 import { readRect } from '../user32/structs.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -82,9 +83,32 @@ const BOUNDED = new Set(/** @type {number[]} */ ([EMR.FILLPATH, EMR.STROKEANDFIL
     EMR.STROKEPATH]));
 
 /**
+ * An EMF is immutable. Handles returned by CopyEnhMetaFile share the
+ * blocks until the last handle is deleted, in either deletion order.
+ */
+class HeldEmf {
+    references = 0;
+
+    /** @param {{ bytes: Uint8Array, release: () => void }} held */
+    constructor(held){
+        this.bits = held.bytes;
+        this.release = held.release;
+    }
+
+    free(){
+        if (--this.references === 0)
+        {
+            this.release();
+        }
+    }
+}
+
+/**
  * @typedef {Object} MetafileContext
  * @property {any} host  The GDI host: memory, the guest heap, last error, divergence.
  * @property {any} objects  The GDI object table.
+ * @property {(name: string, length: number) => { bytes: Uint8Array, release: () => void } | null}
+ *     heldBytes
  * @property {(handle: number) => any | null} dcOf
  * @property {(name: string, args: number[]) => any} call  An entry point of this library.
  * @property {(dc: any, point: { x: number, y: number }, toDevice: boolean)
@@ -99,7 +123,7 @@ const BOUNDED = new Set(/** @type {number[]} */ ([EMR.FILLPATH, EMR.STROKEANDFIL
 
 /** @param {MetafileContext} context */
 export function createMetafileFunctions({ host, objects, dcOf, call, transform, reference,
-    stockIndexOf, textExtent })
+    stockIndexOf, textExtent, heldBytes })
 {
     const { guest } = host;
     /** @type {Set<string>} */
@@ -307,10 +331,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
     };
 
     /** @param {number} address @param {number} count */
-    const pointsAt = (address, count)=>{
-        const bytes = guest.view(wholeAddress(address), Math.max(0, count) * 8);
-        return pointsIn(viewOf(bytes), 0, Math.floor(bytes.length / 8), false);
-    };
+    const pointsAt = (address, count)=>readPoints(guest, address, count);
 
     /**
      * A record of points, in sixteen bits when every one fits, as Windows
@@ -319,15 +340,19 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
      * @param {any} dc @param {number} wide @param {number} narrow  The two record types.
      * @param {{ x: number, y: number }[]} points
      * @param {number[]} [counts]  For the poly-poly records, each figure's length.
-     * @param {Uint8Array} [types]  For PolyDraw, each point's type.
+     * @param {number} [types]  Address of the point types for PolyDraw.
      */
     const putPoints = (dc, wide, narrow, points, counts, types)=>{
+        if (types)
+        {
+            verifyGuestRange(guest, types, points.length);
+        }
         const short = points.every(point=>point.x === (point.x << 16 >> 16)
             && point.y === (point.y << 16 >> 16));
         const box = include(dc, points);
         const head = counts ? 32 + counts.length * 4 : 28;
         const record = emfRecord(short ? narrow : wide, head + points.length * (short ? 4 : 8)
-            + (types?.length ?? 0));
+            + (types ? points.length : 0));
         const { view } = record;
         rectFields(box).forEach((value, index)=>view.setInt32(8 + index * 4, value, true));
         if (counts)
@@ -354,7 +379,8 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         });
         if (types)
         {
-            record.bytes.set(types, head + points.length * (short ? 4 : 8));
+            const tail = head + points.length * (short ? 4 : 8);
+            guest.snapshot(types, points.length, record.bytes.subarray(tail));
         }
         dc.recorder.records.push(record.bytes);
     };
@@ -406,11 +432,10 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
      * The size of a DIB's BITMAPINFO -- header, masks and colour table -- and
      * of its bits, as the calls that draw one read them.
      *
-     * @param {Uint8Array} header  At least the BITMAPINFOHEADER.
+     * @param {import('../../../system/port.js').GuestFields} view  A BITMAPINFOHEADER.
      * @param {number} usage @param {number} [lines]  The rows given, when fewer than all.
      */
-    const dibSizes = (header, usage, lines)=>{
-        const view = viewOf(header);
+    const dibSizes = (view, usage, lines)=>{
         const size = view.getUint32(0, true);
         const core = size === 12;
         const width = core ? view.getUint16(4, true) : view.getInt32(4, true);
@@ -439,6 +464,29 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         const record = emfRecord(type, head + info.length + bits.length);
         record.bytes.set(info, head);
         record.bytes.set(bits, head + info.length);
+        return record;
+    };
+
+    /**
+     * Check both spans before allocating the final record. The bits may be absent.
+     * @param {number} type @param {number} head @param {number} info @param {number} bits
+     * @param {{info: number, bits: number}} sizes
+     */
+    const guestDib = (type, head, info, bits, sizes)=>{
+        const source = wholeAddress(info);
+        const pixels = wholeAddress(bits);
+        const length = pixels ? sizes.bits : 0;
+        verifyGuestRange(guest, source, sizes.info);
+        if (length)
+        {
+            verifyGuestRange(guest, pixels, length);
+        }
+        const record = emfRecord(type, head + sizes.info + length);
+        guest.snapshot(source, sizes.info, record.bytes.subarray(head));
+        if (length)
+        {
+            guest.snapshot(pixels, length, record.bytes.subarray(head + sizes.info));
+        }
         return record;
     };
 
@@ -667,7 +715,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             if ((points >>> 0) !== 0 && (types >>> 0) !== 0 && (count | 0) > 0)
             {
                 putPoints(dc, EMR.POLYDRAW, EMR.POLYDRAW16, pointsAt(points, count | 0),
-                    undefined, guest.view(wholeAddress(types), count | 0));
+                    undefined, wholeAddress(types));
             }
         },
         SelectObject: (dc, [, handle])=>{
@@ -729,11 +777,15 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         PaintRgn: (dc, [, region])=>putRegion(dc, EMR.PAINTRGN, region, []),
         InvertRgn: (dc, [, region])=>putRegion(dc, EMR.INVERTRGN, region, []),
         GdiComment: (dc, [, size, data])=>{
-            const bytes = (size >>> 0) === 0 ? new Uint8Array(0)
-                : guest.view(wholeAddress(data), size >>> 0);
-            const record = emfRecord(EMR.GDICOMMENT, 12 + bytes.length);
-            record.view.setUint32(8, bytes.length, true);
-            record.bytes.set(bytes, 12);
+            const length = size >>> 0;
+            const source = wholeAddress(data);
+            if (length)
+            {
+                verifyGuestRange(guest, source, length);
+            }
+            const record = emfRecord(EMR.GDICOMMENT, 12 + length);
+            record.view.setUint32(8, length, true);
+            guest.snapshot(source, length, record.bytes.subarray(12));
             dc.recorder.records.push(record.bytes);
         },
         TextOutA: (dc, [, x, y, string, count])=>{
@@ -788,10 +840,8 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             {
                 return;
             }
-            const sizes = dibSizes(guest.view(wholeAddress(info), 40), usage >>> 0);
-            const record = dibRecord(EMR.STRETCHDIBITS, 80, guest.view(wholeAddress(info),
-                sizes.info), (bits >>> 0) === 0 ? new Uint8Array(0)
-                : guest.view(wholeAddress(bits), sizes.bits));
+            const sizes = dibSizes(guestFields(guest, wholeAddress(info), 40), usage >>> 0);
+            const record = guestDib(EMR.STRETCHDIBITS, 80, info, bits, sizes);
             const bounds = include(dc, [{ x: xd | 0, y: yd | 0 },
                 { x: (xd | 0) + (wd | 0) - 1, y: (yd | 0) + (hd | 0) - 1 }]);
             const { view } = record;
@@ -805,11 +855,9 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             {
                 return;
             }
-            const sizes = dibSizes(guest.view(wholeAddress(info), 40), usage >>> 0,
+            const sizes = dibSizes(guestFields(guest, wholeAddress(info), 40), usage >>> 0,
                 lines >>> 0);
-            const record = dibRecord(EMR.SETDIBITSTODEVICE, 76, guest.view(wholeAddress(info),
-                sizes.info), (bits >>> 0) === 0 ? new Uint8Array(0)
-                : guest.view(wholeAddress(bits), sizes.bits));
+            const record = guestDib(EMR.SETDIBITSTODEVICE, 76, info, bits, sizes);
             const bounds = include(dc, [{ x: xd | 0, y: yd | 0 },
                 { x: (xd | 0) + (w | 0) - 1, y: (yd | 0) + (h | 0) - 1 }]);
             const { view } = record;
@@ -1558,7 +1606,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
          */
         const playDib = (dib, fields, rop)=>{
             const [x, y, width, height, xSrc, ySrc, srcWidth, srcHeight] = fields;
-            const sizes = dibSizes(new Uint8Array(view.buffer, view.byteOffset + dib, 40), 0);
+            const sizes = dibSizes(new DataView(view.buffer, view.byteOffset + dib, 40), 0);
             const rows = view.getInt32(dib + 8, true);
             const fromBottom = rows > 0 ? rows - ySrc - Math.abs(srcHeight) : ySrc;
             call('StretchDIBits', [handle, x, y, width, height, xSrc, fromBottom, srcWidth,
@@ -1685,7 +1733,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             case META.STRETCHDIB:
             {
                 const dib = at + 22;
-                const sizes = dibSizes(new Uint8Array(view.buffer, view.byteOffset + dib, 40),
+                const sizes = dibSizes(new DataView(view.buffer, view.byteOffset + dib, 40),
                     u(2));
                 call('StretchDIBits', [handle, p(10), p(9), p(8), p(7), p(6), p(5), p(4), p(3),
                     base + dib + sizes.info, base + dib, u(2), joined(0)]);
@@ -1744,14 +1792,38 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
     };
 
     /**
+     * @param {HeldEmf} file @param {number} [source] supplied only by the first handle
+     */
+    const openEnhanced = (file, source)=>{
+        let handle = 0;
+        file.references++;
+        try
+        {
+            if (source !== undefined)
+            {
+                guest.snapshot(source, file.bits.length, file.bits);
+            }
+            handle = objects.create('enhmetafile', file);
+            return handle;
+        }
+        finally
+        {
+            if (!handle)
+            {
+                file.free();
+            }
+        }
+    };
+
+    /**
      * CopyEnhMetaFileA and W: a copy in memory, or a file, which this build
      * does not write: refused as a metafile on disk is everywhere here.
      *
      * @param {number[]} args @param {string} api
      */
     const copyEnhMetaFile = ([source, file], api)=>{
-        const bits = enhanced(source);
-        if (!bits)
+        const record = objects.get(source);
+        if (record?.type !== 'enhmetafile')
         {
             return refuse(ERROR_INVALID_HANDLE);
         }
@@ -1760,7 +1832,9 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
             diverge(api, 'a metafile on disk is not written; refused');
             return refuse(ERROR_NOT_SUPPORTED);
         }
-        return objects.create('enhmetafile', { bits: bits.slice() });
+        const owner = record.attributes;
+        return owner instanceof HeldEmf ? openEnhanced(owner)
+            : objects.create('enhmetafile', { bits: owner.bits });
     };
 
     /**
@@ -1882,14 +1956,15 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                     return refuse(ERROR_INVALID_DATA);
                 }
                 // Checked in place; the metafile keeps its own copy of what it is.
-                const bytes = guest.view(wholeAddress(data), Math.min(size >>> 0, 0x10000000));
-                const refusal = emfRefusal(bytes);
+                const at = wholeAddress(data);
+                const view = guestFields(guest, at, Math.min(size >>> 0, 0x10000000));
+                const refusal = emfRefusal(view);
                 if (refusal)
                 {
                     return refusal === 'invalid-data' ? refuse(ERROR_INVALID_DATA) : 0;
                 }
-                return objects.create('enhmetafile',
-                    { bits: bytes.slice(0, viewOf(bytes).getUint32(48, true)) });
+                const held = heldBytes('gdi enhanced metafile', view.getUint32(48, true));
+                return held ? openEnhanced(new HeldEmf(held), at) : 0;
             },
         },
 
@@ -1990,7 +2065,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                     return refuse(ERROR_INVALID_DATA);
                 }
                 const inner = embeddedEmf(wmf);
-                if (inner && !emfRefusal(inner))
+                if (inner && !emfRefusal(viewOf(inner)))
                 {
                     return objects.create('enhmetafile', { bits: inner });
                 }

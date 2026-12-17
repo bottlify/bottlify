@@ -16,6 +16,7 @@
  * class asked for, and the queue behaves the way a message loop expects.
  */
 
+import { GuestSpan, checkedSpan } from '../../../system/byte-source.js';
 import { ANY_WINDOW, QS_KEY, QS_MOUSEBUTTON, WM_PAINT, WM_QUIT, WM_TIMER, threadIdOf }
     from './messages.js';
 import { characterOf } from './keys.js';
@@ -55,6 +56,7 @@ import {
     readRect,
     readWindowClass,
     userLayouts,
+    writeFields,
     writeMessage,
     writeRect,
     writeWindowClass,
@@ -65,9 +67,10 @@ import { sameState } from './manager.js';
 import { createClassRegistry } from './classes.js';
 import { boundsOf, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
-import { forwarded, paramsOf, wholeAddress, wideOf } from '../common/pointers.js';
+import { addressParams, forwarded, paramsOf, wholeAddress, wideOf }
+    from '../common/pointers.js';
 import { afterWait } from './after-wait.js';
-import { utf16 } from '../common/utf16.js';
+import { withGuestBlock } from '../common/kept.js';
 import { foldName } from '../../../system/text.js';
 
 /** @typedef {import('../gdi32/rects.js').Rect} Rect */
@@ -541,8 +544,7 @@ const REGION_ERROR = 0;
 const NULLREGION = 1;
 const SIMPLEREGION = 2;
 const COMPLEXREGION = 3;
-/** MDICREATESTRUCT: the class, title, owner, place, size, style and lParam, a dword each. */
-const MDICREATESTRUCT_SIZE = 36;
+
 /** Painted only once the siblings beneath it have been: a label over a picture. */
 const WS_EX_TRANSPARENT = 0x20;
 /** A floating toolbar: never handed the activation another window gave up. */
@@ -887,6 +889,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           Whether the process has reported a fault (`fatal.js`).
  * @property {(notice: { text: string, caption: string, type: number }) => void} [fatal]
  *           Told of a box that reports the program is going down.
+ * @property {(listener: (thread: any) => void) => void} [onThreadEnd]
  * @property {(id: number) => boolean} [threadExists]
  *           Whether a thread identifier names a thread of this process, which
  *           is the whole of what PostThreadMessage validates. Absent in a build
@@ -944,10 +947,11 @@ const MAX_WINDOW_TEXT = 1 << 16;
  * @property {(address: number) => { size: number, capacity: number } | null} [block]
  *           A block of the process heap an address starts: an edit's text buffer.
  * @property {() => Promise<void>} idle
- * @property {(args: number[], thread: number) => any} [waitForObjectsOrInput]
+ * @property {(args: number[], thread: number, slot: { event?: any }) => any}
+ *           [waitForObjectsOrInput]
  *           A wait kernel32 holds on `count` handles and the thread's input: its
  *           answer `count` is input (`inputArrived` set it).
- * @property {(thread: number) => void} [inputArrived]
+ * @property {(thread: number, event: any) => void} [inputArrived]
  *           Input came to a thread waiting in `waitForObjectsOrInput`.
  * @property {(args: number[]) => number | Promise<number>} [waitForObjects]
  *           kernel32's WaitForMultipleObjects, by its own arguments. What a
@@ -1077,7 +1081,7 @@ export function createWindowFunctions(host){
      * width: a 64-bit process's have their pointers, handles and message
      * parameters eight bytes wide (`structs.js`).
      */
-    const L = userLayouts(host.pointerSize);
+    const L = userLayouts(host.guest.pointerSize);
     /**
      * The classes the process registered, by module and name, as Windows
      * looks them up (`classes.js`).
@@ -1802,22 +1806,6 @@ export function createWindowFunctions(host){
     };
 
     /**
-     * The bytes a terminated string occupies, terminator included: one cut at
-     * MAX_CARRIED_TEXT characters is given its terminator. Read a window at a
-     * time, so a string at the end of what the program allocated is not read
-     * past.
-     *
-     * @param {number} address @param {boolean} wide
-     */
-    const terminatedBytes = (address, wide)=>{
-        const width = wide ? 2 : 1;
-        const bytes = guest.stringBytes(address, wide, MAX_CARRIED_TEXT * width);
-        const whole = new Uint8Array(bytes.length + width);
-        whole.set(bytes);
-        return whole;
-    };
-
-    /**
      * What a message's pointers point at, as the bytes another process is
      * handed: the messages Windows itself carries between processes. Any
      * other is sent as its four words, as Windows sends it.
@@ -1830,14 +1818,15 @@ export function createWindowFunctions(host){
         if (message === WM_COPYDATA && lParam !== 0)
         {
             const [data, count, at] = [0, 4, 8].map(offset=>guest.u32(lParam + offset));
-            // A copy: the data goes to the receiving thread's window, maybe another process's.
-            const bytes = count > 0 && at !== 0 ? guest.snapshot(at, count)
-                : new Uint8Array();
+            const bytes = count > 0 && at !== 0 ? checkedSpan(guest, at, count)
+                : new GuestSpan(guest, 0, 0);
             return { kind: 'copydata', data, bytes };
         }
         if (message === WM_SETTEXT && lParam !== 0)
         {
-            return { kind: 'text', bytes: terminatedBytes(lParam, unicode) };
+            const width = unicode ? 2 : 1;
+            const size = guest.stringByteLength(lParam, unicode, MAX_CARRIED_TEXT * width);
+            return { kind: 'text', bytes: new GuestSpan(guest, lParam, size), terminator: width };
         }
         if (message === WM_GETTEXT && lParam !== 0 && wParam !== 0)
         {
@@ -1908,8 +1897,7 @@ export function createWindowFunctions(host){
      * each sender asks for its answer by, with the memory lent to carry what
      * their pointers pointed at.
      *
-     * @type {Map<number, { sent: SentMessage, owner: number, lent: number,
-     *     carried: import('./directory.js').SentRequest['carried'] }>}
+     * @type {Map<number, { sent: SentMessage, owner: number, lent: number, replyBytes: number }>}
      */
     const sentFromElsewhere = new Map();
     let nextElsewhere = 1;
@@ -1938,6 +1926,27 @@ export function createWindowFunctions(host){
         }
     };
 
+    /** @param {number} target @param {number} offset @param {Uint8Array} part */
+    const deliverPart = (target, offset, part)=>{
+        guest.setBytes(target + offset, part);
+        return target;
+    };
+
+    /** @param {number} target @param {import('../../../system/byte-source.js').ByteSource} source */
+    const deliverBytes = (target, source)=>{
+        if (source instanceof GuestSpan)
+        {
+            if (source.length)
+            {
+                source.guest.foldBytes(source.address, source.length, deliverPart, target);
+            }
+        }
+        else
+        {
+            guest.setBytes(target, source);
+        }
+    };
+
     /**
      * Takes a message another process sent, as a thread of this one sends
      * one: into the inbox of the thread that made the window, with what it
@@ -1960,25 +1969,37 @@ export function createWindowFunctions(host){
         {
             const size = carried.kind === 'copydata'
                 ? COPYDATASTRUCT_SIZE + carried.bytes.length
-                : carried.kind === 'text' ? carried.bytes.length : carried.bytes;
+                : carried.kind === 'text' ? carried.bytes.length + (carried.terminator ?? 0)
+                    : carried.bytes;
             lent = host.allocate?.(Math.max(size, 1)) ?? 0;
             if (lent === 0)
             {
                 return null;
             }
-            if (carried.kind === 'copydata')
+            try
             {
-                guest.set32s(lent, [carried.data, carried.bytes.length,
-                    carried.bytes.length > 0 ? lent + COPYDATASTRUCT_SIZE : 0]);
-                guest.setBytes(lent + COPYDATASTRUCT_SIZE, carried.bytes);
+                if (carried.kind === 'copydata')
+                {
+                    guest.set32s(lent, [carried.data, carried.bytes.length,
+                        carried.bytes.length > 0 ? lent + COPYDATASTRUCT_SIZE : 0]);
+                    deliverBytes(lent + COPYDATASTRUCT_SIZE, carried.bytes);
+                }
+                else if (carried.kind === 'text')
+                {
+                    deliverBytes(lent, carried.bytes);
+                    if (carried.terminator)
+                    {
+                        guest.fill(lent + carried.bytes.length, 0, carried.terminator);
+                    }
+                }
+                else
+                {
+                    guest.fill(lent, 0, carried.bytes);
+                }
             }
-            else if (carried.kind === 'text')
-            {
-                guest.setBytes(lent, carried.bytes);
-            }
-            else
-            {
-                guest.setBytes(lent, new Uint8Array(carried.bytes));
+            catch (e){
+                host.release?.(lent);
+                throw e;
             }
             lParam = lent;
         }
@@ -1989,7 +2010,8 @@ export function createWindowFunctions(host){
             unicode: request.unicode, kind: request.wait ? ISMEX_SEND : ISMEX_NOTIFY,
             replied: false, result: 0, from: null, callback: 0, data: 0, elsewhere: id,
         };
-        sentFromElsewhere.set(id, { sent, owner, lent, carried });
+        const replyBytes = carried?.kind === 'room' ? carried.bytes : 0;
+        sentFromElsewhere.set(id, { sent, owner, lent, replyBytes });
         listOf(inbox, owner).push(sent);
         host.queue.sent?.(owner);
         return id;
@@ -2018,8 +2040,7 @@ export function createWindowFunctions(host){
             return null;
         }
         // A copy: the reply goes back to the sending thread, maybe another process's.
-        const bytes = entry.carried?.kind === 'room'
-            ? guest.snapshot(entry.lent, entry.carried.bytes) : undefined;
+        const bytes = entry.replyBytes ? guest.snapshot(entry.lent, entry.replyBytes) : undefined;
         settleElsewhere(id);
         return { replied: true, result: entry.sent.result, ...bytes ? { bytes } : {} };
     };
@@ -2072,15 +2093,16 @@ export function createWindowFunctions(host){
      * (`waitForObjectsOrInput`). An entry outlives its wait; the next such
      * wait starts from nothing set.
      *
-     * @type {Map<number, number>}
+     * @type {Map<number, { mask: number, event?: any }>}
      */
     const kernelWaits = new Map();
+    host.onThreadEnd?.(thread=>kernelWaits.delete(threadIdOf(thread) ?? thread));
     host.queue.whenNews?.((thread, arrived)=>{
-        for (const [waiting, mask] of kernelWaits)
+        for (const [waiting, { mask, event }] of kernelWaits)
         {
             if ((thread === null || thread === waiting) && (arrived & mask) !== 0)
             {
-                host.inputArrived?.(waiting);
+                host.inputArrived?.(waiting, event);
             }
         }
     });
@@ -4214,7 +4236,7 @@ export function createWindowFunctions(host){
         }
         try
         {
-            guest.setBytes(wholeAddress(out), new Uint8Array(width));
+            guest.fill(wholeAddress(out), 0, width);
             return true;
         }
         catch {
@@ -4348,22 +4370,21 @@ export function createWindowFunctions(host){
      */
     const createMdiChild = (child, args, unicode, caller)=>{
         const thread = caller ?? host.callerThread?.();
-        const asked = host.allocate?.(MDICREATESTRUCT_SIZE) ?? 0;
-        if (asked !== 0)
-        {
-            guest.setBytes(asked, new Uint8Array(new Uint32Array(child.asked
-                .map(value=>value >>> 0)).buffer));
-        }
-        const params = asked !== 0 ? asked : args[11] ?? 0;
-        return andThen(makeWindowFor([...child.args.slice(0, 11), params], unicode, thread),
-            made=>{
-                if (asked !== 0)
-                {
-                    host.release?.(asked);
-                }
-                return (made >>> 0) === 0 ? 0
-                    : andThen(mdi.adopt(child.client, made >>> 0, thread), ()=>made);
-            });
+        const layout = L.MDICREATESTRUCT;
+        const asked = host.allocate?.(layout.SIZE) ?? 0;
+        const made = withGuestBlock(host, asked, ()=>{
+            if (asked)
+            {
+                const [szClass, szTitle, hOwner, x, y, cx, cy, style, lParam] = child.asked;
+                guest.fill(asked, 0, layout.SIZE);
+                writeFields(guest, asked, layout, { szClass, szTitle, hOwner, x, y, cx, cy,
+                    style, lParam });
+            }
+            return makeWindowFor([...child.args.slice(0, 11), asked || (args[11] ?? 0)],
+                unicode, thread);
+        });
+        return andThen(made, window=>(window >>> 0) === 0 ? 0
+            : andThen(mdi.adopt(child.client, window >>> 0, thread), ()=>window));
     };
 
     /**
@@ -4444,19 +4465,6 @@ export function createWindowFunctions(host){
     };
 
     /**
-     * A name as a terminated string in the call's encoding.
-     * @param {string} text @param {boolean} unicode @returns {Uint8Array}
-     */
-    const nameIn = (text, unicode)=>{
-        const encoded = unicode
-            ? utf16(text)
-            : encodeAnsi(text);
-        const bytes = new Uint8Array(encoded.length + (unicode ? 2 : 1));
-        bytes.set(encoded);
-        return bytes;
-    };
-
-    /**
      * Tells a new window's procedure that it exists.
      *
      * This is not a courtesy. A window procedure does its setup in WM_CREATE --
@@ -4487,15 +4495,15 @@ export function createWindowFunctions(host){
         const [exStyle, className, , style, x, y, width, height,
             parent, menu, instance, params] = /** @type {number[]} */ (args);
         const givenName = args[2];
-        const nameBytes = typeof givenName === 'string' ? nameIn(givenName, unicode) : null;
+        const name = typeof givenName === 'string' ? givenName : null;
         // The class the procedure is told it was made of: the name it was
         // registered by where the caller named it by another - a versioned
         // class asked for by its base name under a context, or the reverse;
         // an atom, or the name itself, as the caller passed it.
         const registeredName = record.cls?.baseName;
-        const classBytes = wholeAddress(className) > LAST_ATOM && registeredName !== undefined
+        const alternate = wholeAddress(className) > LAST_ATOM && registeredName !== undefined
             && foldName(readText(host, wholeAddress(className), unicode, MAX_CLASS_NAME))
-                !== foldName(registeredName) ? nameIn(registeredName, unicode) : null;
+                !== foldName(registeredName) ? registeredName : null;
         // Named once, before anything is awaited: a call made after the hook
         // has answered is answering a call the bridge has already let go of.
         const thread = caller ?? host.callerThread?.();
@@ -4618,123 +4626,121 @@ export function createWindowFunctions(host){
         // that point at it.
         const { CREATESTRUCTA, CBT_CREATEWNDA } = L;
         const nameAt = CREATESTRUCTA.SIZE + CBT_CREATEWNDA.SIZE;
-        const classAt = nameAt + (nameBytes?.length ?? 0);
-        const create = host.allocate(classAt + (classBytes?.length ?? 0));
+        const unit = unicode ? 2 : 1;
+        const classAt = nameAt + (name === null ? 0 : (name.length + 1) * unit);
+        const create = host.allocate(classAt + (alternate === null ? 0
+            : (alternate.length + 1) * unit));
         if (create === 0)
         {
             settle();
             return activated();
         }
-        const bytes = new Uint8Array(CREATESTRUCTA.SIZE + CBT_CREATEWNDA.SIZE);
-        const view = new DataView(bytes.buffer);
-        putFields(view, 0, CREATESTRUCTA, {
-            lpCreateParams: params ?? 0,
-            hInstance: instance,
-            hMenu: menu,
-            hwndParent: parent,
-            cy: record.height,
-            cx: record.width,
-            y: record.y,
-            x: record.x,
-            style,
-            lpszName: nameBytes === null ? Number(givenName) : create + nameAt,
-            lpszClass: classBytes === null ? className : create + classAt,
-            dwExStyle: asked,
-        });
-        putFields(view, CREATESTRUCTA.SIZE, CBT_CREATEWNDA,
-            { lpcs: create, hwndInsertAfter: 0 });
-        guest.setBytes(create, bytes);
-        if (nameBytes !== null)
-        {
-            guest.setBytes(create + nameAt, nameBytes);
-        }
-        if (classBytes !== null)
-        {
-            guest.setBytes(create + classAt, classBytes);
-        }
-        void width;
-        void height;
-        void x;
-        void y;
-
-        /** @param {number} message */
-        const tell = message=>callProcedure(record.wndProc, {
-            hwnd: record.hwnd, message, wParam: 0, lParam: create, unicode,
-        }, thread);
-        // Between the two, WM_NCCALCSIZE: where the client area is in it
-        // (msg.c WmCreateOverlappedSeq).
-        const placedThenCreated = ()=>andThen(calcClient(record, record, thread),
-            ()=>tell(WM_CREATE));
-        /** @param {number} handle */
-        const done = handle=>{
-            host.release?.(create);
-            return handle;
-        };
-
-        // The CBT hook first, before the window's own procedure has run: a
-        // framework attaches its object to the window here and subclasses the
-        // procedure, so the messages that follow reach the framework and not
-        // the class. A hook that answers non-zero refuses the window.
-        // Not yet among its siblings while the hook decides whether it may be.
-        record.unlinked = true;
-        const cbt = andThen(callHook(WH_CBT, null,
-            [HCBT_CREATEWND, record.hwnd, create + L.CREATESTRUCTA.SIZE], thread), answer=>{
-            delete record.unlinked;
-            return answer;
-        });
-        /** @returns {number | Promise<number>} */
-        const refuse = ()=>andThen(destroyWindow(record.hwnd, thread, 'ncdestroy'), ()=>done(0));
-        return andThen(cbt, refused=>{
-            if ((refused | 0) !== 0)
+        return withGuestBlock(host, create, ()=>{
+            guest.fill(create, 0, nameAt);
+            writeFields(guest, create, CREATESTRUCTA, {
+                lpCreateParams: params ?? 0,
+                hInstance: instance,
+                hMenu: menu,
+                hwndParent: parent,
+                cy: record.height,
+                cx: record.width,
+                y: record.y,
+                x: record.x,
+                style,
+                lpszName: name === null ? Number(givenName) : create + nameAt,
+                lpszClass: alternate === null ? className : create + classAt,
+                dwExStyle: asked,
+            });
+            writeFields(guest, create + CREATESTRUCTA.SIZE, CBT_CREATEWNDA,
+                { lpcs: create, hwndInsertAfter: 0 });
+            if (name !== null)
             {
-                return andThen(destroyWindow(record.hwnd, thread, 'none'), ()=>done(0));
+                guest.setText(create + nameAt, name, unicode);
             }
-            settle();
-            // Left with its own procedure by the hook: created as a system
-            // window is.
-            if (systemProcedure())
+            if (alternate !== null)
             {
-                return andThen(onThisSide(), created=>done(created));
+                guest.setText(create + classAt, alternate, unicode);
             }
-            // WM_NCCREATE before WM_CREATE, with the same structure: a
-            // procedure that keeps lpCreateParams takes it from the first.
-            // A window that can be sized, or an overlapped one, is asked its
-            // limits before either, and made within them.
-            const nonClient = andThen(sizedWithin(record, thread), ()=>tell(WM_NCCREATE));
-            return andThen(nonClient, accepted=>((accepted | 0) === 0 ? refuse()
-                : andThen(placedThenCreated(), created=>((created | 0) === -1 ? refuse()
-                    : andThen(made(), ()=>{
-                    // A child or a popup hears its own size and its place
-                    // once WM_CREATE has been answered, shown or not, as the
-                    // real CreateWindowEx sends them: a framework lays out
-                    // the controls inside a window when it is told its size,
-                    // and a page made hidden inside a notebook is sized then
-                    // or never. An overlapped window hears them when it is
-                    // first shown. A window created visible is then told it
-                    // is shown -- a program that never calls ShowWindow
-                    // measures the screen it lays itself out and rasterises
-                    // its text for from the size it is told here -- and is
-                    // activated.
-                        const visible = (style & WS_VISIBLE) !== 0;
-                        if (!visible && (record.style & (WS_CHILD | WS_POPUP)) === 0)
-                        {
-                            record.needsSize = true;
-                            return andThen(minMaxed(), ()=>done(record.hwnd));
-                        }
-                        const client = geometry.clientRect(record);
-                        return andThen(send(record.hwnd, WM_SIZE, SIZE_RESTORED,
-                            ((((client.bottom - client.top) & 0xffff) << 16)
-                            | ((client.right - client.left) & 0xffff)) >>> 0, thread),
-                        ()=>andThen(send(record.hwnd, WM_MOVE, 0,
-                            (((y & 0xffff) << 16) | (x & 0xffff)) >>> 0, thread),
-                        ()=>andThen(minMaxed(), ()=>andThen(parentNotify(record, WM_CREATE,
-                            thread), ()=>(!visible
-                            ? done(record.hwnd)
-                            : andThen(send(record.hwnd, WM_SHOWWINDOW, 1, 0, thread),
-                                ()=>andThen(reveal(), ()=>andThen(activateCreated(record, thread),
-                                    ()=>andThen(eraseShown(thread),
-                                        ()=>done(record.hwnd))))))))));
-                    })))));
+            void width;
+            void height;
+            void x;
+            void y;
+
+            /** @param {number} message */
+            const tell = message=>callProcedure(record.wndProc, {
+                hwnd: record.hwnd, message, wParam: 0, lParam: create, unicode,
+                wide: addressParams(guest.pointerSize, create),
+            }, thread);
+            // Between the two, WM_NCCALCSIZE: where the client area is in it
+            // (msg.c WmCreateOverlappedSeq).
+            const placedThenCreated = ()=>andThen(calcClient(record, record, thread),
+                ()=>tell(WM_CREATE));
+            // The CBT hook first, before the window's own procedure has run: a
+            // framework attaches its object to the window here and subclasses the
+            // procedure, so the messages that follow reach the framework and not
+            // the class. A hook that answers non-zero refuses the window.
+            // Not yet among its siblings while the hook decides whether it may be.
+            record.unlinked = true;
+            const cbt = andThen(callHook(WH_CBT, null,
+                [HCBT_CREATEWND, record.hwnd, create + L.CREATESTRUCTA.SIZE], thread), answer=>{
+                delete record.unlinked;
+                return answer;
+            });
+            /** @returns {number | Promise<number>} */
+            const refuse = ()=>andThen(destroyWindow(record.hwnd, thread, 'ncdestroy'), ()=>0);
+            return andThen(cbt, refused=>{
+                if ((refused | 0) !== 0)
+                {
+                    return andThen(destroyWindow(record.hwnd, thread, 'none'), ()=>0);
+                }
+                settle();
+                // Left with its own procedure by the hook: created as a system
+                // window is.
+                if (systemProcedure())
+                {
+                    return onThisSide();
+                }
+                // WM_NCCREATE before WM_CREATE, with the same structure: a
+                // procedure that keeps lpCreateParams takes it from the first.
+                // A window that can be sized, or an overlapped one, is asked its
+                // limits before either, and made within them.
+                const nonClient = andThen(sizedWithin(record, thread), ()=>tell(WM_NCCREATE));
+                return andThen(nonClient, accepted=>((accepted | 0) === 0 ? refuse()
+                    : andThen(placedThenCreated(), created=>((created | 0) === -1 ? refuse()
+                        : andThen(made(), ()=>{
+                        // A child or a popup hears its own size and its place
+                        // once WM_CREATE has been answered, shown or not, as the
+                        // real CreateWindowEx sends them: a framework lays out
+                        // the controls inside a window when it is told its size,
+                        // and a page made hidden inside a notebook is sized then
+                        // or never. An overlapped window hears them when it is
+                        // first shown. A window created visible is then told it
+                        // is shown -- a program that never calls ShowWindow
+                        // measures the screen it lays itself out and rasterises
+                        // its text for from the size it is told here -- and is
+                        // activated.
+                            const visible = (style & WS_VISIBLE) !== 0;
+                            if (!visible && (record.style & (WS_CHILD | WS_POPUP)) === 0)
+                            {
+                                record.needsSize = true;
+                                return andThen(minMaxed(), ()=>record.hwnd);
+                            }
+                            const client = geometry.clientRect(record);
+                            return andThen(send(record.hwnd, WM_SIZE, SIZE_RESTORED,
+                                ((((client.bottom - client.top) & 0xffff) << 16)
+                                | ((client.right - client.left) & 0xffff)) >>> 0, thread),
+                            ()=>andThen(send(record.hwnd, WM_MOVE, 0,
+                                (((y & 0xffff) << 16) | (x & 0xffff)) >>> 0, thread),
+                            ()=>andThen(minMaxed(), ()=>andThen(parentNotify(record, WM_CREATE,
+                                thread), ()=>(!visible
+                                ? record.hwnd
+                                : andThen(send(record.hwnd, WM_SHOWWINDOW, 1, 0, thread),
+                                    ()=>andThen(reveal(),
+                                        ()=>andThen(activateCreated(record, thread),
+                                            ()=>andThen(eraseShown(thread),
+                                                ()=>record.hwnd)))))))));
+                        })))));
+            });
         });
     };
 
@@ -6781,6 +6787,7 @@ export function createWindowFunctions(host){
     // Threads by their ids where the bridge gives them one: the same
     // thread may reach here as more than one object.
     const caret = createCaret({
+        onThreadEnd: listener=>host.onThreadEnd?.(thread=>listener(threadIdOf(thread) ?? thread)),
         live,
         caller: ()=>{
             const thread = host.callerThread?.();
@@ -6952,7 +6959,7 @@ export function createWindowFunctions(host){
                 return 0;
             }
             guest.setBytes(name, Uint8Array.from([...className].map(c=>c.charCodeAt(0))));
-            guest.setBytes(name + className.length, new Uint8Array(1));
+            guest.fill(name + className.length, 0, 1);
             const parent = owner === 0 && (style & (WS_CHILD | WS_POPUP)) === WS_CHILD
                 ? desktopWindow().hwnd : owner;
             return andThen(createWindow([exStyle, name, 0, style, rect.x, rect.y, rect.width,
@@ -9858,8 +9865,8 @@ export function createWindowFunctions(host){
          * handles a poll can answer for any thread: an event, a semaphore, a
          * waitable timer, a thread. A process or a mutex, whose answer
          * depends on who is waiting or whose wait hands the machine to
-         * another process, is kernel32's to hold, and a message arriving
-         * while it holds one does not end the wait.
+         * another process, is kernel32's to hold. A non-alertable wait
+         * for any also queues the thread's input event as its final object.
          *
          * A sixth and a seventh element, which no program's call carries, are
          * MsgWaitForMultipleObjectsEx's flags: MWMO_INPUTAVAILABLE, input
@@ -9926,8 +9933,14 @@ export function createWindowFunctions(host){
                     if (!alertable && waitAll === 0 && host.waitForObjectsOrInput
                         && waiter !== null && total < MAXIMUM_WAIT_OBJECTS)
                     {
-                        kernelWaits.set(waiter, mask);
-                        return host.waitForObjectsOrInput([total, handles, wait], waiter);
+                        let slot = kernelWaits.get(waiter);
+                        if (!slot)
+                        {
+                            slot = { mask };
+                            kernelWaits.set(waiter, slot);
+                        }
+                        slot.mask = mask;
+                        return host.waitForObjectsOrInput([total, handles, wait], waiter, slot);
                     }
                     return askHandles(wait);
                 }

@@ -15,6 +15,7 @@
  * which has no SID, and its account domain is the machine itself.
  */
 
+import { guestFields } from '../../../system/port.js';
 import { COMPUTER_NAME } from '../kernel32/drives.js';
 import { toDosError } from '../ntdll/status.js';
 import {
@@ -207,13 +208,7 @@ export function createLsaFunctions(host){
         }
         const length = guest.u16(at);
         const buffer = guest.u32(at + 4);
-        const bytes = buffer === 0 ? new Uint8Array(0) : guest.view(buffer, length & ~1);
-        let text = '';
-        for (let index = 0; index + 1 < bytes.length; index += 2)
-        {
-            text += String.fromCharCode(bytes[index] | bytes[index + 1] << 8);
-        }
-        return text;
+        return buffer ? guest.text(buffer, true, length, true) : '';
     };
     /** @param {number} at */
     const sidAt = at=>{
@@ -223,7 +218,7 @@ export function createLsaFunctions(host){
         }
         const count = guest.u8(at + 1);
         // Read before the guest runs again: the lookups take it in the call.
-        return guest.u8(at) === 1 && count <= 15 ? guest.view(at, 8 + 4 * count) : null;
+        return guest.u8(at) === 1 && count <= 15 ? guestFields(guest, at, 8 + 4 * count) : null;
     };
 
     /**

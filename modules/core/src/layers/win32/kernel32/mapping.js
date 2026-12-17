@@ -4,11 +4,17 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
+import { ERROR_DISK_FULL, writeAt } from './vfs.js';
+import { verifyGuestRange, writeRange } from '../../../system/port.js';
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+import { sectionBasic, sectionImage, writeImageInformation } from './section-information.js';
 import { TAKEN } from './named-objects.js';
 import { nameToWalk, readObjectAttributes } from './object-attributes.js';
 import { STATUS, toDosError } from '../ntdll/status.js';
-import { mapImage } from '../../loader/internal/image.js';
-import { imageKind, relocateImage } from '../../loader/internal/pe.js';
+import { laidRanges } from '../../../system/laid-image.js';
+import { imageLayout } from '../../loader/internal/image.js';
+import { imageKind, parsePe } from '../../loader/internal/pe.js';
 import { copyOnWrite, sectionRights, viewProtection } from './view-rights.js';
 import { sectionProtection } from './image-protection.js';
 import { askChild } from './cross-process.js';
@@ -23,23 +29,9 @@ import { signed } from '../../../system/signature.js';
 const WHOLE_NAME = 32767;
 
 /**
- * The two things kernel32 lets a program treat as memory instead of as a
- * stream: a file mapping and a pipe.
- *
- * They sit together because both are handle-shaped objects with no bytes of
- * their own.
- *
- * A **file mapping** here is a copy, not a mapping. The bytes are read into
- * guest memory when the view is made and written back when it is closed, so one
- * view behaves exactly like the real thing and two views of one file do not see
- * each other's writes. That is the ceiling, and it is the right trade: the
- * common use -- an archive reader mapping a file to walk its index -- is a
- * single read-only view, and refusing it outright would stop a program that
- * would otherwise work.
- *
- * An anonymous **pipe** is a byte queue with two handles onto it. That is all
- * an anonymous pipe is on Windows too, so this one is not a compromise; named
- * pipes are pipes.js's.
+ * Section handles and their mapped views. Page-file sections can share
+ * frames across processes. File-backed views read the requested range
+ * and write back changes when flushed or unmapped.
  */
 
 /** Codes this surface reports. */
@@ -85,7 +77,6 @@ const SEC_LARGE_PAGES = 0x80000000;
 /** NtQuerySection's classes, by number, and the size of each answer. */
 const SECTION_BASIC_INFORMATION = 0;
 const SECTION_IMAGE_INFORMATION = 1;
-const SECTION_INFORMATION_SIZES = [16, 48];
 
 /** GetCurrentProcess(): the one process a view is mapped into here. */
 const CURRENT_PROCESS = 0xffffffff;
@@ -131,7 +122,8 @@ const accessFor = page=>{
  *
  * @typedef {{ node: any, writable: boolean, size: number, attributes: number,
  *     writesFile?: boolean, protect?: number, maximum?: number,
- *     image?: { bytes: Uint8Array, headers: Uint8Array, size: number,
+ *     image?: { headers: Uint8Array, size: number, dispose: () => void,
+ *         ranges: (base: number) => (rva: number, out: Uint8Array) => boolean,
  *         read: (rva: number, length: number) => Uint8Array,
  *         image: import('../../loader/internal/pe.js').PeImage } }}
  *     Section
@@ -142,30 +134,237 @@ const accessFor = page=>{
  *     headers: what every view shows, moved to where the view is.
  */
 
+/** @typedef {{ offset: number, bytes: Uint8Array, range: ByteRange }} ImagePart */
+
 /**
- * A view of an image section: the image laid out at its own base, moved to
- * `address` - its fixups applied and its header's ImageBase made `address` -
- * as Windows' loader moves an image it cannot place at its base (one
- * mechanism with the loader's own images, `relocateImage`). An image that
- * carries no relocations is mapped there as it lies, nothing fixed up, as
- * Windows maps a section's view and answers STATUS_IMAGE_NOT_AT_BASE: the
- * view is the program's to read, and only a loader would refuse to run it.
+ * Keep only the header and the file ranges in the run, read directly into the places
+ * used by imageLayout. Do not retain the node or its volume through a view.
  *
- * Only read: a view at the image's own base is the laid-out bytes the
- * section keeps, copied into guest memory by the map and never written here.
- *
- * @param {{ bytes: Uint8Array, image: import('../../loader/internal/pe.js').PeImage }} laid
- * @param {number} address
- * @returns {Uint8Array}
+ * @param {ImagePart[]} parts @param {number} size
+ * @param {import('../../loader/internal/pe.js').PeImage} image
+ * @param {ReturnType<typeof imageLayout>} layout
  */
-export function imageViewAt(laid, address){
-    if (address === laid.image.imageBase || !laid.image.relocatable)
+function imageSection(parts, size, image, layout){
+    /** @type {import('../../../system/laid-image.js').FileReader} */
+    const source = { length: size, read(offset, into){
+        // Locate the last piece starting at or before this file offset.
+        let i = 0;
+        let end = parts.length;
+        while (i + 1 < end)
+        {
+            const middle = (i + end) >>> 1;
+            if (parts[middle].offset <= offset)
+            {
+                i = middle;
+            }
+            else
+            {
+                end = middle;
+            }
+        }
+        for (let done = 0; done < into.length; i++)
+        {
+            const part = parts[i];
+            const at = offset + done - part.offset;
+            if (at < 0 || at >= part.bytes.length)
+            {
+                throw new Error('section: bytes outside the captured image ranges');
+            }
+            const chunk = part.bytes.subarray(at, at + into.length - done);
+            into.set(chunk, done);
+            done += chunk.length;
+        }
+        return true;
+    } };
+    const original = laidRanges(source, layout);
+    return {
+        image, size, headers: parts[0].bytes.subarray(0, image.sizeOfHeaders),
+        dispose: ()=>releaseParts(parts),
+        /** @param {number} rva @param {number} count */
+        read: (rva, count)=>{
+            const out = new Uint8Array(count);
+            original(rva, out);
+            return out;
+        },
+        /** @param {number} base */
+        ranges: base=>base === image.imageBase || !image.relocatable ? original
+            : laidRanges(source, { ...layout, base, delta: base - image.imageBase }),
+    };
+}
+
+/** @typedef {Section | { status: number }} SectionResult */
+
+/**
+ * Read the first page, extending it only for a long DOS stub or section table.
+ * A synchronous file must still answer synchronously. Cold reads run in order.
+ *
+ * @param {MappingHost} host @param {any} node @param {number} size
+ * @param {number} asked @param {number} page
+ * @returns {SectionResult | Promise<SectionResult>}
+ */
+function readImageSection(host, node, size, asked, page){
+    /** @type {ImagePart[]} */
+    const parts = [];
+    /** @param {number} offset @param {number} count */
+    const read = (offset, count)=>{
+        const range = new ByteRange(host.run);
+        range.reserve(count);
+        const bytes = range.bytes;
+        parts.push({ offset, range, bytes });
+        // The source may already be a window onto the run. Use the same
+        // overlap and exact-window semantics as the guest port.
+        const got = host.files.readInto(node, offset, count, (part, at)=>
+            writeRange(bytes, at, part));
+        return settle(got, length=>length === count ? bytes : bytes.subarray(0, length));
+    };
+    /** @param {Uint8Array} head @returns {SectionResult | Promise<SectionResult>} */
+    const capture = head=>{
+        const refused = imageRefusal(imageKind(head), host.machine64 === true);
+        if (refused !== null)
+        {
+            return { status: refused };
+        }
+        let image;
+        let layout;
+        try
+        {
+            image = parsePe(head, { wide: true });
+            layout = imageLayout(image, image.imageBase, size);
+        }
+        catch {
+            return { status: STATUS.INVALID_IMAGE_FORMAT };
+        }
+        if (asked > image.sizeOfImage)
+        {
+            return { status: STATUS.SECTION_TOO_BIG };
+        }
+        // The small signature probe and any superseded first page are temporary.
+        for (const part of parts)
+        {
+            if (part.bytes !== head)
+            {
+                part.range.dispose();
+            }
+        }
+        const last = parts[parts.length - 1];
+        if (last.bytes !== head)
+        {
+            return { status: STATUS.INVALID_IMAGE_FORMAT };
+        }
+        parts[0] = last;
+        parts.length = 1;
+        // Keep RVA order for overlapping sections. Sort only the file reads.
+        const runs = [...layout.runs].sort((a, b)=>a[1] - b[1]);
+        let index = 0;
+        let offset = head.length;
+        /** @returns {SectionResult | Promise<SectionResult>} */
+        const more = ()=>{
+            while (index < runs.length)
+            {
+                const [, start, length] = runs[index];
+                if (!length || offset >= start + length)
+                {
+                    index++;
+                    continue;
+                }
+                offset = Math.max(start, offset);
+                const count = Math.min(1 << 20, start + length - offset);
+                const got = read(offset, count);
+                if (!(got instanceof Uint8Array))
+                {
+                    return got.then(bytes=>{
+                        if (bytes.length !== count)
+                        {
+                            return { status: STATUS.INVALID_IMAGE_FORMAT };
+                        }
+                        offset += count;
+                        return more();
+                    });
+                }
+                if (got.length !== count)
+                {
+                    return { status: STATUS.INVALID_IMAGE_FORMAT };
+                }
+                offset += count;
+            }
+            return { node, writable: false, size: image.sizeOfImage,
+                ...asked !== 0 ? { maximum: asked } : {},
+                attributes: SEC_FILE | SEC_IMAGE, protect: page,
+                image: imageSection(parts, size, image, layout) };
+        };
+        return more();
+    };
+    /** @param {Uint8Array} head @returns {SectionResult | Promise<SectionResult>} */
+    const headers = head=>{
+        if (head.length < 0x40 || head.length === size)
+        {
+            return capture(head);
+        }
+        const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+        const pe = view.getUint32(0x3c, true);
+        if (view.getUint16(0, true) !== 0x5a4d || pe + 4 > size)
+        {
+            return capture(head);
+        }
+        // A distant PE signature can be checked without reading a large gap
+        // in a file that turns out not to be a PE image at all.
+        /** @param {Uint8Array} prefix @returns {SectionResult | Promise<SectionResult>} */
+        const table = prefix=>{
+            const kind = imageKind({ length: size,
+                at: (/** @type {number} */ at)=>at === 0 ? head : prefix });
+            const refused = imageRefusal(kind, host.machine64 === true);
+            if (refused !== null)
+            {
+                return { status: refused };
+            }
+            const coff = new DataView(prefix.buffer, prefix.byteOffset, prefix.byteLength);
+            const end = pe + Math.max(0xf8,
+                24 + coff.getUint16(20, true) + coff.getUint16(6, true) * 40);
+            if (end > size)
+            {
+                return { status: STATUS.INVALID_IMAGE_FORMAT };
+            }
+            return end <= head.length ? capture(head)
+                : settle(read(0, end), capture);
+        };
+        return pe + 94 <= head.length ? table(head.subarray(pe))
+            : settle(read(pe, Math.min(94, size - pe)), table);
+    };
+    /** @param {unknown} error */
+    const failed = error=>{
+        releaseParts(parts);
+        if (!roomDenied(error))
+        {
+            throw error;
+        }
+        host.divergence?.('NtCreateSection', 'No room for an image section', 'loss');
+        return { status: STATUS.NO_MEMORY };
+    };
+    /** @param {SectionResult} made */
+    const finish = made=>{
+        if ('status' in made)
+        {
+            releaseParts(parts);
+        }
+        return made;
+    };
+    try
     {
-        return laid.bytes;
+        const made = settle(read(0, Math.min(PAGE_SIZE, size)), headers);
+        return made instanceof Promise ? made.then(finish, failed) : finish(made);
     }
-    const bytes = laid.bytes.slice();
-    relocateImage(bytes, laid.image, address);
-    return bytes;
+    catch (e){
+        return failed(e);
+    }
+}
+
+/** @param {ImagePart[]} parts */
+function releaseParts(parts){
+    for (const part of parts)
+    {
+        part.range.dispose();
+    }
+    parts.length = 0;
 }
 
 /**
@@ -189,7 +388,7 @@ export function imageSections(image){
  * Runs `then` on a value now, or on a promise's when it comes.
  *
  * @template T, R
- * @param {T | Promise<T>} value @param {(value: T) => R} then
+ * @param {T | Promise<T>} value @param {(value: T) => R | Promise<R>} then
  * @returns {R | Promise<R>}
  */
 const settle = (value, then)=>(typeof (/** @type {any} */ (value))?.then === 'function'
@@ -200,6 +399,7 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
 
 /**
  * @typedef {Object} MappingHost
+ * @property {import('../../../system/byte-range.js').ByteRun} [run]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {ReturnType<typeof import('./named-objects.js').createNamedObjects>} namedObjects
@@ -215,13 +415,10 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
  *           The process a handle names, if it carries the right (`process-target.js`).
  * @property {import('./cross-process.js').AskHost['askChild']} [askChild]
  *           A call made in a child, where it runs.
- * @property {{ peek: (args: number[]) => number | null,
- *     anonymous?: (attributes: number, size: number) => { read: number, write: number } | null }}
- *     [pipes]  CreatePipe's pair as the named pipes make it, and PeekNamedPipe of a
- *           named pipe's end
  * @property {(api: string, detail: string, kind?: 'loss') => void} [divergence]
  * @property {{ shared: ReturnType<typeof import('./shared-views.js').createSharedViews>,
- *     process: number }} [sharedViews]
+ *     process: number, share?: import('./shared-views.js').Share,
+ *     take?: import('./shared-views.js').Take }} [sharedViews]
  *           The run's agreement between views of one page-file section, and
  *           this process's name in it (`shared-views.js`).
  * @property {Map<number, import('./heap.js').ViewRegion>} [viewRegions]
@@ -274,85 +471,6 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
  *           one: the file held on the section's terms, not its handle's.
  */
 
-/** SECTION_IMAGE_INFORMATION's ImageFlags. */
-const IMAGE_FLAGS = { comPlusNativeReady: 0x1, comPlusIlOnly: 0x2, dynamicallyRelocated: 0x4,
-    mappedFlat: 0x8, comPlusPrefer32bit: 0x20 };
-/** The .NET header's flags this reads. */
-const COMIMAGE_FLAGS = { ilOnly: 0x1, required32: 0x2, preferred32: 0x20000 };
-/** The COM descriptor's data directory: a .NET image's header. */
-const COM_DESCRIPTOR = 14;
-
-/**
- * SECTION_IMAGE_INFORMATION of an image section, as NtQuerySection answers
- * it (32-bit layout): what the loader and a process's creator read of the
- * image before mapping it - its entry, stack, subsystem, versions,
- * characteristics, machine, whether it holds code and how it is mapped -
- * from the file's own headers.
- *
- * Only the file's headers are read, where they lie at the image's start, and
- * the .NET header from the image where it lies: no file is held for it.
- *
- * @param {{ headers: Uint8Array, size: number,
- *     read: (rva: number, length: number) => Uint8Array,
- *     image: import('../../loader/internal/pe.js').PeImage }} laid
- *     `headers`: the image's first bytes, at least its headers (the file's
- *     own up to them); `size`: the file's length, which the mapping does not
- *     hold; `read`: bytes of the laid-out image by address from its base
- * @returns {Uint8Array}
- */
-export function sectionImageInformation(laid){
-    const { headers: file, size: fileSize, image, read } = laid;
-    const header = new DataView(file.buffer, file.byteOffset, file.byteLength);
-    const coff = header.getUint32(0x3c, true) + 4;
-    const optional = coff + 20;
-    const fileU16 = (/** @type {number} */ at)=>(at + 2 <= file.length ? header.getUint16(at, true) : 0);
-    const fileU32 = (/** @type {number} */ at)=>(at + 4 <= file.length ? header.getUint32(at, true) : 0);
-    const wide = image.bits === 64;
-    const sizeOfCode = fileU32(optional + 4);
-    const flat = image.sectionAlignment % PAGE_SIZE !== 0;
-    const dllCharacteristics = fileU16(optional + 70);
-    // Truncated short of its directories, an optional header has no .NET one.
-    const com = image.directories[COM_DESCRIPTOR];
-    const cor = com && com.address !== 0 && com.size !== 0 ? com : null;
-    const corBytes = cor && cor.size >= 72 && cor.address + 72 <= image.sizeOfImage
-        ? read(cor.address, 72) : null;
-    const corView = corBytes
-        ? new DataView(corBytes.buffer, corBytes.byteOffset, corBytes.byteLength) : null;
-    const corFlags = corView ? corView.getUint32(16, true) : 0;
-    const runtime = corView
-        ? corView.getUint16(4, true) * 0x10000 + corView.getUint16(6, true) : 0;
-    const ilOnly = (corFlags & COMIMAGE_FLAGS.ilOnly) !== 0 && runtime >= 0x20005;
-    const code = sizeOfCode !== 0 || image.entryPointRva !== 0 || flat
-        || (image.sections.length === 1 && image.sections[0].executable);
-    const flags = (ilOnly && !wide && (corFlags & COMIMAGE_FLAGS.required32) === 0
-        ? IMAGE_FLAGS.comPlusNativeReady : 0)
-        | (ilOnly ? IMAGE_FLAGS.comPlusIlOnly : 0)
-        | (ilOnly && !wide && (corFlags & COMIMAGE_FLAGS.preferred32) !== 0
-            ? IMAGE_FLAGS.comPlusPrefer32bit : 0)
-        | ((dllCharacteristics & 0x40) !== 0 && code && !flat && !cor
-            ? IMAGE_FLAGS.dynamicallyRelocated : 0)
-        | (flat ? IMAGE_FLAGS.mappedFlat : 0);
-    const info = new Uint8Array(48);
-    const out = new DataView(info.buffer);
-    out.setUint32(0, (image.imageBase + image.entryPointRva) >>> 0, true);
-    out.setUint32(8, image.stackReserve >>> 0, true);
-    out.setUint32(12, image.stackCommit >>> 0, true);
-    out.setUint32(16, image.subsystem, true);
-    out.setUint16(20, fileU16(optional + 50), true); // MinorSubsystemVersion
-    out.setUint16(22, fileU16(optional + 48), true); // MajorSubsystemVersion
-    out.setUint16(24, fileU16(optional + 40), true); // MajorOperatingSystemVersion
-    out.setUint16(26, fileU16(optional + 42), true); // MinorOperatingSystemVersion
-    out.setUint16(28, fileU16(coff + 18), true); // ImageCharacteristics
-    out.setUint16(30, dllCharacteristics, true);
-    out.setUint16(32, fileU16(coff), true); // Machine
-    out.setUint8(34, code ? 1 : 0);
-    out.setUint8(35, flags);
-    out.setUint32(36, cor ? 1 : 0, true); // LoaderFlags
-    out.setUint32(40, fileSize, true);
-    out.setUint32(44, fileU32(optional + 64), true); // CheckSum
-    return info;
-}
-
 /** The image machines a section takes, by the width of the image. */
 const IMAGE_MACHINES = { 32: 0x014c, 64: 0x8664 };
 
@@ -394,6 +512,19 @@ export function imageRefusal(kind, machine64){
  */
 export function createMappingFunctions(host){
     const { guest } = host;
+    /**
+     * Verify the complete source before the first write. The volume consumes
+     * each borrowed range synchronously at its offset in the mapped file.
+     * @param {any} node @param {number} offset @param {number} from @param {number} length
+     */
+    const flush = (node, offset, from, length)=>{
+        verifyGuestRange(guest, from, length);
+        return guest.foldBytes(from, length, (ok, at, part)=>
+            ok && writeAt(host.files, node, offset + at, part) === part.length, true);
+    };
+
+    const basic = sectionBasic.at(guest.pointerSize);
+    const imageSize = sectionImage.sizeOf(guest.pointerSize);
     /**
      * The watch a view's copy-on-write pages are written under (heap.js's
      * `ViewRegion.copies`): begun at the mapping when the view has such pages,
@@ -480,14 +611,6 @@ export function createMappingFunctions(host){
         return result;
     };
 
-    /** @param {number} address @param {number} value */
-    const writeDwordIf = (address, value)=>{
-        if (address !== 0)
-        {
-            guest.set32(address, value);
-        }
-    };
-
     /** @param {number} pointer @param {boolean} wide @returns {string | null} */
     const nameOf = (pointer, wide)=>{
         if ((pointer >>> 0) === 0)
@@ -549,39 +672,7 @@ export function createMappingFunctions(host){
             {
                 return { status: STATUS.INVALID_FILE_FOR_SECTION };
             }
-            return settle(host.files.read(node, 0, length), file=>{
-                const refused = imageRefusal(imageKind(file), host.machine64 === true);
-                if (refused !== null)
-                {
-                    return { status: refused };
-                }
-                // Laid out by the loader, at the image's own base: each view
-                // is moved to where it lands (`imageViewAt`).
-                /** @type {{ bytes: Uint8Array, image: any }} */
-                let laid;
-                try
-                {
-                    laid = mapImage(file, undefined, { wide: true });
-                }
-                catch {
-                    return { status: STATUS.INVALID_IMAGE_FORMAT };
-                }
-                // A maximum size is the section's own, its views still the
-                // whole image; one past the image is refused.
-                if (asked > laid.bytes.length)
-                {
-                    return { status: STATUS.SECTION_TOO_BIG };
-                }
-                return { node, writable: false, size: laid.bytes.length,
-                    ...asked !== 0 ? { maximum: asked } : {},
-                    // Its headers and length kept for NtQuerySection, not the
-                    // file: the laid bytes are the section's content.
-                    attributes: SEC_FILE | SEC_IMAGE, protect: page,
-                    image: { bytes: laid.bytes, image: laid.image, size: file.length,
-                        headers: file.slice(0, laid.image.sizeOfHeaders),
-                        read: (/** @type {number} */ rva, /** @type {number} */ count)=>
-                            laid.bytes.subarray(rva, rva + count) } };
-            });
+            return readImageSection(host, node, length, asked, page);
         }
         if (asked === 0 && length === 0)
         {
@@ -756,6 +847,51 @@ export function createMappingFunctions(host){
         ?? (object(handle) ? STATUS.OBJECT_TYPE_MISMATCH : STATUS.INVALID_HANDLE);
 
     /**
+     * Only release a view after its writes and any shared pages are safe.
+     * Return an NTSTATUS so the native call does not touch last error.
+     * @param {number} base
+     */
+    const unmap = base=>{
+        const view = views.get(base);
+        if (!view)
+        {
+            return STATUS.NOT_MAPPED_VIEW;
+        }
+        if (view.writable && view.mapping.node
+            && !flush(view.mapping.node, view.offset, base, view.length))
+        {
+            host.divergence?.('UnmapViewOfFile',
+                'Disk full during write-back, view still mapped for retry', 'loss');
+            return STATUS.DISK_FULL;
+        }
+        if (view.shared)
+        {
+            try
+            {
+                host.sharedViews?.shared.detach(view.shared);
+            }
+            catch (e){
+                if (roomDenied(e))
+                {
+                    host.divergence?.('UnmapViewOfFile',
+                        'No room to retain section pages, view still mapped', 'loss');
+                    return STATUS.NO_MEMORY;
+                }
+                throw e;
+            }
+        }
+        if (view.mapping.node)
+        {
+            host.files.close(view.mapping.node);
+        }
+        view.unwatch?.();
+        views.delete(base);
+        host.viewRegions?.delete(base);
+        host.release(base);
+        return STATUS.SUCCESS;
+    };
+
+    /**
      * The native calls over the same sections, which ntdll publishes. The
      * table keeps no access rights with a handle, so one opened without
      * SECTION_QUERY is answered as one with it.
@@ -845,10 +981,7 @@ export function createMappingFunctions(host){
             },
         },
 
-        /**
-         * What a section was made as. An image section's image information
-         * is not kept, and is answered as zeros.
-         */
+        /** The section's attributes and size, or its image information. */
         NtQuerySection: {
             sig: 'NTSTATUS NtQuerySection(HANDLE, SECTION_INFORMATION_CLASS, PVOID, '
                 + 'SIZE_T Length, PSIZE_T ResultLength)',
@@ -859,37 +992,47 @@ export function createMappingFunctions(host){
                 {
                     return section;
                 }
-                const size = SECTION_INFORMATION_SIZES[kind];
-                if (size === undefined)
+                if (kind !== SECTION_BASIC_INFORMATION && kind !== SECTION_IMAGE_INFORMATION)
                 {
                     return STATUS.INVALID_INFO_CLASS;
                 }
-                if ((length >>> 0) < size)
+                const size = kind === SECTION_BASIC_INFORMATION ? basic.SIZE : imageSize;
+                if (wholeAddress(length) < size)
                 {
                     return STATUS.INFO_LENGTH_MISMATCH;
                 }
-                if (kind === SECTION_IMAGE_INFORMATION && (section.attributes & SEC_IMAGE) === 0)
+                const image = kind === SECTION_IMAGE_INFORMATION && (section.attributes & SEC_IMAGE)
+                    ? section.image : null;
+                if (kind === SECTION_IMAGE_INFORMATION && !image)
                 {
                     return STATUS.SECTION_NOT_IMAGE;
                 }
-                if (wholeAddress(buffer) === 0)
+                const at = wholeAddress(buffer);
+                const result = wholeAddress(returned);
+                if (at === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                const info = new Uint8Array(size);
-                if (kind === SECTION_BASIC_INFORMATION)
+                guest.assertRange?.(at, size, 'write');
+                if (result)
                 {
-                    // BaseAddress, which only a based section has, Attributes, Size.
-                    const fields = new DataView(info.buffer);
-                    fields.setUint32(4, section.attributes >>> 0, true);
-                    fields.setUint32(8, section.maximum ?? section.size, true);
+                    guest.assertRange?.(result, guest.pointerSize, 'write');
                 }
-                else if (section.image)
+                if (image)
                 {
-                    info.set(sectionImageInformation(section.image));
+                    writeImageInformation(guest, at, image);
                 }
-                guest.setBytes(wholeAddress(buffer), info);
-                writeDwordIf(wholeAddress(returned), size);
+                else
+                {
+                    guest.setPtr(at + basic.base, 0);
+                    // The upper dword is padding in the 64-bit layout.
+                    guest.setPtr(at + basic.attributes, section.attributes >>> 0);
+                    guest.set64(at + basic.maximum, section.maximum ?? section.size);
+                }
+                if (result)
+                {
+                    guest.setPtr(result, size);
+                }
                 return STATUS.SUCCESS;
             },
         },
@@ -984,8 +1127,7 @@ export function createMappingFunctions(host){
                 {
                     return STATUS.NOT_MAPPED_VIEW;
                 }
-                table.UnmapViewOfFile.handler([base]);
-                return STATUS.SUCCESS;
+                return unmap(base);
             },
         },
     };
@@ -1086,51 +1228,102 @@ export function createMappingFunctions(host){
                         guest.setBytes(address + at, bytes);
                     }
                 };
-                /** The view made, its first `filled` bytes put. @param {number} filled */
-                const deliver = filled=>{
-                    // Memory freed by an earlier view or block is handed out
-                    // again as it was left: a page-file section's fresh view
-                    // read an unmapped image's bytes, and the CLR took them for
-                    // a code-page table another process had already filled.
-                    if (filled < wanted)
-                    {
-                        host.zero?.(address + filled, wanted - filled);
-                    }
+                /** @param {number} filled @param {any} [owner] Parked caller of a file read. */
+                const deliver = (filled, owner)=>{
                     /** @type {any} */
                     const view = { mapping, offset, length: wanted, writable };
-                    // A page-file section's views see each other's writes,
-                    // across processes as within one.
-                    if (!mapping.node && host.sharedViews)
+                    try
                     {
-                        view.shared = { process: host.sharedViews.process, address,
-                            offset, length: wanted, read: guest.snapshot,
-                            write: guest.setBytes };
-                        host.sharedViews.shared.attach(mapping, mapping.size, view.shared);
-                    }
-                    // A section a service of the run owns (the Steam client's)
-                    // is watched by it while the view stands.
-                    view.unwatch = mapping.watch?.({
-                        read: (/** @type {number} */ at, /** @type {number} */ count)=>
-                            guest.snapshot(address + at, count),
-                        write: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>
-                            guest.setBytes(address + at, data),
-                        event: (/** @type {number} */ held)=>object(held, 'event'),
-                        every: (/** @type {number} */ ms, /** @type {() => void} */ tick)=>
-                            host.every?.(ms, tick) ?? (()=>{}),
-                        pointerSize: host.pointerSize ?? 4,
-                    }) ?? null;
-                    views.set(address, view);
-                    // An image's view is mapped PAGE_EXECUTE_WRITECOPY whatever
-                    // was asked, each section with its own protection within it.
-                    const image = mapping.image && offset === 0;
-                    const protect = image ? PAGE_EXECUTE_WRITECOPY : viewProtection(access >>> 0);
-                    const sections = image ? imageSections(mapping.image.image) : undefined;
-                    host.viewRegions?.set(address, { length: wanted, writable, protect,
-                        anonymous: !mapping.node, pages: new Map(),
-                        copies: watchCopies(address, wanted,
+                        if (!mapping.node && mapping.contents)
+                        {
+                            const bytes = mapping.contents().subarray(offset, offset + wanted);
+                            put(bytes, 0);
+                            filled = bytes.length;
+                        }
+                        // A reused address may still hold the previous mapping's bytes.
+                        if (filled < wanted)
+                        {
+                            if (host.zero)
+                            {
+                                host.zero(address + filled, wanted - filled);
+                            }
+                            else
+                            {
+                                guest.fill(address + filled, 0, wanted - filled);
+                            }
+                        }
+                        // A section a service of the run owns (the Steam client's)
+                        // is watched by it while the view stands.
+                        view.unwatch = mapping.watch?.({
+                            read: (/** @type {number} */ at, /** @type {number} */ count)=>
+                                guest.snapshot(address + at, count),
+                            write: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>
+                                guest.setBytes(address + at, data),
+                            event: (/** @type {number} */ held)=>object(held, 'event'),
+                            every: (/** @type {number} */ ms, /** @type {() => void} */ tick)=>
+                                host.every?.(ms, tick) ?? (()=>{}),
+                            pointerSize: host.pointerSize ?? 4,
+                        }) ?? null;
+                        // An image's view is mapped PAGE_EXECUTE_WRITECOPY whatever
+                        // was asked, each section with its own protection within it.
+                        const image = mapping.image && offset === 0;
+                        const protect = image ? PAGE_EXECUTE_WRITECOPY
+                            : viewProtection(access >>> 0);
+                        const sections = image ? imageSections(mapping.image.image) : undefined;
+                        /** @type {import('./heap.js').ViewRegion} */
+                        const region = { length: wanted, writable, protect,
+                            anonymous: !mapping.node, pages: new Map(),
+                            ...sections ? { sections } : {} };
+                        region.copies = watchCopies(address, wanted,
                             sections ? sections.some(each=>copyOnWrite(each.protect))
-                                : copyOnWrite(protect)),
-                        ...sections ? { sections } : {} });
+                                : copyOnWrite(protect));
+                        if (!mapping.node && host.sharedViews)
+                        {
+                            const { process, shared, share, take } = host.sharedViews;
+                            const external = mapping.contents || mapping.watch;
+                            const window = { process, address, offset, length: wanted,
+                                foldBytes: guest.foldBytes, write: guest.setBytes, region,
+                                zero: (/** @type {number} */ at, /** @type {number} */ n)=>
+                                    guest.fill(at, 0, n),
+                                share: external ? undefined : share,
+                                take: external ? undefined : take, external: !!external,
+                                cow: copyOnWrite(protect) };
+                            shared.attach(mapping, mapping.size, window);
+                            view.shared = window;
+                            region.prepareCopy = (from, to)=>shared.prepareCopy(window, from, to);
+                        }
+                        host.viewRegions?.set(address, region);
+                        views.set(address, view);
+                    }
+                    catch (e){
+                        try
+                        {
+                            view.unwatch?.();
+                        }
+                        finally
+                        {
+                            if (mapping.node)
+                            {
+                                host.files.close(mapping.node);
+                            }
+                            host.release(address);
+                        }
+                        if (!roomDenied(e))
+                        {
+                            throw e;
+                        }
+                        host.divergence?.('MapViewOfFile', 'No room for the view', 'loss');
+                        if (metrics)
+                        {
+                            metrics.failed++;
+                        }
+                        if (owner !== undefined && host.setLastErrorFor)
+                        {
+                            host.setLastErrorFor(owner, ERROR_NOT_ENOUGH_MEMORY);
+                            return 0;
+                        }
+                        return fail(ERROR_NOT_ENOUGH_MEMORY);
+                    }
                     if (metrics)
                     {
                         metrics.views++;
@@ -1138,25 +1331,24 @@ export function createMappingFunctions(host){
                     return address;
                 };
 
-                // Read through to the file now. An anonymous mapping starts as
-                // zeroes, which is what the allocator already gives, or as its
-                // owner says it stands.
                 if (!mapping.node)
                 {
-                    const bytes = mapping.contents?.().subarray(offset, offset + wanted)
-                        ?? new Uint8Array(0);
-                    put(bytes, 0);
-                    return deliver(bytes.length);
+                    return deliver(0);
                 }
                 if (mapping.image)
                 {
-                    // Held as a view of the file is, and given back at its unmap.
-                    // The image moved to where its view starts.
-                    const image = imageViewAt(mapping.image, address - offset);
+                    const count = Math.max(0, Math.min(wanted, mapping.size - offset));
+                    try
+                    {
+                        const fill = mapping.image.ranges(address - offset);
+                        writeRecords(guest, address, count, (chunk, at)=>fill(offset + at, chunk));
+                    }
+                    catch (e){
+                        host.release(address);
+                        throw e;
+                    }
                     host.files.retain(mapping.node);
-                    const bytes = image.subarray(offset, offset + wanted);
-                    put(bytes, 0);
-                    return deliver(bytes.length);
+                    return deliver(count);
                 }
                 // The view holds the file from here to its unmap, so closing the
                 // mapping and the file handle first leaves it a file to be
@@ -1188,7 +1380,7 @@ export function createMappingFunctions(host){
                     metrics.waited++;
                 }
                 const arriving = /** @type {Promise<number>} */ (reading);
-                return /** @type {any} */ (arriving.then(deliver, reason=>{
+                return /** @type {any} */ (arriving.then(n=>deliver(n, owner), reason=>{
                     const why = /** @type {any} */ (reason)?.message ?? String(reason);
                     host.divergence?.('MapViewOfFile',
                         `${wanted} bytes at ${offset} of the file did not arrive: ${why}`, 'loss');
@@ -1217,40 +1409,16 @@ export function createMappingFunctions(host){
             handler: args=>table.MapViewOfFile.handler(args),
         },
 
-        /**
-         * Where a writable view's bytes go back to the file. On Windows they are
-         * written when the system feels like it and certainly by here; doing it
-         * only here is the difference a second reader would notice, and there is
-         * no second reader.
-         */
         UnmapViewOfFile: {
             sig: 'BOOL UnmapViewOfFile(LPCVOID lpBaseAddress)',
             /** @param {number[]} args */
             handler: ([address])=>{
-                const view = views.get(wholeAddress(address));
-                if (!view)
+                const status = unmap(wholeAddress(address));
+                if (status === STATUS.NOT_MAPPED_VIEW)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if (view.writable && view.mapping.node)
-                {
-                    // In place: a store keeps a copy of what it is given, never the array.
-                    host.files.write(view.mapping.node, view.offset,
-                        guest.view(wholeAddress(address), view.length));
-                }
-                if (view.mapping.node)
-                {
-                    host.files.close(view.mapping.node);
-                }
-                if (view.shared)
-                {
-                    host.sharedViews?.shared.detach(view.shared);
-                }
-                view.unwatch?.();
-                views.delete(wholeAddress(address));
-                host.viewRegions?.delete(wholeAddress(address));
-                host.release(wholeAddress(address));
-                return 1;
+                return status === STATUS.SUCCESS ? 1 : fail(toDosError(status));
             },
         },
 
@@ -1275,85 +1443,14 @@ export function createMappingFunctions(host){
                     const end = (count >>> 0) === 0
                         ? base + view.length
                         : Math.min(base + view.length, at + (count >>> 0));
-                    if (view.writable && view.mapping.node)
+                    if (view.writable && view.mapping.node
+                        && !flush(view.mapping.node, view.offset + (at - base), at, end - at))
                     {
-                        // In place: a store keeps a copy of what it is given, never the array.
-                        host.files.write(view.mapping.node, view.offset + (at - base),
-                            guest.view(at, end - at));
+                        return fail(ERROR_DISK_FULL);
                     }
                     return 1;
                 }
                 return fail(ERROR_INVALID_PARAMETER);
-            },
-        },
-
-        /**
-         * The two handles name one queue. The size is advisory even on Windows
-         * -- it is a hint about buffering, not a limit a caller can rely on --
-         * so nothing here bounds the queue by it.
-         */
-        CreatePipe: {
-            sig: 'BOOL CreatePipe(PHANDLE hReadPipe, PHANDLE hWritePipe, LPSECURITY_ATTRIBUTES, '
-                + 'DWORD nSize)',
-            /** @param {number[]} args */
-            handler: ([readHandle, writeHandle, attributes, size])=>{
-                if (readHandle === 0 || writeHandle === 0)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                // A named pipe nobody can name, as Windows makes one: it reads,
-                // writes and breaks as the run's named pipes do.
-                const made = host.pipes?.anonymous?.(wholeAddress(attributes),
-                    (size >>> 0) || 4096);
-                if (made)
-                {
-                    guest.set32(wholeAddress(readHandle), made.read);
-                    guest.set32(wholeAddress(writeHandle), made.write);
-                    return 1;
-                }
-                /** @type {{ buffered: number[], writersOpen: boolean }} */
-                const pipe = { buffered: [], writersOpen: true };
-                guest.set32(wholeAddress(readHandle), host.handles.open('pipe-read', pipe));
-                guest.set32(wholeAddress(writeHandle), host.handles.open('pipe-write', pipe));
-                return 1;
-            },
-        },
-
-        /**
-         * Looks without consuming, which is the whole point of it: a program
-         * calls this to find out whether a read would block before committing to
-         * one.
-         */
-        PeekNamedPipe: {
-            sig: 'BOOL PeekNamedPipe(HANDLE hNamedPipe, LPVOID lpBuffer, DWORD nBufferSize, '
-                + 'LPDWORD lpBytesRead, LPDWORD lpTotalBytesAvail, '
-                + 'LPDWORD lpBytesLeftThisMessage)',
-            /** @param {number[]} args */
-            handler: ([handle, buffer, size, read, available, left])=>{
-                // A named pipe's end is the pipes' to look into.
-                const named = host.pipes?.peek([handle, buffer, size, read, available, left]);
-                if (named !== undefined && named !== null)
-                {
-                    return named;
-                }
-                const pipe = object(handle, 'pipe-read');
-                if (!pipe)
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                const total = pipe.buffered.length;
-                const copied = Math.min(total, size >>> 0);
-                if (buffer !== 0 && copied > 0)
-                {
-                    guest.setBytes(wholeAddress(buffer),
-                        new Uint8Array(pipe.buffered.slice(0, copied)));
-                }
-                writeDwordIf(wholeAddress(read), copied);
-                writeDwordIf(wholeAddress(available), total);
-                // An anonymous pipe is a byte stream with no messages in it, so
-                // there is never anything left of one.
-                writeDwordIf(wholeAddress(left), 0);
-                return 1;
             },
         },
     };

@@ -20,10 +20,12 @@ import { childrenOf, DerError, expect, readBitString, readBoolean, readInteger,
     readNode, readOid, readTime, TAG } from '../crypto/der.js';
 import { parseSignerInfo } from '../crypto/pkcs7.js';
 import { signerInfoBlock } from './signer-info.js';
-import { createMd5, createSha1, createSha256 } from '../crypto/digest.js';
+import { createMd5, createSha1, createSha256, feedDigest } from '../crypto/digest.js';
 import { derElement, oidContents, readGeneralNames } from '../crypto/x509.js';
 import { NAME_STR, stringToName } from './names.js';
 import { blobBytes, certificateLayout, usagesAt } from './certificates.js';
+import { wholeAddress } from '../common/pointers.js';
+import { bufferPort, verifyGuestRange } from '../../../system/port.js';
 import { fromBase64, toBase64 } from '../../../system/base64.js';
 import { utf16z } from '../common/utf16.js';
 import { utf8 } from '../../../system/text.js';
@@ -88,55 +90,178 @@ const HEADERS = Object.freeze({
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
-/**
- * Bytes as text in one of CryptBinaryToString's formats.
- *
- * @param {Uint8Array} bytes @param {number} flags
- * @returns {string | null} null for a format not known.
+/** Size queries and short buffers need no encoding, even for an entire file.
+ * @param {number} length @param {number} format @param {number} line
  */
-export function binaryToString(bytes, flags){
-    const format = flags & 0xffff;
-    const eol = (flags & STRING.NOCRLF) !== 0 ? '' : (flags & STRING.NOCR) !== 0 ? '\n' : '\r\n';
-    /** @param {string} text @param {number} width */
-    const lines = (text, width)=>{
-        let out = '';
-        for (let at = 0; at < text.length; at += width)
-        {
-            out += text.slice(at, at + width) + eol;
-        }
-        return out;
-    };
-    const hex = (/** @type {number} */ byte)=>byte.toString(16).padStart(2, '0');
+function binaryUnits(length, format, line){
     switch (format)
     {
-        case STRING.BASE64:
-            return lines(toBase64(bytes), 64);
+        case STRING.BINARY:
+            return length;
+        case STRING.HEXRAW:
+            return length * 2;
+        case STRING.HEX: {
+            const rows = Math.ceil(length / 16);
+            const middle = Math.floor(length / 16) + (length % 16 > 8 ? 1 : 0);
+            return length * 3 - rows + middle + rows * line;
+        }
+        default:
+            return Math.ceil(length / 3) * 4 + Math.ceil(length / 48) * line;
+    }
+}
+
+/** @param {number} length @param {number} flags */
+function binaryFormat(length, flags){
+    const format = flags & 0xffff;
+    const eol = (flags & STRING.NOCRLF) !== 0 ? '' : (flags & STRING.NOCR) !== 0 ? '\n' : '\r\n';
+    let header = '';
+    let footer = '';
+    switch (format)
+    {
         case STRING.BASE64HEADER:
         case STRING.BASE64REQUESTHEADER:
         case STRING.BASE64X509CRLHEADER: {
             const label = HEADERS[/** @type {0 | 3 | 9} */ (format)];
-            const crlf = eol === '' ? '\r\n' : eol;
-            return `-----BEGIN ${label}-----${crlf}${lines(toBase64(bytes), 64)}`
-                + `-----END ${label}-----${crlf}`;
+            const crlf = eol || '\r\n';
+            header = '-----BEGIN ' + label + '-----' + crlf;
+            footer = '-----END ' + label + '-----' + crlf;
+            break;
         }
-        case STRING.BINARY:
-            return String.fromCharCode(...bytes);
         case STRING.HEXRAW:
-            return [...bytes].map(hex).join('') + eol;
-        case STRING.HEX: {
-            // Sixteen bytes a line, a space between, two in the middle.
-            let out = '';
-            for (let at = 0; at < bytes.length; at += 16)
-            {
-                const row = [...bytes.subarray(at, at + 16)].map(hex);
-                out += `${row.slice(0, 8).join(' ')}${row.length > 8 ? '  ' : ''}`
-                    + `${row.slice(8).join(' ')}${eol}`;
-            }
-            return out;
-        }
+            footer = eol;
+            break;
+        case STRING.BINARY:
+        case STRING.HEX:
+        case STRING.BASE64:
+            break;
         default:
             return null;
     }
+    const units = binaryUnits(length, format, eol.length) + header.length + footer.length;
+    return { format, eol, header, footer, units };
+}
+
+// A whole number of 64-column Base64 lines and of 16-byte hex rows.
+const BINARY_BLOCK = 256 * 48;
+
+/**
+ * @param {import('../../../system/port.js').FoldBytes} fold
+ * @param {number} at @param {number} length
+ * @param {NonNullable<ReturnType<typeof binaryFormat>>} layout
+ */
+function binaryBlock(fold, at, length, { format, eol }){
+    // Only the last one or two bytes of a triple cross a frame boundary.
+    let carry = '';
+    const body = fold(at, length, (text, offset, part)=>{
+        if (format === STRING.BINARY)
+        {
+            return text + String.fromCharCode(...part);
+        }
+        if (format === STRING.HEX || format === STRING.HEXRAW)
+        {
+            for (let i = 0; i < part.length; i++)
+            {
+                const column = (offset + i) % 16;
+                if (format === STRING.HEX && offset + i)
+                {
+                    text += column === 0 ? eol : column === 8 ? '  ' : ' ';
+                }
+                text += part[i].toString(16).padStart(2, '0');
+            }
+            return text;
+        }
+        let start = 0;
+        if (carry)
+        {
+            while (carry.length < 3 && start < part.length)
+            {
+                carry += String.fromCharCode(part[start++]);
+            }
+            if (carry.length < 3)
+            {
+                return text;
+            }
+            text += btoa(carry);
+            carry = '';
+        }
+        const end = part.length - (part.length - start) % 3;
+        text += toBase64(part.subarray(start, end));
+        for (let i = end; i < part.length; i++)
+        {
+            carry += String.fromCharCode(part[i]);
+        }
+        return text;
+    }, '');
+    if (format === STRING.BINARY || format === STRING.HEXRAW || format === STRING.HEX)
+    {
+        return format === STRING.HEX ? body + eol : body;
+    }
+    const base64 = body + (carry ? btoa(carry) : '');
+    if (!eol)
+    {
+        return base64;
+    }
+    let lines = '';
+    for (let i = 0; i < base64.length; i += 64)
+    {
+        lines += base64.slice(i, i + 64) + eol;
+    }
+    return lines;
+}
+
+/**
+ * Every format writes at least one unit per byte. For overlapping buffers
+ * write the prefix that ends before the next unread byte forwards and the
+ * rest backwards. The block straddling the crossing is read last. The
+ * header, footer and terminator can overwrite input only after all reads.
+ *
+ * @param {import('../common/guest.js').Guest} guest
+ * @param {number} source @param {number} count @param {number} target @param {boolean} wide
+ * @param {NonNullable<ReturnType<typeof binaryFormat>>} layout
+ */
+function writeBinary(guest, source, count, target, wide, layout){
+    const { header, footer, units } = layout;
+    const width = wide ? 2 : 1;
+    const end = target + units * width;
+    verifyGuestRange(guest, target, (units + 1) * width, 'write');
+    const start = target + header.length * width;
+    const stride = binaryUnits(BINARY_BLOCK, layout.format, layout.eol.length) * width;
+    let first = 0;
+    let last = Math.ceil(count / BINARY_BLOCK) - 1;
+    while (first <= last)
+    {
+        const forward = start + (first + 1) * stride <= source + (first + 1) * BINARY_BLOCK
+            || start >= source + count;
+        const index = forward ? first++ : last--;
+        const offset = index * BINARY_BLOCK;
+        const text = binaryBlock(guest.foldBytes, source + offset,
+            Math.min(BINARY_BLOCK, count - offset), layout);
+        guest.setText(start + index * stride, text, wide, text.length, false);
+    }
+    if (header)
+    {
+        guest.setText(target, header, wide, header.length, false);
+    }
+    guest.setText(end - footer.length * width, footer, wide);
+}
+
+/**
+ * @param {Uint8Array} bytes @param {number} flags
+ * @returns {string | null} null for a format not known.
+ */
+export function binaryToString(bytes, flags){
+    const layout = binaryFormat(bytes.length, flags);
+    if (!layout)
+    {
+        return null;
+    }
+    const { foldBytes } = bufferPort(bytes);
+    let result = layout.header;
+    for (let at = 0; at < bytes.length; at += BINARY_BLOCK)
+    {
+        result += binaryBlock(foldBytes, at, Math.min(BINARY_BLOCK, bytes.length - at), layout);
+    }
+    return result + layout.footer;
 }
 
 /**
@@ -272,27 +397,25 @@ export function createEncodingFunctions(host){
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            const bytes = (length >>> 0) === 0 ? new Uint8Array(0)
-                : guest.view(pointer, length >>> 0);
-            const text = binaryToString(bytes, flags >>> 0);
-            if (text === null)
+            const count = length >>> 0;
+            const source = wholeAddress(pointer);
+            if (count)
+            {
+                verifyGuestRange(guest, source, count);
+            }
+            const layout = binaryFormat(count, flags);
+            if (!layout)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            // Without a buffer the count is with the terminator; with one,
-            // without it.
-            if (!out)
+            if (!out || guest.u32(size) < layout.units + 1)
             {
-                guest.set32(size, text.length + 1);
-                return 1;
+                guest.set32(size, layout.units + 1);
+                return out ? fail(ERROR_MORE_DATA) : 1;
             }
-            if (guest.u32(size) < text.length + 1)
-            {
-                guest.set32(size, text.length + 1);
-                return fail(ERROR_MORE_DATA);
-            }
-            guest.setText(out, text, wide);
-            guest.set32(size, text.length);
+            const target = wholeAddress(out);
+            writeBinary(guest, source, count, target, wide, layout);
+            guest.set32(size, layout.units);
             return 1;
         },
     });
@@ -316,32 +439,40 @@ export function createEncodingFunctions(host){
             }
             const key = (scope & (CRYPTPROTECTMEMORY_CROSS_PROCESS | CRYPTPROTECTMEMORY_SAME_LOGON))
                 !== 0 ? machineKey : processKey;
-            // In place through the write path; a chunk is a whole number of 32-byte blocks.
-            guest.setMade(pointer, length >>> 0, (chunk, offset)=>{
-                chunk.set(guest.view(pointer + offset, chunk.length));
-                for (let at = 0; at < chunk.length; at += 32)
+            // A physical split can land in the middle of the digest stream.
+            let previous = -1;
+            /** @type {Uint8Array} */
+            let stream;
+            guest.writeInto(pointer, length >>> 0, (chunk, offset)=>{
+                for (let at = 0; at < chunk.length;)
                 {
-                    const block = (offset + at) / 32;
-                    const digest = createSha256();
-                    digest.update(key);
-                    digest.update(Uint8Array.of(block & 0xff, (block >> 8) & 0xff,
-                        (block >> 16) & 0xff, block >>> 24));
-                    const stream = digest.digest();
-                    for (let i = 0; i < 32 && at + i < chunk.length; i++)
+                    const block = (offset + at) >>> 5;
+                    if (block !== previous)
                     {
-                        chunk[at + i] ^= stream[i];
+                        const digest = createSha256();
+                        digest.update(key);
+                        digest.update(Uint8Array.of(block & 0xff, (block >> 8) & 0xff,
+                            (block >> 16) & 0xff, block >>> 24));
+                        stream = digest.digest();
+                        previous = block;
+                    }
+                    const from = (offset + at) & 31;
+                    const count = Math.min(32 - from, chunk.length - at);
+                    for (let i = 0; i < count; i++)
+                    {
+                        chunk[at++] ^= stream[from + i];
                     }
                 }
-            });
+            }, true);
             return 1;
         },
     });
 
     /** An LPCSTR struct type for a report. @param {number} pointer */
-    const structName = pointer=>((pointer >>> 0) < 0x10000 ? String(pointer >>> 0)
+    const structName = pointer=>(wholeAddress(pointer) < 0x10000 ? String(wholeAddress(pointer))
         : guest.cstr(pointer, 128));
     /** The struct type an LPCSTR names, or -1. @param {number} pointer */
-    const structOf = pointer=>((pointer >>> 0) < 0x10000 ? pointer >>> 0
+    const structOf = pointer=>(wholeAddress(pointer) < 0x10000 ? wholeAddress(pointer)
         : STRUCT_OIDS.get(guest.cstr(pointer, 128)) ?? -1);
 
     /**
@@ -585,7 +716,7 @@ export function createEncodingFunctions(host){
                 const digest = make();
                 if ((length >>> 0) > 0)
                 {
-                    digest.update(guest.view(pointer, length >>> 0));
+                    guest.foldBytes(pointer, length >>> 0, feedDigest, digest);
                 }
                 return answerBytes(digest.digest(), out, size);
             },

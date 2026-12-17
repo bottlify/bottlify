@@ -103,21 +103,15 @@ export function decodeObjref(bytes){
 }
 
 /**
- * A custom OBJREF's header: what CoMarshalInterface writes before an object's
- * own marshaler writes its `size` bytes.
+ * Prepare the actual IStream::Write block. GetUnmarshalClass writes its
+ * result at OBJREF_HEADER_BYTES and GetMarshalSizeMax at the last dword.
  *
- * @param {Uint8Array} iid @param {Uint8Array} clsid  The unmarshaler's class.
- * @param {number} size
- * @returns {Uint8Array}
+ * @param {import('../common/guest.js').Guest} guest
+ * @param {number} at @param {string} iid
  */
-export function encodeCustomHeader(iid, clsid, size){
-    const bytes = new Uint8Array(OBJREF_CUSTOM_BYTES);
-    const view = new DataView(bytes.buffer);
-    view.setUint32(0, SIGNATURE, true);
-    view.setUint32(4, OBJREF_CUSTOM, true);
-    bytes.set(iid.subarray(0, 16), 8);
-    bytes.set(clsid.subarray(0, 16), 24);
-    view.setUint32(40, 0, true);
-    view.setUint32(44, size >>> 0, true);
-    return bytes;
+export function beginCustomHeader(guest, at, iid){
+    guest.set32(at, SIGNATURE);
+    guest.set32(at + 4, OBJREF_CUSTOM);
+    guest.setGuid(at + 8, iid);
+    guest.fill(at + OBJREF_HEADER_BYTES, 0, OBJREF_CUSTOM_BYTES - OBJREF_HEADER_BYTES);
 }

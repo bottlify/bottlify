@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 /**
  * The ntdll surface: the native interface underneath Win32.
  *
@@ -26,6 +27,7 @@
  * helpers -- each in its own file beside this one.
  */
 
+import { matchingGuestBytes } from '../../../system/port.js';
 import { createCountedStringFunctions } from './strings.js';
 import { HEAP_USER_INFO } from '../kernel32/heap.js';
 import { createQueryFunctions, loadOrder } from './query.js';
@@ -224,11 +226,11 @@ const NAMED_KINDS = new Set(['event', 'mutex', 'semaphore', 'timer', 'mapping', 
  * @property {(handle: number) => string | null} [handleType]
  * @property {(handle: number) => number | null} [handleAccess]
  * @property {(handle: number) => number | null} [handleFlags]
- * @property {() => import('./query.js').OpenHandle[]} [openHandles]
+ * @property {import('./query.js').VisitHandles} [visitHandles]
  *           The handles this process holds, what SystemHandleInformation lists.
  * @property {number} [processId]  This process's id.
- * @property {() => Uint8Array | null} [imageInformation]  SECTION_IMAGE_INFORMATION of
- *           the program's image, for ProcessImageInformation.
+ * @property {() => import('../kernel32/section-information.js').ImageSource | null}
+ *           [imageInformation]  The mapped program image, null before it is placed.
  * @property {string} [processorName]  CPUID's brand string, what
  *           SystemProcessorBrandString answers.
  * @property {(handle: number) => string | null} [namedObjectName]  The Win32 name
@@ -405,10 +407,10 @@ export function createNtdllFunctions(host){
             host.guest.fill(wholeAddress(destination), pattern[0], length);
             return;
         }
-        host.guest.setMade(wholeAddress(destination), length, chunk=>{
+        writeRecords(host.guest, wholeAddress(destination), length, (chunk, offset)=>{
             for (let at = 0; at < chunk.length; at++)
             {
-                chunk[at] = pattern[at % pattern.length];
+                chunk[at] = pattern[(offset + at) % pattern.length];
             }
         });
     };
@@ -678,7 +680,7 @@ export function createNtdllFunctions(host){
             processes: host.processes,
             imagePath: host.imagePath,
             processors: host.processors,
-            openHandles: host.openHandles,
+            visitHandles: host.visitHandles,
             processId: host.processId,
             ...host.imageInformation ? { imageInformation: host.imageInformation } : {},
             systemClasses: {
@@ -864,12 +866,7 @@ export function createNtdllFunctions(host){
                         {
                             return STATUS.INVALID_PARAMETER;
                         }
-                        const units = guest.view(guest.u32(name + 4), guest.u16(name));
-                        let path = '';
-                        for (let at = 0; at + 1 < units.length; at += 2)
-                        {
-                            path += String.fromCharCode(units[at] | units[at + 1] << 8);
-                        }
+                        const path = guest.text(guest.u32(name + 4), true, guest.u16(name), true);
                         const match = /^\\registry\\(machine|user)\\(.+)$/i.exec(path);
                         if (!match)
                         {
@@ -1069,15 +1066,8 @@ export function createNtdllFunctions(host){
             sig: 'SIZE_T RtlCompareMemory(const VOID *Source1, const VOID *Source2, SIZE_T Length)',
             /** @param {number[]} args */
             handler: ([left, right, length])=>{
-                const total = length >>> 0;
-                const a = guest.view(wholeAddress(left), total);
-                const b = guest.view(wholeAddress(right), total);
-                let matched = 0;
-                while (matched < total && a[matched] === b[matched])
-                {
-                    matched++;
-                }
-                return matched;
+                return matchingGuestBytes(guest.foldBytes, wholeAddress(left),
+                    wholeAddress(right), length >>> 0);
             },
         },
 

@@ -25,6 +25,8 @@
  * offered one and written out, in task memory, when a pin hands one over.
  */
 
+import { deadlineOf } from '@bottlify/cellar';
+import { timerAt } from '@bottlify/cellar/advanced';
 import { createComObject } from '../ole32/objects.js';
 import { mediaTypes } from '../common/media-type.js';
 import { describe } from './describe.js';
@@ -34,11 +36,49 @@ import {
 } from './interfaces.js';
 import { utf16z } from '../common/utf16.js';
 
+/**
+ * The filter removes a waiter before waking it. A deadline must remove it
+ * too, or the next sample will wake a caller that has already returned.
+ *
+ * @param {(() => void)[]} waiting @param {number} timeout  guest DWORD
+ * @returns {Promise<void>}
+ */
+export const waitForFilter = (waiting, timeout)=>new Promise(resolve=>{
+    if ((timeout >>> 0) === 0xffffffff)
+    {
+        waiting.push(resolve);
+        return;
+    }
+    const wake = ()=>{
+        timer.clear();
+        resolve();
+    };
+    const timer = timerAt(deadlineOf(timeout >>> 0), ()=>{
+        const index = waiting.indexOf(wake);
+        if (index >= 0)
+        {
+            waiting.splice(index, 1);
+            resolve();
+        }
+    });
+    waiting.push(wake);
+});
+
+/** @param {(() => void)[]} waiting */
+export function wakeFilter(waiting){
+    for (const wake of waiting)
+    {
+        wake();
+    }
+    waiting.length = 0;
+}
+
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
 const E_NOTIMPL = 0x80004001 | 0;
 const E_NOINTERFACE = 0x80004002 | 0;
 const E_POINTER = 0x80004003 | 0;
+const VFW_E_BUFFER_OVERFLOW = 0x8004020d | 0;
 const E_UNEXPECTED = 0x8000ffff | 0;
 const E_OUTOFMEMORY = 0x8007000e | 0;
 const E_INVALIDARG = 0x80070057 | 0;
@@ -116,6 +156,9 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  * What a filter pushes downstream: a sample's bytes and what is said of them.
  *
  * @typedef {Object} Outgoing
+ * @property {(address: number, length: number) => number | Promise<number>} [write]
+ *           Fill the allocator's sample directly. Only S_OK delivers it.
+ * @property {number} [length]  Required capacity for a direct write.
  * @property {Uint8Array} [data]  bytes the filter made
  * @property {{ at: number, length: number }} [held]  or bytes in guest memory, a block
  *           the filter holds until the delivery is done, copied from there guest to guest
@@ -355,53 +398,92 @@ export function createFilterBase(host){
         }
         const invoke = caller(pin, direct);
         const scratch = host.allocate(24);
-        guest.setPtr(scratch, 0);
-        const got = await invoke(pin.allocator, ALLOCATOR.GetBuffer, [scratch, 0, 0, 0]);
-        const media = guest.ptr(scratch);
-        if (failed(got) || media === 0)
+        if (!scratch)
+        {
+            return E_OUTOFMEMORY;
+        }
+        let media = 0;
+        try
+        {
+            guest.setPtr(scratch, 0);
+            const got = await invoke(pin.allocator, ALLOCATOR.GetBuffer, [scratch, 0, 0, 0]);
+            if (failed(got))
+            {
+                return got;
+            }
+            media = guest.ptr(scratch);
+            if (!media)
+            {
+                return E_UNEXPECTED;
+            }
+            guest.setPtr(scratch + 4, 0);
+            const pointer = await invoke(media, SAMPLE.GetPointer, [scratch + 4]);
+            if (failed(pointer))
+            {
+                return pointer;
+            }
+            const capacity = await invoke(media, SAMPLE.GetSize, []) | 0;
+            const buffer = guest.ptr(scratch + 4);
+            const length = sample.write ? sample.length ?? 0
+                : sample.held?.length ?? sample.data?.length ?? 0;
+            const size = buffer === 0 ? 0 : Math.max(0, Math.min(length, capacity));
+            if (sample.write)
+            {
+                if (size !== length)
+                {
+                    return buffer === 0 ? E_POINTER : VFW_E_BUFFER_OVERFLOW;
+                }
+                if (size)
+                {
+                    const written = await sample.write(buffer, size);
+                    if (written !== S_OK)
+                    {
+                        return written;
+                    }
+                }
+            }
+            else if (sample.held)
+            {
+                guest.copy(buffer, sample.held.at, size);
+            }
+            else if (sample.data)
+            {
+                guest.setBytes(buffer, sample.data.subarray(0, size));
+            }
+            const set = await invoke(media, SAMPLE.SetActualDataLength, [size]);
+            if (failed(set))
+            {
+                return set;
+            }
+            if (sample.start !== undefined)
+            {
+                guest.set64(scratch + 8, Math.trunc(sample.start));
+                guest.set64(scratch + 16, Math.trunc(sample.stop ?? sample.start));
+                await invoke(media, SAMPLE.SetTime,
+                    [scratch + 8, sample.stop === undefined ? 0 : scratch + 16]);
+            }
+            if (sample.media)
+            {
+                guest.set64(scratch + 8, Math.trunc(sample.media.start));
+                guest.set64(scratch + 16, Math.trunc(sample.media.stop));
+                await invoke(media, SAMPLE.SetMediaTime, [scratch + 8, scratch + 16]);
+            }
+            await invoke(media, SAMPLE.SetSyncPoint, [sample.sync ? 1 : 0]);
+            await invoke(media, SAMPLE.SetDiscontinuity, [sample.discontinuity ? 1 : 0]);
+            if (sample.preroll)
+            {
+                await invoke(media, SAMPLE.SetPreroll, [1]);
+            }
+            return await invoke(pin.memInput, RECEIVE, [media]);
+        }
+        finally
         {
             host.free(scratch);
-            return failed(got) ? got : E_UNEXPECTED;
+            if (media)
+            {
+                await invoke(media, VTABLE.Release, []);
+            }
         }
-        await invoke(media, SAMPLE.GetPointer, [scratch + 4]);
-        // GetSize answers the buffer's size itself, not an HRESULT; what does
-        // not fit is not written, as a buffer's end is the allocator's.
-        const capacity = await invoke(media, SAMPLE.GetSize, []) | 0;
-        const buffer = guest.ptr(scratch + 4);
-        const length = sample.held ? sample.held.length : sample.data?.length ?? 0;
-        const size = buffer === 0 ? 0 : Math.max(0, Math.min(length, capacity));
-        if (sample.held)
-        {
-            guest.copy(buffer, sample.held.at, size);
-        }
-        else if (sample.data)
-        {
-            guest.setBytes(buffer, sample.data.subarray(0, size));
-        }
-        await invoke(media, SAMPLE.SetActualDataLength, [size]);
-        if (sample.start !== undefined)
-        {
-            guest.set64(scratch + 8, Math.trunc(sample.start));
-            guest.set64(scratch + 16, Math.trunc(sample.stop ?? sample.start));
-            await invoke(media, SAMPLE.SetTime,
-                [scratch + 8, sample.stop === undefined ? 0 : scratch + 16]);
-        }
-        if (sample.media)
-        {
-            guest.set64(scratch + 8, Math.trunc(sample.media.start));
-            guest.set64(scratch + 16, Math.trunc(sample.media.stop));
-            await invoke(media, SAMPLE.SetMediaTime, [scratch + 8, scratch + 16]);
-        }
-        await invoke(media, SAMPLE.SetSyncPoint, [sample.sync ? 1 : 0]);
-        await invoke(media, SAMPLE.SetDiscontinuity, [sample.discontinuity ? 1 : 0]);
-        if (sample.preroll)
-        {
-            await invoke(media, SAMPLE.SetPreroll, [1]);
-        }
-        const answer = await invoke(pin.memInput, RECEIVE, [media]);
-        await invoke(media, VTABLE.Release, []);
-        host.free(scratch);
-        return answer;
     };
 
     /**

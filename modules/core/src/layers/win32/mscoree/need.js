@@ -17,7 +17,7 @@
  * program is satisfied by a CLR 2 runtime where one is installed.
  */
 
-import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
+import { fileBytes, parsePe, rvaToFileOffset, viewAt } from '../../loader/internal/pe.js';
 import { FRAMEWORK_V4, SHIM_IMPLEMENTATION } from './functions.js';
 
 /** IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR. */
@@ -37,7 +37,7 @@ const CLR2_RUNTIME = 'mscorwks.dll';
  * (`v4.0.30319`, `v2.0.50727`), or null for an image that is not managed or
  * not an image at all.
  *
- * @param {Uint8Array} executable
+ * @param {Uint8Array | import('../../loader/internal/pe.js').FileBytes} executable
  * @returns {{ bits: 32 | 64, runtime: string | null } | null}
  */
 export function managedImageOf(executable){
@@ -54,7 +54,6 @@ export function managedImageOf(executable){
     {
         return null;
     }
-    const view = new DataView(executable.buffer, executable.byteOffset, executable.byteLength);
     /** @param {number} rva @param {number} length */
     const at = (rva, length)=>{
         const offset = rvaToFileOffset(image, rva);
@@ -62,13 +61,15 @@ export function managedImageOf(executable){
     };
     // IMAGE_COR20_HEADER: cb, the runtime's version, then MetaData's RVA and size.
     const header = at(descriptor.address, 16);
-    const root = header < 0 ? -1 : at(view.getUint32(header + 8, true), 16);
-    if (root < 0 || view.getUint32(root, true) !== METADATA_SIGNATURE)
+    const root = header < 0 ? -1 : at(viewAt(executable, header + 8, 4).getUint32(0, true), 16);
+    const metadata = root < 0 ? null : viewAt(executable, root, 16);
+    if (!metadata || metadata.getUint32(0, true) !== METADATA_SIGNATURE)
     {
         return { bits: image.bits, runtime: null };
     }
-    const length = view.getUint32(root + 12, true);
-    const bytes = executable.subarray(root + 16, Math.min(root + 16 + length, executable.length));
+    const length = metadata.getUint32(12, true);
+    const bytes = fileBytes(executable).at(root + 16,
+        Math.min(length, executable.length - root - 16));
     const end = bytes.indexOf(0);
     return { bits: image.bits,
         runtime: String.fromCharCode(...bytes.subarray(0, end < 0 ? bytes.length : end)) };
@@ -79,7 +80,7 @@ export function managedImageOf(executable){
  * managed, or whose runtime the volume has - a Framework 4's shim
  * implementation for a CLR 4 program, that or a CLR 2 runtime for a CLR 2 one.
  *
- * @param {Uint8Array} executable
+ * @param {Uint8Array | import('../../loader/internal/pe.js').FileBytes} executable
  * @param {(path: string) => boolean} exists  Whether the volume has that file.
  * @param {string} windowsDirectory
  * @returns {string | null}

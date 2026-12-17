@@ -150,10 +150,28 @@ function setup(arena = ARENA){
  * @param {{ base: number, size: number, kind?: string }[]} regions
  */
 function regionHost(regions, pointerSize = /** @type {4 | 8} */ (4)){
-    // Memory to the end of the last span: an image's headers are read where it lies.
+    // Back distant images separately. Reserved regions have no backing bytes.
+    let top = ARENA.base + ARENA.size;
+    for (const region of regions)
+    {
+        if (region.base < 2 ** 32 && region.kind !== 'reserved')
+        {
+            top = Math.max(top, region.base + region.size);
+        }
+    }
+    const host = fakeHost(ARENA, top, pointerSize);
+    for (const { base, size } of regions)
+    {
+        if (base >= 2 ** 32)
+        {
+            const high = accessorsOver(new Uint8Array(size), [], base, base);
+            const lower = host.guest.contiguous;
+            host.guest.contiguous = (address, length)=>address >= base && address < base + size
+                ? high.contiguous(address, length) : lower(address, length);
+        }
+    }
     return {
-        ...fakeHost(ARENA, Math.max(ARENA.base + ARENA.size,
-            ...regions.map(({ base, size })=>base + size)), pointerSize),
+        ...host,
         /** @param {number} address */
         regionAt: address=>
             regions.find(region=>address >= region.base && address < region.base + region.size)
@@ -1693,11 +1711,14 @@ test('a 64-bit VirtualQuery past 4 GiB answers whole addresses, its walk reachin
         const fns = createHeapFunctions(host);
         const buffer = host.arena.base;
         const view = new DataView(host.bytes.buffer);
+        assert.ok(host.bytes.length < 0x20000, 'the high image does not back the gap');
         const quad = (/** @type {number} */ at)=>Number(view.getBigUint64(buffer + at, true));
         /** @param {number} address */
         const query = address=>fns.VirtualQuery.handler(Object.assign(
             [address >>> 0, buffer, 48], { high: [Math.floor(address / 2 ** 32), 0, 0] }));
 
+        assert.equal(fns.VirtualQueryEx.handler([-1, 0x140001234, buffer, 48]), 48);
+        assert.equal(quad(0), 0x140001000, 'a whole argument stays whole through the Ex call');
         assert.equal(query(0x140001234), 48);
         assert.equal(quad(0), 0x140001000, 'BaseAddress whole');
         assert.equal(quad(8), 0x140000000, 'AllocationBase, the image\'s');
@@ -3082,4 +3103,226 @@ test('GlobalMemoryStatusEx answers the bottle RAM as ullTotalPhys', ()=>{
     view.setUint32(0x100, 64, true);
     assert.equal(fns.GlobalMemoryStatusEx.handler([0x100]), 1);
     assert.equal(view.getBigUint64(0x108, true), 512n * 1024n * 1024n);
+});
+
+for (const width of /** @type {const} */ ([4, 8]))
+{
+    test(`memory reports write native fields in place at width ${width}`, ()=>{
+        const host = fakeHost(ARENA, undefined, width);
+        const fns = createHeapFunctions({ ...host, pointerSize: width,
+            physicalMemory: 0x80000000 });
+        const at = 0xfff;
+        const view = new DataView(host.bytes.buffer);
+        host.onWrite((_, bytes)=>assert.ok(bytes <= 8, 'no staged structure'));
+        const status = 8 + width * 6;
+        host.dirty(at, 128);
+        fns.GlobalMemoryStatus.handler([at]);
+        assert.equal(host.guest.u32(at), status);
+        assert.equal(host.guest.ptr(at + 8 + 2 * width),
+            width === 4 ? 0xffffffff : 0x180000000);
+        assert.equal(host.guest.u8(at + status), 0xaa);
+        view.setUint32(at, 64, true);
+        assert.equal(fns.GlobalMemoryStatusEx.handler([at]), 1);
+        assert.equal(host.guest.u64(at + 24), 0x180000000n);
+        assert.equal(host.guest.u64(at + 56), 0n);
+        assert.equal(host.guest.u8(at + 64), 0xaa);
+
+        const counters = 8 + width * 8;
+        host.dirty(at, 128);
+        const query = fns.K32GetProcessMemoryInfo.handler;
+        assert.equal(query([-1, at, counters - 1]), 0);
+        assert.equal(host.guest.u8(at), 0xaa);
+        assert.equal(query([-1, at, counters]), 1);
+        assert.equal(host.guest.u32(at), counters);
+        assert.equal(host.guest.u32(at + 4), 0);
+        assert.equal(host.guest.ptr(at + 8 + width * 5), 0);
+        assert.equal(host.guest.u8(at + counters), 0xaa);
+        assert.equal(query([-1, at, counters + width]), 1);
+        assert.equal(host.guest.ptr(at + counters), host.guest.ptr(at + 8 + width));
+        assert.equal(host.guest.u8(at + counters + width), 0xaa);
+
+        const perf = width === 8 ? 104 : 56;
+        host.dirty(at, 128);
+        assert.equal(fns.K32GetPerformanceInfo.handler([at, perf]), 1);
+        assert.equal(host.guest.u32(at), perf);
+        assert.equal(host.guest.ptr(at + 10 * width), 4096);
+        assert.equal(host.guest.ptr(at + 6 * width), 0);
+        assert.equal(host.guest.u32(at + 11 * width + 8), 1);
+        if (width === 8)
+        {
+            assert.equal(host.guest.u32(at + 4), 0);
+            assert.equal(host.guest.u32(at + 100), 0);
+        }
+        assert.equal(host.guest.u8(at + perf), 0xaa);
+    });
+}
+
+test('a refused report destination leaves even its first field intact', ()=>{
+    const host = fakeHost();
+    const at = 0xfff;
+    const fns = createHeapFunctions({
+        ...host,
+        assertWrite(address, length){
+            assert.equal(address, at);
+            assert.equal(length, 64);
+            throw new RangeError('missing final page');
+        },
+    });
+    host.dirty(at, 64);
+    host.guest.set32(at, 64);
+    const before = host.written();
+    assert.throws(()=>fns.GlobalMemoryStatusEx.handler([at]), /missing final page/);
+    assert.equal(host.written(), before);
+});
+
+for (const width of /** @type {const} */ ([4, 8]))
+{
+    test(`heap lists and entries use native fields at width ${width}`, ()=>{
+        const host = fakeHost(ARENA, undefined, width);
+        const fns = createHeapFunctions({ ...host, pointerSize: width });
+        const at = 0xfff;
+        const main = fns.GetProcessHeap.handler();
+        const heap = fns.HeapCreate.handler([0, 0, 0]);
+        const block = fns.HeapAlloc.handler([heap, 0, 35]);
+        host.dirty(at, 64);
+        host.onWrite((_, bytes)=>assert.ok(bytes <= 8, 'no staged list or entry'));
+        const list = fns.GetProcessHeaps.handler;
+        assert.equal(list([0, 0]), 2);
+        assert.equal(list([1, at]), 2);
+        assert.equal(host.guest.u8(at), 0xaa);
+        assert.equal(list([2, at]), 2);
+        assert.equal(host.guest.ptr(at), main);
+        assert.equal(host.guest.ptr(at + width), heap);
+        assert.equal(host.guest.u8(at + 2 * width), 0xaa);
+
+        const walk = fns.HeapWalk.handler;
+        const union = at + width + 8;
+        const end = union + 8 + 2 * width;
+        host.guest.setPtr(at, 0);
+        assert.equal(walk([heap, at]), 1);
+        assert.equal(host.guest.ptr(at), heap);
+        assert.equal(host.guest.u8(at + width + 5), 0);
+        assert.equal(host.guest.u16(at + width + 6), 1);
+        assert.equal(host.guest.ptr(union + 8), block);
+        assert.equal(host.guest.ptr(union + 8 + width), block + 35);
+        assert.equal(host.guest.u8(end), 0xaa);
+        assert.equal(walk([heap, at]), 1);
+        assert.equal(host.guest.ptr(at), block);
+        assert.equal(host.guest.u32(at + width), 35);
+        assert.equal(host.guest.u8(at + width + 4), width === 8 ? 21 : 13);
+        assert.equal(host.guest.u16(at + width + 6), 4);
+        assert.ok(host.bytes.subarray(union, end).every(byte=>byte === 0));
+        assert.equal(host.guest.u8(end), 0xaa);
+        assert.equal(walk([heap, at]), 0);
+    });
+
+    test(`fixed heap allocation and summary skip address lists at width ${width}`, ()=>{
+        const host = fakeHost(RESERVING_ARENA, undefined, width);
+        const allocator = createHeapAllocator(host.arena);
+        allocator.owned = ()=>assert.fail('unexpected address list');
+        const fns = createHeapFunctions({ ...host, pointerSize: width, allocator });
+        const heap = fns.HeapCreate.handler([0, 0, 0x10000]);
+        assert.notEqual(fns.HeapAlloc.handler([heap, 0, 35]), 0);
+        const at = 0x100;
+        host.dirty(at, 48);
+        host.guest.set32(at, 5 * width);
+        assert.equal(fns.HeapSummary.handler([heap, 0, at]), 1);
+        assert.equal(host.guest.ptr(at + width), 35);
+        assert.equal(host.guest.ptr(at + 4 * width), 0);
+        assert.equal(host.guest.u8(at + 5 * width), 0xaa);
+    });
+}
+
+test('a wide working set query keeps both halves of each address and attribute', ()=>{
+    const base = 0x140000000;
+    const host = fakeHost(ARENA, undefined, 8);
+    const fns = createHeapFunctions({
+        ...host, pointerSize: 8, mappedTop: ()=>base + PAGE_SIZE,
+        regionAt: address=>address === base ? { base, size: PAGE_SIZE } : null,
+    });
+    const at = 0x101;
+    host.dirty(at, 40);
+    host.guest.setPtr(at, base);
+    host.guest.setPtr(at + 16, base + 0x20000);
+    const query = fns.K32QueryWorkingSetEx.handler;
+    assert.equal(query([-1, at, 8]), 0);
+    assert.equal(query([-1, at, 32]), 1);
+    assert.equal(host.guest.ptr(at), base);
+    assert.equal(host.guest.ptr(at + 8), 1 | 0x40 << 4);
+    assert.equal(host.guest.ptr(at + 16), base + 0x20000);
+    assert.equal(host.guest.ptr(at + 24), 0);
+    assert.equal(host.guest.u8(at + 32), 0xaa);
+});
+
+test('VirtualQuery writes exactly one native record including wide padding', ()=>{
+    for (const width of /** @type {const} */ ([4, 8]))
+    {
+        const host = fakeHost(ARENA, undefined, width);
+        const size = width === 4 ? 28 : 48;
+        const at = 0xfff;
+        const fns = createHeapFunctions({ ...host, pointerSize: width });
+        host.dirty(at, 64);
+        host.onWrite((_, bytes)=>assert.ok(bytes <= 8, 'no staged MEMORY_BASIC_INFORMATION'));
+        assert.equal(fns.VirtualQuery.handler([0, at, size]), size);
+        assert.equal(host.guest.ptr(at), 0);
+        assert.equal(host.guest.u8(at + size), 0xaa);
+        if (width === 8)
+        {
+            assert.equal(host.guest.u32(at + 20), 0);
+            assert.equal(host.guest.u32(at + 44), 0);
+        }
+    }
+});
+
+test('VirtualQuery reads live image headers without taking a snapshot', ()=>{
+    const base = 0x400000;
+    const host = regionHost([{ base, size: 0x5000, kind: 'image' }]);
+    const headers = imageHeaders(0x5000, [[0x1000, 0x4000, 0x60000020]]);
+    host.bytes.set(headers, base);
+    const guest = { ...host.guest, snapshot: ()=>assert.fail('copied headers') };
+    const fns = createHeapFunctions({ ...host, guest });
+    const query = fns.VirtualQuery.handler;
+    const out = host.arena.base;
+    assert.equal(query([base + 0x1111, out, MBI.SIZE]), MBI.SIZE);
+    assert.equal(guest.u32(out + MBI.Protect), 0x20);
+    assert.equal(guest.u32(out + MBI.RegionSize), 0x4000);
+    guest.set32(base + 0x40 + 24 + 0xe0 + 36, 0x40000000);
+    assert.equal(query([base, out, MBI.SIZE]), MBI.SIZE);
+    assert.equal(guest.u32(out + MBI.Protect), 2);
+    assert.equal(guest.u32(out + MBI.RegionSize), 0x5000);
+});
+
+test('a completed stream releases spare frames without changing ordinary reallocations', ()=>{
+    const frame = 65536;
+    const returned = /** @type {number[][]} */ ([]);
+    const heap = createHeapAllocator({ base: frame, size: 32 * frame,
+        unback: (from, to)=>returned.push([from, to]) });
+    const first = heap.allocate(16 * frame);
+    const next = heap.allocate(8 * frame);
+    assert.ok(heap.resize(first, 9 * frame));
+    assert.equal(heap.block(first)?.capacity, 16 * frame);
+    assert.ok(heap.resize(first, 9 * frame, true));
+    assert.equal(heap.block(first)?.capacity, 9 * frame);
+    assert.deepEqual(returned, [[first + 9 * frame, next]]);
+    assert.equal(heap.allocate(7 * frame), first + 9 * frame);
+    assert.equal(heap.block(next)?.size, 8 * frame);
+});
+
+test('memory reports saturate narrow sizes and keep full totals in wide fields', ()=>{
+    const total = 0x2_00001234;
+    for (const width of /** @type {const} */ ([4, 8]))
+    {
+        const host = fakeHost(ARENA, undefined, width);
+        const fns = createHeapFunctions({ ...host, pointerSize: width, physicalMemory: total });
+        const at = 0x100;
+        fns.GlobalMemoryStatus.handler([at]);
+        const limit = width === 4 ? 0xffffffff : Infinity;
+        assert.equal(host.guest.ptr(at + 8), Math.min(total, limit));
+        assert.equal(host.guest.ptr(at + 8 + 2 * width), Math.min(3 * total, limit));
+        assert.equal(host.guest.ptr(at + 8 + 4 * width), Math.min(total, limit));
+        host.guest.set32(at, 64);
+        assert.equal(fns.GlobalMemoryStatusEx.handler([at]), 1);
+        assert.equal(host.guest.u64(at + 8), BigInt(total));
+        assert.equal(host.guest.u64(at + 24), 3n * BigInt(total));
+    }
 });

@@ -44,6 +44,7 @@ function engineWith(options = {}){
                 write: (node, offset, bytes)=>{
                     void offset;
                     files.set(node, bytes);
+                    return bytes.length;
                 },
                 close: ()=>{},
                 remove: (/** @type {string} */ path)=>{
@@ -261,4 +262,14 @@ test('a program action run in parallel and not ignored is waited for where the s
     assert.equal(await runCustomAction(ignored.engine, { ...row, type: row.type | CONTINUE }), 0);
     assert.deepEqual(waits, [false], 'with its answer ignored, left to run');
     assert.equal(ignored.engine.async.length, 0);
+});
+
+test('a refused temporary file is removed before starting a custom action', async()=>{
+    const { engine, events } = engineWith();
+    engine.host.files.write = ()=>{
+        throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+    };
+    assert.equal(await runCustomAction(engine, ROW(DLL_BINARY)), 1603);
+    assert.ok(events.some(line=>line.startsWith('remove')));
+    assert.ok(!events.some(line=>line.startsWith('call')));
 });

@@ -7,6 +7,10 @@
 import { FMT, decodeTexels, isSupported, keptAsIs, layoutOf } from './pixels.js';
 import { PngError, isPng, readPng } from '../../media/internal/png.js';
 import { decodeJpeg } from '../../media/internal/jpeg.js';
+import { roomDenied } from '../../../system/byte-range.js';
+import { PixelPlane, pixelBytes } from '../../media/internal/encoded-image.js';
+
+/** @typedef {import('../../media/internal/encoded-image.js').PixelTarget} PixelTarget */
 
 /**
  * The image files D3DX's texture loaders read, from the files' own
@@ -46,30 +50,33 @@ export const IFF = Object.freeze({ BMP: 0, JPG: 1, TGA: 2, PNG: 3, DDS: 4 });
 export class ImageError extends Error {}
 
 /**
- * Reads an image file.
+ * DDS levels can borrow their file. Decoded pictures own their BGRA plane.
  *
- * @param {Uint8Array} bytes
+ * @param {Uint8Array} bytes @param {PixelTarget} [target]
+ * @param {number} [ddsSize]  For information only, the file length beside its DDS header.
  * @returns {Image}
  */
-export function readImage(bytes){
+export function readImage(bytes, target, ddsSize){
     const text = String.fromCharCode(...bytes.subarray(0, 4));
     if (text === 'DDS ')
     {
-        return readDds(bytes);
+        return readDds(viewOf(bytes), ddsSize ?? bytes.length,
+            ddsSize === undefined ? bytes : undefined, target instanceof Uint8Array ? undefined
+                : target);
     }
     if (text.startsWith('BM'))
     {
-        return readBmp(bytes);
+        return readBmp(bytes, target);
     }
     if (bytes[0] === 0xff && bytes[1] === 0xd8)
     {
-        return readJpeg(bytes);
+        return readJpeg(bytes, target);
     }
     if (isPng(bytes))
     {
         try
         {
-            const { width, height, format, bgra } = readPng(bytes);
+            const { width, height, format, bgra } = readPng(bytes, target);
             return { fileFormat: IFF.PNG, width, height, format, mipLevels: 1,
                 levels: [{ width, height, format: FMT.A8R8G8B8, data: bgra }] };
         }
@@ -82,7 +89,7 @@ export function readImage(bytes){
         }
     }
     // TGA has no signature; its header is the test.
-    return readTga(bytes);
+    return readTga(bytes, target);
 }
 
 /**
@@ -93,22 +100,27 @@ export function readImage(bytes){
  * D3DXIMAGE_INFO names is what Windows' imaging component decodes into: L8
  * for grey, R8G8B8 for the rest.
  *
- * @param {Uint8Array} bytes
+ * @param {Uint8Array} bytes @param {PixelTarget} [target]
  * @returns {Image}
  */
-export function readJpeg(bytes){
+export function readJpeg(bytes, target){
     let image;
+    const plane = new PixelPlane(target);
     try
     {
-        image = decodeJpeg(bytes);
+        image = decodeJpeg(bytes, (n, components)=>plane.input(n, n / components * 4));
     }
     catch (e){
+        if (roomDenied(e))
+        {
+            throw e;
+        }
         throw new ImageError(`a JPEG this decoder cannot read: ${/** @type {Error} */ (e).message}`);
     }
     const { width, height, components: n, samples } = image;
     const clamp = (/** @type {number} */ v)=>Math.max(0, Math.min(255, Math.round(v)));
     const ycc = n === 3 ? !image.adobe || image.transform === 1 : n === 4 && image.transform === 2;
-    const bgra = new Uint8Array(width * height * 4);
+    const bgra = plane.pixels;
     for (let i = 0; i < width * height; i++)
     {
         const at = i * n;
@@ -158,39 +170,6 @@ export function readJpeg(bytes){
         mipLevels: 1, levels: [{ width, height, format: FMT.A8R8G8B8, data: bgra }] };
 }
 
-/**
- * A bitmap as an RT_BITMAP resource holds it -- its BITMAPINFOHEADER or
- * BITMAPCOREHEADER, colour table and bits, with no file header -- made the
- * file it would be on disk, whose header says where the bits start: after the
- * info header, the three masks a 40-byte header with BI_BITFIELDS has, and the
- * colour table (biClrUsed entries, or all 2^bits of a palette that names none).
- *
- * @param {Uint8Array} dib
- * @returns {Uint8Array}
- */
-export function bitmapFile(dib){
-    const view = viewOf(dib);
-    const headerSize = dib.length >= 4 ? view.getUint32(0, true) : 0;
-    const core = headerSize === 12;
-    if ((!core && headerSize < 40) || dib.length < headerSize)
-    {
-        throw new ImageError('a bitmap resource shorter than its header');
-    }
-    const bits = view.getUint16(core ? 10 : 14, true);
-    const compression = core ? 0 : view.getUint32(16, true);
-    const used = core ? 0 : view.getUint32(32, true);
-    const colours = bits <= 8 ? used || 1 << bits : used;
-    const offset = 14 + headerSize + (compression === 3 && headerSize === 40 ? 12 : 0)
-        + colours * (core ? 3 : 4);
-    const file = new Uint8Array(14 + dib.length);
-    const header = new DataView(file.buffer);
-    file.set([0x42, 0x4d]);
-    header.setUint32(2, file.length, true);
-    header.setUint32(10, offset, true);
-    file.set(dib, 14);
-    return file;
-}
-
 /** @param {Uint8Array} bytes */
 const viewOf = bytes=>new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
@@ -205,14 +184,14 @@ const DDPF = { ALPHAPIXELS: 0x1, ALPHA: 0x2, FOURCC: 0x4, PALETTEINDEXED8: 0x20,
 const DDS_PALETTE_BYTES = 256 * 4;
 
 /**
- * @param {DataView} view  At the pixel format.
+ * @param {import('../../../system/port.js').GuestFields} view  The DDS file header.
  * @returns {number} the D3DFORMAT, or 0
  */
 function ddsFormat(view){
-    const flags = view.getUint32(4, true);
-    const fourCC = view.getUint32(8, true);
-    const bits = view.getUint32(12, true);
-    const [r, g, b, a] = [16, 20, 24, 28].map(at=>view.getUint32(at, true));
+    const flags = view.getUint32(80, true);
+    const fourCC = view.getUint32(84, true);
+    const bits = view.getUint32(88, true);
+    const [r, g, b, a] = [92, 96, 100, 104].map(at=>view.getUint32(at, true));
     if (flags & DDPF.FOURCC)
     {
         // A FourCC field also carries a D3DFORMAT number for the formats FourCC has no name for.
@@ -312,13 +291,19 @@ function ddsFormat(view){
     return 0;
 }
 
-/** @param {Uint8Array} bytes @returns {Image} */
-function readDds(bytes){
-    if (bytes.length < 128)
+/**
+ * A DDS can need several independent planes. Only an allocator can supply them.
+ * @param {import('../../../system/port.js').GuestFields} view
+ * @param {number} available  Length of the complete file, including its header.
+ * @param {Uint8Array} [bytes]  Omitted for an information query.
+ * @param {import('../../media/internal/encoded-image.js').ImageSink} [work]
+ * @returns {Image}
+ */
+export function readDds(view, available, bytes, work){
+    if (view.byteLength < 128 || available < 128)
     {
         throw new ImageError('a DDS file shorter than its header');
     }
-    const view = viewOf(bytes);
     const height = view.getUint32(12, true);
     const width = view.getUint32(16, true);
     const flags = view.getUint32(8, true);
@@ -331,13 +316,12 @@ function readDds(bytes){
         throw new ImageError('a cube map without all six faces');
     }
     const depth = (caps2 & 0x200000) ? view.getUint32(24, true) : 0;
-    const format = ddsFormat(new DataView(bytes.buffer, bytes.byteOffset + 76, 32));
+    const format = ddsFormat(view);
     if (format === 0 || format === 0x30315844 /* DX10 */)
     {
-        const pf = new DataView(bytes.buffer, bytes.byteOffset + 76, 32);
-        const hex = (/** @type {number} */ at)=>`0x${pf.getUint32(at, true).toString(16)}`;
+        const hex = (/** @type {number} */ at)=>`0x${view.getUint32(76 + at, true).toString(16)}`;
         throw new ImageError('a DDS pixel format this loader does not know (flags '
-            + `${hex(4)}, FourCC ${hex(8)}, ${pf.getUint32(12, true)} bits, masks ${hex(16)} `
+            + `${hex(4)}, FourCC ${hex(8)}, ${view.getUint32(88, true)} bits, masks ${hex(16)} `
             + `${hex(20)} ${hex(24)} ${hex(28)})`);
     }
     if (depth > 1)
@@ -357,7 +341,7 @@ function readDds(bytes){
                 const { rowBytes, rows } = layoutOf(format, w, h);
                 const size = rowBytes * rows;
                 const count = Math.max(1, depth >> level);
-                if (at + size * count > bytes.length)
+                if (at + size * count > available)
                 {
                     if (level === 0)
                     {
@@ -365,8 +349,13 @@ function readDds(bytes){
                     }
                     break;
                 }
-                volume.push(Array.from({ length: count }, (_, z)=>({ width: w, height: h, format,
-                    data: bytes.subarray(at + z * size, at + (z + 1) * size) })));
+                if (bytes)
+                {
+                    volume.push(Array.from({ length: count }, (_, z)=>({
+                        width: w, height: h, format,
+                        data: bytes.subarray(at + z * size, at + (z + 1) * size),
+                    })));
+                }
                 at += size * count;
             }
         }
@@ -378,11 +367,12 @@ function readDds(bytes){
     {
         throw new ImageError(`a DDS of format ${format}: not read yet`);
     }
-    if (indexed && bytes.length < 128 + DDS_PALETTE_BYTES)
+    if (indexed && available < 128 + DDS_PALETTE_BYTES)
     {
         throw new ImageError('a palette-indexed DDS file cut short of its palette');
     }
-    const palette = indexed ? bytes.subarray(128, 128 + DDS_PALETTE_BYTES) : null;
+    const palette = indexed && bytes
+        ? bytes.subarray(128, 128 + DDS_PALETTE_BYTES) : null;
     /**
      * A level of indices through the palette, whose fourth byte Direct3D reads as the
      * entry's alpha (IDirect3DDevice9::SetPaletteEntries).
@@ -390,7 +380,7 @@ function readDds(bytes){
      * @param {Uint8Array} data @returns {Uint8Array}
      */
     const throughPalette = data=>{
-        const out = new Uint8Array(data.length * 4);
+        const out = pixelBytes(data.length * 4, work);
         const entries = /** @type {Uint8Array} */ (palette);
         data.forEach((index, i)=>{
             out[i * 4] = entries[index * 4 + 2];
@@ -413,7 +403,7 @@ function readDds(bytes){
             const h = Math.max(1, height >> level);
             const layout = indexed ? { rowBytes: w, rows: h } : layoutOf(format, w, h);
             const size = layout.rowBytes * layout.rows;
-            if (at + size > bytes.length)
+            if (at + size > available)
             {
                 // A face's levels follow the one before's whole chain, so a cube
                 // map cut anywhere has its later faces at unknown places.
@@ -423,12 +413,18 @@ function readDds(bytes){
                 }
                 break;
             }
+            if (!bytes)
+            {
+                at += size;
+                continue;
+            }
             const data = bytes.subarray(at, at + size);
             // A level already in the working form is the file's bytes, not a copy.
             levels.push(keptAsIs(format) || format === FMT.A8R8G8B8 && !indexed
                 ? { width: w, height: h, format, data }
                 : { width: w, height: h, format: FMT.A8R8G8B8,
-                    data: indexed ? throughPalette(data) : decodeTexels(format, data, w, h) });
+                    data: indexed ? throughPalette(data)
+                        : decodeTexels(format, data, w, h, undefined, work) });
             at += size;
         }
         faces.push(levels);
@@ -437,8 +433,8 @@ function readDds(bytes){
         levels: faces[0], ...(cube ? { faces } : {}) };
 }
 
-/** @param {Uint8Array} bytes @returns {Image} */
-function readTga(bytes){
+/** @param {Uint8Array} bytes @param {PixelTarget} [target] @returns {Image} */
+function readTga(bytes, target){
     if (bytes.length < 18)
     {
         throw new ImageError('not an image file D3DX reads');
@@ -466,78 +462,77 @@ function readTga(bytes){
     const mapEntry = Math.ceil(mapBits / 8);
     const map = bytes.subarray(at, at + mapLength * mapEntry);
     at += mapType ? mapLength * mapEntry : 0;
-    const pixelBytes = Math.ceil(depth / 8);
-    // The file's texels in order, the run-length packets undone.
+    const texelSize = Math.ceil(depth / 8);
     const count = width * height;
-    let raw;
-    if (type & 8)
+    const rle = (type & 8) !== 0;
+    if (!rle && at + count * texelSize > bytes.length)
     {
-        raw = new Uint8Array(count * pixelBytes);
-        let written = 0;
-        while (written < count && at < bytes.length)
-        {
-            const packet = bytes[at++];
-            const run = (packet & 0x7f) + 1;
-            if (packet & 0x80)
-            {
-                const texel = bytes.subarray(at, at + pixelBytes);
-                at += pixelBytes;
-                for (let k = 0; k < run && written < count; k++)
-                {
-                    raw.set(texel, written++ * pixelBytes);
-                }
-            }
-            else
-            {
-                const n = Math.min(run, count - written);
-                raw.set(bytes.subarray(at, at + n * pixelBytes), written * pixelBytes);
-                at += run * pixelBytes;
-                written += n;
-            }
-        }
+        throw new ImageError('a TGA file cut short');
     }
-    else
+    const bgra = new PixelPlane(target).input(count * 4);
+    if (target && rle)
     {
-        if (at + count * pixelBytes > bytes.length)
-        {
-            throw new ImageError('a TGA file cut short');
-        }
-        raw = bytes.subarray(at, at + count * pixelBytes);
+        bgra.fill(0);
     }
-    /** @param {Uint8Array} entry @param {number} bits @returns {number[]} b, g, r, a */
-    const colour = (entry, bits)=>{
-        if (bits === 15 || bits === 16)
-        {
-            const v = entry[0] | entry[1] << 8;
-            return [(v & 31) * 255 / 31, (v >> 5 & 31) * 255 / 31, (v >> 10 & 31) * 255 / 31,
-                bits === 16 && !(v & 0x8000) && (descriptor & 15) ? 0 : 255].map(Math.round);
-        }
-        return [entry[0], entry[1], entry[2], bits === 32 ? entry[3] : 255];
-    };
-    const bgra = new Uint8Array(count * 4);
     const topDown = (descriptor & 0x20) !== 0;
     const rightToLeft = (descriptor & 0x10) !== 0;
+    const bits = base === 1 ? mapBits : depth;
+    let left = rle ? 0 : count;
+    let repeat = false;
     for (let i = 0; i < count; i++)
     {
+        // Decode raw and repeated packets directly into their output positions.
+        // Missing bytes of a short RLE packet used to be zero in the raw image.
+        if (left === 0)
+        {
+            const packet = bytes[at++] ?? 0;
+            left = (packet & 0x7f) + 1;
+            repeat = (packet & 0x80) !== 0;
+        }
+        let source = bytes;
+        let pos = at;
+        if (--left === 0 || !repeat)
+        {
+            at += texelSize;
+        }
         const fx = i % width;
         const fy = Math.floor(i / width);
         const x = rightToLeft ? width - 1 - fx : fx;
         const y = topDown ? fy : height - 1 - fy;
-        let texel;
+        const to = (y * width + x) * 4;
         if (base === 3)
         {
-            texel = [raw[i], raw[i], raw[i], 255];
+            bgra[to] = bgra[to + 1] = bgra[to + 2] = bytes[pos];
+            bgra[to + 3] = 255;
+            continue;
         }
-        else if (base === 1)
+        if (base === 1)
         {
-            const index = raw[i] - mapFirst;
-            texel = colour(map.subarray(index * mapEntry, index * mapEntry + mapEntry), mapBits);
+            const index = (bytes[pos] ?? 0) - mapFirst;
+            source = map;
+            pos = index * mapEntry;
+            if (index < 0 || (mapEntry < 3 && bits !== 15 && bits !== 16))
+            {
+                // Preserve the bounds of unusual palette entries.
+                source = map.subarray(pos, pos + mapEntry);
+                pos = 0;
+            }
+        }
+        if (bits === 15 || bits === 16)
+        {
+            const value = source[pos] | source[pos + 1] << 8;
+            bgra[to] = Math.round((value & 31) * 255 / 31);
+            bgra[to + 1] = Math.round((value >> 5 & 31) * 255 / 31);
+            bgra[to + 2] = Math.round((value >> 10 & 31) * 255 / 31);
+            bgra[to + 3] = bits === 16 && !(value & 0x8000) && (descriptor & 15) ? 0 : 255;
         }
         else
         {
-            texel = colour(raw.subarray(i * pixelBytes, i * pixelBytes + pixelBytes), depth);
+            bgra[to] = source[pos];
+            bgra[to + 1] = source[pos + 1];
+            bgra[to + 2] = source[pos + 2];
+            bgra[to + 3] = bits === 32 ? source[pos + 3] : 255;
         }
-        bgra.set(texel, (y * width + x) * 4);
     }
     const alpha = (descriptor & 15) > 0;
     const format = base === 3 ? FMT.L8 : base === 1 ? FMT.P8
@@ -571,7 +566,9 @@ function readTga(bytes){
 
 /**
  * @param {Uint8Array} bytes  a file, or a DIB from its info header on
- * @param {{ dib?: boolean, height?: number }} [options]  `dib`: no file header
+ * @param {{ dib?: boolean, height?: number, allocate?: (length: number, width: number,
+ *     height: number, bits: number, compression: number, masks: number[]) =>
+ *     Uint8Array }} [options]  `dib`: no file header
  *     (an icon's image), its pixels right after the colour table; `height`:
  *     the rows to read, where the header's counts an icon's mask too
  * @returns {BitmapPixels}
@@ -625,12 +622,16 @@ export function bitmapPixels(bytes, options = {}){
     const ppm = /** @type {[number, number]} */ (core ? [0, 0]
         : [view.getInt32(base + 24, true), view.getInt32(base + 28, true)]);
     const rowBytes = Math.ceil(width * bits / 8);
-    const pixels = new Uint8Array(rowBytes * height);
+    const length = rowBytes * height;
+    const pixels = options.allocate
+        ? options.allocate(length, width, height, bits, compression, masks)
+        : new Uint8Array(length);
     /** @param {number} row  in the file's order @returns {number} the row top-down */
     const place = row=>(signedHeight > 0 ? height - 1 - row : row);
     let end;
     if (compression === 1 || compression === 2)
     {
+        pixels.fill(0);
         end = expandRle(bytes, dataAt, width, height, bits, (x, row, index)=>{
             const y = place(row);
             const bit = x * bits;
@@ -716,19 +717,32 @@ function expandRle(bytes, at, width, height, bits, put){
     return at;
 }
 
-/** @param {Uint8Array} bytes @returns {Image} */
-function readBmp(bytes){
+/**
+ * RT_BITMAP already contains the DIB. Read its own header and palette
+ * instead of constructing a BMP file around the entire resource.
+ * @param {Uint8Array} bytes @param {PixelTarget} [target] @param {boolean} [dib]
+ * @returns {Image}
+ */
+export function readBmp(bytes, target, dib = false){
     const view = viewOf(bytes);
-    const headerSize = view.getUint32(14, true);
+    const base = dib ? 0 : 14;
+    const headerSize = bytes.length >= base + 4 ? view.getUint32(base, true) : 0;
     const core = headerSize === 12;
-    const declaredBits = view.getUint16(core ? 24 : 28, true);
-    const declaredCompression = core ? 0 : view.getUint32(30, true);
+    if ((!core && headerSize < 40) || bytes.length < base + headerSize)
+    {
+        throw new ImageError('a bitmap shorter than its header');
+    }
+    const declaredBits = view.getUint16(base + (core ? 10 : 14), true);
+    const declaredCompression = core ? 0 : view.getUint32(base + 16, true);
     if (![1, 4, 8, 16, 24, 32].includes(declaredBits) || ![0, 3].includes(declaredCompression))
     {
         throw new ImageError(`a bitmap D3DX's loader here does not read (${declaredBits} bits, `
             + `compression ${declaredCompression})`);
     }
-    const { width, height, bits, masks, palette, rowBytes, pixels } = bitmapPixels(bytes);
+    const plane = new PixelPlane(target);
+    const { width, height, bits, masks, palette, rowBytes, pixels } = bitmapPixels(bytes, {
+        dib, allocate: (length, w, h)=>plane.input(length, w * h * 4),
+    });
     /** @param {number} value @param {number} mask */
     const channel = (value, mask)=>{
         if (mask === 0)
@@ -740,33 +754,41 @@ function readBmp(bytes){
         return Math.round(((value & mask) >>> shift) * 255 / top);
     };
     const rows = viewOf(pixels);
-    const bgra = new Uint8Array(width * height * 4);
+    // The top-down packed rows end at the last output byte.
+    const bgra = plane.pixels;
     for (let y = 0; y < height; y++)
     {
         const line = y * rowBytes;
         for (let x = 0; x < width; x++)
         {
-            let texel;
+            const to = (y * width + x) * 4;
             if (bits <= 8)
             {
                 const byte = pixels[line + Math.floor(x * bits / 8)];
                 const index = byte >> (8 - bits - (x * bits) % 8) & ((1 << bits) - 1);
                 const colour = palette[Math.min(index, palette.length - 1)] ?? 0;
-                texel = [colour & 0xff, colour >> 8 & 0xff, colour >> 16 & 0xff, 255];
+                bgra[to] = colour;
+                bgra[to + 1] = colour >>> 8;
+                bgra[to + 2] = colour >>> 16;
+                bgra[to + 3] = 255;
             }
             else if (bits === 24)
             {
                 const p = line + x * 3;
-                texel = [pixels[p], pixels[p + 1], pixels[p + 2], 255];
+                bgra[to] = pixels[p];
+                bgra[to + 1] = pixels[p + 1];
+                bgra[to + 2] = pixels[p + 2];
+                bgra[to + 3] = 255;
             }
             else
             {
                 const value = bits === 16 ? rows.getUint16(line + x * 2, true)
                     : rows.getUint32(line + x * 4, true);
-                texel = [channel(value, masks[2]), channel(value, masks[1]),
-                    channel(value, masks[0]), channel(value, masks[3])];
+                bgra[to] = channel(value, masks[2]);
+                bgra[to + 1] = channel(value, masks[1]);
+                bgra[to + 2] = channel(value, masks[0]);
+                bgra[to + 3] = channel(value, masks[3]);
             }
-            bgra.set(texel, (y * width + x) * 4);
         }
     }
     const format = bits <= 8 ? FMT.P8 : bits === 24 ? FMT.R8G8B8

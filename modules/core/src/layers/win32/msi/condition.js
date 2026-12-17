@@ -229,9 +229,6 @@ const integerOf = (text, signed)=>{
     return value < INT32_MIN || value > INT32_MAX ? null : value;
 };
 
-/** @type {Map<number, number>} */
-const foldCache = new Map();
-
 /**
  * Case folded one UTF-16 unit at a time, as `wcsicmp` does, so a fold never
  * changes a string's length or the order of what it did not fold.
@@ -243,14 +240,13 @@ const fold = text=>{
     for (let i = 0; i < text.length; i++)
     {
         const unit = text.charCodeAt(i);
-        let lower = foldCache.get(unit);
-        if (lower === undefined)
+        if (unit < 0x80)
         {
-            const mapped = String.fromCharCode(unit).toLowerCase();
-            lower = mapped.length === 1 ? mapped.charCodeAt(0) : unit;
-            foldCache.set(unit, lower);
+            folded += unit >= 65 && unit <= 90 ? String.fromCharCode(unit + 32) : text[i];
+            continue;
         }
-        folded += String.fromCharCode(lower);
+        const mapped = text[i].toLowerCase();
+        folded += mapped.length === 1 ? mapped : text[i];
     }
     return folded;
 };

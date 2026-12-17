@@ -44,10 +44,14 @@ async function setup(){
     const bytes = new Uint8Array(BUFFER + CHUNK);
     /** @type {number[]} */
     const errors = [];
+    const files = /** @type {any} */ (createVolume(fs, null));
     const fns = /** @type {Record<string, any>} */ (/** @type {unknown} */ (createFileFunctions({
         guest: guestOver(bytes),
         heap: NO_HEAP,
-        files: /** @type {any} */ (createVolume(fs, null)),
+        files,
+        setLastErrorFor: (_thread, code)=>{
+            errors.push(code);
+        },
         setLastError: code=>{
             errors.push(code);
         },
@@ -84,7 +88,7 @@ async function setup(){
     };
     /** @param {string} path */
     const size = path=>fs.stat(path)?.size;
-    return { fs, fns, bytes, errors, put, dword, create, fill, size };
+    return { fs, files, fns, bytes, errors, put, dword, create, fill, size };
 }
 
 test('WriteFile on a full disk is FALSE with ERROR_DISK_FULL, nothing written and the pointer '
@@ -145,5 +149,32 @@ test('CopyFile onto a full disk fails with ERROR_DISK_FULL and leaves no part co
     put(NAME, 'C:\\Game\\copy.bin');
     assert.equal(fns.GetFileAttributesA.handler([NAME]), INVALID_HANDLE_VALUE);
     assert.equal(errors.at(-1), ERROR_FILE_NOT_FOUND);
+    await filesystemModule.dispose();
+});
+
+test('a volume that refuses after fetching reports the same error to the caller', async()=>{
+    const { files, fns, errors, dword, create } = await setup();
+    const handle = create('C:\\Game\\parked.bin');
+    errors.length = 0;
+    const full = Object.assign(new Error('full'), { code: 'DISK_FULL' });
+    files.writeOrFetch = ()=>Promise.reject(full);
+    assert.equal(await fns.WriteFile.handler([handle, BUFFER, 8, COUNT, 0]), 0);
+    assert.equal(errors.at(-1), ERROR_DISK_FULL);
+    assert.equal(dword(COUNT), 0);
+    assert.equal(await fns._lwrite.handler([handle, BUFFER, 8]), HFILE_ERROR);
+    assert.equal(errors.at(-1), ERROR_DISK_FULL);
+    const nt = fns.CreateFileW.natives;
+    assert.equal(await nt.NtWriteFile.handler([handle, 0, 0, 0, BLOCK, BUFFER, 8, 0, 0]),
+        STATUS_DISK_FULL);
+    assert.deepEqual([dword(BLOCK), dword(BLOCK + 4)], [STATUS_DISK_FULL, 0]);
+    files.truncateOrFetch = ()=>Promise.reject(full);
+    assert.equal(await fns.SetEndOfFile.handler([handle]), 0);
+    assert.equal(errors.at(-1), ERROR_DISK_FULL);
+    files.truncateOrFetch = ()=>{
+        throw full;
+    };
+    assert.equal(fns.SetEndOfFile.handler([handle]), 0);
+    assert.equal(errors.at(-1), ERROR_DISK_FULL);
+    assert.equal(errors.length, 4);
     await filesystemModule.dispose();
 });

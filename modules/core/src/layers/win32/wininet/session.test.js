@@ -4,6 +4,9 @@
  * See LICENSE for details
  */
 
+import { NoRoom } from '@bottlify/cellar';
+import { processBytes } from '../../../system/byte-range.js';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
@@ -64,9 +67,10 @@ function setup({ transport = null, now } = {}){
     const errors = [];
     /** @type {string[]} */
     const said = [];
+    const guest = guestOver(bytes);
     const fns = /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */ (
         createWininetFunctions({
-            guest: guestOver(bytes),
+            guest,
             setLastError: code=>errors.push(code),
             divergence: api=>said.push(api),
             request: transport,
@@ -75,7 +79,7 @@ function setup({ transport = null, now } = {}){
     /** @param {string} name @param {number[]} args */
     const call = (name, args)=>fns[name].handler(args);
     return {
-        fns, errors, said, bytes, view, call,
+        fns, errors, said, bytes, view, call, guest,
         last: ()=>errors.at(-1),
         /** @param {number} at @param {string} text */
         ansi(at, text){
@@ -359,6 +363,57 @@ test('HttpSendRequestEx, InternetWriteFile and HttpEndRequest send one body, at 
     const quiet = open(offline);
     assert.equal(offline.call('HttpSendRequestExA', [quiet.request, 0, 0, 0, 0]), 0);
     assert.equal(offline.last(), ERROR_INTERNET_CANNOT_CONNECT);
+});
+
+test('a declared upload writes directly into the body sent and never retains guest bytes',
+    async()=>{
+        const { sent, transport } = echo();
+        const fx = setup({ transport });
+        const { request } = open(fx);
+        const buffers = 0x6000;
+        fx.setDword(buffers, 40);
+        fx.setDword(buffers + 20, fx.ansi(B, 'abc'));
+        fx.setDword(buffers + 24, 3);
+        fx.setDword(buffers + 28, 6);
+        /** @type {Uint8Array[]} */
+        const writes = [];
+        const snapshot = fx.guest.snapshot;
+        fx.guest.snapshot = (address, length, into)=>{
+            const bytes = snapshot(address, length, into);
+            writes.push(bytes);
+            return bytes;
+        };
+        assert.equal(fx.call('HttpSendRequestExA', [request, buffers, 0, 0, 0]), 1);
+        assert.equal(fx.call('InternetWriteFile', [request, fx.ansi(B, 'de'), 2, LENGTH]), 1);
+        assert.equal(fx.call('InternetWriteFile', [request, fx.ansi(B, 'f'), 1, LENGTH]), 1);
+        fx.ansi(B, 'overwritten');
+        assert.equal(await fx.call('HttpEndRequestA', [request, 0, 0, 0]), 1);
+        assert.equal(new TextDecoder().decode(sent[0].body), 'abcdef');
+        assert.equal(writes.length, 3);
+        for (const span of writes)
+        {
+            assert.equal(span.buffer, sent[0].body.buffer);
+        }
+    });
+
+test('an upload sends exactly what was written even when the declared total is wrong', async()=>{
+    for (const total of [0, 1, 2, 4, 5, 6, 8, 10, 0xffffffff])
+    {
+        const { sent, transport } = echo();
+        const fx = setup({ transport });
+        const { request } = open(fx);
+        const buffers = 0x6000;
+        fx.setDword(buffers, 40);
+        fx.setDword(buffers + 28, total);
+        assert.equal(fx.call('HttpSendRequestExW', [request, buffers, 0, 0, 0]), 1);
+        for (const text of ['a', 'bc', '', 'de', 'f'])
+        {
+            assert.equal(fx.call('InternetWriteFile',
+                [request, fx.ansi(B, text), text.length, LENGTH]), 1);
+        }
+        assert.equal(await fx.call('HttpEndRequestW', [request, 0, 0, 0]), 1);
+        assert.equal(new TextDecoder().decode(sent[0].body), 'abcdef', String(total));
+    }
 });
 
 test('the read position: available bytes, seeking, and where seeking is refused', async()=>{
@@ -780,7 +835,230 @@ test('past 4 GiB a 64-bit process gets the pointers in its structures whole', as
     guest.setPtr(buffers + 32, ansi(0x240, 'mode'));
     guest.set32(buffers + 40, 4);
     assert.equal(call('HttpSendRequestExA', [request, buffers, 0, 0, 0]), 1);
+    ansi(0x240, 'gone');
     assert.equal(await call('HttpEndRequestA', [request, 0, 0, 0]), 1);
     assert.equal(new TextDecoder().decode(sent[0].body), 'mode', 'INTERNET_BUFFERS at 8 bytes');
     assert.equal(sent[0].headers['Content-Type'], 'text/plain');
+});
+
+test('an undeclared upload grows one store across small writes and sends fixed bytes', async()=>{
+    const { sent, transport } = echo();
+    const fx = setup({ transport });
+    const { request } = open(fx);
+    assert.equal(fx.call('HttpSendRequestExA', [request, 0, 0, 0, 0]), 1);
+    const stores = new Set();
+    const snapshot = fx.guest.snapshot;
+    fx.guest.snapshot = (address, length, into)=>{
+        const bytes = snapshot(address, length, into);
+        stores.add(bytes.buffer);
+        return bytes;
+    };
+    for (let i = 0; i < 80; i++)
+    {
+        assert.equal(fx.call('InternetWriteFile', [request, fx.ansi(B, 'xy'), 2, LENGTH]), 1);
+    }
+    assert.ok(stores.size <= 8);
+    fx.ansi(B, 'zz');
+    assert.equal(await fx.call('HttpEndRequestA', [request, 0, 0, 0]), 1);
+    assert.equal(new TextDecoder().decode(sent[0].body), 'xy'.repeat(80));
+    assert.ok(!sent[0].body.buffer.resizable);
+});
+
+for (const transfer of [true, false])
+{
+    test(`an upload crossing half the declared body, fixed transfer ${transfer}`, async t=>{
+        const proto = /** @type {any} */ (ArrayBuffer.prototype);
+        if (transfer && !(proto.resize && proto.transferToFixedLength))
+        {
+            t.skip('fixed transfer is unavailable');
+            return;
+        }
+        const descriptor = Object.getOwnPropertyDescriptor(proto, 'transferToFixedLength');
+        if (!transfer && descriptor)
+        {
+            Object.defineProperty(proto, 'transferToFixedLength', { value: undefined });
+            t.after(()=>{ Object.defineProperty(proto, 'transferToFixedLength', descriptor); });
+        }
+        const { sent, transport } = echo();
+        const fx = setup({ transport });
+        const { request } = open(fx);
+        const buffers = 0x6000;
+        fx.setDword(buffers, 40);
+        fx.setDword(buffers + 28, 12);
+        const stores = new Set();
+        const snapshot = fx.guest.snapshot;
+        fx.guest.snapshot = (address, length, into)=>{
+            const bytes = snapshot(address, length, into);
+            stores.add(bytes.buffer);
+            return bytes;
+        };
+        assert.equal(fx.call('HttpSendRequestExA', [request, buffers, 0, 0, 0]), 1);
+        for (const text of ['a', 'bc', 'def', 'ghi'])
+        {
+            assert.equal(fx.call('InternetWriteFile',
+                [request, fx.ansi(B, text), text.length, LENGTH]), 1);
+        }
+        if (transfer)
+        {
+            assert.equal(stores.size, 1, 'one backing through the half-way point');
+        }
+        else
+        {
+            assert.ok([...stores].every(buffer=>!buffer.resizable));
+        }
+        fx.ansi(B, 'overwritten');
+        assert.equal(await fx.call('HttpEndRequestA', [request, 0, 0, 0]), 1);
+        assert.equal(new TextDecoder().decode(sent[0].body), 'abcdefghi');
+        assert.ok(!sent[0].body.buffer.resizable);
+    });
+}
+
+test('an upload releases its run placement on replacement, dispatch and close', async()=>{
+    const run = await trackedRun();
+    const { sent, transport } = echo();
+    const fx = setup({ transport });
+    fx.guest.run = run;
+    const { request } = open(fx);
+    const start = ()=>{
+        fx.setDword(0x6000, 40);
+        fx.setDword(0x6014, fx.ansi(B, 'abc'));
+        fx.setDword(0x6018, 3);
+        fx.setDword(0x601c, 6);
+        assert.equal(fx.call('HttpSendRequestExA', [request, 0x6000, 0, 0, 0]), 1);
+        assert.equal(run.count(), 1);
+    };
+    start();
+    start();
+    const sending = fx.call('HttpEndRequestA', [request, 0, 0, 0]);
+    assert.equal(run.count(), 1);
+    assert.equal(sent[0].body.buffer, run.memory.buffer);
+    assert.equal(String.fromCharCode(...sent[0].body), 'abc');
+    assert.equal(await sending, 1);
+    assert.equal(run.count(), 0);
+    start();
+    assert.equal(fx.call('InternetCloseHandle', [request]), 1);
+    run.close();
+});
+
+test('an echoed upload remains live until the response is closed', async()=>{
+    const run = await trackedRun();
+    const fx = setup({ transport: async(/** @type {any} */ sent)=>({
+        status: 200, body: sent.body,
+    }) });
+    fx.guest.run = run;
+    const { request } = open(fx);
+    assert.equal(fx.call('HttpSendRequestExA', [request, 0, 0, 0, 0]), 1);
+    assert.equal(fx.call('InternetWriteFile', [request, fx.ansi(B, 'xyz'), 3, LENGTH]), 1);
+    assert.equal(await fx.call('HttpEndRequestA', [request, 0, 0, 0]), 1);
+    assert.equal(run.count(), 1);
+    assert.equal(fx.call('InternetReadFile', [request, OUT, 3, LENGTH]), 1);
+    assert.equal(fx.readAnsi(OUT), 'xyz');
+    assert.equal(fx.call('InternetCloseHandle', [request]), 1);
+    run.close();
+});
+
+test('closing a handle does not invalidate an upload still in flight', async()=>{
+    const run = await trackedRun();
+    let accept = ()=>{};
+    const arrived = new Promise(resolve=>{ accept = ()=>resolve({ status: 200 }); });
+    const fx = setup({ transport: ()=>arrived });
+    fx.guest.run = run;
+    const { request } = open(fx);
+    fx.call('HttpSendRequestExA', [request, 0, 0, 0, 0]);
+    fx.call('InternetWriteFile', [request, fx.ansi(B, 'abc'), 3, LENGTH]);
+    const sent = fx.call('HttpEndRequestA', [request, 0, 0, 0]);
+    assert.equal(fx.call('InternetCloseHandle', [request]), 1);
+    assert.equal(run.count(), 1);
+    accept();
+    assert.equal(await sent, 0);
+    run.close();
+});
+
+test('one-shot sends borrow their run placement even if the caller reuses the frame', async()=>{
+    const run = await trackedRun();
+    const { sent, transport } = echo();
+    const fx = setup({ transport });
+    fx.guest.run = run;
+    const { request } = open(fx);
+    const pending = fx.call('HttpSendRequestA', [request, 0, 0, fx.ansi(B, 'abc'), 3]);
+    fx.ansi(B, 'xyz');
+    assert.equal(run.count(), 1);
+    assert.equal(sent[0].body.buffer, run.memory.buffer);
+    assert.equal(new TextDecoder().decode(sent[0].body), 'abc');
+    assert.equal(await pending, 1);
+    assert.equal(run.count(), 0);
+    run.close();
+});
+
+test('WinInet reports failed body placements and a streaming write can be retried', async()=>{
+    const run = await trackedRun();
+    const { sent, transport } = echo();
+    const fx = setup({ transport });
+    fx.guest.run = run;
+    const { request } = open(fx);
+    const place = run.place;
+    run.place = size=>{ throw new NoRoom('body', size, 'after'); };
+    fx.ansi(B, 'abc');
+    assert.equal(fx.call('HttpSendRequestA', [request, 0, 0, B, 3]), 0);
+    assert.equal(fx.last(), 8);
+    fx.setDword(0x6000, 40);
+    fx.setDword(0x6014, B);
+    fx.setDword(0x6018, 3);
+    fx.setDword(0x601c, 6);
+    assert.equal(fx.call('HttpSendRequestExA', [request, 0x6000, 0, 0, 0]), 0);
+    assert.equal(fx.last(), 8);
+    assert.equal(fx.call('HttpSendRequestExA', [request, 0, 0, 0, 0]), 1);
+    fx.setDword(LENGTH, 99);
+    assert.equal(fx.call('InternetWriteFile', [request, B, 3, LENGTH]), 0);
+    assert.equal(fx.last(), 8);
+    assert.equal(fx.view.getUint32(LENGTH, true), 0);
+    assert.deepEqual(fx.said, ['HttpSendRequestA', 'HttpSendRequestExA', 'InternetWriteFile']);
+    assert.equal(run.count(), 0);
+    run.place = size=>{
+        if (size > 3)
+        {
+            throw new NoRoom('body', size, 'after');
+        }
+        return place(size);
+    };
+    assert.equal(fx.call('InternetWriteFile', [request, B, 3, LENGTH]), 1);
+    assert.equal(await fx.call('HttpEndRequestA', [request, 0, 0, 0]), 1);
+    assert.equal(sent.length, 1);
+    run.close();
+});
+
+test('both synchronous and asynchronous HTTP failures release the borrowed run body', async()=>{
+    const run = await trackedRun();
+    for (const transport of [()=>{ throw new TypeError(); }, async()=>{ throw new TypeError(); }])
+    {
+        const fx = setup({ transport });
+        fx.guest.run = run;
+        const { request } = open(fx);
+        assert.equal(await fx.call('HttpSendRequestW', [request, 0, 0, fx.ansi(B, 'abc'), 3]), 0);
+        assert.equal(fx.last(), ERROR_INTERNET_CANNOT_CONNECT);
+        assert.deepEqual(fx.said, ['WinINet']);
+        assert.equal(run.count(), 0);
+    }
+    run.close();
+});
+
+test('process exit returns unsent bytes but waits for a borrowed upload', async()=>{
+    const run = await trackedRun();
+    const process = processBytes(run);
+    let finish = ()=>{};
+    const arrived = new Promise(resolve=>{ finish = ()=>resolve({ status: 200 }); });
+    const fx = setup({ transport: ()=>arrived });
+    fx.guest.run = process;
+    const { request } = open(fx);
+    const sent = fx.call('HttpSendRequestA', [request, 0, 0, fx.ansi(B, 'abc'), 3]);
+    const other = open(fx).request;
+    assert.equal(fx.call('HttpSendRequestExA', [other, 0, 0, 0, 0]), 1);
+    assert.equal(fx.call('InternetWriteFile', [other, B, 3, LENGTH]), 1);
+    assert.equal(run.count(), 2);
+    process.scope.close();
+    assert.equal(run.count(), 1);
+    finish();
+    assert.equal(await sent, 0);
+    assert.equal(run.count(), 0);
+    run.close();
 });

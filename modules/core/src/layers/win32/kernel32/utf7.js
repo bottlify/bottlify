@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { byteAt } from './byte-input.js';
+
 /**
  * CP_UTF7, as MultiByteToWideChar and WideCharToMultiByte speak it.
  *
@@ -51,33 +53,32 @@ const MINUS = 0x2d;
 /**
  * UTF-7 bytes as UTF-16 code units.
  *
- * @param {Uint8Array} bytes
+ * @param {import('./byte-input.js').ByteInput} bytes
  * @returns {string}
  */
 export function decodeUtf7(bytes){
-    /** @type {number[]} */
-    const units = [];
+    let text = '';
     let inRun = false;
     let bits = 0;
     let pending = 0;
     for (let at = 0; at < bytes.length; at++)
     {
-        const byte = bytes[at];
+        const byte = byteAt(bytes, at);
         if (!inRun)
         {
             if (byte !== PLUS)
             {
-                units.push(byte);
+                text += String.fromCharCode(byte);
                 continue;
             }
             if (at + 1 === bytes.length)
             {
                 break;
             }
-            const next = bytes[at + 1];
+            const next = byteAt(bytes, at + 1);
             if (next === MINUS)
             {
-                units.push(PLUS);
+                text += String.fromCharCode(PLUS);
                 at++;
             }
             else if (next < 0x80 && DIGIT_VALUE[next] !== -1)
@@ -94,7 +95,7 @@ export function decodeUtf7(bytes){
             if (pending >= 16)
             {
                 pending -= 16;
-                units.push(bits >>> pending & 0xffff);
+                text += String.fromCharCode(bits >>> pending & 0xffff);
             }
             continue;
         }
@@ -105,13 +106,8 @@ export function decodeUtf7(bytes){
         }
         if (byte !== MINUS)
         {
-            units.push(byte);
+            text += String.fromCharCode(byte);
         }
-    }
-    let text = '';
-    for (let at = 0; at < units.length; at += 4096)
-    {
-        text += String.fromCharCode(...units.slice(at, at + 4096));
     }
     return text;
 }

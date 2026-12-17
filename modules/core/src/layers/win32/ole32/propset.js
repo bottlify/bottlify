@@ -14,6 +14,8 @@
  * the 0x05 that marks a property set in front.
  */
 
+import { verifyGuestRange } from '../../../system/port.js';
+import { readGuestText } from '../../../system/text.js';
 import { formatGuid, parseGuid } from '../../../system/guid.js';
 import { ANSI_PAGE, decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { publishEnumerator } from './enumerator.js';
@@ -644,6 +646,7 @@ const PROPVARIANT_BYTES = 16;
 const STATPROPSTG_BYTES = 12;
 /** STATPROPSETSTG: fmtid, clsid, grfFlags, mtime, ctime, atime, dwOSVersion. */
 const STATPROPSETSTG_BYTES = 64;
+const TIMES_BYTES = 3 * 8;
 /** The longest name or string read from the program's memory, in characters. */
 const MAX_TEXT = 1 << 16;
 
@@ -683,7 +686,7 @@ const SLOT = Object.freeze({
  * @property {PropertySet} set  The stream as last read or committed.
  * @property {Section} section  This set's section as changed.
  * @property {boolean} dirty
- * @property {Uint8Array} times  mtime, ctime, atime, as SetTimes left them.
+ * @property {number} times  Guest address or zero.  mtime, ctime, atime, as SetTimes left them.
  */
 
 /** @param {PropertySetEnv} env */
@@ -722,7 +725,7 @@ export function createPropertySetFunctions(env){
         {
             return failed;
         }
-        guest.setBytes(block, new Uint8Array(Math.max(bytes, 4)));
+        guest.fill(block, 0, Math.max(bytes, 4));
         try
         {
             return await use(block);
@@ -828,10 +831,16 @@ export function createPropertySetFunctions(env){
                 return { vt, value: pointer === 0 ? '' : guest.cstr(pointer, MAX_TEXT) };
             case VT.LPWSTR:
                 return { vt, value: pointer === 0 ? '' : guest.wstr(pointer, MAX_TEXT * 2) };
-            case VT.BSTR:
-                return { vt, value: pointer === 0 ? ''
-                    : decodeWide(guest.snapshot(pointer, Math.min(guest.u32(pointer - 4), MAX_TEXT))
-                        .slice()) };
+            case VT.BSTR: {
+                if (!pointer)
+                {
+                    return { vt, value: '' };
+                }
+                const size = Math.min(guest.u32(pointer - 4), MAX_TEXT);
+                guest.assertRange?.(pointer, size, 'read');
+                const length = guest.stringByteLength(pointer, true, size);
+                return { vt, value: readGuestText(guest.foldBytes, pointer, length, true) };
+            }
             case VT.BLOB:
                 // A copy: the blob becomes the property set's own, kept past the call.
                 return { vt, value: guest.snapshot(view.getUint32(12, true),
@@ -956,7 +965,7 @@ export function createPropertySetFunctions(env){
                             : section.properties.get(id);
                 if (!property)
                 {
-                    guest.setBytes(at, new Uint8Array(PROPVARIANT_BYTES));
+                    guest.fill(at, 0, PROPVARIANT_BYTES);
                     continue;
                 }
                 if (!writeVariant(at, property))
@@ -1145,11 +1154,28 @@ export function createPropertySetFunctions(env){
             }, wholeAddress(out));
         } },
         { name: 'SetTimes', argBytes: 16, invoke: (object, [created, accessed, modified])=>{
-            const { times } = stateOf(object);
-            [modified, created, accessed].forEach((pointer, index)=>{
-                if (pointer !== 0)
+            const state = stateOf(object);
+            const pointers = [modified, created, accessed];
+            for (const pointer of pointers)
+            {
+                if (pointer)
                 {
-                    times.set(guest.view(pointer, 8), index * 8);
+                    verifyGuestRange(guest, pointer, 8);
+                }
+            }
+            if (!state.times && (created || accessed || modified))
+            {
+                state.times = env.heap.allocate(TIMES_BYTES);
+                if (!state.times)
+                {
+                    return E_OUTOFMEMORY;
+                }
+                guest.fill(state.times, 0, TIMES_BYTES);
+            }
+            pointers.forEach((pointer, index)=>{
+                if (pointer)
+                {
+                    guest.copy(state.times + index * 8, pointer, 8);
                 }
             });
             return S_OK;
@@ -1174,10 +1200,20 @@ export function createPropertySetFunctions(env){
             {
                 return E_INVALIDARG;
             }
-            guest.setBytes(out, join([
-                /** @type {Uint8Array} */ (parseGuid(state.section.fmtid)),
-                /** @type {Uint8Array} */ (parseGuid(state.clsid)),
-                le32(state.flags), state.times, le32(state.set.osVersion)]));
+            const at = wholeAddress(out);
+            verifyGuestRange(guest, at, STATPROPSETSTG_BYTES, 'write');
+            guest.setGuid(at, state.section.fmtid);
+            guest.setGuid(at + 16, state.clsid);
+            guest.set32(at + 32, state.flags);
+            if (state.times)
+            {
+                guest.copy(at + 36, state.times, TIMES_BYTES);
+            }
+            else
+            {
+                guest.fill(at + 36, 0, TIMES_BYTES);
+            }
+            guest.set32(at + 60, state.set.osVersion);
             return S_OK;
         } },
     ];
@@ -1260,6 +1296,11 @@ export function createPropertySetFunctions(env){
                 await release(stream, caller);
             },
             destroy: ()=>{
+                if (state.times)
+                {
+                    env.heap.free(state.times);
+                    state.times = 0;
+                }
                 if (state.stream !== 0)
                 {
                     void release(state.stream, env.callerThread());
@@ -1365,7 +1406,7 @@ export function createPropertySetFunctions(env){
             const { set, index } = newSet(format, klass, flags >>> 0, existing);
             return publishStorage({ stream, clsid: klass, flags: flags >>> 0, writable: true,
                 index, set, section: cloneSection(set.sections[index]), dirty: false,
-                times: new Uint8Array(24) }, true, wholeAddress(out), thread);
+                times: 0 }, true, wholeAddress(out), thread);
         } },
         { name: 'Open', argBytes: 16, invoke: async(object, [fmtid, mode, out])=>{
             if (out === 0 || (fmtid >>> 0) === 0)
@@ -1441,7 +1482,7 @@ export function createPropertySetFunctions(env){
         const flags = (section.codepage === CP_UNICODE ? 0 : PROPSETFLAG_ANSI)
             | (section.caseSensitive ? PROPSETFLAG_CASE_SENSITIVE : 0);
         return publishStorage({ stream, clsid: set.clsid, flags, writable, index, set,
-            section: cloneSection(section), dirty: false, times: new Uint8Array(24) }, false, out,
+            section: cloneSection(section), dirty: false, times: 0 }, false, out,
         thread);
     };
 
@@ -1618,7 +1659,7 @@ export function createPropertySetFunctions(env){
                 const { set, index } = newSet(format, klass, flags >>> 0, null);
                 return publishStorage({ stream, clsid: klass, flags: flags >>> 0, writable: true,
                     index, set, section: cloneSection(set.sections[index]), dirty: false,
-                    times: new Uint8Array(24) }, true, wholeAddress(out), thread);
+                    times: 0 }, true, wholeAddress(out), thread);
             },
         },
 

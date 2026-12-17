@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { guestFields } from '../../../system/port.js';
 import { createComObject } from '../ole32/objects.js';
 import { writeTextMetrics, writeTextMetricsW } from '../gdi32/structs.js';
 import { DEVICE, TEXTURE, createDeviceCalls } from './device.js';
@@ -411,17 +412,13 @@ export function createFonts(host, sprites){
      */
     const units = (at, count, isWide)=>{
         const unit = isWide ? 2 : 1;
-        const length = count < 0 ? host.guest.stringBytes(at, isWide, 4096).length
+        const length = count < 0 ? host.guest.stringByteLength(at, isWide, 4096)
             : count * unit;
-        const bytes = host.guest.view(at, length);
-        if (!isWide)
-        {
-            return [...bytes];
-        }
+        const view = guestFields(host.guest, at, length);
         const out = [];
-        for (let index = 0; index + 1 < length; index += 2)
+        for (let i = 0; i + unit <= length; i += unit)
         {
-            out.push(bytes[index] | bytes[index + 1] << 8);
+            out.push(isWide ? view.getUint16(i, true) : view.getUint8(i));
         }
         return out;
     };

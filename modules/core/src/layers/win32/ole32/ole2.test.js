@@ -560,6 +560,57 @@ test('SetConvertStg and GetConvertStg keep the flag in \\1Ole', async()=>{
     assert.equal(await run('SetConvertStg', [0, 1]), E_INVALIDARG);
 });
 
+test('conversion touches only the prefix and writes the flags back at their own offset', async()=>{
+    const { p, run } = setup();
+    const before = p.heap.live.size;
+    let flags = 0x80000010;
+    let count = 8;
+    let seek = S_OK;
+    let writes = 0;
+    let word = 0;
+    const stream = p.guestObject([], {
+        3: ([at, length, out])=>{
+            assert.equal(length, 8);
+            word = at + 4;
+            p.put(word, flags);
+            p.put(out, count);
+            return count === length ? S_OK : S_FALSE;
+        },
+        5: args=>{
+            assert.deepEqual(args, [4, 0, 0, 0]);
+            return seek;
+        },
+        4: ([at, length])=>{
+            assert.equal(at, word);
+            assert.equal(length, 4);
+            flags = p.env.guest.u32(at);
+            writes++;
+            return S_OK;
+        },
+    });
+    const storage = p.guestObject([], { 4: args=>{
+        stream.refs++;
+        p.put(args[4], stream.pointer);
+        return S_OK;
+    } }).pointer;
+    assert.equal(await run('GetConvertStg', [storage]), S_FALSE);
+    assert.equal(await run('SetConvertStg', [storage, 1]), S_OK);
+    assert.equal(flags, 0x80000014);
+    assert.equal(await run('SetConvertStg', [storage, 1]), S_OK);
+    assert.equal(writes, 1);
+    seek = 0x80030019 | 0;
+    assert.equal(await run('SetConvertStg', [storage, 0]), seek);
+    assert.equal(writes, 1);
+    count = 7;
+    assert.equal(await run('GetConvertStg', [storage]), 0x8003001e | 0);
+    seek = S_OK;
+    assert.equal(await run('SetConvertStg', [storage, 0]), S_OK);
+    assert.equal(flags, 0);
+    assert.equal(writes, 2);
+    assert.equal(stream.refs, 1);
+    assert.equal(p.heap.live.size, before);
+});
+
 test('IsAccelerator matches a key message against the table, modifiers and all', async()=>{
     const { p, run, fns } = setup();
     assert.equal(argBytesOf(fns.IsAccelerator), 16);
@@ -634,6 +685,13 @@ test('a menu descriptor holds the menu and its widths until it is destroyed', as
     assert.equal(await run('OleCreateMenuDescriptor', [0, widths]), 0, 'no menu, no descriptor');
     assert.equal(await run('OleDestroyMenuDescriptor', [descriptor]), S_OK);
     assert.equal(p.heap.block(descriptor), null);
+    const empty = await run('OleCreateMenuDescriptor', [0x4321, 0]);
+    assert.equal(p.u32(empty), 0x4321);
+    for (let i = 1; i <= 6; i++)
+    {
+        assert.equal(p.u32(empty + i * 4), 0);
+    }
+    assert.equal(await run('OleDestroyMenuDescriptor', [empty]), S_OK);
     assert.equal(await run('OleDestroyMenuDescriptor', [0]), S_OK);
 });
 
@@ -821,10 +879,12 @@ test('what a data object can be made into is read from its formats', async()=>{
 
 test('OleCreateStaticFromData checks as ole2.c does, and makes a static picture', async()=>{
     const { p, run } = setup();
+    let last = 0;
     // A data object whose GetData hands out a 1x1 DIB.
     const data = composite(p, { [IID_IDATAOBJECT]: {
         3: ['GetData', ([, medium])=>{
             const dib = p.heap.allocate(44);
+            last = dib;
             p.bytes.fill(0, dib, dib + 44);
             [40, 1, 1].forEach((word, index)=>p.put(dib + index * 4, word));
             p.bytes[dib + 12] = 1;
@@ -849,9 +909,51 @@ test('OleCreateStaticFromData checks as ole2.c does, and makes a static picture'
         [data.unknown, iid, 2, format, 0, storage, out]), DV_E_CLIPFORMAT);
     p.put(format, CF_DIB);
     [1, -1, 1].forEach((word, index)=>p.put(format + 8 + index * 4, word));
+    const create = ()=>run('OleCreateStaticFromData',
+        [data.parts[IID_IDATAOBJECT].pointer, iid, 2, format, 0, storage, out]);
+    const call = p.env.callMethod;
+    let stop = 'class';
+    /** @type {number[]} */
+    const written = [];
+    let writing = false;
+    p.env.callMethod = async(object, slot, args, thread)=>{
+        if (object === storage && slot === 15 && stop === 'class')
+        {
+            throw new Error('stat interrupted');
+        }
+        if (slot === 7 && args[0] === format)
+        {
+            assert.equal(args[2], 1, 'SetData takes the medium');
+            if (stop === 'cache')
+            {
+                return E_NOINTERFACE;
+            }
+            writing = true;
+        }
+        if (writing && slot === 4 && (args[1] === 14 || args[1] === 44))
+        {
+            written.push(Number(args[1]));
+            if (args[1] === 44)
+            {
+                assert.equal(args[0], last, 'the original DIB is written in place');
+            }
+        }
+        return call(object, slot, args, thread);
+    };
+    await assert.rejects(create(), /stat interrupted/);
+    assert.ok(!p.heap.live.has(last));
+    stop = 'cache';
+    assert.equal(await create(), E_NOINTERFACE);
+    assert.equal(p.u32(out), 0);
+    assert.ok(!p.heap.live.has(last));
+    assert.equal(p.releasedMedia.length, 2);
+    stop = '';
     assert.equal(await run('OleCreateStaticFromData',
         [data.parts[IID_IDATAOBJECT].pointer, iid, 2, format, 0, storage, out]), S_OK);
     assert.notEqual(p.u32(out), 0);
+    assert.equal(p.releasedMedia.length, 2, 'the cache owns the third medium');
+    assert.deepEqual(written, [14, 44]);
+    p.env.callMethod = call;
     // ole2.c test_OleCreateStaticFromData: the storage is the static class's,
     // with \1Ole, \1CompObj and the picture in CONTENTS behind its file header.
     const clsid = p.out(0, 16);
@@ -964,4 +1066,84 @@ test('without user32, accelerators and registered formats are not reached, and t
         assert.equal(p.reported.length, 1);
         const embedded = dataObject(p, [0xc000]);
         assert.equal(await run('OleQueryCreateFromData', [embedded.unknown]), S_FALSE);
+    });
+
+test('static EMF writes size, header and whole guest metafile, stopping at a failed write',
+    async()=>{
+        for (const fail of [0, 1, 2, 3])
+        {
+            const { p, run } = setup();
+            const fileBytes = 108;
+            const headerBytes = 88;
+            const mediumType = 64;
+            const handle = 0x41;
+            let file = 0;
+            p.exports['GDI32.dll!GetEnhMetaFileBits'] = ([id, count, into])=>{
+                assert.equal(id, handle);
+                if (count)
+                {
+                    assert.equal(count, fileBytes);
+                    file = into;
+                    p.bytes.fill(0, file, file + fileBytes);
+                    p.put(file, 1);
+                    p.put(file + 4, headerBytes);
+                    p.put(file + 48, fileBytes);
+                    p.put(file + headerBytes, 14);
+                    p.put(file + headerBytes + 4, 20);
+                }
+                return fileBytes;
+            };
+            const data = composite(p, { [IID_IDATAOBJECT]: {
+                3: ['GetData', ([, medium])=>{
+                    p.put(medium, mediumType);
+                    p.put(medium + 4, handle);
+                    p.put(medium + 8, 0);
+                    return S_OK;
+                }],
+            } });
+            const storage = p.docfile();
+            const out = p.out();
+            const format = p.out(0, 20);
+            [14, 0, 1, -1, mediumType].forEach((value, i)=>p.put(format + 4 * i, value));
+            /** @type {number[]} */
+            const writes = [];
+            const call = p.env.callMethod;
+            p.env.callMethod = async(object, slot, args, thread)=>{
+                if (file && slot === 4 && object !== storage)
+                {
+                    const [from, size] = args.map(Number);
+                    assert.ok(p.heap.live.has(file - 40), 'the cache still owns the file');
+                    if (!writes.length)
+                    {
+                        assert.equal(p.u32(from), headerBytes);
+                    }
+                    else
+                    {
+                        assert.equal(from, file, 'both writes use the GDI destination');
+                    }
+                    writes.push(size);
+                    if (writes.length === fail)
+                    {
+                        return E_NOINTERFACE;
+                    }
+                }
+                return call(object, slot, args, thread);
+            };
+            const hr = await run('OleCreateStaticFromData', [data.parts[IID_IDATAOBJECT].pointer,
+                p.guid(IID_IOLEOBJECT), 2, format, 0, storage, out]);
+            p.env.callMethod = call;
+            assert.equal(hr, fail ? E_NOINTERFACE : S_OK);
+            assert.deepEqual(writes, [4, headerBytes, fileBytes].slice(0, fail || 3));
+            assert.deepEqual(p.releasedMedia, [String(mediumType) + ':' + handle]);
+            if (fail)
+            {
+                assert.equal(p.u32(out), 0);
+            }
+            else
+            {
+                assert.ok(p.u32(out));
+                await p.callMethod(p.u32(out), 2, []);
+            }
+            assert.equal(p.heap.live.has(file - 40), false, 'presentation released');
+        }
     });

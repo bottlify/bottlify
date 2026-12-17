@@ -24,8 +24,9 @@
  * holds everything, and a cabinet larger than cb is reported.
  */
 
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { cabinetChecksum, COMPRESSION } from './cabinet.js';
-import { encodeAnsi } from '../kernel32/locale.js';
+import { encodeAnsi, encodeAnsiInto } from '../kernel32/locale.js';
 import { CCAB_LAYOUT, ERF } from './structs.js';
 import { readToEnd } from '../common/stream-read.js';
 
@@ -61,8 +62,11 @@ const S_READ_WRITE = 0x0100 | 0x0080;
 const CHUNK = 64 * 1024;
 
 /**
+ * @typedef {Uint8Array | {length: number,
+ *     readInto: (offset: number, into: Uint8Array) => void}} FileData
+ *
  * @typedef {Object} CabinetFileSpec
- * @property {string} name @property {Uint8Array} data
+ * @property {string} name @property {FileData} data
  * @property {number} date @property {number} time @property {number} attribs
  *
  * @typedef {Object} CabinetFolderSpec
@@ -76,113 +80,162 @@ const CHUNK = 64 * 1024;
  */
 
 /**
- * One MSZIP block: "CK", then the bytes as a raw DEFLATE stream of its own.
- *
- * @param {Uint8Array} bytes
+ * A folder is one stream, including when a block cuts across files.
+ * @param {CabinetFolderSpec} folder
  */
-async function mszipBlock(bytes){
-    const stream = new Blob([bytes.slice()]).stream()
-        .pipeThrough(new CompressionStream('deflate-raw'));
-    const deflated = new Uint8Array(await new Response(stream).arrayBuffer());
-    const block = new Uint8Array(deflated.length + 2);
-    block.set([0x43, 0x4b]);
-    block.set(deflated, 2);
-    return block;
+function folderSource(folder){
+    let file = 0;
+    let offset = 0;
+    /** @param {Uint8Array} into */
+    return into=>{
+        for (let at = 0; at < into.length;)
+        {
+            const { data } = folder.files[file];
+            const count = Math.min(data.length - offset, into.length - at);
+            if (data instanceof Uint8Array)
+            {
+                into.set(data.subarray(offset, offset + count), at);
+            }
+            else if (count)
+            {
+                data.readInto(offset, into.subarray(at, at + count));
+            }
+            at += count;
+            offset += count;
+            if (offset === data.length)
+            {
+                file++;
+                offset = 0;
+            }
+        }
+    };
 }
 
-/** @param {number[]} values @param {number[]} widths */
-const fields = (values, widths)=>{
-    const bytes = new Uint8Array(widths.reduce((sum, width)=>sum + width, 0));
-    const view = new DataView(bytes.buffer);
-    let at = 0;
-    values.forEach((value, index)=>{
-        const width = widths[index];
-        if (width === 4)
+/** @param {ByteRange} output @param {number} size */
+function roomFor(output, size){
+    if (output.bytes.length < size)
+    {
+        const wanted = Math.max(output.bytes.length * 2, size);
+        try
         {
-            view.setUint32(at, value >>> 0, true);
+            output.reserve(wanted);
         }
-        else if (width === 2)
-        {
-            view.setUint16(at, value & 0xffff, true);
+        catch (e){
+            if (!roomDenied(e) || wanted === size)
+            {
+                throw e;
+            }
+            output.reserve(size);
         }
-        else
-        {
-            view.setUint8(at, value & 0xff);
-        }
-        at += width;
-    });
-    return bytes;
-};
+    }
+}
 
 /**
- * A cabinet's bytes: its header, its folders, its files, and each folder's
- * data blocks, every block checksummed.
- *
- * @param {CabinetSpec} spec
- * @returns {Promise<Uint8Array>}
+ * Write into one growing destination. Stored blocks go directly to their final
+ * offsets. MSZIP lends the browser one bounded, non-shared block at a time.
+ * @param {CabinetSpec} spec @param {ByteRange} output
  */
-export async function writeCabinet(spec){
+export async function writeCabinet(spec, output){
     const reserve = spec.reserve ?? { header: 0, folder: 0, data: 0 };
     const reserved = reserve.header > 0 || reserve.folder > 0 || reserve.data > 0;
-    const files = spec.folders.flatMap((folder, index)=>folder.files.map(file=>({ file, index })));
-    /** @type {Uint8Array[][]} */
-    const blocks = [];
-    for (const folder of spec.folders)
-    {
-        const whole = new Uint8Array(folder.files.reduce((sum, file)=>sum + file.data.length, 0));
-        let at = 0;
-        for (const file of folder.files)
-        {
-            whole.set(file.data, at);
-            at += file.data.length;
-        }
-        /** @type {Uint8Array[]} */
-        const folderBlocks = [];
-        for (let start = 0; start < whole.length; start += BLOCK)
-        {
-            const plain = whole.subarray(start, start + BLOCK);
-            const packed = folder.compression === COMPRESSION.MSZIP ? await mszipBlock(plain)
-                : plain;
-            const header = fields([packed.length, plain.length], [2, 2]);
-            const checksum = cabinetChecksum(new Uint8Array([...header,
-                ...new Uint8Array(reserve.data)]), cabinetChecksum(packed, 0));
-            folderBlocks.push(new Uint8Array([...fields([checksum], [4]), ...header,
-                ...new Uint8Array(reserve.data), ...packed]));
-        }
-        blocks.push(folderBlocks);
-    }
     const headerSize = 36 + (reserved ? 4 + reserve.header : 0);
     const folderSize = 8 + reserve.folder;
-    const names = files.map(({ file })=>encodeAnsi(`${file.name}\0`));
     const filesAt = headerSize + folderSize * spec.folders.length;
-    const dataAt = filesAt + names.reduce((sum, name)=>sum + 16 + name.length, 0);
-    let place = dataAt;
-    const folderEntries = blocks.map((folderBlocks, index)=>{
-        const entry = new Uint8Array([...fields([place, folderBlocks.length,
-            spec.folders[index].compression], [4, 2, 2]), ...new Uint8Array(reserve.folder)]);
-        place += folderBlocks.reduce((sum, block)=>sum + block.length, 0);
-        return entry;
-    });
-    const total = place;
-    const offsets = new Map();
-    const fileEntries = files.map(({ file, index }, at)=>{
-        const offset = offsets.get(index) ?? 0;
-        offsets.set(index, offset + file.data.length);
-        return new Uint8Array([...fields([file.data.length, offset, index, file.date, file.time,
-            file.attribs], [4, 4, 2, 2, 2, 2]), ...names[at]]);
-    });
-    const header = new Uint8Array([0x4d, 0x53, 0x43, 0x46, ...fields([0, total, 0, filesAt, 0,
-        3, 1, spec.folders.length, files.length, reserved ? 0x4 : 0, spec.setID, spec.iCabinet],
-    [4, 4, 4, 4, 4, 1, 1, 2, 2, 2, 2, 2]), ...(reserved ? [...fields([reserve.header,
-        reserve.folder, reserve.data], [2, 1, 1]), ...new Uint8Array(reserve.header)] : [])]);
-    const bytes = new Uint8Array(total);
-    let at = 0;
-    for (const part of [header, ...folderEntries, ...fileEntries, ...blocks.flat()])
+    const dataHeader = 8 + reserve.data;
+    let files = 0;
+    let dataAt = filesAt;
+    let stored = 0;
+    for (const folder of spec.folders)
     {
-        bytes.set(part, at);
-        at += part.length;
+        let size = 0;
+        for (const file of folder.files)
+        {
+            files++;
+            size += file.data.length;
+            dataAt += 17 + file.name.length;
+        }
+        if (folder.compression !== COMPRESSION.MSZIP)
+        {
+            stored += size + Math.ceil(size / BLOCK) * dataHeader;
+        }
     }
-    return bytes;
+    output.reserve(dataAt + stored);
+    output.bytes.fill(0, 0, dataAt);
+    output.used = dataAt;
+    let view = new DataView(output.bytes.buffer, output.bytes.byteOffset, dataAt);
+    view.setUint32(0, 0x4643534d, true);
+    view.setUint32(16, filesAt, true);
+    view.setUint16(24, 0x103, true);
+    view.setUint16(26, spec.folders.length, true);
+    view.setUint16(28, files, true);
+    view.setUint16(30, reserved ? 4 : 0, true);
+    view.setUint16(32, spec.setID, true);
+    view.setUint16(34, spec.iCabinet, true);
+    if (reserved)
+    {
+        view.setUint16(36, reserve.header, true);
+        view.setUint8(38, reserve.folder);
+        view.setUint8(39, reserve.data);
+    }
+    let entry = filesAt;
+    let scratch;
+    for (const [index, folder] of spec.folders.entries())
+    {
+        let size = 0;
+        for (const file of folder.files)
+        {
+            view.setUint32(entry, file.data.length, true);
+            view.setUint32(entry + 4, size, true);
+            view.setUint16(entry + 8, index, true);
+            view.setUint16(entry + 10, file.date, true);
+            view.setUint16(entry + 12, file.time, true);
+            view.setUint16(entry + 14, file.attribs, true);
+            encodeAnsiInto(file.name, output.bytes, entry + 16);
+            entry += 17 + file.name.length;
+            size += file.data.length;
+        }
+        const at = headerSize + index * folderSize;
+        view.setUint32(at, output.used, true);
+        view.setUint16(at + 4, Math.ceil(size / BLOCK), true);
+        view.setUint16(at + 6, folder.compression, true);
+        const read = folderSource(folder);
+        for (let start = 0; start < size; start += BLOCK)
+        {
+            const length = Math.min(BLOCK, size - start);
+            const base = output.used;
+            const body = base + dataHeader;
+            let packed = length;
+            if (folder.compression === COMPRESSION.MSZIP)
+            {
+                scratch ??= new Uint8Array(BLOCK);
+                const plain = scratch.subarray(0, length);
+                read(plain);
+                const stream = new Blob([plain]).stream()
+                    .pipeThrough(new CompressionStream('deflate-raw'));
+                const data = new Uint8Array(await new Response(stream).arrayBuffer());
+                packed = data.length + 2;
+                roomFor(output, body + packed);
+                output.bytes[body] = 0x43;
+                output.bytes[body + 1] = 0x4b;
+                output.bytes.set(data, body + 2);
+            }
+            else
+            {
+                roomFor(output, body + length);
+                read(output.bytes.subarray(body, body + length));
+            }
+            const bytes = output.bytes;
+            output.used = body + packed;
+            view = new DataView(bytes.buffer, bytes.byteOffset, output.used);
+            bytes.fill(0, base + 8, body);
+            view.setUint16(base + 4, packed, true);
+            view.setUint16(base + 6, length, true);
+            const checksum = cabinetChecksum(bytes.subarray(body, output.used), 0);
+            view.setUint32(base, cabinetChecksum(bytes.subarray(base + 4, body), checksum), true);
+        }
+    }
+    view.setUint32(8, output.used, true);
+    return output.result();
 }
 
 /**
@@ -203,6 +256,7 @@ export async function writeCabinet(spec){
  * @property {number} pv
  * @property {CabinetFolderSpec[]} folders  Closed folders.
  * @property {CabinetFolderSpec | null} folder  The one being filled.
+ * @property {boolean} [flushing]  The folder inputs are borrowed across compression.
  * @property {number[]} blocks  The added files' bytes, in the process's heap until
  *     the cabinet is written or the context destroyed.
  */
@@ -282,6 +336,31 @@ export function createFciFunctions(host){
      * @param {FciContext} context @param {number} progress @param {any} thread
      */
     const flush = async(context, progress, thread)=>{
+        const output = new ByteRange(guest.run);
+        context.flushing = true;
+        try
+        {
+            return await writeFolders(context, progress, thread, output);
+        }
+        catch (e){
+            if (roomDenied(e))
+            {
+                return FCIERR.ALLOC_FAIL;
+            }
+            throw e;
+        }
+        finally
+        {
+            context.flushing = false;
+            output.dispose();
+        }
+    };
+
+    /**
+     * @param {FciContext} context @param {number} progress @param {any} thread
+     * @param {ByteRange} output
+     */
+    const writeFolders = async(context, progress, thread, output)=>{
         closeFolder(context);
         const ccab = context.ccab;
         const cut = (/** @type {number} */ name)=>guest.cstr(ccab + name, NAME);
@@ -291,7 +370,7 @@ export function createFciFunctions(host){
                 folder: guest.u32(ccab + CCAB.cbReserveCFFolder),
                 data: guest.u32(ccab + CCAB.cbReserveCFData) },
             folders: context.folders,
-        });
+        }, output);
         if (bytes.length > guest.u32(ccab + CCAB.cb))
         {
             host.divergence?.('FCIFlushCabinet', 'the cabinet is larger than CCAB.cb asks, '
@@ -337,8 +416,17 @@ export function createFciFunctions(host){
         }
     };
 
+    /** @param {Uint8Array} into @param {number} offset @param {Uint8Array} part */
+    const copyPart = (into, offset, part)=>{
+        into.set(part, offset);
+        return into;
+    };
+
     /** @param {number} handle */
-    const contextOf = handle=>contexts.get(handle >>> 0) ?? null;
+    const contextOf = handle=>{
+        const found = contexts.get(handle >>> 0);
+        return found && !found.flushing ? found : null;
+    };
 
     return {
         /**
@@ -443,8 +531,12 @@ export function createFciFunctions(host){
                         }
                         context.folder ??= { compression, files: [] };
                         context.folder.files.push({ name,
-                            get data(){
-                                return guest.view(block.at, length);
+                            data: {
+                                length,
+                                readInto: (offset, into)=>{
+                                    guest.foldBytes(block.at + offset, into.length,
+                                        copyPart, into);
+                                },
                             },
                             date: guest.u16(date), time: guest.u16(time),
                             attribs: guest.u16(attribs) | ((execute >>> 0) !== 0 ? A_EXEC : 0) });

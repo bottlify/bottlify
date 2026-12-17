@@ -25,7 +25,6 @@
  * come, expecting the read to block, spun on it for ever.
  */
 
-import { decodeAnsi } from './locale.js';
 import { createRefusals } from '../common/refusal.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
@@ -73,19 +72,8 @@ export function createConsoleIoFunctions(host){
      *
      * @param {number} buffer @param {number} count @param {boolean} isWide
      */
-    const textOf = (buffer, count, isWide)=>{
-        const bytes = guest.view(buffer, count * (isWide ? 2 : 1));
-        if (!isWide)
-        {
-            return decodeAnsi(bytes);
-        }
-        let text = '';
-        for (let at = 0; at < count; at++)
-        {
-            text += String.fromCharCode(bytes[at * 2] | bytes[at * 2 + 1] << 8);
-        }
-        return text;
-    };
+    const textOf = (buffer, count, isWide)=>
+        guest.text(buffer, isWide, count * (isWide ? 2 : 1), true);
 
     /**
      * Both WriteConsole forms.

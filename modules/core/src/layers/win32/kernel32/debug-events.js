@@ -25,6 +25,7 @@
  * needs no answer.
  */
 
+import { guestFields, verifyGuestRange } from '../../../system/port.js';
 import { DEBUG_ATTACH, DEBUG_BREAK, askChild, childThread } from './cross-process.js';
 import { untagged } from './handle-tags.js';
 import { dueInMs } from './due-time.js';
@@ -197,15 +198,24 @@ const CONTEXT_GROUPS = /** @type {const} */ ([
  * Copies the groups `given`'s flags name from one 32-bit CONTEXT to another,
  * the rest of `into` left as it was.
  *
- * @param {Uint8Array} into @param {Uint8Array} given
+ * @param {import('../common/guest.js').Guest} guest
+ * @param {number} into @param {number} given
+ * @param {number} [request]  Get takes the flags from the caller's destination.
  */
-export function mergeContextGroups(into, given){
-    const flags = new DataView(given.buffer, given.byteOffset, 4).getUint32(0, true);
-    for (const [group, from, to] of CONTEXT_GROUPS)
+export function mergeContextGroups(guest, into, given, request = given){
+    const count = CONTEXT_GROUPS.length;
+    const size = CONTEXT_GROUPS[count - 1][2];
+    verifyGuestRange(guest, given, size);
+    verifyGuestRange(guest, into, size);
+    verifyGuestRange(guest, into, size, 'write');
+    const flags = guest.u32(request);
+    // Move in address order for overlap, including overlap between different groups.
+    for (let index = 0; index < count; index++)
     {
+        const [group, from, to] = CONTEXT_GROUPS[into > given ? count - 1 - index : index];
         if ((flags & group) === group)
         {
-            into.set(given.subarray(from, to), from);
+            guest.copy(into + from, given + from, to - from, true);
         }
     }
 }
@@ -216,11 +226,12 @@ export function mergeContextGroups(into, given){
  * becomes OUTPUT_DEBUG_STRING_EVENT, a breakpoint and a single step are
  * exceptions again; null for a state that is no event.
  *
- * @param {Uint8Array} state
+ * @param {Uint8Array | import('../../../system/port.js').GuestFields} state
  * @returns {Uint8Array | null}
  */
 function convertStateChange(state){
-    const from = new DataView(state.buffer, state.byteOffset, STATE_CHANGE_SIZE);
+    const from = state instanceof Uint8Array
+        ? new DataView(state.buffer, state.byteOffset, STATE_CHANGE_SIZE) : state;
     const event = new Uint8Array(DEBUG_EVENT_SIZE);
     const to = new DataView(event.buffer);
     /** @param {number} at */
@@ -277,7 +288,10 @@ function convertStateChange(state){
                 break;
             }
             to.setUint32(0, DEBUG_EVENT.EXCEPTION, true);
-            event.set(state.subarray(UNION, UNION + EXCEPTION_RECORD_SIZE + 4), UNION);
+            for (let at = 0; at < EXCEPTION_RECORD_SIZE + 4; at += 4)
+            {
+                put(at, read(at));
+            }
             break;
         }
         default:
@@ -1097,7 +1111,7 @@ export function createDebuggerFunctions(host){
                         /** @param {number[]} args */
                         handler: ([state, out])=>{
                             const event = convertStateChange(
-                                guest.view(wholeAddress(state), STATE_CHANGE_SIZE));
+                                guestFields(guest, wholeAddress(state), STATE_CHANGE_SIZE));
                             if (!event)
                             {
                                 return STATUS_UNSUCCESSFUL;

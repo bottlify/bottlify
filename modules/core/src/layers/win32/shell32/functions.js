@@ -529,7 +529,7 @@ export function createShellFunctions(host){
         for (let at = address, read = 0; read < MAX_LIST;)
         {
             const room = (MAX_LIST - read) * unit;
-            const length = guest.stringBytes(at, wide, room).length;
+            const length = guest.stringByteLength(at, wide, room);
             if (length === room || length === 0)
             {
                 return names;

@@ -5,6 +5,8 @@
  */
 
 import { createDeviceCalls } from './device.js';
+import { bitsFloat } from '../../../system/floats.js';
+import { withMeshWork } from './mesh-work.js';
 import { adjacencyFromPointReps, pointRepsFromPositions } from './mesh-topology.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
@@ -272,9 +274,6 @@ export function polygon(length, sides){
     return facingOut(shape);
 }
 
-/** A FLOAT argument's value, from the dword the bridge reads. @param {number} bits */
-const floatOf = bits=>new Float32Array(Uint32Array.of(bits >>> 0).buffer)[0];
-
 /**
  * @param {import('./mesh-object.js').MeshHost} host
  * @param {ReturnType<typeof import('./mesh-object.js').createMeshObjects>} meshes
@@ -304,27 +303,34 @@ export function createShapes(host, meshes, buffers){
         {
             return made.answer;
         }
-        const bytes = new Uint8Array(vertices * STRIDE);
-        const floats = new Float32Array(bytes.buffer);
-        shape.positions.forEach((p, i)=>floats.set([...p, ...shape.normals[i]], i * 6));
-        const written = await meshes.throughLock(thread, made.state.vb, bytes.length, bytes);
-        let answer = typeof written === 'number' ? written
+        const written = await meshes.writeVertices(made.state, thread, (chunk, offset)=>{
+            const floats = new Float32Array(chunk.buffer, chunk.byteOffset, chunk.length / 4);
+            let vertex = offset / STRIDE;
+            for (let at = 0; at < floats.length; at += 6, vertex++)
+            {
+                floats.set(shape.positions[vertex], at);
+                floats.set(shape.normals[vertex], at + 3);
+            }
+        });
+        let answer = written !== D3D_OK ? written
             : await meshes.writeIndices(made.state, shape.indices, thread);
         made.state.table = [{ id: 0, faceStart: 0, faceCount: faces, vertexStart: 0,
             vertexCount: vertices }];
         if (answer === D3D_OK && adjacencyOut !== 0)
         {
-            const adjacency = adjacencyFromPointReps(shape.indices,
-                pointRepsFromPositions(shape.positions, 0));
-            answer = buffers.giveBuffer(adjacencyOut, new Uint8Array(
-                Uint32Array.from(adjacency).buffer));
+            answer = await withMeshWork(guest, async work=>{
+                const reps = pointRepsFromPositions(shape.positions, 0, work);
+                const adjacency = adjacencyFromPointReps(shape.indices, reps, work);
+                return buffers.giveBuffer(adjacencyOut, new Uint8Array(adjacency.buffer,
+                    adjacency.byteOffset, adjacency.byteLength));
+            });
         }
         if (answer !== D3D_OK)
         {
             await method(thread, made.pointer, 2, []);
             return answer;
         }
-        guest.set32s(out, [made.pointer]);
+        guest.setPtr(out, made.pointer);
         return D3D_OK;
     };
 
@@ -350,7 +356,7 @@ export function createShapes(host, meshes, buffers){
             {
                 if (at !== 0)
                 {
-                    guest.set32s(at, [0]);
+                    guest.setPtr(at, 0);
                 }
             }
             if (device === 0 || out === 0 || !host.callGuest || !host.heap || !host.vtables)
@@ -381,7 +387,7 @@ export function createShapes(host, meshes, buffers){
                 + 'FLOAT Width, FLOAT Height, FLOAT Depth, LPD3DXMESH *ppMesh, '
                 + 'LPD3DXBUFFER *ppAdjacency)',
             entry(24, ([w, h, d])=>{
-                const [width, height, depth] = [w, h, d].map(floatOf);
+                const [width, height, depth] = [w, h, d].map(bitsFloat);
                 return width >= 0 && height >= 0 && depth >= 0 ? box(width, height, depth) : null;
             }, ()=>24, { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } })),
         /**
@@ -393,7 +399,7 @@ export function createShapes(host, meshes, buffers){
                 + 'FLOAT Radius, UINT Slices, UINT Stacks, LPD3DXMESH *ppMesh, '
                 + 'LPD3DXBUFFER *ppAdjacency)',
             entry(24, ([r, slices, stacks])=>{
-                const radius = floatOf(r);
+                const radius = bitsFloat(r);
                 return radius >= 0 && slices >= 2 && stacks >= 2 ? sphere(radius, slices, stacks)
                     : null;
             }, ([, slices, stacks])=>slices * stacks, { floats: { 1: 'f32' } })),
@@ -407,7 +413,7 @@ export function createShapes(host, meshes, buffers){
                 + 'FLOAT Radius1, FLOAT Radius2, FLOAT Length, UINT Slices, UINT Stacks, '
                 + 'LPD3DXMESH *ppMesh, LPD3DXBUFFER *ppAdjacency)',
             entry(32, ([r1, r2, l, slices, stacks])=>{
-                const [radius1, radius2, length] = [r1, r2, l].map(floatOf);
+                const [radius1, radius2, length] = [r1, r2, l].map(bitsFloat);
                 return radius1 >= 0 && radius2 >= 0 && length >= 0 && slices >= 2 && stacks >= 1
                     ? cylinder(radius1, radius2, length, slices, stacks) : null;
             }, ([, , , slices, stacks])=>slices * (stacks + 3),
@@ -422,7 +428,7 @@ export function createShapes(host, meshes, buffers){
                 + 'FLOAT OuterRadius, UINT Sides, UINT Rings, LPD3DXMESH *ppMesh, '
                 + 'LPD3DXBUFFER *ppAdjacency)',
             entry(28, ([i, o, sides, rings])=>{
-                const [inner, outer] = [i, o].map(floatOf);
+                const [inner, outer] = [i, o].map(bitsFloat);
                 return inner >= 0 && outer >= 0 && sides >= 3 && rings >= 3
                     ? torus(inner, outer, sides, rings) : null;
             }, ([, , sides, rings])=>sides * rings, { floats: { 1: 'f32', 2: 'f32' } })),
@@ -434,7 +440,7 @@ export function createShapes(host, meshes, buffers){
             'HRESULT D3DXCreatePolygon(LPDIRECT3DDEVICE9 pDevice, '
                 + 'FLOAT Length, UINT Sides, LPD3DXMESH *ppMesh, LPD3DXBUFFER *ppAdjacency)',
             entry(20, ([l, sides])=>{
-                const length = floatOf(l);
+                const length = bitsFloat(l);
                 return length >= 0 && sides >= 3 ? polygon(length, sides) : null;
             }, ([, sides])=>sides, { floats: { 1: 'f32' } })),
     };

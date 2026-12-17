@@ -36,7 +36,7 @@ import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { listResources } from '../../loader/internal/resources.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
-import { NO_ROOM, withFile } from './vfs.js';
+import { ERROR_DISK_FULL, NO_ROOM, fileRange, replaceAndClose, withFile } from './vfs.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_ACCESS_DENIED = 5;
@@ -100,16 +100,21 @@ const MUI = Object.freeze({ signature: 0, size: 4, fileType: 16, serviceChecksum
  *     size: number, own: boolean }} HeldResource
  */
 
+/** @typedef {Resource | HeldResource} ResourceInput */
+
+/** @param {ResourceInput} item */
+const payloadSize = item=>('data' in item ? item.data.length : item.size);
+
 /** @typedef {{ read?: boolean, write?: boolean, truncate?: boolean }} UpdateMode */
 
 /**
- * The volume as an update uses it, named here: files.js builds this module, so a
- * type taken from it would close an import cycle.
+ * This local interface avoids an import cycle with files.js.
  * @typedef {Object} UpdateVolume
  * @property {(path: string) => { isDirectory: boolean, size: number } | null} stat
  * @property {(path: string, mode: UpdateMode) => any} open
  * @property {import('./vfs.js').ReadsInto['readInto']} readInto
  * @property {(node: any, offset: number, bytes: Uint8Array) => number} write
+ * @property {(node: any, size: number) => void} truncate
  * @property {(node: any) => void} close
  */
 
@@ -166,12 +171,13 @@ const distinct = keys=>keys
  * the section starts at -- which a data entry names its data by: its length,
  * and what writes it into zeroed bytes of that length.
  *
- * @param {Resource[]} resources @param {number} base
+ * @param {ResourceInput[]} resources @param {number} base
+ * @param {import('../common/guest.js').Guest} [guest]
  * @returns {{ length: number, write: (bytes: Uint8Array) => void }}
  */
-function resourceSection(resources, base){
+function resourceSection(resources, base, guest){
     const types = distinct(resources.map(resource=>resource.type));
-    /** @type {{ type: ResourceKey, names: { name: ResourceKey, items: Resource[] }[] }[]} */
+    /** @type {{ type: ResourceKey, names: { name: ResourceKey, items: ResourceInput[] }[] }[]} */
     const tree = types.map(type=>{
         const ofType = resources.filter(resource=>sameKey(resource.type, type));
         return {
@@ -214,7 +220,7 @@ function resourceSection(resources, base){
     const dataAt = tree.map(entry=>entry.names.map(name=>name.items.map(item=>{
         cursor = align(cursor, 8);
         const at = cursor;
-        cursor += item.data.length;
+        cursor += payloadSize(item);
         return at;
     })));
 
@@ -246,8 +252,22 @@ function resourceSection(resources, base){
                     const leaf = dataEntries[t][n][l];
                     entryAt(nameDirectories[t][n] + 16 + l * 8, item.language, leaf);
                     view.setUint32(leaf, base + dataAt[t][n][l], true);
-                    view.setUint32(leaf + 4, item.data.length, true);
-                    bytes.set(item.data, dataAt[t][n][l]);
+                    view.setUint32(leaf + 4, payloadSize(item), true);
+                    const offset = dataAt[t][n][l];
+                    if ('data' in item)
+                    {
+                        bytes.set(item.data, offset);
+                    }
+                    else if (guest)
+                    {
+                        // Fold the held guest payload straight into its final section.
+                        guest.snapshot(item.address, item.size,
+                            bytes.subarray(offset, offset + item.size));
+                    }
+                    else
+                    {
+                        throw new TypeError('Missing guest for a held resource');
+                    }
                 });
             });
         });
@@ -307,11 +327,14 @@ export function peChecksum(file, field){
  * `allocate` gives (null for no room), or an error code when the image has
  * no room for a section or `allocate` none for the file.
  *
- * @param {Uint8Array} file @param {Resource[]} resources
+ * @param {Uint8Array} file @param {ResourceInput[]} resources
  * @param {(length: number) => Uint8Array | null} [allocate]
+ * @param {import('../common/guest.js').Guest} [guest]
  * @returns {Uint8Array | number}
  */
-export function rewriteResources(file, resources, allocate = length=>new Uint8Array(length)){
+export function rewriteResources(file, resources, allocate = length=>new Uint8Array(length),
+    guest)
+{
     /** @param {number} length */
     const zeroed = length=>allocate(length)?.fill(0) ?? null;
     const image = parsePe(file);
@@ -382,7 +405,7 @@ export function rewriteResources(file, resources, allocate = length=>new Uint8Ar
         // Bytes of its own, after everything that has some.
         resource.raw = align(rawEnd, fileAlign);
     }
-    const body = resourceSection(resources, resource.va);
+    const body = resourceSection(resources, resource.va, guest);
     const oldVirtual = align(Math.max(resource.vsize, resource.rawSize), sectionAlign);
     const rawSize = Math.max(resource.rawSize, align(body.length, fileAlign));
     const virtualSize = Math.max(resource.vsize, body.length);
@@ -625,7 +648,14 @@ export function createResourceUpdates(host){
                 {
                     return fail(ERROR_NOT_ENOUGH_MEMORY);
                 }
-                guest.copy(address, wholeAddress(data), size >>> 0);
+                try
+                {
+                    guest.copy(address, wholeAddress(data), size >>> 0, true);
+                }
+                catch (e){
+                    host.heap.free(address);
+                    throw e;
+                }
                 kept.push({ ...wanted, address, size: size >>> 0, own: true });
             }
             for (const resource of state.resources)
@@ -669,46 +699,39 @@ export function createResourceUpdates(host){
             }
             /** @param {Uint8Array} file */
             const write = file=>{
-                /** @type {Resource[]} */
-                const resources = state.resources.map((/** @type {HeldResource} */ held)=>({
-                    type: held.type, name: held.name, language: held.language,
-                    data: guest.view(held.address, held.size) }));
-                // The new file in a block of the heap, let go once written.
-                let out = 0;
-                /** @type {Uint8Array | number} */
-                let rewritten;
+                /** @type {{ range?: import('./vfs.js').FileRange | null }} */
+                const out = {};
                 try
                 {
-                    rewritten = rewriteResources(file, resources, length=>{
-                        out = host.heap.allocate(length);
-                        return out === 0 ? null : guest.view(out, length);
-                    });
-                }
-                catch (e){
-                    void e;
-                    rewritten = ERROR_BAD_EXE_FORMAT;
-                }
-                try
-                {
+                    let rewritten;
+                    try
+                    {
+                        rewritten = rewriteResources(file, state.resources, length=>{
+                            out.range = fileRange(host, length);
+                            return out.range?.bytes ?? null;
+                        }, guest);
+                    }
+                    catch (e){
+                        void e;
+                        return fail(ERROR_BAD_EXE_FORMAT);
+                    }
                     if (typeof rewritten === 'number')
                     {
                         return fail(rewritten);
                     }
-                    const node = host.files.open(state.path, { write: true, truncate: true });
+                    // Preserve the original image until the volume accepts its replacement.
+                    const files = host.files;
+                    const node = files.open(state.path, { write: true });
                     if (!node)
                     {
                         return fail(ERROR_ACCESS_DENIED);
                     }
-                    host.files.write(node, 0, rewritten);
-                    host.files.close(node);
-                    return 1;
+                    return replaceAndClose(files, node, rewritten, file.length)
+                        ? 1 : fail(ERROR_DISK_FULL);
                 }
                 finally
                 {
-                    if (out !== 0)
-                    {
-                        host.heap.free(out);
-                    }
+                    out.range?.dispose();
                 }
             };
             // Read again rather than kept from Begin: the file is the

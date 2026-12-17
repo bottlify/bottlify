@@ -10,7 +10,10 @@ import { createTextureTools, formatCandidates, shaderProfile, textureRequirement
     from './texture-tools.js';
 import { deviceRig } from './device.fixture.js';
 import { D3DX_DEFAULT } from './texture.js';
-import { FMT } from './pixels.js';
+import { FMT, decodeTexels, layoutOf } from './pixels.js';
+import { readLevel, textureWork } from './texture-work.js';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
+import { NoRoom } from '@bottlify/cellar';
 import { argBytesOf } from '../../../system/signature.js';
 
 const D3DERR_INVALIDCALL = 0x8876086c;
@@ -142,6 +145,33 @@ test('D3DXFillTexture asks the function for each texel\'s colour at its centre',
     assert.equal(level0.locked, false, 'unlocked again');
 });
 
+test('D3DXFillTexture keeps row padding and packs the requested channels only', async()=>{
+    const r = deviceRig();
+    const tools = /** @type {any} */ (createTextureTools(r.host));
+    const fill = r.guestFunction(([out, coord])=>{
+        const [u, v] = r.floats(coord, 2);
+        r.putFloats(out, [u, v, -1, 2]);
+        return 0;
+    });
+    for (const [format, rows] of /** @type {const} */ ([
+        [111, [[0, 52, 0, 58], [0, 52, 0, 58]]],
+        [112, [[0, 52, 0, 52, 0, 58, 0, 52], [0, 52, 0, 58, 0, 58, 0, 58]]],
+        [FMT.A8R8G8B8, [[0, 64, 64, 255, 0, 64, 191, 255],
+            [0, 191, 64, 255, 0, 191, 191, 255]]],
+    ]))
+    {
+        const texture = r.texture(2, 2, 1, 0, format, 1);
+        const level = r.objects.get(r.objects.get(texture).surfaces[0]);
+        level.pitch += 4;
+        level.data = r.heap.allocate(level.pitch * 2);
+        const image = r.memory.subarray(level.data, level.data + level.pitch * 2);
+        image.fill(0xcc);
+        assert.equal(await r.call(tools.D3DXFillTexture, [texture, fill, 0]), 0);
+        const pad = [0xcc, 0xcc, 0xcc, 0xcc];
+        assert.deepEqual([...image], [...rows[0], ...pad, ...rows[1], ...pad]);
+    }
+});
+
 test('D3DXFillTexture writes float formats from the floats, halves as the library rounds',
     async()=>{
         const r = deviceRig();
@@ -265,9 +295,16 @@ test('D3DXFillVolumeTexture asks the function for each texel of each slice', asy
     assert.equal(asked.length, 8);
     assert.deepEqual(asked[7], [0.75, 0.75, 0.75, 0.5, 0.5, 0.5]);
     const level = r.objects.get(volume).levels[0];
-    // B, G, R, A of the last texel: (1, 1, 1), u v w 0.75.
-    assert.deepEqual([...r.memory.subarray(level.data + level.slicePitch + 12,
-        level.data + level.slicePitch + 16)], [191, 191, 191, 255]);
+    // A later fill of the working plane must not alias an earlier slice.
+    for (const z of [0, 1])
+    {
+        const at = level.data + z * level.slicePitch;
+        const blue = z === 0 ? 64 : 191;
+        assert.deepEqual([...r.memory.subarray(at, at + 16)], [
+            blue, 64, 64, 255, blue, 64, 191, 255,
+            blue, 191, 64, 255, blue, 191, 191, 255,
+        ]);
+    }
     assert.equal(level.locked, false, 'unlocked again');
 });
 
@@ -379,4 +416,73 @@ test('a 64-bit process: the texture comes out as a quadword pointer, made and fi
     assert.deepEqual([...r.memory.subarray(level0.data + 20, level0.data + 24)],
         [128, 191, 96, 255], 'the texel at (1, 1), where the lock said its bits are');
     assert.equal(level0.locked, false);
+});
+
+test('fragmented and pitched levels decode into a single run plane', async()=>{
+    const r = deviceRig();
+    const run = await trackedRun();
+    const guest = r.host.guest;
+    Object.assign(guest, { run });
+    guest.snapshot = ()=>assert.fail('staged a source before decoding');
+    guest.foldBytes = (at, length, take, seed)=>{
+        for (let i = 0; i < length; i++)
+        {
+            seed = take(seed, i, r.memory.subarray(at + i, at + i + 1));
+        }
+        return seed;
+    };
+    const width = 7;
+    const height = 5;
+    for (const format of [FMT.R5G6B5, FMT.R8G8B8, FMT.DXT1, FMT.DXT5])
+    {
+        const { rowBytes, rows } = layoutOf(format, width, height);
+        const packed = Uint8Array.from({ length: rowBytes * rows }, (_, i)=>i * 13 + 3);
+        for (const pitch of [rowBytes, rowBytes + 5])
+        {
+            const at = r.heap.allocate(pitch * rows);
+            for (let row = 0; row < rows; row++)
+            {
+                r.memory.set(packed.subarray(row * rowBytes, (row + 1) * rowBytes),
+                    at + row * pitch);
+            }
+            assert.equal(await textureWork(guest, async work=>{
+                const level = readLevel(guest, work, at, pitch, { width, height, format });
+                assert.equal(level.buffer, run.memory.buffer);
+                assert.equal(run.count(), 1);
+                assert.deepEqual(level, decodeTexels(format, packed, width, height));
+                return 0;
+            }), 0);
+            assert.equal(run.count(), 0);
+        }
+    }
+    run.close();
+});
+
+test('filter unlocks and releases its plane on refusal or a failed destination write', async()=>{
+    const r = deviceRig();
+    const run = await trackedRun();
+    const guest = r.host.guest;
+    const tools = /** @type {any} */ (createTextureTools(r.host));
+    const texture = r.texture(4, 2, 0, 0, FMT.A8R8G8B8, 1);
+    const [top, next] = r.objects.get(texture).surfaces;
+    const filter = ()=>r.call(tools.D3DXFilterTexture, [texture, 0, 0, D3DX_DEFAULT]);
+    Object.assign(guest, { run: { ...run, place: ()=>{
+        throw new NoRoom('surface', 32, 'not-ready');
+    } } });
+    assert.equal(await filter(), 0x8007000e);
+    assert.equal(r.objects.get(top).locked, false);
+    Object.assign(guest, { run });
+    const set = guest.setBytes;
+    guest.setBytes = (at, bytes)=>{
+        if (at === r.objects.get(next).data)
+        {
+            assert.equal(bytes.buffer, run.memory.buffer);
+            assert.equal(run.count(), 1);
+            throw new Error('forced write failure');
+        }
+        set(at, bytes);
+    };
+    await assert.rejects(filter(), /forced write failure/);
+    assert.equal(r.objects.get(next).locked, false);
+    run.close();
 });

@@ -14,6 +14,7 @@
  * otherwise (roots.js). Its time is the machine's clock.
  */
 
+import { guestBytesEqual } from '../../../system/port.js';
 import { createCatalogFunctions } from './catalog.js';
 import { DerError } from '../crypto/der.js';
 import { parseCertificate } from '../crypto/x509.js';
@@ -205,7 +206,7 @@ export function createWintrustFunctions(host){
                 release();
                 return null;
             }
-            guest.setBytes(scratch, new Uint8Array(CHAIN_PARA_SIZE));
+            guest.fill(scratch, 0, CHAIN_PARA_SIZE);
             guest.set32(scratch, CHAIN_PARA_SIZE);
             guest.setPtr(out, 0);
             // A FILETIME: 100 ns since 1601.
@@ -304,8 +305,7 @@ export function createWintrustFunctions(host){
             guest.set32(data + WTD.STATE_DATA, 0);
             return TRUST.OK;
         }
-        const guid = guest.view(action, 16);
-        if (!guid.every((byte, i)=>byte === WINTRUST_ACTION_GENERIC_VERIFY_V2[i]))
+        if (!guestBytesEqual(guest.foldBytes, action, WINTRUST_ACTION_GENERIC_VERIFY_V2))
         {
             host.divergence?.('WinVerifyTrust',
                 'an action other than WINTRUST_ACTION_GENERIC_VERIFY_V2');

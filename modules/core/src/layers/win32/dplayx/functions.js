@@ -21,6 +21,7 @@
  * the import table of a program built against the DirectX SDK.
  */
 
+import { GUID_NULL } from '../../../system/guid.js';
 import { createComObject } from '../ole32/objects.js';
 import { sessionDefinition } from './session.js';
 import { signed } from '../../../system/signature.js';
@@ -216,7 +217,7 @@ export function createDplayFunctions(host){
                 {
                     return DPERR_INVALIDPARAMS;
                 }
-                if (host.guest.view(guid, 16).some(byte=>byte !== 0))
+                if (host.guest.guid(guid) !== GUID_NULL)
                 {
                     return DPERR_UNAVAILABLE;
                 }

@@ -185,6 +185,7 @@ test('a handle closed by CloseHandle drops its watch at the next change', async(
     const handle = fns.FindFirstChangeNotificationA.handler(
         [ansi(0x100, 'C:\\Saves'), 0, FILE_NOTIFY_CHANGE_FILE_NAME]);
     const event = kernel.handles.resolve(handle);
+    assert.equal(event.runOwned, true, 'the directory watch owns the signal');
     kernel.handles.close(handle);
     write('C:\\Saves\\late.sav', [1]);
     assert.equal(event.signalled, false, 'nobody holds it, so nobody is told');

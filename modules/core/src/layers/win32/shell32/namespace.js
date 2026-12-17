@@ -21,7 +21,7 @@
 
 import { IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { createAdapter } from '../oleaut32/objects.js';
-import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
 
 export const IID_ISHELLFOLDER = '{000214E6-0000-0000-C000-000000000046}';
@@ -115,9 +115,7 @@ export function itemsOf(guest, list){
         {
             break;
         }
-        const data = guest.view(at + 2, item - 2);
-        const end = data.indexOf(0);
-        texts.push(decodeAnsi(data.subarray(0, end < 0 ? data.length : end)));
+        texts.push(guest.text(at + 2, false, item - 2));
         at += item;
     }
     return texts;

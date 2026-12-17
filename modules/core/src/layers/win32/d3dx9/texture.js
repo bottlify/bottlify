@@ -6,14 +6,22 @@
 
 import { DEVICE, LOCKED_RECT_BYTES, POINTER_BYTES, SURFACE, TEXTURE, UNKNOWN_RELEASE,
     createDeviceCalls } from './device.js';
-import { ImageError, bitmapFile, readImage } from './images.js';
+import { ImageError, readBmp, readDds, readImage } from './images.js';
 import {
     FMT, decodeTexels, encodeTexels, halve, isCompressed, isCopyable, isSupported, keptAsIs,
     layoutOf, resample,
 } from './pixels.js';
+import { ImageBytes, encodedImage } from '../../media/internal/encoded-image.js';
+import { guestFields } from '../../../system/port.js';
+import { roomDenied } from '../../../system/byte-range.js';
+import { imageInput, imageWork } from '../common/image-work.js';
 import { wholeAddress } from '../common/pointers.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
-import { createImageCache, decodedFrom, plainDecoded } from './image-cache.js';
+import { readLevel, textureWork, writeRows } from './texture-work.js';
+import {
+    createImageCache, decodedFrom, inFile, plainDecoded, INFO_WORDS,
+    D3DRTYPE_TEXTURE, D3DRTYPE_CUBETEXTURE, D3DRTYPE_VOLUMETEXTURE,
+} from './image-cache.js';
 
 /**
  * D3DX's texture loaders: an image file made into a texture, a cube texture
@@ -54,9 +62,6 @@ const D3DPOOL_DEFAULT = 0;
 const D3DPOOL_MANAGED = 1;
 const D3DPOOL_SYSTEMMEM = 2;
 const D3DUSAGE_DYNAMIC = 0x200;
-const D3DRTYPE_TEXTURE = 3;
-const D3DRTYPE_CUBETEXTURE = 5;
-const D3DRTYPE_VOLUMETEXTURE = 4;
 const RT_BITMAP = 2;
 const RT_RCDATA = 10;
 
@@ -72,8 +77,7 @@ const RT_RCDATA = 10;
  *     Promise<number | typeof NO_ROOM | null>} [withHeldFile]
  *     `use` on a file read into the program's heap for the FromFile loaders, held
  *     until `use` is done (`vfs.js` withHeldFile); null when there is no such file.
- * @property {(module: number, name: string | number, type: number) =>
- *     Promise<Uint8Array | null> | Uint8Array | null} [resource]
+ * @property {import('../common/image-work.js').ResourceReader} [resource]
  *     A module's resource, for the FromResource loaders.
  * @property {import('../../cache/module.js').CacheSpace} images
  *     Where the loaders keep the images they decoded: the run's cache, for every
@@ -87,8 +91,10 @@ const RT_RCDATA = 10;
  * as long as what `use` answers takes - a file read into the program's heap
  * is let go of after.
  *
- * @typedef {(use: (bytes: Uint8Array | null | Promise<Uint8Array | null>) => Promise<number>)
- *     => Promise<number>} Found
+ * @typedef {import('../common/image-work.js').Work} Work
+ * @typedef {Uint8Array | import('../common/image-work.js').ResourceRange} FileBytes
+ * @typedef {FileBytes | { dib: FileBytes } | null} Source
+ * @typedef {(use: (bytes: Source) => Promise<number>) => Promise<number>} Found
  */
 
 /**
@@ -190,9 +196,7 @@ export function createTextureLoader(host){
      */
     const sources = {
         /** @param {number} data @param {number} size */
-        // A copy: a create decodes after its first wait (the run's cache is asked first).
-        memory: (data, size)=>((data >>> 0) === 0 || (size >>> 0) === 0 ? null
-            : guest.snapshot(data, size >>> 0)),
+        memory: (data, size)=>({ address: data, size: size >>> 0 }),
         /**
          * @param {string} api @param {number} at @param {boolean} wide
          * @param {(bytes: Uint8Array | null) => Promise<number>} use
@@ -221,52 +225,52 @@ export function createTextureLoader(host){
         },
         /**
          * @param {string} api @param {number} module @param {number} name @param {boolean} wide
-         * @returns {Promise<Uint8Array | null>}
+         * @param {(bytes: Source) => Promise<number>} use
+         * @returns {Promise<number>}
          */
-        resource: async(api, module, name, wide)=>{
-            const key = (name >>> 0) < 0x10000 ? name >>> 0 : nameAt(name, wide);
+        resource: async(api, module, name, wide, use)=>{
+            const resource = wholeAddress(name);
+            const key = resource < 0x10000 ? resource : nameAt(resource, wide);
             if (!host.resource)
             {
                 host.divergence?.(api, `no resource reader is given to this layer: ${key}`);
-                return null;
+                return use(null);
             }
-            const data = await host.resource(module >>> 0, key, RT_RCDATA);
-            if (data)
+            const data = host.resource(wholeAddress(module), key, RT_RCDATA);
+            const file = data && 'then' in data ? await data : data;
+            if (file)
             {
-                return data;
+                return use(file);
             }
-            const dib = await host.resource(module >>> 0, key, RT_BITMAP);
-            if (!dib)
-            {
-                return null;
-            }
-            try
-            {
-                return bitmapFile(dib);
-            }
-            catch (e){
-                if (!(e instanceof ImageError))
-                {
-                    throw e;
-                }
-                host.divergence?.(api, `answered D3DXERR_INVALIDDATA: ${e.message}`);
-                return null;
-            }
+            const bitmap = host.resource(wholeAddress(module), key, RT_BITMAP);
+            const dib = bitmap && 'then' in bitmap ? await bitmap : bitmap;
+            return use(dib && { dib });
         },
     };
 
     /**
      * The file read, or the answer a loader gives for one it cannot read.
      *
-     * @param {string} api @param {Uint8Array} bytes
+     * @param {string} api
+     * @param {Uint8Array | { header: import('../../../system/port.js').GuestFields,
+     *     length: number }} bytes
+     * @param {Work} work @param {number} [ddsSize] @param {boolean} [dib]
      * @returns {import('./images.js').Image | number}
      */
-    const read = (api, bytes)=>{
+    const read = (api, bytes, work, ddsSize, dib = false)=>{
         try
         {
-            return readImage(bytes);
+            if (!(bytes instanceof Uint8Array))
+            {
+                return readDds(bytes.header, bytes.length);
+            }
+            return dib ? readBmp(bytes, work, true) : readImage(bytes, work, ddsSize);
         }
         catch (e){
+            if (roomDenied(e))
+            {
+                return E_OUTOFMEMORY;
+            }
             if (!(e instanceof ImageError))
             {
                 throw e;
@@ -276,43 +280,97 @@ export function createTextureLoader(host){
         }
     };
 
-    /**
-     * The image a call names, read once its bytes are there.
-     *
-     * @param {string} api @param {Uint8Array | null | Promise<Uint8Array | null>} found
-     * @returns {Promise<import('./images.js').Image | number>}
-     */
-    const imageOf = async(api, found)=>{
-        const bytes = await found;
-        return bytes ? read(api, bytes) : D3DXERR_INVALIDDATA;
+    // Keep an immutable payload only where the input loan ends before
+    // the last device read. A cropped plane needs just its packed rows.
+    /** @param {Work} work @param {Uint8Array | number} source */
+    const storage = (work, source)=>{
+        try
+        {
+            return typeof source === 'number' ? work.allocate(source)
+                : encodedImage(source, undefined, work);
+        }
+        catch (e){
+            if (roomDenied(e))
+            {
+                return null;
+            }
+            throw e;
+        }
     };
 
     /**
-     * The image a loader makes a texture or a surface of: a volume, which
-     * only D3DXGetImageInfo describes, is refused.
-     *
-     * @param {string} api @param {Uint8Array | null | Promise<Uint8Array | null>} found
-     * @returns {Promise<import('./images.js').Image | number>}
+     * @param {Work} work @param {string} api @param {Source} found
+     * @param {boolean} describeSource
      */
-    const flatImageOf = async(api, found)=>{
-        const image = await imageOf(api, found);
-        if (typeof image !== 'number' && image.depth)
+    const flatImageOf = async(work, api, found, describeSource)=>{
+        if (!found)
+        {
+            return D3DXERR_INVALIDDATA;
+        }
+        const fileAt = 'dib' in found ? found.dib : found;
+        const input = fileAt instanceof Uint8Array ? { bytes: fileAt, borrowed: false }
+            : imageInput(guest, fileAt.address, fileAt.size, work);
+        if (!input)
+        {
+            return E_OUTOFMEMORY;
+        }
+        const { bytes: file, borrowed } = input;
+        const image = read(api, file, work, undefined, 'dib' in found);
+        if (typeof image === 'number')
+        {
+            return image;
+        }
+        if (image.depth)
         {
             host.divergence?.(api, 'answered D3DXERR_INVALIDDATA: a volume: not a 2D texture');
             return D3DXERR_INVALIDDATA;
         }
-        return image;
+        const first = image.levels[0];
+        if (borrowed && inFile(file, first.data))
+        {
+            const bytes = storage(work, first.data);
+            if (!bytes)
+            {
+                return E_OUTOFMEMORY;
+            }
+            first.data = bytes;
+        }
+        // Keep only the selected level, but describe the complete source before
+        // releasing the other faces and mip levels.
+        return { first, width: image.width, height: image.height,
+            info: describeSource ? infoOf(image) : null };
     };
 
     /**
      * D3DXGetImageInfoFromFile's family: the description of an image wherever
      * it is.
      *
-     * @param {string} api @param {Uint8Array | null | Promise<Uint8Array | null>} found
-     * @param {number} info
-     * @returns {Promise<number>}
+     * @param {string} api @param {Source} found @param {number} info
+     * @returns {number}
      */
-    const describe = async(api, found, info)=>described(await imageOf(api, found), info);
+    const describe = (api, found, info)=>{
+        if (!found)
+        {
+            return D3DXERR_INVALIDDATA;
+        }
+        const file = 'dib' in found ? found.dib : found;
+        return imageWork(guest.run, work=>{
+            const dib = 'dib' in found;
+            if (file instanceof Uint8Array)
+            {
+                return described(read(api, file, work, file.length, dib), info);
+            }
+            const { address, size: length } = file;
+            if (!dib && length >= 128 && guest.u32(address) === 0x20534444)
+            {
+                const header = guestFields(guest, address, 128);
+                return described(read(api, { header, length }, work), info);
+            }
+            const input = imageInput(guest, address, length, work);
+            return input ? described(read(api, input.bytes, work, length, dib), info)
+                : E_OUTOFMEMORY;
+        });
+    };
 
     /**
      * @param {import('./images.js').Image | number} image @param {number} info
@@ -323,7 +381,7 @@ export function createTextureLoader(host){
         {
             return image;
         }
-        if ((info >>> 0) !== 0)
+        if (wholeAddress(info) !== 0)
         {
             writeInfo(info, image);
         }
@@ -332,68 +390,99 @@ export function createTextureLoader(host){
 
     /** @param {number[]} args */
     const imageInfo = ([data, size, info])=>{
-        const bytes = sources.memory(data, size);
-        return bytes ? described(read('D3DXGetImageInfoFromFileInMemory', bytes), info)
-            : D3DERR_INVALIDCALL;
+        if (!wholeAddress(data) || !(size >>> 0))
+        {
+            return D3DERR_INVALIDCALL;
+        }
+        return describe('D3DXGetImageInfoFromFileInMemory', sources.memory(data, size), info);
     };
 
     /**
      * The levels a create writes into the texture it makes: read in place
      * where the run's cache keeps the decode of the same file asked the same
-     * way, else decoded from the file by `plan` (and kept, where it decoded
-     * anything). A level the cache let go of between the find and its read
-     * is decoded again from the file, the whole of it once.
+     * way, else decoded from the file by `plan`. A cache hit remains on
+     * loan through the last device call, so no backup of the file is needed.
      *
-     * @param {string} api @param {Uint8Array | null | Promise<Uint8Array | null>} found
-     * @param {string} asked  every argument the decode depends on
+     * @param {string} api @param {Source} found @param {Work} work
+     * @param {number} kind  the requested resource type
      * @param {(image: import('./images.js').Image) => import('./image-cache.js').Plain | number}
      *     plan  the image's texture, or the answer refusing it
-     * @returns {Promise<import('./image-cache.js').Decoded | number>}
+     * @param {number} device @param {TextureAsk} ask @param {any} thread
+     * @returns {Promise<number>}
      */
-    const decodedOf = async(api, found, asked, plan)=>{
-        const file = await found;
-        if (!file)
+    const loadImage = async(work, api, found, device, ask, thread, kind, plan)=>{
+        if (!found)
         {
             return D3DXERR_INVALIDDATA;
         }
-        /** @returns {import('./image-cache.js').Plain | number} */
-        const planned = ()=>{
-            const image = read(api, file);
-            return typeof image === 'number' ? image : plan(image);
+        const dib = 'dib' in found;
+        const data = dib ? found.dib : found;
+        const source = data instanceof Uint8Array ? data : {
+            address: data.address, length: data.size, fold: guest.foldBytes,
         };
-        const kept = images.find(asked, file);
+        /** @param {import('./image-cache.js').Decoded} decoded */
+        const send = async decoded=>{
+            // Finish reading the caller's window before touching any guest output.
+            await null;
+            if (ask.info !== 0)
+            {
+                if (decoded.info instanceof DataView)
+                {
+                    for (let i = 0; i < INFO_WORDS * 4; i += 4)
+                    {
+                        guest.set32(ask.info + i, decoded.info.getUint32(i, true));
+                    }
+                }
+                else
+                {
+                    guest.set32s(ask.info, decoded.info);
+                }
+            }
+            return upload(device, decoded, {
+                usage: ask.usage, pool: ask.pool, out: ask.out, thread,
+            });
+        };
+        const kept = images.use(kind, ask, source, send, dib);
         if (kept)
         {
-            /** @type {import('./image-cache.js').Decoded | null} */
-            let again = null;
-            return { ...kept, read: (face, level, write)=>{
-                if (again === null && kept.read(face, level, write))
-                {
-                    return true;
-                }
-                if (again === null)
-                {
-                    const plain = planned();
-                    // The same bytes, decoded once already the same way.
-                    if (typeof plain === 'number')
-                    {
-                        throw new Error(`${api}: a file decoded before failed to decode again`);
-                    }
-                    again = plainDecoded(plain);
-                }
-                return again.read(face, level, write);
-            } };
+            return kept;
         }
-        const plain = planned();
+        const input = source instanceof Uint8Array ? { bytes: source, borrowed: false }
+            : imageInput(guest, source.address, source.length, work);
+        if (!input)
+        {
+            return E_OUTOFMEMORY;
+        }
+        const { bytes: file, borrowed } = input;
+        const image = read(api, file, work, undefined, dib);
+        const plain = typeof image === 'number' ? image : plan(image);
         if (typeof plain === 'number')
         {
             return plain;
         }
         if (decodedFrom(plain, file))
         {
-            images.keep(asked, file, plain);
+            images.keep(kind, ask, file, plain, dib);
         }
-        return plainDecoded(plain);
+        if (borrowed)
+        {
+            for (const levels of plain.faces)
+            {
+                for (let i = 0; i < levels.length; i++)
+                {
+                    if (inFile(file, levels[i]))
+                    {
+                        const held = storage(work, levels[i]);
+                        if (!held)
+                        {
+                            return E_OUTOFMEMORY;
+                        }
+                        levels[i] = held;
+                    }
+                }
+            }
+        }
+        return send(plainDecoded(plain));
     };
 
     /**
@@ -402,34 +491,23 @@ export function createTextureLoader(host){
      * written.
      *
      * @param {string} api @param {number} device
-     * @param {Uint8Array | null | Promise<Uint8Array | null>} found
+     * @param {Source} found @param {Work} work
      * @param {TextureAsk} ask @param {boolean} cube @param {any} thread
      * @returns {Promise<number>}
      */
-    const build = async(api, device, found, ask, cube, thread)=>{
-        const decoded = await decodedOf(api, found, [cube ? 'cube' : 'texture', ask.width,
-            ask.height, ask.mips, ask.format, ask.colorKey].join(':'),
-        image=>textureOf(api, image, ask, cube));
-        if (typeof decoded === 'number')
-        {
-            return decoded;
-        }
-        if (ask.info !== 0)
-        {
-            guest.set32s(ask.info, decoded.info);
-        }
-        return upload(device, decoded, { usage: ask.usage, pool: ask.pool, out: ask.out, thread });
-    };
+    const build = (work, api, device, found, ask, cube, thread)=>loadImage(work, api, found,
+        device, ask, thread, cube ? D3DRTYPE_CUBETEXTURE : D3DRTYPE_TEXTURE,
+        image=>textureOf(work, api, image, ask, cube));
 
     /**
      * The texture (or cube texture) of what was asked an image makes, its
      * levels in the texture's format, or the answer refusing it.
      *
-     * @param {string} api @param {import('./images.js').Image} image
+     * @param {Work} work @param {string} api @param {import('./images.js').Image} image
      * @param {TextureAsk} ask @param {boolean} cube
      * @returns {import('./image-cache.js').Plain | number}
      */
-    const textureOf = (api, image, ask, cube)=>{
+    const textureOf = (work, api, image, ask, cube)=>{
         if (image.depth)
         {
             host.divergence?.(api, 'answered D3DXERR_INVALIDDATA: a volume: not a 2D texture');
@@ -456,7 +534,7 @@ export function createTextureLoader(host){
         const count = mips === 0 || mips === D3DX_DEFAULT ? full
             : mips === D3DX_FROM_FILE ? Math.min(full, image.mipLevels) : Math.min(full, mips);
         const faces = (image.faces ?? [image.levels]).map(levels=>
-            levelsOf(levels, w, h, count, target, ask.colorKey));
+            levelsOf(work, levels, w, h, count, target, ask.colorKey));
         return { info: infoOf(image), w, h, depth: 0, count, target, cube, faces };
     };
 
@@ -466,33 +544,22 @@ export function createTextureLoader(host){
      * levels the file lacks; this keeps the file's, and says so.
      *
      * @param {string} api @param {number} device
-     * @param {Uint8Array | null | Promise<Uint8Array | null>} found
+     * @param {Source} found @param {Work} work
      * @param {TextureAsk & { depth: number }} ask @param {any} thread
      * @returns {Promise<number>}
      */
-    const buildVolume = async(api, device, found, ask, thread)=>{
-        const decoded = await decodedOf(api, found, ['volume', ask.width, ask.height, ask.depth,
-            ask.mips, ask.format].join(':'), image=>volumeOf(api, image, ask));
-        if (typeof decoded === 'number')
-        {
-            return decoded;
-        }
-        if (ask.info !== 0)
-        {
-            guest.set32s(ask.info, decoded.info);
-        }
-        return upload(device, decoded, { usage: ask.usage, pool: ask.pool, out: ask.out, thread });
-    };
+    const buildVolume = (work, api, device, found, ask, thread)=>loadImage(work, api, found,
+        device, ask, thread, D3DRTYPE_VOLUMETEXTURE, image=>volumeOf(work, api, image, ask));
 
     /**
      * The volume texture an image makes: its levels, each its slices packed,
      * in the format asked; or the answer refusing it.
      *
-     * @param {string} api @param {import('./images.js').Image} image
+     * @param {Work} work @param {string} api @param {import('./images.js').Image} image
      * @param {TextureAsk & { depth: number }} ask
      * @returns {import('./image-cache.js').Plain | number}
      */
-    const volumeOf = (api, image, ask)=>{
+    const volumeOf = (work, api, image, ask)=>{
         if (!image.depth || !image.volume)
         {
             host.divergence?.(api, `answered D3DXERR_INVALIDDATA: ${image.depth
@@ -512,26 +579,35 @@ export function createTextureLoader(host){
         const held = image.volume.length;
         const count = ask.mips === 0 || ask.mips >= D3DX_FROM_FILE ? held
             : Math.min(held, ask.mips);
+        if (!isSupported(target))
+        {
+            return D3DERR_INVALIDCALL;
+        }
         const faces = [image.volume.slice(0, count).map(slices=>{
-            const converted = slices.map(slice=>(target === slice.format ? slice.data
-                : encodeTexels(target, decodeTexels(slice.format, slice.data, slice.width,
-                    slice.height), slice.width, slice.height)));
-            // A level the file holds in the format asked goes as it is, a view
-            // of the file's bytes, its slices one after another there.
-            const [first] = converted;
-            const length = converted.reduce((sum, d)=>sum + d.length, 0);
-            if (converted.every((d, z)=>d.buffer === first.buffer
-                && d.byteOffset === first.byteOffset + z * first.length))
+            const [{ width, height, format, data }] = slices;
+            // readDds keeps a volume's slices consecutive within each level.
+            if (format === target)
             {
-                return new Uint8Array(first.buffer, first.byteOffset, length);
+                return new Uint8Array(data.buffer, data.byteOffset, data.length * slices.length);
             }
-            const out = new Uint8Array(length);
-            let at = 0;
-            for (const d of converted)
+            const { rowBytes, rows } = layoutOf(target, width, height);
+            const size = rowBytes * rows;
+            const out = work.allocate(size * slices.length);
+            const mark = work.head;
+            const scratch = format !== FMT.A8R8G8B8 && target !== FMT.A8R8G8B8
+                ? work.allocate(width * height * 4) : null;
+            for (let z = 0; z < slices.length; z++)
             {
-                out.set(d, at);
-                at += d.length;
+                const into = out.subarray(z * size, (z + 1) * size);
+                const source = slices[z].data;
+                const bgra = format === FMT.A8R8G8B8 ? source
+                    : decodeTexels(format, source, width, height, undefined, scratch ?? into);
+                if (target !== FMT.A8R8G8B8)
+                {
+                    encodeTexels(target, bgra, width, height, into);
+                }
             }
+            work.rewind(mark);
             return out;
         })];
         return { info: infoOf(image), w: image.width, h: image.height, depth: image.depth, count,
@@ -557,7 +633,8 @@ export function createTextureLoader(host){
             return D3DERR_INVALIDCALL;
         }
         const thread = host.currentThread?.();
-        return found(bytes=>buildVolume(api, device, bytes, ask, thread));
+        return found(bytes=>textureWork(guest, work=>
+            buildVolume(work, api, device, bytes, ask, thread)));
     };
 
     /**
@@ -592,7 +669,8 @@ export function createTextureLoader(host){
             return D3DERR_INVALIDCALL;
         }
         const thread = host.currentThread?.();
-        return found(bytes=>build(api, device, bytes, ask, cube, thread));
+        return found(bytes=>textureWork(guest, work=>
+            build(work, api, device, bytes, ask, cube, thread)));
     };
 
     const fromMemory = loader('D3DXCreateTextureFromFileInMemoryEx', false,
@@ -602,12 +680,32 @@ export function createTextureLoader(host){
     /**
      * The bytes of each level in the texture's format.
      *
+     * @param {Work} work
      * @param {import('./images.js').Level[]} held  The file's levels, largest first.
      * @param {number} w @param {number} h
      * @param {number} count @param {number} target @param {number} colorKey
      * @returns {Uint8Array[]}
      */
-    const levelsOf = (held, w, h, count, target, colorKey)=>{
+    const levelsOf = (work, held, w, h, count, target, colorKey)=>{
+        const scratch = new ImageBytes(work.run);
+        try
+        {
+            return convertLevels(work, scratch, held, w, h, count, target, colorKey);
+        }
+        finally
+        {
+            scratch.release();
+        }
+    };
+
+    /**
+     * @param {Work} work @param {Work} scratch
+     * @param {import('./images.js').Level[]} held
+     * @param {number} w @param {number} h
+     * @param {number} count @param {number} target @param {number} colorKey
+     */
+    const convertLevels = (work, scratch, held, w, h, count, target, colorKey)=>{
+        const plane = target === FMT.A8R8G8B8 ? work : scratch;
         /** @type {Uint8Array[]} */
         const out = [];
         /** @type {Uint8Array | null} */
@@ -618,6 +716,10 @@ export function createTextureLoader(host){
             const lh = Math.max(1, h >> level);
             const own = held[level];
             const fits = own && own.width === lw && own.height === lh;
+            if (fits)
+            {
+                scratch.rewind(-1);
+            }
             if (fits && own.format === target && colorKey === 0)
             {
                 // A compressed or deep level already in the format asked for
@@ -630,29 +732,70 @@ export function createTextureLoader(host){
             let bgra;
             if (fits)
             {
-                bgra = keptAsIs(own.format) ? decodeTexels(own.format, own.data, lw, lh)
-                    : own.data.slice();
+                bgra = keptAsIs(own.format)
+                    ? decodeTexels(own.format, own.data, lw, lh, undefined, plane)
+                    : colorKey ? encodedImage(own.data, undefined, plane) : own.data;
             }
             else if (previous && level > 0)
             {
+                // Only an encoded mip's private decode may be reduced in place.
+                const reuse = plane === scratch && previous !== held[level - 1]?.data;
                 bgra = halve(previous, Math.max(1, w >> (level - 1)),
-                    Math.max(1, h >> (level - 1))).bgra;
+                    Math.max(1, h >> (level - 1)), reuse ? previous.subarray(0, lw * lh * 4)
+                        : plane).bgra;
             }
             else
             {
                 const top = held[0];
+                const into = plane.allocate(lw * lh * 4);
+                const mark = scratch.head;
                 const texels = keptAsIs(top.format)
-                    ? decodeTexels(top.format, top.data, top.width, top.height) : top.data;
-                bgra = resample(texels, top.width, top.height, lw, lh);
+                    ? decodeTexels(top.format, top.data, top.width, top.height, undefined, scratch)
+                    : top.data;
+                bgra = resample(texels, top.width, top.height, lw, lh, into);
+                scratch.rewind(mark);
             }
             if (colorKey !== 0)
             {
                 applyColorKey(bgra, colorKey);
             }
             previous = bgra;
-            out.push(encodeTexels(target, bgra, lw, lh));
+            out.push(target === FMT.A8R8G8B8 ? bgra : encodeTexels(target, bgra, lw, lh, work));
         }
         return out;
+    };
+
+    /**
+     * @param {GuestMethod} method @param {number | null} filled
+     * @param {number | null} placed @param {boolean} unwinding
+     */
+    const releaseTextures = async(method, filled, placed, unwinding)=>{
+        let failure;
+        for (const object of [filled, placed])
+        {
+            if (object === null)
+            {
+                continue;
+            }
+            try
+            {
+                await method(object, UNKNOWN_RELEASE, []);
+            }
+            catch (e){
+                if (unwinding || failure)
+                {
+                    host.divergence?.('D3DX', `Release after a failed upload also failed: ${e}`);
+                }
+                else
+                {
+                    failure = { error: e };
+                }
+            }
+        }
+        if (failure)
+        {
+            throw failure.error;
+        }
     };
 
     /**
@@ -695,12 +838,18 @@ export function createTextureLoader(host){
                 failed = answer;
                 return null;
             }
-            return guest.u32(scratch);
+            return guest.ptr(scratch);
         };
+        // Each successful create is ours until we publish its pointer.
+        /** @type {number | null} */
+        let filled = null;
+        /** @type {number | null} */
+        let placed = null;
+        let unwinding = false;
         try
         {
             const lockable = pool !== D3DPOOL_DEFAULT || (usage & D3DUSAGE_DYNAMIC) !== 0;
-            const filled = await create(lockable ? usage : 0,
+            filled = await create(lockable ? usage : 0,
                 lockable ? pool : D3DPOOL_SYSTEMMEM);
             if (filled === null)
             {
@@ -718,72 +867,96 @@ export function createTextureLoader(host){
                         locked, 0, 0]);
                     if (answer !== D3D_OK)
                     {
-                        await method(filled, UNKNOWN_RELEASE, []);
                         return answer;
                     }
-                    // A box's pointer follows two pitches, at the same place at both widths.
-                    const pitch = guest.u32(locked);
-                    const slicePitch = plan.depth ? guest.u32(locked + 4) : 0;
-                    const bits = plan.depth ? guest.u32(locked + 8) : lockedRect(locked).bits;
-                    const { rowBytes, rows } = layoutOf(plan.target, Math.max(1, plan.w >> level),
-                        Math.max(1, plan.h >> level));
-                    const slices = plan.depth ? Math.max(1, plan.depth >> level) : 1;
-                    // Written from where the decode is, in place.
-                    plan.read(face, level, bytes=>{
-                        for (let z = 0; z < slices; z++)
+                    try
+                    {
+                        // A box's pointer follows two pitches at both widths.
+                        const pitch = guest.u32(locked);
+                        const slicePitch = plan.depth ? guest.u32(locked + 4) : 0;
+                        const bits = plan.depth ? guest.ptr(locked + 8)
+                            : lockedRect(locked).bits;
+                        const { rowBytes, rows } = layoutOf(plan.target,
+                            Math.max(1, plan.w >> level), Math.max(1, plan.h >> level));
+                        const slices = plan.depth ? Math.max(1, plan.depth >> level) : 1;
+                        // Written from where the decode is, in place.
+                        const bytes = plan.level(face, level);
+                        const packed = pitch === rowBytes;
+                        const contiguous = packed && (slices === 1 || slicePitch === rows * pitch)
+                            && bytes.length === slices * rows * pitch;
+                        const chunk = contiguous ? bytes.length : packed ? rows * rowBytes
+                            : rowBytes;
+                        const planes = contiguous ? 1 : slices;
+                        const lines = packed ? 1 : rows;
+                        let from = 0;
+                        for (let z = 0; z < planes; z++)
                         {
-                            for (let row = 0; row < rows; row++)
+                            for (let row = 0; row < lines; row++)
                             {
-                                const from = (z * rows + row) * rowBytes;
-                                guest.setBytes(bits + z * slicePitch + row * pitch,
-                                    bytes.subarray(from, from + rowBytes));
+                                guest.setBytes(bits + z * slicePitch + row * pitch, contiguous
+                                    ? bytes : bytes.subarray(from, from + chunk));
+                                from += chunk;
                             }
                         }
-                    });
-                    await method(filled, TEXTURE.UnlockRect, [...which, level]);
+                    }
+                    finally
+                    {
+                        await method(filled, TEXTURE.UnlockRect, [...which, level]);
+                    }
                 }
             }
             if (lockable)
             {
                 guest.setPtr(out, filled);
+                filled = null;
                 return D3D_OK;
             }
-            const placed = await create(usage, pool);
+            placed = await create(usage, pool);
             if (placed === null)
             {
-                await method(filled, UNKNOWN_RELEASE, []);
                 return failed;
             }
             const answer = await method(device, DEVICE.UpdateTexture, [filled, placed]);
-            await method(filled, UNKNOWN_RELEASE, []);
             if (answer !== D3D_OK)
             {
-                await method(placed, UNKNOWN_RELEASE, []);
                 return answer;
             }
+            const temporary = filled;
+            filled = null;
+            await method(temporary, UNKNOWN_RELEASE, []);
             guest.setPtr(out, placed);
+            placed = null;
             return D3D_OK;
+        }
+        catch (e){
+            unwinding = true;
+            throw e;
         }
         finally
         {
             heap.free(scratch);
+            if (filled !== null || placed !== null)
+            {
+                await releaseTextures(method, filled, placed, unwinding);
+            }
         }
     };
 
     /**
-     * The half both surface loaders share: the source's texels, read as packed
-     * rows of its format, brought to the destination's format and the size of
-     * its rectangle and written through the destination's lock.
+     * Read packed bits for a copy or decoded BGRA for conversion while the
+     * source is available. Only the run's bytes survive until the destination lock.
+     *
+     * @param {Work} work
      *
      * @param {string} api
      * @param {number} dest @param {number} destRect @param {number} colorKey
      * @param {(method: GuestMethod, scratch: number)
      *     => Promise<number | { format: number, width: number, height: number }>} sourceArea
      * @param {(area: { format: number, width: number, height: number }, method: GuestMethod,
-     *     scratch: number) => Promise<number | Uint8Array>} readSource
+     *     scratch: number, copy: boolean) => Promise<number | Uint8Array>} readSource
      * @returns {Promise<number>}
      */
-    const intoSurface = async(api, dest, destRect, colorKey, sourceArea, readSource)=>{
+    const intoSurface = async(work, api, dest, destRect, colorKey, sourceArea, readSource)=>{
         const thread = host.currentThread?.();
         // As for `upload`: the call into the guest goes below this one once it is in flight.
         await null;
@@ -818,36 +991,40 @@ export function createTextureLoader(host){
                     + ` ${to.format} ${to.width}x${to.height} is not a copy this loader makes`);
                 return D3DERR_INVALIDCALL;
             }
-            const packed = await readSource(from, method, scratch);
+            const packed = await readSource(from, method, scratch, copied);
             if (typeof packed === 'number')
             {
                 return packed;
             }
-            let bgra = copied ? null : decodeTexels(from.format, packed, from.width, from.height);
+            let bgra = copied ? null : packed;
             if (bgra && (from.width !== to.width || from.height !== to.height))
             {
-                bgra = resample(bgra, from.width, from.height, to.width, to.height);
+                bgra = resample(bgra, from.width, from.height, to.width, to.height, work);
             }
             if (bgra && colorKey !== 0)
             {
                 applyColorKey(bgra, colorKey);
             }
-            const bytes = bgra ? encodeTexels(to.format, bgra, to.width, to.height) : packed;
+            const bytes = bgra && to.format !== FMT.A8R8G8B8
+                ? encodeTexels(to.format, bgra, to.width, to.height, work) : bgra ?? packed;
             const locked = scratch + SURFACE_DESC_BYTES;
             const write = layoutOf(to.format, to.width, to.height);
             /** The rows into a surface locked at `locked`. */
             const fill = ()=>{
-                for (let row = 0, { pitch, bits } = lockedRect(locked); row < write.rows; row++)
-                {
-                    guest.setBytes(bits + row * pitch,
-                        bytes.subarray(row * write.rowBytes, (row + 1) * write.rowBytes));
-                }
+                const { pitch, bits } = lockedRect(locked);
+                writeRows(guest, bits, pitch, write.rows, bytes);
             };
             const answer = await method(dest, SURFACE.LockRect, [locked, destRect, 0]);
             if (answer === D3D_OK)
             {
-                fill();
-                await method(dest, SURFACE.UnlockRect, []);
+                try
+                {
+                    fill();
+                }
+                finally
+                {
+                    await method(dest, SURFACE.UnlockRect, []);
+                }
                 return D3D_OK;
             }
             // A destination that will not lock - a render target's surface -
@@ -897,7 +1074,7 @@ export function createTextureLoader(host){
         {
             guest.setPtr(scratch, 0);
             let answer = await method(dest, SURFACE.GetDevice, [scratch]);
-            device = answer === D3D_OK ? guest.u32(scratch) : 0;
+            device = answer === D3D_OK ? guest.ptr(scratch) : 0;
             if (device === 0)
             {
                 return answer === D3D_OK ? D3DERR_INVALIDCALL : answer;
@@ -905,7 +1082,7 @@ export function createTextureLoader(host){
             guest.setPtr(made, 0);
             answer = await method(device, DEVICE.CreateOffscreenPlainSurface,
                 [to.width, to.height, to.format, D3DPOOL_SYSTEMMEM, made, 0]);
-            copy = answer === D3D_OK ? guest.u32(made) : 0;
+            copy = answer === D3D_OK ? guest.ptr(made) : 0;
             if (copy === 0)
             {
                 return answer === D3D_OK ? D3DERR_INVALIDCALL : answer;
@@ -915,8 +1092,14 @@ export function createTextureLoader(host){
             {
                 return answer;
             }
-            fill();
-            await method(copy, SURFACE.UnlockRect, []);
+            try
+            {
+                fill();
+            }
+            finally
+            {
+                await method(copy, SURFACE.UnlockRect, []);
+            }
             guest.set32s(corner, destRect === 0
                 ? [0, 0] : [guest.u32(destRect) | 0, guest.u32(destRect + 4) | 0]);
             return await method(device, DEVICE.UpdateSurface, [copy, 0, dest, corner]);
@@ -956,23 +1139,6 @@ export function createTextureLoader(host){
     };
 
     /**
-     * An area's texels as packed rows, read from rows `pitch` bytes apart.
-     *
-     * @param {{ format: number, width: number, height: number }} area
-     * @param {number} bits @param {number} pitch
-     */
-    const readRows = (area, bits, pitch)=>{
-        const { rowBytes, rows } = layoutOf(area.format, area.width, area.height);
-        const packed = new Uint8Array(rowBytes * rows);
-        for (let row = 0; row < rows; row++)
-        {
-            guest.snapshot(bits + row * pitch, rowBytes,
-                packed.subarray(row * rowBytes, (row + 1) * rowBytes));
-        }
-        return packed;
-    };
-
-    /**
      * The source's rectangle is read through its lock, brought to the
      * destination's format and the size of its rectangle, and written through
      * the destination's lock. A surface that cannot be locked -- a render
@@ -988,9 +1154,9 @@ export function createTextureLoader(host){
             return D3DERR_INVALIDCALL;
         }
         const api = 'D3DXLoadSurfaceFromSurface';
-        return intoSurface(api, dest, destRect, colorKey,
+        return textureWork(guest, work=>intoSurface(work, api, dest, destRect, colorKey,
             (method, scratch)=>surfaceArea(method, scratch, source, sourceRect),
-            async(from, method, scratch)=>{
+            async(from, method, scratch, copy)=>{
                 const locked = scratch + SURFACE_DESC_BYTES;
                 const answer = await method(source, SURFACE.LockRect,
                     [locked, sourceRect, D3DLOCK_READONLY]);
@@ -999,11 +1165,16 @@ export function createTextureLoader(host){
                     host.divergence?.(api, `the source would not lock (0x${answer.toString(16)})`);
                     return answer;
                 }
-                const { pitch, bits } = lockedRect(locked);
-                const packed = readRows(from, bits, pitch);
-                await method(source, SURFACE.UnlockRect, []);
-                return packed;
-            });
+                try
+                {
+                    const { pitch, bits } = lockedRect(locked);
+                    return readLevel(guest, work, bits, pitch, from, copy);
+                }
+                finally
+                {
+                    await method(source, SURFACE.UnlockRect, []);
+                }
+            }));
     };
 
     /**
@@ -1023,14 +1194,15 @@ export function createTextureLoader(host){
             return D3DERR_INVALIDCALL;
         }
         const [left, top, right, bottom] = [0, 4, 8, 12].map(at=>guest.u32(sourceRect + at));
-        return intoSurface('D3DXLoadSurfaceFromMemory', dest, destRect, colorKey,
+        const api = 'D3DXLoadSurfaceFromMemory';
+        return textureWork(guest, work=>intoSurface(work, api, dest, destRect, colorKey,
             async()=>({ format, width: right - left, height: bottom - top }),
-            async from=>{
+            async(from, method, scratch, copy)=>{
                 const block = isCompressed(format) ? 4 : 1;
                 const unit = layoutOf(format, block, block).rowBytes;
-                return readRows(from, bits + Math.floor(top / block) * pitch
-                    + Math.floor(left / block) * unit, pitch);
-            });
+                const at = bits + Math.floor(top / block) * pitch + Math.floor(left / block) * unit;
+                return readLevel(guest, work, at, pitch, from, copy);
+            }));
     };
 
     /**
@@ -1039,22 +1211,22 @@ export function createTextureLoader(host){
      * the destination as D3DXLoadSurfaceFromSurface puts a surface's.
      *
      * @param {string} api @param {number} dest @param {number} destRect
-     * @param {Uint8Array | null | Promise<Uint8Array | null>} found
+     * @param {Source} found @param {Work} work
      * @param {number} sourceRect @param {number} colorKey @param {number} info
      * @returns {Promise<number>}
      */
-    const surfaceFromImage = (api, dest, destRect, found, sourceRect, colorKey, info)=>{
+    const surfaceFromImage = async(work, api, dest, destRect, found, sourceRect, colorKey, info)=>{
+        const image = await flatImageOf(work, api, found, info !== 0);
         /** @type {{ texels: Uint8Array, width: number, left: number, top: number } | null} */
         let picked = null;
-        return intoSurface(api, dest, destRect, colorKey, async()=>{
-            const image = await flatImageOf(api, found);
+        return intoSurface(work, api, dest, destRect, colorKey, async()=>{
             if (typeof image === 'number')
             {
                 return image;
             }
-            if (info !== 0)
+            if (image.info)
             {
-                writeInfo(info, image);
+                guest.set32s(info, image.info);
             }
             const [left, top, right, bottom] = sourceRect === 0
                 ? [0, 0, image.width, image.height]
@@ -1063,15 +1235,24 @@ export function createTextureLoader(host){
             {
                 return D3DERR_INVALIDCALL;
             }
-            const first = image.levels[0];
+            const { first } = image;
             picked = { left, top, width: first.width, texels: keptAsIs(first.format)
-                ? decodeTexels(first.format, first.data, first.width, first.height)
+                ? decodeTexels(first.format, first.data, first.width, first.height, undefined, work)
                 : first.data };
             return { format: FMT.A8R8G8B8, width: right - left, height: bottom - top };
         }, async from=>{
             const { texels, width, left, top } = /** @type {NonNullable<typeof picked>} */ (
                 picked);
-            const out = new Uint8Array(from.width * from.height * 4);
+            if (colorKey === 0 && (from.width === width || from.height === 1))
+            {
+                const start = (top * width + left) * 4;
+                return texels.subarray(start, start + from.width * from.height * 4);
+            }
+            const out = storage(work, from.width * from.height * 4);
+            if (!out)
+            {
+                return E_OUTOFMEMORY;
+            }
             for (let y = 0; y < from.height; y++)
             {
                 const at = ((top + y) * width + left) * 4;
@@ -1098,8 +1279,8 @@ export function createTextureLoader(host){
         {
             return D3DERR_INVALIDCALL;
         }
-        return found(bytes=>surfaceFromImage(api, dest, destRect, bytes, sourceRect, colorKey,
-            info));
+        return found(bytes=>textureWork(guest, work=>
+            surfaceFromImage(work, api, dest, destRect, bytes, sourceRect, colorKey, info)));
     };
 
     /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
@@ -1224,14 +1405,14 @@ export function createTextureLoader(host){
             [named('D3DXCreateTextureFromResource')]: { argBytes: 16,
                 handler: loader(named('D3DXCreateTextureFromResource'), false, ([device, module,
                     name, out])=>({ device, given: true, ask: plainAsk(out),
-                    found: use=>use(sources.resource(named('D3DXCreateTextureFromResource'), module,
-                        name, wide)) })) },
+                    found: use=>sources.resource(named('D3DXCreateTextureFromResource'), module,
+                        name, wide, use) })) },
             /** The Ex form: the module and resource, then as D3DXCreateTextureFromFileEx. */
             [named('D3DXCreateTextureFromResourceEx')]: { argBytes: 60,
                 handler: loader(named('D3DXCreateTextureFromResourceEx'), false, ([device,
                     module, name, ...rest])=>({ device, given: true, ask: askOf(rest),
-                    found: use=>use(sources.resource(named('D3DXCreateTextureFromResourceEx'),
-                        module, name, wide)) })) },
+                    found: use=>sources.resource(named('D3DXCreateTextureFromResourceEx'),
+                        module, name, wide, use) })) },
             /**
              * HRESULT D3DXCreateCubeTextureFromFile(LPDIRECT3DDEVICE9 pDevice,
              *     LPCTSTR pSrcFile, LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)
@@ -1261,15 +1442,15 @@ export function createTextureLoader(host){
             [named('D3DXCreateCubeTextureFromResource')]: { argBytes: 16,
                 handler: loader(named('D3DXCreateCubeTextureFromResource'), true, ([device,
                     module, name, out])=>({ device, given: true, ask: plainAsk(out),
-                    found: use=>use(sources.resource(named('D3DXCreateCubeTextureFromResource'),
-                        module, name, wide)) })) },
+                    found: use=>sources.resource(named('D3DXCreateCubeTextureFromResource'),
+                        module, name, wide, use) })) },
             /** The Ex form: the module and resource, then as D3DXCreateCubeTextureFromFileEx. */
             [named('D3DXCreateCubeTextureFromResourceEx')]: { argBytes: 56,
                 handler: loader(named('D3DXCreateCubeTextureFromResourceEx'), true, ([device,
                     module, name, edge, ...rest])=>({ device, given: true,
                     ask: askOf([edge, edge, ...rest]),
-                    found: use=>use(sources.resource(named('D3DXCreateCubeTextureFromResourceEx'),
-                        module, name, wide)) })) },
+                    found: use=>sources.resource(named('D3DXCreateCubeTextureFromResourceEx'),
+                        module, name, wide, use) })) },
             /**
              * HRESULT D3DXCreateVolumeTextureFromFile(LPDIRECT3DDEVICE9 pDevice,
              *     LPCTSTR pSrcFile, LPDIRECT3DVOLUMETEXTURE9 *ppVolumeTexture)
@@ -1287,17 +1468,18 @@ export function createTextureLoader(host){
                         wide, use) })) },
             /** HRESULT D3DXGetImageInfoFromFile(LPCTSTR pSrcFile, D3DXIMAGE_INFO *pSrcInfo) */
             [named('D3DXGetImageInfoFromFile')]: { argBytes: 8,
-                handler: (/** @type {number[]} */ [file, info])=>((file >>> 0) === 0
+                handler: (/** @type {number[]} */ [file, info])=>(wholeAddress(file) === 0
                     ? D3DERR_INVALIDCALL : sources.file(named('D3DXGetImageInfoFromFile'), file,
-                        wide, bytes=>describe(named('D3DXGetImageInfoFromFile'), bytes, info))) },
+                        wide, async bytes=>describe(named('D3DXGetImageInfoFromFile'), bytes,
+                            info))) },
             /**
              * HRESULT D3DXGetImageInfoFromResource(HMODULE hSrcModule, LPCTSTR pSrcResource,
              *     D3DXIMAGE_INFO *pSrcInfo)
              */
             [named('D3DXGetImageInfoFromResource')]: { argBytes: 12,
-                handler: (/** @type {number[]} */ [module, name, info])=>describe(
-                    named('D3DXGetImageInfoFromResource'), sources.resource(
-                        named('D3DXGetImageInfoFromResource'), module, name, wide), info) },
+                handler: (/** @type {number[]} */ [module, name, info])=>sources.resource(
+                    named('D3DXGetImageInfoFromResource'), module, name, wide,
+                    async bytes=>describe(named('D3DXGetImageInfoFromResource'), bytes, info)) },
             /**
              * HRESULT D3DXLoadSurfaceFromFile(LPDIRECT3DSURFACE9 pDestSurface,
              *     const PALETTEENTRY *pDestPalette, const RECT *pDestRect, LPCTSTR pSrcFile,
@@ -1318,8 +1500,8 @@ export function createTextureLoader(host){
             [named('D3DXLoadSurfaceFromResource')]: { argBytes: 36,
                 handler: surfaceLoader(named('D3DXLoadSurfaceFromResource'), ([, , , module,
                     name, sourceRect, , colorKey, info])=>({ given: true, sourceRect, colorKey,
-                    info, found: use=>use(sources.resource(named('D3DXLoadSurfaceFromResource'),
-                        module, name, wide)) })) },
+                    info, found: use=>sources.resource(named('D3DXLoadSurfaceFromResource'),
+                        module, name, wide, use) })) },
         });
     }
 

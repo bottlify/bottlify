@@ -15,13 +15,16 @@
  * A run is drawn from its glyph run analysis' coverage (`analyzer.js`).
  */
 
+import { verifyGuestRange } from '../../../system/port.js';
 import { createComObject } from '../ole32/objects.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057 | 0;
+const E_OUTOFMEMORY = 0x8007000e | 0;
 const E_FAIL = 0x80004005 | 0;
 
 const IID_BITMAP_RENDER_TARGET = '{5E5A32A3-8DFF-4773-9FF6-0696EAB77267}';
+const OBJ_BITMAP = 7;
 const GM_ADVANCED = 2;
 const DIB_RGB_COLORS = 0;
 /** DWRITE_RENDERING_MODE_GDI_CLASSIC: how GDI-compatible text is drawn. */
@@ -31,21 +34,21 @@ const GDI_CLASSIC = 2;
  * @typedef {Object} TargetHost
  * @property {import('./host.js').DwriteHost} host
  * @property {(name: string, args: number[]) => number} gdi  a gdi32 export, called
- * @property {(bytes: number) => number} scratch
  * @property {(bits: number) => number} floatOf
  * @property {(value: number) => number} bitsOf
  * @property {(api: string, value: number) => number} floatAnswer
- * @property {(args: number[]) => import('../ole32/objects.js').ComObject | number} glyphRun
+ * @property {(args: number[], transform: number[]) =>
+ *     import('../ole32/objects.js').ComObject | number} glyphRun
  * @property {(analysis: import('../ole32/objects.js').ComObject,
- *     rect: { left: number, top: number, right: number, bottom: number }) => Uint8Array}
- *     coverageOf
+ *     rect: { left: number, top: number, right: number, bottom: number },
+ *     read: (bytes: Uint8Array) => void) => number} withCoverage
  */
 
 /**
  * @param {TargetHost} t
  */
 export function createRenderTargets(t){
-    const { host, gdi, scratch, floatOf, bitsOf } = t;
+    const { host, gdi, floatOf, bitsOf } = t;
     const { guest } = host;
 
     /**
@@ -55,12 +58,16 @@ export function createRenderTargets(t){
      */
     const dib = (hdc, width, height)=>{
         // BITMAPINFOHEADER, then the void* CreateDIBSection writes the pixels' address to.
-        const info = scratch(40 + guest.pointerSize);
+        const info = host.heap.allocate(40 + guest.pointerSize);
+        if (!info)
+        {
+            return null;
+        }
         try
         {
             guest.set32s(info, [40, width, -height >>> 0, 1 | 32 << 16, 0, 0, 0, 0, 0, 0]);
             const bitmap = gdi('CreateDIBSection', [hdc, info, DIB_RGB_COLORS, info + 40, 0, 0]);
-            return { bitmap, bits: guest.ptr(info + 40) };
+            return { bitmap, bits: bitmap ? guest.ptr(info + 40) : 0 };
         }
         finally
         {
@@ -72,11 +79,22 @@ export function createRenderTargets(t){
     const resize = (state, width, height)=>{
         const empty = width === 0 || height === 0;
         const made = empty ? { bitmap: state.stock, bits: 0 } : dib(state.hdc, width, height);
-        if (!empty && made.bitmap === 0)
+        if (!made)
+        {
+            return E_OUTOFMEMORY;
+        }
+        if (!made.bitmap)
         {
             return E_FAIL;
         }
-        gdi('SelectObject', [state.hdc, made.bitmap]);
+        if (!gdi('SelectObject', [state.hdc, made.bitmap]))
+        {
+            if (!empty)
+            {
+                gdi('DeleteObject', [made.bitmap]);
+            }
+            return E_FAIL;
+        }
         if (state.bitmap !== state.stock)
         {
             gdi('DeleteObject', [state.bitmap]);
@@ -102,25 +120,28 @@ export function createRenderTargets(t){
             {
                 return E_INVALIDARG;
             }
-            const transform = scratch(24);
+            const analysis = t.glyphRun([run, bitsOf(state.ppd), 0, GDI_CLASSIC,
+                measuring, bitsOf(floatOf(x) * state.ppd), bitsOf(floatOf(y) * state.ppd)],
+            state.transform);
+            if (typeof analysis === 'number')
+            {
+                return analysis;
+            }
             try
             {
-                guest.set32s(transform, state.transform.map(bitsOf));
-                const analysis = t.glyphRun([run, bitsOf(state.ppd), transform, GDI_CLASSIC,
-                    measuring, bitsOf(floatOf(x) * state.ppd), bitsOf(floatOf(y) * state.ppd)]);
-                if (typeof analysis === 'number')
-                {
-                    return analysis;
-                }
                 const b = analysis.state.bounds;
                 const box = { left: Math.max(0, b.left), top: Math.max(0, b.top),
                     right: Math.min(state.width, b.right),
                     bottom: Math.min(state.height, b.bottom) };
                 if (box.right > box.left && box.bottom > box.top && state.bits !== 0)
                 {
-                    drawInto(state, box, t.coverageOf(analysis, box), color >>> 0);
+                    const hr = t.withCoverage(analysis, box,
+                        coverage=>drawInto(state, box, coverage, color >>> 0));
+                    if (hr !== S_OK)
+                    {
+                        return hr;
+                    }
                 }
-                analysis.release();
                 // The run's own box, wherever it falls against the target's.
                 if ((boxOut >>> 0) !== 0)
                 {
@@ -130,7 +151,7 @@ export function createRenderTargets(t){
             }
             finally
             {
-                host.heap.free(transform);
+                analysis.release();
             }
         } },
         { sig: 'HDC GetMemoryDC()', name: 'GetMemoryDC', invoke: o=>o.state.hdc },
@@ -191,21 +212,27 @@ export function createRenderTargets(t){
     const drawInto = (state, box, coverage, color)=>{
         const width = box.right - box.left;
         const ink = [color >>> 16 & 0xff, color >>> 8 & 0xff, color & 0xff];
+        let start = 0;
+        /** @param {Uint8Array} pixels @param {number} offset */
+        const shade = (pixels, offset)=>{
+            for (let i = 0; i < pixels.length; i++)
+            {
+                const channel = (offset + i) & 3;
+                if (channel !== 3)
+                {
+                    const alpha = coverage[start + ((offset + i) >>> 2)];
+                    const old = pixels[i];
+                    pixels[i] = Math.round(old + (ink[channel] - old) * alpha / 255);
+                }
+            }
+        };
         for (let row = box.top; row < box.bottom; row++)
         {
             const at = state.bits + (row * state.width + box.left) * 4;
-            // A working row, blended and written back through the write path.
-            const pixels = guest.snapshot(at, width * 4);
-            for (let column = 0; column < width; column++)
-            {
-                const alpha = coverage[(row - box.top) * width + column];
-                for (let channel = 0; channel < 3; channel++)
-                {
-                    const k = column * 4 + channel;
-                    pixels[k] = Math.round(pixels[k] + (ink[channel] - pixels[k]) * alpha / 255);
-                }
-            }
-            guest.setBytes(at, pixels);
+            start = (row - box.top) * width;
+            verifyGuestRange(guest, at, width * 4);
+            verifyGuestRange(guest, at, width * 4, 'write');
+            guest.writeInto(at, width * 4, shade, true);
         }
     };
 
@@ -222,18 +249,25 @@ export function createRenderTargets(t){
             {
                 return null;
             }
-            gdi('SetGraphicsMode', [memory, GM_ADVANCED]);
             const state = { hdc: memory, width: 0, height: 0, stock: 0, bitmap: 0, bits: 0,
                 ppd: 1, transform: [1, 0, 0, 1, 0, 0] };
-            // The new context's own bitmap, which an empty target keeps selected.
-            const first = dib(memory, 1, 1);
-            state.stock = gdi('SelectObject', [memory, first.bitmap]);
-            gdi('SelectObject', [memory, state.stock]);
-            gdi('DeleteObject', [first.bitmap]);
-            state.bitmap = state.stock;
-            if (resize(state, width, height) !== S_OK)
+            let ready = false;
+            try
             {
-                gdi('DeleteDC', [memory]);
+                gdi('SetGraphicsMode', [memory, GM_ADVANCED]);
+                state.stock = gdi('GetCurrentObject', [memory, OBJ_BITMAP]);
+                state.bitmap = state.stock;
+                ready = state.stock !== 0 && resize(state, width, height) === S_OK;
+            }
+            finally
+            {
+                if (!ready)
+                {
+                    gdi('DeleteDC', [memory]);
+                }
+            }
+            if (!ready)
+            {
                 return null;
             }
             return createComObject(IID_BITMAP_RENDER_TARGET, { interfaces: [descriptor], state,

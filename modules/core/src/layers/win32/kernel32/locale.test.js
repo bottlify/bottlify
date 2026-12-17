@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
+import { byteAt, guestInput } from './byte-input.js';
 import { createLocaleFunctions } from './locale.js';
 import { UI_LANGUAGE } from '../../loader/internal/resources.js';
 import { runTables } from '../common/run-tables.js';
@@ -243,6 +244,24 @@ test('UTF-8 reports the four bytes its longest sequence takes', ()=>{
 
     fns.GetCPInfo.handler([CP_UTF8, 0x100]);
     assert.equal(new DataView(host.bytes.buffer).getUint32(0x100, true), 4);
+});
+
+test('a character can span two guest frames without joining the input', ()=>{
+    const CP_UTF7 = 65000;
+    const host = fakeHost();
+    const fns = createLocaleFunctions(host);
+    host.guest.view = ()=>assert.fail('joined a character stream');
+    host.guest.contiguous = ()=>null;
+    const convert = fns.MultiByteToWideChar.handler;
+    host.bytes.set([0xf0, 0x9f, 0x92, 0xa7], 0x100);
+    assert.equal(convert([CP_UTF8, 0, 0x100, 4, 0x200, 2]), 2);
+    assert.equal(host.readWide(0x200, 2), '\u{1f4a7}');
+    host.bytes.set([0xbf, 0xb4], 0x100);
+    assert.equal(convert([936, 0, 0x100, 2, 0x200, 1]), 1);
+    assert.equal(host.readWide(0x200, 1), '看');
+    host.plantAnsi(0x100, '+T2BZfQ-');
+    assert.equal(convert([CP_UTF7, 0, 0x100, 8, 0x200, 2]), 2);
+    assert.equal(host.readWide(0x200, 2), '你好');
 });
 
 test('a source length of -1 carries the terminator into the result', ()=>{
@@ -851,6 +870,17 @@ test('the preferred UI languages are listed as Windows lists them, sized and ref
     view.setUint32(SIZE, 1, true);
     assert.equal(natives.RtlGetSystemPreferredUILanguages.handler(
         [MUI_LANGUAGE_ID, 0, COUNT, BUFFER, SIZE]), 0xc0000023, 'STATUS_BUFFER_TOO_SMALL');
+});
+
+test('thread locales follow the thread object even when an id is reused', ()=>{
+    const first = { id: 1 };
+    let thread = first;
+    const fns = createLocaleFunctions({ ...fakeHost(), callerThread: ()=>thread });
+    assert.equal(fns.SetThreadLocale.handler([0x0407]), 1);
+    thread = { id: 1 };
+    assert.equal(fns.GetThreadLocale.handler(), 0x0409);
+    thread = first;
+    assert.equal(fns.GetThreadLocale.handler(), 0x0407);
 });
 
 test("a thread's preferred UI languages are its own: the ones known kept, the rest refused", ()=>{
@@ -1667,4 +1697,39 @@ test('CompareStringOrdinal ignoring case compares through RtlUpcaseUnicodeChar',
     assert.equal(ask('ς', 'σ', 1), 3, 'final sigma is not sigma');
     assert.equal(upcase([0x131]), 0x131);
     assert.equal(fns.CompareStringOrdinal.natives.RtlDowncaseUnicodeChar.handler([0x212a]), 0x212a);
+});
+
+test('a recycled numeric thread id starts with the default locale', ()=>{
+    /** @type {(thread: any) => void} */
+    let end = ()=>assert.fail('no listener');
+    /** @type {number | null} */
+    let current = null;
+    const fns = createLocaleFunctions({ ...fakeHost(), callerThread: ()=>current,
+        onThreadEnd: listener=>{ end = listener; } });
+    fns.SetThreadLocale.handler([0x0407]);
+    current = 4;
+    fns.SetThreadLocale.handler([0x0411]);
+    end({ id: 4 });
+    assert.equal(fns.GetThreadLocale.handler(), 0x0409);
+    current = null;
+    assert.equal(fns.GetThreadLocale.handler(), 0x0407);
+});
+
+test('a codec retries a declined window only on changing pages', ()=>{
+    const bytes = new Uint8Array(8200);
+    const guest = guestOver(bytes);
+    let probes = 0;
+    guest.contiguous = ()=>{
+        probes++;
+        return null;
+    };
+    const input = guestInput(guest, 4094, 4100);
+    for (let i = 0; i < input.length; i++)
+    {
+        bytes[4094 + i] = i & 0xff;
+        assert.equal(byteAt(input, i), i & 0xff);
+    }
+    assert.equal(probes, 4);
+    assert.equal(byteAt(input, 1), 1);
+    assert.equal(probes, 5);
 });

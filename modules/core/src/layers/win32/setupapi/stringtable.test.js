@@ -20,7 +20,7 @@ function build(){
             heap += (size + 15) & ~15;
             return at;
         },
-        free: ()=>{},
+        free: (/** @type {number} */ address)=>void address,
     };
     const fns = /** @type {Record<string, any>} */ (createStringTableFunctions(host));
     let argAt = 0x100;
@@ -76,3 +76,43 @@ test('a table is laid out as Windows lays it out, and a string\'s extra data is 
         fns.StringTableLookUpStringEx.handler([table, wstr('string'), 0, out, 2]);
         assert.equal(view.getUint32(out, true), 0x5555000a, 'as much as asked for');
     });
+
+test('case variants, offsets and aliased extra data survive growth in guest memory', ()=>{
+    const { host, fns, wstr, view } = build();
+    const table = fns.StringTableInitializeEx.handler([1024, 0]);
+    const old = host.guest.u32(table);
+    host.free = at=>{
+        if (at === old)
+        {
+            host.guest.fill(old, 0xcc, 0x1000);
+        }
+    };
+    view.setUint32(0x700, 0x44332211, true);
+    const first = fns.StringTableAddStringEx.handler([table, wstr('AbC'), 1, 0x700, 4]);
+    const extra = old + first + 4 + 8;
+    const second = fns.StringTableAddStringEx.handler([table, wstr('ABC'), 1, extra, 2]);
+    assert.notEqual(host.guest.u32(table), old);
+    assert.notEqual(first, second);
+    assert.equal(fns.StringTableLookUpString.handler([table, wstr('abc'), 0]), first);
+    assert.equal(fns.StringTableLookUpString.handler([table, wstr('ABC'), 1]), second);
+    assert.equal(fns.StringTableStringFromId.handler([table, first + 2]), 0);
+    assert.equal(fns.StringTableStringFromId.handler([table, 0xffffffff]), 0);
+    assert.equal(fns.StringTableGetExtraData.handler([table, second, 0x800, 4]), 1);
+    assert.equal(view.getUint32(0x800, true), 0x2211);
+    const copy = fns.StringTableDuplicate.handler([table]);
+    fns.StringTableDestroy.handler([table]);
+    assert.equal(fns.StringTableStringFromId.handler([table, first]), 0);
+    assert.equal(fns.StringTableLookUpString.handler([copy, wstr('ABC'), 0]), first);
+    assert.equal(fns.StringTableGetExtraData.handler([copy, first, 0x800, 4]), 1);
+    assert.equal(view.getUint32(0x800, true), 0x44332211);
+});
+
+test('a refused data allocation returns the handle storage', ()=>{
+    const { host, fns } = build();
+    let calls = 0;
+    let freed = 0;
+    host.allocate = ()=>++calls === 1 ? 0x1200 : 0;
+    host.free = at=>{ freed = at; };
+    assert.equal(fns.StringTableInitialize.handler([]), 0);
+    assert.equal(freed, 0x1200);
+});

@@ -189,6 +189,33 @@ test('the constructors: a GUID as its braced string, a buffer, a CLSID, a string
     assert.notEqual(view.getUint32(OUT + 12, true), 0, 'a vector pointer all the same');
 });
 
+test('byte arrays are made and compared from guest ranges split at different offsets', ()=>{
+    const memory = new Uint8Array(0x5000);
+    const guest = guestOver(memory, 4, [4096, 8192]);
+    guest.view = ()=>assert.fail('joined a property vector');
+    const fns = /** @type {any} */ (createPropsysFunctions({ guest,
+        heap: { allocate: ()=>assert.fail(), free: ()=>assert.fail() },
+        byteArrayFrom: (address, length)=>{
+            guest.copy(0x3000, address, length);
+            return 0x200;
+        } }));
+    const first = 4093;
+    const second = 8187;
+    memory.fill(1, first, first + 12);
+    memory.fill(1, second, second + 12);
+    assert.equal(fns.InitVariantFromBuffer.handler([first, 12, 0x100]), S_OK);
+    assert.equal(guest.ptr(0x108), 0x200);
+    assert.deepEqual(memory.subarray(0x3000, 0x300c), memory.subarray(first, first + 12));
+    guest.set32s(0x100, [0x1011, 0, 12, first]);
+    guest.set32s(0x110, [0x1011, 0, 12, second]);
+    const compare = ()=>fns.PropVariantCompareEx.handler([0x100, 0x110, 0, 0]);
+    assert.equal(compare(), 0);
+    memory[second + 9] = 3;
+    assert.equal(compare(), -1);
+    guest.set32(0x118, 8);
+    assert.equal(compare(), 1);
+});
+
 test('a FILETIME with no date leaves the VARIANT empty, E_INVALIDARG', async()=>{
     const memory = new Uint8Array(0x100);
     const fns = /** @type {any} */ (createPropsysFunctions({

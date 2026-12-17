@@ -297,7 +297,7 @@ export function createTabProcedure(host, tk, images){
             else if (host.allocate)
             {
                 // More than a pointer: kept where comctl32 keeps them, in the heap.
-                item.param = keepBlock(guest, host.allocate, from, extra);
+                item.param = keepBlock(guest, host, from, extra);
             }
         }
         if (states && (mask & TCIF_STATE) !== 0)

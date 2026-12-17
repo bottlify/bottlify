@@ -27,7 +27,9 @@ import {
     FORMATETC, METAFILEPICT, STATDATA, STGMEDIUM, TYMED, DVASPECT_CONTENT,
 } from './oleutil.js';
 import { publishEnumerator } from './enumerator.js';
+import { GuestStream } from '../common/guest-stream.js';
 import { wholeAddress } from '../common/pointers.js';
+import { BITMAP_LAYOUT } from '../gdi32/structs.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -97,7 +99,6 @@ const SCREEN_DPI = 96;
 /** That resolution in pels per metre, as MulDiv(96, 10000, 254) rounds it. */
 const SCREEN_PELS_PER_METRE = 3780;
 const CBM_INIT = 4;
-const BITMAP_BYTES = 24;
 const BITMAPINFOHEADER_BYTES = 40;
 /** A placeable metafile's header, which a static metafile's CONTENTS starts with. */
 const PLACEABLE_HEADER = 22;
@@ -124,7 +125,7 @@ const SLOT = Object.freeze({
  * @property {number} lindex
  * @property {number} tymed
  * @property {number} advf
- * @property {Uint8Array | null} data  The presentation's bytes, or none yet.
+ * @property {GuestStream | null} file  The presentation's guest block, or none yet.
  * @property {{ x: number, y: number }} extent  In HIMETRIC; a metafile picture's own.
  * @property {number} stream     The presentation stream it was read from, or -1.
  * @property {number} sink       The running object's connection for it, or 0.
@@ -198,6 +199,16 @@ export function createDataCaches(context){
     const M = STGMEDIUM.at(guest.pointerSize);
     const D = STATDATA.at(guest.pointerSize);
     const PICTURE = METAFILEPICT.at(guest.pointerSize);
+    const BITMAP = BITMAP_LAYOUT.at(guest.pointerSize);
+    // Adopted blocks keep GlobalFree's bookkeeping until their last reader.
+    const adoptedHeap = {
+        allocate: env.heap.allocate,
+        /** @param {number} at */
+        free(at){
+            const memory = env.globalMemory?.();
+            return memory ? memory.global.free(at) : env.heap.free(at);
+        },
+    };
     /**
      * An entry's FORMATETC laid down at `at`, with no target device.
      *
@@ -225,21 +236,49 @@ export function createDataCaches(context){
         (await system(library, name, args, thread)) ?? 0;
 
     /**
+     * The bits belong to this conversion until GDI has read them. Another
+     * request on this cache can finish while this one is still waiting.
+     * @param {GuestStream} file @param {unknown} thread @param {boolean} enhanced
+     */
+    const metafileOf = async(file, thread, enhanced)=>{
+        const at = file.start;
+        file.refs++;
+        try
+        {
+            if (!enhanced)
+            {
+                return await gdi(thread, 'GDI32.dll', 'SetMetaFileBitsEx', [file.used, at]);
+            }
+            let metafile = await gdi(thread, 'GDI32.dll', 'SetEnhMetaFileBits', [file.used, at]);
+            if (!metafile)
+            {
+                // An enhanced presentation can contain Windows metafile records.
+                metafile = await gdi(thread, 'GDI32.dll', 'SetWinMetaFileBits',
+                    [file.used, at, 0, 0]);
+            }
+            return wholeAddress(metafile);
+        }
+        finally
+        {
+            file.dispose();
+        }
+    };
+
+    /**
      * A presentation's bytes made a handle of its medium again.
      *
      * @param {CacheEntry} entry @param {unknown} thread
      * @returns {Promise<number>} the handle, or 0
      */
     const handleOf = async(entry, thread)=>{
-        const data = entry.data;
-        if (!data)
+        const file = entry.file;
+        if (!file)
         {
             return 0;
         }
         if (entry.tymed === TYMED.MFPICT)
         {
-            const metafile = await gdi(thread, 'GDI32.dll', 'SetMetaFileBitsEx',
-                [data.length, await lent(data)]);
+            const metafile = await metafileOf(file, thread, false);
             if (!metafile)
             {
                 return 0;
@@ -258,128 +297,182 @@ export function createDataCaches(context){
         }
         if (entry.tymed === TYMED.ENHMF)
         {
-            const at = await lent(data);
-            let metafile = await gdi(thread, 'GDI32.dll', 'SetEnhMetaFileBits', [data.length, at]);
-            if (!metafile)
-            {
-                // A presentation of an enhanced metafile may carry a
-                // Windows metafile's records, as ole2.c's test writes one.
-                metafile = await gdi(thread, 'GDI32.dll', 'SetWinMetaFileBits',
-                    [data.length, at, 0, 0]);
-            }
-            return wholeAddress(metafile);
+            return metafileOf(file, thread, true);
         }
         if (entry.tymed === TYMED.GDI)
         {
             sayOnce('IDataObject::GetData', 'a cached bitmap is not handed out as a GDI object');
             return 0;
         }
-        const block = env.heap.allocate(Math.max(data.length, 1));
-        if (block !== 0)
+        const block = env.heap.allocate(Math.max(file.used, 1));
+        if (block === 0)
         {
-            guest.setBytes(block, entry.format === CF_DIB ? withResolution(data) : data);
+            return 0;
         }
-        return block;
-    };
-
-    /**
-     * A DIB handed out with a resolution: the screen's in both directions
-     * when it names none in either.
-     *
-     * @param {Uint8Array} data
-     */
-    const withResolution = data=>{
-        if (data.length < BITMAPINFOHEADER_BYTES)
+        try
         {
-            return data;
+            if (file.used)
+            {
+                guest.copy(block, file.start, file.used);
+            }
+            // Supply screen resolution only in the caller's copy. The cache
+            // retains the exact bytes that SetData or Load supplied.
+            if (entry.format === CF_DIB && file.used >= BITMAPINFOHEADER_BYTES
+                && (!guest.u32(block + 24) || !guest.u32(block + 28)))
+            {
+                guest.set32(block + 24, SCREEN_PELS_PER_METRE);
+                guest.set32(block + 28, SCREEN_PELS_PER_METRE);
+            }
+            return block;
         }
-        const copy = data.slice();
-        const view = new DataView(copy.buffer);
-        if (view.getInt32(24, true) === 0 || view.getInt32(28, true) === 0)
-        {
-            view.setInt32(24, SCREEN_PELS_PER_METRE, true);
-            view.setInt32(28, SCREEN_PELS_PER_METRE, true);
+        catch (e){
+            env.heap.free(block);
+            throw e;
         }
-        return copy;
     };
 
     /**
      * A packed DIB made a device-dependent bitmap of the screen's.
      *
-     * @param {Uint8Array} data @param {unknown} thread
+     * @param {GuestStream} file @param {unknown} thread
      */
-    const bitmapOf = async(data, thread)=>{
-        if (data.length < BITMAPINFOHEADER_BYTES)
+    const bitmapOf = async(file, thread)=>{
+        if (file.used < BITMAPINFOHEADER_BYTES)
         {
             return 0;
         }
-        const view = new DataView(data.buffer, data.byteOffset);
-        const headerSize = view.getUint32(0, true);
-        const bits = view.getUint16(14, true);
-        const used = view.getUint32(32, true);
+        const info = file.start;
+        const headerSize = guest.u32(info);
+        const bits = guest.u16(info + 14);
+        const used = guest.u32(info + 32);
         const colours = used || (bits <= 8 ? 1 << bits : 0);
-        const info = await lent(data);
-        const dc = await gdi(thread, 'USER32.dll', 'GetDC', [0]);
-        const bitmap = await gdi(thread, 'GDI32.dll', 'CreateDIBitmap', [dc, info, CBM_INIT,
-            info + headerSize + colours * 4, info, DIB_RGB_COLORS]);
-        await gdi(thread, 'USER32.dll', 'ReleaseDC', [0, dc]);
-        freeScratch();
-        return wholeAddress(bitmap);
+        file.refs++;
+        try
+        {
+            const dc = await gdi(thread, 'USER32.dll', 'GetDC', [0]);
+            try
+            {
+                const bitmap = await gdi(thread, 'GDI32.dll', 'CreateDIBitmap', [dc, info, CBM_INIT,
+                    info + headerSize + colours * 4, info, DIB_RGB_COLORS]);
+                return wholeAddress(bitmap);
+            }
+            finally
+            {
+                await gdi(thread, 'USER32.dll', 'ReleaseDC', [0, dc]);
+            }
+        }
+        finally
+        {
+            file.dispose();
+        }
+    };
+
+    /**
+     * Reserve an OlePres header before the payload for Save.
+     * @param {number} size
+     */
+    const allocatePresentation = size=>{
+        const file = new GuestStream(guest, env.heap, 40);
+        if (!file.reserve(Math.max(size, 1)))
+        {
+            return null;
+        }
+        file.used = size;
+        return file;
     };
 
     /**
      * A bitmap's bits as a 32-bit packed DIB.
      *
      * @param {number} bitmap @param {unknown} thread
-     * @returns {Promise<Uint8Array | null>}
+     * @returns {Promise<GuestStream | null>}
      */
     const dibOf = async(bitmap, thread)=>{
-        const about = await lent(new Uint8Array(BITMAP_BYTES));
-        if (!await gdi(thread, 'GDI32.dll', 'GetObjectW', [bitmap, BITMAP_BYTES, about]))
+        const dimensions = await util.withScratch(BITMAP.SIZE, async about=>{
+            if (!await gdi(thread, 'GDI32.dll', 'GetObjectW', [bitmap, BITMAP.SIZE, about]))
+            {
+                return null;
+            }
+            return { width: guest.i32(about + BITMAP.bmWidth),
+                height: guest.i32(about + BITMAP.bmHeight) };
+        });
+        if (!dimensions)
         {
-            freeScratch();
             return null;
         }
-        const width = guest.i32(about + 4);
-        const height = guest.i32(about + 8);
+        const { width, height } = dimensions;
         const size = width * height * 4;
-        const header = new Uint8Array(BITMAPINFOHEADER_BYTES);
-        const view = new DataView(header.buffer);
-        view.setUint32(0, BITMAPINFOHEADER_BYTES, true);
-        view.setInt32(4, width, true);
-        view.setInt32(8, height, true);
-        view.setUint16(12, 1, true);
-        view.setUint16(14, 32, true);
-        view.setUint32(20, size, true);
-        const info = await lent(header);
-        const buffer = await lent(new Uint8Array(size));
-        const dc = await gdi(thread, 'USER32.dll', 'GetDC', [0]);
-        await gdi(thread, 'GDI32.dll', 'GetDIBits', [dc, bitmap, 0, height, buffer, info,
-            DIB_RGB_COLORS]);
-        await gdi(thread, 'USER32.dll', 'ReleaseDC', [0, dc]);
-        const dib = new Uint8Array(BITMAPINFOHEADER_BYTES + size);
-        dib.set(guest.view(info, BITMAPINFOHEADER_BYTES), 0);
-        dib.set(guest.view(buffer, size), BITMAPINFOHEADER_BYTES);
-        freeScratch();
-        return dib;
+        const length = BITMAPINFOHEADER_BYTES + size;
+        if (width <= 0 || height <= 0 || length > 0xffffffff)
+        {
+            return null;
+        }
+        const file = allocatePresentation(length);
+        if (!file)
+        {
+            return null;
+        }
+        try
+        {
+            const info = file.start;
+            guest.fill(info, 0, BITMAPINFOHEADER_BYTES);
+            const buffer = info + BITMAPINFOHEADER_BYTES;
+            guest.set32(info, BITMAPINFOHEADER_BYTES);
+            guest.set32(info + 4, width);
+            guest.set32(info + 8, height);
+            guest.set16(info + 12, 1);
+            guest.set16(info + 14, 32);
+            guest.set32(info + 20, size);
+            const dc = await gdi(thread, 'USER32.dll', 'GetDC', [0]);
+            if (!dc)
+            {
+                file.dispose();
+                return null;
+            }
+            let rows;
+            try
+            {
+                rows = await gdi(thread, 'GDI32.dll', 'GetDIBits',
+                    [dc, bitmap, 0, height, buffer, info, DIB_RGB_COLORS]);
+            }
+            finally
+            {
+                await gdi(thread, 'USER32.dll', 'ReleaseDC', [0, dc]);
+            }
+            if (rows !== height)
+            {
+                file.dispose();
+                return null;
+            }
+            return file;
+        }
+        catch (e){
+            file.dispose();
+            throw e;
+        }
     };
 
-    /** Scratch copies, freed when the call that made them is done. @type {number[]} */
-    const scratch = [];
-    /** @param {Uint8Array} bytes */
-    const lent = async bytes=>{
-        const block = env.heap.allocate(Math.max(bytes.length, 4));
-        if (block !== 0)
+    /** @param {number} handle @param {string} name @param {unknown} thread */
+    const metafileBits = async(handle, name, thread)=>{
+        const size = await gdi(thread, 'GDI32.dll', name, [handle, 0, 0]);
+        const file = size > 0 ? allocatePresentation(size) : null;
+        if (!file)
         {
-            guest.setBytes(block, bytes);
-            scratch.push(block);
+            return null;
         }
-        return block;
-    };
-    const freeScratch = ()=>{
-        for (const block of scratch.splice(0))
+        try
         {
-            env.heap.free(block);
+            const written = await gdi(thread, 'GDI32.dll', name, [handle, size, file.start]);
+            if (written !== size)
+            {
+                file.dispose();
+                return null;
+            }
+            return file;
+        }
+        catch (e){
+            file.dispose();
+            throw e;
         }
     };
 
@@ -388,15 +481,15 @@ export function createDataCaches(context){
      * the medium does not hold what the entry keeps.
      *
      * @param {CacheEntry} entry @param {number} medium @param {unknown} thread
-     * @returns {Promise<{ data: Uint8Array, extent: { x: number, y: number } } | null>}
+     * @param {boolean} [transfer] Whether the caller gives up its HGLOBAL.
      */
-    const bytesOf = async(entry, medium, thread)=>{
+    const bytesOf = async(entry, medium, thread, transfer = false)=>{
         const tymed = guest.u32(medium + M.tymed);
         const handle = guest.ptr(medium + M.value);
         if (entry.format === CF_DIB && tymed === TYMED.GDI && handle !== 0)
         {
             const dib = await dibOf(handle, thread);
-            return dib ? { data: dib, extent: dibExtent(dib, 0) } : null;
+            return dib ? { file: dib, extent: dibExtent(dib) } : null;
         }
         if (tymed !== entry.tymed || handle === 0)
         {
@@ -413,66 +506,73 @@ export function createDataCaches(context){
             const metafile = guest.u32(picture.at + PICTURE.hMF);
             const extent = { x: guest.i32(picture.at + PICTURE.xExt),
                 y: guest.i32(picture.at + PICTURE.yExt) };
-            const size = await gdi(thread, 'GDI32.dll', 'GetMetaFileBitsEx', [metafile, 0, 0]);
-            const block = size > 0 ? env.heap.allocate(size) : 0;
-            if (block === 0)
-            {
-                return { data: new Uint8Array(0), extent };
-            }
-            await gdi(thread, 'GDI32.dll', 'GetMetaFileBitsEx', [metafile, size, block]);
-            // A copy: the cache keeps the presentation; the block is given back.
-            const data = guest.snapshot(block, size);
-            env.heap.free(block);
-            return { data, extent };
+            const file = await metafileBits(metafile, 'GetMetaFileBitsEx', thread);
+            return file ? { file, extent } : null;
         }
         if (tymed === TYMED.ENHMF)
         {
-            const size = await gdi(thread, 'GDI32.dll', 'GetEnhMetaFileBits', [handle, 0, 0]);
-            const block = size > 0 ? env.heap.allocate(size) : 0;
-            if (block === 0)
+            const file = await metafileBits(handle, 'GetEnhMetaFileBits', thread);
+            if (!file)
             {
-                return { data: new Uint8Array(0), extent: { x: 0, y: 0 } };
+                return null;
             }
-            await gdi(thread, 'GDI32.dll', 'GetEnhMetaFileBits', [handle, size, block]);
-            // A copy: the cache keeps the presentation; the block is given back.
-            const data = guest.snapshot(block, size);
-            env.heap.free(block);
-            // The frame, in HIMETRIC hundredths of a millimetre already.
-            const view = new DataView(data.buffer);
-            const extent = data.length >= 40
-                ? { x: view.getInt32(32, true) - view.getInt32(24, true),
-                    y: view.getInt32(36, true) - view.getInt32(28, true) }
+            const at = file.start;
+            const extent = file.used >= 40
+                ? { x: guest.i32(at + 32) - guest.i32(at + 24),
+                    y: guest.i32(at + 36) - guest.i32(at + 28) }
                 : { x: 0, y: 0 };
-            return { data, extent };
+            return { file, extent };
         }
         if (tymed === TYMED.GDI)
         {
             sayOnce('IOleCache::SetData', 'a bitmap is kept without its bits');
-            return { data: new Uint8Array(0), extent: { x: 0, y: 0 } };
+            const file = allocatePresentation(0);
+            return file ? { file, extent: { x: 0, y: 0 } } : null;
         }
         const bytes = util.globalBytes(handle);
-        // A copy: the cache keeps the presentation past the caller's handle.
-        const data = bytes && bytes.size !== 0 ? guest.snapshot(bytes.at, bytes.size)
-            : new Uint8Array(0);
-        return { data, extent: dibExtent(data, 0) };
+        // Only a fixed HGLOBAL without a release callback belongs to the
+        // cache outright. Borrowed and movable media may change on return.
+        if (transfer && tymed === TYMED.HGLOBAL && bytes?.at === handle
+            && !guest.ptr(medium + M.pUnkForRelease) && !env.globalMemory?.()?.isHandle(handle))
+        {
+            const file = new GuestStream(guest, adoptedHeap, 0, handle, bytes.size);
+            return { file, extent: dibExtent(file), adopted: true };
+        }
+        const file = allocatePresentation(bytes?.size ?? 0);
+        if (!file)
+        {
+            return null;
+        }
+        try
+        {
+            if (bytes?.size)
+            {
+                guest.copy(file.start, bytes.at, bytes.size);
+            }
+            return { file, extent: dibExtent(file) };
+        }
+        catch (e){
+            file.dispose();
+            throw e;
+        }
     };
 
     /**
      * A packed DIB's size in HIMETRIC: from its resolution, or the screen's
      * 96 DPI when it names none.
      *
-     * @param {Uint8Array} data @param {number} at  Where the BITMAPINFOHEADER starts.
+     * @param {GuestStream} file
      */
-    const dibExtent = (data, at)=>{
-        if (data.length < at + 40)
+    const dibExtent = file=>{
+        if (file.used < BITMAPINFOHEADER_BYTES)
         {
             return { x: 0, y: 0 };
         }
-        const view = new DataView(data.buffer, data.byteOffset);
-        const width = view.getInt32(at + 4, true);
-        const height = Math.abs(view.getInt32(at + 8, true));
-        const xpm = view.getInt32(at + 24, true);
-        const ypm = view.getInt32(at + 28, true);
+        const at = file.start;
+        const width = guest.i32(at + 4);
+        const height = Math.abs(guest.i32(at + 8));
+        const xpm = guest.i32(at + 24);
+        const ypm = guest.i32(at + 28);
         // Without both resolutions the screen's is taken for both, as an
         // integer division of its DPI (ole2.c test_data_cache_dib_contents_stream).
         if (xpm <= 0 || ypm <= 0)
@@ -490,102 +590,151 @@ export function createDataCaches(context){
      * the target device's size, then aspect, lindex, advf, a reserved word,
      * the extent, the data's size and the data.
      *
-     * @param {CacheEntry} entry @param {unknown} thread
+     * @param {CacheEntry} entry @param {string | null} name
+     * @param {number} stream @param {unknown} thread
      */
-    const presentationBytes = async(entry, thread)=>{
-        /** @type {number[]} */
-        const head = [];
-        if (entry.format === 0)
-        {
-            head.push(0);
-        }
-        else if (entry.format < 0xc000)
-        {
-            head.push(0xffffffff, entry.format);
-        }
-        const name = entry.format >= 0xc000 ? await util.formatName(entry.format, thread) : null;
-        const nameBytes = name === null ? new Uint8Array(0)
-            : Uint8Array.from([...name, '\0'].map(character=>character.charCodeAt(0) & 0xff));
-        const data = entry.data ?? new Uint8Array(0);
-        const words = [4, entry.aspect, entry.lindex, entry.advf, 0, entry.extent.x,
-            entry.extent.y, data.length];
-        const bytes = new Uint8Array(head.length * 4 + (name === null ? 0 : 4 + nameBytes.length)
-            + words.length * 4 + data.length);
-        const view = new DataView(bytes.buffer);
-        let at = 0;
-        for (const word of head)
-        {
-            view.setUint32(at, word >>> 0, true);
-            at += 4;
-        }
+    const writePresentation = async(entry, name, stream, thread)=>{
+        const file = entry.file;
+        // A registered name has one byte per character and its NUL. Keep the
+        // existing byte encoding, including one byte for a surrogate pair.
+        let prefix = entry.format === 0 ? 4 : entry.format < 0xc000 ? 8 : 0;
         if (name !== null)
         {
-            view.setUint32(at, nameBytes.length, true);
-            bytes.set(nameBytes, at + 4);
-            at += 4 + nameBytes.length;
+            prefix = 5;
+            for (let i = 0; i < name.length; i++)
+            {
+                if (/** @type {number} */ (name.codePointAt(i)) > 0xffff)
+                {
+                    i++;
+                }
+                prefix++;
+            }
         }
-        for (const word of words)
+        const size = prefix + 32;
+        // Don't overwrite a header that an outer Write may still be reading.
+        const together = file && file.refs === 1 && file.start - file.base >= size;
+        const head = together ? file.start - size : wholeAddress(env.heap.allocate(size));
+        if (!head)
         {
-            view.setUint32(at, word >>> 0, true);
-            at += 4;
+            return E_OUTOFMEMORY;
         }
-        bytes.set(data, at);
-        return bytes;
+        if (file)
+        {
+            file.refs++;
+        }
+        try
+        {
+            guest.fill(head, 0, size);
+            if (name !== null)
+            {
+                guest.set32(head, prefix - 4);
+                let at = head + 4;
+                for (const character of name)
+                {
+                    guest.set8(at++, character.charCodeAt(0));
+                }
+            }
+            else if (prefix === 8)
+            {
+                guest.set32(head, 0xffffffff);
+                guest.set32(head + 4, entry.format);
+            }
+            const at = head + prefix;
+            guest.set32(at, 4);
+            guest.set32(at + 4, entry.aspect);
+            guest.set32(at + 8, entry.lindex);
+            guest.set32(at + 12, entry.advf);
+            guest.set32(at + 20, entry.extent.x);
+            guest.set32(at + 24, entry.extent.y);
+            guest.set32(at + 28, file?.used ?? 0);
+            if (together)
+            {
+                return await util.writeAt(stream, head, size + file.used, thread);
+            }
+            const hr = await util.writeAt(stream, head, size, thread);
+            return hr < 0 || !file?.used ? hr
+                : await util.writeAt(stream, file.start, file.used, thread);
+        }
+        finally
+        {
+            file?.dispose();
+            if (!together)
+            {
+                env.heap.free(head);
+            }
+        }
+    };
+
+    /** @param {CacheEntry} entry @param {GuestStream | null} file */
+    const replaceData = (entry, file)=>{
+        entry.file?.dispose();
+        entry.file = file;
     };
 
     /**
      * A presentation stream read back; null when it is not one.
      *
-     * @param {Uint8Array} bytes @param {unknown} thread
+     * @param {import('../common/guest-stream.js').GuestStream} file @param {unknown} thread
      */
-    const readPresentation = async(bytes, thread)=>{
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-        let at = 0;
-        /** @param {number} need */
-        const has = need=>at + need <= bytes.length;
-        if (!has(4))
+    const readPresentation = async(file, thread)=>{
+        const base = file.start;
+        if (file.used < 4)
         {
             return null;
         }
-        const marker = view.getUint32(0, true);
-        at = 4;
+        const marker = guest.u32(base);
+        let at = 4;
+        let named = null;
         let format = 0;
         if (marker === 0xffffffff || marker === 0xfffffffe)
         {
-            if (!has(4))
+            if (file.used < 8)
             {
                 return null;
             }
-            format = view.getUint32(at, true) & 0xffff;
+            format = guest.u16(base + at);
             at += 4;
         }
         else if (marker !== 0)
         {
-            if (!has(marker))
+            if (at + marker > file.used)
             {
                 return null;
             }
-            const end = bytes.indexOf(0, at);
-            const name = String.fromCharCode(...bytes.subarray(at, end < 0 || end > at + marker
-                ? at + marker : end));
-            format = await util.registerFormat(name, thread);
+            named = '';
+            for (let i = 0; i < marker; i++)
+            {
+                const code = guest.u8(base + at + i);
+                if (!code)
+                {
+                    break;
+                }
+                named += String.fromCharCode(code);
+            }
             at += marker;
         }
-        if (!has(4))
+        if (at + 4 > file.used)
         {
             return null;
         }
-        const device = view.getUint32(at, true);
+        const device = guest.u32(base + at);
         at += Math.max(device, 4);
-        if (!has(28))
+        if (at + 28 > file.used)
         {
             return null;
         }
-        const words = [0, 1, 2, 3, 4, 5, 6].map(index=>view.getUint32(at + index * 4, true));
-        at += 28;
-        const [aspect, lindex, advf, , x, y, size] = words;
-        return { format, aspect, lindex: lindex | 0, advf, extent: { x: x | 0, y: y | 0 },
-            data: bytes.slice(at, Math.min(at + size, bytes.length)) };
+        const aspect = guest.u32(base + at);
+        const lindex = guest.i32(base + at + 4);
+        const advf = guest.u32(base + at + 8);
+        const x = guest.i32(base + at + 16);
+        const y = guest.i32(base + at + 20);
+        const size = guest.u32(base + at + 24);
+        file.trim(at + 28, size);
+        if (named !== null)
+        {
+            format = await util.registerFormat(named, thread);
+        }
+        return { format, aspect, lindex, advf, extent: { x, y } };
     };
 
     /**
@@ -615,6 +764,7 @@ export function createDataCaches(context){
      * @property {{ aspects: number, advf: number, sink: number }} view
      * @property {number} running   The running object's IDataObject, held, or 0.
      * @property {number} sinkPointer  The cache's IAdviseSink, made when it runs.
+     * @property {boolean} closed
      * @property {boolean} loadedFromStorage
      */
 
@@ -645,15 +795,67 @@ export function createDataCaches(context){
     };
 
     /**
+     * Transfer the stream to the entry after validating its header. A
+     * malformed stream or failed callback holds no placement.
+     * @param {CacheState} state @param {number} stream @param {unknown} thread
+     * @param {number} index @param {CacheEntry} [entry]
+     */
+    const loadEntry = async(state, stream, thread, index, entry)=>{
+        try
+        {
+            const { file, hr } = await util.readStream(stream, thread);
+            try
+            {
+                if (hr < 0 || state.closed
+                    || (entry && (entry.file || !state.entries.includes(entry))))
+                {
+                    return;
+                }
+                if (entry && index === Number.MAX_SAFE_INTEGER)
+                {
+                    replaceData(entry, null);
+                    fromContents(state, entry, file);
+                }
+                else
+                {
+                    const image = await readPresentation(file, thread);
+                    if (!image || state.closed
+                        || (entry && (entry.file || !state.entries.includes(entry))))
+                    {
+                        return;
+                    }
+                    entry ??= addEntry(state, image.format, image.aspect, image.lindex,
+                        tymedFor(image.format, image.aspect), image.advf);
+                    replaceData(entry, null);
+                    entry.extent = image.extent;
+                    entry.stream = index;
+                }
+                entry.file = file;
+            }
+            finally
+            {
+                if (entry?.file !== file)
+                {
+                    file.dispose();
+                }
+            }
+        }
+        finally
+        {
+            await release(stream, thread);
+        }
+    };
+
+    /**
      * An entry's data, read again from the storage if it was dropped and
      * the storage is still held.
      *
      * @param {CacheState} state @param {CacheEntry} entry @param {unknown} thread
      */
     const ensureData = async(state, entry, thread)=>{
-        if (entry.data || entry.stream < 0 || state.storage === 0)
+        if (entry.file || entry.stream < 0 || state.storage === 0)
         {
-            return entry.data;
+            return Boolean(entry.file);
         }
         const name = entry.stream === Number.MAX_SAFE_INTEGER ? CONTENTS
             : presentationName(entry.stream);
@@ -663,20 +865,8 @@ export function createDataCaches(context){
         {
             return null;
         }
-        const read = await util.readStream(opened.stream, thread);
-        await release(opened.stream, thread);
-        if (entry.stream === Number.MAX_SAFE_INTEGER)
-        {
-            fromContents(state, entry, read.bytes);
-            return entry.data;
-        }
-        const presentation = await readPresentation(read.bytes, thread);
-        if (presentation)
-        {
-            entry.data = presentation.data;
-            entry.extent = presentation.extent;
-        }
-        return entry.data;
+        await loadEntry(state, opened.stream, thread, entry.stream, entry);
+        return Boolean(entry.file);
     };
 
     /** @param {number} index */
@@ -686,36 +876,36 @@ export function createDataCaches(context){
      * A static picture's CONTENTS: a packed DIB behind its file header, or
      * a metafile's or enhanced metafile's bits.
      *
-     * @param {CacheState} state @param {CacheEntry} entry @param {Uint8Array} bytes
+     * @param {CacheState} state @param {CacheEntry} entry
+     * @param {import('../common/guest-stream.js').GuestStream} file
      */
-    const fromContents = (state, entry, bytes)=>{
+    const fromContents = (state, entry, file)=>{
+        const at = file.start;
         if (state.clsid === CLSID_PICTURE_DIB)
         {
-            const data = bytes.length > BITMAP_FILE_HEADER && bytes[0] === 0x42 && bytes[1] === 0x4d
-                ? bytes.slice(BITMAP_FILE_HEADER) : bytes.slice();
-            entry.data = data;
-            entry.extent = dibExtent(data, 0);
+            if (file.used > BITMAP_FILE_HEADER && guest.u16(at) === 0x4d42)
+            {
+                file.trim(BITMAP_FILE_HEADER);
+            }
+            entry.extent = dibExtent(file);
             return;
         }
-        if (state.clsid === CLSID_PICTURE_ENHMETAFILE && bytes.length >= 4)
+        if (state.clsid === CLSID_PICTURE_ENHMETAFILE && file.used >= 4)
         {
             // The size of its header, a copy of the header, then the metafile.
-            const headerSize = new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true);
-            entry.data = bytes.slice(Math.min(4 + headerSize, bytes.length));
+            const headerSize = guest.u32(at);
+            file.trim(4 + headerSize);
             return;
         }
-        if (state.clsid === CLSID_PICTURE_METAFILE && bytes.length >= PLACEABLE_HEADER
-            && new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true) === PLACEABLE_KEY)
+        if (state.clsid === CLSID_PICTURE_METAFILE && file.used >= PLACEABLE_HEADER
+            && guest.u32(at) === PLACEABLE_KEY)
         {
-            const view = new DataView(bytes.buffer, bytes.byteOffset);
-            const units = view.getUint16(14, true) || 1;
-            entry.extent = { x: Math.round((view.getInt16(10, true) - view.getInt16(6, true))
-                * HIMETRIC_PER_INCH / units), y: Math.round((view.getInt16(12, true)
-                - view.getInt16(8, true)) * HIMETRIC_PER_INCH / units) };
-            entry.data = bytes.slice(PLACEABLE_HEADER);
-            return;
+            const units = guest.u16(at + 14) || 1;
+            entry.extent = { x: Math.round((guest.i16(at + 10) - guest.i16(at + 6))
+                * HIMETRIC_PER_INCH / units), y: Math.round((guest.i16(at + 12)
+                - guest.i16(at + 8)) * HIMETRIC_PER_INCH / units) };
+            file.trim(PLACEABLE_HEADER);
         }
-        entry.data = bytes.slice();
     };
 
     /**
@@ -775,9 +965,14 @@ export function createDataCaches(context){
                     if (entry && medium !== 0)
                     {
                         const read = await bytesOf(entry, wholeAddress(medium), thread);
+                        if (read && (state.closed || !state.entries.includes(entry)))
+                        {
+                            read.file.dispose();
+                            return S_OK;
+                        }
                         if (read)
                         {
-                            entry.data = read.data;
+                            replaceData(entry, read.file);
                             entry.extent = read.extent;
                             entry.dirty = true;
                             state.dirty = true;
@@ -822,7 +1017,6 @@ export function createDataCaches(context){
      */
     const answerMedium = async(entry, medium, thread)=>{
         const handle = await handleOf(entry, thread);
-        freeScratch();
         if (handle === 0)
         {
             return entry.tymed === TYMED.GDI ? OLE_E_BLANK : E_OUTOFMEMORY;
@@ -841,7 +1035,7 @@ export function createDataCaches(context){
         /** @type {CacheEntry} */
         const entry = { id: state.next++,
             format: aspect === DVASPECT_ICON ? CF_METAFILEPICT : format,
-            aspect, lindex, tymed, advf, data: null, extent: { x: 0, y: 0 }, stream: -1, sink: 0,
+            aspect, lindex, tymed, advf, file: null, extent: { x: 0, y: 0 }, stream: -1, sink: 0,
             dirty: false };
         state.entries.push(entry);
         return entry;
@@ -889,6 +1083,7 @@ export function createDataCaches(context){
                 return OLE_E_NOCONNECTION;
             }
             const [entry] = state.entries.splice(at, 1);
+            replaceData(entry, null);
             await unadviseRunning(state, entry, env.callerThread());
             state.dirty = true;
             return S_OK;
@@ -934,16 +1129,25 @@ export function createDataCaches(context){
             {
                 return OLE_E_BLANK;
             }
-            const read = await bytesOf(entry, wholeAddress(medium), thread);
+            const read = await bytesOf(entry, wholeAddress(medium), thread, Boolean(takeIt));
             if (!read)
             {
                 return DV_E_TYMED;
             }
-            entry.data = read.data;
+            if (state.closed || !state.entries.includes(entry))
+            {
+                // A failed SetData leaves ownership with its caller.
+                if (!('adopted' in read))
+                {
+                    read.file.dispose();
+                }
+                return OLE_E_BLANK;
+            }
+            replaceData(entry, read.file);
             entry.extent = read.extent;
             entry.dirty = true;
             state.dirty = true;
-            if (takeIt)
+            if (takeIt && !('adopted' in read))
             {
                 await env.releaseMedium(wholeAddress(medium));
             }
@@ -973,7 +1177,7 @@ export function createDataCaches(context){
             for (const entry of state.entries)
             {
                 // What the storage holds can be read again while it is held.
-                entry.data = null;
+                replaceData(entry, null);
             }
             return S_OK;
         } },
@@ -991,7 +1195,8 @@ export function createDataCaches(context){
         let tried = 0;
         for (const entry of state.entries)
         {
-            if ((flags & (UPDFCACHE_ONLYIFBLANK | UPDFCACHE_IFBLANK)) !== 0 && entry.data)
+            if ((flags & (UPDFCACHE_ONLYIFBLANK | UPDFCACHE_IFBLANK)) !== 0
+                && entry.file)
             {
                 if ((flags & UPDFCACHE_ONLYIFBLANK) !== 0)
                 {
@@ -1016,13 +1221,29 @@ export function createDataCaches(context){
                 {
                     return got;
                 }
-                const read = await bytesOf(entry, medium, thread);
-                await env.releaseMedium(medium);
+                const read = await bytesOf(entry, medium, thread, true);
+                if (!read || !('adopted' in read))
+                {
+                    try
+                    {
+                        await env.releaseMedium(medium);
+                    }
+                    catch (e){
+                        read?.file.dispose();
+                        throw e;
+                    }
+                }
                 if (!read)
                 {
                     return DV_E_FORMATETC;
                 }
-                entry.data = read.data;
+                if (state.closed || !state.entries.includes(entry))
+                {
+                    // GetData handed us ownership even if the entry went away.
+                    read.file.dispose();
+                    return OLE_E_BLANK;
+                }
+                replaceData(entry, read.file);
                 entry.extent = read.extent;
                 entry.dirty = true;
                 return S_OK;
@@ -1080,7 +1301,7 @@ export function createDataCaches(context){
             }
             if (entry.format === CF_DIB && util.readFormat(format).format === CF_BITMAP)
             {
-                const bitmap = await bitmapOf(/** @type {Uint8Array} */ (entry.data), thread);
+                const bitmap = await bitmapOf(/** @type {GuestStream} */ (entry.file), thread);
                 if (bitmap === 0)
                 {
                     return E_OUTOFMEMORY;
@@ -1139,15 +1360,21 @@ export function createDataCaches(context){
                 return E_ABORT;
             }
         }
-        const [left, top, right, bottom] = [0, 4, 8, 12]
-            .map(offset=>guest.i32(bounds + offset));
-        const data = /** @type {Uint8Array} */ (entry.data);
+        const left = guest.i32(bounds);
+        const top = guest.i32(bounds + 4);
+        const right = guest.i32(bounds + 8);
+        const bottom = guest.i32(bounds + 12);
+        const file = entry.file;
+        if (!file)
+        {
+            return OLE_E_BLANK;
+        }
+        file.refs++;
         try
         {
             if (entry.tymed === TYMED.MFPICT)
             {
-                const metafile = await gdi(thread, 'GDI32.dll', 'SetMetaFileBitsEx',
-                    [data.length, await lent(data)]);
+                const metafile = await metafileOf(file, thread, false);
                 if (!metafile)
                 {
                     return OLE_E_BLANK;
@@ -1179,20 +1406,17 @@ export function createDataCaches(context){
             }
             if (entry.format === CF_DIB || entry.format === CF_BITMAP)
             {
-                const view = new DataView(data.buffer, data.byteOffset);
-                const headerSize = data.length < BITMAPINFOHEADER_BYTES ? 0
-                    : view.getUint32(0, true);
-                // What is no BITMAPINFOHEADER is no picture to draw.
+                const info = file.start;
+                const headerSize = file.used < BITMAPINFOHEADER_BYTES ? 0 : guest.u32(info);
                 if (![12, BITMAPINFOHEADER_BYTES, 108, 124].includes(headerSize))
                 {
                     return E_FAIL;
                 }
-                const bits = view.getUint16(14, true);
-                const used = view.getUint32(32, true);
+                const bits = guest.u16(info + 14);
+                const used = guest.u32(info + 32);
                 const colours = used || (bits <= 8 ? 1 << bits : 0);
-                const info = await lent(data);
-                const width = view.getInt32(4, true);
-                const height = Math.abs(view.getInt32(8, true));
+                const width = guest.i32(info + 4);
+                const height = Math.abs(guest.i32(info + 8));
                 await gdi(thread, 'GDI32.dll', 'StretchDIBits', [dc, left, top, right - left,
                     bottom - top, 0, 0, width, height, info + headerSize + colours * 4, info,
                     DIB_RGB_COLORS, SRCCOPY]);
@@ -1202,7 +1426,7 @@ export function createDataCaches(context){
         }
         finally
         {
-            freeScratch();
+            file.dispose();
         }
     };
 
@@ -1291,7 +1515,8 @@ export function createDataCaches(context){
         }
         for (const entry of state.entries)
         {
-            const bytes = await presentationBytes(entry, thread);
+            const format = entry.format >= 0xc000
+                ? await util.formatName(entry.format, thread) : null;
             const name = presentationName(index);
             const opened = await util.openStream(storage, name, STGM_CREATE_READWRITE_EXCLUSIVE,
                 true, thread);
@@ -1299,11 +1524,18 @@ export function createDataCaches(context){
             {
                 return opened.hr;
             }
-            const hr = await util.writeStream(opened.stream, bytes, thread);
-            await release(opened.stream, thread);
-            if (hr < 0)
+            try
             {
-                return hr;
+                // OpenStream may have called back into the cache.
+                const hr = await writePresentation(entry, format, opened.stream, thread);
+                if (hr < 0)
+                {
+                    return hr;
+                }
+            }
+            finally
+            {
+                await release(opened.stream, thread);
             }
             entry.stream = index;
             entry.dirty = false;
@@ -1330,17 +1562,20 @@ export function createDataCaches(context){
                 thread);
             if (opened.hr >= 0)
             {
-                const read = await util.readStream(opened.stream, thread);
-                await release(opened.stream, thread);
+                const old = state.entries.find(entry=>entry.id === 1);
+                if (old)
+                {
+                    replaceData(old, null);
+                }
                 // The class's own entry is connection 1, whatever the cache
                 // was made for.
                 state.entries = state.entries.filter(entry=>entry.id !== 1);
                 /** @type {CacheEntry} */
                 const entry = { id: 1, format: picture[0], aspect: DVASPECT_CONTENT, lindex: -1,
-                    tymed: picture[1], advf: 0, data: null, extent: { x: 0, y: 0 },
+                    tymed: picture[1], advf: 0, file: null, extent: { x: 0, y: 0 },
                     stream: Number.MAX_SAFE_INTEGER, sink: 0, dirty: false };
                 state.entries.unshift(entry);
-                fromContents(state, entry, read.bytes);
+                await loadEntry(state, opened.stream, thread, entry.stream, entry);
             }
         }
         for (let index = 0; index < MAX_PRESENTATIONS; index++)
@@ -1355,19 +1590,7 @@ export function createDataCaches(context){
                 }
                 break;
             }
-            const read = await util.readStream(opened.stream, thread);
-            await release(opened.stream, thread);
-            const presentation = await readPresentation(read.bytes, thread);
-            if (!presentation)
-            {
-                continue;
-            }
-            const entry = addEntry(state, presentation.format, presentation.aspect,
-                presentation.lindex, tymedFor(presentation.format, presentation.aspect),
-                presentation.advf);
-            entry.data = presentation.data;
-            entry.extent = presentation.extent;
-            entry.stream = index;
+            await loadEntry(state, opened.stream, thread, index);
         }
         return S_OK;
     };
@@ -1449,7 +1672,7 @@ export function createDataCaches(context){
             // What was read stays; nothing more is read.
             for (const entry of state.entries)
             {
-                if (!entry.data)
+                if (!entry.file)
                 {
                     await ensureData(state, entry, env.callerThread());
                 }
@@ -1466,14 +1689,15 @@ export function createDataCaches(context){
          * aggregated, which the outer object holds.
          *
          * @param {number} outer @param {string} clsid
+         * @param {{ picture?: CacheEntry }} [created] Borrowed while the handler lives.
          */
-        create(outer, clsid){
+        create(outer, clsid, created){
             /** @type {CacheState} */
             // Connection 1 is a static picture class's own entry, made
             // with the cache; what is cached after starts at 2.
             const state = { outer, object: null, clsid, entries: [], next: 2, storage: 0,
                 dirty: false, view: { aspects: 0, advf: 0, sink: 0 }, running: 0, sinkPointer: 0,
-                loadedFromStorage: false };
+                loadedFromStorage: false, closed: false };
             const interfaces = [
                 { id: IID_IOLECACHE2, methods: OLE_CACHE_METHODS },
                 { id: IID_IOLECACHECONTROL, methods: CACHE_CONTROL_METHODS },
@@ -1489,6 +1713,11 @@ export function createDataCaches(context){
                     ...interfaces,
                 ],
                 lastRelease: async()=>{
+                    state.closed = true;
+                    for (const entry of state.entries)
+                    {
+                        replaceData(entry, null);
+                    }
                     const thread = env.callerThread();
                     await stopRunning(state, thread);
                     await holdStorage(state, 0, thread);
@@ -1506,8 +1735,12 @@ export function createDataCaches(context){
             {
                 state.entries.push({ id: 1, format: only, aspect: DVASPECT_CONTENT, lindex: -1,
                     tymed: { [CF_DIB]: TYMED.HGLOBAL, [CF_METAFILEPICT]: TYMED.MFPICT,
-                        [CF_ENHMETAFILE]: TYMED.ENHMF }[only] ?? TYMED.HGLOBAL, advf: 0, data: null,
+                        [CF_ENHMETAFILE]: TYMED.ENHMF }[only] ?? TYMED.HGLOBAL, advf: 0, file: null,
                     extent: { x: 0, y: 0 }, stream: -1, sink: 0, dirty: false });
+            }
+            if (object && created)
+            {
+                created.picture = state.entries[0];
             }
             if (object && outer === 0)
             {
@@ -1529,22 +1762,6 @@ export function createDataCaches(context){
                 };
             }
             return object;
-        },
-
-        /**
-         * A medium of the program's read as the bytes a cache keeps of a
-         * picture of `format`, and its extent; null when it holds none.
-         *
-         * @param {number} format @param {number} medium @param {unknown} thread
-         */
-        pictureIn: (format, medium, thread)=>{
-            const kept = format === CF_BITMAP ? CF_DIB : format;
-            /** @type {CacheEntry} */
-            const entry = { id: 0, format: kept, aspect: DVASPECT_CONTENT, lindex: -1,
-                tymed: { [CF_DIB]: TYMED.HGLOBAL, [CF_METAFILEPICT]: TYMED.MFPICT,
-                    [CF_ENHMETAFILE]: TYMED.ENHMF }[kept] ?? TYMED.HGLOBAL, advf: 0, data: null,
-                extent: { x: 0, y: 0 }, stream: -1, sink: 0, dirty: false };
-            return bytesOf(entry, medium, thread);
         },
 
         /** The interface a cache is handed out as, for `iid`: one of the three is the second. */

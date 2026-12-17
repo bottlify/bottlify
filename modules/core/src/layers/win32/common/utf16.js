@@ -29,17 +29,33 @@ export function bytesOfUnits(units, room = units.length){
 }
 
 /**
- * @param {string} text
- * @param {number} room  Units the bytes hold, the rest zero.
+ * Encode into an existing output record, including unaligned destinations.
+ * Returns the offset after the last unit.
+ *
+ * @param {Uint8Array} bytes @param {number} offset @param {string} text
+ * @param {boolean} [terminated] @param {number} [count] @param {number} [start]
  */
+export function encodeUtf16Into(bytes, offset, text, terminated = true, count = text.length,
+    start = 0)
+{
+    for (let at = 0; at < count; at++)
+    {
+        const unit = text.charCodeAt(start + at);
+        bytes[offset++] = unit & 0xff;
+        bytes[offset++] = unit >>> 8;
+    }
+    if (terminated)
+    {
+        bytes[offset++] = 0;
+        bytes[offset++] = 0;
+    }
+    return offset;
+}
+
+/** @param {string} text @param {number} room */
 const encode = (text, room)=>{
     const bytes = new Uint8Array(room * 2);
-    for (let at = 0; at < text.length; at++)
-    {
-        const unit = text.charCodeAt(at);
-        bytes[at * 2] = unit & 0xff;
-        bytes[at * 2 + 1] = unit >>> 8;
-    }
+    encodeUtf16Into(bytes, 0, text, room > text.length);
     return bytes;
 };
 

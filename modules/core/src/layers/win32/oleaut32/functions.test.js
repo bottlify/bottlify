@@ -12,6 +12,7 @@ import { buildImage, buildResources } from '../../loader/internal/resources.test
 import { createAutomationFunctions, OLEAUT32_ORDINALS } from './functions.js';
 import { IID_ITYPELIB } from './objects.js';
 import * as types from './vartypes.js';
+import { readIntoBy } from '../kernel32/vfs.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -1059,6 +1060,8 @@ const FIXTURE_LIBRARY = new Uint8Array(
  */
 function libraryHost(where = 'c:\\lib\\engine.tlb', content = undefined){
     const base = fakeHost();
+    // This host exercises file reads through its own program heap.
+    delete base.guest.run;
     const bytes = content ?? FIXTURE_LIBRARY;
     /** @type {{ object: any, id: string }[]} */
     const published = [];
@@ -1084,6 +1087,10 @@ function libraryHost(where = 'c:\\lib\\engine.tlb', content = undefined){
             read: (node, offset, length)=>(opened.length % 2 === 0
                 ? Promise.resolve(bytes.subarray(offset, offset + length))
                 : bytes.subarray(offset, offset + length)),
+            /** @type {import('../kernel32/vfs.js').NamedFiles['readInto']} */
+            readInto(node, offset, length, put){
+                return readIntoBy(this.read)(node, offset, length, put);
+            },
             close: ()=>{},
         },
         vtables: {
@@ -1110,6 +1117,78 @@ test('LoadTypeLib reads a library an executable carries as its TYPELIB resource'
     lib.putWide(TEXT, 'C:\\lib\\kernel.exe\\2');
     assert.equal(await fns.LoadTypeLib.handler([TEXT, SLOT]) | 0, 0x80029c4a | 0,
         'no second library in it: TYPE_E_CANTLOADLIBRARY');
+});
+
+test('LoadTypeLib reads the directory and selected library, even on a delayed volume', async()=>{
+    const names = Array.from({ length: 100 }, (_, i)=>({
+        name: i + 3, langs: [{ lang: 0, data: [0] }],
+    }));
+    const rsrc = buildResources([{ type: 'TYPELIB', names: [...names,
+        { name: 2, langs: [{ lang: 0, data: [...FIXTURE_LIBRARY] }] },
+        { name: 1, langs: [{ lang: 0, data: Array(131072).fill(9) }] },
+    ] }]);
+    const image = buildImage(rsrc).bytes;
+    const lib = libraryHost('c:\\lib\\app.exe', image);
+    const stat = lib.files.stat;
+    lib.files.stat = path=>({ ...stat(path), size: 512 << 20 });
+    const read = lib.files.read;
+    let total = 0;
+    let closed = 0;
+    lib.files.close = ()=>{ closed++; };
+    lib.files.read = (node, start, length)=>{
+        total += length;
+        assert.ok(start + length <= image.length - 131072, 'no bytes of the other library');
+        return read(node, start, length);
+    };
+    const fns = createAutomationFunctions(lib);
+    lib.putWide(TEXT, 'C:\\lib\\app.exe\\2');
+    for (let pass = 1; pass <= 2; pass++)
+    {
+        total = 0;
+        const hr = fns.LoadTypeLib.handler([TEXT, SLOT]);
+        assert.equal(hr instanceof Promise, pass === 2);
+        assert.equal(await hr, 0);
+        assert.ok(total < FIXTURE_LIBRARY.length + 32768);
+        assert.equal(closed, pass);
+        assert.equal(lib.opened.length, pass);
+        assert.equal(lib.published[pass - 1].id, IID_ITYPELIB);
+    }
+});
+
+test('LoadTypeLib opens a numeric file name only once, without stripping the name', ()=>{
+    const lib = libraryHost('c:\\lib\\3');
+    Reflect.deleteProperty(lib.files, 'readInto');
+    lib.putWide(TEXT, 'C:\\lib\\3');
+    assert.equal(createAutomationFunctions(lib).LoadTypeLib.handler([TEXT, SLOT]), 0);
+    assert.deepEqual(lib.opened, ['C:\\lib\\3']);
+});
+
+test('LoadTypeLib closes once on a failed or short read and on heap exhaustion', async()=>{
+    for (const mode of ['throw', 'reject', 'short', 'full'])
+    {
+        const lib = libraryHost();
+        let closed = 0;
+        lib.files.close = ()=>{ closed++; };
+        lib.files.readInto = (node, start, length, put)=>{
+            put(FIXTURE_LIBRARY.subarray(0, 8), 0);
+            if (mode === 'throw')
+            {
+                throw new Error('read');
+            }
+            return mode === 'reject' ? Promise.reject(new Error('read')) : 8;
+        };
+        if (mode === 'full')
+        {
+            lib.heap.allocate = ()=>0;
+        }
+        lib.putWide(TEXT, 'C:\\lib\\engine.tlb');
+        lib.putU32(SLOT, 123);
+        const hr = await createAutomationFunctions(lib).LoadTypeLib.handler([TEXT, SLOT]);
+        assert.equal(hr | 0, (mode === 'full' ? 0x8007000e : 0x80029c4a) | 0);
+        assert.equal(lib.u32(SLOT), 0);
+        assert.equal(closed, 1);
+        assert.equal(lib.live.size, 0);
+    }
 });
 
 test('LoadTypeLib reads the file off the volume, and the library registers and loads back',
@@ -2417,6 +2496,13 @@ test('OleTranslateColor makes an OLE_COLOR a COLORREF by its high byte', ()=>{
 test('OleLoadPicturePath reads a name as a URL moniker does, and OleLoadPictureFile as a path',
     async()=>{
         const lib = libraryHost('c:\\pictures\\here.bmp', new Uint8Array(8));
+        const before = lib.live.size;
+        lib.files.read = ()=>{ throw new Error('unexpected whole-file snapshot'); };
+        lib.files.readInto = async(node, offset, length, put)=>{
+            put(new Uint8Array(4), 0);
+            put(new Uint8Array(4), 4);
+            return 8;
+        };
         const fns = createAutomationFunctions(lib);
         const IID = 0x3000;
         lib.putU32(SLOT, 0xdeadbeef);
@@ -2444,6 +2530,78 @@ test('OleLoadPicturePath reads a name as a URL moniker does, and OleLoadPictureF
         lib.putWide(TEXT, 'C:\\pictures\\gone.bmp');
         assert.equal(await fns.OleLoadPictureFile.handler([VT_BSTR, 0, TEXT, 0, SLOT]) | 0,
             0x800a0035 | 0, 'a path to nothing: CTL_E_FILENOTFOUND');
+        assert.equal(lib.live.size, before);
         assert.equal(argBytesOf(fns.OleLoadPicturePath), 24);
         assert.equal(argBytesOf(fns.OleLoadPictureFile), 20);
+    });
+
+test('LoadTypeLib follows distant PE headers and consumes borrowed section windows', async()=>{
+    const rsrc = buildResources([{ type: 'TYPELIB',
+        names: [{ name: 1, langs: [{ lang: 0, data: [...FIXTURE_LIBRARY] }] }] }]);
+    const { bytes } = buildImage(rsrc);
+    const distant = 0x10000003;
+    const source = new DataView(bytes.buffer);
+    const start = source.getUint32(0x178 + 20, true);
+    const dos = new Uint8Array(1024);
+    dos.set(bytes.subarray(0, 64));
+    new DataView(dos.buffer).setUint32(0x3c, distant, true);
+    const count = 111;
+    const table = new Uint8Array(248 + 40 * count);
+    table.set(bytes.subarray(0x80, 0x178));
+    table.set(bytes.subarray(0x178, 0x178 + 40), table.length - 40);
+    new DataView(table.buffer).setUint16(6, count, true);
+    const lib = libraryHost('c:\\lib\\distant.exe', bytes);
+    const stat = lib.files.stat;
+    lib.files.stat = path=>({ ...stat(path), size: 512 << 20 });
+    const window = new Uint8Array(Math.max(4096, FIXTURE_LIBRARY.length));
+    let closed = 0;
+    lib.files.close = ()=>{ closed++; };
+    lib.files.read = (node, offset, length)=>{
+        window.fill(0xcc);
+        if (!offset)
+        {
+            assert.ok(length <= dos.length);
+            window.set(dos.subarray(0, length));
+        }
+        else if (offset >= distant)
+        {
+            assert.ok(length <= 4096);
+            const pos = offset - distant;
+            window.set(table.subarray(pos, pos + length));
+        }
+        else
+        {
+            assert.ok(offset >= start);
+            window.set(bytes.subarray(offset, offset + length));
+        }
+        const data = window.subarray(0, length);
+        return lib.opened.length % 2 ? data : Promise.resolve(data);
+    };
+    const fns = createAutomationFunctions(lib);
+    lib.putWide(TEXT, 'C:\\lib\\distant.exe');
+    for (let pass = 1; pass <= 2; pass++)
+    {
+        const hr = fns.LoadTypeLib.handler([TEXT, SLOT]);
+        assert.equal(hr instanceof Promise, pass === 2);
+        assert.equal(await hr, 0);
+        assert.equal(lib.published[pass - 1].id, IID_ITYPELIB);
+        assert.equal(closed, pass);
+    }
+});
+
+test('picture reads report I/O failure separately from a missing file and release the block',
+    async()=>{
+        const lib = libraryHost('c:\\pictures\\here.bmp', new Uint8Array(8));
+        const before = lib.live.size;
+        lib.files.readInto = async()=>{ throw new Error('test read rejected'); };
+        const fns = createAutomationFunctions(lib);
+        lib.putWide(TEXT, 'C:\\pictures\\here.bmp');
+        assert.equal(await fns.OleLoadPicturePath.handler([TEXT, 0, 0, 0, 0x3000, SLOT]) | 0,
+            0x8003001e | 0);
+        assert.equal(await fns.OleLoadPictureFile.handler([VT_BSTR, 0, TEXT, 0, SLOT]) | 0,
+            0x800a004b | 0);
+        assert.ok(lib.said.some(text=>text.includes('OleLoadPicturePath: test read rejected')));
+        assert.ok(lib.said.some(text=>text.includes('OleLoadPictureFile: test read rejected')));
+        assert.equal(lib.live.size, before);
+        assert.equal(lib.u32(SLOT), 0);
     });

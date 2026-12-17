@@ -661,12 +661,20 @@ export function createProfileFunctions(host){
      * A structure's bytes as its profile value: each byte in two hex digits,
      * then the low byte of their sum, which is what reading it back checks.
      *
-     * @param {Uint8Array} bytes
+     * @param {number} address @param {number} length
      */
-    const structText = bytes=>{
-        const sum = bytes.reduce((total, byte)=>total + byte, 0) & 0xff;
-        return [...bytes, sum]
-            .map(byte=>byte.toString(16).toUpperCase().padStart(2, '0')).join('');
+    const structText = (address, length)=>{
+        const digits = '0123456789ABCDEF';
+        let encoded = '';
+        const sum = guest.foldBytes(address, length, (total, offset, part)=>{
+            for (const byte of part)
+            {
+                total += byte;
+                encoded += digits[byte >> 4] + digits[byte & 15];
+            }
+            return total;
+        }, 0);
+        return encoded + digits[sum >> 4 & 15] + digits[sum & 15];
     };
 
     /** @param {number} file @returns {string | null} */
@@ -986,7 +994,7 @@ export function createProfileFunctions(host){
                 {
                     return put(pathOf(file), section, key, 0);
                 }
-                const value = structText(guest.view(wholeAddress(structure), size >>> 0));
+                const value = structText(wholeAddress(structure), size >>> 0);
                 return putText(pathOf(file), text(section, MAX_NAME), text(key, MAX_NAME), value);
             },
         },

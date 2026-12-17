@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bufferPort } from '../../../system/port.js';
 import {
     compareExact, decimalBytes, exactOf, fitDecimal, readDecimal, round, roundNumber, toNumber,
 } from './varmath.js';
@@ -31,7 +32,7 @@ test('a DECIMAL goes out and comes back through its sixteen bytes', ()=>{
     const exact = { value: -((1n << 70n) + 12345n), scale: 5 };
     const bytes = new Uint8Array(16);
     bytes.set(/** @type {Uint8Array} */ (decimalBytes(exact)), 2);
-    assert.deepEqual(readDecimal(bytes), exact);
+    assert.deepEqual(readDecimal(bufferPort(bytes), 0), exact);
     assert.equal(decimalBytes({ value: 1n << 96n, scale: 0 }), null, 'past 96 bits');
     assert.equal(compareExact({ value: 15n, scale: 1 }, { value: 150n, scale: 2 }), 0);
     assert.equal(compareExact({ value: -1n, scale: 0 }, { value: 1n, scale: 4 }), -1);

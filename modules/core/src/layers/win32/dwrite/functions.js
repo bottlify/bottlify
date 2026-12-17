@@ -11,21 +11,26 @@
  * and glyph run analysis of `analyzer.js`.
  *
  * The system collection's faces are made here (`system.js`); a face a
- * program loads from a file is read from the file's tables, and is measured
- * and shaped like any, but has no rasteriser: its glyphs are not drawn
- * (decision A239). Text formats and layouts are not made: what asks for them
- * is refused, and said.
+ * program loads from a file is read from the file's tables. Its TrueType
+ * outlines are rasterized by outline.js. Text formats and layouts are not
+ * made: what asks for them is refused, and said.
  *
  * The contract is the public dwrite.h (interfaces, layouts, GUIDs) and
  * Wine's dwrite tests (what Windows answers).
  */
 
+import { writeRecords } from '../../../system/records.js';
+import {
+    compareGuestBytes, guestFields, transformGuestRecords, verifyGuestRange,
+} from '../../../system/port.js';
+import { keepBlock } from '../common/kept.js';
 import { createComObject } from '../ole32/objects.js';
 import { createDeviceCalls } from '../d3dx9/device.js';
 import { createAnalysis } from './analyzer.js';
 import { createRenderTargets } from './render-target.js';
 import { FONT_STYLE, SIMULATION, familiesOf, localized, matching, readFace } from './fonts.js';
-import { FontFormatError, analyzeFile, tagText } from './sfnt.js';
+import { FACE_TYPE, FILE_TYPE, FontFormatError, GuestFont, analyzeFile, tablesOf, tagText }
+    from './sfnt.js';
 import { GLYPH_COUNT, SYSTEM_FAMILIES, UNITS_PER_EM, createSystemFace } from './system.js';
 import { wholeAddress } from '../common/pointers.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
@@ -107,8 +112,6 @@ export function createDwriteFunctions(host){
             host.divergence?.(api, detail, kind);
         }
     };
-    /** @param {number} at @param {number} count */
-    const u16sAt = (at, count)=>Array.from({ length: count }, (_, i)=>guest.u16(at + i * 2));
 
     /**
      * An object of these interfaces, its first the class's name.
@@ -126,18 +129,25 @@ export function createDwriteFunctions(host){
      *     whether the reference was taken for this pointer already
      */
     const give = (out, object, iid, taken = true)=>{
-        const pointer = host.vtables.publish(object, iid);
-        if (pointer === 0)
-        {
-            guest.setPtr(out, 0);
-            return E_NOINTERFACE;
-        }
         if (!taken)
         {
             object.addRef();
         }
-        guest.setPtr(out, pointer);
-        return S_OK;
+        let delivered = false;
+        try
+        {
+            const pointer = host.vtables.publish(object, iid);
+            guest.setPtr(out, pointer);
+            delivered = pointer !== 0;
+            return delivered ? S_OK : E_NOINTERFACE;
+        }
+        finally
+        {
+            if (!delivered)
+            {
+                object.release();
+            }
+        }
     };
 
     /** A program's COM object's AddRef or Release. @param {number} pointer @param {1 | 2} slot */
@@ -146,41 +156,19 @@ export function createDwriteFunctions(host){
     /** Scratch guest memory for a call's out-parameters. @param {number} bytes */
     const scratch = bytes=>{
         const at = host.heap.allocate(Math.max(4, bytes));
-        if (at === 0)
+        if (!at)
         {
-            throw new Error('dwrite: the heap is full');
+            return 0;
         }
-        guest.fill(at, 0, Math.max(4, bytes));
-        return at;
-    };
-
-    /** Guest copies of files and tables, kept while a face or stream lives. @type {Map<Uint8Array, number>} */
-    const guestCopies = new Map();
-    /**
-     * A file's bytes where they lie in the heap, known to `inGuest` by their
-     * place, so a fragment of them is handed out with no copy.
-     *
-     * @param {number} at @param {number} size
-     */
-    const inHeap = (at, size)=>{
-        const bytes = guest.view(at, size);
-        guestCopies.set(bytes, at);
-        return bytes;
-    };
-    /** @param {Uint8Array} bytes */
-    const inGuest = bytes=>{
-        let at = guestCopies.get(bytes);
-        if (at === undefined)
+        try
         {
-            at = host.heap.allocate(Math.max(1, bytes.length));
-            if (at === 0)
-            {
-                throw new Error('dwrite: the heap is full');
-            }
-            guest.setBytes(at, bytes);
-            guestCopies.set(bytes, at);
+            guest.fill(at, 0, Math.max(4, bytes));
+            return at;
         }
-        return at;
+        catch (e){
+            host.heap.free(at);
+            throw e;
+        }
     };
 
     // ----- Files -----
@@ -188,36 +176,38 @@ export function createDwriteFunctions(host){
     /** A quadword as its two words, low first. @param {bigint} value */
     const words = value=>[Number(value & 0xffffffffn), Number(value >> 32n & 0xffffffffn)];
 
-    /**
-     * The local loader's key for a file: its last write (a FILETIME) and its
-     * path, NUL-ended, as Windows keys a file it reads itself.
-     *
-     * @param {string} path @param {bigint} modified
-     */
-    const localKey = (path, modified)=>{
-        const key = new Uint8Array(8 + (path.length + 1) * 2);
-        const view = new DataView(key.buffer);
-        view.setBigUint64(0, BigInt.asUintN(64, modified), true);
-        for (let i = 0; i < path.length; i++)
-        {
-            view.setUint16(8 + i * 2, path.charCodeAt(i), true);
-        }
-        return key;
+    /** @param {number} at @param {number} size */
+    const fromLocalKey = (at, size)=>{
+        const length = size >>> 0;
+        verifyGuestRange(guest, at, length);
+        const modified = length < 8 ? 0n : BigInt(guest.u32(at)) | BigInt(guest.u32(at + 4)) << 32n;
+        // An odd trailing byte belongs to the key but never to the path.
+        const path = length < 10 ? '' : guest.wstr(at + 8, length - 8 - (length & 1));
+        return { path, modified };
     };
-    /** A local key's path and last write. @param {Uint8Array} key */
-    const fromLocalKey = key=>{
-        const view = new DataView(key.buffer, key.byteOffset, key.byteLength);
-        let path = '';
-        for (let at = 8; at + 1 < key.length; at += 2)
+
+    /** A local key is only needed if the caller asks for its address.
+     * @param {import('./fonts.js').FileRef} file */
+    const referenceKey = file=>{
+        if (!file.key && file.path !== null)
         {
-            const unit = view.getUint16(at, true);
-            if (unit === 0)
+            const at = host.heap.allocate(file.keyLength);
+            if (!at)
             {
-                break;
+                return 0;
             }
-            path += String.fromCharCode(unit);
+            try
+            {
+                guest.set32s(at, words(file.modified));
+                guest.writeWide(at + 8, file.path);
+                file.key = at;
+            }
+            catch (e){
+                host.heap.free(at);
+                throw e;
+            }
         }
-        return { path, modified: key.length >= 8 ? view.getBigUint64(0, true) : 0n };
+        return file.key;
     };
 
     /** The system faces, made once: by path. */
@@ -243,22 +233,61 @@ export function createDwriteFunctions(host){
 
     /** @type {Map<string, import('./fonts.js').FileRef>} */
     const files = new Map();
-    /**
-     * The file a key names through a loader, one record per key.
-     *
-     * @param {number} loader @param {Uint8Array} key
-     * @returns {import('./fonts.js').FileRef}
-     */
-    const fileRef = (loader, key)=>{
-        const id = `${loader}:${[...key].join(',')}`;
+    /** @param {string} path @param {bigint} modified */
+    const localFile = (path, modified)=>{
+        const id = `local:${modified}:${path}`;
         let file = files.get(id);
         if (!file)
         {
-            const path = loader === 0 ? fromLocalKey(key).path : null;
-            file = { id, key, loader, path, bytes: null, holders: 0,
-                system: path === null ? null : systemFace(path) };
+            file = { id, lookup: id, path, modified, key: 0, keyLength: 10 + path.length * 2,
+                loader: 0, bytes: null, holders: 0, system: systemFace(path) };
             files.set(id, file);
         }
+        return file;
+    };
+
+    let nextFile = 0;
+    /** @param {number} hash @param {number} offset @param {Uint8Array} part */
+    const hashKey = (hash, offset, part)=>{
+        for (const byte of part)
+        {
+            hash = Math.imul(hash ^ byte, 16777619);
+        }
+        return hash;
+    };
+
+    /**
+     * The hash only narrows the lookup. Compare every byte in place before
+     * reusing a record, including nonstandard keys passed to the local loader.
+     * @param {number} loader @param {number} at @param {number} size
+     * @returns {import('./fonts.js').FileRef | null}
+     */
+    const fileAt = (loader, at, size)=>{
+        const keyLength = size >>> 0;
+        const local = loader === 0 ? fromLocalKey(at, keyLength) : null;
+        if (local && keyLength === 10 + local.path.length * 2)
+        {
+            return localFile(local.path, local.modified);
+        }
+        const hash = guest.foldBytes(at, keyLength, hashKey, 2166136261);
+        const lookup = `opaque:${loader}:${keyLength}:${hash}`;
+        const head = files.get(lookup);
+        for (let file = head; file; file = file.next)
+        {
+            if (compareGuestBytes(guest.foldBytes, file.key, at, keyLength) === 0)
+            {
+                return file;
+            }
+        }
+        const key = keepBlock(guest, host.heap, at, keyLength);
+        if (!key)
+        {
+            return null;
+        }
+        const file = { id: `opaque:${nextFile++}`, lookup, next: head, key, keyLength, loader,
+            path: local?.path ?? null, modified: local?.modified ?? 0n,
+            bytes: null, holders: 0, system: local ? systemFace(local.path) : null };
+        files.set(lookup, file);
         return file;
     };
 
@@ -266,7 +295,8 @@ export function createDwriteFunctions(host){
      * A file record taken by an object that reads it: a file, a stream, a
      * face, a collection. When the last lets go the record goes, and with it
      * its faces and the heap blocks of its bytes and its key, as DirectWrite
-     * lets go of a file no object references.
+     * lets go of a file no object references. The system collection keeps
+     * the measurements and path but has no use for a complete file.
      *
      * @param {import('./fonts.js').FileRef} file
      */
@@ -279,7 +309,45 @@ export function createDwriteFunctions(host){
         {
             return;
         }
-        files.delete(file.id);
+        if (file.bytes)
+        {
+            host.heap.free(file.bytes.byteOffset);
+        }
+        if (file.key)
+        {
+            host.heap.free(file.key);
+            file.key = 0;
+        }
+        file.bytes = null;
+        delete file.guestTables;
+        if (file.catalogued)
+        {
+            return;
+        }
+        let previous = files.get(file.lookup);
+        if (previous === file)
+        {
+            if (file.next)
+            {
+                files.set(file.lookup, file.next);
+            }
+            else
+            {
+                files.delete(file.lookup);
+            }
+        }
+        else
+        {
+            while (previous && previous.next !== file)
+            {
+                previous = previous.next;
+            }
+            if (previous)
+            {
+                previous.next = file.next;
+            }
+        }
+        delete file.next;
         for (const [id, face] of faceData)
         {
             if (face.file === file)
@@ -287,17 +355,6 @@ export function createDwriteFunctions(host){
                 faceData.delete(id);
             }
         }
-        // A system face's bytes are every record's of its path, and stay.
-        for (const bytes of file.bytes && !file.system ? [file.bytes, file.key] : [file.key])
-        {
-            const at = guestCopies.get(bytes);
-            if (at !== undefined)
-            {
-                guestCopies.delete(bytes);
-                host.heap.free(at);
-            }
-        }
-        file.bytes = null;
     };
 
     /**
@@ -305,11 +362,17 @@ export function createDwriteFunctions(host){
      * fragment, given back.
      *
      * @param {number} stream @param {any} thread
+     * @returns {Promise<GuestFont | typeof NO_ROOM | null>}
      */
     const readStream = async(stream, thread)=>{
-        const out = scratch(16);
+        const out = host.heap.allocate(16);
+        if (!out)
+        {
+            return NO_ROOM;
+        }
         try
         {
+            guest.fill(out, 0, 16);
             // IDWriteFontFileStream: ReadFileFragment 3, ReleaseFileFragment 4, GetFileSize 5.
             let hr = await method(thread, stream, 5, [out]);
             const size = guest.u32(out);
@@ -324,13 +387,30 @@ export function createDwriteFunctions(host){
             }
             // A copy in the heap: the stream's fragment is released, guest code
             // running, before it is used.
-            const at = host.heap.allocate(Math.max(1, size));
-            if (at !== 0)
+            let at = 0;
+            try
             {
-                guest.setBytes(at, guest.view(guest.ptr(out), size));
+                try
+                {
+                    at = host.heap.allocate(Math.max(1, size));
+                    if (at)
+                    {
+                        guest.copy(at, guest.ptr(out), size, true);
+                    }
+                }
+                finally
+                {
+                    await method(thread, stream, 4, [guest.ptr(out + 8)]);
+                }
+                return at ? new GuestFont(guest, at, size) : NO_ROOM;
             }
-            await method(thread, stream, 4, [guest.ptr(out + 8)]);
-            return at === 0 ? null : inHeap(at, size);
+            catch (e){
+                if (at)
+                {
+                    host.heap.free(at);
+                }
+                throw e;
+            }
         }
         finally
         {
@@ -338,17 +418,43 @@ export function createDwriteFunctions(host){
         }
     };
 
+    /** @param {import('./fonts.js').FileRef} file */
+    const loadLocal = async file=>{
+        const block = await host.readIntoHeap(/** @type {string} */ (file.path));
+        if (block === NO_ROOM)
+        {
+            failures.set(file, E_OUTOFMEMORY);
+        }
+        else if (block)
+        {
+            file.bytes = new GuestFont(guest, block.at, block.size);
+        }
+    };
+
     /** Why a program's loader gave no bytes, by file. @type {WeakMap<object, number>} */
     const failures = new WeakMap();
     /** The HRESULT a file not read answers with. @param {import('./fonts.js').FileRef} file */
     const failureOf = file=>failures.get(file) ?? DWRITE_E_FILENOTFOUND;
+    /** Only a stream or a table pointer requires an addressable system file.
+     * @param {import('./fonts.js').FileRef} file */
+    const systemFile = file=>{
+        if (!file.bytes && file.system)
+        {
+            file.bytes = file.system.intoGuest(host);
+            if (!file.bytes)
+            {
+                failures.set(file, E_OUTOFMEMORY);
+            }
+        }
+        return file.bytes;
+    };
     /**
      * A file's bytes: a system face's tables, the local file's, or what the
      * program's loader streams.
      *
      * @param {import('./fonts.js').FileRef} file
      * @param {any} [thread]  the caller's, taken before any await
-     * @returns {Promise<Uint8Array | null>}
+     * @returns {Promise<GuestFont | null>}
      */
     const bytesOf = async(file, thread = host.currentThread())=>{
         if (file.bytes)
@@ -357,34 +463,52 @@ export function createDwriteFunctions(host){
         }
         if (file.system)
         {
-            file.bytes = file.system.bytes();
+            return systemFile(file);
         }
-        else if (file.loader === 0)
+        if (file.loader === 0)
         {
-            // Read into the process, where a fragment of it is handed out from.
-            const block = await host.readIntoHeap(/** @type {string} */ (file.path));
-            if (block === NO_ROOM)
-            {
-                failures.set(file, E_OUTOFMEMORY);
-            }
-            else if (block)
-            {
-                file.bytes = inHeap(block.at, block.size);
-            }
+            // Simultaneous reads of one local file must own just one heap block.
+            file.loading ??= loadLocal(file).finally(()=>{ delete file.loading; });
+            await file.loading;
         }
         else
         {
-            const key = inGuest(file.key);
-            const out = scratch(guest.pointerSize);
+            const out = host.heap.allocate(guest.pointerSize);
+            if (!out)
+            {
+                failures.set(file, E_OUTOFMEMORY);
+                return null;
+            }
             try
             {
+                guest.setPtr(out, 0);
                 // IDWriteFontFileLoader::CreateStreamFromKey(key, size, &stream).
-                const hr = await method(thread, file.loader, 3, [key, file.key.length, out]);
+                const hr = await method(thread, file.loader, 3, [file.key, file.keyLength, out]);
                 const stream = guest.ptr(out);
                 if (hr === 0 && stream !== 0)
                 {
-                    file.bytes = await readStream(stream, thread);
-                    await method(thread, stream, 2, []);
+                    try
+                    {
+                        // A custom loader may reenter and finish reading the file first.
+                        const data = await readStream(stream, thread);
+                        if (data === NO_ROOM)
+                        {
+                            failures.set(file, E_OUTOFMEMORY);
+                            return file.bytes;
+                        }
+                        if (data && file.bytes)
+                        {
+                            host.heap.free(data.byteOffset);
+                        }
+                        else if (data)
+                        {
+                            file.bytes = data;
+                        }
+                    }
+                    finally
+                    {
+                        await method(thread, stream, 2, []);
+                    }
                 }
                 // What the program's loader answered is what reading the file answers.
                 if (!file.bytes)
@@ -398,6 +522,16 @@ export function createDwriteFunctions(host){
             }
         }
         return file.bytes;
+    };
+
+    /** @param {import('./fonts.js').FileRef} file @param {any} [thread] */
+    const kindOf = async(file, thread)=>{
+        if (file.system)
+        {
+            return { fileType: FILE_TYPE.TRUETYPE, faceType: FACE_TYPE.TRUETYPE, faces: [0] };
+        }
+        const data = await bytesOf(file, thread);
+        return data ? analyzeFile(data) : null;
     };
 
     // ----- Interfaces -----
@@ -500,28 +634,35 @@ export function createDwriteFunctions(host){
     /** IDWriteNumberSubstitution: the method, locale and override it was made with. */
     descriptors.numberSubstitution = { id: IID.NUMBER_SUBSTITUTION, methods: [] };
 
-    /** A key a program passes, copied: the font file keeps it. @param {number} at @param {number} size */
-    const keyAt = (at, size)=>guest.snapshot(at, size >>> 0);
-    const createStream = async(/** @type {Uint8Array} */ key, /** @type {number} */ out)=>{
+    /** @param {number} at @param {number} size @param {number} out */
+    const createStream = async(at, size, out)=>{
         if ((out >>> 0) === 0)
         {
             return E_INVALIDARG;
         }
+        const { path, modified } = fromLocalKey(at, size);
         guest.setPtr(out, 0);
-        const file = fileRef(0, key);
-        const data = await bytesOf(file);
-        if (!data)
+        const file = localFile(path, modified);
+        hold(file);
+        try
         {
-            return DWRITE_E_FILENOTFOUND;
+            const data = await bytesOf(file);
+            if (!data)
+            {
+                return failureOf(file);
+            }
+            return give(out, newStream(file, data, modified), IID.FONT_FILE_STREAM);
         }
-        return give(out, newStream(file, data, fromLocalKey(key).modified),
-            IID.FONT_FILE_STREAM);
+        finally
+        {
+            letGo(file);
+        }
     };
     /** @type {ComMethod[]} */
     const loaderMethods = [
         { sig: 'HRESULT CreateStreamFromKey(void const *key, UINT32 size, IDWriteFontFileStream**)',
             name: 'CreateStreamFromKey', argBytes: bytes(3), invoke: (_o, [key, size, out])=>
-                ((key >>> 0) === 0 ? E_INVALIDARG : createStream(keyAt(key, size), out)) },
+                ((key >>> 0) === 0 ? E_INVALIDARG : createStream(key, size, out)) },
     ];
     descriptors.fileLoader = { id: IID.FONT_FILE_LOADER, methods: loaderMethods };
     descriptors.localLoader = { id: IID.LOCAL_FONT_FILE_LOADER, methods: [...loaderMethods,
@@ -531,7 +672,7 @@ export function createDwriteFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32s(out, [fromLocalKey(keyAt(key, size)).path.length]);
+                guest.set32s(out, [fromLocalKey(key, size).path.length]);
                 return S_OK;
             } },
         { sig: 'HRESULT GetFilePathFromKey(void const *key, UINT32 size, WCHAR *path, '
@@ -542,7 +683,7 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            const { path } = fromLocalKey(keyAt(key, size));
+            const { path } = fromLocalKey(key, size);
             if ((length >>> 0) <= path.length)
             {
                 return E_NOT_SUFFICIENT_BUFFER;
@@ -556,7 +697,7 @@ export function createDwriteFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                const { modified } = fromLocalKey(keyAt(key, size));
+                const { modified } = fromLocalKey(key, size);
                 guest.set32s(out, words(modified));
                 return S_OK;
             } },
@@ -568,7 +709,7 @@ export function createDwriteFunctions(host){
     /**
      * IDWriteFontFileStream over a file's bytes, which it holds while it lives.
      *
-     * @param {import('./fonts.js').FileRef} file @param {Uint8Array} data
+     * @param {import('./fonts.js').FileRef} file @param {GuestFont} data
      * @param {bigint} modified
      */
     const newStream = (file, data, modified)=>{
@@ -588,7 +729,7 @@ export function createDwriteFunctions(host){
             {
                 return E_FAIL;
             }
-            guest.setPtr(startAt, inGuest(o.state.data) + offset);
+            guest.setPtr(startAt, o.state.data.byteOffset + offset);
             return S_OK;
         } },
         { sig: 'void ReleaseFileFragment(void *context)', name: 'ReleaseFileFragment',
@@ -612,7 +753,7 @@ export function createDwriteFunctions(host){
      */
     const newFile = file=>{
         hold(file);
-        return newObject([descriptors.file], { file, key: inGuest(file.key) }, ()=>letGo(file));
+        return newObject([descriptors.file], { file }, ()=>letGo(file));
     };
     // A file holds no reference of its loader's: the factory's registration
     // holds it, and a program's AddRef and Release cannot be called from a
@@ -620,9 +761,10 @@ export function createDwriteFunctions(host){
     descriptors.file = { id: IID.FONT_FILE, methods: [
         { sig: 'HRESULT GetReferenceKey(void const **key, UINT32 *size)',
             name: 'GetReferenceKey', argBytes: bytes(2), invoke: (o, [keyOut, sizeOut])=>{
-                guest.setPtr(keyOut, o.state.key);
-                guest.set32(sizeOut, o.state.file.key.length);
-                return S_OK;
+                const key = referenceKey(o.state.file);
+                guest.setPtr(keyOut, key);
+                guest.set32(sizeOut, key ? o.state.file.keyLength : 0);
+                return key ? S_OK : E_OUTOFMEMORY;
             } },
         { sig: 'HRESULT GetLoader(IDWriteFontFileLoader**)',
             name: 'GetLoader', argBytes: bytes(1), invoke: async(o, [out])=>{
@@ -643,19 +785,28 @@ export function createDwriteFunctions(host){
               + 'DWRITE_FONT_FACE_TYPE*, UINT32 *numberOfFaces)',
         name: 'Analyze', argBytes: bytes(4), invoke: async(o, args)=>{
             const [supportedAt, fileTypeAt, faceTypeAt, countAt] = args;
-            const data = await bytesOf(o.state.file);
-            const kind = data ? analyzeFile(data) : { fileType: 0, faceType: 6, faces: [] };
-            guest.set32s(supportedAt, [kind.faces.length ? 1 : 0]);
-            if ((fileTypeAt >>> 0) !== 0)
+            const file = o.state.file;
+            hold(file);
+            try
             {
-                guest.set32s(fileTypeAt, [kind.fileType]);
+                const read = await kindOf(file);
+                const kind = read ?? { fileType: 0, faceType: 6, faces: [] };
+                guest.set32s(supportedAt, [kind.faces.length ? 1 : 0]);
+                if ((fileTypeAt >>> 0) !== 0)
+                {
+                    guest.set32s(fileTypeAt, [kind.fileType]);
+                }
+                if ((faceTypeAt >>> 0) !== 0)
+                {
+                    guest.set32s(faceTypeAt, [kind.faceType]);
+                }
+                guest.set32s(countAt, [kind.faces.length]);
+                return read ? S_OK : failureOf(file);
             }
-            if ((faceTypeAt >>> 0) !== 0)
+            finally
             {
-                guest.set32s(faceTypeAt, [kind.faceType]);
+                letGo(file);
             }
-            guest.set32s(countAt, [kind.faces.length]);
-            return data ? S_OK : failureOf(o.state.file);
         } },
     ] };
 
@@ -666,15 +817,15 @@ export function createDwriteFunctions(host){
     /**
      * A face of a file, read once for each index and simulations.
      *
-     * @param {import('./fonts.js').FileRef} file @param {Uint8Array} data
+     * @param {import('./fonts.js').FileRef} file
      * @param {number} index @param {number} simulations
      */
-    const faceOf = (file, data, index, simulations)=>{
+    const faceOf = (file, index, simulations)=>{
         const id = `${file.id}|${index}|${simulations}`;
         let face = faceData.get(id);
         if (!face)
         {
-            face = readFace(file, data, index, simulations);
+            face = readFace(file, index, simulations);
             faceData.set(id, face);
         }
         return face;
@@ -727,13 +878,19 @@ export function createDwriteFunctions(host){
     /** DWRITE_FONT_METRICS, 20 bytes. @param {number} at @param {import('./fonts.js').Face} face */
     const putMetrics = (at, face)=>{
         const m = face.metrics;
-        const bytesOut = new Uint8Array(20);
-        const view = new DataView(bytesOut.buffer);
-        [m.designUnitsPerEm, m.ascent, m.descent, m.lineGap, m.capHeight, m.xHeight,
-            m.underlinePosition, m.underlineThickness, m.strikethroughPosition,
-            m.strikethroughThickness].forEach((value, i)=>view.setUint16(i * 2, value & 0xffff,
-            true));
-        guest.setBytes(at, bytesOut);
+        writeRecords(guest, at, 20, fields=>{
+            const view = new DataView(fields.buffer, fields.byteOffset, fields.length);
+            view.setUint16(0, m.designUnitsPerEm, true);
+            view.setUint16(2, m.ascent, true);
+            view.setUint16(4, m.descent, true);
+            view.setUint16(6, m.lineGap, true);
+            view.setUint16(8, m.capHeight, true);
+            view.setUint16(10, m.xHeight, true);
+            view.setUint16(12, m.underlinePosition, true);
+            view.setUint16(14, m.underlineThickness, true);
+            view.setUint16(16, m.strikethroughPosition, true);
+            view.setUint16(18, m.strikethroughThickness, true);
+        }, 20);
     };
     /**
      * DWRITE_GLYPH_METRICS of each glyph, 28 bytes each; glyph numbers past the
@@ -747,20 +904,34 @@ export function createDwriteFunctions(host){
         {
             return E_INVALIDARG;
         }
-        const glyphs = u16sAt(indicesAt, count >>> 0);
-        if (glyphs.some(glyph=>glyph >= face.glyphs.count))
+        const n = count >>> 0;
+        if (n === 0)
         {
-            return E_INVALIDARG;
+            return S_OK;
         }
-        const data = new Uint8Array((count >>> 0) * 28);
-        const view = new DataView(data.buffer);
-        glyphs.forEach((glyph, i)=>{
-            const g = designMetrics(face, glyph);
-            [g.leftSideBearing, round(g.advanceWidth), g.rightSideBearing, g.topSideBearing,
-                g.advanceHeight, g.bottomSideBearing, g.verticalOriginY].forEach((value, k)=>
-                view.setInt32(i * 28 + k * 4, value, true));
+        // Refuse the whole request before publishing its first metric.
+        const indices = guestFields(guest, indicesAt, n * 2);
+        for (let i = 0; i < n; i++)
+        {
+            if (indices.getUint16(i * 2, true) >= face.glyphs.count)
+            {
+                return E_INVALIDARG;
+            }
+        }
+        transformGuestRecords(guest, indicesAt, out, n, 2, 28, (data, first)=>{
+            const view = new DataView(data.buffer, data.byteOffset, data.length);
+            for (let at = 0; at < data.length; at += 28)
+            {
+                const g = designMetrics(face, indices.getUint16(first++ * 2, true));
+                view.setInt32(at, g.leftSideBearing, true);
+                view.setInt32(at + 4, round(g.advanceWidth), true);
+                view.setInt32(at + 8, g.rightSideBearing, true);
+                view.setInt32(at + 12, g.topSideBearing, true);
+                view.setInt32(at + 16, g.advanceHeight, true);
+                view.setInt32(at + 20, g.bottomSideBearing, true);
+                view.setInt32(at + 24, g.verticalOriginY, true);
+            }
         });
-        guest.setBytes(out, data);
         return S_OK;
     };
     /** A half rounded away from zero, as C's round(). @param {number} value */
@@ -834,16 +1005,16 @@ export function createDwriteFunctions(host){
                 {
                     return S_OK;
                 }
-                const read = guest.view(codes, n * 4);
-                const view = new DataView(read.buffer, read.byteOffset, read.byteLength);
-                const glyphs = new Uint8Array(n * 2);
-                for (let i = 0; i < n; i++)
-                {
-                    const glyph = o.state.face.cmap.lookup(view.getUint32(i * 4, true));
-                    glyphs[i * 2] = glyph & 0xff;
-                    glyphs[i * 2 + 1] = glyph >> 8;
-                }
-                guest.setBytes(out, glyphs);
+                const view = guestFields(guest, codes, n * 4);
+                const cmap = o.state.face.cmap;
+                transformGuestRecords(guest, codes, out, n, 4, 2, (glyphs, first)=>{
+                    for (let i = 0; i < glyphs.length; i += 2)
+                    {
+                        const glyph = cmap.lookup(view.getUint32(first * 4 + i * 2, true));
+                        glyphs[i] = glyph & 0xff;
+                        glyphs[i + 1] = glyph >> 8;
+                    }
+                });
                 return S_OK;
             } },
         { sig: 'HRESULT TryGetFontTable(UINT32 tag, void const **data, UINT32 *size, '
@@ -856,17 +1027,32 @@ export function createDwriteFunctions(host){
                 return E_INVALIDARG;
             }
             const face = o.state.face;
-            const table = face.tables.get(tagText(tag >>> 0));
+            const name = tagText(tag >>> 0);
+            let table = face.tables.get(name);
+            let result = S_OK;
+            if (table && face.system)
+            {
+                const data = systemFile(face.file);
+                if (data)
+                {
+                    face.file.guestTables ??= tablesOf(data, 0);
+                    table = face.file.guestTables.get(name);
+                }
+                else
+                {
+                    table = null;
+                    result = E_OUTOFMEMORY;
+                }
+            }
             if (!table)
             {
                 guest.setPtr(dataAt, 0);
                 guest.set32(sizeAt, 0);
                 guest.setPtr(contextAt, 0);
                 guest.set32s(existsAt, [0]);
-                return S_OK;
+                return result;
             }
-            const at = inGuest(face.bytes) + table.byteOffset - face.bytes.byteOffset;
-            guest.setPtr(dataAt, at);
+            guest.setPtr(dataAt, table.byteOffset);
             guest.set32(sizeAt, table.length);
             // The whole file stays in the heap while the face holds it: nothing to release.
             guest.setPtr(contextAt, 0);
@@ -966,17 +1152,16 @@ export function createDwriteFunctions(host){
         }
         systemFamilies = SYSTEM_FAMILIES.map(family=>({ names: [['en-us', family.name]],
             fonts: family.fonts.map(font=>{
-                const file = fileRef(0, localKey(font.path, host.modified?.(font.path) ?? 0n));
-                // The system collection's files stay as long as the process.
-                hold(file);
+                const file = localFile(font.path, host.modified?.(font.path) ?? 0n);
+                // Only metadata survives the last file, face or stream.
+                file.catalogued = true;
                 /** @type {import('./fonts.js').Face | null} */
                 let face = null;
                 return { file, index: 0, simulations: 0, weight: font.weight, stretch: 5,
                     style: font.italic ? FONT_STYLE.ITALIC : FONT_STYLE.NORMAL,
                     faceNames: /** @type {import('./fonts.js').Localized} */ (
                         [['en-us', font.faceName]]),
-                    face: ()=>(face ??= faceOf(file, /** @type {Uint8Array} */ (
-                        file.system?.bytes()), 0, 0)) };
+                    face: ()=>(face ??= faceOf(file, 0, 0)) };
             }) }));
         return systemFamilies;
     };
@@ -1047,7 +1232,7 @@ export function createDwriteFunctions(host){
     const faceOfFont = font=>{
         const face = font.face();
         return font.simulations === face.simulations ? face
-            : faceOf(face.file, face.bytes, face.index, font.simulations);
+            : faceOf(face.file, face.index, font.simulations);
     };
 
     /** @type {ComMethod[]} */
@@ -1241,8 +1426,7 @@ export function createDwriteFunctions(host){
 
     /** LOGFONTW: its weight, italic and face name. @param {number} at */
     const readLogFont = at=>{
-        const raw = guest.view(at, 92);
-        const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+        const view = guestFields(guest, at, 92);
         let name = '';
         for (let i = 0; i < 32; i++)
         {
@@ -1254,7 +1438,7 @@ export function createDwriteFunctions(host){
             name += String.fromCharCode(unit);
         }
         return { height: view.getInt32(0, true), weight: view.getInt32(16, true),
-            italic: raw[20] !== 0, name };
+            italic: view.getUint8(20) !== 0, name };
     };
     /**
      * LOGFONTW for a font: its weight, italic, the outline precision, its
@@ -1264,18 +1448,19 @@ export function createDwriteFunctions(host){
      * @param {string} family
      */
     const writeLogFont = (at, font, family)=>{
-        const raw = new Uint8Array(92);
-        const view = new DataView(raw.buffer);
-        view.setInt32(16, font.weight, true);
-        raw[20] = font.style !== FONT_STYLE.NORMAL ? 1 : 0;
-        // DEFAULT_CHARSET, OUT_OUTLINE_PRECIS.
-        raw[23] = 1;
-        raw[24] = 8;
-        for (let i = 0; i < Math.min(31, family.length); i++)
-        {
-            view.setUint16(28 + i * 2, family.charCodeAt(i), true);
-        }
-        guest.setBytes(at, raw);
+        writeRecords(guest, at, 92, raw=>{
+            raw.fill(0);
+            const view = new DataView(raw.buffer, raw.byteOffset, raw.length);
+            view.setInt32(16, font.weight, true);
+            raw[20] = font.style !== FONT_STYLE.NORMAL ? 1 : 0;
+            // DEFAULT_CHARSET, OUT_OUTLINE_PRECIS.
+            raw[23] = 1;
+            raw[24] = 8;
+            for (let i = 0; i < Math.min(31, family.length); i++)
+            {
+                view.setUint16(28 + i * 2, family.charCodeAt(i), true);
+            }
+        }, 92);
     };
     /**
      * The font a device context holds as GDI realized it: its LOGFONT's weight
@@ -1291,6 +1476,10 @@ export function createDwriteFunctions(host){
             return null;
         }
         const cell = scratch(92 + 64);
+        if (!cell)
+        {
+            return NO_ROOM;
+        }
         try
         {
             if (call('GetObjectW', [font, 92, cell]) === 0)
@@ -1387,6 +1576,10 @@ export function createDwriteFunctions(host){
                     return E_INVALIDARG;
                 }
                 const realized = gdi ? fontOfContext(hdc >>> 0) : null;
+                if (realized === NO_ROOM)
+                {
+                    return E_OUTOFMEMORY;
+                }
                 if (!realized)
                 {
                     return E_FAIL;
@@ -1441,11 +1634,11 @@ export function createDwriteFunctions(host){
 
     // ----- The factory -----
 
-    const analysis = createAnalysis({ host, method, u16sAt, scratch, say, floatOf, bitsOf, faceAt,
+    const analysis = createAnalysis({ host, method, scratch, say, floatOf, bitsOf, faceAt,
         designMetrics });
     const gdi = host.gdi;
-    const renderTargets = gdi ? createRenderTargets({ host, gdi, scratch, floatOf, bitsOf,
-        floatAnswer, glyphRun: analysis.glyphRun, coverageOf: analysis.coverageOf })
+    const renderTargets = gdi ? createRenderTargets({ host, gdi, floatOf, bitsOf,
+        floatAnswer, glyphRun: analysis.glyphRun, withCoverage: analysis.withCoverage })
         : null;
 
     /** @param {string} api @param {number} out */
@@ -1512,6 +1705,10 @@ export function createDwriteFunctions(host){
             const factoryPointer = host.vtables.publish(o, IID.FACTORY);
             // MoveNext's BOOL, then GetCurrentFontFile's pointer.
             const cell = scratch(2 * guest.pointerSize);
+            if (!cell)
+            {
+                return E_OUTOFMEMORY;
+            }
             const current = cell + guest.pointerSize;
             /** @type {import('./fonts.js').Face[]} */
             const faces = [];
@@ -1554,15 +1751,15 @@ export function createDwriteFunctions(host){
                         hold(file);
                         held.add(file);
                     }
-                    const data = file ? await bytesOf(file, thread) : null;
-                    if (data)
+                    const kind = file ? await kindOf(file, thread) : null;
+                    if (kind)
                     {
-                        const count = analyzeFile(data).faces.length;
+                        const count = kind.faces.length;
                         for (let index = 0; index < count; index++)
                         {
                             try
                             {
-                                faces.push(faceOf(file, data, index, 0));
+                                faces.push(faceOf(file, index, 0));
                             }
                             catch (e){
                                 if (!(e instanceof FontFormatError))
@@ -1617,7 +1814,7 @@ export function createDwriteFunctions(host){
             const modified = (timeAt >>> 0) !== 0
                 ? BigInt(guest.u32(timeAt)) | BigInt(guest.u32(timeAt + 4)) << 32n
                 : host.modified?.(path) ?? 0n;
-            return give(out, newFile(fileRef(0, localKey(path, modified))), IID.FONT_FILE);
+            return give(out, newFile(localFile(path, modified)), IID.FONT_FILE);
         } },
         { sig: 'HRESULT CreateCustomFontFileReference(void const *key, UINT32 size, '
               + 'IDWriteFontFileLoader*, IDWriteFontFile**)',
@@ -1637,8 +1834,8 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            return give(out, newFile(fileRef(local ? 0 : wholeAddress(loader), keyAt(key, size))),
-                IID.FONT_FILE);
+            const file = fileAt(local ? 0 : wholeAddress(loader), key, size);
+            return file ? give(out, newFile(file), IID.FONT_FILE) : E_OUTOFMEMORY;
         } },
         { sig: 'HRESULT CreateFontFace(DWRITE_FONT_FACE_TYPE, UINT32 files, '
               + 'IDWriteFontFile* const*, UINT32 index, DWRITE_FONT_SIMULATIONS, '
@@ -1666,25 +1863,25 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            const data = await bytesOf(file);
-            if (!data)
-            {
-                return failureOf(file);
-            }
-            const kind = analyzeFile(data);
-            // DWRITE_FONT_FACE_TYPE_UNKNOWN takes the file's own type.
-            if (!kind.faces.length || (type >>> 0) !== FACE_TYPE_UNKNOWN
-                && kind.faceType !== (type >>> 0))
-            {
-                return DWRITE_E_FILEFORMAT;
-            }
-            if ((index >>> 0) >= kind.faces.length)
-            {
-                return E_INVALIDARG;
-            }
+            hold(file);
             try
             {
-                return give(out, newFace(o, faceOf(file, data, index >>> 0, simulations >>> 0)),
+                const kind = await kindOf(file);
+                if (!kind)
+                {
+                    return failureOf(file);
+                }
+                // DWRITE_FONT_FACE_TYPE_UNKNOWN takes the file's own type.
+                if (!kind.faces.length || (type >>> 0) !== FACE_TYPE_UNKNOWN
+                    && kind.faceType !== (type >>> 0))
+                {
+                    return DWRITE_E_FILEFORMAT;
+                }
+                if ((index >>> 0) >= kind.faces.length)
+                {
+                    return E_INVALIDARG;
+                }
+                return give(out, newFace(o, faceOf(file, index >>> 0, simulations >>> 0)),
                     IID.FONT_FACE);
             }
             catch (e){
@@ -1693,6 +1890,10 @@ export function createDwriteFunctions(host){
                     return DWRITE_E_FILEFORMAT;
                 }
                 throw e;
+            }
+            finally
+            {
+                letGo(file);
             }
         } },
         { sig: 'HRESULT CreateRenderingParams(IDWriteRenderingParams**)',

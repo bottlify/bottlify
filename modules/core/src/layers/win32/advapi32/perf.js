@@ -99,14 +99,15 @@ export function createPerfFunctions(host){
      * @returns {{ at: number, counter: { type: number, byReference: boolean } } | number}
      */
     const counterOf = (provider, instance, id)=>{
-        const set = providers.has(provider >>> 0) ? instances.get(instance >>> 0) : undefined;
+        const base = wholeAddress(instance);
+        const set = providers.has(provider >>> 0) ? instances.get(base) : undefined;
         if (!set)
         {
             return ERROR_INVALID_PARAMETER;
         }
         const index = set.counters.findIndex(counter=>counter.id === (id >>> 0));
         return index < 0 ? ERROR_NOT_FOUND
-            : { at: (instance >>> 0) + INSTANCE_HEADER + index * 8, counter: set.counters[index] };
+            : { at: base + INSTANCE_HEADER + index * 8, counter: set.counters[index] };
     };
 
     /**
@@ -218,8 +219,8 @@ export function createPerfFunctions(host){
             /** @param {number[]} args */
             handler: ([provider, guid, namePointer, id])=>{
                 const sets = providers.get(provider >>> 0);
-                const name = guest.optionalText(namePointer, true, 0x400 * 2);
-                if (!sets || wholeAddress(guid) === 0 || name === null)
+                const name = wholeAddress(namePointer);
+                if (!sets || wholeAddress(guid) === 0 || name === 0)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -231,20 +232,31 @@ export function createPerfFunctions(host){
                     return 0;
                 }
                 const nameAt = INSTANCE_HEADER + set.counters.length * 8;
-                const nameSize = (name.length + 1) * 2;
+                const nameSize = guest.stringByteLength(name, true, 0x400 * 2) + 2;
                 const size = nameAt + nameSize + 7 & ~7;
-                const bytes = new Uint8Array(size);
-                const view = new DataView(bytes.buffer);
-                bytes.set(guest.view(guid, 16), 0);
-                view.setUint32(16, size, true);
-                view.setUint32(20, id >>> 0, true);
-                view.setUint32(24, nameAt, true);
-                view.setUint32(28, nameSize, true);
-                [...name].forEach((char, at)=>view.setUint16(nameAt + at * 2, char.charCodeAt(0),
-                    true));
                 const instance = host.allocate(size);
-                guest.setBytes(instance, bytes);
-                instances.set(instance >>> 0, set);
+                if (!instance)
+                {
+                    host.setLastError?.(ERROR_NOT_ENOUGH_MEMORY);
+                    return 0;
+                }
+                try
+                {
+                    guest.copy(instance, wholeAddress(guid), 16, true);
+                    guest.set32(instance + 16, size);
+                    guest.set32(instance + 20, id);
+                    guest.set32(instance + 24, nameAt);
+                    guest.set32(instance + 28, nameSize);
+                    guest.fill(instance + INSTANCE_HEADER, 0, nameAt - INSTANCE_HEADER);
+                    guest.copy(instance + nameAt, name, nameSize - 2, true);
+                    const end = nameAt + nameSize - 2;
+                    guest.fill(instance + end, 0, size - end);
+                }
+                catch (e){
+                    host.release?.(instance);
+                    throw e;
+                }
+                instances.set(wholeAddress(instance), set);
                 return instance;
             },
         },
@@ -363,7 +375,7 @@ export function createPerfFunctions(host){
                     return ERROR_NOT_ENOUGH_MEMORY;
                 }
                 const at = wholeAddress(block);
-                guest.setBytes(at, new Uint8Array(DATA_HEADER_SIZE));
+                guest.fill(at, 0, DATA_HEADER_SIZE);
                 guest.set32(at, DATA_HEADER_SIZE);
                 host.system?.('KERNEL32.dll', 'QueryPerformanceCounter', [at + 8]);
                 host.system?.('KERNEL32.dll', 'GetSystemTimeAsFileTime', [at + 16]);

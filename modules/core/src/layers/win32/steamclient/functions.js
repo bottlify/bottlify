@@ -26,6 +26,7 @@
 import { dwordBytes } from '../shlwapi/text.js';
 import { createSteamObjects } from './objects.js';
 import { struct } from '../../../system/layout.js';
+import { verifyGuestRange } from '../../../system/port.js';
 import { utf8 } from '../../../system/text.js';
 import { signed as signedSpec } from '../../../system/signature.js';
 
@@ -61,10 +62,16 @@ import { signed as signedSpec } from '../../../system/signature.js';
  */
 
 /**
+ * @typedef {Uint8Array | {guest: import('../common/guest.js').Guest, at: number,
+ *     length: number}} CloudSource
+ */
+
+/**
  * @typedef {Object} SteamFiles
- * @property {(path: string) => Uint8Array | Promise<Uint8Array> | null} read  Null for no
- *     such file; a promise while its bytes are fetched (a session's file is read lazily).
- * @property {(path: string, bytes: Uint8Array) => boolean} write  The folders made on the way.
+ * @property {(path: string) => Uint8Array | Promise<Uint8Array> | null} read  May load lazily.
+ * @property {(path: string, length: number, put: (part: Uint8Array, offset: number) => void)
+ *     => number | Promise<number>} readInto
+ * @property {(path: string, source: CloudSource) => boolean} write  Consumed synchronously.
  * @property {(path: string) => boolean} remove
  * @property {(folder: string) => { name: string, size: number, modified: number }[]} list
  *     Every file below it, named from it with `/` between folders; none for no folder.
@@ -468,7 +475,7 @@ export function createSteamclientFunctions(host){
             {
                 return 0;
             }
-            return host.files.write(remotePath(name), guest.view(data, size | 0))
+            return host.files.write(remotePath(name), { guest, at: data, length: size | 0 })
                 ? 1 : 0;
         },
         FileRead: ([name, data, size])=>{
@@ -476,18 +483,8 @@ export function createSteamclientFunctions(host){
             {
                 return 0;
             }
-            /** @param {Uint8Array | null | undefined} bytes */
-            const copy = bytes=>{
-                if (!bytes)
-                {
-                    return 0;
-                }
-                const read = bytes.subarray(0, Math.min(bytes.length, size | 0));
-                guest.setBytes(data, read);
-                return read.length;
-            };
-            const bytes = host.files?.read(remotePath(name));
-            return bytes instanceof Promise ? bytes.then(copy) : copy(bytes);
+            return host.files?.readInto(remotePath(name), size | 0,
+                (part, offset)=>guest.setBytes(data + offset, part)) ?? 0;
         },
         FileExists: ([name])=>(remoteEntry(name) ? 1 : 0),
         FilePersisted: ([name])=>(remoteEntry(name) ? 1 : 0),
@@ -663,32 +660,74 @@ export function steamFilesOf(filesystem, volume){
         (entry.directory
             ? below(`${folder}\\${entry.name}`, `${prefix}${entry.name}/`)
             : [{ name: `${prefix}${entry.name}`, size: entry.size, modified: entry.modified }]));
-    return {
-        read: path=>{
-            const entry = volume.stat(path);
-            const node = entry && !entry.isDirectory ? volume.open(path, { read: true }) : null;
-            if (!node)
-            {
-                return null;
-            }
-            /** @type {Uint8Array | Promise<Uint8Array>} */
-            let bytes;
-            try
-            {
-                bytes = volume.read(node, 0, entry.size);
-            }
-            catch (e){
-                volume.close(node);
-                throw e;
-            }
-            if (bytes instanceof Promise)
-            {
-                return bytes.finally(()=>volume.close(node));
-            }
+    /**
+     * Keep the file open through a lazy volume fetch. Only the guest address
+     * crosses the wait, never a borrowed destination view.
+     * @template T, M
+     * @param {string} path @param {M} missing
+     * @param {(node: any, size: number) => T | Promise<T>} read
+     * @returns {T | Promise<T> | M}
+     */
+    const fromFile = (path, missing, read)=>{
+        const entry = volume.stat(path);
+        const node = entry && !entry.isDirectory ? volume.open(path, { read: true }) : null;
+        if (!node)
+        {
+            return missing;
+        }
+        let result;
+        try
+        {
+            result = read(node, entry.size);
+        }
+        catch (e){
             volume.close(node);
-            return bytes;
-        },
-        write: (path, bytes)=>{
+            throw e;
+        }
+        if (result instanceof Promise)
+        {
+            return result.finally(()=>volume.close(node));
+        }
+        volume.close(node);
+        return result;
+    };
+    /** @param {any} handle @param {CloudSource} source */
+    const writeFile = (handle, source)=>{
+        let complete = false;
+        try
+        {
+            if (source instanceof Uint8Array)
+            {
+                complete = filesystem.write(handle, source) === source.length;
+            }
+            else
+            {
+                complete = !source.length || source.guest.foldBytes(source.at, source.length,
+                    (ok, offset, part)=>ok && filesystem.write(handle, part) === part.length, true);
+            }
+            return complete;
+        }
+        finally
+        {
+            if (!complete)
+            {
+                // A single refused write left the newly opened file empty.
+                // Discard any prefix accepted before a later part failed.
+                filesystem.seek(handle, 0, filesystem.SeekFrom.BEGIN);
+                filesystem.setEndOfFile(handle);
+            }
+        }
+    };
+    return {
+        read: path=>fromFile(path, null, (node, size)=>volume.read(node, 0, size)),
+        readInto: (path, length, put)=>fromFile(path, 0,
+            (node, size)=>volume.readInto(node, 0, Math.min(size, length), put)),
+        write: (path, source)=>{
+            if (!(source instanceof Uint8Array) && source.length)
+            {
+                // Check the whole input before CREATE_ALWAYS truncates the file.
+                verifyGuestRange(source.guest, source.at, source.length);
+            }
             try
             {
                 makeFolders(folderOf(path));
@@ -696,7 +735,7 @@ export function steamFilesOf(filesystem, volume){
                     { write: true, disposition: filesystem.Disposition.CREATE_ALWAYS });
                 try
                 {
-                    return filesystem.write(handle, bytes) === bytes.length;
+                    return writeFile(handle, source);
                 }
                 finally
                 {

@@ -19,9 +19,8 @@
  * returns (IStorage::Commit into an ILockBytes).
  *
  * The file is laid out as FAT, DIFAT, directory, mini FAT, mini stream, then
- * each large stream as one run of consecutive sectors: the header, the
- * tables, the directory and the mini stream are one piece at the start, and
- * nothing is copied twice.
+ * each large stream as one run of consecutive sectors. After the directory
+ * and tables, even the mini streams can go straight to the sink.
  */
 
 import { GUID_NULL, GUID_SIZE, parseGuid } from '../../../system/guid.js';
@@ -249,12 +248,12 @@ function buildTree(count, link){
 }
 
 /**
- * The file a tree makes: its size, and the writing of it, through a sink a
- * chunk at a time or into memory at once.
- *
+ * The file size and writers for a chunked sink or direct memory.
  * @param {WriteStorage} root
  * @returns {{ size: number, writeTo: (sink: CompoundSink) => Promise<void>,
- *     bytes: () => Uint8Array }}
+ *     writeNow: (write: (offset: number, bytes: Uint8Array) => void,
+ *         zero: (offset: number, length: number) => void) => void,
+ *     bytes: () => Uint8Array, bytesLater: () => Promise<Uint8Array> }}
  * @throws {CompoundWriteError} for a name too long or given twice in a storage,
  *         or a stream too large for the format
  */
@@ -407,16 +406,12 @@ export function planCompound(root){
     /** @param {number} sector */
     const offsetOf = sector=>HEADER_SIZE + sector * SECTOR_SIZE;
     const size = offsetOf(sectorTotal);
-    const headSize = offsetOf(largeFirst);
+    const miniBase = offsetOf(miniStreamFirst);
+    /** @param {number} index */
+    const miniOffset = index=>miniBase + slots[index].start * MINI_SECTOR_SIZE;
 
-    /**
-     * Everything before the large streams -- header, FAT, DIFAT, directory,
-     * mini FAT and the mini stream -- into the start of `out`, which is zero.
-     *
-     * @param {Uint8Array} out  At least `headSize` long.
-     * @param {Uint8Array[]} miniBytes  Each short stream's bytes, in `mini`'s order.
-     */
-    const fillHead = (out, miniBytes)=>{
+    /** @param {Uint8Array} out  Zeroed bytes through the end of the mini FAT. */
+    const fillHead = out=>{
         const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
         /** @param {number} at @param {Uint32Array} words */
         const setWordRun = (at, words)=>{
@@ -499,44 +494,106 @@ export function planCompound(root){
         }
 
         setWordRun(offsetOf(miniFatFirst), miniFat);
-        mini.forEach((index, position)=>{
-            out.set(miniBytes[position],
-                offsetOf(miniStreamFirst) + slots[index].start * MINI_SECTOR_SIZE);
-        });
+    };
+
+    /**
+     * With no sink the header and all streams go into the final result.
+     * With a sink only the metadata is assembled here.
+     * @param {CompoundSink | null} sink
+     */
+    const writeLater = async sink=>{
+        const out = new Uint8Array(sink ? miniBase : size);
+        fillHead(out);
+        if (sink)
+        {
+            await sink.write(0, out);
+        }
+        let end = miniBase;
+        /** @type {Uint8Array | undefined} */
+        let padding;
+        for (const list of [mini, large])
+        {
+            for (const index of list)
+            {
+                const slot = slots[index];
+                const base = list === mini ? miniOffset(index) : offsetOf(slot.start);
+                if (sink && base > end)
+                {
+                    padding ??= new Uint8Array(SECTOR_SIZE);
+                    await sink.write(end, padding.subarray(0, base - end));
+                }
+                for (let at = 0; at < slot.size; at += COPY_CHUNK)
+                {
+                    const length = Math.min(COPY_CHUNK, slot.size - at);
+                    const bytes = await readLater(slot.node, at, length);
+                    if (sink)
+                    {
+                        await sink.write(base + at, bytes);
+                    }
+                    else
+                    {
+                        out.set(bytes, base + at);
+                    }
+                }
+                end = base + slot.size;
+            }
+        }
+        if (sink && end < size)
+        {
+            padding ??= new Uint8Array(SECTOR_SIZE);
+            await sink.write(end, padding.subarray(0, size - end));
+        }
+        return out;
     };
 
     return {
         size,
+        bytesLater: ()=>writeLater(null),
         writeTo: async sink=>{
-            /** @type {Uint8Array[]} */
-            const miniBytes = [];
+            await writeLater(sink);
+        },
+        // The destination owns all stream data. Clear only the gaps between
+        // streams and the end of the last sector, even on reused storage.
+        writeNow: (putBytes, zero)=>{
+            const head = new Uint8Array(miniBase);
+            fillHead(head);
+            putBytes(0, head);
+            let end = miniBase;
             for (const index of mini)
             {
-                miniBytes.push(await readLater(slots[index].node, 0, slots[index].size));
+                const slot = slots[index];
+                const base = miniOffset(index);
+                if (end < base)
+                {
+                    zero(end, base - end);
+                }
+                putBytes(base, readNow(slot.node, 0, slot.size));
+                end = base + slot.size;
             }
-            const head = new Uint8Array(headSize);
-            fillHead(head, miniBytes);
-            await sink.write(0, head);
+            if (end < offsetOf(largeFirst))
+            {
+                zero(end, offsetOf(largeFirst) - end);
+            }
             for (const index of large)
             {
                 const slot = slots[index];
                 const base = offsetOf(slot.start);
-                for (let at = 0; at < slot.size; at += COPY_CHUNK)
-                {
-                    const length = Math.min(COPY_CHUNK, slot.size - at);
-                    await sink.write(base + at, await readLater(slot.node, at, length));
-                }
-                // The last sector is whole in the file even where the stream is not.
+                putBytes(base, readNow(slot.node, 0, slot.size));
                 const tail = slot.size % SECTOR_SIZE;
                 if (tail !== 0)
                 {
-                    await sink.write(base + slot.size, new Uint8Array(SECTOR_SIZE - tail));
+                    zero(base + slot.size, SECTOR_SIZE - tail);
                 }
             }
         },
         bytes: ()=>{
             const out = new Uint8Array(size);
-            fillHead(out, mini.map(index=>readNow(slots[index].node, 0, slots[index].size)));
+            fillHead(out);
+            for (const index of mini)
+            {
+                const slot = slots[index];
+                out.set(readNow(slot.node, 0, slot.size), miniOffset(index));
+            }
             for (const index of large)
             {
                 const slot = slots[index];
@@ -565,10 +622,7 @@ export async function writeCompound(root, sink){
  * @param {WriteStorage} root @returns {Promise<Uint8Array>}
  */
 export async function compoundBytes(root){
-    const plan = planCompound(root);
-    const out = new Uint8Array(plan.size);
-    await plan.writeTo({ write: (offset, bytes)=>out.set(bytes, offset) });
-    return out;
+    return planCompound(root).bytesLater();
 }
 
 /**

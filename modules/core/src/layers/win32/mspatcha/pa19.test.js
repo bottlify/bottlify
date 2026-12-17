@@ -13,8 +13,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { APPLY_OPTION, PATCH_ERROR, PATCH_OPTION, PatchError, applyPatch, patchSignature,
-    readPatchHeader } from './pa19.js';
+import { APPLY_OPTION, PATCH_ERROR, PATCH_OPTION, PatchDigest, PatchError, applyPatch,
+    patchSignature, readPatchHeader } from './pa19.js';
 import { ascii, buildPatch, storedStream, svli, tinyPe32, uvli, verbatimStream }
     from './pa19.fixture.js';
 import { createMd5 } from '../crypto/digest.js';
@@ -293,4 +293,30 @@ test('a patch signature: the CRC-32 or MD5 of the file without its ranges', ()=>
         createHash('md5').update(plain).digest('hex'));
     assert.equal(patchSignature(tinyPe32(), 0, [], [], createMd5), null,
         'a PE image is signed normalised, which is not implemented');
+});
+
+test('patch digests stream overlapping masks across pieces without a file-sized copy', ()=>{
+    const original = Uint8Array.from({ length: 21037 }, (_, i)=>i * 13);
+    const expected = original.slice();
+    const ranges = [{ offset: 14000, length: 2 }, { offset: 17, length: 12000 },
+        { offset: 31, length: 50 }, { offset: 20500, length: 9000 },
+        { offset: 10023, length: 3000 }, { offset: 5, length: 0 }];
+    for (const { offset, length } of ranges)
+    {
+        expected.fill(0, offset, offset + length);
+    }
+    const before = original.slice();
+    original.slice = ()=>assert.fail('copied the whole input');
+    for (const flags of [0, PATCH_OPTION.SIGNATURE_MD5])
+    {
+        const digest = new PatchDigest([...ranges], flags ? createMd5() : undefined);
+        for (let at = 0; at < original.length; at += 4147)
+        {
+            digest.update(original.subarray(at, at + 4147));
+        }
+        const wanted = patchSignature(expected, flags, [], [], createMd5);
+        assert.equal(digest.finish(), wanted);
+        assert.equal(patchSignature(original, flags, ranges, [], createMd5), wanted);
+    }
+    assert.deepEqual(original.subarray(0), before);
 });

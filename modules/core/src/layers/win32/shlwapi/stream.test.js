@@ -34,7 +34,8 @@ const SLOTS = ['QueryInterface', 'AddRef', 'Release', 'Read', 'Write', 'Seek', '
  * A machine whose streams are kept by pointer, with a volume of files that
  * kernel32's handle calls read and write.
  *
- * @param {{ pointerSize?: 4 | 8 }} [width]  The process's, 4 when not given.
+ * @param {{ pointerSize?: 4 | 8, allocate?: (size: number) => number,
+ *     free?: (address: number) => void }} [width]
  */
 function machine(width = {}){
     /** @type {Map<number, any>} */
@@ -107,6 +108,8 @@ function machine(width = {}){
         CloseHandle: (/** @type {number[]} */ [handle])=>(handles.delete(handle) ? 1 : 0),
     };
     let taskMemory = 0x60000;
+    /** @type {number[]} */
+    const taskFreed = [];
     m = shlwapiMachine({
         ...width,
         library: name=>{
@@ -116,7 +119,7 @@ function machine(width = {}){
                     const at = taskMemory;
                     taskMemory += bytes + 16;
                     return at;
-                } } : {};
+                }, CoTaskMemFree: ([address])=>taskFreed.push(address) } : {};
             return Object.fromEntries(Object.entries(table).map(([key, handler])=>[key,
                 { handler }]));
         },
@@ -144,7 +147,7 @@ function machine(width = {}){
             : 'SHCreateStreamOnFileEx'].handler([...args.slice(0, -1), out]);
         return { status, stream: m.dwordAt(out) };
     };
-    return { ...m, objects, files, handles, call, open };
+    return { ...m, objects, files, handles, call, open, taskFreed, kernel32 };
 }
 
 test('SHCreateStreamOnFile turns a mode into CreateFile\'s arguments', ()=>{
@@ -238,6 +241,86 @@ test('a file stream reads, writes and seeks as Windows\' does', async()=>{
     assert.equal(m.handles.size, 1, 'the last release closes the file');
 });
 
+test('file I/O does not snapshot JS bytes, even through a seek or a multi-piece CopyTo',
+    async()=>{
+        let busy = false;
+        let frees = 0;
+        let page = 0x28000;
+        const m = machine({
+            allocate: size=>{
+                if (size === 4096)
+                {
+                    const at = page;
+                    page += size;
+                    assert.ok(page <= 0x50000);
+                    return at;
+                }
+                assert.ok(!busy, 'only one guest transfer block at a time');
+                assert.ok(size <= 65539 + 4);
+                busy = true;
+                return 0x50000;
+            },
+            free: address=>{
+                assert.equal(address, 0x50000);
+                assert.ok(busy);
+                busy = false;
+                frees++;
+            },
+        });
+        const open = async(/** @type {string} */ name)=>(await m.open(1, m.put(name, true),
+            STGM_READWRITE | STGM_CREATE, 0, 0, 0, 0)).stream;
+        const file = await open('a');
+        const other = await open('b');
+        const length = 65539;
+        const buffer = m.put('', false, length);
+        const data = Uint8Array.from({ length }, (_, i)=>i % 251);
+        m.memory.set(data, buffer);
+        const mem = ()=>m.fns.SHCreateMemStream.handler([0, 0]);
+        const tmp = mem();
+        const copy = mem();
+        const count = m.put('', false, 16);
+        m.base.guest.snapshot = ()=>{ throw new Error('unexpected snapshot'); };
+        const writing = m.call(file, 'Write', buffer, length, count);
+        m.memory.fill(0xcc, buffer, buffer + length);
+        assert.equal(await writing, S_OK);
+        assert.deepEqual(m.files.get('a'), data);
+        for (const [source, target] of [[file, tmp], [tmp, copy], [copy, other], [other, file]])
+        {
+            assert.equal(await m.call(source, 'Seek', 0, 0, 0, 0), S_OK);
+            assert.equal(await m.call(target, 'Seek', 0, 0, 0, 0), S_OK);
+            const before = frees;
+            assert.equal(await m.call(source, 'CopyTo', target, length + 2, 0, count, count + 8),
+                S_OK);
+            assert.equal(frees - before, source === tmp ? 0 : 1);
+            assert.equal(m.dwordAt(count), length);
+            assert.equal(m.dwordAt(count + 8), length);
+        }
+        assert.equal(await m.call(file, 'Seek', 0, 0, 0, 0), S_OK);
+        assert.equal(await m.call(file, 'Read', buffer, length, count), S_OK);
+        assert.deepEqual(m.memory.subarray(buffer, buffer + length), data);
+        assert.ok(!busy);
+    });
+
+test('a failed file read leaves the destination intact and frees the transfer block', async()=>{
+    const m = machine();
+    const { stream } = await m.open(0, m.put('failed', true), STGM_WRITE | STGM_CREATE, 0);
+    const out = m.count(0x51515151);
+    const count = m.count(0xcccccccc);
+    m.kernel32.ReadFile = (/** @type {number[]} */ [, at, , size])=>{
+        m.memory.fill(0x55, at, at + 4);
+        m.view.setUint32(size, 4, true);
+        return 0;
+    };
+    const before = m.freed.length;
+    assert.equal(await m.call(stream, 'Read', out, 4, count), S_FALSE);
+    assert.equal(m.dwordAt(out), 0x51515151);
+    assert.equal(m.dwordAt(count), 0);
+    assert.equal(m.freed.length, before + 1);
+    m.kernel32.WriteFile = ()=>{ throw new Error('write failed'); };
+    await assert.rejects(m.call(stream, 'Write', out, 4, count), /write failed/);
+    assert.equal(m.freed.length, before + 2);
+});
+
 test('CopyTo copies what there is into another of the streams', async()=>{
     // Wine's test_SHCreateStreamOnFileEx_CopyTo: a count past the end falls short.
     const m = machine();
@@ -253,6 +336,25 @@ test('CopyTo copies what there is into another of the streams', async()=>{
     assert.equal(await m.call(source, 'CopyTo', target, 2, 0, read, written), S_OK);
     assert.deepEqual([m.dwordAt(read), m.dwordAt(written)], [1, 1]);
     assert.deepEqual([.../** @type {Uint8Array} */ (m.files.get('C:\\b'))], [0x78]);
+});
+
+test('Stat frees the name only if the caller did not receive the record', async()=>{
+    const m = machine();
+    const path = m.put('C:\\t.txt', true);
+    const { stream } = await m.open(0, path, STGM_WRITE | STGM_CREATE, 0);
+    const stat = m.put('', false, 72);
+    const { writeWide, writeInto } = m.base.guest;
+    m.base.guest.writeWide = ()=>{ throw new Error('name fault'); };
+    await assert.rejects(m.call(stream, 'Stat', stat, 0), /name fault/);
+    assert.deepEqual(m.taskFreed, [0x60000]);
+    m.base.guest.writeWide = writeWide;
+    m.base.guest.writeInto = ()=>{ throw new Error('record fault'); };
+    await assert.rejects(m.call(stream, 'Stat', stat, 0), /record fault/);
+    assert.equal(m.taskFreed.length, 2);
+    m.base.guest.writeInto = writeInto;
+    assert.equal(await m.call(stream, 'Stat', stat, 0), S_OK);
+    assert.equal(m.taskFreed.length, 2);
+    assert.ok(!m.taskFreed.includes(m.dwordAt(stat)));
 });
 
 test('Stat fills the STATSTG of the process\'s width, cbSize at 16 at 64 bits', async()=>{
@@ -302,4 +404,46 @@ test('SHCreateMemStream is a stream over a copy, read and written alike', async(
     m.memory[initial] = 0x7a;
     assert.equal(await m.call(copy, 'Read', buffer, 3, count), S_OK);
     assert.equal(m.read(buffer).slice(0, 3), 'abc', 'its own copy');
+    assert.equal(await m.call(copy, 'SetSize', 0, 0), S_OK);
+    assert.equal(await m.call(copy, 'SetSize', 5, 0), S_OK);
+    assert.equal(await m.call(copy, 'Read', buffer, 3, count), S_FALSE);
+    assert.equal(m.dwordAt(count), 2, 'resize kept the position');
+    assert.deepEqual([...m.memory.subarray(buffer, buffer + 2)], [0, 0]);
+});
+
+test('memory stream pages return on shrink, failed growth and final release', async()=>{
+    const pages = new Set([0x40000, 0x44000, 0x48000]);
+    const m = machine({
+        allocate: size=>{
+            assert.equal(size, 4096);
+            const at = pages.values().next().value ?? 0;
+            pages.delete(at);
+            return at;
+        },
+        free: at=>{
+            assert.ok(!pages.has(at));
+            pages.add(at);
+        },
+    });
+    const data = m.put('', false, 8194);
+    m.memory.fill(0x71, data, data + 8194);
+    m.base.guest.snapshot = ()=>assert.fail('no JS backing');
+    const stream = m.fns.SHCreateMemStream.handler([data, 8194]);
+    assert.ok(stream);
+    assert.equal(pages.size, 0);
+    assert.equal(await m.call(stream, 'SetSize', 4095, 0), S_OK);
+    assert.equal(pages.size, 2);
+    assert.equal(await m.call(stream, 'SetSize', 16384, 0), 0x8007000e | 0);
+    assert.equal(pages.size, 2);
+    assert.equal(await m.call(stream, 'SetSize', 8194, 0), S_OK);
+    m.memory.fill(0xff, data, data + 8194);
+    assert.equal(await m.call(stream, 'Read', data, 8194, 0), S_OK);
+    assert.ok(m.memory.subarray(data, data + 4095)
+        .every((/** @type {number} */ b)=>b === 0x71));
+    assert.ok(m.memory.subarray(data + 4095, data + 8194)
+        .every((/** @type {number} */ b)=>b === 0));
+    m.objects.get(stream).release();
+    assert.equal(pages.size, 3);
+    assert.equal(m.fns.SHCreateMemStream.handler([data, 16384]), 0);
+    assert.equal(pages.size, 3);
 });

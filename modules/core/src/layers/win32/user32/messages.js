@@ -248,6 +248,7 @@ function inputChange(message, wParam){
  *        with a combination and fires on the key alone, so the modifiers have
  *        to be read at the moment the press arrives -- from the input layer,
  *        which is above this one and is handed down as a thunk.
+ * @param {(listener: (thread: any) => void) => void} [options.onThreadEnd]
  * @param {() => any} [options.currentThread]
  *        The thread asking. A timer set with no window belongs to the thread
  *        that set it: only that thread's pump is handed its ticks, and when the
@@ -523,6 +524,33 @@ export function createMessageQueue(options = {}){
         ...timer.proc < 2 ** 32 ? {} : { l: BigInt(timer.proc) },
     } });
 
+    // No queue state may pass to another thread reusing the number.
+    // Messages addressed to any pump still belong to the process.
+    options.onThreadEnd?.(thread=>{
+        const id = threadIdOf(thread);
+        if (id === null)
+        {
+            return;
+        }
+        synced.delete(id);
+        looks.delete(id);
+        quits.delete(id);
+        for (let at = pending.length - 1; at >= 0; at--)
+        {
+            if (threadOf.get(pending[at]) === id)
+            {
+                pending.splice(at, 1);
+            }
+        }
+        for (const timer of timers.values())
+        {
+            if (threadIdOf(timer.thread) === id)
+            {
+                dropTimer(timer);
+            }
+        }
+    });
+
     /**
      * Whether a thread's pump may be handed this timer's tick. A window's
      * timer goes to the thread that created the window; a thread's own goes
@@ -621,7 +649,7 @@ export function createMessageQueue(options = {}){
         const message = entry.make();
         if (message)
         {
-            postMessage(message);
+            postLocal(message);
         }
     };
 
@@ -981,7 +1009,7 @@ export function createMessageQueue(options = {}){
      *
      * @param {PostedMessage} incoming
      */
-    const postMessage = incoming=>{
+    const postLocal = incoming=>{
         const claimed = hotKeyFor(incoming);
         if (claimed)
         {
@@ -992,7 +1020,7 @@ export function createMessageQueue(options = {}){
             const repeated = (incoming.lParam & PREVIOUS_KEY_STATE) !== 0;
             if (!repeated || (claimed.modifiers & MOD_NOREPEAT) === 0)
             {
-                postMessage({
+                postLocal({
                     hwnd: claimed.hwnd,
                     message: WM_HOTKEY,
                     wParam: claimed.id >>> 0,
@@ -1111,7 +1139,7 @@ export function createMessageQueue(options = {}){
         },
 
         /** @param {PostedMessage} incoming */
-        post: postMessage,
+        post: postLocal,
 
         /**
          * The low-level hooks' look at device input before the input layer
@@ -1557,6 +1585,20 @@ export function createMessageQueue(options = {}){
             return table ? ((table[vk & 0xff] & 0x80) !== 0 ? 0x8000 : 0)
                 | (table[vk & 0xff] & 0x01) : null;
         },
+        /**
+         * Write synchronously while the queue owns the table.
+         * @param {number} address
+         * @param {(address: number, bytes: Uint8Array) => void} write
+         */
+        writeSyncedKeyboard: (address, write)=>{
+            const table = synced.get(running());
+            if (!table)
+            {
+                return false;
+            }
+            write(address, table);
+            return true;
+        },
         /** GetKeyboardState's table for the asking thread, or null as above. */
         syncedKeyboard: ()=>synced.get(running())?.slice() ?? null,
         /**
@@ -1639,6 +1681,30 @@ export function createMessageQueue(options = {}){
          */
         whenNews(listener){
             newsListeners.push(listener);
+        },
+
+        /**
+         * A waiting apartment dispatches only sent messages and paints.
+         * Its subscription lasts for one outgoing call, including nested calls.
+         * @param {unknown} thread @param {() => void} wake
+         */
+        whenModal(thread, wake){
+            const id = threadIdOf(thread);
+            /** @param {number | null} owner @param {number} classes */
+            const notify = (owner, classes)=>{
+                if ((owner === null || owner === id) && (classes & (QS_PAINT | QS_SENDMESSAGE)))
+                {
+                    wake();
+                }
+            };
+            newsListeners.push(notify);
+            return ()=>{
+                const at = newsListeners.indexOf(notify);
+                if (at >= 0)
+                {
+                    newsListeners.splice(at, 1);
+                }
+            };
         },
 
         /**

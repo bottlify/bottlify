@@ -20,6 +20,7 @@
  * numbers it would on Windows.
  */
 
+import { compareGuestBytes } from '../../../system/port.js';
 import { guestEntry } from './guest-code.js';
 import { COMPILED } from './inguest-string.x86.js';
 import * as inGuest from './inguest-string.js';
@@ -152,8 +153,7 @@ export function createMsvcp80Functions(crt, host){
         }
         if (kept > 0)
         {
-            // The old buffer is freed only by tidy below: the view never overlaps.
-            guest.setBytes(block, guest.view(textOf(self), kept));
+            guest.copy(block, textOf(self), kept, true);
         }
         tidy(self);
         setField(self + BUFFER, block);
@@ -253,8 +253,23 @@ export function createMsvcp80Functions(crt, host){
     const bytesOf = self=>guest.snapshot(textOf(self), field(self + SIZE));
     /** A C string's bytes, copied out. @param {number} at */
     const bytesAt = at=>guest.snapshot(at, lengthOf(at));
-    /** @param {Uint8Array} a @param {Uint8Array} b */
-    const same = (a, b)=>a.length === b.length && a.every((byte, at)=>byte === b[at]);
+    /** @param {number} self @param {number} other @param {number} length */
+    const same = (self, other, length)=>{
+        if (field(self + SIZE) !== length)
+        {
+            return false;
+        }
+        const first = textOf(self);
+        for (let at = 0; at < length; at += 4096)
+        {
+            const count = Math.min(4096, length - at);
+            if (compareGuestBytes(guest.foldBytes, first + at, other + at, count))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
 
     /** @param {number} argBytes @param {(args: number[]) => number} handler */
     const thiscall = (argBytes, handler)=>({ convention: 'thiscall', argBytes, handler });
@@ -544,10 +559,10 @@ export function createMsvcp80Functions(crt, host){
 
         /** bool operator==(const basic_string &, const char *) */
         [`??$?8${TEMPLATE}YA_NABV?${STRING_ARG}0@PBD@Z`]:
-            cdecl(8, ([left, right])=>(same(bytesOf(left), bytesAt(right)) ? 1 : 0)),
+            cdecl(8, ([left, right])=>(same(left, right, lengthOf(right)) ? 1 : 0)),
         /** bool operator!=(const basic_string &, const basic_string &) */
         [`??$?9${TEMPLATE}YA_NABV?${STRING_ARG}0@0@Z`]:
-            cdecl(8, ([left, right])=>(same(bytesOf(left), bytesOf(right)) ? 0 : 1)),
+            cdecl(8, ([left, right])=>(same(left, textOf(right), field(right + SIZE)) ? 0 : 1)),
 
         /**
          * void std::_Nomemory(void): the library's allocation failure, which

@@ -515,6 +515,21 @@ test('a transform\'s summary: template, revision, schema, flags', async()=>{
         ERROR_OPEN_FAILED);
 });
 
+test('string pools count encoded bytes, preserving empty entries and long lengths', ()=>{
+    for (const [page, text] of /** @type {[number, string][]} */ ([
+        [65001, '🙂'.repeat(16384)], [932, 'あ'.repeat(32768)], [1252, 'a'.repeat(65536)],
+    ]))
+    {
+        const strings = [null, '', text, 'A', 'x\ud800'];
+        const { data, pool } = writeStringPool(strings, [], page);
+        const encode = encoderFor(page);
+        assert.deepEqual([...pool.subarray(4, 20)],
+            [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0]);
+        assert.deepEqual(data.subarray(0, 65536), encode(text));
+        assert.deepEqual(data.subarray(65536), encode('Ax\ud800'));
+    }
+});
+
 test('the string pool writes back what it reads, long strings and all', ()=>{
     const long = 'x'.repeat(0x10005);
     const strings = [null, 'ab', null, long, 'y'];
@@ -528,7 +543,11 @@ test('the string pool writes back what it reads, long strings and all', ()=>{
     // Shift-JIS, which the Encoding standard knows by its own name.
     const japanese = '日本語';
     assert.equal(decoderFor(932)(encoderFor(932)(japanese)), japanese);
+    assert.deepEqual([...encoderFor(932)('Aあ\0🙂')], [0x41, 0x82, 0xa0, 0, 0x3f]);
     assert.deepEqual([...encoderFor(1251)('Яz€')], [0xdf, 0x7a, 0x88]);
+    const big5 = encoderFor(950);
+    assert.deepEqual([...big5('中\0🙂\ud800')], [0xa4, 0xa4, 0, 0x3f, 0x3f]);
+    assert.deepEqual([...big5('A')], [0x41]);
     assert.deepEqual([...encoderFor(1252)('\u4e00')], [0x3f], 'what the page lacks is "?"');
 });
 

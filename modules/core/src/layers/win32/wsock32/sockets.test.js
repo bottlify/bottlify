@@ -9,13 +9,17 @@
  * what a socket does; how a program asks for it is the surface's business.
  */
 
+import { testRun } from '../../../system/byte-run.fixture.js';
 import { test } from 'node:test';
+import { NoRoom } from '@bottlify/cellar';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
+import { processBytes } from '../../../system/byte-range.js';
 import assert from 'node:assert/strict';
 import { createSocketRegistry } from './sockets.js';
 import { createLoopbackAdapter } from './loopback.js';
 import {
-    AF_INET, INADDR_ANY, INADDR_LOOPBACK, SD_SEND, SOCK_DGRAM, SOCK_STREAM,
-    SO_ERROR, SO_RCVBUF, SO_SNDBUF, WSAECONNREFUSED, WSAENOTCONN, WSAEWOULDBLOCK,
+    AF_INET, INADDR_ANY, INADDR_LOOPBACK, SD_RECEIVE, SD_SEND, SOCK_DGRAM, SOCK_STREAM,
+    SO_ERROR, SO_RCVBUF, SO_SNDBUF, WSAECONNREFUSED, WSAENOBUFS, WSAENOTCONN, WSAEWOULDBLOCK,
 } from './constants.js';
 import { DEFAULT_SOCKET_BUFFER } from './sockets.js';
 
@@ -25,7 +29,7 @@ const text = (/** @type {Uint8Array} */ raw)=>new TextDecoder().decode(raw);
 
 /** A registry over its own address space, and a helper that makes sockets in it. */
 function fixture(){
-    const registry = createSocketRegistry({ adapter: createLoopbackAdapter() });
+    const registry = createSocketRegistry({ adapter: createLoopbackAdapter(), run: testRun });
     /** @param {number} type */
     const make = (type = SOCK_STREAM)=>{
         const made = registry.create(AF_INET, type);
@@ -285,7 +289,7 @@ test('a wait with a timeout gives up on its own, and cancels its timer', async()
     assert.deepEqual(idle.waiters, [], 'and let go afterwards');
 });
 
-test('a wait answered before its timeout leaves no timer running', async()=>{
+test('a wait answered before its timeout leaves no timer running', async t=>{
     const { registry, make } = fixture();
     const receiver = make(SOCK_DGRAM);
     registry.bind(receiver, { host: INADDR_ANY, port: 7779 });
@@ -293,10 +297,11 @@ test('a wait answered before its timeout leaves no timer running', async()=>{
 
     // If the timer outlived the wait, node would hold the process open past
     // this test and the fd_set it would have written belongs to a dead call.
-    const waiting = registry.anyReadySoon([receiver], [], 60_000);
+    const timers = t.mock.method(globalThis, 'setTimeout');
+    const waiting = registry.anyReadySoon([receiver], [], 3_000_000_000);
     registry.send(sender, bytes('x'), { host: INADDR_LOOPBACK, port: 7779 });
     await waiting;
-
+    assert.deepEqual(timers.mock.calls.map(call=>call.arguments[1]), [0x7fffffff]);
     assert.deepEqual(receiver.waiters, []);
 });
 
@@ -384,4 +389,139 @@ test('a wait for a socket to take a send settles on room, not on a read alone', 
     registry.receive(accepted, 1);
     await waiting;
     assert.equal(settled, true);
+});
+
+test('a different process owns the accepting end and keeps queued bytes after sender exit',
+    async()=>{
+        const adapter = createLoopbackAdapter();
+        const from = await trackedRun();
+        const to = await trackedRun();
+        const sending = processBytes(from);
+        const receiving = processBytes(to);
+        const sender = createSocketRegistry({ adapter, run: sending });
+        const receiver = createSocketRegistry({ adapter, run: receiving });
+        const listener = receiver.get(receiver.create(AF_INET, SOCK_STREAM).value);
+        const client = sender.get(sender.create(AF_INET, SOCK_STREAM).value);
+        const target = { host: INADDR_LOOPBACK, port: PORT };
+        receiver.bind(listener, target);
+        receiver.listen(listener);
+        assert.equal(sender.connect(client, target).value, 0);
+        const packet = bytes('abcdef');
+        assert.equal(sender.send(client, packet).value, packet.length);
+        packet.fill(0);
+        assert.equal(from.count(), 0);
+        assert.equal(to.count(), 1);
+        sender.dispose();
+        sending.scope.close();
+        from.close();
+
+        const accepted = receiver.get(receiver.accept(listener).value);
+        assert.ok(accepted);
+        const put = (/** @type {number} */ at, /** @type {Uint8Array} */ part)=>{
+            assert.equal(part.buffer, to.memory.buffer);
+            assert.equal(at, 11);
+            assert.equal(text(part), 'ab');
+        };
+        assert.equal(receiver.receive(accepted, 2, put, 11).value, 2);
+        assert.equal(to.count(), 1, 'a partial read keeps only its queue entry');
+        const rest = receiver.receive(accepted, 10);
+        assert.equal(to.count(), 0);
+        assert.equal(text(rest.bytes), 'cdef');
+        assert.equal(receiver.receive(accepted, 1).value, 0);
+        receiver.dispose();
+        receiving.scope.close();
+        to.close();
+    });
+
+test('loopback releases unread stream bytes on shutdown, close and listener abandonment',
+    async()=>{
+        const run = await trackedRun();
+        const registry = createSocketRegistry({ run });
+        const stream = ()=>registry.get(registry.create(AF_INET, SOCK_STREAM).value);
+        const listener = stream();
+        const target = { host: INADDR_LOOPBACK, port: PORT };
+        registry.bind(listener, target);
+        registry.listen(listener);
+        const client = stream();
+        registry.connect(client, target);
+        const accepted = registry.get(registry.accept(listener).value);
+        registry.send(client, bytes('discard on shutdown'));
+        assert.equal(run.count(), 1);
+        registry.shutdown(accepted, SD_RECEIVE);
+        assert.equal(run.count(), 0);
+        registry.send(accepted, bytes('discard on close'));
+        registry.close(client);
+        assert.equal(run.count(), 0);
+        const waiting = stream();
+        registry.connect(waiting, target);
+        registry.send(waiting, bytes('never accepted'));
+        assert.equal(run.count(), 1);
+        registry.close(listener);
+        assert.equal(run.count(), 0);
+        registry.dispose();
+        run.close();
+    });
+
+test('a refused loopback range publishes no data and a truncated datagram releases its owner',
+    async()=>{
+        const run = await trackedRun();
+        let full = true;
+        const registry = createSocketRegistry({ run: { ...run, place: size=>{
+            if (full)
+            {
+                throw new NoRoom('socket test', size, 'not-ready');
+            }
+            return run.place(size);
+        } } });
+        const make = (/** @type {number} */ type)=>registry.get(registry.create(AF_INET, type).value);
+        const target = { host: INADDR_LOOPBACK, port: PORT };
+        const sender = make(SOCK_DGRAM);
+        const receiver = make(SOCK_DGRAM);
+        registry.bind(receiver, target);
+        const listener = make(SOCK_STREAM);
+        const client = make(SOCK_STREAM);
+        registry.bind(listener, target);
+        registry.listen(listener);
+        registry.connect(client, target);
+        const peer = registry.get(registry.accept(listener).value);
+        assert.equal(registry.send(sender, bytes('one'), target).error, WSAENOBUFS);
+        assert.equal(registry.send(client, bytes('two')).error, WSAENOBUFS);
+        assert.equal(registry.receive(receiver, 10).error, WSAEWOULDBLOCK);
+        assert.equal(registry.receive(peer, 10).error, WSAEWOULDBLOCK);
+        full = false;
+        assert.equal(registry.send(sender, bytes('three'), target).value, 5);
+        assert.equal(run.count(), 1);
+        const short = registry.receive(receiver, 2);
+        assert.equal(run.count(), 0);
+        assert.equal(short.truncated, true);
+        assert.equal(text(short.bytes), 'th');
+        registry.send(sender, bytes('four'), target);
+        registry.send(client, bytes('five'));
+        assert.equal(run.count(), 2);
+        registry.dispose();
+        run.close();
+    });
+
+test('accepting into a supplied socket preserves the live transport and early packets', ()=>{
+    /** @type {any} */
+    let inbound;
+    let disconnected = 0;
+    const registry = createSocketRegistry({ run: testRun, adapter: {
+        attach: callbacks=>{ inbound = callbacks; },
+        disconnect: ()=>{ disconnected++; },
+    } });
+    const stream = ()=>registry.get(registry.create(AF_INET, SOCK_STREAM).value);
+    const listener = stream();
+    registry.bind(listener, { host: INADDR_LOOPBACK, port: PORT });
+    registry.listen(listener);
+    inbound.accepted(PORT, 42, { host: 0xc0000201, port: 4321 });
+    inbound.received(42, bytes('one'));
+    const target = stream();
+    assert.equal(registry.accept(listener, target).value, target.handle);
+    assert.equal(disconnected, 0);
+    inbound.received(42, bytes('two'));
+    assert.equal(text(registry.receive(target, 10).bytes), 'onetwo');
+    registry.close(target);
+    assert.equal(disconnected, 1);
+    registry.dispose();
 });

@@ -181,9 +181,11 @@ test('D3DXCreateBuffer hands over a zeroed block behind an ID3DXBuffer, freed wi
     const published = [];
     /** @type {number[]} */
     const freed = [];
+    const guest = guestOver(memory);
+    guest.setBytes = ()=>assert.fail('an empty buffer needs no source');
     const fns = /** @type {any} */ (createD3dxFunctions({ compiles: freshSpace('d3dx-compiles'), images: freshSpace('d3dx-images'),
-        guest: guestOver(memory),
-        heap: { allocate: ()=>0x800, free: address=>freed.push(address) },
+        guest,
+        heap: { allocate: size=>size <= 0x800 ? 0x800 : 0, free: address=>freed.push(address) },
         vtables: { publish: (object, id)=>{
             published.push({ object, id });
             return 0x600;
@@ -202,6 +204,8 @@ test('D3DXCreateBuffer hands over a zeroed block behind an ID3DXBuffer, freed wi
     assert.deepEqual([call('GetBufferPointer'), call('GetBufferSize')], [0x800, 0x424]);
     object.release();
     assert.deepEqual(freed, [0x800], 'the block goes back with the last reference');
+    assert.equal(fns.D3DXCreateBuffer.handler([0xffffffff, OUT]), 0x8007000e);
+    assert.equal(view.getUint32(OUT, true), 0);
     assert.equal(fns.D3DXCreateBuffer.handler([16, 0]) >>> 0, 0x8876086c, 'nowhere to put it');
 });
 

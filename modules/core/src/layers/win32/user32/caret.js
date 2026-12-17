@@ -56,6 +56,7 @@ const GRAY_CARET = 1;
 
 /**
  * @typedef {Object} CaretHost
+ * @property {(listener: (thread: unknown) => void) => void} [onThreadEnd]
  * @property {(hwnd: number) => any | null} live  A window that exists, or null.
  * @property {() => unknown} caller  The thread whose call this is.
  * @property {(record: any) => unknown} [threadOf]  The thread a window belongs to.
@@ -139,6 +140,16 @@ export function createCaret(host){
             invert(caret, at);
         }
     };
+
+    host.onThreadEnd?.(thread=>{
+        const state = threads.get(thread);
+        threads.delete(thread);
+        if (state?.caret?.on)
+        {
+            // The thread's window can still exist during termination.
+            takeOff(state.caret, state);
+        }
+    });
 
     /** @param {Caret} caret @param {{ x: number, y: number }} at */
     const putOn = (caret, at)=>{

@@ -68,6 +68,7 @@ const MOST_TEXT = 32767;
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {(entry: number, args: number[], thread?: any) => Promise<number>} [callGuest]
  *           Runs the handler a program set, for raise.
+ * @property {(teb: number) => number} [exceptionCell]
  * @property {() => any} [currentThread]
  * @property {(code: number) => any} [exitProcess]
  *           Ends the process, for the default action raise takes.
@@ -187,29 +188,28 @@ export function createProcessFunctions(host){
         return found;
     };
 
-    /**
-     * Each thread's `_pxcptinfoptrs`, made the first time it is asked for.
-     *
-     * @type {Map<any, number>}
-     */
-    const pointerCells = new Map();
-
-    /** The calling thread's cell, zero where no memory can hold one. */
-    const exceptionPointers = ()=>{
-        const thread = host.currentThread?.() ?? null;
-        let cell = pointerCells.get(thread) ?? 0;
-        if (cell === 0 && host.allocate && host.guest)
+    // Standalone hosts without managed thread blocks retain the old
+    // allocator contract. A process with a TEB needs no second index.
+    /** @type {Map<any, number> | undefined} */
+    let pointerCells;
+    /** @param {any} thread */
+    const exceptionPointers = thread=>{
+        if (thread && host.exceptionCell)
+        {
+            return thread.tebAddress ? host.exceptionCell(thread.tebAddress) : 0;
+        }
+        let cell = pointerCells?.get(thread) ?? 0;
+        if (!cell && host.allocate && host.guest)
         {
             cell = host.allocate(host.guest.pointerSize);
-            if (cell !== 0)
+            if (cell)
             {
                 host.guest.setPtr(cell, 0);
-                pointerCells.set(thread, cell);
+                (pointerCells ??= new Map()).set(thread, cell);
             }
         }
         return cell;
     };
-
 
     const table = {
         /**
@@ -219,7 +219,7 @@ export function createProcessFunctions(host){
         __pxcptinfoptrs: {
             sig: 'void **__pxcptinfoptrs(void)',
             convention: 'cdecl',
-            handler: ()=>exceptionPointers(),
+            handler: ()=>exceptionPointers(host.currentThread?.() ?? null),
         },
 
         /**
@@ -280,17 +280,26 @@ export function createProcessFunctions(host){
                 const args = number === SIGFPE ? [number, FPE_EXPLICITGEN] : [number];
                 // A signal an exception raises sees no exception's pointers
                 // while its handler runs: there was none, raise is a call.
-                const pointers = EXCEPTION_SIGNALS.has(number) ? exceptionPointers() : 0;
+                const thread = host.currentThread?.() ?? null;
+                const teb = thread?.tebAddress;
+                const pointers = EXCEPTION_SIGNALS.has(number) ? exceptionPointers(thread) : 0;
                 const { guest } = host;
                 const kept = pointers === 0 || !guest ? 0 : guest.ptr(pointers);
                 if (pointers !== 0)
                 {
                     guest?.setPtr(pointers, 0);
                 }
-                await host.callGuest(action, args, host.currentThread?.());
-                if (pointers !== 0)
+                try
                 {
-                    guest?.setPtr(pointers, kept);
+                    await host.callGuest(action, args, thread);
+                }
+                finally
+                {
+                    // After suspension the old block may have gone to a new thread.
+                    if (pointers !== 0 && thread?.tebAddress === teb)
+                    {
+                        guest?.setPtr(pointers, kept);
+                    }
                 }
                 return 0;
             },

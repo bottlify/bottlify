@@ -647,3 +647,16 @@ test('at 64 bits a pointer or a size with an upper half is the host\'s, its argu
             'and the block as it was');
         assert.deepEqual(w.call('HeapFree', [w.heap, 0, block.eax]), { eax: 1, handed: false });
     });
+
+both('owned byte totals follow guest size words and the larger arena blocks', w=>{
+    const small = w.allocator.allocate(37, { owner: w.heap });
+    const large = w.allocator.allocate(SMALL_LIMIT + 1, { owner: w.heap });
+    const extra = w.allocator.allocate(12, { owner: w.other });
+    assert.ok(small && large && extra);
+    assert.equal(w.allocator.freeTotal(), w.backend.diagnostics().free);
+    assert.equal(w.allocator.ownedBytes(w.heap, 8), 37 + SMALL_LIMIT + 1 + 16);
+    assert.ok(w.allocator.resize(small, 22));
+    assert.equal(w.allocator.ownedBytes(w.heap, 0), 22 + SMALL_LIMIT + 1);
+    assert.ok(w.allocator.free(small));
+    assert.equal(w.allocator.ownedBytes(w.heap, 0), SMALL_LIMIT + 1);
+});

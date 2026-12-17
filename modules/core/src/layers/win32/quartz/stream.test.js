@@ -449,8 +449,9 @@ test('the sample a renderer is given is the frame, bottom-up, rows padded to fou
     const bgra = Uint8Array.of(
         1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0,
         10, 11, 12, 0, 13, 14, 15, 0, 16, 17, 18, 0);
-    const out = new Uint8Array(24);
-    packBottomUpRgb24(bgra, out, 3, 2, 12);
+    const out = new Uint8Array(24).fill(0xcc);
+    packBottomUpRgb24(bgra, out.subarray(0, 12), 3, 2, 12);
+    packBottomUpRgb24(bgra, out.subarray(12), 3, 2, 12, 1);
     assert.deepEqual([...out], [
         10, 11, 12, 13, 14, 15, 16, 17, 18, 0, 0, 0,
         1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0,

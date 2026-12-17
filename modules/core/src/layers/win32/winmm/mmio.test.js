@@ -341,6 +341,16 @@ test('mmio reads, writes and flushes its buffer where the bytes lie', async()=>{
     memory.setU32(record + INFO.cchBuffer, 5);
     const handle = fns.mmioOpenA.handler([memory.put('C:\\click.wav'), record, MMIO_READ]);
     const into = memory.allocate(16);
+    guest.view = ()=>assert.fail('joined an mmio write');
+    guest.foldBytes = (address, count, take, seed)=>{
+        for (let offset = 0; offset < count; offset += 3)
+        {
+            const size = Math.min(3, count - offset);
+            const start = address + offset;
+            seed = take(seed, offset, memory.bytes.subarray(start, start + size));
+        }
+        return seed;
+    };
     guest.snapshot = ()=>assert.fail('the bytes taken out to the host');
     // Reads smaller than the buffer: each through it, the second across a refill.
     assert.equal(await fns.mmioRead.handler([handle, into, 3]), 3);

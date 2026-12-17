@@ -20,7 +20,7 @@ import {
 } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { inView } from '../advapi32/wow64-registry.js';
-import { streamFile } from '../kernel32/vfs.js';
+import { replaceAndClose, streamFile, writeAt } from '../kernel32/vfs.js';
 import { createMd5 } from '../crypto/digest.js';
 import { windows1252 } from '../../../system/text.js';
 
@@ -203,6 +203,8 @@ export async function readFile(files, path){
     }
 }
 
+const SHORT_WRITE = Symbol('short write');
+
 /**
  * A file copied a piece at a time where the volume holds it, as Windows
  * Installer copies one: no copy of it whole anywhere. Null where there is no
@@ -223,18 +225,34 @@ export async function copyFile(files, from, to){
         return false;
     }
     let at = 0;
+    let complete = false;
     try
     {
-        await streamFile(files, from, bytes=>{
-            files.write(node, at, bytes);
+        const read = await streamFile(files, from, bytes=>{
+            if (writeAt(files, node, at, bytes) !== bytes.length)
+            {
+                throw SHORT_WRITE;
+            }
             at += bytes.length;
         });
+        complete = read === stat.size && at === stat.size;
+        return complete;
+    }
+    catch (e){
+        if (e !== SHORT_WRITE)
+        {
+            throw e;
+        }
+        return false;
     }
     finally
     {
         files.close(node);
+        if (!complete)
+        {
+            files.remove(to);
+        }
     }
-    return true;
 }
 
 /**
@@ -267,14 +285,21 @@ export async function readText(files, path){
  * @param {any} files @param {string} path @param {Uint8Array} bytes
  */
 export function writeFile(files, path, bytes){
-    const node = create(files, path);
+    const previous = files.stat(path);
+    const node = previous ? files.open(path, { write: true }) : create(files, path);
     if (!node)
     {
         return false;
     }
-    files.write(node, 0, bytes);
-    files.close(node);
-    return true;
+    if (replaceAndClose(files, node, bytes, previous?.size ?? 0))
+    {
+        return true;
+    }
+    if (!previous)
+    {
+        files.remove(path);
+    }
+    return false;
 }
 
 /** @param {Engine} engine @param {string} key */

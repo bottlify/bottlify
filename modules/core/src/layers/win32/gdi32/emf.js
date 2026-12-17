@@ -168,22 +168,21 @@ const writeRectL = (view, at, rect)=>{
  * wrong signature, no handles, a length that is no whole number of DWORDs or
  * longer than the buffer fails with no error (Wine's test_SetEnhMetaFileBits).
  *
- * @param {Uint8Array} bytes
+ * @param {import('../../../system/port.js').GuestFields} view
  * @returns {'invalid-data' | 'refused' | null}
  */
-export function emfRefusal(bytes){
-    if (bytes.length < EMF_HEADER_LEAST)
+export function emfRefusal(view){
+    if (view.byteLength < EMF_HEADER_LEAST)
     {
         return 'invalid-data';
     }
-    const view = viewOf(bytes);
     if (view.getUint32(0, true) !== EMR.HEADER)
     {
         return 'invalid-data';
     }
     const length = view.getUint32(48, true);
     if (view.getUint32(40, true) !== ENHMETA_SIGNATURE || view.getUint16(56, true) === 0
-        || length % 4 !== 0 || length > bytes.length || length < EMF_HEADER_LEAST
+        || length % 4 !== 0 || length > view.byteLength || length < EMF_HEADER_LEAST
         || view.getUint32(4, true) < EMF_HEADER_LEAST)
     {
         return 'refused';

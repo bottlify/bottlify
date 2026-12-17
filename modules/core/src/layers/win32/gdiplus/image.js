@@ -4,32 +4,37 @@
  * See LICENSE for details
  */
 
+import { ByteRange } from '../../../system/byte-range.js';
+import { editRecords, stageRecords } from '../../../system/records.js';
 /**
- * GDI+'s images: bitmaps over guest memory, the program's or their own, in
- * any of GDI+'s pixel formats, with a palette, a resolution, property items
- * and - for an image decoded from a file or a stream - its frames.
- *
- * A bitmap's pixels lie in guest memory, where LockBits hands them out in
- * place or converted into a buffer that is written back on unlock. Every
- * conversion is Windows' imaging component's (`windowscodecs/formats.js`):
- * a GDI+ format is the WIC format of the same bytes. A file or stream is
- * decoded by the codec its first bytes name (`windowscodecs/frames.js`),
- * keeping its depth where GDI+ has a format of it, else as 32bpp ARGB.
- * Bitmaps reach GDI as DIB sections and come from GDI bitmaps, DIBs and
- * icons through gdi32 and user32. Encoding is `codecs.js`'s.
+ * GDI+ bitmaps own or borrow guest pixels so LockBits can expose them in
+ * place and write back only converted locks. WIC shares the byte layouts
+ * and identifies file or stream frames by signature, preserving their
+ * depth where GDI+ supports it and falling back to 32bpp ARGB otherwise.
+ * GDI exchanges DIB sections, bitmaps and icons through gdi32 and user32,
+ * while codecs.js handles encoding.
  */
 
-import { convertRow, FORMATS } from '../windowscodecs/formats.js';
-import { CodecError, sniff } from '../windowscodecs/frames.js';
+import { alphaPresent, convertRow, FORMATS, premultiplyBgra, putRow, rowFields }
+    from '../windowscodecs/formats.js';
+import { BITMAP_LAYOUT } from '../gdi32/structs.js';
+import { ICONINFO } from '../user32/structs.js';
+import { CodecError, decodeContainer, sniff } from '../windowscodecs/frames.js';
+import { overlappingRows } from '../windowscodecs/sources.js';
 import { medianCut, predefinedPalette } from '../windowscodecs/palettes.js';
-import { guidBytes, parseGuid } from '../../../system/guid.js';
 import { Status, fn } from './kit.js';
 import {
-    IMAGE_FORMAT, codecInfos, decoders, encodeBmp, encodePng, encoders,
+    IMAGE_FORMAT, bmpEncoding, codecInfoBytes, decoders, encodedFile, encoders, pngEncoding,
+    writeCodecInfos,
     formatOfContainer, gifTiming,
 } from './codecs.js';
+import { writePacked } from '../common/packed.js';
+import { MADE_BYTES, guestFields } from '../../../system/port.js';
 import { signed } from '../../../system/signature.js';
+import { roomDenied } from '../../../system/byte-range.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
+
+/** @typedef {import('../windowscodecs/formats.js').PixelRow} PixelRow */
 
 /** The most of a file's name read, as a path is. */
 const NAME_BYTES = 0x8000;
@@ -59,7 +64,12 @@ const wic = name=>/** @type {import('../windowscodecs/formats.js').PixelFormat} 
     FORMATS.find(f=>f.name === name));
 const BGRA = wic('32bppBGRA');
 /** A decoded frame's WIC format: the GDI+ format of the same bytes, if there is one. */
-const GDIP_OF_WIC = new Map([...WIC_NAME].map(([gdip, name])=>[name, gdip]));
+/** @type {Map<string, number>} */
+const GDIP_OF_WIC = new Map();
+for (const [gdip, name] of WIC_NAME)
+{
+    GDIP_OF_WIC.set(name, gdip);
+}
 
 /** @param {number} format */
 const wicOf = format=>{
@@ -69,6 +79,52 @@ const wicOf = format=>{
 const isIndexed = (/** @type {number} */ format)=>(format & 0x10000) !== 0;
 const bitsOf = (/** @type {number} */ format)=>format >>> 8 & 0xff;
 const hasAlpha = (/** @type {number} */ format)=>(format & 0xc0000) !== 0;
+
+/**
+ * Copy one pixel by bit offset. Indexed pixels start at the high bit of a
+ * byte and the destination has been cleared.
+ *
+ * @param {import('../../../system/port.js').GuestFields} src @param {number} from
+ * @param {Uint8Array} dest
+ * @param {number} to @param {number} bits
+ */
+function movePixel(src, from, dest, to, bits){
+    if (bits < 8)
+    {
+        const value = (src.getUint8(Math.floor(from / 8)) >> (8 - bits - (from & 7)))
+            & (1 << bits) - 1;
+        dest[Math.floor(to / 8)] |= value << (8 - bits - (to & 7));
+        return;
+    }
+    const start = from / 8;
+    const target = to / 8;
+    for (let i = 0; i < bits / 8; i++)
+    {
+        dest[target + i] = src.getUint8(start + i);
+    }
+}
+
+// Palettes are replaced as a whole. A clone can share the original table,
+// and matching colours keep duplicate indices even after a fresh import.
+/** @param {number[]} a @param {number[]} b */
+function sameColours(a, b){
+    if (a === b)
+    {
+        return true;
+    }
+    if (a.length !== b.length)
+    {
+        return false;
+    }
+    for (let i = 0; i < a.length; i++)
+    {
+        if (a[i] !== b[i])
+        {
+            return false;
+        }
+    }
+    return true;
+}
 
 /** PaletteFlags. */
 const PaletteFlagsGrayScale = 2;
@@ -108,7 +164,16 @@ const UnitPixel = 2;
  * @returns {{ flags: number, entries: number[] }}
  */
 const defaultPalette = format=>{
-    const halftone = Array.from({ length: 256 }, (_, i)=>{
+    if (format === PixelFormat.Indexed1)
+    {
+        return { flags: PaletteFlagsGrayScale, entries: [0xff000000, 0xffffffff] };
+    }
+    if (format !== PixelFormat.Indexed4 && format !== PixelFormat.Indexed8)
+    {
+        return { flags: 0, entries: [] };
+    }
+    const length = format === PixelFormat.Indexed4 ? 16 : 256;
+    const entries = Array.from({ length }, (_, i)=>{
         if (i < 8)
         {
             return (0xff000000 | (i & 1 ? 0x800000 : 0) | (i & 2 ? 0x8000 : 0)
@@ -127,19 +192,11 @@ const defaultPalette = format=>{
         {
             return 0;
         }
-        const level = [0, 0x33, 0x66, 0x99, 0xcc, 0xff];
         const n = i - 40;
-        return (0xff000000 | level[Math.floor(n / 36) % 6] << 16 | level[Math.floor(n / 6) % 6] << 8
-            | level[n % 6]) >>> 0;
+        return (0xff000000 | Math.floor(n / 36) * 51 << 16 | Math.floor(n / 6) % 6 * 51 << 8
+            | n % 6 * 51) >>> 0;
     });
-    switch (format)
-    {
-        case PixelFormat.Indexed1: return { flags: PaletteFlagsGrayScale,
-            entries: [0xff000000, 0xffffffff] };
-        case PixelFormat.Indexed4: return { flags: 0, entries: halftone.slice(0, 16) };
-        case PixelFormat.Indexed8: return { flags: PaletteFlagsHalftone, entries: halftone };
-        default: return { flags: 0, entries: [] };
-    }
+    return { flags: length === 256 ? PaletteFlagsHalftone : 0, entries };
 };
 
 /**
@@ -164,8 +221,13 @@ const defaultPalette = format=>{
  * @property {string} raw  its ImageFormat GUID
  * @property {number} flags  ImageFlags beyond what its format says
  * @property {{ frames: import('../windowscodecs/frames.js').DecodedFrame[],
+ *     storage?: import('../../media/internal/encoded-image.js').ImageBytes,
  *     dimension: string, active: number } | null} decoded
- * @property {Map<number, { type: number, value: Uint8Array }>} properties
+ * @property {Map<number, { type: number, value: Uint8Array }> | null} properties
+ */
+
+/**
+ * @typedef {Pick<Bitmap, 'scan0' | 'stride' | 'format' | 'palette'>} Plane
  */
 
 /**
@@ -179,7 +241,7 @@ const defaultPalette = format=>{
  * @property {(name: string, args: number[]) => number} [gdi32]
  * @property {(name: string, args: number[]) => number} [user32]
  * @property {{ read: <T>(stream: number, use: (bytes: Uint8Array) => T) => Promise<T | null>,
- *     write: (stream: number, bytes: Uint8Array) => Promise<number> }} [streams]
+ *     write: (stream: number, file: import('./codecs.js').Encoding) => Promise<number> }} [streams]
  */
 
 /**
@@ -190,9 +252,10 @@ export function createImageFunctions(kit, host){
     const { Ok, InvalidParameter, OutOfMemory, GenericError, WrongState, FileNotFound,
         UnknownImageFormat, PropertyNotFound, NotImplemented, Win32Error } = Status;
     const pointer = guest.pointerSize;
+    const iconLayout = ICONINFO.at(pointer);
     /** @param {number} at @returns {Bitmap | undefined} */
     const get = at=>kit.get(at, 'image');
-    /** @param {Bitmap} image @param {number} y */
+    /** @param {Plane} image @param {number} y */
     const rowAt = (image, y)=>image.scan0 + y * image.stride;
     /** @param {Bitmap} image */
     const rowLength = image=>Math.ceil(image.width * bitsOf(image.format) / 8);
@@ -211,15 +274,26 @@ export function createImageFunctions(kit, host){
         return at;
     };
 
+    /** @param {number} palette @param {number} count */
+    const paletteEntries = (palette, count)=>{
+        const entries = new Array(count);
+        for (let i = 0; i < count; i++)
+        {
+            entries[i] = guest.u32(palette + 8 + i * 4);
+        }
+        return entries;
+    };
+
     /**
      * A bitmap of `format`, its pixels over `scan0` or zeroed memory of its
      * own; null when no memory was left.
      *
      * @param {number} width @param {number} height @param {number} format
      * @param {number} [stride] @param {number} [scan0]
+     * @param {Bitmap['palette']} [palette]
      * @returns {Bitmap | null}
      */
-    const makeBitmap = (width, height, format, stride = 0, scan0 = 0)=>{
+    const makeBitmap = (width, height, format, stride = 0, scan0 = 0, palette)=>{
         let place = scan0;
         let rowBytes = stride | 0;
         if (place === 0)
@@ -232,9 +306,36 @@ export function createImageFunctions(kit, host){
             }
         }
         return { type: 'bitmap', width, height, format, stride: rowBytes, scan0: place,
-            owned: !scan0, lock: null, palette: defaultPalette(format), dpiX: 96,
+            owned: !scan0, lock: null, palette: palette ?? defaultPalette(format), dpiX: 96,
             dpiY: 96, raw: IMAGE_FORMAT.MemoryBMP, flags: 0, decoded: null,
-            properties: new Map() };
+            properties: null };
+    };
+
+    /**
+     * The returned row is borrowed until the next read. Packed formats
+     * need only the extra pixels sharing the first byte of the rectangle.
+     * @param {Plane} image @param {number} x @param {number} width
+     * @param {Float64Array} [scratch]
+     * @returns {(y: number) => PixelRow}
+     */
+    const bgraRows = (image, x, width, scratch)=>{
+        const from = /** @type {NonNullable<ReturnType<typeof wicOf>>} */ (wicOf(image.format));
+        const first = Math.floor(x * from.bpp / 8);
+        if (from === BGRA)
+        {
+            return y=>guestFields(guest, rowAt(image, y) + first, width * 4);
+        }
+        const skip = ((x * from.bpp) & 7) / from.bpp;
+        const count = width + skip;
+        const length = Math.ceil(count * from.bpp / 8);
+        const rgba = scratch ?? new Float64Array(count * 4);
+        const line = new Uint8Array(count * 4);
+        const result = line.subarray(skip * 4);
+        return y=>{
+            const bytes = guestFields(guest, rowAt(image, y) + first, length);
+            convertRow(from, BGRA, bytes, count, image.palette.entries, null, rgba, line);
+            return result;
+        };
     };
 
     /**
@@ -245,60 +346,306 @@ export function createImageFunctions(kit, host){
      */
     const readBgra = (image, x, y, width, height)=>{
         const out = new Uint8Array(width * height * 4);
-        const from = /** @type {NonNullable<ReturnType<typeof wicOf>>} */ (wicOf(image.format));
+        const read = bgraRows(image, x, width);
         for (let row = 0; row < height; row++)
         {
-            const bytes = guest.view(rowAt(image, y + row), rowLength(image));
-            const bgra = convertRow(from, BGRA, bytes, image.width, image.palette.entries, null);
-            out.set(bgra.subarray(x * 4, (x + width) * 4), row * width * 4);
+            putRow(out, row * width * 4, read(y + row));
         }
         return out;
     };
 
     /**
-     * BGRA pixels, straight alpha, into a rectangle of the bitmap: only those
-     * pixels are changed, an indexed one to its palette's nearest colour.
-     *
+     * Distinct bitmaps can share pixels, so preserve just the source rectangle
+     * on overlap. Return straight ARGB without holding views across writes.
+     * @param {Bitmap} image @param {Bitmap | undefined} target
+     * @param {number} [left] @param {number} [top]
+     * @param {number} [width] @param {number} [height]
+     * @param {ByteRange} [work]  Owned by a synchronous output transform.
+     * @returns {(x: number, y: number) => number}
+     */
+    const sampler = (image, target, left = 0, top = 0, width = image.width,
+        height = image.height, work)=>
+    {
+        const bits = bitsOf(image.format);
+        if (target)
+        {
+            const first = rowAt(image, top);
+            const last = rowAt(image, top + height - 1);
+            const end = rowAt(target, target.height - 1);
+            const start = Math.min(first, last) + Math.floor(left * bits / 8);
+            const limit = Math.max(first, last) + Math.ceil((left + width) * bits / 8);
+            if (start < Math.max(target.scan0, end) + rowLength(target)
+                && limit > Math.min(target.scan0, end))
+            {
+                const pixels = readBgra(image, left, top, width, height);
+                const view = new DataView(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+                return (x, y)=>view.getUint32(((y - top) * width + x - left) * 4, true);
+            }
+        }
+        if (image.format === PixelFormat.ARGB32 || image.format === PixelFormat.RGB32)
+        {
+            const alpha = image.format === PixelFormat.RGB32 ? 0xff000000 : 0;
+            return (x, y)=>(guest.u32(rowAt(image, y) + x * 4) | alpha) >>> 0;
+        }
+        if (image.format === PixelFormat.RGB24)
+        {
+            return (x, y)=>{
+                const at = rowAt(image, y) + x * 3;
+                return (0xff000000 | guest.u8(at + 2) << 16 | guest.u16(at)) >>> 0;
+            };
+        }
+        if (isIndexed(image.format))
+        {
+            const mask = (1 << bits) - 1;
+            return (x, y)=>{
+                const bit = x * bits;
+                const byte = guest.u8(rowAt(image, y) + Math.floor(bit / 8));
+                return image.palette.entries[byte >> (8 - bits - (bit & 7)) & mask] ?? 0xff000000;
+            };
+        }
+        // Bilinear filtering samples two adjacent rows. Bound both conversions
+        // even for a rotated image or a very wide surface.
+        const format = /** @type {NonNullable<ReturnType<typeof wicOf>>} */ (wicOf(image.format));
+        const span = Math.min(64, width);
+        work?.reserve(span * 40);
+        const scratch = work
+            ? new Float64Array(work.bytes.buffer, work.bytes.byteOffset, span * 4)
+            : new Float64Array(span * 4);
+        /** @param {number} offset */
+        const line = offset=>{
+            const bytes = work ? work.bytes.subarray(offset, offset + span * 4)
+                : new Uint8Array(span * 4);
+            return { x: -1, y: -1, bytes,
+                view: new DataView(bytes.buffer, bytes.byteOffset, bytes.length) };
+        };
+        const even = line(span * 32);
+        const odd = line(span * 36);
+        return (x, y)=>{
+            const row = y & 1 ? odd : even;
+            if (row.y !== y || x < row.x || x >= row.x + span)
+            {
+                row.x = left + Math.floor((x - left) / span) * span;
+                row.y = y;
+                const count = Math.min(span, left + width - row.x);
+                const input = guestFields(guest, rowAt(image, y) + row.x * bits / 8,
+                    count * bits / 8);
+                convertRow(format, BGRA, input, count, null, null, scratch, row.bytes);
+            }
+            return row.view.getUint32((x - row.x) * 4, true);
+        };
+    };
+
+    /**
+     * Resolve the palette and conversion buffers once per rectangle.
+     * @param {Plane} image @param {number} x @param {number} width
+     * @param {Float64Array} [scratch]
+     * @returns {(y: number, pixels: PixelRow) => void}
+     */
+    const bgraWriter = (image, x, width, scratch)=>{
+        const to = /** @type {NonNullable<ReturnType<typeof wicOf>>} */ (wicOf(image.format));
+        const bits = bitsOf(image.format);
+        const first = Math.floor(x * bits / 8);
+        const rgba = to === BGRA ? undefined : scratch ?? new Float64Array(width * 4);
+        const line = to === BGRA ? undefined : new Uint8Array(Math.ceil(width * bits / 8));
+        return (y, pixels)=>{
+            const piece = to === BGRA && pixels instanceof Uint8Array ? pixels
+                : convertRow(BGRA, to, pixels, width, null, image.palette.entries, rgba, line);
+            const at = rowAt(image, y) + first;
+            if (bits % 8 === 0)
+            {
+                guest.setBytes(at, piece);
+            }
+            else
+            {
+                writePacked(guest, piece, 0, at, (x * bits) & 7, width * bits);
+            }
+        };
+    };
+
+    /**
      * @param {Bitmap} image @param {number} x @param {number} y
      * @param {number} width @param {number} height @param {Uint8Array} bgra
      */
     const writeBgra = (image, x, y, width, height, bgra)=>{
-        const to = /** @type {NonNullable<ReturnType<typeof wicOf>>} */ (wicOf(image.format));
-        const bits = bitsOf(image.format);
+        const write = bgraWriter(image, x, width);
         for (let row = 0; row < height; row++)
         {
-            const piece = convertRow(BGRA, to, bgra.subarray(row * width * 4,
-                (row + 1) * width * 4), width, null, image.palette.entries);
-            const at = rowAt(image, y + row);
-            if (bits % 8 === 0)
-            {
-                guest.setBytes(at + x * bits / 8, piece.subarray(0, width * bits / 8));
-                continue;
-            }
-            const mask = (1 << bits) - 1;
-            for (let i = 0; i < width; i++)
-            {
-                const value = piece[i * bits >> 3] >> (8 - bits - (i * bits & 7)) & mask;
-                const bit = (x + i) * bits;
-                const shift = 8 - bits - (bit & 7);
-                const byte = at + (bit >> 3);
-                guest.set8(byte, guest.u8(byte) & ~(mask << shift) | value << shift);
-            }
+            write(y + row, bgra.subarray(row * width * 4, (row + 1) * width * 4));
         }
     };
 
     /**
-     * Rows of one format in another, `width` pixels from column `x`.
+     * Modify a rectangle without staging all of it in JS. The source of a
+     * texture or a self-blit is already independent when editing starts.
      *
-     * @param {Bitmap} image @param {number} format  the other
-     * @param {Uint8Array} bytes  a whole row of the image's format
-     * @param {number} x @param {number} width
+     * @param {Bitmap} image @param {number} x @param {number} y
+     * @param {number} width @param {number} height
+     * @param {(pixels: Uint8Array, first: number) => void} edit
      */
-    const rowIn = (image, format, bytes, x, width)=>{
-        const bgra = convertRow(/** @type {any} */ (wicOf(image.format)), BGRA, bytes,
-            image.width, image.palette.entries, null).subarray(x * 4, (x + width) * 4);
-        return convertRow(BGRA, /** @type {any} */ (wicOf(format)), bgra, width, null,
-            image.palette.entries);
+    const editBgra = (image, x, y, width, height, edit)=>{
+        const bits = bitsOf(image.format);
+        if (bits < 8 || Math.abs(image.stride) < rowLength(image))
+        {
+            // Packed pixels may share a byte and short strides can alias rows.
+            const pixels = readBgra(image, x, y, width, height);
+            edit(pixels, 0);
+            writeBgra(image, x, y, width, height, pixels);
+            return;
+        }
+        const pixel = bits / 8;
+        const row = width * pixel;
+        const first = rowAt(image, y) + x * pixel;
+        const native = image.format === PixelFormat.ARGB32 || image.format === PixelFormat.RGB32;
+        const format = /** @type {NonNullable<ReturnType<typeof wicOf>>} */ (wicOf(image.format));
+        const converted = new ByteRange(guest.run);
+        let done = 0;
+        /** @param {Uint8Array} chunk */
+        const fill = chunk=>{
+            if (!native)
+            {
+                const count = chunk.length / pixel;
+                const channels = count * 4;
+                const doubles = channels * 8;
+                const { buffer, byteOffset } = converted.bytes;
+                const rgba = new Float64Array(buffer, byteOffset, channels);
+                const line = converted.bytes.subarray(doubles, doubles + channels);
+                convertRow(format, BGRA, chunk, count, image.palette.entries, null, rgba, line);
+                edit(line, done);
+                convertRow(BGRA, format, line, count, null, image.palette.entries, rgba, chunk);
+            }
+            else
+            {
+                if (image.format === PixelFormat.RGB32)
+                {
+                    for (let k = 3; k < chunk.length; k += 4)
+                    {
+                        chunk[k] = 255;
+                    }
+                }
+                edit(chunk, done);
+            }
+            done += chunk.length / pixel;
+        };
+        try
+        {
+            if (native && row === image.stride)
+            {
+                editRecords(guest, first, row * height, fill, pixel);
+                return;
+            }
+            if (!native)
+            {
+                // Decode only the current writable piece. The working channels
+                // must be ready before borrowing it, even for a split pixel.
+                converted.reserve(Math.min(width, Math.floor(MADE_BYTES / pixel)) * 36);
+            }
+            for (let line = 0; line < height; line++)
+            {
+                editRecords(guest, first + line * image.stride, row, fill, pixel);
+            }
+        }
+        finally
+        {
+            converted.dispose();
+        }
+    };
+
+    /**
+     * Transfer a rectangle between a bitmap and another bitmap or lock.
+     * Keep indices and wide channels exact when both sides use the same format.
+     * @param {Plane} source @param {number} x @param {number} y
+     * @param {Plane} target @param {number} u @param {number} v
+     * @param {number} width @param {number} height
+     * @returns {boolean} false if overlapping rows could not be staged
+     */
+    const copyPixels = (source, x, y, target, u, v, width, height)=>{
+        const bits = bitsOf(source.format);
+        const to = bitsOf(target.format);
+        const shift = (x * bits) & 7;
+        const skip = (u * to) & 7;
+        const from = rowAt(source, y) + Math.floor(x * bits / 8);
+        const dest = rowAt(target, v) + Math.floor(u * to / 8);
+        const input = Math.ceil((width * bits + shift) / 8);
+        const output = Math.ceil((width * to + skip) / 8);
+        const last = from + (height - 1) * source.stride;
+        const bottom = dest + (height - 1) * target.stride;
+        const overlap = Math.min(from, last) < Math.max(dest, bottom) + output
+            && Math.min(dest, bottom) < Math.max(from, last) + input;
+        const same = source.format === target.format && (!isIndexed(source.format)
+            || sameColours(source.palette.entries, target.palette.entries));
+        const direct = same && !shift && !skip && !(width * bits & 7);
+        if (same && from === dest && shift === skip && source.stride === target.stride)
+        {
+            return true;
+        }
+        // WIC's two passes order disjoint rows by increasing address.
+        // Reverse both coordinates for bottom-up bitmaps. Opposing directions
+        // or self-overlapping rows can form cycles, so stage only the crop.
+        const ordered = height === 1 || (source.stride * target.stride > 0
+            && Math.abs(source.stride) >= input && Math.abs(target.stride) >= output);
+        const stage = overlap && !ordered;
+        const temp = stage ? host.allocate(input * height) : 0;
+        if (stage && !temp)
+        {
+            return false;
+        }
+        try
+        {
+            if (temp)
+            {
+                for (let i = 0; i < height; i++)
+                {
+                    guest.copy(temp + i * input, from + i * source.stride, input);
+                }
+                source = { ...source, scan0: temp, stride: input };
+                x = shift / bits;
+                y = 0;
+            }
+            const start = temp || from;
+            // The input conversion finishes before the output conversion starts.
+            const scratch = same ? undefined : new Float64Array((width + shift / bits) * 4);
+            const read = same ? null : bgraRows(source, x, width, scratch);
+            const write = same ? null : bgraWriter(target, u, width, scratch);
+            /** @param {number} i */
+            const transfer = i=>{
+                if (read && write)
+                {
+                    write(v + i, read(y + i));
+                    return;
+                }
+                const at = dest + i * target.stride;
+                const src = start + i * source.stride;
+                if (direct)
+                {
+                    guest.copy(at, src, input);
+                }
+                else
+                {
+                    writePacked(guest, src, shift, at, skip, width * bits);
+                }
+            };
+            if (overlap && !temp && height > 1)
+            {
+                overlappingRows(height, Math.min(from, last) + input, Math.abs(source.stride),
+                    Math.min(dest, bottom) + output, Math.abs(target.stride),
+                    source.stride < 0 ? i=>transfer(height - 1 - i) : transfer);
+            }
+            else
+            {
+                for (let i = 0; i < height; i++)
+                {
+                    transfer(i);
+                }
+            }
+            return true;
+        }
+        finally
+        {
+            if (temp)
+            {
+                host.free(temp);
+            }
+        }
     };
 
     /**
@@ -311,12 +658,21 @@ export function createImageFunctions(kit, host){
     const fromFrame = frame=>{
         const own = GDIP_OF_WIC.get(frame.format.name);
         const format = own ?? PixelFormat.ARGB32;
-        const image = makeBitmap(frame.width, frame.height, format);
+        const palette = frame.palette && isIndexed(format)
+            ? { flags: 0, entries: frame.palette } : undefined;
+        const image = makeBitmap(frame.width, frame.height, format, 0, 0, palette);
         if (!image)
         {
             return null;
         }
-        fillFromFrame(image, frame);
+        try
+        {
+            fillFromFrame(image, frame);
+        }
+        catch (e){
+            dispose(image);
+            throw e;
+        }
         image.dpiX = frame.dpiX || 96;
         image.dpiY = frame.dpiY || 96;
         return image;
@@ -324,21 +680,53 @@ export function createImageFunctions(kit, host){
 
     /** @param {Bitmap} image @param {import('../windowscodecs/frames.js').DecodedFrame} frame */
     const fillFromFrame = (image, frame)=>{
-        const own = GDIP_OF_WIC.get(frame.format.name) === image.format;
-        if (frame.palette && isIndexed(image.format))
+        frame.storage?.hold();
+        try
         {
-            image.palette = { flags: 0, entries: [...frame.palette] };
+            writeFrame(image, frame, frame.pixels);
+        }
+        finally
+        {
+            frame.storage?.drop();
+        }
+    };
+
+    /** @param {Bitmap} image @param {import('../windowscodecs/frames.js').DecodedFrame} frame
+     * @param {Uint8Array} pixels */
+    const writeFrame = (image, frame, pixels)=>{
+        const own = GDIP_OF_WIC.get(frame.format.name) === image.format;
+        if (frame.palette && frame.palette !== image.palette.entries && isIndexed(image.format))
+        {
+            image.palette = { flags: 0, entries: frame.palette };
         }
         const from = Math.ceil(frame.width * frame.format.bpp / 8);
         const width = Math.min(frame.width, image.width);
+        const bits = bitsOf(image.format);
+        const length = Math.ceil(width * bits / 8);
+        const to = /** @type {NonNullable<ReturnType<typeof wicOf>>} */ (wicOf(image.format));
+        const rgba = own ? undefined : new Float64Array(frame.width * 4);
+        const line = own ? undefined : new Uint8Array(Math.ceil(frame.width * bits / 8));
         for (let y = 0; y < Math.min(frame.height, image.height); y++)
         {
-            const row = frame.pixels.subarray(y * from, (y + 1) * from);
-            const bytes = own ? row : convertRow(frame.format, /** @type {any} */ (
-                wicOf(image.format)), row, frame.width, frame.palette, image.palette.entries);
-            guest.setBytes(rowAt(image, y), bytes.subarray(0, Math.ceil(width
-                * bitsOf(image.format) / 8)));
+            const row = pixels.subarray(y * from, (y + 1) * from);
+            const bytes = own ? row : convertRow(frame.format, to, row, frame.width,
+                frame.palette, image.palette.entries, rgba, line);
+            guest.setBytes(rowAt(image, y), bytes.length === length
+                ? bytes : bytes.subarray(0, length));
         }
+    };
+
+    /** @param {unknown} e */
+    const imageFailure = e=>{
+        if (roomDenied(e))
+        {
+            return kit.diverge('GDI+', 'No room for image data', OutOfMemory, 'loss');
+        }
+        if (e instanceof CodecError)
+        {
+            return UnknownImageFormat;
+        }
+        throw e;
     };
 
     /**
@@ -354,20 +742,32 @@ export function createImageFunctions(kit, host){
         let decoded;
         try
         {
-            decoded = container?.decode?.(bytes);
+            decoded = container?.decode ? decodeContainer(container, bytes, guest.run) : undefined;
         }
         catch (e){
-            if (!(e instanceof CodecError))
-            {
-                throw e;
-            }
+            return imageFailure(e);
         }
         const first = decoded?.frames[0];
         if (!container || !decoded || !first)
         {
+            decoded?.storage?.release();
             return UnknownImageFormat;
         }
-        const image = fromFrame(first);
+        let image;
+        try
+        {
+            image = fromFrame(first);
+        }
+        catch (e){
+            return imageFailure(e);
+        }
+        finally
+        {
+            if (!image)
+            {
+                decoded.storage?.release();
+            }
+        }
         if (!image)
         {
             return OutOfMemory;
@@ -375,15 +775,15 @@ export function createImageFunctions(kit, host){
         image.raw = formatOfContainer(container.name);
         image.flags = ImageFlagsColorSpaceRGB | ImageFlagsHasRealDPI | ImageFlagsHasRealPixelSize
             | ImageFlagsReadOnly;
-        image.decoded = { frames: decoded.frames,
+        image.decoded = { frames: decoded.frames, storage: decoded.storage,
             dimension: container.name === 'Gif' ? FrameDimensionTime : FrameDimensionPage,
             active: 0 };
         if (container.name === 'Gif' && decoded.frames.length > 1)
         {
-            const { delays, loop } = gifTiming(bytes);
+            const { delays, loop } = gifTiming(bytes, decoded.frames.length);
+            image.properties = new Map();
             image.properties.set(PropertyTagFrameDelay, { type: PropertyTagTypeLong,
-                value: new Uint8Array(Uint32Array.from(decoded.frames.map((_, i)=>delays[i] ?? 0))
-                    .buffer) });
+                value: new Uint8Array(delays.buffer) });
             image.properties.set(PropertyTagLoopCount, { type: PropertyTagTypeShort,
                 value: new Uint8Array(Uint16Array.of(loop).buffer) });
         }
@@ -398,6 +798,8 @@ export function createImageFunctions(kit, host){
 
     /** @param {Bitmap} image */
     const dispose = image=>{
+        image.decoded?.storage?.release();
+        image.decoded = null;
         if (image.lock?.owned)
         {
             host.free(image.lock.buffer);
@@ -413,27 +815,28 @@ export function createImageFunctions(kit, host){
      *
      * @param {Bitmap} image @param {number} x @param {number} y
      * @param {number} width @param {number} height @param {number} format
+     * @param {Bitmap['palette']} [palette]
      */
-    const copyArea = (image, x, y, width, height, format)=>{
-        const copy = makeBitmap(width, height, format);
+    const copyArea = (image, x, y, width, height, format, palette)=>{
+        const copy = makeBitmap(width, height, format, 0, 0,
+            palette ?? (format === image.format ? image.palette : undefined));
         if (!copy)
         {
             return null;
         }
-        copy.palette = { flags: image.palette.flags, entries: [...image.palette.entries] };
         copy.dpiX = image.dpiX;
         copy.dpiY = image.dpiY;
-        const sameBits = format === image.format && (x * bitsOf(format)) % 8 === 0;
-        for (let row = 0; row < height; row++)
+        try
         {
-            if (sameBits)
+            if (!copyPixels(image, x, y, copy, 0, 0, width, height))
             {
-                guest.copy(rowAt(copy, row), rowAt(image, y + row) + x * bitsOf(format) / 8,
-                    rowLength(copy));
-                continue;
+                dispose(copy);
+                return null;
             }
-            guest.setBytes(rowAt(copy, row), rowIn(image, format,
-                guest.view(rowAt(image, y + row), rowLength(image)), x, width));
+        }
+        catch (e){
+            dispose(copy);
+            throw e;
         }
         return copy;
     };
@@ -444,9 +847,10 @@ export function createImageFunctions(kit, host){
      * not take.
      *
      * @param {number} info @param {number} bits
+     * @param {boolean} [adopt] Transfer the private, top-down GetDIBits block.
      * @returns {Bitmap | null}
      */
-    const fromDib = (info, bits)=>{
+    const fromDib = (info, bits, adopt = false)=>{
         const width = guest.i32(info + 4);
         const height = guest.i32(info + 8);
         const depth = guest.u16(info + 14);
@@ -459,21 +863,33 @@ export function createImageFunctions(kit, host){
             return null;
         }
         const rows = Math.abs(height);
-        const image = makeBitmap(width, rows, format);
+        const stride = Math.ceil(width * depth / 32) * 4;
+        let palette;
+        if (isIndexed(format))
+        {
+            const used = guest.u32(info + 32) || 1 << depth;
+            if (used > 1 << depth)
+            {
+                return null;
+            }
+            const table = info + guest.u32(info);
+            const entries = new Array(used);
+            for (let i = 0; i < used; i++)
+            {
+                entries[i] = (guest.u32(table + i * 4) | 0xff000000) >>> 0;
+            }
+            palette = { flags: 0, entries };
+        }
+        const image = makeBitmap(width, rows, format, stride, adopt ? bits : 0, palette);
         if (!image)
         {
             return null;
         }
-        const headerSize = guest.u32(info);
-        if (isIndexed(format))
+        if (adopt)
         {
-            const used = guest.u32(info + 32) || 1 << depth;
-            const table = guest.view(info + headerSize, used * 4);
-            image.palette = { flags: 0, entries: Array.from({ length: used }, (_, i)=>
-                (0xff000000 | table[i * 4 + 2] << 16 | table[i * 4 + 1] << 8 | table[i * 4])
-                    >>> 0) };
+            image.owned = true;
+            return image;
         }
-        const stride = Math.ceil(width * depth / 32) * 4;
         for (let y = 0; y < rows; y++)
         {
             const from = height > 0 ? rows - 1 - y : y;
@@ -494,48 +910,63 @@ export function createImageFunctions(kit, host){
         {
             return null;
         }
-        const scratch = allocate(40 + 256 * 4 + 32);
+        const layout = BITMAP_LAYOUT.at(pointer);
+        const scratch = allocate(40 + 256 * 4 + layout.SIZE);
         if (scratch === 0)
         {
             return null;
         }
-        const dc = gdi32('CreateCompatibleDC', [0]);
+        let bits = 0;
         try
         {
-            if (gdi32('GetObjectW', [hbm, 24, scratch + 40 + 1024]) === 0)
+            const object = scratch + 40 + 256 * 4;
+            if (gdi32('GetObjectW', [hbm, layout.SIZE, object]) === 0)
             {
                 return null;
             }
-            const object = scratch + 40 + 1024;
-            const width = guest.i32(object + 4);
-            const height = guest.i32(object + 8);
-            const depth = Math.max(1, guest.u16(object + 18));
-            // A BITMAPINFOHEADER of the bitmap's size, top-down; the rest of it zero.
+            const width = guest.i32(object + layout.bmWidth);
+            const height = guest.i32(object + layout.bmHeight);
+            const depth = Math.max(1, guest.u16(object + layout.bmBitsPixel));
+            const target = depth === 16 ? 24 : depth;
+            if (width <= 0 || height <= 0)
+            {
+                return null;
+            }
             guest.set32s(scratch, [40, width, -height]);
             guest.set16(scratch + 12, 1);
-            guest.set16(scratch + 14, depth === 16 ? 24 : depth);
-            const stride = Math.ceil(width * (depth === 16 ? 24 : depth) / 32) * 4;
-            const bits = allocate(stride * height);
+            guest.set16(scratch + 14, target);
+            bits = allocate(Math.ceil(width * target / 32) * 4 * height);
             if (bits === 0)
             {
                 return null;
             }
+            const dc = gdi32('CreateCompatibleDC', [0]);
             try
             {
                 if (gdi32('GetDIBits', [dc, hbm, 0, height, bits, scratch, 0]) === 0)
                 {
                     return null;
                 }
-                return fromDib(scratch, bits);
             }
             finally
             {
-                host.free(bits);
+                gdi32('DeleteDC', [dc]);
             }
+            const adopt = guest.i32(scratch + 4) === width && guest.i32(scratch + 8) === -height
+                && guest.u16(scratch + 14) === target;
+            const image = fromDib(scratch, bits, adopt);
+            if (adopt && image)
+            {
+                bits = 0;
+            }
+            return image;
         }
         finally
         {
-            gdi32('DeleteDC', [dc]);
+            if (bits)
+            {
+                host.free(bits);
+            }
             host.free(scratch);
         }
     };
@@ -581,30 +1012,56 @@ export function createImageFunctions(kit, host){
         {
             return 0;
         }
-        const pixels = readBgra(image, 0, 0, image.width, image.height);
-        if (background !== null)
+        const work = new ByteRange(guest.run);
+        try
         {
-            const back = [background & 0xff, background >>> 8 & 0xff, background >>> 16 & 0xff];
-            for (let i = 0; i < pixels.length; i += 4)
+            const stride = image.width * 4;
+            if (background === null && image.format === PixelFormat.ARGB32
+                && image.stride === stride)
             {
-                const alpha = pixels[i + 3];
-                for (let c = 0; c < 3; c++)
-                {
-                    pixels[i + c] = Math.round((pixels[i + c] * alpha + back[c] * (255 - alpha))
-                        / 255);
-                }
-                pixels[i + 3] = 255;
+                guest.copy(made.bits, image.scan0, stride * image.height);
+                return made.section;
             }
+            const sample = sampler(image, undefined, 0, 0, image.width, image.height, work);
+            for (let y = 0; y < image.height; y++)
+            {
+                const dest = made.bits + y * stride;
+                for (let x = 0; x < image.width; x++)
+                {
+                    const colour = sample(x, y);
+                    let pixel = colour;
+                    if (background !== null)
+                    {
+                        const alpha = colour >>> 24;
+                        pixel = 0xff000000;
+                        for (let shift = 0; shift < 24; shift += 8)
+                        {
+                            const back = background >>> shift & 255;
+                            const channel = colour >>> shift & 255;
+                            pixel |= Math.round((channel * alpha + back * (255 - alpha))
+                                / 255) << shift;
+                        }
+                    }
+                    guest.set32(dest + x * 4, pixel);
+                }
+            }
+            return made.section;
         }
-        guest.setBytes(made.bits, pixels);
-        return made.section;
+        catch (e){
+            host.gdi32?.('DeleteObject', [made.section]);
+            throw e;
+        }
+        finally
+        {
+            work.dispose();
+        }
     };
 
     /**
      * The image as a file of an encoder's container.
      *
      * @param {Bitmap} image @param {string} clsid
-     * @returns {Uint8Array | null}
+     * @returns {import('./codecs.js').Encoding | null}
      */
     const encode = (image, clsid)=>{
         const codec = encoders().find(c=>c.clsid === clsid);
@@ -617,20 +1074,14 @@ export function createImageFunctions(kit, host){
         const keep = indexed || bits === 24 || bits === 32;
         const bpp = keep ? bits : 32;
         const alpha = hasAlpha(image.format) || !keep;
-        const rows = Array.from({ length: image.height }, (_, y)=>{
-            // Encoded before the call returns.
-            const bytes = guest.view(rowAt(image, y), rowLength(image));
-            if (indexed || image.format === PixelFormat.RGB24 || image.format === PixelFormat.RGB32
-                || image.format === PixelFormat.ARGB32)
-            {
-                return bytes;
-            }
-            return convertRow(/** @type {any} */ (wicOf(image.format)), BGRA, bytes, image.width,
-                image.palette.entries, null);
-        });
+        const native = indexed || image.format === PixelFormat.RGB24
+            || image.format === PixelFormat.RGB32 || image.format === PixelFormat.ARGB32;
+        const rows = native
+            ? (/** @type {number} */ y)=>guestFields(guest, rowAt(image, y), rowLength(image))
+            : bgraRows(image, 0, image.width);
         const encodable = { width: image.width, height: image.height, bpp, rows,
             palette: image.palette.entries, alpha };
-        return codec.name === 'Bmp' ? encodeBmp(encodable) : encodePng(encodable);
+        return codec.name === 'Bmp' ? bmpEncoding(encodable) : pngEncoding(encodable);
     };
 
     /**
@@ -654,11 +1105,25 @@ export function createImageFunctions(kit, host){
     const putProperty = (at, id, item, valueAt)=>{
         guest.set32(at, id);
         guest.set32(at + 4, item.value.length);
-        guest.setBytes(at + 8, new Uint8Array(Uint16Array.of(item.type, 0).buffer));
+        guest.set32(at + 8, item.type);
         guest.setPtr(at + (pointer === 8 ? 16 : 12), valueAt);
         guest.setBytes(valueAt, item.value);
     };
     const propertyHeader = pointer === 8 ? 24 : 16;
+
+    /** @param {Bitmap['properties']} properties */
+    const propertySize = properties=>{
+        if (!properties)
+        {
+            return 0;
+        }
+        let bytes = properties.size * propertyHeader;
+        for (const item of properties.values())
+        {
+            bytes += item.value.length;
+        }
+        return bytes;
+    };
 
     /** The GUID at an address, in its canonical form. @param {number} at */
     const clsidAt = at=>guest.guid(at);
@@ -691,7 +1156,15 @@ export function createImageFunctions(kit, host){
      * @param {number} stream @param {number} out
      */
     const loadStream = async(stream, out)=>{
-        const made = host.streams ? await host.streams.read(stream, decode) : null;
+        let made;
+        try
+        {
+            made = host.streams ? await host.streams.read(stream, decode) : null;
+        }
+        catch (e){
+            guest.setPtr(out, 0);
+            return imageFailure(e);
+        }
         guest.setPtr(out, 0);
         if (made === null)
         {
@@ -701,85 +1174,177 @@ export function createImageFunctions(kit, host){
     };
 
     /**
-     * Rotates or flips the bitmap in place: RotateFlipType's rotation of
-     * 0, 90, 180 or 270 degrees clockwise, then a flip in x for 4 to 7.
+     * Rotate into the final guest allocation by bands of complete output rows.
+     * Each source row is borrowed just for its part of this band.
      *
-     * @param {Bitmap} image @param {number} type
+     * @param {Bitmap} image @param {number} place @param {number} stride
+     * @param {number} bits @param {boolean} clockwise @param {boolean} flip
      */
+    const quarterTurn = (image, place, stride, bits, clockwise, flip)=>{
+        const { width, height } = image;
+        stageRecords(guest, place, stride * width, (chunk, offset)=>{
+            chunk.fill(0);
+            const first = offset / stride;
+            const count = chunk.length / stride;
+            const begin = clockwise ? first : width - first - count;
+            const start = Math.floor(begin * bits / 8);
+            const length = Math.ceil((begin + count) * bits / 8) - start;
+            for (let y = 0; y < height; y++)
+            {
+                const row = guestFields(guest, rowAt(image, y) + start, length);
+                const x = clockwise !== flip ? height - 1 - y : y;
+                for (let i = 0; i < count; i++)
+                {
+                    const line = clockwise ? i : count - 1 - i;
+                    movePixel(row, (begin + i) * bits - start * 8, chunk,
+                        line * stride * 8 + x * bits, bits);
+                }
+            }
+        }, stride);
+    };
+
+    /**
+     * Flips keep the original stride and ownership. Only overlapping rows
+     * need an independent destination, released after copying them back.
+     *
+     * @param {Bitmap} image @param {boolean} across @param {boolean} down
+     */
+    const flipRows = (image, across, down)=>{
+        const { width, height } = image;
+        const bits = bitsOf(image.format);
+        const row = rowLength(image);
+        const overlap = height > 1 && Math.abs(image.stride) < row;
+        const temp = overlap ? host.allocate(row * height) : 0;
+        if (overlap && !temp)
+        {
+            return OutOfMemory;
+        }
+        try
+        {
+            for (let y = 0; y < height; y++)
+            {
+                guest.assertRange?.(rowAt(image, y), row, 'read');
+                guest.assertRange?.(rowAt(image, y), row, 'write');
+            }
+            if (down && !overlap)
+            {
+                for (let y = 0; y < Math.floor(height / 2); y++)
+                {
+                    const top = rowAt(image, y);
+                    const bottom = rowAt(image, height - 1 - y);
+                    let i = 0;
+                    for (; i + 4 <= row; i += 4)
+                    {
+                        const word = guest.u32(top + i);
+                        guest.set32(top + i, guest.u32(bottom + i));
+                        guest.set32(bottom + i, word);
+                    }
+                    for (; i < row; i++)
+                    {
+                        const byte = guest.u8(top + i);
+                        guest.set8(top + i, guest.u8(bottom + i));
+                        guest.set8(bottom + i, byte);
+                    }
+                }
+            }
+            // Make whole rows even for a pitch with padding or a negative sign.
+            // A row wider than the port scratch is allocated once for the image.
+            const tail = width * bits % 8;
+            if (across)
+            {
+                const line = new ByteRange(guest.run);
+                try
+                {
+                    line.reserve(row);
+                    for (let y = 0; y < height; y++)
+                    {
+                        const source = rowAt(image, overlap && down ? height - 1 - y : y);
+                        const input = guestFields(guest, source, row);
+                        const out = line.bytes;
+                        if (bits < 8)
+                        {
+                            out.fill(0);
+                        }
+                        for (let x = 0; x < width; x++)
+                        {
+                            movePixel(input, x * bits, out, (width - 1 - x) * bits, bits);
+                        }
+                        guest.setBytes(overlap ? temp + y * row : rowAt(image, y), out);
+                    }
+                }
+                finally
+                {
+                    line.dispose();
+                }
+            }
+            else if (overlap || tail)
+            {
+                for (let y = 0; y < height; y++)
+                {
+                    const target = overlap ? temp + y * row : rowAt(image, y);
+                    if (overlap)
+                    {
+                        guest.copy(target, rowAt(image, down ? height - 1 - y : y), row);
+                    }
+                    if (tail)
+                    {
+                        const last = target + row - 1;
+                        guest.set8(last, guest.u8(last) & (0xff << (8 - tail)));
+                    }
+                }
+            }
+            if (overlap)
+            {
+                for (let y = 0; y < height; y++)
+                {
+                    guest.copy(rowAt(image, y), temp + y * row, row);
+                }
+            }
+            return Ok;
+        }
+        finally
+        {
+            if (temp)
+            {
+                host.free(temp);
+            }
+        }
+    };
+
+    /** @param {Bitmap} image @param {number} type */
     const rotateFlip = (image, type)=>{
         const bits = bitsOf(image.format);
         const { width, height } = image;
         const quarter = type & 3;
         const flip = (type & 4) !== 0;
-        const swap = quarter % 2 === 1;
-        const outWidth = swap ? height : width;
-        const outHeight = swap ? width : height;
-        // Read whole into `out` before the image's block is given back or written.
-        const rows = Array.from({ length: height }, (_, y)=>guest.view(rowAt(image, y),
-            rowLength(image)));
-        /** @param {Uint8Array} row @param {number} x */
-        const pixelOf = (row, x)=>{
-            if (bits >= 8)
-            {
-                return row.subarray(x * bits / 8, (x + 1) * bits / 8);
-            }
-            const bit = x * bits;
-            return Uint8Array.of(row[bit >> 3] >> (8 - bits - (bit & 7)) & (1 << bits) - 1);
-        };
-        const stride = Math.ceil(outWidth * bits / 32) * 4;
-        const out = new Uint8Array(stride * outHeight);
-        for (let y = 0; y < outHeight; y++)
+        if ((quarter & 1) === 0)
         {
-            for (let x = 0; x < outWidth; x++)
-            {
-                const fx = flip ? outWidth - 1 - x : x;
-                // The source pixel this one comes from, turning clockwise.
-                const [sx, sy] = quarter === 0 ? [fx, y] : quarter === 1 ? [y, height - 1 - fx]
-                    : quarter === 2 ? [width - 1 - fx, height - 1 - y] : [width - 1 - y, fx];
-                const value = pixelOf(rows[sy], sx);
-                if (bits >= 8)
-                {
-                    out.set(value, y * stride + x * bits / 8);
-                }
-                else
-                {
-                    const bit = x * bits;
-                    out[y * stride + (bit >> 3)] |= value[0] << (8 - bits - (bit & 7));
-                }
-            }
+            return flipRows(image, (quarter === 2) !== flip, quarter === 2);
         }
-        if (swap && !image.owned)
+        const stride = Math.ceil(height * bits / 32) * 4;
+        const place = host.allocate(stride * width);
+        if (!place)
         {
-            // The caller's buffer keeps its stride; the turned pixels need their own.
-            const place = allocate(out.length);
-            if (place === 0)
-            {
-                return OutOfMemory;
-            }
-            image.scan0 = place;
-            image.owned = true;
+            return OutOfMemory;
         }
-        else if (swap)
+        try
+        {
+            quarterTurn(image, place, stride, bits, quarter === 1, flip);
+        }
+        catch (e){
+            host.free(place);
+            throw e;
+        }
+        if (image.owned)
         {
             host.free(image.scan0);
-            image.scan0 = allocate(out.length);
-            if (image.scan0 === 0)
-            {
-                return OutOfMemory;
-            }
         }
-        if (swap)
-        {
-            image.stride = stride;
-            [image.dpiX, image.dpiY] = [image.dpiY, image.dpiX];
-        }
-        image.width = outWidth;
-        image.height = outHeight;
-        for (let y = 0; y < outHeight; y++)
-        {
-            guest.setBytes(rowAt(image, y), out.subarray(y * stride, y * stride
-                + rowLength(image)));
-        }
+        image.scan0 = place;
+        image.owned = true;
+        image.stride = stride;
+        [image.dpiX, image.dpiY] = [image.dpiY, image.dpiX];
+        image.width = height;
+        image.height = width;
         return Ok;
     };
 
@@ -931,62 +1496,122 @@ export function createImageFunctions(kit, host){
                 {
                     return InvalidParameter;
                 }
-                const info = allocate(20 + pointer * 2);
+                const info = allocate(iconLayout.SIZE);
                 if (info === 0)
                 {
                     return OutOfMemory;
                 }
+                const pixelsWork = new ByteRange(guest.run);
+                const maskWork = new ByteRange(guest.run);
+                let maskBitmap = 0;
+                let colourBitmap = 0;
+                /** @type {Bitmap | null} */
+                let mask = null;
+                /** @type {Bitmap | null} */
+                let colour = null;
+                /** @type {Bitmap | null} */
+                let image = null;
                 try
                 {
                     if (host.user32('GetIconInfo', [icon, info]) === 0)
                     {
                         return InvalidParameter;
                     }
-                    const maskBitmap = guest.u32(info + 12);
-                    const colourBitmap = guest.u32(info + 16);
-                    const mask = fromHbitmap(maskBitmap);
-                    const colour = colourBitmap ? fromHbitmap(colourBitmap) : null;
+                    maskBitmap = guest.iptr(info + iconLayout.hbmMask);
+                    colourBitmap = guest.iptr(info + iconLayout.hbmColor);
+                    mask = fromHbitmap(maskBitmap);
+                    colour = colourBitmap ? fromHbitmap(colourBitmap) : null;
                     if (!mask || (colourBitmap && !colour))
                     {
                         return InvalidParameter;
                     }
                     const width = mask.width;
-                    const height = colour ? colour.height : mask.height / 2;
-                    const image = makeBitmap(width, height, PixelFormat.ARGB32);
+                    const height = colour ? colour.height : Math.floor(mask.height / 2);
+                    if (!height || height > mask.height || (colour && colour.width < width))
+                    {
+                        return InvalidParameter;
+                    }
+                    // A private 32-bit colour block already has the desired
+                    // layout. Keep its alpha if any pixel supplies one.
+                    const reuse = colour?.format === PixelFormat.RGB32 && colour.width === width;
+                    if (reuse && colour)
+                    {
+                        image = colour;
+                        image.format = PixelFormat.ARGB32;
+                        colour = null;
+                    }
+                    else
+                    {
+                        image = makeBitmap(width, height, PixelFormat.ARGB32);
+                    }
                     if (!image)
                     {
                         return OutOfMemory;
                     }
-                    const andBits = readBgra(mask, 0, 0, width, height);
-                    const pixels = colour ? readBgra(colour, 0, 0, width, height)
-                        : readBgra(mask, 0, height, width, height);
-                    // A 32-bit colour bitmap carries alpha in its fourth byte, which
-                    // its format as GDI hands it (32bpp RGB) does not read.
-                    const raw = colour?.format === PixelFormat.RGB32
-                        ? guest.view(colour.scan0, colour.stride * height) : null;
-                    const ownAlpha = raw?.some((b, i)=>i % 4 === 3 && b !== 0) ?? false;
-                    for (let i = 0; i < width * height; i++)
+                    const pixels = colour ?? (reuse ? image : mask);
+                    const raw = pixels.format === PixelFormat.RGB32 || reuse;
+                    let ownAlpha = false;
+                    if (raw)
                     {
-                        pixels[i * 4 + 3] = ownAlpha && raw ? raw[i * 4 + 3]
-                            : andBits[i * 4] === 0 ? 255 : 0;
-                    }
-                    writeBgra(image, 0, 0, width, height, pixels);
-                    for (const made of [mask, colour])
-                    {
-                        if (made)
+                        for (let y = 0; !ownAlpha && y < height; y++)
                         {
-                            dispose(made);
+                            ownAlpha = guest.foldBytes(rowAt(pixels, y), width * 4,
+                                alphaPresent, false);
                         }
                     }
-                    host.gdi32('DeleteObject', [maskBitmap]);
+                    if (!reuse || !ownAlpha)
+                    {
+                        const read = raw ? null
+                            : sampler(pixels, undefined, 0, 0, width, height, pixelsWork);
+                        const and = ownAlpha ? null
+                            : sampler(mask, undefined, 0, 0, width, height, maskWork);
+                        for (let y = 0; y < height; y++)
+                        {
+                            const dest = rowAt(image, y);
+                            const source = rowAt(pixels, y);
+                            for (let x = 0; x < width; x++)
+                            {
+                                const at = dest + x * 4;
+                                const alpha = and && (and(x, y) & 255) === 0 ? 255 : 0;
+                                if (reuse)
+                                {
+                                    guest.set8(at + 3, alpha);
+                                    continue;
+                                }
+                                const pixel = read ? read(x, pixels === mask ? height + y : y)
+                                    : guest.u32(source + x * 4);
+                                guest.set32(at, and ? (pixel & 0xffffff) | alpha << 24 : pixel);
+                            }
+                        }
+                    }
+                    const result = image;
+                    image = null;
+                    return publish(result, out);
+                }
+                finally
+                {
+                    if (image)
+                    {
+                        dispose(image);
+                    }
+                    if (mask)
+                    {
+                        dispose(mask);
+                    }
+                    if (colour)
+                    {
+                        dispose(colour);
+                    }
+                    pixelsWork.dispose();
+                    maskWork.dispose();
+                    if (maskBitmap)
+                    {
+                        host.gdi32('DeleteObject', [maskBitmap]);
+                    }
                     if (colourBitmap)
                     {
                         host.gdi32('DeleteObject', [colourBitmap]);
                     }
-                    return publish(image, out);
-                }
-                finally
-                {
                     host.free(info);
                 }
             })),
@@ -1022,34 +1647,46 @@ export function createImageFunctions(kit, host){
                 {
                     return InvalidParameter;
                 }
-                const info = allocate(20);
+                const info = allocate(iconLayout.SIZE);
+                let colour = 0;
+                let mask = 0;
                 if (info === 0)
                 {
                     return OutOfMemory;
                 }
                 try
                 {
-                    const colour = toHbitmap(image, null);
-                    const mask = host.gdi32('CreateBitmap', [image.width, image.height, 1, 1, 0]);
-                    if (colour === 0 || mask === 0)
+                    colour = toHbitmap(image, null);
+                    if (colour === 0)
                     {
                         return GenericError;
                     }
-                    guest.set32(info, 1);
-                    guest.set32(info + 12, mask);
-                    guest.set32(info + 16, colour);
-                    const icon = host.user32('CreateIconIndirect', [info]) >>> 0;
-                    host.gdi32('DeleteObject', [colour]);
-                    host.gdi32('DeleteObject', [mask]);
+                    mask = host.gdi32('CreateBitmap', [image.width, image.height, 1, 1, 0]);
+                    if (mask === 0)
+                    {
+                        return GenericError;
+                    }
+                    guest.set32(info + iconLayout.fIcon, 1);
+                    guest.setIptr(info + iconLayout.hbmMask, mask);
+                    guest.setIptr(info + iconLayout.hbmColor, colour);
+                    const icon = host.user32('CreateIconIndirect', [info]);
                     if (icon === 0)
                     {
                         return GenericError;
                     }
-                    guest.setPtr(out, icon);
+                    guest.setIptr(out, icon);
                     return Ok;
                 }
                 finally
                 {
+                    if (colour)
+                    {
+                        host.gdi32('DeleteObject', [colour]);
+                    }
+                    if (mask)
+                    {
+                        host.gdi32('DeleteObject', [mask]);
+                    }
                     host.free(info);
                 }
             }))),
@@ -1066,8 +1703,11 @@ export function createImageFunctions(kit, host){
                 {
                     return OutOfMemory;
                 }
-                Object.assign(copy, { raw: image.raw, flags: image.flags, decoded: image.decoded,
-                    properties: new Map(image.properties) });
+                copy.raw = image.raw;
+                copy.flags = image.flags;
+                copy.decoded = image.decoded && { ...image.decoded };
+                copy.decoded?.storage?.retain();
+                copy.properties = image.properties && new Map(image.properties);
                 return publish(copy, out);
             }))),
         /**
@@ -1193,7 +1833,7 @@ export function createImageFunctions(kit, host){
                 {
                     return InvalidParameter;
                 }
-                guest.setBytes(out, /** @type {Uint8Array} */ (parseGuid(image.raw)));
+                guest.setGuid(out, image.raw);
                 return Ok;
             }))),
         /** Status GdipGetImageFlags(GpImage *image, UINT *flags) */
@@ -1292,7 +1932,7 @@ export function createImageFunctions(kit, host){
                     return InvalidParameter;
                 }
                 image.palette = { flags: guest.u32(palette),
-                    entries: kit.i32s(palette + 8, count).map(c=>c >>> 0) };
+                    entries: paletteEntries(palette, count) };
                 return Ok;
             }))),
         /**
@@ -1327,7 +1967,7 @@ export function createImageFunctions(kit, host){
                         return GenericError;
                     }
                     const colours = medianCut(readBgra(image, 0, 0, image.width, image.height),
-                        optimal | 0, transparent !== 0);
+                        optimal | 0, transparent !== 0, true);
                     guest.set32(palette, 0);
                     guest.set32(palette + 4, colours.length);
                     guest.set32s(palette + 8, colours);
@@ -1356,8 +1996,13 @@ export function createImageFunctions(kit, host){
                 {
                     return WrongState;
                 }
-                const [b, g, r, a] = readBgra(image, x | 0, y | 0, 1, 1);
-                guest.set32(out, (a << 24 | r << 16 | g << 8 | b) >>> 0);
+                if (image.format === PixelFormat.ARGB32)
+                {
+                    guest.set32(out, guest.u32(rowAt(image, y | 0) + (x | 0) * 4));
+                    return Ok;
+                }
+                const row = bgraRows(image, x | 0, 1)(y | 0);
+                guest.set32(out, rowFields(row).getUint32(0, true));
                 return Ok;
             }))),
         /**
@@ -1376,6 +2021,11 @@ export function createImageFunctions(kit, host){
                 if (image.lock)
                 {
                     return WrongState;
+                }
+                if (image.format === PixelFormat.ARGB32)
+                {
+                    guest.set32(rowAt(image, y | 0) + (x | 0) * 4, colour);
+                    return Ok;
                 }
                 writeBgra(image, x | 0, y | 0, 1, 1, Uint8Array.of(colour & 0xff,
                     colour >>> 8 & 0xff,
@@ -1438,19 +2088,31 @@ export function createImageFunctions(kit, host){
                         return OutOfMemory;
                     }
                 }
-                if (!inPlace && (flags & ImageLockModeRead) !== 0)
+                const owned = !inPlace && !user;
+                try
                 {
-                    for (let row = 0; row < height; row++)
+                    if (!inPlace && (flags & ImageLockModeRead) !== 0)
                     {
-                        guest.setBytes(buffer + row * stride, rowIn(image, format >>> 0,
-                            guest.view(rowAt(image, y + row), rowLength(image)), x, width));
+                        const dest = { format: format >>> 0, stride, scan0: buffer,
+                            palette: image.palette };
+                        if (!copyPixels(image, x, y, dest, 0, 0, width, height))
+                        {
+                            return OutOfMemory;
+                        }
+                    }
+                    guest.set32s(data, [width, height, stride, format]);
+                    guest.setPtr(data + 16, buffer);
+                    guest.setPtr(data + 16 + pointer, 0);
+                    image.lock = { x, y, width, height, flags, format: format >>> 0, buffer, stride,
+                        inPlace, owned };
+                }
+                finally
+                {
+                    if (owned && !image.lock)
+                    {
+                        host.free(buffer);
                     }
                 }
-                guest.set32s(data, [width, height, stride, format]);
-                guest.setPtr(data + 16, buffer);
-                guest.setPtr(data + 16 + pointer, 0);
-                image.lock = { x, y, width, height, flags, format: format >>> 0, buffer, stride,
-                    inPlace, owned: !inPlace && !user };
                 return Ok;
             }))),
         /** Status GdipBitmapUnlockBits(GpBitmap *bitmap, BitmapData *data) */
@@ -1469,13 +2131,11 @@ export function createImageFunctions(kit, host){
                 }
                 if (!lock.inPlace && (lock.flags & ImageLockModeWrite) !== 0)
                 {
-                    const from = /** @type {any} */ (wicOf(lock.format));
-                    const rowBytes = Math.ceil(lock.width * bitsOf(lock.format) / 8);
-                    for (let row = 0; row < lock.height; row++)
+                    const source = { scan0: lock.buffer, stride: lock.stride,
+                        format: lock.format, palette: image.palette };
+                    if (!copyPixels(source, 0, 0, image, lock.x, lock.y, lock.width, lock.height))
                     {
-                        writeBgra(image, lock.x, lock.y + row, lock.width, 1, convertRow(from, BGRA,
-                            guest.view(lock.buffer + row * lock.stride, rowBytes), lock.width,
-                            image.palette.entries, null));
+                        return OutOfMemory;
                     }
                 }
                 if (lock.owned)
@@ -1523,20 +2183,32 @@ export function createImageFunctions(kit, host){
                 {
                     return OutOfMemory;
                 }
-                const source = readBgra(image, 0, 0, image.width, image.height);
-                const pixels = new Uint8Array(w * h * 4);
-                for (let y = 0; y < h; y++)
+                const work = new ByteRange(guest.run);
+                try
                 {
-                    const sy = Math.min(image.height - 1, Math.floor((y + 0.5) * image.height / h));
-                    for (let x = 0; x < w; x++)
+                    const sample = sampler(image, undefined, 0, 0,
+                        image.width, image.height, work);
+                    for (let y = 0; y < h; y++)
                     {
-                        const sx = Math.min(image.width - 1,
-                            Math.floor((x + 0.5) * image.width / w));
-                        pixels.set(source.subarray((sy * image.width + sx) * 4,
-                            (sy * image.width + sx) * 4 + 4), (y * w + x) * 4);
+                        const sy = Math.min(image.height - 1,
+                            Math.floor((y + 0.5) * image.height / h));
+                        for (let x = 0; x < w; x++)
+                        {
+                            const sx = Math.min(image.width - 1,
+                                Math.floor((x + 0.5) * image.width / w));
+                            guest.set32(thumb.scan0 + (y * w + x) * 4,
+                                premultiplyBgra(sample(sx, sy)));
+                        }
                     }
                 }
-                writeBgra(thumb, 0, 0, w, h, pixels);
+                catch (e){
+                    dispose(thumb);
+                    throw e;
+                }
+                finally
+                {
+                    work.dispose();
+                }
                 return publish(thumb, out);
             }))),
         /** Status GdipImageGetFrameDimensionsCount(GpImage *image, UINT *count): one. */
@@ -1564,8 +2236,7 @@ export function createImageFunctions(kit, host){
                 {
                     return InvalidParameter;
                 }
-                guest.setBytes(out, /** @type {Uint8Array} */ (parseGuid(image.decoded?.dimension
-                ?? FrameDimensionPage)));
+                guest.setGuid(out, image.decoded?.dimension ?? FrameDimensionPage);
                 return Ok;
             }))),
         /** Status GdipImageGetFrameCount(GpImage *image, const GUID *dimension, UINT *count) */
@@ -1613,7 +2284,13 @@ export function createImageFunctions(kit, host){
                 {
                     return WrongState;
                 }
-                fillFromFrame(image, frame);
+                try
+                {
+                    fillFromFrame(image, frame);
+                }
+                catch (e){
+                    return imageFailure(e);
+                }
                 /** @type {NonNullable<Bitmap['decoded']>} */ (image.decoded).active = index >>> 0;
                 return Ok;
             }))),
@@ -1626,7 +2303,7 @@ export function createImageFunctions(kit, host){
                 {
                     return InvalidParameter;
                 }
-                guest.set32(out, image.properties.size);
+                guest.set32(out, image.properties?.size ?? 0);
                 return Ok;
             }))),
         /** Status GdipGetPropertyIdList(GpImage *image, UINT count, PROPID *list) */
@@ -1638,11 +2315,18 @@ export function createImageFunctions(kit, host){
                 {
                     return InvalidParameter;
                 }
-                if ((count >>> 0) !== image.properties.size)
+                if ((count >>> 0) !== (image.properties?.size ?? 0))
                 {
                     return InvalidParameter;
                 }
-                guest.set32s(out, [...image.properties.keys()]);
+                if (image.properties)
+                {
+                    for (const id of image.properties.keys())
+                    {
+                        guest.set32(out, id);
+                        out += 4;
+                    }
+                }
                 return Ok;
             }))),
         /** Status GdipGetPropertyItemSize(GpImage *image, PROPID id, UINT *size) */
@@ -1654,7 +2338,7 @@ export function createImageFunctions(kit, host){
                 {
                     return InvalidParameter;
                 }
-                const item = image.properties.get(id >>> 0);
+                const item = image.properties?.get(id >>> 0);
                 if (!item)
                 {
                     return PropertyNotFound;
@@ -1671,7 +2355,7 @@ export function createImageFunctions(kit, host){
                 {
                     return InvalidParameter;
                 }
-                const item = image.properties.get(id >>> 0);
+                const item = image.properties?.get(id >>> 0);
                 if (!item)
                 {
                     return PropertyNotFound;
@@ -1692,13 +2376,8 @@ export function createImageFunctions(kit, host){
                 {
                     return InvalidParameter;
                 }
-                let bytes = 0;
-                for (const item of image.properties.values())
-                {
-                    bytes += propertyHeader + item.value.length;
-                }
-                guest.set32(total, bytes);
-                guest.set32(count, image.properties.size);
+                guest.set32(total, propertySize(image.properties));
+                guest.set32(count, image.properties?.size ?? 0);
                 return Ok;
             }))),
         /**
@@ -1715,18 +2394,21 @@ export function createImageFunctions(kit, host){
                 {
                     return InvalidParameter;
                 }
-                const items = [...image.properties];
-                const bytes = items.reduce((n, [, item])=>n + propertyHeader + item.value.length,
-                    0);
-                if ((count >>> 0) !== items.length || (total >>> 0) !== bytes)
+                const items = image.properties;
+                if ((count >>> 0) !== (items?.size ?? 0) || (total >>> 0) !== propertySize(items))
                 {
                     return InvalidParameter;
                 }
-                let valueAt = out + propertyHeader * items.length;
-                items.forEach(([id, item], i)=>{
-                    putProperty(out + i * propertyHeader, id, item, valueAt);
-                    valueAt += item.value.length;
-                });
+                if (items)
+                {
+                    let valueAt = out + propertyHeader * items.size;
+                    for (const [id, item] of items)
+                    {
+                        putProperty(out, id, item, valueAt);
+                        out += propertyHeader;
+                        valueAt += item.value.length;
+                    }
+                }
                 return Ok;
             }))),
         /** Status GdipSetPropertyItem(GpImage *image, const PropertyItem *item) */
@@ -1741,7 +2423,8 @@ export function createImageFunctions(kit, host){
                 const length = guest.u32(item + 4);
                 const value = guest.ptr(item + (pointer === 8 ? 16 : 12));
                 // A copy: the image keeps its property past the call.
-                image.properties.set(guest.u32(item), { type: guest.u16(item + 8),
+                const properties = image.properties ??= new Map();
+                properties.set(guest.u32(item), { type: guest.u16(item + 8),
                     value: length === 0 ? new Uint8Array(0) : guest.snapshot(value, length) });
                 return Ok;
             }))),
@@ -1749,8 +2432,17 @@ export function createImageFunctions(kit, host){
         GdipRemovePropertyItem: signed(
             'Status GdipRemovePropertyItem(GpImage *image, '
                 + 'PROPID id)',
-            fn(8, onImage((image, [id])=>(image.properties.delete(id >>> 0)
-                ? Ok : PropertyNotFound)))),
+            fn(8, onImage((image, [id])=>{
+                if (!image.properties?.delete(id >>> 0))
+                {
+                    return PropertyNotFound;
+                }
+                if (!image.properties.size)
+                {
+                    image.properties = null;
+                }
+                return Ok;
+            }))),
         /** Status GdipGetImageDecodersSize(UINT *count, UINT *size) */
         GdipGetImageDecodersSize: signed(
             'Status GdipGetImageDecodersSize(UINT *count, '
@@ -1761,7 +2453,7 @@ export function createImageFunctions(kit, host){
                     return InvalidParameter;
                 }
                 guest.set32(count, decoders().length);
-                guest.set32(size, codecInfos(decoders(), 0, pointer, guidBytes).length);
+                guest.set32(size, codecInfoBytes(decoders(), pointer));
                 return Ok;
             })),
         /** Status GdipGetImageDecoders(UINT count, UINT size, ImageCodecInfo *codecs) */
@@ -1780,7 +2472,7 @@ export function createImageFunctions(kit, host){
                     return InvalidParameter;
                 }
                 guest.set32(count, encoders().length);
-                guest.set32(size, codecInfos(encoders(), 0, pointer, guidBytes).length);
+                guest.set32(size, codecInfoBytes(encoders(), pointer));
                 return Ok;
             })),
         /** Status GdipGetImageEncoders(UINT count, UINT size, ImageCodecInfo *codecs) */
@@ -1818,12 +2510,13 @@ export function createImageFunctions(kit, host){
                 {
                     return InvalidParameter;
                 }
-                const bytes = encode(image, clsidAt(encoder));
-                if (!bytes)
+                const file = encode(image, clsidAt(encoder));
+                if (!file)
                 {
                     return UnknownImageFormat;
                 }
-                return host.writeFile(guest.wstr(name, NAME_BYTES), bytes) ? Ok : Win32Error;
+                return host.writeFile(guest.wstr(name, NAME_BYTES), encodedFile(file))
+                    ? Ok : Win32Error;
             }))),
         /**
          * Status GdipSaveImageToStream(GpImage *image, IStream *stream,
@@ -1837,12 +2530,12 @@ export function createImageFunctions(kit, host){
                 {
                     return InvalidParameter;
                 }
-                const bytes = encode(image, clsidAt(encoder));
-                if (!bytes)
+                const file = encode(image, clsidAt(encoder));
+                if (!file)
                 {
                     return UnknownImageFormat;
                 }
-                return await host.streams.write(stream, bytes) < 0 ? Win32Error : Ok;
+                return await host.streams.write(stream, file) < 0 ? Win32Error : Ok;
             }))),
         /** Status GdipImageForceValidation(GpImage *image): decoded already. */
         GdipImageForceValidation: signed(
@@ -1874,29 +2567,30 @@ export function createImageFunctions(kit, host){
                 {
                     return WrongState;
                 }
-                const before = image.palette;
+                let target;
                 if (isIndexed(format >>> 0))
                 {
-                    const given = !palette ? null
-                        : kit.i32s(palette + 8, guest.u32(palette + 4)).map(c=>c >>> 0);
-                    const entries = given ?? predefinedPalette(paletteType | 0, false)
-                    ?? defaultPalette(format >>> 0).entries;
-                    image.palette = { flags: 0, entries };
+                    const count = palette ? guest.u32(palette + 4) : 0;
+                    if (count > 1 << bitsOf(format))
+                    {
+                        return InvalidParameter;
+                    }
+                    const entries = palette ? paletteEntries(palette, count)
+                        : predefinedPalette(paletteType | 0, false)
+                            ?? defaultPalette(format >>> 0).entries;
+                    target = { flags: 0, entries };
                 }
-                const copy = copyArea({ ...image, palette: before }, 0, 0, image.width,
-                    image.height,
-                    format >>> 0);
+                const copy = copyArea(image, 0, 0, image.width, image.height, format >>> 0, target);
                 if (!copy)
                 {
-                    image.palette = before;
                     return OutOfMemory;
                 }
                 if (image.owned)
                 {
                     host.free(image.scan0);
                 }
-                Object.assign(image, { format: format >>> 0, scan0: copy.scan0, stride: copy.stride,
-                    owned: true, palette: isIndexed(format >>> 0) ? image.palette : copy.palette });
+                Object.assign(image, { format: copy.format, scan0: copy.scan0, stride: copy.stride,
+                    owned: true, palette: copy.palette });
                 return Ok;
             }))),
         /**
@@ -1952,15 +2646,35 @@ export function createImageFunctions(kit, host){
                     return InvalidParameter;
                 }
                 const counts = Array.from({ length: needs }, ()=>new Uint32Array(256));
-                const pixels = readBgra(image, 0, 0, image.width, image.height);
-                for (let i = 0; i < pixels.length; i += 4)
+                const read = bgraRows(image, 0, image.width);
+                for (let y = 0; y < image.height; y++)
                 {
-                    const [b, g, r, a] = pixels.subarray(i, i + 4);
-                    /** @param {number} v */
-                    const pre = v=>Math.round(v * a / 255);
-                    const values = [[a, r, g, b], [a, pre(r), pre(g), pre(b)], [r, g, b],
-                        [Math.round(0.299 * r + 0.587 * g + 0.114 * b)], [b], [g], [r], [a]][kind];
-                    values.forEach((v, c)=>counts[c][v]++);
+                    const row = rowFields(read(y));
+                    for (let i = 0; i < row.byteLength; i += 4)
+                    {
+                        if (kind >= 4)
+                        {
+                            counts[0][row.getUint8(i + kind - 4)]++;
+                            continue;
+                        }
+                        const b = row.getUint8(i);
+                        const g = row.getUint8(i + 1);
+                        const r = row.getUint8(i + 2);
+                        const a = row.getUint8(i + 3);
+                        if (kind === 3)
+                        {
+                            counts[0][Math.round(0.299 * r + 0.587 * g + 0.114 * b)]++;
+                            continue;
+                        }
+                        const first = kind === 2 ? 0 : 1;
+                        if (first)
+                        {
+                            counts[0][a]++;
+                        }
+                        counts[first][kind === 1 ? Math.round(r * a / 255) : r]++;
+                        counts[first + 1][kind === 1 ? Math.round(g * a / 255) : g]++;
+                        counts[first + 2][kind === 1 ? Math.round(b * a / 255) : b]++;
+                    }
                 }
                 counts.forEach((count, c)=>guest.setBytes(channels[c],
                     new Uint8Array(count.buffer)));
@@ -1976,12 +2690,12 @@ export function createImageFunctions(kit, host){
      * @param {number} size @param {number} out
      */
     function listCodecs(codecs, count, size, out){
-        const bytes = codecInfos(codecs, out, pointer, guidBytes);
-        if (!out || (count >>> 0) !== codecs.length || (size >>> 0) !== bytes.length)
+        if (!out || (count >>> 0) !== codecs.length
+            || (size >>> 0) !== codecInfoBytes(codecs, pointer))
         {
             return GenericError;
         }
-        guest.setBytes(out, bytes);
+        writeCodecInfos(codecs, out, guest);
         return Ok;
     }
 
@@ -1989,7 +2703,9 @@ export function createImageFunctions(kit, host){
         functions,
         get,
         readBgra,
+        sampler,
         writeBgra,
+        editBgra,
         dibSection,
         /**
          * A new bitmap of `format`, its handle; 0 when no memory was left.

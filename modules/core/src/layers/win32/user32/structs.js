@@ -47,6 +47,9 @@ const CREATESTRUCTA_LAYOUT = struct([['lpCreateParams', 'ptr'], ['hInstance', 'p
     ['hMenu', 'handle'], ['hwndParent', 'handle'], ['cy', 'i32'], ['cx', 'i32'], ['y', 'i32'],
     ['x', 'i32'], ['style', 'i32'], ['lpszName', 'ptr'], ['lpszClass', 'ptr'],
     ['dwExStyle', 'u32']]);
+const MDICREATESTRUCT_LAYOUT = struct([['szClass', 'ptr'], ['szTitle', 'ptr'], ['hOwner', 'ptr'],
+    ['x', 'i32'], ['y', 'i32'], ['cx', 'i32'], ['cy', 'i32'], ['style', 'u32'], ['lParam', 'ptr']]);
+const CLIENTCREATESTRUCT_LAYOUT = struct([['hWindowMenu', 'handle'], ['idFirstChild', 'u32']]);
 const CBT_CREATEWNDA_LAYOUT = struct([['lpcs', 'ptr'], ['hwndInsertAfter', 'handle']]);
 const WINDOWPOS_LAYOUT = struct([['hwnd', 'handle'], ['hwndInsertAfter', 'handle'],
     ['x', 'i32'], ['y', 'i32'], ['cx', 'i32'], ['cy', 'i32'], ['flags', 'u32']]);
@@ -89,6 +92,8 @@ export const PAINTSTRUCT = PAINTSTRUCT_LAYOUT.at(4);
  * @property {Table} MSG
  * @property {Table} PAINTSTRUCT
  * @property {Table} CREATESTRUCTA
+ * @property {Table} MDICREATESTRUCT
+ * @property {Table} CLIENTCREATESTRUCT
  * @property {Table} CBT_CREATEWNDA
  * @property {Table} WINDOWPOS
  * @property {Table} NCCALCSIZE_PARAMS
@@ -118,6 +123,8 @@ export function userLayouts(pointerSize = 4){
             MSG: MSG_LAYOUT.at(width),
             PAINTSTRUCT: PAINTSTRUCT_LAYOUT.at(width),
             CREATESTRUCTA: CREATESTRUCTA_LAYOUT.at(width),
+            MDICREATESTRUCT: MDICREATESTRUCT_LAYOUT.at(width),
+            CLIENTCREATESTRUCT: CLIENTCREATESTRUCT_LAYOUT.at(width),
             CBT_CREATEWNDA: CBT_CREATEWNDA_LAYOUT.at(width),
             WINDOWPOS: WINDOWPOS_LAYOUT.at(width),
             NCCALCSIZE_PARAMS: NCCALCSIZE_PARAMS_LAYOUT.at(width),

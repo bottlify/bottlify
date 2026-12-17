@@ -1081,8 +1081,13 @@ export function createStdioFunctions(host){
                     fail(EINVAL);
                     return 0;
                 }
-                // In place: the descriptor writes or decodes them before it returns.
-                const stored = emit(stream, guest.view(buffer, wanted));
+                const descriptor = descriptorOf(stream);
+                const stored = descriptor
+                    ? descriptors.putGuest(descriptor, guest, wholeAddress(buffer), wanted) : 0;
+                if (stored < wanted)
+                {
+                    raise(stream, IOERR);
+                }
                 return Math.floor(stored / (size >>> 0));
             }) },
 

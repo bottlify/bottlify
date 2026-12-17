@@ -106,6 +106,14 @@ test('a string ending just short of the end of its region is read without readin
     }
 });
 
+test('a string in one window owns its bytes after the caller resumes', ()=>{
+    const memory = memoryOf(0x1000);
+    memory.bytes.set([65, 66, 0], 0x100);
+    const { bytes } = readToTerminator(memory, 0x100);
+    memory.bytes.fill(0);
+    assert.deepEqual([...bytes], [65, 66]);
+});
+
 test('a wide terminator is a zero unit, not two zero bytes that straddle two', ()=>{
     const memory = memoryOf(0x1000);
     memory.bytes.set([0x41, 0x00, 0x00, 0x42, 0x43, 0x00, 0x00, 0x00], 0x200);

@@ -132,8 +132,9 @@ function fixture(network){
     let nextHeap = 0x800;
     const thread = { name: 'main' };
 
+    const guest = guestOver(bytes);
     const host = {
-        guest: guestOver(bytes),
+        guest,
         /** @param {number} address @param {number} length */
         readMemory: (address, length)=>bytes.subarray(address, address + length),
         /** @param {number} address @param {Uint8Array} data */
@@ -156,7 +157,7 @@ function fixture(network){
                 return at;
             },
         },
-        registry: createSocketRegistry({ adapter: network }),
+        registry: createSocketRegistry({ adapter: network, run: guest.run }),
         post: ()=>{},
         signalEvent: ()=>{},
     };

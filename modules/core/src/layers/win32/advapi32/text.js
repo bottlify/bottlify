@@ -50,90 +50,82 @@ const swapped = unit=>((unit & 0xff) << 8 | unit >>> 8) & 0xffff;
 /**
  * Runs the tests asked for over a buffer.
  *
- * @param {Uint8Array} bytes  The whole buffer the caller passed.
+ * @param {Uint8Array | import('../../../system/port.js').GuestFields} bytes
  * @param {number} [asked]  The tests to run: lpiResult's value, or all.
  * @returns {{ unicode: boolean, passed: number }}
  *     The verdict, and the tests that passed among those asked.
  */
 export function isTextUnicode(bytes, asked = ALL_TESTS){
-    if (bytes.length < 2)
+    const data = bytes instanceof Uint8Array
+        ? new DataView(bytes.buffer, bytes.byteOffset, bytes.length) : bytes;
+    if (data.byteLength < 2)
     {
         return { unicode: false, passed: 0 };
     }
-    let passed = 0;
-    if (bytes.length % 2 !== 0)
-    {
-        passed |= IS_TEXT_UNICODE_ODD_LENGTH;
-    }
-    // A terminator at the end is the end of the text, not a NUL inside it.
-    let length = bytes.length;
-    while (length > 0 && bytes[length - 1] === 0)
+    let passed = data.byteLength % 2 !== 0 ? IS_TEXT_UNICODE_ODD_LENGTH : 0;
+    // The final zero bytes belong to the terminator. Only bytes still
+    // inside the text count for the NULL_BYTES test.
+    let length = data.byteLength;
+    while (length > 0 && data.getUint8(length - 1) === 0)
     {
         length--;
     }
-    const count = Math.min(Math.floor(length / 2) + (length % 2), EXAMINED_UNITS);
-    /** @type {number[]} */
-    const units = [];
+    const count = Math.min(Math.ceil(length / 2), EXAMINED_UNITS);
+    let body = 0;
+    let narrow = 0;
+    let reversed = 0;
+    let ascii = true;
+    let reverseAscii = true;
     for (let at = 0; at < count; at++)
     {
-        units.push(bytes[at * 2] | (bytes[at * 2 + 1] ?? 0) << 8);
-    }
-    if (units.length === 0)
-    {
-        return { unicode: false, passed: passed & asked };
-    }
-
-    if (units[0] === 0xfeff)
-    {
-        passed |= IS_TEXT_UNICODE_SIGNATURE;
-    }
-    if (units[0] === 0xfffe)
-    {
-        passed |= IS_TEXT_UNICODE_REVERSE_SIGNATURE;
-    }
-    const body = (passed & (IS_TEXT_UNICODE_SIGNATURE | IS_TEXT_UNICODE_REVERSE_SIGNATURE)) !== 0
-        ? units.slice(1) : units;
-    if (body.length > 0)
-    {
-        if (body.every(unit=>unit < 0x80))
+        const low = data.getUint8(at * 2);
+        const hasHigh = at * 2 + 1 < length;
+        const high = hasHigh ? data.getUint8(at * 2 + 1) : 0;
+        const unit = low | high << 8;
+        if (!low || (hasHigh && !high))
         {
-            passed |= IS_TEXT_UNICODE_ASCII16;
+            passed |= IS_TEXT_UNICODE_NULL_BYTES;
         }
-        if (body.every(unit=>swapped(unit) < 0x80))
+        if (at === 0 && (unit === 0xfeff || unit === 0xfffe))
         {
-            passed |= IS_TEXT_UNICODE_REVERSE_ASCII16;
+            passed |= unit === 0xfeff ? IS_TEXT_UNICODE_SIGNATURE
+                : IS_TEXT_UNICODE_REVERSE_SIGNATURE;
+            continue;
         }
-        // Text of the Latin pages in UTF-16 is mostly units with a zero high
-        // byte; the same text read the wrong way round has a zero low byte.
-        const narrow = body.filter(unit=>unit < 0x100).length;
-        const reversed = body.filter(unit=>swapped(unit) < 0x100).length;
-        if (narrow * 2 > body.length && narrow > reversed)
+        body++;
+        const reverse = swapped(unit);
+        ascii &&= unit < 0x80;
+        reverseAscii &&= reverse < 0x80;
+        narrow += Number(unit < 0x100);
+        reversed += Number(reverse < 0x100);
+        if (CONTROLS.has(unit))
         {
-            passed |= IS_TEXT_UNICODE_STATISTICS;
+            passed |= IS_TEXT_UNICODE_CONTROLS;
         }
-        if (reversed * 2 > body.length && reversed > narrow)
+        if (CONTROLS.has(reverse))
         {
-            passed |= IS_TEXT_UNICODE_REVERSE_STATISTICS;
+            passed |= IS_TEXT_UNICODE_REVERSE_CONTROLS;
+        }
+        if (unit === 0xfffe || unit === 0 || unit === 0x0a0d || unit === 0xffff)
+        {
+            passed |= IS_TEXT_UNICODE_ILLEGAL_CHARS;
         }
     }
-    if (units.some(unit=>CONTROLS.has(unit)))
+    if (body && ascii)
     {
-        passed |= IS_TEXT_UNICODE_CONTROLS;
+        passed |= IS_TEXT_UNICODE_ASCII16;
     }
-    if (units.some(unit=>CONTROLS.has(swapped(unit))))
+    if (body && reverseAscii)
     {
-        passed |= IS_TEXT_UNICODE_REVERSE_CONTROLS;
+        passed |= IS_TEXT_UNICODE_REVERSE_ASCII16;
     }
-    // What no UTF-16 text holds: a byte-order mark backwards past the start,
-    // a NUL inside it, CR LF packed into one unit, and the noncharacter.
-    if (units.some((unit, at)=>(unit === 0xfffe && at > 0) || unit === 0 || unit === 0x0a0d
-        || unit === 0xffff))
+    if (narrow * 2 > body && narrow > reversed)
     {
-        passed |= IS_TEXT_UNICODE_ILLEGAL_CHARS;
+        passed |= IS_TEXT_UNICODE_STATISTICS;
     }
-    if (bytes.subarray(0, Math.min(length, EXAMINED_UNITS * 2)).includes(0))
+    if (reversed * 2 > body && reversed > narrow)
     {
-        passed |= IS_TEXT_UNICODE_NULL_BYTES;
+        passed |= IS_TEXT_UNICODE_REVERSE_STATISTICS;
     }
 
     const result = passed & asked;

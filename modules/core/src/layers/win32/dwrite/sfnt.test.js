@@ -6,9 +6,10 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FACE_TYPE, FILE_TYPE, FontFormatError, analyzeFile, characterMapOf, glyphsOf,
+import { FACE_TYPE, FILE_TYPE, FontFormatError, GuestFont, analyzeFile, characterMapOf, glyphsOf,
     metricsOf, nameTable, namesOf, openTypeTag, pack, styleOf, tablesOf, tagText,
     writeSfnt } from './sfnt.js';
+import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
 import { SYSTEM_FAMILIES, createSystemFace } from './system.js';
 
 const NO_ENGINE = { metrics: ()=>null, textWidth: ()=>null, glyph: ()=>null };
@@ -28,6 +29,27 @@ test('a written file reads back: its kind, its tables, their tags', ()=>{
     assert.throws(()=>tablesOf(new Uint8Array(8), 0), FontFormatError);
 });
 
+test('a retained guest font resolves each table in the current mapping at full width', ()=>{
+    const base = 2 ** 32 + 4093;
+    const bytes = writeSfnt(new Map([['head', Uint8Array.of(0xff, 0xee, 3, 4)]]));
+    const guest = guestOver(bytes, 8, [base + 3], 0, base);
+    guest.view = ()=>assert.fail('no joined view of a retained file');
+    guest.contiguous = ()=>null;
+    const font = new GuestFont(guest, base, bytes.length);
+    assert.deepEqual(analyzeFile(font), analyzeFile(bytes));
+    const table = tablesOf(font, 0).get('head');
+    assert.ok(table instanceof GuestFont);
+    assert.ok(table.byteOffset > base);
+    assert.equal(table.getInt16(0), -18);
+    assert.equal(table.getUint32(0), 0xffee0304);
+    const next = guestOver(bytes.slice(), 8, [], 0, base);
+    next.set16(table.byteOffset, 0x3412);
+    guest.u16 = next.u16;
+    assert.equal(table.getUint16(0), 0x1234);
+    assert.throws(()=>table.getUint16(3), RangeError);
+    assert.throws(()=>table.subarray(-1, 0), RangeError);
+});
+
 test('names and packed fields read back', ()=>{
     const names = namesOf(nameTable([[1, 'Family'], [2, 'Bold']]));
     assert.deepEqual(names.filter(record=>record.platform === 3).map(record=>[record.id,
@@ -39,7 +61,10 @@ test('names and packed fields read back', ()=>{
 test('a system face is a TrueType file the readers agree with', ()=>{
     const font = /** @type {any} */ (arial).fonts[1];
     const face = createSystemFace(font, NO_ENGINE);
-    const bytes = face.bytes();
+    const bytes = face.intoGuest(/** @type {any} */ ({
+        guest: guestOver(new Uint8Array(1 << 18)), heap: { allocate: ()=>16 },
+    }));
+    assert.ok(bytes);
     const kind = analyzeFile(bytes);
     const tables = tablesOf(bytes, kind.faces[0]);
     const metrics = metricsOf(tables);
@@ -73,7 +98,7 @@ test('a system face takes the engine\'s measurements where there is one', ()=>{
     });
     assert.equal(asked[0].height, -128, 'measured at the probe size');
     assert.equal(face.advance(0x41), 85 * 16);
-    const metrics = metricsOf(tablesOf(face.bytes(), analyzeFile(face.bytes()).faces[0]));
+    const metrics = metricsOf(face.tables());
     assert.equal(metrics.ascent, 116 * 16);
     assert.equal(metrics.descent, 27 * 16);
     assert.deepEqual(face.box(0x41), { xMin: 16, xMax: 81 * 16, yMax: 86 * 16, yMin: 0 });
@@ -86,4 +111,36 @@ test('the system families are gdi32\'s outline faces, with the faces Windows shi
     assert.equal(SYSTEM_FAMILIES.find(family=>family.name === 'Tahoma')?.fonts.length, 2);
     assert.equal(arial?.fonts.length, 4);
     assert.equal(arial?.fonts[3].path, 'C:\\WINDOWS\\Fonts\\arialbi.ttf');
+});
+
+test('system font bearings are zero-filled only in their final guest file', ()=>{
+    const face = createSystemFace(/** @type {any} */ (arial).fonts[0], NO_ENGINE);
+    const tables = new Map(face.tables());
+    const prefix = tables.get('hmtx');
+    assert.ok(prefix && prefix.length < 4096);
+    const metrics = new Uint8Array(0x250 * 4 + (0xffff - 0x250) * 2);
+    metrics.set(prefix);
+    tables.set('hmtx', metrics);
+    const expected = writeSfnt(tables);
+    const memory = new Uint8Array(expected.length + 32).fill(99);
+    const guest = splitGuestOver(memory, 4, [17, 127, 4095, 65537]);
+    /** @type {number[]} */
+    const freed = [];
+    let room = false;
+    const host = /** @type {any} */ ({ guest, heap: {
+        allocate: (/** @type {number} */ size)=>(room && size === expected.length ? 16 : 0),
+        free: (/** @type {number} */ at)=>freed.push(at),
+    } });
+    assert.equal(face.intoGuest(host), null);
+    room = true;
+    const { fill } = guest;
+    guest.fill = ()=>{ throw new RangeError('write'); };
+    assert.throws(()=>face.intoGuest(host), /write/);
+    assert.deepEqual(freed, [16]);
+    guest.fill = fill;
+    const file = face.intoGuest(host);
+    assert.equal(file?.byteOffset, 16);
+    assert.equal(file?.length, expected.length);
+    assert.deepEqual(memory.subarray(16, 16 + expected.length), expected);
+    assert.equal(memory[16 + expected.length], 99);
 });

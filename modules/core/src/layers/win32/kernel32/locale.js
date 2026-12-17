@@ -4,12 +4,15 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
+import { byteAt, guestInput } from './byte-input.js';
+import { ThreadValues } from '../common/thread-values.js';
 import { UI_LANGUAGE } from '../../loader/internal/resources.js';
 import { createRefusals } from '../common/refusal.js';
 import { verLanguageName } from './languages.js';
 import { STATUS } from '../ntdll/status.js';
 import { decodeUtf7, encodeUtf7 } from './utf7.js';
-import { unitsFromUtf8, utf8FromUnits } from './utf8.js';
+import { textFromUtf8, utf8FromUnits } from './utf8.js';
 import { bestFit, codePages } from './codepages.js';
 import { ALTERNATE_SORTS, LOCALES, lcidOfName, localeByLcid, localeByName } from './locales.js';
 import { renderDate, renderTime } from './datetime-format.js';
@@ -575,13 +578,14 @@ const highHalf = (/** @type {number} */ page)=>{
 /**
  * Bytes of a single-byte page, decoded.
  *
- * @param {Uint8Array} bytes @param {number} page
+ * @param {import('./byte-input.js').ByteInput} bytes @param {number} page
  */
 const decodeSingleByte = (bytes, page)=>{
     const high = highHalf(page);
     let text = '';
-    for (const byte of bytes)
+    for (let at = 0; at < bytes.length; at++)
     {
+        const byte = byteAt(bytes, at);
         text += String.fromCharCode(byte < 0x80 ? byte : high[byte - 0x80] || byte);
     }
     return text;
@@ -626,16 +630,28 @@ const singleByteOf = (code, high)=>{
  * @returns {{ bytes: Uint8Array, usedDefault: boolean, firstDefault: number }}
  */
 const encodeSingleByte = (text, page, substitute = DEFAULT_CHAR, fit = false)=>{
-    const high = highHalf(page);
     const bytes = new Uint8Array(text.length);
+    const firstDefault = encodeSingleByteInto(text, page, bytes, 0, substitute, fit);
+    return { bytes, usedDefault: firstDefault !== -1, firstDefault };
+};
+
+/**
+ * @param {string} text @param {number} page @param {Uint8Array} bytes
+ * @param {number} offset @param {number} substitute @param {boolean} fit
+ * @param {number} [start] @param {number} [count]
+ */
+function encodeSingleByteInto(text, page, bytes, offset, substitute, fit,
+    start = 0, count = text.length - start)
+{
+    const high = highHalf(page);
     let firstDefault = -1;
-    for (let at = 0; at < text.length; at++)
+    for (let at = 0; at < count; at++)
     {
-        const code = text.charCodeAt(at);
+        const code = text.charCodeAt(start + at);
         let byte = code < 0x80 ? code : singleByteOf(code, high);
         if (byte === -1 && fit)
         {
-            byte = bestFit(text[at], unit=>singleByteOf(unit, high)) ?? -1;
+            byte = bestFit(text[start + at], unit=>singleByteOf(unit, high)) ?? -1;
         }
         if (byte === -1)
         {
@@ -645,10 +661,10 @@ const encodeSingleByte = (text, page, substitute = DEFAULT_CHAR, fit = false)=>{
                 firstDefault = at;
             }
         }
-        bytes[at] = byte;
+        bytes[offset + at] = byte;
     }
-    return { bytes, usedDefault: firstDefault !== -1, firstDefault };
-};
+    return firstDefault;
+}
 
 /**
  * Bytes of one single-byte page re-encoded in another, byte for byte: what
@@ -656,10 +672,20 @@ const encodeSingleByte = (text, page, substitute = DEFAULT_CHAR, fit = false)=>{
  * use, so the two agree on every character.
  *
  * @param {Uint8Array} bytes @param {number} from @param {number} to
+ * @param {Uint8Array} [out]
  * @returns {Uint8Array}
  */
-export const transcodeSingleByte = (bytes, from, to)=>
-    encodeSingleByte(decodeSingleByte(bytes, from), to).bytes;
+export function transcodeSingleByte(bytes, from, to, out = new Uint8Array(bytes.length)){
+    const source = highHalf(from);
+    const target = highHalf(to);
+    for (let i = 0; i < bytes.length; i++)
+    {
+        const b = bytes[i];
+        const converted = b < 128 ? b : singleByteOf(source[b - 128] || b, target);
+        out[i] = converted === -1 ? DEFAULT_CHAR : converted;
+    }
+    return out;
+}
 
 /** The pages the OEM/ANSI conversions translate between, for their callers. */
 export const OEM_PAGE = CP_OEM_437;
@@ -672,6 +698,32 @@ export const ANSI_PAGE = CP_WINDOWS_1252;
  * @param {string} text
  */
 export const encodeAnsi = text=>encodeSingleByte(text, ANSI_PAGE).bytes;
+
+/**
+ * Encode into a pre-sized stream, one byte per UTF-16 code unit.
+ * @param {string} text @param {Uint8Array} bytes @param {number} offset
+ * @param {number} [start] @param {number} [count]
+ */
+export function encodeAnsiInto(text, bytes, offset, start = 0, count = text.length - start){
+    encodeSingleByteInto(text, ANSI_PAGE, bytes, offset, DEFAULT_CHAR, false, start, count);
+}
+
+/**
+ * Write SBCS text from a counted source directly into the caller's byte stream.
+ * @param {Pick<import('../../../system/port.js').Port, 'writeInto' | 'setBytes'>} guest
+ * @param {number} address @param {string} text @param {number} count
+ * @param {number} page @param {boolean} [terminated]
+ */
+export function writeSingleByte(guest, address, text, count, page, terminated = false){
+    writeRecords(guest, address, count + Number(terminated), (part, offset)=>{
+        const size = Math.min(count - offset, part.length);
+        encodeSingleByteInto(text, page, part, 0, DEFAULT_CHAR, false, offset, size);
+        if (size < part.length)
+        {
+            part[size] = 0;
+        }
+    });
+}
 
 /**
  * Bytes of the ANSI page as text, as MultiByteToWideChar(CP_ACP) reads them.
@@ -694,28 +746,58 @@ export const encodeOem = text=>encodeSingleByte(text, OEM_PAGE).bytes;
  */
 export const charToOem = text=>encodeSingleByte(text, OEM_PAGE, 0x5f, true).bytes;
 
-/**
- * Bytes of the ANSI page with their case changed, one byte to one byte.
- *
- * What CharUpper and CharLower do to a buffer: each character through
- * Windows' one-to-one case table, and one whose other case the page cannot
- * write left as it was.
- *
- * @param {Uint8Array} bytes @param {boolean} upper
- * @returns {Uint8Array}
+/** Read backwards so the source can be the first half of the result.
+ * @param {Uint8Array} bytes @param {Uint8Array} out
  */
-export const mapCaseAnsi = (bytes, upper)=>{
-    const text = decodeSingleByte(bytes, ANSI_CODE_PAGE);
-    const mapped = new Uint8Array(bytes.length);
-    for (let at = 0; at < text.length; at++)
+export function oemToWideInto(bytes, out){
+    const high = highHalf(OEM_PAGE);
+    for (let i = bytes.length - 1; i >= 0; i--)
     {
-        const unit = text.charCodeAt(at);
-        const changed = String.fromCharCode(upper ? upcaseUnit(unit) : downcaseUnit(unit));
-        const { bytes: encoded, usedDefault } = encodeSingleByte(changed, ANSI_CODE_PAGE);
-        mapped[at] = !usedDefault ? encoded[0] : bytes[at];
+        const b = bytes[i];
+        const code = b < 128 ? b : high[b - 128] || b;
+        out[2 * i] = code;
+        out[2 * i + 1] = code >>> 8;
     }
-    return mapped;
-};
+}
+
+/** CharToOem's best fits, reading even unaligned UTF-16LE.
+ * @param {import('../../../system/port.js').GuestFields} view
+ * @param {number} first @param {Uint8Array} out
+ */
+export function wideToOemInto(view, first, out){
+    const high = highHalf(OEM_PAGE);
+    /** @param {number} code */
+    const lookup = code=>singleByteOf(code, high);
+    for (let i = 0; i < out.length; i++)
+    {
+        const code = view.getUint16((first + i) * 2, true);
+        const b = lookup(code);
+        out[i] = b === -1 ? bestFit(String.fromCharCode(code), lookup) ?? 0x5f : b;
+    }
+}
+
+/** One byte decoded in the guest ANSI page. @param {number} byte */
+export function ansiUnit(byte){
+    return byte < 128 ? byte : highHalf(ANSI_PAGE)[byte - 128] || byte;
+}
+
+/** One UTF-16 unit narrowed as WideCharToMultiByte with no best fit.
+ * @param {number} unit @param {number} [substitute]
+ */
+export function ansiByteOf(unit, substitute = DEFAULT_CHAR){
+    const value = singleByteOf(unit, highHalf(ANSI_PAGE));
+    return value === -1 ? substitute : value;
+}
+
+/**
+ * Windows maps ANSI case one byte at a time. If the result has no encoding
+ * in that page the original byte survives.
+ * @param {number} byte @param {boolean} upper
+ */
+export function ansiCaseByte(byte, upper){
+    const unit = ansiUnit(byte);
+    return ansiByteOf(upper ? upcaseUnit(unit) : downcaseUnit(unit), byte);
+}
 
 /**
  * @typedef {Object} LocaleHost
@@ -734,6 +816,7 @@ export const mapCaseAnsi = (bytes, upper)=>{
  * @property {(entry: number, args: number[], thread?: unknown) => Promise<number>} [call]
  *           A stdcall into guest code, for an enumeration's callback. Absent,
  *           the enumerations report not implemented rather than calling.
+ * @property {(listener: (thread: any) => void) => void} [onThreadEnd]
  * @property {() => unknown} [callerThread]  Whose call a callback answers.
  * @property {(bytes: number) => number} [allocate]  Guest memory for a format
  *           string the callback reads; absent, enumerations do not call.
@@ -761,14 +844,9 @@ export function createLocaleFunctions(host){
     const { guest } = host;
     const codePage = codePages(host.tables);
     const stringType = stringTypes(host.tables);
-    /**
-     * The locale each thread set for itself, by thread; one slot where there
-     * is no thread to tell them apart.
-     *
-     * @type {Map<unknown, number>}
-     */
-    const threadLocales = new Map();
-    const threadKey = ()=>host.callerThread?.() ?? null;
+    /** @type {ThreadValues<number>} */
+    const threadLocales = new ThreadValues(host.onThreadEnd);
+    const threadLocale = ()=>threadLocales.get(host.callerThread?.()) ?? LCID_EN_US;
 
     /**
      * A code page selector or page as the conversions read it: CP_THREAD_ACP
@@ -778,7 +856,7 @@ export function createLocaleFunctions(host){
      * @param {number} page
      */
     const pageOf = page=>((page >>> 0) === CP_THREAD_ACP
-        ? localeOf(threadLocales.get(threadKey()) ?? LCID_EN_US)?.ansi || ANSI_CODE_PAGE
+        ? localeOf(threadLocale())?.ansi || ANSI_CODE_PAGE
         : resolvePage(page));
 
     /**
@@ -810,7 +888,7 @@ export function createLocaleFunctions(host){
     const readAnsiSpan = (address, declared)=>{
         const { length } = sourceSpan(address, declared, 1);
         const wanted = (declared | 0) === -1 ? Math.max(length - 1, 0) : length;
-        return decodeSingleByte(guest.view(address, wanted), ANSI_CODE_PAGE);
+        return guest.text(address, false, wanted, true);
     };
 
     /** @param {number} address @param {number} declared */
@@ -862,7 +940,8 @@ export function createLocaleFunctions(host){
      * @param {number} address @param {number} count @param {number} page
      */
     const readAnsiIn = (address, count, page)=>{
-        const bytes = guest.view(address, count < 0 ? host.stringLength(address, 1) : count);
+        const length = count < 0 ? host.stringLength(address, 1) : count;
+        const bytes = guestInput(guest, address, length);
         return codePage(page)?.decode(bytes, false) ?? decodeSingleByte(bytes, page);
     };
 
@@ -999,17 +1078,18 @@ export function createLocaleFunctions(host){
         {
             return { ...encodeUtf7(text), usedDefault: ()=>false };
         }
-        const given = defaultChar === 0 ? null : Array.from(guest.view(defaultChar, 2));
+        const given = defaultChar === 0 ? null : guest.u16(defaultChar);
         const bestFits = (flags & WC_NO_BEST_FIT_CHARS) === 0;
         const table = codePage(page);
         if (table !== null)
         {
             const fallback = given === null ? null
-                : table.isLead(given[0]) && given[1] !== 0 ? given : [given[0]];
+                : table.isLead(given & 0xff) && given > 0xff
+                    ? [given & 0xff, given >> 8] : [given & 0xff];
             return table.encode(text, flags, fallback);
         }
         const { bytes, firstDefault } = encodeSingleByte(text, page,
-            given?.[0] ?? DEFAULT_CHAR, bestFits);
+            given === null ? DEFAULT_CHAR : given & 0xff, bestFits);
         return { bytes, fit: whole,
             usedDefault: written=>firstDefault !== -1 && firstDefault < written };
     };
@@ -1806,8 +1886,7 @@ export function createLocaleFunctions(host){
             }
             const span = sourceSpan(wholeAddress(source), sourceChars, wide ? 2 : 1);
             const folded = fold(wide ? guest.text(wholeAddress(source), true, span.length * 2, true)
-                : decodeSingleByte(guest.view(wholeAddress(source), span.length),
-                    ANSI_CODE_PAGE),
+                : guest.text(wholeAddress(source), false, span.length, true),
             asked);
             // Back to the ANSI page as WideCharToMultiByte with no flags writes
             // it: with best fit, so a decomposed accent is its spacing form.
@@ -1917,10 +1996,7 @@ export function createLocaleFunctions(host){
      *
      * @param {number} address @param {number} page
      */
-    const readTextIn = (address, page)=>{
-        const bytes = guest.view(address, host.stringLength(address, 1));
-        return codePage(page)?.decode(bytes, false) ?? decodeSingleByte(bytes, page);
-    };
+    const readTextIn = (address, page)=>readAnsiIn(address, -1, page);
 
     /**
      * The names a locale's dates and times are written with.
@@ -2049,7 +2125,7 @@ export function createLocaleFunctions(host){
                 ((geoClass >>> 0) === GEOCLASS_NATION ? GEOID_UNITED_STATES : -1),
         },
         GetSystemDefaultLCID: { argBytes: 0, handler: ()=>LCID_EN_US },
-        GetThreadLocale: { argBytes: 0, handler: ()=>threadLocales.get(threadKey()) ?? LCID_EN_US },
+        GetThreadLocale: { argBytes: 0, handler: threadLocale },
 
         /**
          * The calling thread's locale, as GetThreadLocale answers it from then
@@ -2067,7 +2143,9 @@ export function createLocaleFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                threadLocales.set(threadKey(), isDefault(asked) ? LCID_EN_US : asked);
+                const thread = host.callerThread?.() ?? null;
+                const value = isDefault(asked) ? LCID_EN_US : asked;
+                threadLocales.set(thread, value === LCID_EN_US ? undefined : value);
                 return 1;
             },
         },
@@ -2633,7 +2711,7 @@ export function createLocaleFunctions(host){
                     return 0;
                 }
                 // Decoded whole before the text is written, an overlap included.
-                const raw = guest.view(wholeAddress(source), span.length);
+                const raw = guestInput(guest, wholeAddress(source), span.length);
                 let text;
                 let invalid = false;
                 if (resolved === CP_UTF8)
@@ -2641,9 +2719,9 @@ export function createLocaleFunctions(host){
                     // With MB_ERR_INVALID_CHARS a malformed sequence fails the
                     // call rather than becoming U+FFFD, measuring included; the
                     // text is written all the same, U+FFFD and all.
-                    const { units, unmapped } = unitsFromUtf8(raw);
-                    invalid = unmapped && (flags & MB_ERR_INVALID_CHARS) !== 0;
-                    text = units.flat().map(unit=>String.fromCharCode(unit)).join('');
+                    const decoded = textFromUtf8(raw);
+                    invalid = decoded.unmapped && (flags & MB_ERR_INVALID_CHARS) !== 0;
+                    text = decoded.text;
                 }
                 else if (resolved === CP_UTF7)
                 {
@@ -2759,8 +2837,7 @@ export function createLocaleFunctions(host){
                     return 0;
                 }
                 const span = sourceSpan(wholeAddress(source), count, 1);
-                const text = decodeSingleByte(guest.view(wholeAddress(source), span.length),
-                    ANSI_CODE_PAGE);
+                const text = guest.text(wholeAddress(source), false, span.length, true);
                 guest.setBytes(wholeAddress(types),
                     bytesOfUnits(/** @type {Uint16Array} */ (stringType(infoType >>> 0, text))));
                 return 1;
@@ -2849,11 +2926,11 @@ export function createLocaleFunctions(host){
         VerLanguageNameA: signed(
             'DWORD VerLanguageNameA(DWORD wLang, LPSTR szLang, '
                 + 'DWORD cchLang)',
-            verLanguageName((address, text)=>guest.setText(address, text, false))),
+            verLanguageName(guest.setText, false)),
         VerLanguageNameW: signed(
             'DWORD VerLanguageNameW(DWORD wLang, LPSTR szLang, '
                 + 'DWORD cchLang)',
-            verLanguageName((address, text)=>guest.setText(address, text, true))),
+            verLanguageName(guest.setText, true)),
 
         /**
          * The one UI language, to the callback with lParam after it: as its

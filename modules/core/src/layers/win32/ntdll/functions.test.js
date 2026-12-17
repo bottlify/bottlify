@@ -350,6 +350,7 @@ test('RtlCompareMemory counts matching bytes and does not order them', ()=>{
     // number it can answer. Code that reads it as memcmp sees equality as
     // "greater than" and takes the wrong branch every time.
     const host = fakeHost();
+    host.guest.view = ()=>assert.fail('requested a contiguous range');
     const fns = createNtdllFunctions(host);
     host.bytes.set([1, 2, 3, 4], 0x400);
     host.bytes.set([1, 2, 9, 4], 0x410);

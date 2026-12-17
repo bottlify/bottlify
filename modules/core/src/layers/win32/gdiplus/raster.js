@@ -483,7 +483,8 @@ const gradientAt = (brush, ends, t)=>{
  * @param {import('./brush.js').Brush} brush
  * @param {import('./matrix.js').Elements} device
  * @param {{ texture: (image: number) => ({ width: number, height: number,
- *     pixels: Uint8Array } | null), hatch: (style: number) => number[][] | null,
+ *     sample: (x: number, y: number) => number } | null),
+ *     hatch: (style: number) => number[][] | null,
  *     origin: [number, number] }} sources
  * @returns {Shader | null}  null for a brush with nothing to lay
  */
@@ -601,18 +602,24 @@ export function shaderOf(brush, device, sources){
             {
                 return null;
             }
-            const { width, height, pixels } = source;
+            const { width, height, sample } = source;
             const none = [0, 0, 0, 0];
+            const colour = [0, 0, 0, 0];
             return (x, y)=>{
-                const [u, v] = apply(m, [x, y]);
+                const u = Math.fround(x * m[0] + y * m[2] + m[4]);
+                const v = Math.fround(x * m[1] + y * m[3] + m[5]);
                 const tx = Math.floor(wrapped(u, width, flipX, clamp));
                 const ty = Math.floor(wrapped(v, height, flipY, clamp));
                 if (!(tx >= 0 && ty >= 0 && tx < width && ty < height))
                 {
                     return none;
                 }
-                const at = (ty * width + tx) * 4;
-                return [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]];
+                const c = sample(tx, ty);
+                colour[0] = c & 255;
+                colour[1] = c >>> 8 & 255;
+                colour[2] = c >>> 16 & 255;
+                colour[3] = c >>> 24;
+                return colour;
             };
         }
         default:
@@ -626,26 +633,47 @@ export function shaderOf(brush, device, sources){
  * covered share (SourceCopy).
  *
  * @param {Uint8Array} target  the box's pixels, BGRA
- * @param {Float32Array} cover @param {Uint8Array | null} mask  1 where the clip lets through
+ * @param {Float32Array | { bytes: import('../../../system/port.js').GuestFields,
+ *     pitch: number, left: number, top: number,
+ *     clip: number[] | null }} cover  polygon coverage or the live glyph rows
+ * @param {Uint8Array | null} mask  1 where the clip lets through
  * @param {Box} box @param {Shader} shader @param {boolean} copy
  * @param {boolean} opaque  whether the target keeps no alpha
  * @param {number} offset  where a pixel's centre is
+ * @param {number} [first]  first pixel of the target in the full coverage box
  */
-export function paint(target, cover, mask, box, shader, copy, opaque, offset){
+export function paint(target, cover, mask, box, shader, copy, opaque, offset, first = 0){
     const width = box.right - box.left;
-    for (let i = 0; i < cover.length; i++)
+    const weights = cover instanceof Float32Array ? cover : null;
+    const glyphs = cover instanceof Float32Array ? null : cover;
+    for (let at = 0, i = first; at < target.length; at += 4, i++)
     {
-        const c = Math.min(1, cover[i]);
+        let c = weights ? Math.min(1, weights[i]) : 1;
         if (c <= 0 || (mask && mask[i] === 0))
         {
             continue;
         }
-        const x = box.left + i % width + offset;
-        const y = box.top + Math.floor(i / width) + offset;
-        const [sb, sg, sr, sa] = shader(x, y);
-        const at = i * 4;
+        const x = box.left + i % width;
+        const y = box.top + Math.floor(i / width);
+        if (glyphs)
+        {
+            const { bytes, clip } = glyphs;
+            if (clip && (x < clip[0] || y < clip[1] || x >= clip[0] + clip[2]
+                || y >= clip[1] + clip[3]))
+            {
+                continue;
+            }
+            const p = ((y - glyphs.top) * glyphs.pitch + x - glyphs.left) * 4;
+            const sample = bytes.getUint32(p, true);
+            c = Math.fround(Math.max(sample & 255, sample >>> 8 & 255, sample >>> 16 & 255) / 255);
+            if (c === 0)
+            {
+                continue;
+            }
+        }
+        const colour = shader(x + offset, y + offset);
         const da = opaque ? 1 : target[at + 3] / 255;
-        let a = sa / 255;
+        let a = colour[3] / 255;
         if (copy)
         {
             // The covered share replaced: a blend of the old and the new by coverage.
@@ -653,7 +681,7 @@ export function paint(target, cover, mask, box, shader, copy, opaque, offset){
             const outA = a * c + da * keep;
             for (let k = 0; k < 3; k++)
             {
-                const s = [sb, sg, sr][k];
+                const s = colour[k];
                 target[at + k] = outA > 0 ? Math.round((s * a * c + target[at + k] * da * keep)
                     / outA) : 0;
             }
@@ -668,7 +696,7 @@ export function paint(target, cover, mask, box, shader, copy, opaque, offset){
         const outA = a + da * (1 - a);
         for (let k = 0; k < 3; k++)
         {
-            const s = [sb, sg, sr][k];
+            const s = colour[k];
             target[at + k] = Math.round((s * a + target[at + k] * da * (1 - a)) / outA);
         }
         target[at + 3] = opaque ? 255 : Math.round(outA * 255);

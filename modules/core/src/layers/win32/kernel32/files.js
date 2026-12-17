@@ -28,11 +28,13 @@
  * no way to notice.
  */
 
+import { ERROR_DISK_FULL, diskFull } from './vfs.js';
+import { guestFields } from '../../../system/port.js';
 import { HANDLE_STDIN, HANDLE_STDOUT, HANDLE_STDERR } from './console.js';
 import { FILE_OBJECT_KINDS } from './handle-tags.js';
 import { FILE_IMPLIED, SYNCHRONIZE, allows, mappedAccess } from './access.js';
 import { fileAttributes, msToFileTime } from './filetime.js';
-import { decodeAnsi, decodeOem, encodeAnsi, encodeOem } from './locale.js';
+import { decodeOem, encodeAnsi, encodeOem } from './locale.js';
 import { createCommFunctions } from './comm.js';
 import { createResourceUpdates } from './resource-update.js';
 import { overlappedLayout, overlappedPosition, overlappedResult } from '../common/overlapped.js';
@@ -49,8 +51,14 @@ import {
 } from './reparse.js';
 import { pointerArg, wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
+import { roomDenied } from '../../../system/byte-range.js';
 import { foldName } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
+
+/** @param {string} text @param {number} offset @param {Uint8Array} part */
+function appendOem(text, offset, part){
+    return text + decodeOem(part);
+}
 
 /** Codes this surface reports through the last-error slot. */
 const ERROR_SUCCESS = 0;
@@ -61,6 +69,7 @@ const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PRIVILEGE_NOT_HELD = 1314;
 const ERROR_PATH_NOT_FOUND = 3;
 const ERROR_ACCESS_DENIED = 5;
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 /** CreateFile's dwShareMode bit that lets another handle write the file too. */
 const FILE_SHARE_READ = 0x1;
 const FILE_SHARE_WRITE = 0x2;
@@ -79,6 +88,7 @@ const ERROR_INVALID_PARAMETER = 87;
 const PAGE_SIZE = 4096;
 /** The memory layer's frame: a span within one lies in one run of the RAM. */
 const GUEST_FRAME = 0x10000;
+const EMPTY_WRITE = new Uint8Array(0);
 /** GetFileAttributesEx's one information level. */
 const GET_FILE_EX_INFO_STANDARD = 0;
 const WIN32_FILE_ATTRIBUTE_DATA_SIZE = 36;
@@ -102,7 +112,6 @@ const ERROR_INVALID_NAME = 123;
 const ERROR_REQUEST_ABORTED = 1235;
 const ERROR_DIRECTORY = 267;
 const ERROR_IO_DEVICE = 1117;
-const ERROR_DISK_FULL = 112;
 const ERROR_HANDLE_EOF = 38;
 const ERROR_FILENAME_EXCED_RANGE = 206;
 
@@ -347,7 +356,10 @@ export const WIN32_FIND_DATAA = Object.freeze({
 });
 
 /**
+ * @typedef {(offset: number, length: number,
+ *     put: (bytes: Uint8Array, at: number) => void) => number} LibraryReader
  * @typedef {Object} FileStat
+ * @property {string} [library]  A synthetic image available for a synchronous inspection.
  * @property {boolean} exists
  * @property {boolean} isDirectory
  * @property {number} size
@@ -597,8 +609,8 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {(node: any) => void} close
  * @property {(node: any) => void} [retain]  one more hold, which a close gives back
  * @property {(node: any, kind: any) => any} [section]  a node of its own for a section
- * @property {(node: any) => Uint8Array | null} [standInImage]
- *           The image an engine's library stands in with, for its node.
+ * @property {(name: string) => LibraryReader | null} [borrowLibrary]
+ * @property {(node: any) => number | null} [standInSize]
  * @property {(path: string) => boolean} remove
  * @property {(path: string, modified: number) => boolean} [setModified]
  * @property {(path: string) => boolean} mkdir
@@ -685,7 +697,8 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  *              close: (handle: number, ending?: boolean) => any,
  *              typeOf?: (handle: number) => string | null,
  *              holds?: (object: any) => boolean,
- *              list?: () => { handle: number, type: string, object: any }[] }} handles
+ *              visit?: (each: (handle: number, type: string, object: any) => void)
+ *                  => void }} handles
  *           The one handle table, shared with every other kind of object: a
  *           handle's HANDLE_FLAG_* flags are its own there.
  * @property {() => any} [currentThread]
@@ -762,11 +775,21 @@ const SYSTEM_LIBRARY_SIZE = 0x10000;
  * @property {(name: string) => string | null} [homeOf]
  *           The folder a library is installed in when it is not the system
  *           folder -- the Steam client's, in Steam's -- or null.
- * @property {(name: string) => Uint8Array | null} [imageOf]
+ * @property {(name: string) => LibraryReader | null} [borrow]  Valid only in the current turn.
+ * @property {(name: string) => number | null} [sizeOf]
+ * @property {(name: string, previous?: LibraryPages) => LibraryBytes | null} [imageOf]
  *           The library's image as the engine made it, which its file holds.
  * @property {SystemPrograms} [programs]  The programs that stand as files beside them.
  * @property {boolean} [wow64]  A 64-bit machine, whose SysWOW64 holds the
  *           system libraries too.
+ */
+
+/**
+ * @typedef {{length: number, dispose?: () => void,
+ *     slice: (start: number, end: number) => Uint8Array,
+ *     readInto: (offset: number, length: number,
+ *         put: (bytes: Uint8Array, at: number) => void) => number}} LibraryPages
+ * @typedef {Uint8Array | LibraryPages} LibraryBytes
  */
 
 /**
@@ -797,7 +820,8 @@ const SYSTEM_LIBRARY_SIZE = 0x10000;
  * @template {FileSystem} T
  * @param {T} real @param {(() => string[]) | undefined} libraries
  * @param {LibraryFiles} [where]
- * @returns {T & { standInImage?: (node: any) => Uint8Array | null }}
+ * @returns {T & {
+ *     standInSize?: (node: any) => number | null }}
  */
 export function withSystemLibraries(real, libraries, where = {}){
     const WOW64_FOLDER = 'C:\\WINDOWS\\SYSWOW64';
@@ -832,22 +856,42 @@ export function withSystemLibraries(real, libraries, where = {}){
         : path.slice(path.lastIndexOf('\\') + 1));
     /** @param {string} path @returns {string | null} what stands there, by its own spelling */
     const standingAt = path=>libraryAt(path) ?? programAt(path);
-    /** @param {string} name @param {string} path @returns {Uint8Array | null} */
-    const imageAt = (name, path)=>(programAt(path) !== null && libraryAt(path) === null
-        ? where.programs?.image(path) ?? null : where.imageOf?.(name) ?? null);
+    /** @param {string} name @param {string} path @param {LibraryPages} [previous] */
+    const imageAt = (name, path, previous)=>(programAt(path) !== null && libraryAt(path) === null
+        ? where.programs?.image(path) ?? null : where.imageOf?.(name, previous) ?? null);
     /** @param {string} name @param {string} path */
-    const entryOf = (name, path)=>({ exists: true, isDirectory: false,
-        size: imageAt(name, path)?.length ?? SYSTEM_LIBRARY_SIZE,
-        modified: SYSTEM_LIBRARY_TIME });
+    const entryOf = (name, path)=>{
+        const library = programAt(path) === null;
+        const known = library ? where.sizeOf?.(name) : null;
+        const probe = known == null ? imageAt(name, path) : null;
+        /** @type {FileStat} */
+        const entry = { exists: true, isDirectory: false,
+            size: known ?? probe?.length ?? SYSTEM_LIBRARY_SIZE,
+            modified: SYSTEM_LIBRARY_TIME };
+        if (probe && !(probe instanceof Uint8Array))
+        {
+            probe.dispose?.();
+        }
+        if (library && where.borrow)
+        {
+            entry.library = name;
+        }
+        return entry;
+    };
     /**
      * The open stand-ins, each its library's image and the holds beyond its
      * open: a mapping of the file, and each view of it, keeps the image as a
      * file's node is kept, until the last of them closes.
      *
-     * @type {WeakMap<object, { image: Uint8Array, holds: number }>}
+     * @typedef {{name: string, image: LibraryBytes, holds: number,
+     *     reference?: WeakRef<OpenImage>}} OpenImage
      */
+    /** @type {WeakMap<object, OpenImage>} */
     const opened = new WeakMap();
+    /** @type {Set<WeakRef<OpenImage>>} Borrow only from open files and views. */
+    const live = new Set();
     return Object.assign(Object.create(real), {
+        ...where.borrow ? { borrowLibrary: where.borrow } : {},
         /** @param {string} path */
         stat: path=>{
             const found = real.stat(path);
@@ -866,13 +910,33 @@ export function withSystemLibraries(real, libraries, where = {}){
             {
                 return real.open(path, { ...options, create: true });
             }
-            const image = imageAt(name, path);
+            let previous;
+            for (const ref of live)
+            {
+                const other = ref.deref();
+                if (!other)
+                {
+                    live.delete(ref);
+                }
+                else if (other.name === name && !(other.image instanceof Uint8Array))
+                {
+                    previous = other.image;
+                }
+            }
+            const image = imageAt(name, path, previous);
             if (!image)
             {
                 return null;
             }
             const standIn = {};
-            opened.set(standIn, { image, holds: 0 });
+            /** @type {OpenImage} */
+            const held = { name, image, holds: 0 };
+            opened.set(standIn, held);
+            if (!(image instanceof Uint8Array))
+            {
+                held.reference = new WeakRef(held);
+                live.add(held.reference);
+            }
             return standIn;
         },
         /**
@@ -881,7 +945,7 @@ export function withSystemLibraries(real, libraries, where = {}){
          *
          * @param {any} node
          */
-        standInImage: node=>opened.get(node)?.image ?? null,
+        standInSize: node=>opened.get(node)?.image.length ?? null,
         /** @param {any} node @param {number} offset @param {number} length */
         read: (node, offset, length)=>{
             const image = opened.get(node)?.image;
@@ -897,6 +961,10 @@ export function withSystemLibraries(real, libraries, where = {}){
             if (!image)
             {
                 return real.readInto(node, offset, length, put);
+            }
+            if (!(image instanceof Uint8Array))
+            {
+                return image.readInto(offset, length, put);
             }
             const bytes = image.subarray(offset, offset + length);
             put(bytes, 0);
@@ -938,7 +1006,15 @@ export function withSystemLibraries(real, libraries, where = {}){
             }
             else
             {
+                if (standIn.reference)
+                {
+                    live.delete(standIn.reference);
+                }
                 opened.delete(node);
+                if (!(standIn.image instanceof Uint8Array))
+                {
+                    standIn.image.dispose?.();
+                }
             }
         },
         /** @param {string} path @param {string} pattern */
@@ -1046,7 +1122,7 @@ export function createFileFunctions(host){
             return ((parks && files.writeOrFetch) || files.write).call(files, node, at, bytes);
         }
         catch (e){
-            if (/** @type {any} */ (e)?.code === 'DISK_FULL')
+            if (diskFull(e))
             {
                 return DISK_FULL;
             }
@@ -1068,15 +1144,37 @@ export function createFileFunctions(host){
     const storeFrom = (node, at, address, count, parks = true)=>{
         if (count === 0)
         {
-            return store(node, at, new Uint8Array(0), parks);
+            return store(node, at, EMPTY_WRITE, parks);
         }
         let done = 0;
+        let piece = 0;
+        /**
+         * A parked write consumes the current range before returning. Resume
+         * at the next byte once it settles, borrowing fresh ranges then.
+         * @param {ReturnType<typeof store>} stored @param {number} offset
+         * @param {Uint8Array} bytes @returns {ReturnType<typeof store>}
+         */
+        const put = (stored, offset, bytes)=>{
+            if (stored !== offset)
+            {
+                return stored;
+            }
+            const result = store(node, at + done + offset, bytes, parks);
+            if (typeof result === 'number')
+            {
+                return offset + result;
+            }
+            done += offset;
+            piece = bytes.length;
+            return result;
+        };
         /** @returns {number | Promise<number> | typeof DISK_FULL} */
         const next = ()=>{
             while (done < count)
             {
-                const piece = Math.min(count - done, GUEST_FRAME - (address + done) % GUEST_FRAME);
-                const stored = store(node, at + done, guest.view(address + done, piece), parks);
+                piece = Math.min(count - done, GUEST_FRAME - (address + done) % GUEST_FRAME);
+                const stored = guest.foldBytes(address + done, piece, put,
+                    /** @type {ReturnType<typeof store>} */ (0));
                 if (stored === DISK_FULL)
                 {
                     return DISK_FULL;
@@ -1161,9 +1259,10 @@ export function createFileFunctions(host){
      *
      * @param {number} address @param {number} limit
      */
-    const readName = (address, limit)=>(fileApisOem
-        ? decodeOem(guest.stringBytes(address, false, limit))
-        : guest.cstr(address, limit));
+    const readName = (address, limit)=>fileApisOem
+        ? guest.foldBytes(address, guest.stringByteLength(address, false, limit),
+            appendOem, '')
+        : guest.cstr(address, limit);
 
     /**
      * The two-call protocol every path-returning function here shares: called
@@ -1903,15 +2002,14 @@ export function createFileFunctions(host){
      */
     const follow = (source, destination)=>{
         const from = foldName(source);
-        for (const { type, object: open } of host.handles.list?.() ?? [])
-        {
+        host.handles.visit?.((handle, type, open)=>{
             const path = type === 'file' && typeof open?.path === 'string' ? open.path : null;
             const lower = path === null ? null : foldName(path);
             if (path !== null && (lower === from || lower?.startsWith(`${from}\\`)))
             {
                 open.path = `${destination}${path.slice(source.length)}`;
             }
-        }
+        });
     };
 
     /**
@@ -2157,7 +2255,18 @@ export function createFileFunctions(host){
         {
             return ERROR_USER_MAPPED_FILE;
         }
-        const done = (files.truncateOrFetch ?? files.truncate).call(files, file.node, at);
+        let done;
+        try
+        {
+            done = (files.truncateOrFetch ?? files.truncate).call(files, file.node, at);
+        }
+        catch (e){
+            if (diskFull(e))
+            {
+                return ERROR_DISK_FULL;
+            }
+            throw e;
+        }
         if (typeof (/** @type {any} */ (done))?.then !== 'function')
         {
             return 0;
@@ -2165,6 +2274,10 @@ export function createFileFunctions(host){
         // Parked on the blocks a copy up needs, as a write is: a fetch that
         // fails is a loss, said, and the device's error.
         return /** @type {Promise<void>} */ (done).then(()=>0, (/** @type {any} */ e)=>{
+            if (diskFull(e))
+            {
+                return ERROR_DISK_FULL;
+            }
             host.divergence?.('SetEndOfFile', `${file.path} not ended at ${at}: ${e?.message ?? e}`,
                 'loss');
             return ERROR_IO_DEVICE;
@@ -3034,9 +3147,21 @@ export function createFileFunctions(host){
             delete: deleteOnClose || (rights & (DELETE | GENERIC_ALL)) !== 0,
             shareDelete: ((share >>> 0) & FILE_SHARE_DELETE) !== 0,
         };
-        const node = files.open(path, { read: terms.read, write, ...mode,
-            shareRead: terms.shareRead, shareWrite: terms.shareWrite,
-            delete: terms.delete, shareDelete: terms.shareDelete });
+        let node;
+        try
+        {
+            node = files.open(path, { read: terms.read, write, ...mode,
+                shareRead: terms.shareRead, shareWrite: terms.shareWrite,
+                delete: terms.delete, shareDelete: terms.shareDelete });
+        }
+        catch (e){
+            if (!roomDenied(e))
+            {
+                throw e;
+            }
+            host.divergence?.('CreateFile', 'No room for the opened file', 'loss');
+            return { error: ERROR_NOT_ENOUGH_MEMORY };
+        }
         if (!node)
         {
             // Another open's terms refuse this one's, as CreateFile says it.
@@ -3210,13 +3335,7 @@ export function createFileFunctions(host){
         }
         const length = guest.u16(string);
         const buffer = guest.u32(string + word);
-        const raw = buffer === 0 || length === 0 ? new Uint8Array(0)
-            : guest.view(buffer, length & ~1);
-        let name = '';
-        for (let at = 0; at + 1 < raw.length; at += 2)
-        {
-            name += String.fromCharCode(raw[at] | (raw[at + 1] << 8));
-        }
+        const name = buffer === 0 ? '' : guest.text(buffer, true, length, true);
         return { root, name };
     };
 
@@ -4140,7 +4259,8 @@ export function createFileFunctions(host){
         if (object(handle, 'device')?.device === 'mountmgr')
         {
             const answer = mountManagerControl(mountPointsOf(host), code,
-                input >>> 0 === 0 ? null : guest.view(wholeAddress(input), inLength >>> 0),
+                input >>> 0 === 0 ? null
+                    : guestFields(guest, wholeAddress(input), inLength >>> 0),
                 output >>> 0 === 0 ? 0 : outLength >>> 0);
             if (answer.output)
             {
@@ -4299,7 +4419,8 @@ export function createFileFunctions(host){
                     ? finish(stored, STATUS_SUCCESS)
                     : /** @type {any} */ (stored).then(
                         (/** @type {number} */ done)=>finish(done, STATUS_SUCCESS),
-                        ()=>STATUS_IO_DEVICE_ERROR);
+                        (/** @type {unknown} */ e)=>finish(0,
+                            diskFull(e) ? STATUS.DISK_FULL : STATUS_IO_DEVICE_ERROR));
             }
             /** @param {number} read */
             const delivered = read=>
@@ -4816,7 +4937,7 @@ export function createFileFunctions(host){
                     {
                         return settled(wholeAddress(block), STATUS_INFO_LENGTH_MISMATCH, 0);
                     }
-                    const record = guest.view(wholeAddress(from), length >>> 0);
+                    const record = guestFields(guest, wholeAddress(from), length >>> 0);
                     return settled(wholeAddress(block), linkError(open, record,
                         (kind >>> 0) === FILE_LINK_INFORMATION_EX), 0);
                 }
@@ -4841,8 +4962,7 @@ export function createFileFunctions(host){
                     return STATUS_ACCESS_VIOLATION;
                 }
                 // Read before the call answers: whatever it moves is done by then.
-                const bytes = guest.view(wholeAddress(from), length >>> 0);
-                const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+                const view = guestFields(guest, wholeAddress(from), length >>> 0);
                 const { file, kind: what } = open;
                 switch (kind >>> 0)
                 {
@@ -4881,7 +5001,7 @@ export function createFileFunctions(host){
                     default:
                         break;
                 }
-                const error = informationError(file, what, /** @type {number} */ (type), bytes,
+                const error = informationError(file, what, /** @type {number} */ (type), view,
                     // A bare name with no root renames the file where it is.
                     asked=>{
                         const root = view.getUint32(renameLayout.root, true);
@@ -5077,12 +5197,7 @@ export function createFileFunctions(host){
             {
                 const units = guest.u32(mask) & 0xffff;
                 const buffer = guest.u32(mask + layout.word);
-                const raw = buffer === 0 ? new Uint8Array(0) : guest.view(buffer, units & ~1);
-                pattern = '';
-                for (let at = 0; at + 1 < raw.length; at += 2)
-                {
-                    pattern += String.fromCharCode(raw[at] | raw[at + 1] << 8);
-                }
+                pattern = buffer === 0 ? '' : guest.text(buffer, true, units, true);
             }
             // The mask is a native expression, matched as the system matches
             // it (`name-expression.js`), and every folder but a drive's root
@@ -5113,25 +5228,39 @@ export function createFileFunctions(host){
             return first ? { status: STATUS_NO_SUCH_FILE, reported: false }
                 : { status: report(block, STATUS_NO_MORE_FILES, 0), reported: true };
         }
-        const bytes = new Uint8Array(length);
+        // The caller's capacity can be much larger than the remaining directory.
+        let stop = listing.next;
+        let used = 0;
+        let status = STATUS_SUCCESS;
+        while (stop < listing.entries.length)
+        {
+            const end = Math.ceil(used / 8) * 8 + shape.name
+                + listing.entries[stop].name.length * 2;
+            if (end > length)
+            {
+                if (stop === listing.next)
+                {
+                    status = STATUS_BUFFER_OVERFLOW;
+                    used = length;
+                    stop++;
+                }
+                break;
+            }
+            used = end;
+            stop++;
+            if (single)
+            {
+                break;
+            }
+        }
+        const bytes = new Uint8Array(used);
         const view = new DataView(bytes.buffer);
         let at = 0;
         let previous = -1;
-        let status = STATUS_SUCCESS;
-        while (listing.next < listing.entries.length)
+        while (listing.next < stop)
         {
-            const entry = listing.entries[listing.next];
+            const entry = listing.entries[listing.next++];
             const name = entry.name;
-            const size = shape.name + name.length * 2;
-            if (at + size > length)
-            {
-                if (previous >= 0)
-                {
-                    break;
-                }
-                status = STATUS_BUFFER_OVERFLOW;
-            }
-            listing.next++;
             if (previous >= 0)
             {
                 view.setUint32(previous, at - previous, true);
@@ -5179,15 +5308,9 @@ export function createFileFunctions(host){
                 view.setUint16(at + shape.name + unit * 2, name.charCodeAt(unit), true);
             }
             previous = at;
-            at = Math.min(length, (at + size + 7) & ~7);
-            if (single || status !== STATUS_SUCCESS)
-            {
-                break;
-            }
+            at = Math.ceil((at + shape.name + name.length * 2) / 8) * 8;
         }
-        const used = status === STATUS_BUFFER_OVERFLOW ? length
-            : previous + shape.name + listing.entries[listing.next - 1].name.length * 2;
-        guest.setBytes(out, bytes.subarray(0, used));
+        guest.setBytes(out, bytes);
         return { status: report(block, status, used), reported: true };
     };
 
@@ -5199,15 +5322,14 @@ export function createFileFunctions(host){
      *
      * @param {any} file @param {string} kind  'file' or 'directory'
      * @param {number} type  a FILE_INFO class
-     * @param {Uint8Array} bytes  the record, at least its class's size
+     * @param {import('../../../system/port.js').GuestFields} view
      * @param {(name: string) => string | null} target  where a rename's name
      *     leads, null for one that leads nowhere
      * @param {number} handle  the handle the class is set through: its rights
      * @returns {InformationError | Promise<InformationError>}  a Win32 error, or
      *     one the native call names otherwise (`status`)
      */
-    const informationError = (file, kind, type, bytes, target, handle)=>{
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const informationError = (file, kind, type, view, target, handle)=>{
         switch (type)
         {
             case FILE_INFO.BASIC: {
@@ -5250,7 +5372,7 @@ export function createFileFunctions(host){
             }
             case FILE_INFO.DISPOSITION:
             case FILE_INFO.DISPOSITION_EX: {
-                const deleting = type === FILE_INFO.DISPOSITION ? bytes[0] !== 0
+                const deleting = type === FILE_INFO.DISPOSITION ? view.getUint8(0) !== 0
                     : (view.getUint32(0, true) & FILE_DISPOSITION_FLAG_DELETE) !== 0;
                 // Deletion is the file's, asked through a handle that may delete it.
                 if (!allows(host.handles.access?.(handle >>> 0) ?? null, DELETE))
@@ -5303,18 +5425,18 @@ export function createFileFunctions(host){
             }
             case FILE_INFO.RENAME:
             case FILE_INFO.RENAME_EX: {
-                const replace = type === FILE_INFO.RENAME ? bytes[0] !== 0
+                const replace = type === FILE_INFO.RENAME ? view.getUint8(0) !== 0
                     : (view.getUint32(0, true) & FILE_RENAME_FLAG_REPLACE_IF_EXISTS) !== 0;
                 const first = renameLayout.name;
                 const nameBytes = view.getUint32(renameLayout.length, true);
-                if (first + nameBytes > bytes.length || nameBytes === 0)
+                if (first + nameBytes > view.byteLength || nameBytes === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
                 let asked = '';
                 for (let at = first; at + 1 < first + nameBytes; at += 2)
                 {
-                    asked += String.fromCharCode(bytes[at] | bytes[at + 1] << 8);
+                    asked += String.fromCharCode(view.getUint16(at, true));
                 }
                 const destination = target(asked);
                 if (destination === null)
@@ -5359,24 +5481,24 @@ export function createFileFunctions(host){
      * spelt as asked. The file's own name is already its link.
      *
      * @param {{ file: any, kind: string }} open  the handle's file
-     * @param {Uint8Array} record @param {boolean} extended  the Ex form
+     * @param {import('../../../system/port.js').GuestFields} view
+     * @param {boolean} extended  the Ex form
      * @returns {number}  the status
      */
-    const linkError = (open, record, extended)=>{
-        const view = new DataView(record.buffer, record.byteOffset, record.byteLength);
+    const linkError = (open, view, extended)=>{
         const flags = extended ? view.getUint32(0, true)
-            : record[0] !== 0 ? FILE_LINK_REPLACE_IF_EXISTS : 0;
+            : view.getUint8(0) !== 0 ? FILE_LINK_REPLACE_IF_EXISTS : 0;
         const first = renameLayout.name;
         const root = view.getUint32(renameLayout.root, true);
         const nameBytes = view.getUint32(renameLayout.length, true);
-        if (nameBytes === 0 || first + nameBytes > record.length)
+        if (nameBytes === 0 || first + nameBytes > view.byteLength)
         {
             return STATUS_INVALID_PARAMETER;
         }
         let asked = '';
         for (let at = first; at + 1 < first + nameBytes; at += 2)
         {
-            asked += String.fromCharCode(record[at] | record[at + 1] << 8);
+            asked += String.fromCharCode(view.getUint16(at, true));
         }
         const { file } = open;
         if (open.kind === 'directory' || file.directory)
@@ -5459,8 +5581,8 @@ export function createFileFunctions(host){
             return fail(ERROR_BAD_LENGTH);
         }
         // Read before a rename's promise: informationError reads all of it first.
-        const bytes = guest.view(from, Math.max(length, size));
-        const error = informationError(open.file, open.kind, type, bytes,
+        const view = guestFields(guest, from, Math.max(length, size));
+        const error = informationError(open.file, open.kind, type, view,
             asked=>renameTarget(open.file.path, asked), handle >>> 0);
         /** @param {InformationError} code */
         const answer = code=>(typeof code !== 'number' ? fail(code.error)
@@ -5484,50 +5606,85 @@ export function createFileFunctions(host){
         {
             return fail(entry?.isDirectory ? ERROR_ACCESS_DENIED : missing(path));
         }
-        const node = files.open(path, { read: true, shareRead: true, shareWrite: true,
-            shareDelete: true });
-        if (!node)
+        // Live image windows must be consumed before either read can yield.
+        const borrow = entry.library ? files.borrowLibrary?.(entry.library) : null;
+        const node = borrow ? null : files.open(path, { read: true, shareRead: true,
+            shareWrite: true, shareDelete: true });
+        if (!borrow && !node)
         {
             return fail(ERROR_ACCESS_DENIED);
         }
-        /** @type {Uint8Array} */
-        let head;
+        // The DOS header and the PE prefix both start with a signature and
+        // end with the four bytes we need. A cache miss can replay a range,
+        // so each byte replaces the previous value at that position.
+        let signature = 0;
+        let tail = 0;
+        let end = 0x3c;
+        /** @param {Uint8Array} bytes @param {number} offset */
+        const collect = (bytes, offset)=>{
+            for (let i = 0; i < bytes.length; i++)
+            {
+                const pos = offset + i;
+                if (pos < 4)
+                {
+                    const shift = pos * 8;
+                    signature = (signature & ~(255 << shift)) | bytes[i] << shift;
+                }
+                else if (pos >= end)
+                {
+                    const shift = (pos - end) * 8;
+                    tail = (tail & ~(255 << shift)) | bytes[i] << shift;
+                }
+            }
+        };
+        /** @type {number | null} */
+        let kind = null;
         try
         {
-            head = await files.read(node, 0, Math.min(entry.size, 0x1000));
+            const size = entry.size;
+            const prefix = Math.min(size, 64);
+            const count = borrow ? borrow(0, prefix, collect)
+                : await files.readInto(node, 0, prefix, collect);
+            if (count >= 2 && (signature & 0xffff) === 0x5a4d)
+            {
+                kind = SCS_DOS_BINARY;
+                const at = tail >>> 0;
+                if (count === 64 && at + 2 <= size)
+                {
+                    signature = 0;
+                    tail = 0;
+                    end = 22;
+                    const length = Math.min(size - at, 26);
+                    const read = borrow ? borrow(at, length, collect)
+                        : await files.readInto(node, at, length, collect);
+                    if (read === 26 && signature === 0x4550)
+                    {
+                        kind = (tail & IMAGE_FILE_DLL) !== 0 ? null
+                            : tail >>> 16 === 0x20b ? SCS_64BIT_BINARY : SCS_32BIT_BINARY;
+                    }
+                    else if (read >= 2 && (signature & 0xffff) === 0x454e)
+                    {
+                        kind = SCS_WOW_BINARY;
+                    }
+                }
+            }
+            else if (/\.com$/i.test(path))
+            {
+                kind = SCS_DOS_BINARY;
+            }
         }
         finally
         {
-            files.close(node);
-        }
-        const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
-        /** @type {number | null} */
-        let kind = null;
-        if (head.length >= 2 && head[0] === 0x4d && head[1] === 0x5a)
-        {
-            kind = SCS_DOS_BINARY;
-            const at = head.length >= 0x40 ? view.getUint32(0x3c, true) : head.length;
-            if (at + 26 <= head.length && view.getUint32(at, true) === 0x4550)
+            if (node)
             {
-                const characteristics = view.getUint16(at + 22, true);
-                const magic = view.getUint16(at + 24, true);
-                kind = (characteristics & IMAGE_FILE_DLL) !== 0 ? null
-                    : magic === 0x20b ? SCS_64BIT_BINARY : SCS_32BIT_BINARY;
+                files.close(node);
             }
-            else if (at + 2 <= head.length && head[at] === 0x4e && head[at + 1] === 0x45)
-            {
-                kind = SCS_WOW_BINARY;
-            }
-        }
-        else if (/\.com$/i.test(path))
-        {
-            kind = SCS_DOS_BINARY;
         }
         if (kind === null)
         {
             return fail(ERROR_BAD_EXE_FORMAT);
         }
-        writeDwordIf(out >>> 0, kind);
+        writeDwordIf(wholeAddress(out), kind);
         return 1;
     };
 
@@ -5752,7 +5909,7 @@ export function createFileFunctions(host){
                 if (isStandardHandle(handle >>> 0))
                 {
                     host.writeConsole(handle >>> 0,
-                        decodeAnsi(guest.view(wholeAddress(buffer), count)));
+                        guest.text(wholeAddress(buffer), false, count, true));
                     writeDwordIf(wholeAddress(written), count);
                     return 1;
                 }
@@ -5810,8 +5967,8 @@ export function createFileFunctions(host){
                 // Parked like ReadFile while the bundle's blocks arrive.
                 const owner = host.currentThread?.() ?? null;
                 const parked = /** @type {Promise<number>} */ (stored);
-                return /** @type {any} */ (parked.then(deliver, ()=>{
-                    host.setLastErrorFor?.(owner, ERROR_IO_DEVICE);
+                return /** @type {any} */ (parked.then(deliver, e=>{
+                    host.setLastErrorFor?.(owner, diskFull(e) ? ERROR_DISK_FULL : ERROR_IO_DEVICE);
                     return 0;
                 }));
             },
@@ -6623,10 +6780,16 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_DISK_FULL, HFILE_ERROR);
                 }
-                return typeof stored === 'number'
-                    ? deliver(stored)
-                    : /** @type {any} */ (/** @type {Promise<number>} */ (stored)
-                        .then(deliver, ()=>HFILE_ERROR));
+                if (typeof stored === 'number')
+                {
+                    return deliver(stored);
+                }
+                const owner = host.currentThread?.() ?? null;
+                const parked = /** @type {Promise<number>} */ (stored);
+                return /** @type {any} */ (parked.then(deliver, e=>{
+                    host.setLastErrorFor?.(owner, diskFull(e) ? ERROR_DISK_FULL : ERROR_IO_DEVICE);
+                    return HFILE_ERROR;
+                }));
             },
         },
 

@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, splitGuestOver, testAtWidths } from '../common/guest.fixture.js';
 import { createIpStringFunctions, ipv4ToString, ipv6ToString, parseIpv4, parseIpv6 }
     from './ip-strings.js';
 
@@ -101,4 +101,47 @@ test('the Ex forms write a port, and say the length a short buffer needs', ()=>{
     const end = fns.RtlIpv4AddressToStringA.handler([0x100, 0x600]);
     assert.equal(end, 0x600 + 9, 'the pointer to its terminator');
     assert.equal(memory[end], 0);
+});
+
+testAtWidths('IP parsers write guest fields directly and preserve incomplete input', size=>{
+    const base = size === 8 ? 2 ** 32 : 0x80000000;
+    const memory = new Uint8Array(0x1000);
+    const out = base + 0x200;
+    const end = base + 0x300;
+    const guest = splitGuestOver(memory, size, [out + 1, out + 9, out + 15], 0, base);
+    const fns = createIpStringFunctions({ guest });
+    guest.snapshot = ()=>assert.fail('read back the destination');
+    guest.setBytes = ()=>assert.fail('staged address bytes');
+    for (const wide of [false, true])
+    {
+        const unit = wide ? 2 : 1;
+        const parse = wide ? fns.RtlIpv6StringToAddressW : fns.RtlIpv6StringToAddressA;
+        for (const text of ['::', '1::2:3:4:5:6', '1::1.2.3.', '1111:2222:3333',
+            '::ffff:192.168.10.1', '1234:5678:9abc:def0:1:2:3:4', '::0x1234'])
+        {
+            guest.setText(base, text, wide);
+            memory.fill(0xcc, 0x1ff, 0x211);
+            guest.setPtr(end, 123);
+            const expected = parseIpv6(text, new Uint8Array(16).fill(0xcc));
+            const status = parse.handler([base, end, out]);
+            assert.equal(status, expected.error ? 0xc000000d : 0);
+            assert.deepEqual(memory.subarray(0x200, 0x210), expected.bytes, text);
+            assert.equal(memory[0x1ff], 0xcc);
+            assert.equal(memory[0x210], 0xcc);
+            assert.equal(guest.ptr(end), expected.end === null ? 123 : base + expected.end * unit);
+        }
+        guest.setText(base, '127.1', wide);
+        const four = wide ? fns.RtlIpv4StringToAddressW : fns.RtlIpv4StringToAddressA;
+        assert.equal(four.handler([base, 0, end, out]), 0);
+        assert.equal(guest.ptr(end), base + 5 * unit);
+        assert.deepEqual([...memory.subarray(0x200, 0x204)], [127, 0, 0, 1]);
+    }
+    guest.setText(base, '[::1%3]:443', false);
+    assert.equal(fns.RtlIpv6StringToAddressExA.handler([base, out, end, end + 4]), 0);
+    assert.equal(guest.u32(end), 3);
+    assert.equal(guest.u16(end + 4), 0xbb01);
+    guest.setText(base, '1.2.3.4:70000', false);
+    assert.equal(fns.RtlIpv4StringToAddressExA.handler([base, 1, out, end + 4]), 0xc000000d);
+    assert.equal(guest.u16(end + 4), 0xbb01);
+    assert.deepEqual([...memory.subarray(0x200, 0x204)], [1, 2, 3, 4]);
 });

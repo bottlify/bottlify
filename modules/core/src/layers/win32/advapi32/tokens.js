@@ -25,6 +25,7 @@
  * call that hands one out.
  */
 
+import { guestFields } from '../../../system/port.js';
 import { COMPUTER_NAME } from '../kernel32/drives.js';
 import { EXPLICIT_ACCESS, TRUSTEE, createDescriptorCodec } from './descriptors.js';
 import { probedNatives } from '../ntdll/probe.js';
@@ -335,16 +336,45 @@ export const sidBytes = sid=>{
     return bytes;
 };
 
+/** @typedef {import('../../../system/port.js').GuestFields} SidFields */
+
+/** @param {Uint8Array | SidFields} sid */
+const sidFields = sid=>sid instanceof Uint8Array
+    ? new DataView(sid.buffer, sid.byteOffset, sid.length) : sid;
+
+/** @param {SidFields} view @param {Sid} sid */
+function matchesSid(view, sid){
+    if (view.byteLength !== 8 + 4 * sid.subAuthorities.length || view.getUint8(0) !== 1
+        || view.getUint8(1) !== sid.subAuthorities.length || view.getUint32(2, true) !== 0
+        || view.getUint8(6) !== 0 || view.getUint8(7) !== sid.authority)
+    {
+        return false;
+    }
+    for (let i = 0; i < sid.subAuthorities.length; i++)
+    {
+        if (view.getUint32(8 + i * 4, true) !== (sid.subAuthorities[i] >>> 0))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 /**
  * A SID's text, as ConvertSidToStringSid writes it.
  *
- * @param {Uint8Array} sid
+ * @param {Uint8Array | SidFields} sid
  */
 export const sidText = sid=>{
-    const view = new DataView(sid.buffer, sid.byteOffset, sid.length);
-    const authority = view.getUint16(2) * 2 ** 32 + view.getUint32(4);
+    const view = sidFields(sid);
+    let authority = 0;
+    for (let i = 2; i < 8; i++)
+    {
+        authority = authority * 256 + view.getUint8(i);
+    }
     let text = `S-1-${authority >= 2 ** 32 ? `0x${authority.toString(16)}` : authority}`;
-    for (let at = 0; at < sid[1]; at++)
+    const count = view.getUint8(1);
+    for (let at = 0; at < count; at++)
     {
         text += `-${view.getUint32(8 + at * 4, true)}`;
     }
@@ -769,8 +799,11 @@ const ACCOUNTS = [
 const ACCOUNT_ALIASES = new Map([['LOCALSERVICE', 'LOCAL SERVICE'],
     ['NETWORKSERVICE', 'NETWORK SERVICE']]);
 
-/** @param {Uint8Array} sid @returns {Account | null} the account a SID, laid out, is */
-export const accountOfSid = sid=>ACCOUNTS.find(entry=>sameBytes(sidBytes(entry.sid), sid)) ?? null;
+/** @param {Uint8Array | SidFields} sid @returns {Account | null} */
+export const accountOfSid = sid=>{
+    const view = sidFields(sid);
+    return ACCOUNTS.find(entry=>matchesSid(view, entry.sid)) ?? null;
+};
 
 /**
  * The account a name names, alone or after its domain and a backslash, in
@@ -1553,7 +1586,7 @@ export function createTokenFunctions(host){
      * @property {number} flags
      * @property {number} mask
      * @property {Uint8Array | null} sid
-     * @property {Uint8Array | null} bytes
+     * @property {{ at: number, length: number } | null} bytes
      */
 
     /**
@@ -1594,7 +1627,7 @@ export function createTokenFunctions(host){
             let revision = ACL_REVISION;
             /** @type {MergedAce[]} */
             let explicit = [];
-            /** @type {Uint8Array[]} */
+            /** @type {{ at: number, length: number }[]} */
             const inherited = [];
             if ((old >>> 0) !== 0)
             {
@@ -1607,7 +1640,7 @@ export function createTokenFunctions(host){
                 for (const ace of aces)
                 {
                     // Laid into the new list before the call returns.
-                    const bytes = guest.view(old + ace.at, ace.next - ace.at);
+                    const bytes = { at: wholeAddress(old) + ace.at, length: ace.next - ace.at };
                     if ((ace.flags & INHERITED_ACE) !== 0)
                     {
                         inherited.push(bytes);
@@ -1680,16 +1713,50 @@ export function createTokenFunctions(host){
             /** @param {MergedAce} ace */
             const denies = ace=>ace.type === ACCESS_DENIED_ACE_TYPE
                 || ace.type === ACCESS_DENIED_OBJECT_ACE_TYPE;
-            const laid = [...explicit.filter(denies), ...explicit.filter(ace=>!denies(ace))]
-                .map(ace=>ace.bytes ?? aceBytes(ace.type, ace.flags, ace.mask,
-                    /** @type {Uint8Array} */ (ace.sid)));
-            const acl = aclBytes([...laid, ...inherited], revision);
-            if (acl.length > 0xffff)
+            // Keep the relative order within both groups, with denies first.
+            explicit.sort((a, b)=>Number(denies(b)) - Number(denies(a)));
+            let length = Number(ACL.HEADER);
+            for (const ace of explicit)
+            {
+                length += ace.bytes?.length ?? 8 + (ace.sid?.length ?? 0);
+            }
+            for (const ace of inherited)
+            {
+                length += ace.length;
+            }
+            if (length > 0xffff)
             {
                 return ERROR_NOT_ENOUGH_MEMORY;
             }
-            const block = host.allocate(acl.length);
-            guest.setBytes(block, acl);
+            const block = host.allocate(length);
+            guest.fill(block, 0, ACL.HEADER);
+            guest.set8(block + ACL.REVISION, revision);
+            guest.set16(block + ACL.SIZE, length);
+            guest.set16(block + ACL.COUNT, explicit.length + inherited.length);
+            let next = block + ACL.HEADER;
+            for (const ace of explicit)
+            {
+                if (ace.bytes)
+                {
+                    guest.copy(next, ace.bytes.at, ace.bytes.length);
+                    next += ace.bytes.length;
+                }
+                else
+                {
+                    const sid = /** @type {Uint8Array} */ (ace.sid);
+                    guest.set8(next, ace.type);
+                    guest.set8(next + 1, ace.flags);
+                    guest.set16(next + 2, 8 + sid.length);
+                    guest.set32(next + 4, ace.mask);
+                    guest.setBytes(next + 8, sid);
+                    next += 8 + sid.length;
+                }
+            }
+            for (const ace of inherited)
+            {
+                guest.copy(next, ace.at, ace.length);
+                next += ace.length;
+            }
             guest.setPtr(out, block);
             return ERROR_SUCCESS;
         },
@@ -1933,7 +2000,7 @@ export function createTokenFunctions(host){
         }
         if ((privileges >>> 0) !== 0)
         {
-            guest.setBytes(privileges, new Uint8Array(PRIVILEGE_SET_EMPTY));
+            guest.fill(privileges, 0, PRIVILEGE_SET_EMPTY);
         }
         const map = [0, 4, 8, 12].map(offset=>guest.u32(mapping + offset));
         const wanted = mapGeneric(desired >>> 0, map);
@@ -3414,7 +3481,7 @@ export function createTokenFunctions(host){
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const length = 8 + 4 * guest.u8(sid + 1);
-                const member = isTokenMember(guest.view(sid, length));
+                const member = isTokenMember(guestFields(guest, sid, length));
                 guest.setBytes(out, new Uint8Array([member ? 1 : 0, 0, 0, 0]));
                 return 1;
             },
@@ -3433,7 +3500,9 @@ export const ADMINISTRATORS_SID = sidBytes(GROUP_SIDS[2]);
  * one of its groups. The answer CheckTokenMembership gives, for the libraries
  * that ask it on a program's behalf.
  *
- * @param {Uint8Array} wanted
+ * @param {Uint8Array | SidFields} wanted
  */
-export const isTokenMember = wanted=>[USER_SID, ...GROUP_SIDS].map(sidBytes).some(held=>
-    held.length === wanted.length && held.every((byte, at)=>byte === wanted[at]));
+export const isTokenMember = wanted=>{
+    const view = sidFields(wanted);
+    return matchesSid(view, USER_SID) || GROUP_SIDS.some(sid=>matchesSid(view, sid));
+};

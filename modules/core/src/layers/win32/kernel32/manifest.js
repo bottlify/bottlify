@@ -4,7 +4,10 @@
  * See LICENSE for details
  */
 
-import { utf16be, utf16le, utf8 } from '../../../system/text.js';
+import { streamDecoder, utf16be, utf16le, utf8 } from '../../../system/text.js';
+import { byteOf, GuestSpan } from '../../../system/byte-source.js';
+
+/** @typedef {import('../../../system/byte-source.js').ByteSource} ByteSource */
 
 /**
  * Assembly manifests: the XML an activation context is built from.
@@ -108,18 +111,33 @@ const WINRT_NAMESPACE = 'urn:schemas-microsoft-com:winrt.v1';
  * @property {string} text       the character data directly inside it
  */
 
-/** A manifest's text, from its bytes: UTF-8 (a BOM or none), or UTF-16 with its BOM. */
-function decode(/** @type {Uint8Array} */ bytes){
-    if (bytes[0] === 0xff && bytes[1] === 0xfe)
+/**
+ * A manifest can cross a frame in its byte order mark or a character.
+ * Finish decoding before any lookup can return control to the program.
+ * @param {ByteSource} bytes @param {number} first @param {number} second
+ */
+function decode(bytes, first, second){
+    const little = first === 0xff && second === 0xfe;
+    const big = first === 0xfe && second === 0xff;
+    const skip = little || big ? 2 : first === 0xef && second === 0xbb
+        && bytes.length >= 3 && byteOf(bytes, 2) === 0xbf ? 3 : 0;
+    if (bytes.length === skip)
     {
-        return utf16le.decode(bytes.subarray(2));
+        return '';
     }
-    if (bytes[0] === 0xfe && bytes[1] === 0xff)
+    if (bytes instanceof GuestSpan)
     {
-        return utf16be.decode(bytes.subarray(2));
+        const { guest, address, length } = bytes;
+        const span = guest.contiguous(address + skip, length - skip);
+        if (!span)
+        {
+            const decoder = streamDecoder(little ? 'utf-16le' : big ? 'utf-16be' : 'utf-8');
+            return guest.foldBytes(address + skip, length - skip,
+                (text, _offset, part)=>text + decoder.decode(part), '') + decoder.end();
+        }
+        return (little ? utf16le : big ? utf16be : utf8).decode(span);
     }
-    return utf8.decode(bytes[0] === 0xef && bytes[1] === 0xbb
-        && bytes[2] === 0xbf ? bytes.subarray(3) : bytes);
+    return (little ? utf16le : big ? utf16be : utf8).decode(skip ? bytes.subarray(skip) : bytes);
 }
 
 /** @param {string} text */
@@ -379,17 +397,18 @@ const RUN_LEVELS = new Map([
 /**
  * A manifest, or the reason Windows would not build a context from it.
  *
- * @param {Uint8Array} bytes
+ * @param {ByteSource} bytes
  * @returns {{ manifest: Manifest } | { refused: string }}
  */
 export function parseManifest(bytes){
-    if (bytes.length >= 2 && (bytes[1] === 0 || bytes[0] === 0)
-        && !(bytes[0] === 0xff && bytes[1] === 0xfe) && !(bytes[0] === 0xfe && bytes[1] === 0xff))
+    const first = bytes.length > 0 ? byteOf(bytes, 0) : -1;
+    const second = bytes.length > 1 ? byteOf(bytes, 1) : -1;
+    if (bytes.length >= 2 && (first === 0 || second === 0))
     {
         return { refused: 'UTF-16 without a byte order mark' };
     }
     // A resource is padded out with NULs, which end the text rather than follow it.
-    const text = decode(bytes);
+    const text = decode(bytes, first, second);
     const end = text.indexOf('\0');
     const root = parseXml(end < 0 ? text : text.slice(0, end));
     if (typeof root === 'string')

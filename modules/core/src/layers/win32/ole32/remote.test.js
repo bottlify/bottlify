@@ -114,11 +114,15 @@ test('an RPC endpoint is one process\'s: a second to claim it is refused, and it
  * IUnknown's three and records the thread each call ran on.
  *
  * @param {{ exporter: string, worker?: boolean, window?: boolean,
+ *     publish?: (object: any, iid: string) => number,
+ *     whenModal?: (thread: unknown, wake: () => void) => () => void,
  *     modalPump?: (thread: unknown) => Promise<number>, windowsFor?: unknown[] }} options
  *     `window`: each apartment's hidden window, its message handled at the next turn;
  *     `windowsFor`: the thread each window was made for, as made
  */
-function channel({ exporter, worker = true, window = false, modalPump, windowsFor = [] }){
+function channel({ exporter, worker = true, window = false, modalPump, whenModal, publish,
+    windowsFor = [] })
+{
     const bytes = new Uint8Array(0x10000);
     const view = new DataView(bytes.buffer);
     const OBJECT = 0x1000;
@@ -152,7 +156,7 @@ function channel({ exporter, worker = true, window = false, modalPump, windowsFo
         },
         callerThread: ()=>exporter,
         apartmentOf: thread=>(thread === 'sta' ? thread : MTA),
-        vtables: { publish: ()=>0 },
+        vtables: { publish: publish ?? (()=>0) },
         bstr: { allocate: ()=>0, free: ()=>true },
         catalog: /** @type {any} */ ({}),
         divergence: (_api, detail)=>reported.push(detail),
@@ -171,15 +175,41 @@ function channel({ exporter, worker = true, window = false, modalPump, windowsFo
                 },
             };
         })() } : {}),
-        ...(modalPump ? { modalPump } : {}),
+        ...(modalPump ? { modalPump, whenModal } : {}),
         ...(worker ? { worker: (/** @type {(thread: unknown) => Promise<void>} */ body)=>{
             workers++;
             void body('rpc thread');
             return true;
         } } : {}),
     });
-    return { remoting, table, calls, reported, OBJECT, workers: ()=>workers };
+    return { remoting, table, calls, reported, view, OBJECT, workers: ()=>workers };
 }
+
+test('Invoke refuses a too-short SAFEARRAY element before contacting the server', async()=>{
+    const iid = '{00020400-0000-0000-C000-000000000046}';
+    /** @type {any} */
+    let record;
+    const { remoting, view, reported } = channel({ exporter: 'main', publish: (object, id)=>{
+        record = object.interfaceFor(id);
+        return 0x3000;
+    } });
+    assert.equal(await remoting.importReference({ endpoint: 123, object: 1 }, iid), 0x3000);
+    const params = 0x500;
+    const variant = 0x600;
+    const array = 0x700;
+    view.setUint32(params, variant, true);
+    view.setUint32(params + 8, 1, true);
+    view.setUint16(variant, 0x2008, true);
+    view.setUint32(variant + 8, array, true);
+    view.setUint16(array, 1, true);
+    view.setUint16(array + 2, 0x100, true);
+    view.setUint32(array + 4, 1, true);
+    view.setUint32(array + 12, 0x800, true);
+    view.setUint32(array + 16, 1, true);
+    const hr = await record.methods[6].invoke(record.object, [1, 0x900, 0, 1, params, 0, 0, 0]);
+    assert.equal(hr, 0x80004001 | 0);
+    assert.match(reported.join(' '), /SAFEARRAY element is shorter/);
+});
 
 test('a call for an object of the multithreaded apartment runs on a thread of the server\'s'
     + ' own, however its exporting thread waits', async()=>{
@@ -364,3 +394,63 @@ test('diagnostics name a call sent and not answered, and one an apartment runs, 
         await released;
         assert.deepEqual(remoting.diagnostics().waitingOn, [], 'answered, it is gone');
     });
+
+test('a failed COM call leaves neither an apartment waiter nor a paint timer', async t=>{
+    let listeners = 0;
+    const { remoting, table } = channel({ exporter: 'sta', worker: false,
+        window: true, modalPump: async()=>0, whenModal: ()=>{
+            listeners++;
+            return ()=>listeners--;
+        } });
+    /** @type {(reason: Error) => void} */
+    let fail = ()=>{};
+    const other = table.attach({ process: {}, alive: true, rundown: async()=>{},
+        deliver: ()=>new Promise((resolve, reject)=>{ fail = reject; }) });
+    const timers = t.mock.method(globalThis, 'setTimeout');
+    const pending = remoting.releaseReference({ endpoint: other, object: 1 }, 'sta');
+    await Promise.resolve();
+    assert.equal(timers.mock.callCount(), 0);
+    assert.equal(listeners, 1);
+    fail(new Error('call interrupted'));
+    await assert.rejects(pending, /call interrupted/);
+    const home = remoting.diagnostics().apartments[0];
+    assert.equal(home.outgoing, 0);
+    assert.equal(home.looking, false);
+    assert.equal(listeners, 0);
+});
+
+test('a modal call can span several paint turns without racing its reply again', async t=>{
+    let turns = 0;
+    let stopped = 0;
+    let news = ()=>{};
+    /** @type {(value: any) => void} */
+    let answer = ()=>{};
+    const { remoting, table } = channel({ exporter: 'sta', worker: false, window: true,
+        whenModal: (thread, wake)=>{
+            assert.equal(thread, 'sta');
+            news = wake;
+            return ()=>stopped++;
+        },
+        modalPump: async()=>{
+            if (++turns === 1)
+            {
+                news(); // While the first pump still runs.
+            }
+            else if (turns === 2)
+            {
+                setImmediate(news); // Once parked.
+            }
+            else
+            {
+                answer({ hr: 0 });
+            }
+            return 0;
+        } });
+    const other = table.attach({ process: {}, alive: true, rundown: async()=>{},
+        deliver: ()=>new Promise(resolve=>{ answer = resolve; }) });
+    const races = t.mock.method(Promise, 'race');
+    await remoting.releaseReference({ endpoint: other, object: 1 }, 'sta');
+    assert.equal(turns, 3);
+    assert.equal(stopped, 1);
+    assert.equal(races.mock.callCount(), 0);
+});

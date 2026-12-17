@@ -27,3 +27,12 @@ test('RtlComputeCrc32 of no length, or a negative one, is no bytes: its initial 
     assert.equal(RtlComputeCrc32.handler([0x1234, 0x10, 0]), 0x1234);
     assert.equal(RtlComputeCrc32.handler([0x1234, 0x10, -1]), 0x1234);
 });
+
+test('a CRC continues across frames without joining the input', ()=>{
+    const memory = new Uint8Array(8192);
+    memory.set(ascii('123456789'), 4093);
+    const guest = guestOver(memory);
+    guest.view = ()=>assert.fail('requested a contiguous range');
+    const { RtlComputeCrc32 } = createChecksumFunctions({ guest });
+    assert.equal(RtlComputeCrc32.handler([0, 4093, 9]), 0xcbf43926);
+});

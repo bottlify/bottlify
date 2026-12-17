@@ -53,6 +53,7 @@ const IID_IASYNC_READER = '{56A868AA-0AD4-11CE-B03A-0020AF0BA770}';
 const PIN_DISCONNECT = 5;
 /** IAsyncReader's slots, IUnknown's three counted. */
 const READER = { SyncRead: 7, Length: 8 };
+const EMPTY_BYTES = new Uint8Array(0);
 
 const TIME_FORMAT_NONE = GUID_NULL;
 const TIME_FORMAT_MEDIA_TIME = '{7B785574-8C82-11CF-BC0C-00AA00AC74F6}';
@@ -182,7 +183,15 @@ const waveFormat = format=>{
  * @returns {import('./filter.js').MediaType}
  */
 export function audioType(format){
-    const block = waveFormat(format);
+    return ownedAudioType(waveFormat(format));
+}
+
+/**
+ * Transfer a complete, already owned WAVEFORMATEX to the media type.
+ * @param {Uint8Array} block
+ * @returns {import('./filter.js').MediaType}
+ */
+export function ownedAudioType(block){
     const view = viewOf(block);
     return {
         major: MEDIATYPE_AUDIO, sub: audioSubtype(view.getUint16(0, true)), fixed: true,
@@ -212,10 +221,18 @@ export async function parseWave(read, size){
     for (let at = 12; at + 8 <= size;)
     {
         const chunk = await read(at, 8);
+        if (chunk.length < 8)
+        {
+            return null;
+        }
         const id = fourcc(chunk, 0);
         const length = viewOf(chunk).getUint32(4, true);
         if (id === 'fmt ')
         {
+            if (at + 8 + length > size)
+            {
+                return null;
+            }
             format = await read(at + 8, length);
         }
         else if (id === 'data')
@@ -307,29 +324,67 @@ export async function parseAvi(read, size){
     let moviEnd = -1;
     let index = -1;
     let indexLength = 0;
+    const batch = 0x10000;
     for (let at = 12; at + 8 <= size;)
     {
-        const chunk = await read(at, 12);
+        const chunk = await read(at, Math.min(12, size - at));
+        if (chunk.length < 8)
+        {
+            return null;
+        }
         const id = fourcc(chunk, 0);
         const length = viewOf(chunk).getUint32(4, true);
         if (id === 'LIST' && fourcc(chunk, 8) === 'hdrl')
         {
-            const list = await read(at + 12, length - 4);
-            for (let inner = 0; inner + 8 <= list.length;)
+            if (length < 4 || at + 8 + length > size)
             {
-                const innerLength = viewOf(list).getUint32(inner + 4, true);
-                if (fourcc(list, inner) === 'LIST' && fourcc(list, inner + 8) === 'strl')
+                return null;
+            }
+            // Read a small header once. Walk past large padding and private
+            // chunks without allocating space for them.
+            const start = at + 12;
+            const sizeOfList = length - 4;
+            const list = sizeOfList <= batch ? await read(start, sizeOfList) : null;
+            /** @param {number} offset @param {number} bytes */
+            const partAt = (offset, bytes)=>list
+                ? list.subarray(offset, offset + bytes) : read(start + offset, bytes);
+            for (let inner = 0; inner + 8 <= sizeOfList;)
+            {
+                const item = await partAt(inner, Math.min(12, sizeOfList - inner));
+                if (item.length < 8)
                 {
-                    const strl = list.subarray(inner + 12, inner + 8 + innerLength);
+                    return null;
+                }
+                const innerLength = viewOf(item).getUint32(4, true);
+                const end = inner + 8 + innerLength;
+                if (end > sizeOfList)
+                {
+                    return null;
+                }
+                if (fourcc(item, 0) === 'LIST' && fourcc(item, 8) === 'strl')
+                {
                     /** @type {any} */
                     const stream = { kind: '', scale: 1, rate: 1, sampleSize: 0,
-                        format: new Uint8Array(0), start: 0, suggested: 0 };
-                    for (let part = 0; part + 8 <= strl.length;)
+                        format: EMPTY_BYTES, start: 0, suggested: 0 };
+                    for (let part = inner + 12; part + 8 <= end;)
                     {
-                        const partLength = viewOf(strl).getUint32(part + 4, true);
-                        const body = strl.subarray(part + 8, part + 8 + partLength);
-                        if (fourcc(strl, part) === 'strh' && body.length >= 48)
+                        const field = await partAt(part, 8);
+                        if (field.length < 8)
                         {
+                            return null;
+                        }
+                        const partLength = viewOf(field).getUint32(4, true);
+                        if (part + 8 + partLength > end)
+                        {
+                            return null;
+                        }
+                        if (fourcc(field, 0) === 'strh' && partLength >= 48)
+                        {
+                            const body = await partAt(part + 8, 48);
+                            if (body.length < 48)
+                            {
+                                return null;
+                            }
                             const h = viewOf(body);
                             stream.kind = fourcc(body, 0);
                             stream.scale = h.getUint32(20, true) || 1;
@@ -338,15 +393,15 @@ export async function parseAvi(read, size){
                             stream.suggested = h.getUint32(36, true);
                             stream.sampleSize = h.getUint32(44, true);
                         }
-                        else if (fourcc(strl, part) === 'strf')
+                        else if (fourcc(field, 0) === 'strf')
                         {
-                            stream.format = body.slice();
+                            stream.format = await partAt(part + 8, partLength);
                         }
                         part += 8 + partLength + (partLength & 1);
                     }
                     headers.push(stream);
                 }
-                inner += 8 + innerLength + (innerLength & 1);
+                inner = end + (innerLength & 1);
             }
         }
         else if (id === 'LIST' && fourcc(chunk, 8) === 'movi')
@@ -364,39 +419,6 @@ export async function parseAvi(read, size){
     if (headers.length === 0 || movi < 0)
     {
         return null;
-    }
-    /** @type {{ id: string, flags: number, offset: number, length: number }[]} */
-    const chunks = [];
-    if (index >= 0)
-    {
-        const entries = await read(index, indexLength);
-        const view = viewOf(entries);
-        // An index's offsets are from the movi list's 'movi' tag, or, in some
-        // writers', from the file's start: the first entry says which.
-        const first = entries.length >= 16 ? view.getUint32(8, true) : 0;
-        const base = first >= movi ? 0 : movi;
-        for (let at = 0; at + 16 <= entries.length; at += 16)
-        {
-            chunks.push({ id: fourcc(entries, at), flags: view.getUint32(at + 4, true),
-                offset: base + view.getUint32(at + 8, true) + 8,
-                length: view.getUint32(at + 12, true) });
-        }
-    }
-    else
-    {
-        for (let at = movi + 4; at + 8 <= moviEnd;)
-        {
-            const chunk = await read(at, 12);
-            const id = fourcc(chunk, 0);
-            const length = viewOf(chunk).getUint32(4, true);
-            if (id === 'LIST')
-            {
-                at += 12;
-                continue;
-            }
-            chunks.push({ id, flags: AVIIF_KEYFRAME, offset: at + 8, length });
-            at += 8 + length + (length & 1);
-        }
     }
     /** @type {ParsedStream[]} */
     const streams = [];
@@ -427,24 +449,29 @@ export async function parseAvi(read, size){
     /** What each stream has delivered: frames for video, bytes for audio. */
     const position = headers.map(header=>header.start);
     let duration = 0;
-    for (const chunk of chunks)
-    {
-        const number = Number.parseInt(chunk.id.slice(0, 2), 10);
+    /**
+     * @param {Uint8Array} bytes @param {number} at @param {number} flags
+     * @param {number} offset @param {number} length
+     */
+    const packet = (bytes, at, flags, offset, length)=>{
+        const tens = bytes[at] - 48;
+        const ones = bytes[at + 1] - 48;
+        const number = tens * 10 + ones;
         const target = streamOf[number] ?? -1;
-        if (Number.isNaN(number) || target < 0)
+        if (tens < 0 || tens > 9 || ones < 0 || ones > 9 || target < 0)
         {
-            continue;
+            return;
         }
         const header = headers[number];
         const stream = streams[target];
-        stream.largest = Math.max(stream.largest, chunk.length);
+        stream.largest = Math.max(stream.largest, length);
         let start;
         let stop;
         if (header.kind === 'auds')
         {
             const perSecond = viewOf(stream.type.format).getUint32(8, true) || 1;
             start = Math.round(position[number] * UNITS / perSecond);
-            position[number] += chunk.length;
+            position[number] += length;
             stop = Math.round(position[number] * UNITS / perSecond);
         }
         else
@@ -455,9 +482,56 @@ export async function parseAvi(read, size){
             stop = Math.round(position[number] * frameTime);
         }
         duration = Math.max(duration, stop);
-        packets.push({ stream: target, offset: chunk.offset, length: chunk.length, start, stop,
-            sync: header.kind === 'auds' || (chunk.flags & AVIIF_KEYFRAME) !== 0
+        packets.push({ stream: target, offset, length, start, stop,
+            sync: header.kind === 'auds' || (flags & AVIIF_KEYFRAME) !== 0
                 || stream.type.sub === RGB_SUBTYPES[24] });
+    };
+    if (index >= 0)
+    {
+        if (index + indexLength > size)
+        {
+            return null;
+        }
+        // The first entry chooses one offset base for every 16-byte record.
+        let base = 0;
+        for (let done = 0; done < indexLength; done += batch)
+        {
+            const count = Math.min(batch, indexLength - done);
+            const entries = await read(index + done, count);
+            if (entries.length !== count)
+            {
+                return null;
+            }
+            const view = viewOf(entries);
+            if (done === 0 && count >= 16)
+            {
+                base = view.getUint32(8, true) >= movi ? 0 : movi;
+            }
+            for (let at = 0; at + 16 <= count; at += 16)
+            {
+                packet(entries, at, view.getUint32(at + 4, true),
+                    base + view.getUint32(at + 8, true) + 8, view.getUint32(at + 12, true));
+            }
+        }
+    }
+    else
+    {
+        for (let at = movi + 4; at + 8 <= moviEnd;)
+        {
+            const chunk = await read(at, 8);
+            if (chunk.length < 8)
+            {
+                return null;
+            }
+            const length = viewOf(chunk).getUint32(4, true);
+            if (fourcc(chunk, 0) === 'LIST')
+            {
+                at += 12;
+                continue;
+            }
+            packet(chunk, 0, AVIIF_KEYFRAME, at + 8, length);
+            at += 8 + length + (length & 1);
+        }
     }
     return { streams, packets, duration };
 }
@@ -501,58 +575,57 @@ export function createParsers(base, host){
     const stateOf = filter=>filter.state2;
 
     /**
-     * Reads from the source through its IAsyncReader, on the thread asking or
-     * on the streaming thread, into a block of the heap the caller frees; null
-     * where the read failed.
-     *
      * @param {number} reader @param {boolean} streaming @param {number} offset
-     * @param {number} length
+     * @param {number} length @param {number} buffer
      */
-    const readHeld = async(reader, streaming, offset, length)=>{
-        const buffer = host.allocate(length);
+    const readInto = (reader, streaming, offset, length, buffer)=>{
         const args = [offset % 0x1_0000_0000 >>> 0, Math.floor(offset / 0x1_0000_0000) >>> 0,
             length, buffer];
-        const answer = streaming ? await base.callStreaming(reader, READER.SyncRead, args)
-            : await base.call(reader, READER.SyncRead, args);
-        if ((answer | 0) < 0)
-        {
-            host.free(buffer);
-            return null;
-        }
-        return { at: buffer, length };
+        return streaming ? base.callStreaming(reader, READER.SyncRead, args)
+            : base.call(reader, READER.SyncRead, args);
     };
 
-    /**
-     * Reads for a parser, which keeps what it reads past its awaits: a copy that
-     * has to be until a parser reads the source where it lies.
-     *
-     * @param {number} reader @param {boolean} streaming
-     */
-    const reading = (reader, streaming)=>
+    /** Metadata the parser keeps across awaits. @param {number} reader */
+    const reading = reader=>
         /** @param {number} offset @param {number} length @returns {Promise<Uint8Array>} */
         async(offset, length)=>{
             if (length <= 0)
             {
-                return new Uint8Array(0);
+                return EMPTY_BYTES;
             }
-            const held = await readHeld(reader, streaming, offset, length);
-            // A copy: the parser keeps these bytes across its awaits, after the block goes.
-            const bytes = held ? guest.snapshot(held.at, length) : new Uint8Array(0);
-            if (held)
+            const buffer = host.allocate(length);
+            if (!buffer)
             {
-                host.free(held.at);
+                return EMPTY_BYTES;
             }
-            return bytes;
+            try
+            {
+                const answer = await readInto(reader, false, offset, length, buffer);
+                return answer === S_OK ? guest.snapshot(buffer, length) : EMPTY_BYTES;
+            }
+            finally
+            {
+                host.free(buffer);
+            }
         };
 
     /** The source's length, in bytes. @param {number} reader */
     const lengthOf = async reader=>{
         const slot = host.allocate(16);
-        guest.fill(slot, 0, 16);
-        await base.call(reader, READER.Length, [slot, slot + 8]);
-        const total = Number(guest.i64(slot));
-        host.free(slot);
-        return total;
+        if (!slot)
+        {
+            return 0;
+        }
+        try
+        {
+            guest.fill(slot, 0, 16);
+            const answer = await base.call(reader, READER.Length, [slot, slot + 8]);
+            return answer === S_OK ? Number(guest.i64(slot)) : 0;
+        }
+        finally
+        {
+            host.free(slot);
+        }
     };
 
     /**
@@ -575,18 +648,31 @@ export function createParsers(base, host){
         }
         // A seek starts each stream at the sync point at or before its
         // position; the times that follow are the segment's, from zero.
-        const startAt = file.streams.map((parsed, number)=>{
-            let at = 0;
-            file.packets.forEach((packet, index)=>{
-                if (packet.stream === number && packet.sync && packet.start <= from)
-                {
-                    at = index;
-                }
-            });
-            return at;
-        });
-        for (const [index, packet] of file.packets.entries())
+        const startAt = file.streams.map(()=>0);
+        for (let index = 0; index < file.packets.length; index++)
         {
+            const packet = file.packets[index];
+            if (packet.sync && packet.start <= from)
+            {
+                startAt[packet.stream] = index;
+            }
+        }
+        // One packet is in flight at a time. The allocator keeps the guest
+        // buffer live from SyncRead through the downstream Receive.
+        const reader = state.reader;
+        let offset = 0;
+        /** @param {number} buffer @param {number} length */
+        const write = async(buffer, length)=>{
+            if (!state.streaming || reader !== state.reader)
+            {
+                return S_FALSE;
+            }
+            const answer = await readInto(reader, true, offset, length, buffer);
+            return state.streaming && reader === state.reader ? answer : S_FALSE;
+        };
+        for (let index = 0; index < file.packets.length; index++)
+        {
+            const packet = file.packets[index];
             if (!state.streaming)
             {
                 return;
@@ -600,16 +686,9 @@ export function createParsers(base, host){
             {
                 continue;
             }
-            // A packet goes downstream from the block it was read into, held until then.
-            const held = packet.length > 0
-                ? await readHeld(state.reader, true, packet.offset, packet.length) : null;
-            const answer = await base.deliver(pin, {
-                ...held ? { held } : { data: new Uint8Array(0) },
+            offset = packet.offset;
+            const answer = await base.deliver(pin, { write, length: packet.length,
                 start: packet.start - from, stop: packet.stop - from, sync: packet.sync });
-            if (held)
-            {
-                host.free(held.at);
-            }
             if (answer !== S_OK)
             {
                 done.add(packet.stream);
@@ -1011,7 +1090,7 @@ export function createParsers(base, host){
                 {
                     return E_NOINTERFACE;
                 }
-                const file = await spec.parse(reading(reader, false), await lengthOf(reader));
+                const file = await spec.parse(reading(reader), await lengthOf(reader));
                 if (!file || file.streams.length === 0)
                 {
                     await base.release(reader);

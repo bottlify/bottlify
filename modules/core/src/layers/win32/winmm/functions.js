@@ -34,14 +34,14 @@
  * hear nothing from would not be handled at all.
  */
 
-import { parseWave } from './wave.js';
+import { keepWave } from './wave.js';
 import { MAX_PERIOD } from './timers.js';
 import { SOUND_ADAPTER_NAME, SOUND_DEVICE_INTERFACE } from '../devices.js';
 import { createMciVideo } from './mci-video.js';
 import { wholeAddress } from '../common/pointers.js';
-import { bufferPort } from '../../../system/port.js';
+import { bufferPort, guestFields, verifyGuestRange, writeMade } from '../../../system/port.js';
 import { signed } from '../../../system/signature.js';
-import { keepBlock, keepBytes } from '../common/kept.js';
+import { withGuestBytes } from '../common/guest.js';
 
 /** Success, and the errors a caller distinguishes. */
 const MMSYSERR_NOERROR = 0;
@@ -463,16 +463,17 @@ const SUBTYPE_TAIL = [0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38
  * device (WAVE_FORMAT_DIRECT) cannot have them, and a width no device has is
  * there MMSYSERR_INVALPARAM where the mapper says WAVERR_BADFORMAT.
  *
- * @param {Uint8Array} header  the format's first 40 bytes, or as many as there are
+ * @param {Uint8Array | import('../../../system/port.js').GuestFields} header
  * @param {boolean} direct
  * @returns {{ result: number, tag: number, bits: number, valid: number }}
  */
 export function judgeWaveFormat(header, direct){
-    const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
-    const fieldWord = (/** @type {number} */ at)=>(at + 2 <= header.length ? view.getUint16(at,
-        true) : 0);
-    const fieldDword = (/** @type {number} */ at)=>(at + 4 <= header.length ? view.getUint32(at,
-        true) : 0);
+    const view = header instanceof Uint8Array
+        ? new DataView(header.buffer, header.byteOffset, header.byteLength) : header;
+    const fieldWord = (/** @type {number} */ at)=>at + 2 <= view.byteLength
+        ? view.getUint16(at, true) : 0;
+    const fieldDword = (/** @type {number} */ at)=>at + 4 <= view.byteLength
+        ? view.getUint32(at, true) : 0;
     const plain = fieldWord(0);
     const channels = fieldWord(2);
     const rate = fieldDword(4);
@@ -491,7 +492,8 @@ export function judgeWaveFormat(header, direct){
         }
         valid = fieldWord(18);
         const sub = fieldDword(24);
-        tag = SUBTYPE_TAIL.every((byte, index)=>header[28 + index] === byte) && sub <= 0xffff
+        tag = view.byteLength >= 28 + SUBTYPE_TAIL.length && sub <= 0xffff
+            && SUBTYPE_TAIL.every((byte, index)=>view.getUint8(28 + index) === byte)
             ? sub : -1;
     }
     else if (![WAVE_FORMAT_PCM, WAVE_FORMAT_IEEE_FLOAT, WAVE_FORMAT_ALAW, WAVE_FORMAT_MULAW]
@@ -645,6 +647,53 @@ export const WINMM_ORDINALS = Object.freeze({
  */
 export function createWinmmFunctions(host){
     const { guest } = host;
+
+    /**
+     * The mixer takes only what fits in its ring. Check the caller's full
+     * request before reserving. Expansion may straddle an odd ring offset.
+     * @param {any} track @param {number} at @param {number} length
+     * @param {number} [companded]
+     */
+    const playBytes = (track, at, length, companded = 0)=>{
+        if (!companded)
+        {
+            if (!track.writeMade)
+            {
+                return withGuestBytes(guest, at, length, bytes=>track.write(bytes));
+            }
+            verifyGuestRange(guest, at, length);
+            return track.writeMade(length, (/** @type {Uint8Array} */ out,
+                /** @type {number} */ offset)=>guest.snapshot(at + offset, out.length, out));
+        }
+        const samples = guestFields(guest, at, length);
+        const alaw = companded === WAVE_FORMAT_ALAW;
+        /** @param {Uint8Array} out @param {number} offset */
+        const expand = (out, offset)=>{
+            let i = 0;
+            let source = Math.floor(offset / 2);
+            if (offset % 2)
+            {
+                out[i++] = expandG711(samples.getUint8(source++), alaw) >> 8;
+            }
+            while (i < out.length)
+            {
+                const value = expandG711(samples.getUint8(source++), alaw);
+                out[i++] = value;
+                if (i < out.length)
+                {
+                    out[i++] = value >> 8;
+                }
+            }
+        };
+        if (track.writeMade)
+        {
+            return track.writeMade(length * 2, expand);
+        }
+        // External sinks may expose only the original synchronous push API.
+        let frames = 0;
+        writeMade((_, part)=>{ frames += track.write(part); }, 0, length * 2, expand, 2);
+        return frames;
+    };
     /**
      * @typedef {Object} WaveOut
      * @property {number} handle
@@ -1160,12 +1209,19 @@ export function createWinmmFunctions(host){
     let playing = null;
 
     const stopSound = ()=>{
-        playing?.track?.close();
-        if (playing?.at)
-        {
-            host.free?.(playing.at);
-        }
+        const sound = playing;
         playing = null;
+        try
+        {
+            sound?.track?.close();
+        }
+        finally
+        {
+            if (sound?.at)
+            {
+                host.free?.(sound.at);
+            }
+        }
     };
 
     /**
@@ -1192,41 +1248,53 @@ export function createWinmmFunctions(host){
         }
         // The RIFF header carries the image's own length, so the whole of it
         // can be read without the caller saying how much there is.
-        const image = guest.view(sound, 8 + guest.u32(sound + 4));
-        const wave = parseWave(image);
-        if (!wave || !host.allocate || host.openOutput?.() === null)
+        if (!host.allocate || !host.free)
         {
             return 0;
         }
-        // The samples are kept while they play, a loop feeding them again: in
-        // the heap, where winmm keeps them, copied there once guest to guest
-        // (decoded ones, ADPCM's, put there as made).
-        const inImage = wave.pcm.buffer === image.buffer;
-        const at = inImage ? keepBlock(guest, host.allocate, sound + wave.pcm.byteOffset
-            - image.byteOffset, wave.pcm.length) : keepBytes(guest, host.allocate, wave.pcm);
-        if (at === 0)
+        const wave = keepWave(guest, { allocate: host.allocate, free: host.free },
+            sound, 8 + guest.u32(sound + 4));
+        if (!wave)
         {
             return 0;
         }
-        const length = wave.pcm.length;
-        stopSound();
-        if ((flags & SND_ASYNC) === 0)
+        const { at, length } = wave;
+        let track = null;
+        let kept = false;
+        try
         {
-            host.divergence?.('PlaySound', 'a synchronous call does not wait for the sound');
+            if (host.openOutput?.() === null)
+            {
+                return 0;
+            }
+            stopSound();
+            if ((flags & SND_ASYNC) === 0)
+            {
+                host.divergence?.('PlaySound', 'a synchronous call does not wait for the sound');
+            }
+            track = host.output?.()?.open(wave.format) ?? null;
+            if (track)
+            {
+                track.gain = gain();
+            }
+            playing = {
+                track,
+                at,
+                length,
+                frames: track ? playBytes(track, at, length) : 0,
+                loop: (flags & SND_LOOP) !== 0,
+            };
+            kept = true;
+            return 1;
         }
-        const track = host.output?.()?.open(wave.format) ?? null;
-        if (track)
+        finally
         {
-            track.gain = gain();
+            if (!kept)
+            {
+                host.free(at);
+                track?.close();
+            }
         }
-        playing = {
-            track,
-            at,
-            length,
-            frames: track ? track.write(guest.view(at, length)) : 0,
-            loop: (flags & SND_LOOP) !== 0,
-        };
-        return 1;
     };
 
     const table = {
@@ -1483,10 +1551,9 @@ export function createWinmmFunctions(host){
 
                 // The extension too, where the tag says there is one: read where it
                 // lies, the open done with it before the program runs again.
-                const header = guest.view(format,
+                const header = guestFields(guest, format,
                     guest.u16(format + WAVEFORMATEX.wFormatTag) === WAVE_FORMAT_EXTENSIBLE
                         ? 40 : WAVEFORMATEX.size);
-                const fields = bufferPort(header);
                 const judged = judgeWaveFormat(header, ((flags >>> 0) & WAVE_FORMAT_DIRECT) !== 0);
                 if (judged.result !== MMSYSERR_NOERROR)
                 {
@@ -1497,14 +1564,14 @@ export function createWinmmFunctions(host){
                     }
                     return judged.result;
                 }
-                let bytesPerSecond = fields.u32(WAVEFORMATEX.nAvgBytesPerSec);
+                let bytesPerSecond = header.getUint32(WAVEFORMATEX.nAvgBytesPerSec, true);
                 if (bytesPerSecond === 0)
                 {
                     // Derivable, and worth deriving: a zero rate would make the
                     // cursor stand still and every buffer queue for ever.
-                    bytesPerSecond = fields.u32(WAVEFORMATEX.nSamplesPerSec)
-                        * fields.u16(WAVEFORMATEX.nChannels)
-                        * Math.max(1, fields.u16(WAVEFORMATEX.wBitsPerSample) / 8);
+                    bytesPerSecond = header.getUint32(WAVEFORMATEX.nSamplesPerSec, true)
+                        * header.getUint16(WAVEFORMATEX.nChannels, true)
+                        * Math.max(1, header.getUint16(WAVEFORMATEX.wBitsPerSample, true) / 8);
                 }
                 if (bytesPerSecond === 0)
                 {
@@ -1538,12 +1605,12 @@ export function createWinmmFunctions(host){
                     queue: [],
                     playedBytes: 0,
                     position: 0,
-                    blockAlign: fields.u16(WAVEFORMATEX.nBlockAlign) || 1,
+                    blockAlign: header.getUint16(WAVEFORMATEX.nBlockAlign, true) || 1,
                     sinceMs: host.now(),
                     paused: false,
                     track: mixer?.open({
-                        sampleRate: fields.u32(WAVEFORMATEX.nSamplesPerSec),
-                        channels: fields.u16(WAVEFORMATEX.nChannels),
+                        sampleRate: header.getUint32(WAVEFORMATEX.nSamplesPerSec, true),
+                        channels: header.getUint16(WAVEFORMATEX.nChannels, true),
                         bitsPerSample: companded ? 16 : judged.bits,
                         ...judged.tag === WAVE_FORMAT_IEEE_FLOAT ? { float: true } : {},
                     }) ?? null,
@@ -1615,10 +1682,8 @@ export function createWinmmFunctions(host){
                 // the header comes back, long before the sound in it is heard.
                 if (device.track && length > 0)
                 {
-                    const bytes = guest.view(guest.ptr(at + WAVEHDR.lpData), length);
-                    device.track.write(device.companded ? new Uint8Array(Int16Array.from(bytes,
-                        byte=>expandG711(byte, device.companded === WAVE_FORMAT_ALAW)).buffer)
-                        : bytes);
+                    playBytes(device.track, guest.ptr(at + WAVEHDR.lpData), length,
+                        device.companded);
                 }
                 return MMSYSERR_NOERROR;
             })),
@@ -1940,7 +2005,7 @@ export function createWinmmFunctions(host){
             // the seam between two falls where the file's own end is.
             if (playing?.loop && playing.track && playing.track.pending() < playing.frames)
             {
-                playing.track.write(guest.view(playing.at, playing.length));
+                playBytes(playing.track, playing.at, playing.length);
             }
         },
 

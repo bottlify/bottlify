@@ -20,6 +20,8 @@
  * told is still the surface's decision, not ours.
  */
 
+import { writeRange } from '../../../system/port.js';
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { foldName } from '../../../system/text.js';
 
 /**
@@ -41,6 +43,97 @@ export const FETCHED_PIECE_BYTES = 8 << 20;
 
 /** How many times a read or write fetches blocks it fetched before and misses again before it fails (`fetchedAgain`). */
 export const MISS_FETCHES = 4;
+
+export const ERROR_DISK_FULL = 112;
+
+/** @param {unknown} error */
+export const diskFull = error=>/** @type {{code?: string}} */ (error)?.code === 'DISK_FULL';
+
+/**
+ * A synchronous volume write keeps its short count. Refusal by the page
+ * file commits no bytes. Other failures belong to the caller, including a
+ * bundle miss which may still be retried.
+ * @typedef {{write: (node: any, at: number, bytes: Uint8Array) => number}} Writer
+ * @param {Writer} files @param {any} node @param {number} at @param {Uint8Array} bytes
+ */
+export function writeAt(files, node, at, bytes){
+    try
+    {
+        return files.write(node, at, bytes);
+    }
+    catch (e){
+        if (!diskFull(e))
+        {
+            throw e;
+        }
+        return 0;
+    }
+}
+
+/**
+ * Write an entire output and give back the open node on every outcome.
+ * @param {Writer & {close: (node: any) => void}} files
+ * @param {any} node @param {Uint8Array} bytes @param {number} [at]
+ */
+export function writeAndClose(files, node, bytes, at = 0){
+    try
+    {
+        return writeAt(files, node, at, bytes) === bytes.length;
+    }
+    finally
+    {
+        files.close(node);
+    }
+}
+
+/**
+ * Keep the original through a refused growth. A short write is distinct
+ * from a refusal: a caller owning the name must discard a partial result,
+ * and a caller owning a handle needs the exact count.
+ * @param {Writer & {truncate: (node: any, size: number) => void}} files
+ * @param {any} node @param {Uint8Array} bytes @param {number} previous
+ */
+export function replaceContents(files, node, bytes, previous){
+    const written = writeAt(files, node, 0, bytes);
+    const complete = written === bytes.length
+        && (written >= previous || truncateTo(files, node, written));
+    return { written, complete };
+}
+
+/**
+ * Replace an existing file without truncating it before its space request
+ * succeeds. The volume rejects a refused growth before writing any bytes.
+ * @param {Writer & {truncate: (node: any, size: number) => void,
+ *     close: (node: any) => void}} files
+ * @param {any} node @param {Uint8Array} bytes @param {number} previous
+ */
+export function replaceAndClose(files, node, bytes, previous){
+    try
+    {
+        return replaceContents(files, node, bytes, previous).complete;
+    }
+    finally
+    {
+        files.close(node);
+    }
+}
+
+/** @param {{truncate: (node: any, size: number) => void}} files
+ * @param {any} node @param {number} size */
+export function truncateTo(files, node, size){
+    try
+    {
+        files.truncate(node, size);
+        return true;
+    }
+    catch (e){
+        if (!diskFull(e))
+        {
+            throw e;
+        }
+        return false;
+    }
+}
 const CHANGE_FILE_NAME = 0x001;
 const CHANGE_DIR_NAME = 0x002;
 const CHANGE_ATTRIBUTES = 0x004;
@@ -96,9 +189,55 @@ export const readIntoBy = read=>(node, offset, length, put)=>
  * to parse or keep is put.
  *
  * @typedef {{ heap: { allocate: (bytes: number) => number, free: (address: number) => void },
- *     guest: { view: (address: number, length: number) => Uint8Array,
- *         setBytes: (address: number, bytes: Uint8Array) => void } }} ProgramMemory
+ *     guest: Pick<import('../common/guest.js').Guest, 'contiguous' | 'setBytes' | 'run'>
+ * }} ProgramMemory
  */
+
+/** @typedef {{ bytes: Uint8Array, dispose: () => void }} FileRange */
+
+/**
+ * One owned contiguous placement for a codec that requires a byte array.
+ * A standalone port without a run can borrow a direct, live heap allocation.
+ * Never join disjoint guest pages into another image.
+ * @param {ProgramMemory} memory @param {number} size @returns {FileRange | null}
+ */
+export function fileRange({ guest, heap }, size){
+    if (guest.run)
+    {
+        const range = new ByteRange(guest.run);
+        try
+        {
+            range.reserve(size);
+            return range;
+        }
+        catch (e){
+            range.dispose();
+            if (roomDenied(e))
+            {
+                return null;
+            }
+            throw e;
+        }
+    }
+    const at = heap.allocate(Math.max(size, 1));
+    if (!at)
+    {
+        return null;
+    }
+    let bytes;
+    try
+    {
+        bytes = guest.contiguous(at, size);
+        return bytes && { bytes, dispose: ()=>heap.free(at) };
+    }
+    finally
+    {
+        if (!bytes)
+        {
+            heap.free(at);
+        }
+    }
+}
 
 /**
  * @typedef {{ readInto: (node: any, offset: number, length: number,
@@ -149,7 +288,7 @@ export function readInOrder(files, node, offset, length, take){
         {
             throw new Error(`readInOrder: ${at} handed before ${done}`);
         }
-        take(bytes.subarray(done - at));
+        take(done === at ? bytes : bytes.subarray(done - at));
         done = end;
     });
 }
@@ -158,7 +297,7 @@ export function readInOrder(files, node, offset, length, take){
  * A range of a volume's file handed whole to `use`, for a reader that parses
  * it at once and keeps nothing of it, as Windows parses a file it reads into
  * the process: where the volume holds it in one piece (a file of a mebibyte
- * or less), in place; else read into a block of the program's heap, freed
+ * or less), in place; else read directly into one Cellar placement, freed
  * once `use` is done. The bytes are valid only while `use` runs, and `use`
  * answers at once (`usedAtOnce`). Its answer, a promise of it where blocks
  * had to be fetched, or NO_ROOM.
@@ -170,25 +309,24 @@ export function readInOrder(files, node, offset, length, take){
  * @returns {T | typeof NO_ROOM | Promise<T | typeof NO_ROOM>}
  */
 export function withBytes(files, memory, node, offset, length, use){
-    const { heap, guest } = memory;
     /** @type {{ value: T } | null} */
     let used = null;
-    /** The heap block the pieces go into: 0 before the first, -1 for no room. */
-    let block = 0;
+    /** Undefined until a piece arrives, null if denied. @type {FileRange | null | undefined} */
+    let block;
     /** @param {Uint8Array} bytes @param {number} at */
     const put = (bytes, at)=>{
-        if (at === 0 && bytes.length === length && block === 0)
+        if (at === 0 && bytes.length === length && block === undefined)
         {
             used = { value: usedAtOnce(use, bytes) };
             return;
         }
-        if (block === 0)
+        if (block === undefined)
         {
-            block = heap.allocate(length) || -1;
+            block = fileRange(memory, length);
         }
-        if (block > 0)
+        if (block)
         {
-            guest.setBytes(block + at, bytes);
+            writeRange(block.bytes, at, bytes);
         }
     };
     /** @param {number} count @returns {T | typeof NO_ROOM} */
@@ -197,29 +335,22 @@ export function withBytes(files, memory, node, offset, length, use){
         {
             return used.value;
         }
-        if (block === -1)
+        if (block === null)
         {
             return NO_ROOM;
         }
-        if (block === 0)
-        {
-            return usedAtOnce(use, new Uint8Array(0));
-        }
         try
         {
-            return usedAtOnce(use, guest.view(block, count));
+            return usedAtOnce(use, block ? block.bytes.subarray(0, count) : new Uint8Array(0));
         }
         finally
         {
-            heap.free(block);
+            block?.dispose();
         }
     };
     /** @param {unknown} e @returns {never} */
     const failed = e=>{
-        if (block > 0)
-        {
-            heap.free(block);
-        }
+        block?.dispose();
         throw e;
     };
     let read;
@@ -237,7 +368,7 @@ export function withBytes(files, memory, node, offset, length, use){
  * The volume as a file read for parsing sees it: by name, opened, read.
  *
  * @typedef {ReadsInto & {
- *     stat: (path: string) => { isDirectory: boolean, size: number } | null,
+ *     stat: (path: string) => { exists?: boolean, isDirectory: boolean, size: number } | null,
  *     open: (path: string, mode: { read: boolean }) => any,
  *     close: (node: any) => void }} NamedFiles
  */
@@ -250,7 +381,8 @@ export function withBytes(files, memory, node, offset, length, use){
  */
 const openNamed = (files, path)=>{
     const entry = files.stat(path);
-    const node = entry && !entry.isDirectory ? files.open(path, { read: true }) : null;
+    const node = entry && entry.exists !== false && !entry.isDirectory
+        ? files.open(path, { read: true }) : null;
     return entry && node ? { node, size: entry.size } : null;
 };
 
@@ -343,7 +475,7 @@ export async function readIntoHeap(files, memory, path){
 }
 
 /**
- * A file named by `path` read whole into a block of the program's heap and
+ * A file named by `path` read whole into one contiguous placement and
  * handed to `use`, which may wait: the block is the file's until what `use`
  * answers settles, then freed, as a D3DX loader frees the file it read once
  * the texture is made. `use`'s answer, NO_ROOM, or null where there is no
@@ -355,18 +487,36 @@ export async function readIntoHeap(files, memory, path){
  * @returns {Promise<T | typeof NO_ROOM | null>}
  */
 export async function withHeldFile(files, memory, path, use){
-    const block = await readIntoHeap(files, memory, path);
-    if (block === null || block === NO_ROOM)
+    const file = openNamed(files, path);
+    if (!file)
     {
-        return block;
+        return null;
     }
+    const { node, size } = file;
+    let block;
     try
     {
-        return await use(memory.guest.view(block.at, block.size));
+        let count;
+        try
+        {
+            const range = fileRange(memory, size);
+            if (!range)
+            {
+                return NO_ROOM;
+            }
+            block = range;
+            count = await files.readInto(node, 0, size, (part, at)=>
+                writeRange(range.bytes, at, part));
+        }
+        finally
+        {
+            files.close(node);
+        }
+        return await use(block.bytes.subarray(0, count));
     }
     finally
     {
-        memory.heap.free(block.at);
+        block?.dispose();
     }
 }
 

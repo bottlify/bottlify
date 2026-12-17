@@ -11,7 +11,16 @@
  * memory, so what a program finds there is what VirtualQuery answers.
  */
 
+import { guestFields } from '../../../system/port.js';
+import { putPageRun } from './page-runs.js';
+
 const PAGE_SIZE = 4096;
+
+/** @typedef {{ from: number, to: number, protect: number }} ImageRun */
+/** @param {ImageRun} run */
+const protection = run=>run.protect;
+/** @param {number} from @param {number} to @param {number} protect */
+const makeRun = (from, to, protect)=>({ from, to, protect });
 
 const PAGE_NOACCESS = 0x01;
 const PAGE_READONLY = 0x02;
@@ -62,21 +71,19 @@ export function sectionProtection(characteristics){
  * the base to the end of its SizeOfImage; null where the bytes there are no
  * image's headers (a packer that wiped its own, a block not yet filled).
  *
- * @param {(address: number, length: number) => Uint8Array} read
+ * @param {import('../../../system/port.js').Port} guest
  * @param {number} base
- * @returns {{ size: number, runs: { from: number, to: number, protect: number }[] } | null}
+ * @returns {{ size: number, runs: ImageRun[] } | null}
  */
-export function imageLayout(read, base){
-    const dos = read(base, 64);
-    const dosView = new DataView(dos.buffer, dos.byteOffset, dos.byteLength);
-    if (dos.byteLength < 64 || dosView.getUint16(0, true) !== 0x5a4d)
+export function imageLayout(guest, base){
+    const dosView = guestFields(guest, base, 64);
+    if (dosView.getUint16(0, true) !== 0x5a4d)
     {
         return null;
     }
     const nt = base + dosView.getUint32(0x3c, true);
-    const header = read(nt, 24 + 0x40);
-    const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
-    if (header.byteLength < 24 + 0x40 || view.getUint32(0, true) !== 0x00004550)
+    const view = guestFields(guest, nt, 24 + 0x40);
+    if (view.getUint32(0, true) !== 0x00004550)
     {
         return null;
     }
@@ -86,16 +93,19 @@ export function imageLayout(read, base){
     const sizeOfImage = view.getUint32(24 + 56, true);
     const sizeOfHeaders = view.getUint32(24 + 60, true);
     const size = roundUp(sizeOfImage);
-    const table = read(nt + 24 + optionalSize, sections * SECTION_HEADER_SIZE);
-    const tableView = new DataView(table.buffer, table.byteOffset, table.byteLength);
-    if (table.byteLength < sections * SECTION_HEADER_SIZE || size === 0)
+    const tableView = guestFields(guest, nt + 24 + optionalSize, sections * SECTION_HEADER_SIZE);
+    if (size === 0)
     {
         return null;
     }
-    /** @type {number[]} */
-    const pages = new Array(size / PAGE_SIZE).fill(PAGE_NOACCESS);
-    const headerPages = Math.min(pages.length, roundUp(Math.max(sizeOfHeaders, 1)) / PAGE_SIZE);
-    pages.fill(PAGE_READONLY, 0, headerPages);
+    // Start with just the headers and the gap. A sparse image with a
+    // distant section needs no intervening page table.
+    const headers = Math.min(size, roundUp(Math.max(sizeOfHeaders, 1)));
+    const runs = [makeRun(0, headers, PAGE_READONLY)];
+    if (headers < size)
+    {
+        runs.push(makeRun(headers, size, PAGE_NOACCESS));
+    }
     for (let index = 0; index < sections; index++)
     {
         const at = index * SECTION_HEADER_SIZE;
@@ -104,23 +114,9 @@ export function imageLayout(read, base){
         const rawSize = tableView.getUint32(at + 16, true);
         const characteristics = tableView.getUint32(at + 36, true);
         const length = roundUp(virtualSize || rawSize);
-        const first = Math.floor(address / PAGE_SIZE);
-        const last = Math.min(pages.length, first + length / PAGE_SIZE);
-        pages.fill(sectionProtection(characteristics), first, last);
-    }
-    /** @type {{ from: number, to: number, protect: number }[]} */
-    const runs = [];
-    for (let page = 0; page < pages.length; page++)
-    {
-        const last = runs.at(-1);
-        if (last && last.protect === pages[page])
-        {
-            last.to += PAGE_SIZE;
-        }
-        else
-        {
-            runs.push({ from: page * PAGE_SIZE, to: (page + 1) * PAGE_SIZE, protect: pages[page] });
-        }
+        const first = address - address % PAGE_SIZE;
+        const last = Math.min(size, first + length);
+        putPageRun(runs, first, last, sectionProtection(characteristics), protection, makeRun);
     }
     return { size, runs };
 }

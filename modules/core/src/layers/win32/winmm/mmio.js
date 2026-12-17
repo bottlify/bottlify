@@ -38,6 +38,7 @@
  * that is not where the bytes are.
  */
 
+import { verifyGuestRange } from '../../../system/port.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { bufferPort } from '../../../system/port.js';
 import { utf16z } from '../common/utf16.js';
@@ -186,10 +187,10 @@ const MAX_PATH = 260;
 /**
  * What a write takes: bytes made here, or the program's or mmio's own where
  * they lie in guest memory. `place` puts `count` of them from `from` on at
- * `at` in guest memory; `view` hands them all, read at once and never kept.
+ * `at` in guest memory. A volume consumes borrowed pieces synchronously.
  *
  * @typedef {{ length: number, place: (at: number, from: number, count: number) => void,
- *     view: () => Uint8Array }} Written
+ *     write: (node: any, at: number) => number }} Written
  */
 
 /**
@@ -567,7 +568,7 @@ export function createMmioFunctions(host){
     /** Bytes made here, a header or a size. @param {Uint8Array} bytes @returns {Written} */
     const madeBytes = bytes=>({ length: bytes.length,
         place: (at, from, count)=>guest.setBytes(at, bytes.subarray(from, from + count)),
-        view: ()=>bytes });
+        write: (node, at)=>host.files.write(node, at, bytes) });
     /**
      * Bytes in guest memory - the program's buffer or mmio's own - moved within it.
      *
@@ -575,7 +576,17 @@ export function createMmioFunctions(host){
      */
     const guestBytes = (address, length)=>({ length,
         place: (at, from, count)=>guest.copy(at, address + from, count),
-        view: ()=>guest.view(address, length) });
+        write: (node, at)=>{
+            verifyGuestRange(guest, address, length);
+            return guest.foldBytes(address, length, (done, offset, part)=>{
+                if (done !== offset)
+                {
+                    return done;
+                }
+                const wrote = host.files.write(node, at + offset, part);
+                return wrote < 0 && !done ? wrote : done + Math.max(0, wrote);
+            }, 0);
+        } });
 
     /**
      * Writes where the program stands and moves it on, answering how many
@@ -1032,7 +1043,7 @@ export function createMmioFunctions(host){
         {
             file.store = memory ? null : {
                 read: (at, length)=>host.files.read(node, at, length),
-                write: (at, bytes)=>host.files.write(node, at, bytes.view()),
+                write: (at, bytes)=>bytes.write(node, at),
                 size: ()=>host.files.stat(file.path)?.size ?? 0,
                 release: ()=>{},
             };

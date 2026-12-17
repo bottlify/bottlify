@@ -229,9 +229,8 @@ test('assignment, appending and comparison read their text before they grow', ()
         } },
         '??3@YAXPAX@Z': { handler: ()=>0 },
     };
-    const table = createMsvcp80Functions(crt, {
-        guest: guestWindow(memory),
-    });
+    const guest = guestWindow(memory);
+    const table = createMsvcp80Functions(crt, { guest });
     const STRING = '?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@';
     const put = (/** @type {number} */ at, /** @type {string} */ text)=>
         memory.set([...text].map(c=>c.charCodeAt(0)).concat(0), at);
@@ -262,6 +261,14 @@ test('assignment, appending and comparison read their text before they grow', ()
     assert.equal(differ.handler([0x100, 0x200]), 1);
     put(0x500, 'twelve charstwelve chars');
     assert.equal(equals.handler([0x100, 0x500]), 1);
+    put(0x1000, 'a'.repeat(4097));
+    table[`??0${STRING}QAE@PBD@Z`].handler([0x300, 0x1000]);
+    table[`??0${STRING}QAE@PBD@Z`].handler([0x340, 0x1000]);
+    guest.snapshot = ()=>assert.fail('comparison copied a string');
+    assert.equal(differ.handler([0x300, 0x340]), 0);
+    assert.equal(equals.handler([0x300, 0x1000]), 1);
+    memory[0x2000] = 98;
+    assert.equal(equals.handler([0x300, 0x1000]), 0);
 });
 
 test('a 64-bit process\'s string: forty bytes, the text after the iterator list, the length'

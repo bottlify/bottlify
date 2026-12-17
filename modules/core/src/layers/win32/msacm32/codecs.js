@@ -44,38 +44,62 @@ export const imaSamplesPerBlock = (blockAlign, channels)=>
 export const msSamplesPerBlock = (blockAlign, channels)=>
     ((blockAlign - 7 * channels) * 2) / channels + 2;
 
+/** @typedef {Uint8Array | import('../../../system/port.js').GuestFields} Block */
+
+/** @param {Block} block */
+const fields = block=>block instanceof Uint8Array
+    ? new DataView(block.buffer, block.byteOffset, block.byteLength) : block;
+
+/**
+ * Two words of state per channel for IMA and five for MS. The header of
+ * every block sets them all, so the stream reuses one working set.
+ * @param {number} channels @param {boolean} [ima]
+ */
+export function adpcmState(channels, ima = false){
+    const words = new Int32Array(channels * (ima ? 2 : 5));
+    return {
+        first: words.subarray(0, channels),
+        second: words.subarray(channels, 2 * channels),
+        delta: words.subarray(2 * channels, 3 * channels),
+        coef1: words.subarray(3 * channels, 4 * channels),
+        coef2: words.subarray(4 * channels),
+    };
+}
+
 /**
  * Decodes one IMA ADPCM block. Each channel opens with its first sample and
  * step index; after that the channels take turns, four bytes -- eight codes,
  * low nibble first -- at a time.
  *
- * @param {Uint8Array} block  `blockAlign` bytes
+ * @param {Block} block  `blockAlign` bytes
  * @param {number} channels
  * @param {number} samplesPerBlock  per channel
  * @param {(index: number, sample: number) => void} put  takes each of the
  *     `samplesPerBlock * channels` samples, interleaved, where it goes
+ * @param {ReturnType<typeof adpcmState>} [state]
  */
-export function decodeImaBlock(block, channels, samplesPerBlock, put){
-    const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
-    const predictor = new Int32Array(channels);
-    const index = new Int32Array(channels);
+export function decodeImaBlock(block, channels, samplesPerBlock, put,
+    state = adpcmState(channels, true))
+{
+    const view = fields(block);
+    const { first: predictor, second: index } = state;
     for (let channel = 0; channel < channels; channel++)
     {
         predictor[channel] = view.getInt16(channel * 4, true);
-        index[channel] = Math.min(88, Math.max(0, block[channel * 4 + 2]));
+        index[channel] = Math.min(88, Math.max(0, view.getUint8(channel * 4 + 2)));
         put(channel, predictor[channel]);
     }
     let at = 4 * channels;
     let sample = 1;
-    while (sample < samplesPerBlock && at < block.length)
+    while (sample < samplesPerBlock && at < block.byteLength)
     {
         for (let channel = 0; channel < channels; channel++)
         {
-            for (let byte = 0; byte < 4 && at < block.length; byte++, at++)
+            for (let byte = 0; byte < 4 && at < block.byteLength; byte++, at++)
             {
                 for (let half = 0; half < 2; half++)
                 {
-                    const code = half === 0 ? block[at] & 0x0f : block[at] >>> 4;
+                    const code = half === 0 ? view.getUint8(at) & 0x0f : view.getUint8(at) >>> 4;
                     const step = IMA_STEPS[index[channel]];
                     let difference = step >> 3;
                     if (code & 1)
@@ -112,22 +136,22 @@ export function decodeImaBlock(block, channels, samplesPerBlock, put){
  * which is the block's first output; after that the codes come high nibble
  * first, the channels alternating code by code.
  *
- * @param {Uint8Array} block
+ * @param {Block} block
  * @param {number} channels
  * @param {number} samplesPerBlock  per channel
  * @param {readonly (readonly number[])[]} coefficients
  * @param {(index: number, sample: number) => void} put  as for `decodeImaBlock`
+ * @param {ReturnType<typeof adpcmState>} [state]
  */
-export function decodeMsBlock(block, channels, samplesPerBlock, coefficients, put){
-    const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
-    const first = new Int32Array(channels);
-    const second = new Int32Array(channels);
-    const delta = new Int32Array(channels);
-    const coef1 = new Int32Array(channels);
-    const coef2 = new Int32Array(channels);
+export function decodeMsBlock(block, channels, samplesPerBlock, coefficients, put,
+    state = adpcmState(channels))
+{
+    const view = fields(block);
+    const { first, second, delta, coef1, coef2 } = state;
     for (let channel = 0; channel < channels; channel++)
     {
-        const pair = coefficients[Math.min(block[channel], coefficients.length - 1)] ?? [0, 0];
+        const pair = coefficients[Math.min(view.getUint8(channel), coefficients.length - 1)]
+            ?? [0, 0];
         coef1[channel] = pair[0];
         coef2[channel] = pair[1];
         delta[channel] = view.getInt16(channels + channel * 2, true);
@@ -139,12 +163,12 @@ export function decodeMsBlock(block, channels, samplesPerBlock, coefficients, pu
     let at = channels * 7;
     let written = 2 * channels;
     const total = samplesPerBlock * channels;
-    while (written < total && at < block.length)
+    while (written < total && at < block.byteLength)
     {
         for (let half = 0; half < 2 && written < total; half++)
         {
             const channel = written % channels;
-            const code = half === 0 ? block[at] >>> 4 : block[at] & 0x0f;
+            const code = half === 0 ? view.getUint8(at) >>> 4 : view.getUint8(at) & 0x0f;
             const signed = code >= 8 ? code - 16 : code;
             const predicted =
                 (first[channel] * coef1[channel] + second[channel] * coef2[channel]) >> 8;

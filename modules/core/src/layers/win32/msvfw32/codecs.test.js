@@ -4,9 +4,15 @@
  * See LICENSE for details
  */
 
+import { testRun } from '../../../system/byte-run.fixture.js';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeRle, encodeRle8 } from './rle.js';
+import { splitGuestOver, testAtWidths } from '../common/guest.fixture.js';
+import { ICDECOMPRESS, ICDECOMPRESSEX } from './structs.js';
+import { fourcc, SYSTEM_CODECS, ICM_DECOMPRESS, ICM_DECOMPRESS_GET_FORMAT,
+    ICM_DECOMPRESS_GET_PALETTE } from './codecs.js';
+import { createRle8Encoder, decodeRle, encodeRle8 } from './rle.js';
 import { decodeVideo1 } from './video1.js';
 import { decodeCinepak, newCinepakState } from './cinepak.js';
 
@@ -69,7 +75,9 @@ test('Cinepak: a key frame of V1 and V4 blocks from full colour codebooks', ()=>
         0, 0, 0, 0, 0, 4, 0, 8];
     const frame = [0, 0, 0, 0, 0, 8, 0, 4, 0, 1, ...stripHeader, ...strip];
     const rgb = new Uint8Array(8 * 4 * 3);
-    decodeCinepak(Uint8Array.from(frame), 8, 4, rgb, newCinepakState());
+    const state = newCinepakState(testRun);
+    decodeCinepak(Uint8Array.from(frame), 8, 4, rgb, state);
+    state.clear();
     const at = (/** @type {number} */ x, /** @type {number} */ y)=>[...rgb.subarray((y * 8 +
         x) * 3, (y * 8 + x) * 3 + 3)];
     // V4 block: each quarter the four lumas of entry 0, as grey.
@@ -79,4 +87,208 @@ test('Cinepak: a key frame of V1 and V4 blocks from full colour codebooks', ()=>
     // V1 block: R = Y + 2V, G = Y - U/2 - V, B = Y + 2U - every pixel the same.
     assert.deepEqual(at(4, 0), [94, 102, 104]);
     assert.deepEqual(at(7, 3), [94, 102, 104]);
+});
+
+/** @param {4 | 8} width */
+function codecMachine(width, size = 0x29000){
+    const ram = new Uint8Array(size);
+    const from = 0xfd4;
+    const to = 0x2000;
+    const call = 0x3000;
+    const input = 0x3fff;
+    const output = 0x5fff;
+    const guest = splitGuestOver(ram, width, [0x1000, 0x4000, 0x400a, 0x6000]);
+    guest.view = ()=>assert.fail('staged compressed bytes or palette');
+    const snapshot = guest.snapshot;
+    guest.snapshot = ()=>assert.fail('copied compressed bytes or palette');
+    const D = ICDECOMPRESS.at(width);
+    guest.setPtr(call + D.lpbiInput, from);
+    guest.setPtr(call + D.lpInput, input);
+    guest.setPtr(call + D.lpbiOutput, to);
+    guest.setPtr(call + D.lpOutput, output);
+    /** @param {string} name */
+    const open = name=>{
+        const codec = SYSTEM_CODECS.find(one=>one.handler === fourcc(name));
+        assert.ok(codec);
+        return codec.open(guest);
+    };
+    return { ram, guest, from, to, call, input, output, open, snapshot };
+}
+
+testAtWidths('split palette and frame decode straight into multi-chunk RGB rows', width=>{
+    const { guest, from, to, call, input, output, open } = codecMachine(width);
+    const send = open('mrle');
+    const pixels = 32769;
+    guest.set32s(from, [40, pixels, 1, 0x80001, 1, 260, 0, 0, 2, 0, 0, 0x7f112233]);
+    assert.equal(send(ICM_DECOMPRESS_GET_FORMAT, from, 0), 48);
+    assert.equal(send(ICM_DECOMPRESS_GET_FORMAT, from, to), 0);
+    assert.equal(guest.u32(to + 44), 0x7f112233);
+    guest.set32(to + 44, 0);
+    assert.equal(send(ICM_DECOMPRESS_GET_PALETTE, from, to), 0);
+    assert.equal(guest.u32(to + 44), 0x7f112233);
+    for (let at = 0; at < 258; at += 2)
+    {
+        guest.set16(input + at, 0x100 | (at === 256 ? 129 : 255));
+    }
+    guest.set16(input + 258, 0x100);
+    guest.setBytes = ()=>assert.fail('staged palette expansion');
+    for (const size of [3, 4])
+    {
+        guest.set32s(to, [40, pixels, 1, (size * 8 << 16) | 1, 0]);
+        guest.fill(output, 0xee, pixels * size + 1);
+        assert.equal(send(ICM_DECOMPRESS, call, 0), 0);
+        for (const x of [0, 16384, 21845, 32768])
+        {
+            assert.equal(guest.u32(output + x * size) & 0xffffff, 0x112233);
+            if (size === 4)
+            {
+                assert.equal(guest.u8(output + x * size + 3), 0);
+            }
+        }
+        assert.equal(guest.u8(output + pixels * size), 0xee);
+    }
+});
+
+testAtWidths('an output over its own palette preserves only the table in run memory', width=>{
+    const { guest, from, to, call, input, open, snapshot } = codecMachine(width);
+    const send = open('mrle');
+    guest.set32s(from, [40, 4, 1, 0x80001, 1, 4, 0, 0, 2, 0, 0, 0x7f112233]);
+    guest.set32s(to, [40, 4, 1, 0x200001, 0]);
+    guest.set32(input, 0x01000104);
+    guest.setPtr(call + ICDECOMPRESS.at(width).lpOutput, from + 44);
+    let saves = 0;
+    guest.snapshot = (at, length, into)=>{
+        assert.equal(at, from + 40);
+        assert.equal(length, 8);
+        assert.equal(into?.buffer, guest.run?.memory.buffer);
+        saves++;
+        return snapshot(at, length, into);
+    };
+    assert.equal(send(ICM_DECOMPRESS, call, 0), 0);
+    assert.equal(saves, 1);
+    for (let x = 0; x < 4; x++)
+    {
+        assert.equal(guest.u32(from + 44 + x * 4), 0x112233);
+    }
+});
+
+testAtWidths('4-bit DIB output preserves neighbours on both edges of an Ex rectangle', width=>{
+    const { guest, from, to, call, input, output, open } = codecMachine(width);
+    const send = open('mrle');
+    guest.set32s(from, [40, 4, 1, 0x40001, 2, 4]);
+    guest.set32s(to, [40, 4, 1, 0x40001, 0]);
+    guest.set32(input, 0x01001204);
+    guest.fill(output, 0xee, 12);
+    assert.equal(send(ICM_DECOMPRESS, call, 0), 0);
+    assert.equal(guest.u32(output), 0x1212);
+    guest.set32s(to, [40, 8, 3, 0x40001, 0]);
+    guest.set32s(call + ICDECOMPRESSEX.at(width).xDst, [1, 0, 4, 1, 0, 0, 4, 1]);
+    assert.equal(send(0x403e, call, 0), 0);
+    assert.equal(guest.u32(output + 4), 0xeeeeeeee);
+    assert.equal(guest.u32(output + 8), 0xee2e21e1);
+});
+
+testAtWidths('split Video 1 and Cinepak read their frame without staging it', width=>{
+    const { guest, from, to, call, input, output, open } = codecMachine(width);
+    guest.set32s(from, [40, 4, 4, 0x100001, fourcc('MSVC'), 2]);
+    guest.set32s(to, [40, 4, 4, 0x200001, 0]);
+    guest.set16(input, 0xfc00);
+    assert.equal(open('msvc')(ICM_DECOMPRESS, call, 0), 0);
+    assert.equal(guest.u32(output), 0xff0000);
+    const stream = Uint8Array.of(0, 0, 0, 35, 0, 4, 0, 4, 0, 1,
+        0x10, 0, 0, 25, 0, 0, 0, 0, 0, 4, 0, 4,
+        0x26, 0, 0, 8, 7, 7, 7, 7, 0x32, 0, 0, 5, 0);
+    guest.set32s(from, [40, 4, 4, 0x180001, fourcc('cvid'), stream.length]);
+    guest.setBytes(input, stream);
+    assert.equal(open('cvid')(ICM_DECOMPRESS, call, 0), 0);
+    assert.equal(guest.u32(output), 0x070707);
+});
+
+testAtWidths('split RLE literals, pairs and delta rows go straight to the output', width=>{
+    const { guest, ram, input, output } = codecMachine(width);
+    const previous = 0x8ffb;
+    const encoder = createRle8Encoder(guest);
+    const row = Uint8Array.from({ length: 528 }, (_, i)=>i & 255);
+    guest.setBytes(input, row);
+    guest.setBytes(previous, row);
+    guest.set8(input + 7, 0xff);
+    guest.set8(input + 8, 0xff);
+    const { key, length } = encoder.write(input, output, previous, 263, 2, 264, false);
+    assert.equal(key, false);
+    const expected = encodeRle8(ram.subarray(input, input + 528), 263, 2, 264, row);
+    assert.deepEqual(ram.subarray(output, output + length), expected);
+    const delta = decodeRle(expected, 263, 2, 8);
+    assert.deepEqual(delta.subarray(0, 263), ram.subarray(input, input + 263));
+    assert.ok(delta.subarray(263).every(value=>value === 0));
+});
+
+testAtWidths('a bad input range cannot replace the last valid delta frame', width=>{
+    const { guest, from, to, call, input, output, open, ram } = codecMachine(width);
+    const send = open('msvc');
+    const format = (/** @type {number} */ columns, /** @type {number} */ size)=>{
+        guest.set32s(from, [40, columns, 4, 0x100001, fourcc('MSVC'), size]);
+        guest.set32s(to, [40, columns, 4, 0x200001, 0]);
+    };
+    format(4, 2);
+    guest.set16(input, 0xfc00);
+    assert.equal(send(ICM_DECOMPRESS, call, 0), 0);
+    assert.equal(guest.u32(output), 0xff0000);
+    format(8, ram.length - input + 1);
+    assert.throws(()=>send(ICM_DECOMPRESS, call, 0), { code: 'GUEST_ACCESS' });
+    format(4, 2);
+    guest.set16(input, 0x8401);
+    guest.fill(output, 0, 64);
+    assert.equal(send(ICM_DECOMPRESS, call, 0), 0);
+    assert.equal(guest.u32(output), 0xff0000);
+});
+
+test('both small and page-backed Video 1 frame placements are aligned for RGB555', async()=>{
+    const run = await trackedRun();
+    const guard = run.place(3);
+    const { guest, from, to, call, input, output, open } = codecMachine(4, 0x90000);
+    const place = run.place;
+    const sizes = /** @type {number[]} */ ([]);
+    run.place = size=>{
+        const at = place(size);
+        assert.equal(at % Uint16Array.BYTES_PER_ELEMENT, 0);
+        sizes.push(size);
+        return at;
+    };
+    guest.run = run;
+    const send = open('msvc');
+    for (const [width, height] of [[4, 4], [1024, 256]])
+    {
+        guest.set32s(from, [40, width, height, 0x100001, fourcc('MSVC'), 2]);
+        guest.set32s(to, [40, width, height, 0x100001, 0]);
+        guest.set16(input, 0xfc00);
+        assert.equal(send(ICM_DECOMPRESS, call, 0), 0);
+        assert.equal(guest.u16(output), 0x7c00);
+    }
+    assert.deepEqual(sizes, [32, 524288]);
+    assert.equal(send(0x400e, 0, 0), 0);
+    run.give(guard);
+    run.close();
+});
+
+test('split RLE pairs share one validated source across interleaved writes', ()=>{
+    const { guest, input, output } = codecMachine(4);
+    const encoder = createRle8Encoder(guest);
+    const span = 2048;
+    for (let i = 0; i < span; i++)
+    {
+        guest.set8(input + i, i >> 1);
+    }
+    let windows = 0;
+    const borrow = guest.contiguous;
+    guest.contiguous = (at, length)=>{
+        windows++;
+        return borrow(at, length);
+    };
+    const { length } = encoder.write(input, output, 0x8000, span, 1, span, true);
+    assert.equal(length, span + 4);
+    assert.equal(windows, 0, 'no field view for each pair');
+    for (let i = 0; i < span; i += 2)
+    {
+        assert.equal(guest.u16(output + i), 2 | ((i >> 1) & 255) << 8);
+    }
 });

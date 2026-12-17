@@ -48,8 +48,22 @@ export const TAKEN = Symbol('taken');
  *        [options.handles]  this process's handles, which a name relative to a
  *        directory handle is read against; absent, no handle names a directory
  */
-export function createNamedObjects({ table = new Map(), handles } = {}){
-    bootNamespace(table);
+export function createNamedObjects({ table: shared, handles } = {}){
+    let backing = shared;
+    if (shared)
+    {
+        bootNamespace(shared);
+    }
+    // A worker can use only simple remote names. It needs no local
+    // directories or symbolic links until it actually walks a path.
+    const names = ()=>{
+        if (!backing)
+        {
+            backing = new Map();
+            bootNamespace(backing);
+        }
+        return backing;
+    };
     /**
      * What the table keeps under a key; in any case, the most recently made
      * of the keys that differ only in case.
@@ -57,22 +71,54 @@ export function createNamedObjects({ table = new Map(), handles } = {}){
      * @param {string} key @param {boolean} insensitive
      */
     const at = (key, insensitive)=>{
+        const table = names();
         const held = table.get(key);
         if (held || !insensitive)
         {
-            return held ? { key, kind: held.kind, object: held.object } : null;
+            return held ?? null;
         }
         const folded = foldName(key);
-        /** @type {{ key: string, kind: string, object: any } | null} */
+        /** @type {string | null} */
         let found = null;
-        for (const [one, entry] of table)
+        for (const one of table.keys())
         {
             if (foldName(one) === folded)
             {
-                found = { key: one, kind: entry.kind, object: entry.object };
+                found = one;
             }
         }
-        return found;
+        const entry = found === null ? null : table.get(found);
+        return found !== null && entry ? { key: found, kind: entry.kind, object: entry.object }
+            : null;
+    };
+    // Look up by identity in insertion order, including objects registered
+    // under an alias. Iterating keys avoids a new pair for every skipped name.
+    /** @param {any} object @param {number} [by] @returns {string | null} */
+    const findName = (object, by = 0)=>{
+        const table = backing;
+        if (!table)
+        {
+            return null;
+        }
+        for (const name of table.keys())
+        {
+            const held = table.get(name);
+            if (!held || held.object !== object)
+            {
+                continue;
+            }
+            if (by)
+            {
+                held.refs += by;
+                count(name, by);
+                if (held.refs <= 0)
+                {
+                    table.delete(name);
+                }
+            }
+            return name;
+        }
+        return null;
     };
     const namespace = createObjectNamespace({
         at,
@@ -87,19 +133,23 @@ export function createNamedObjects({ table = new Map(), handles } = {}){
      * them one by one. A name it opened and an ended process kept would keep
      * that process's object - and through it the process - for the run.
      *
-     * @type {Map<string, number>}
+     * @type {Map<string, number> | undefined}
      */
-    const mine = new Map();
+    let mine;
     /** @param {string} name @param {number} by */
     const count = (name, by)=>{
-        const now = (mine.get(name) ?? 0) + by;
+        if (!shared)
+        {
+            return;
+        }
+        const now = (mine?.get(name) ?? 0) + by;
         if (now > 0)
         {
-            mine.set(name, now);
+            (mine ??= new Map()).set(name, now);
         }
         else
         {
-            mine.delete(name);
+            mine?.delete(name);
         }
     };
     /**
@@ -119,6 +169,7 @@ export function createNamedObjects({ table = new Map(), handles } = {}){
         return typeof key === 'string' ? key : name;
     };
     return {
+        runOwned: false,
         win32Key,
 
         /**
@@ -140,7 +191,7 @@ export function createNamedObjects({ table = new Map(), handles } = {}){
             {
                 return STATUS_OBJECT_TYPE_MISMATCH;
             }
-            return place.held ? at(place.key, true)?.key ?? place.key : place.key;
+            return place.held?.key ?? place.key;
         },
 
         /**
@@ -148,20 +199,33 @@ export function createNamedObjects({ table = new Map(), handles } = {}){
          * its kind (NtQueryDirectoryObject).
          *
          * @param {string} directory  the directory's path
-         * @returns {{ name: string, kind: string }[]}
+         * @param {ReadonlyMap<string, string>} types  Count only visible kinds.
+         * @param {number} start
+         * @param {(name: string, type: string) => boolean} each  False ends this page.
          */
-        list(directory){
-            /** @type {{ name: string, kind: string }[]} */
-            const found = [];
-            for (const [key, held] of table)
+        visit(directory, types, start, each){
+            for (const [key, held] of names())
             {
-                const name = nameIn(directory, key);
-                if (name !== null)
+                const type = types.get(held.kind);
+                if (!type)
                 {
-                    found.push({ name, kind: held.kind });
+                    continue;
+                }
+                const name = nameIn(directory, key);
+                if (name === null)
+                {
+                    continue;
+                }
+                if (start > 0)
+                {
+                    start--;
+                    continue;
+                }
+                if (!each(name, type))
+                {
+                    break;
                 }
             }
-            return found;
         },
 
         /**
@@ -177,15 +241,16 @@ export function createNamedObjects({ table = new Map(), handles } = {}){
          * it, or null if the name is free.
          *
          * @param {string | null} name @param {string} kind
+         * @param {boolean} [probe]  only whether the name and kind match
          */
-        existing(name, kind){
+        existing(name, kind, probe = false){
             const key = win32Key(name);
             if (key === null)
             {
                 return null;
             }
-            const held = table.get(key);
-            return !held ? null : held.kind === kind ? held.object : TAKEN;
+            const held = names().get(key);
+            return !held ? null : held.kind !== kind ? TAKEN : probe ? true : held.object;
         },
 
         /**
@@ -202,6 +267,7 @@ export function createNamedObjects({ table = new Map(), handles } = {}){
             const key = win32Key(name);
             if (key !== null)
             {
+                const table = names();
                 const held = table.get(key);
                 if (reused && held)
                 {
@@ -224,16 +290,7 @@ export function createNamedObjects({ table = new Map(), handles } = {}){
          * @param {any} object
          * @returns {string | null}
          */
-        nameOf(object){
-            for (const [name, held] of table)
-            {
-                if (held.object === object)
-                {
-                    return name;
-                }
-            }
-            return null;
-        },
+        nameOf: object=>findName(object),
 
         /**
          * An Open* call found the name and is about to hand back a handle onto
@@ -244,15 +301,7 @@ export function createNamedObjects({ table = new Map(), handles } = {}){
          * @param {any} object
          */
         reference(object){
-            for (const [name, held] of table)
-            {
-                if (held.object === object)
-                {
-                    held.refs++;
-                    count(name, 1);
-                    return;
-                }
-            }
+            findName(object, 1);
         },
 
         /**
@@ -264,19 +313,7 @@ export function createNamedObjects({ table = new Map(), handles } = {}){
          * @param {any} object
          */
         forget(object){
-            for (const [name, held] of table)
-            {
-                if (held.object === object)
-                {
-                    held.refs--;
-                    count(name, -1);
-                    if (held.refs <= 0)
-                    {
-                        table.delete(name);
-                    }
-                    return;
-                }
-            }
+            findName(object, -1);
         },
 
         /**
@@ -289,22 +326,30 @@ export function createNamedObjects({ table = new Map(), handles } = {}){
          * @param {(object: any) => void} [forsake]
          */
         ended(forsake){
-            for (const [name, held] of mine)
+            if (!shared)
             {
-                const entry = table.get(name);
-                if (entry)
+                backing = undefined;
+                return;
+            }
+            if (mine)
+            {
+                for (const [name, held] of mine)
                 {
-                    entry.refs -= Math.min(held, entry.refs);
-                    if (entry.refs <= 0)
+                    const entry = shared.get(name);
+                    if (entry)
                     {
-                        table.delete(name);
+                        entry.refs -= Math.min(held, entry.refs);
+                        if (entry.refs <= 0)
+                        {
+                            shared.delete(name);
+                        }
                     }
                 }
+                mine = undefined;
             }
-            mine.clear();
             if (forsake)
             {
-                for (const entry of table.values())
+                for (const entry of shared.values())
                 {
                     // A directory or a link has no waiters and no owner.
                     if (entry.kind !== DIRECTORY && entry.kind !== SYMBOLIC_LINK)
@@ -331,61 +376,67 @@ export function createNamedObjects({ table = new Map(), handles } = {}){
  * @param {any} [options.handles]  this process's handles (`createNamedObjects`)
  */
 export function createRemoteNamedObjects({ objects, kernel, handles }){
-    /** One stand-in per object, so two handles onto it are one object here. @type {Map<number, any>} */
-    const standIns = new Map();
+    /** @type {Map<number, { object: any, name: string | null, refs: number }> | undefined} */
+    let standIns;
     // A file mapping or a waitable timer is not carried across the link yet:
     // its name is this process's own, as every name was before.
     const own = createNamedObjects({ handles });
     /** @param {string} kind */
     const across = kind=>kind === 'event' || kind === 'semaphore' || kind === 'mutex';
-    /** The references this process holds there, by number, for its end to close. @type {Map<number, number>} */
-    const mine = new Map();
-    /** @param {number} id @param {number} by */
-    const count = (id, by)=>{
-        const now = (mine.get(id) ?? 0) + by;
-        if (now > 0)
+    /** @param {any} object @param {string | null} [name] */
+    const retain = (object, name)=>{
+        const id = object.remote;
+        const row = standIns?.get(id);
+        if (row)
         {
-            mine.set(id, now);
+            row.refs++;
         }
         else
         {
-            mine.delete(id);
+            // A duplicate from another process can be the first reference here.
+            (standIns ??= new Map()).set(id, {
+                object, name: name ?? own.win32Key(object.name ?? null), refs: 1,
+            });
         }
     };
-    /** The name each object there was reached by, by number. @type {Map<number, string>} */
-    const names = new Map();
     /** @param {string} kind @param {number} id @param {string} name */
     const standInFor = (kind, id, name)=>{
-        names.set(id, name);
-        let made = standIns.get(id);
-        if (!made)
+        const row = standIns?.get(id);
+        if (row)
         {
-            made = kind === 'event' ? kernel.createEvent({ name })
-                : kind === 'semaphore' ? kernel.createSemaphore({ initial: 0, maximum: 1, name })
-                    : kernel.createMutex({ name });
-            made.remote = id;
-            standIns.set(id, made);
+            return row.object;
         }
+        const made = kind === 'event' ? kernel.createEvent({ name, runOwned: true })
+            : kind === 'semaphore'
+                ? kernel.createSemaphore({ initial: 0, maximum: 1, name, runOwned: true })
+                : kernel.createMutex({ name, runOwned: true });
+        made.remote = id;
+        (standIns ??= new Map()).set(id, { object: made, name, refs: 0 });
         return made;
     };
     return {
+        runOwned: true,
         win32Key: own.win32Key,
         keyOf: own.keyOf,
         place: own.place,
-        list: own.list,
-        /** @param {string | null} name @param {string} kind */
-        existing(name, kind){
+        visit: own.visit,
+        /** @param {string | null} name @param {string} kind @param {boolean} [probe] */
+        existing(name, kind, probe = false){
             if (!across(kind))
             {
-                return own.existing(name, kind);
+                return own.existing(name, kind, probe);
             }
             const key = own.win32Key(name);
             if (key === null)
             {
                 return null;
             }
-            const found = objects.peek(kind, key);
-            return found === null ? null : found.taken ? TAKEN : standInFor(kind, found.id, key);
+            const found = probe ? objects.peek(kind, key, true) : objects.peek(kind, key);
+            if (found === null || found.taken)
+            {
+                return found === null ? null : TAKEN;
+            }
+            return probe ? true : standInFor(kind, found.id, key);
         },
 
         /**
@@ -408,7 +459,7 @@ export function createRemoteNamedObjects({ objects, kernel, handles }){
                 if (reused)
                 {
                     objects.reference(made.remote);
-                    count(made.remote, 1);
+                    retain(made, key);
                 }
                 else
                 {
@@ -418,10 +469,19 @@ export function createRemoteNamedObjects({ objects, kernel, handles }){
                         owner: made.owner ? made.owner.id : null,
                     });
                     made.remote = answer.id;
-                    standIns.set(answer.id, made);
-                    names.set(answer.id, key);
-                    count(answer.id, 1);
+                    retain(made, key);
                     reused = answer.reused === true;
+                    // Only the run owns the state now. Keeping the creator
+                    // here would keep its scheduler alive after a duplicate.
+                    if (kind === 'mutex' && made.owner)
+                    {
+                        if (!reused)
+                        {
+                            made.owner.usedRemoteMutex = true;
+                        }
+                        made.owner = null;
+                        made.recursion = 0;
+                    }
                 }
             }
             setLastError(reused ? ERROR_ALREADY_EXISTS : ERROR_SUCCESS);
@@ -429,7 +489,7 @@ export function createRemoteNamedObjects({ objects, kernel, handles }){
 
         /** @param {any} object @returns {string | null} */
         nameOf(object){
-            return object.remote ? names.get(object.remote) ?? null : own.nameOf(object);
+            return object.remote ? standIns?.get(object.remote)?.name ?? null : own.nameOf(object);
         },
 
         /** @param {any} object */
@@ -437,7 +497,7 @@ export function createRemoteNamedObjects({ objects, kernel, handles }){
             if (object.remote)
             {
                 objects.reference(object.remote);
-                count(object.remote, 1);
+                retain(object);
                 return;
             }
             own.reference(object);
@@ -448,7 +508,11 @@ export function createRemoteNamedObjects({ objects, kernel, handles }){
             if (object.remote)
             {
                 objects.close(object.remote);
-                count(object.remote, -1);
+                const row = standIns?.get(object.remote);
+                if (row && --row.refs <= 0)
+                {
+                    standIns?.delete(object.remote);
+                }
                 return;
             }
             own.forget(object);
@@ -461,9 +525,14 @@ export function createRemoteNamedObjects({ objects, kernel, handles }){
          * @param {(object: any) => void} [forsake]
          */
         ended(forsake){
-            const held = [...mine];
-            mine.clear();
-            for (const [id, times] of held)
+            const remaining = standIns;
+            standIns = undefined;
+            if (!remaining)
+            {
+                own.ended(forsake);
+                return;
+            }
+            for (const [id, { refs: times }] of remaining)
             {
                 try
                 {
@@ -477,7 +546,6 @@ export function createRemoteNamedObjects({ objects, kernel, handles }){
                     // duplicate's last close): nothing of this process's is.
                 }
             }
-            standIns.clear();
             own.ended(forsake);
         },
     };

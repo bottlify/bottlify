@@ -4,13 +4,18 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
+import { bitsFloat } from '../../../system/floats.js';
+import { guestFields } from '../../../system/port.js';
 import { createComObject } from '../ole32/objects.js';
 import { DEVICE, UNKNOWN_ADDREF, UNKNOWN_RELEASE, VERTEX_BUFFER, createDeviceCalls }
     from './device.js';
-import { DECLTYPE, DECLUSAGE, MAX_FVF_DECL_SIZE, declarationBytes, declaratorFromFvf,
-    declVertexSize, fvfFromDeclarator, readDeclaration, typeBytes } from './fvf.js';
+import { DECLTYPE, DECLUSAGE, MAX_FVF_DECL_SIZE, declarationSize, declaratorFromFvf,
+    declVertexSize, fvfFromDeclarator, readDeclaration, typeBytes, writeDeclaration }
+    from './fvf.js';
 import { NO_FACE, adjacencyFromPointReps, attributeOrder, attributeTable,
-    pointRepsFromAdjacency, pointRepsFromPositions } from './mesh-topology.js';
+    pointRepsFromAdjacency, pointRepsFromPositions, wordAt } from './mesh-topology.js';
+import { withMeshWork } from './mesh-work.js';
 import { indexBufferOf } from './mesh.js';
 import { wholeAddress } from '../common/pointers.js';
 
@@ -73,11 +78,11 @@ function vertexBufferOf(options){
  * `to` from the element of `from` with the same usage and index.
  *
  * @param {import('./fvf.js').VertexElement[]} from @param {import('./fvf.js').VertexElement[]} to
- * @returns {(source: DataView, target: DataView) => void}  Over one vertex each.
+ * @returns {(source: DataView, target: DataView, src?: number, dst?: number) => void}
  */
 export function vertexConverter(from, to){
     const floats = (/** @type {number} */ type)=>(type <= DECLTYPE.FLOAT4 ? type + 1 : 0);
-    /** @type {((source: DataView, target: DataView) => void)[]} */
+    /** @type {((source: DataView, target: DataView, src: number, dst: number) => void)[]} */
     const steps = [];
     for (const out of to.filter(e=>e.stream === 0))
     {
@@ -91,38 +96,55 @@ export function vertexConverter(from, to){
         if (given.type === out.type)
         {
             const length = typeBytes(out.type);
-            steps.push((source, target)=>{
+            steps.push((source, target, src, dst)=>{
                 for (let k = 0; k < length; k++)
                 {
-                    target.setUint8(b + k, source.getUint8(a + k));
+                    target.setUint8(dst + b + k, source.getUint8(src + a + k));
                 }
             });
         }
         else if (floats(given.type) && floats(out.type))
         {
             const [have, want] = [floats(given.type), floats(out.type)];
-            steps.push((source, target)=>{
+            steps.push((source, target, src, dst)=>{
                 for (let k = 0; k < want; k++)
                 {
-                    target.setFloat32(b + k * 4, k < have ? source.getFloat32(a + k * 4, true)
-                        : k === 3 ? 1 : 0, true);
+                    const value = k < have ? source.getFloat32(src + a + k * 4, true)
+                        : k === 3 ? 1 : 0;
+                    target.setFloat32(dst + b + k * 4, value, true);
                 }
             });
         }
         else if (given.type === DECLTYPE.D3DCOLOR && out.type === DECLTYPE.FLOAT4)
         {
             // D3DCOLOR is B, G, R, A in memory; the floats are R, G, B, A.
-            steps.push((source, target)=>[2, 1, 0, 3].forEach((byte, k)=>
-                target.setFloat32(b + k * 4, source.getUint8(a + byte) / 255, true)));
+            steps.push((source, target, src, dst)=>{
+                for (let k = 0; k < 4; k++)
+                {
+                    const byte = k === 3 ? 3 : 2 - k;
+                    target.setFloat32(dst + b + k * 4, source.getUint8(src + a + byte) / 255, true);
+                }
+            });
         }
         else if (given.type === DECLTYPE.FLOAT4 && out.type === DECLTYPE.D3DCOLOR)
         {
-            steps.push((source, target)=>[2, 1, 0, 3].forEach((byte, k)=>
-                target.setUint8(b + byte, Math.round(Math.min(1, Math.max(0,
-                    source.getFloat32(a + k * 4, true))) * 255))));
+            steps.push((source, target, src, dst)=>{
+                for (let k = 0; k < 4; k++)
+                {
+                    const byte = k === 3 ? 3 : 2 - k;
+                    const value = source.getFloat32(src + a + k * 4, true);
+                    const channel = Math.round(Math.min(1, Math.max(0, value)) * 255);
+                    target.setUint8(dst + b + byte, channel);
+                }
+            });
         }
     }
-    return (source, target)=>steps.forEach(step=>step(source, target));
+    return (source, target, src = 0, dst = 0)=>{
+        for (const step of steps)
+        {
+            step(source, target, src, dst);
+        }
+    };
 }
 
 /**
@@ -153,7 +175,7 @@ export function vertexConverter(from, to){
  * @param {{ giveBuffer: (out: number, bytes: Uint8Array) => number }} buffers
  */
 export function createMeshObjects(host, buffers){
-    const { method } = createDeviceCalls(host);
+    const { method, pointer } = createDeviceCalls(host);
     const { guest } = host;
     const heap = ()=>/** @type {NonNullable<MeshHost['heap']>} */ (host.heap);
     /** Meshes by the interface pointer a program holds. @type {Map<number, any>} */
@@ -186,67 +208,89 @@ export function createMeshObjects(host, buffers){
     const indexBytes = state=>(state.options & D3DXMESH_32BIT ? 4 : 2);
 
     /**
-     * A buffer's bytes, read or written whole through its Lock.
+     * Only use the guest address while the buffer is locked. Unlock may
+     * run guest code and invalidate views of the buffer.
      *
-     * @param {any} thread @param {number} buffer @param {number} length
-     * @param {Uint8Array | null} bytes  What to write, or null to read.
-     * @returns {Promise<Uint8Array | number>}
+     * @template T
+     * @param {any} thread @param {number} buffer @param {number} flags
+     * @param {(address: number) => T} use
+     * @returns {Promise<T | number>}
      */
-    const throughLock = (thread, buffer, length, bytes)=>withScratch(4, async at=>{
-        guest.set32s(at, [0]);
-        const locked = await method(thread, buffer, VERTEX_BUFFER.Lock, [0, 0, at,
-            bytes ? 0 : D3DLOCK_READONLY]);
+    const withLock = (thread, buffer, flags, use)=>withScratch(pointer, async at=>{
+        guest.setPtr(at, 0);
+        const locked = await method(thread, buffer, VERTEX_BUFFER.Lock, [0, 0, at, flags]);
         if (locked !== D3D_OK)
         {
             return locked;
         }
-        let read = bytes;
-        if (bytes)
+        try
         {
-            guest.setBytes(guest.u32(at), bytes);
+            return use(guest.ptr(at));
+        }
+        finally
+        {
+            await method(thread, buffer, VERTEX_BUFFER.Unlock, []);
+        }
+    });
+
+    /** @param {any} state @param {any} thread @param {import('./mesh-work.js').MeshWork} work */
+    const readIndices = (state, thread, work)=>withLock(thread, state.ib, D3DLOCK_READONLY,
+        address=>work.indices(state.faces * 3, indexBytes(state) === 4, address));
+
+    /** @param {any} state @param {ArrayLike<number>} indices @param {any} thread */
+    const writeIndices = (state, indices, thread)=>withLock(thread, state.ib, 0, address=>{
+        const size = indexBytes(state);
+        const Index = size === 4 ? Uint32Array : Uint16Array;
+        if (indices instanceof Index)
+        {
+            guest.setBytes(address, new Uint8Array(indices.buffer, indices.byteOffset,
+                indices.byteLength));
         }
         else
         {
-            // A copy: the buffer is unlocked, guest code running, before it is used.
-            read = guest.snapshot(guest.u32(at), length);
+            writeRecords(guest, address, indices.length * size, (chunk, offset)=>{
+                const out = new DataView(chunk.buffer, chunk.byteOffset, chunk.length);
+                for (let i = 0; i < chunk.length; i += size)
+                {
+                    const value = indices[(offset + i) / size];
+                    if (size === 4)
+                    {
+                        out.setUint32(i, value, true);
+                    }
+                    else
+                    {
+                        out.setUint16(i, value, true);
+                    }
+                }
+            }, size);
         }
-        await method(thread, buffer, VERTEX_BUFFER.Unlock, []);
-        return /** @type {Uint8Array} */ (read);
+        return D3D_OK;
     });
 
-    /** @param {any} state @param {any} thread @returns {Promise<number[] | number>} */
-    const readIndices = async(state, thread)=>{
-        const bytes = await throughLock(thread, state.ib, state.faces * 3 * indexBytes(state),
-            null);
-        if (typeof bytes === 'number')
-        {
-            return bytes;
-        }
-        return [...(indexBytes(state) === 4 ? new Uint32Array(bytes.buffer)
-            : new Uint16Array(bytes.buffer))];
+    /** @param {any} state @param {any} thread @param {import('./mesh-work.js').MeshWork} work */
+    const readVertices = (state, thread, work)=>withLock(thread, state.vb, D3DLOCK_READONLY,
+        address=>{
+            const length = state.vertices * state.stride;
+            return guest.snapshot(address, length, work.bytes(length));
+        });
+
+    /**
+     * @param {any} state @param {any} thread
+     * @param {(chunk: Uint8Array, offset: number) => void} fill
+     */
+    const writeVertices = (state, thread, fill)=>{
+        const { stride, vertices, vb } = state;
+        return withLock(thread, vb, 0, address=>{
+            writeRecords(guest, address, stride * vertices, fill, stride);
+            return D3D_OK;
+        });
     };
-
-    /** @param {any} state @param {number[]} indices @param {any} thread */
-    const writeIndices = async(state, indices, thread)=>{
-        const bytes = new Uint8Array((indexBytes(state) === 4 ? Uint32Array.from(indices)
-            : Uint16Array.from(indices)).buffer);
-        const written = await throughLock(thread, state.ib, bytes.length, bytes);
-        return typeof written === 'number' ? written : D3D_OK;
-    };
-
-    /** @param {any} state @param {any} thread @returns {Promise<Uint8Array | number>} */
-    const readVertices = (state, thread)=>throughLock(thread, state.vb,
-        state.vertices * state.stride, null);
-
-    /** @param {any} state */
-    const attributesOf = state=>Array.from({ length: state.faces },
-        (_, i)=>guest.u32(state.attributes + i * 4));
 
     /**
      * Each vertex's position, as the declaration places it.
      *
      * @param {any} state @param {Uint8Array} bytes
-     * @returns {number[][] | null}
+     * @returns {import('./mesh-topology.js').Positions | null}
      */
     const positionsOf = (state, bytes)=>{
         const element = state.elements.find((/** @type {any} */ e)=>e.stream === 0
@@ -257,17 +301,40 @@ export function createMeshObjects(host, buffers){
             return null;
         }
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        return Array.from({ length: state.vertices }, (_, i)=>[0, 1, 2].map(k=>
-            view.getFloat32(i * state.stride + element.offset + k * 4, true)));
+        return { length: state.vertices, get: (i, axis)=>
+            view.getFloat32(i * state.stride + element.offset + axis * 4, true) };
     };
 
-    /** An adjacency's DWORDs, three a face. @param {any} state @param {number} at */
-    const adjacencyAt = (state, at)=>Array.from({ length: state.faces * 3 },
-        (_, i)=>guest.u32(at + i * 4));
+    /** @param {any} state @param {import('./mesh-work.js').MeshWork} work */
+    const sortAttributes = (state, work)=>{
+        const values = work.words(state.faces);
+        const attributes = wordsAt(state.attributes, state.faces);
+        const order = attributeOrder(attributes, work);
+        for (let i = 0; i < order.length; i++)
+        {
+            values[i] = wordAt(attributes, order[i]);
+        }
+        return { order, values };
+    };
 
-    /** @param {number} at @param {number[]} values */
-    const putAll = (at, values)=>guest.setBytes(at,
-        new Uint8Array(Uint32Array.from(values).buffer));
+    /** Borrow only until the next device call. @param {number} at @param {number} count */
+    const wordsAt = (at, count)=>guestFields(guest, at, count * 4);
+
+    /** @param {number} at @param {ArrayLike<number>} values */
+    const putAll = (at, values)=>{
+        if (values instanceof Uint32Array)
+        {
+            guest.setBytes(at, new Uint8Array(values.buffer, values.byteOffset, values.byteLength));
+            return;
+        }
+        writeRecords(guest, at, values.length * 4, (chunk, offset)=>{
+            const out = new DataView(chunk.buffer, chunk.byteOffset, chunk.length);
+            for (let i = 0; i < chunk.length; i += 4)
+            {
+                out.setUint32(i, values[(offset + i) / 4], true);
+            }
+        }, 4);
+    };
 
     /**
      * A mesh made on a device: its buffers, its declaration, its attribute
@@ -283,9 +350,8 @@ export function createMeshObjects(host, buffers){
         const wide = (spec.options & D3DXMESH_32BIT) !== 0;
         /** @type {number[]} */
         const made = [];
-        const declaration = declarationBytes(spec.elements);
-        const answer = await withScratch(8 + declaration.length, async at=>{
-            guest.set32s(at, [0, 0]);
+        const answer = await withScratch(pointer + declarationSize(spec.elements), async at=>{
+            guest.setPtr(at, 0);
             const vb = vertexBufferOf(spec.options);
             const ib = indexBufferOf(spec.options);
             let result = await method(thread, spec.device, DEVICE.CreateVertexBuffer,
@@ -294,23 +360,24 @@ export function createMeshObjects(host, buffers){
             {
                 return result;
             }
-            made.push(guest.u32(at));
+            made.push(guest.ptr(at));
+            guest.setPtr(at, 0);
             result = await method(thread, spec.device, DEVICE.CreateIndexBuffer,
-                [spec.faces * 3 * (wide ? 4 : 2), ib.usage, ib.format, ib.pool, at + 4, 0]);
+                [spec.faces * 3 * (wide ? 4 : 2), ib.usage, ib.format, ib.pool, at, 0]);
             if (result !== D3D_OK)
             {
                 return result;
             }
-            made.push(guest.u32(at + 4));
-            guest.setBytes(at + 8, declaration);
-            guest.set32s(at, [0]);
+            made.push(guest.ptr(at));
+            writeDeclaration(guest, at + pointer, spec.elements);
+            guest.setPtr(at, 0);
             result = await method(thread, spec.device, DEVICE.CreateVertexDeclaration,
-                [at + 8, at]);
+                [at + pointer, at]);
             if (result !== D3D_OK)
             {
                 return result;
             }
-            made.push(guest.u32(at));
+            made.push(guest.ptr(at));
             return D3D_OK;
         });
         const release = async()=>{
@@ -407,22 +474,17 @@ export function createMeshObjects(host, buffers){
         } });
 
     /**
-     * Faces with one attribute, as ranges to draw: the attribute table's, or
-     * the attribute buffer's runs before there is a table.
+     * Before there is a table, collect only matching runs. Drawing them
+     * can call the guest, so no attribute buffer view may outlive this scan.
      *
      * @param {any} state @param {number} id
      */
     const rangesOf = (state, id)=>{
-        if (state.table.length > 0)
-        {
-            return state.table.filter((/** @type {any} */ range)=>range.id === id);
-        }
-        const attributes = attributesOf(state);
         /** @type {import('./mesh-topology.js').AttributeRange[]} */
         const ranges = [];
         for (let face = 0; face < state.faces; face++)
         {
-            if (attributes[face] !== id)
+            if (guest.u32(state.attributes + face * 4) !== id)
             {
                 continue;
             }
@@ -450,8 +512,17 @@ export function createMeshObjects(host, buffers){
      * @param {number} device @param {number} out @param {any} thread
      * @returns {Promise<number>}
      */
-    const clone = async(state, options, elements, fvf, device, out, thread)=>{
-        const indices = await readIndices(state, thread);
+    const clone = (state, options, elements, fvf, device, out, thread)=>withMeshWork(guest,
+        work=>copyMesh(state, options, elements, fvf, device, out, thread, work));
+
+    /**
+     * @param {any} state @param {number} options
+     * @param {import('./fvf.js').VertexElement[]} elements @param {number} fvf
+     * @param {number} device @param {number} out @param {any} thread
+     * @param {import('./mesh-work.js').MeshWork} work
+     */
+    const copyMesh = async(state, options, elements, fvf, device, out, thread, work)=>{
+        const indices = await readIndices(state, thread, work);
         if (typeof indices === 'number')
         {
             return indices;
@@ -460,7 +531,7 @@ export function createMeshObjects(host, buffers){
         {
             return D3DERR_INVALIDCALL;
         }
-        const vertices = await readVertices(state, thread);
+        const vertices = await readVertices(state, thread, work);
         if (typeof vertices === 'number')
         {
             return vertices;
@@ -472,16 +543,21 @@ export function createMeshObjects(host, buffers){
             return made.answer;
         }
         const copy = made.state;
-        const converted = new Uint8Array(copy.vertices * copy.stride);
         const convert = vertexConverter(state.elements, elements);
-        for (let i = 0; i < state.vertices; i++)
-        {
-            convert(new DataView(vertices.buffer, i * state.stride, state.stride),
-                new DataView(converted.buffer, i * copy.stride, copy.stride));
-        }
-        const written = await throughLock(thread, copy.vb, converted.length, converted);
-        const answer = typeof written === 'number' ? written
-            : await writeIndices(copy, indices, thread);
+        const source = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
+        const from = state.stride;
+        const to = copy.stride;
+        const written = await writeVertices(copy, thread, (chunk, offset)=>{
+            // Fields missing from the source declaration and gaps are zero.
+            chunk.fill(0);
+            const target = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+            let src = offset / to * from;
+            for (let dst = 0; dst < chunk.length; dst += to, src += from)
+            {
+                convert(source, target, src, dst);
+            }
+        });
+        const answer = written !== D3D_OK ? written : await writeIndices(copy, indices, thread);
         if (answer !== D3D_OK)
         {
             await method(thread, made.pointer, UNKNOWN_RELEASE, []);
@@ -489,7 +565,7 @@ export function createMeshObjects(host, buffers){
         }
         guest.copy(copy.attributes, state.attributes, state.faces * 4);
         copy.table = state.table.map((/** @type {any} */ range)=>({ ...range }));
-        guest.set32s(out, [made.pointer]);
+        guest.setPtr(out, made.pointer);
         return D3D_OK;
     };
 
@@ -499,65 +575,167 @@ export function createMeshObjects(host, buffers){
      * @param {any} state @param {number[]} args @param {any} thread
      * @returns {Promise<number>}
      */
-    const optimize = async(state, args, thread)=>{
+    const optimize = (state, args, thread)=>withMeshWork(guest, work=>reorder(state, args,
+        thread, work));
+
+    /** @param {any} state @param {number[]} args @param {any} thread
+     * @param {import('./mesh-work.js').MeshWork} work */
+    const reorder = async(state, args, thread, work)=>{
         const [flags, adjacencyIn, adjacencyOut, faceRemap, vertexRemap] = args;
-        const indices = await readIndices(state, thread);
+        const indices = await readIndices(state, thread, work);
         if (typeof indices === 'number')
         {
             return indices;
         }
-        const attributes = attributesOf(state);
         const sorts = (flags & (MESHOPT.ATTRSORT | MESHOPT.VERTEXCACHE | MESHOPT.STRIPREORDER))
             !== 0;
-        const order = sorts ? attributeOrder(attributes)
-            : attributes.map((_, i)=>i);
-        const faceIndices = order.flatMap(face=>indices.slice(face * 3, face * 3 + 3));
-        // The new vertices as old ones: first used first, unless only the faces move.
-        /** @type {number[]} */
-        let kept = Array.from({ length: state.vertices }, (_, i)=>i);
-        if (!(flags & MESHOPT.IGNOREVERTS))
+        // Borrow the attributes for sorting only. Keep the sorted result
+        // through device calls, without retaining a view of guest memory.
+        const sorted = sorts ? sortAttributes(state, work) : null;
+        const order = sorted?.order;
+        const ignore = flags & MESHOPT.IGNOREVERTS;
+        // Store the new index plus one, leaving zero for unused vertices.
+        // Sparse meshes and out-of-range indices retain the map path.
+        const dense = !ignore && state.vertices <= indices.length
+            && indices.every(index=>index < state.vertices)
+            ? work.words(state.vertices).fill(0) : null;
+        /** @type {Map<number, number> | null} */
+        const sparse = ignore || dense ? null : new Map();
+        let used = 0;
+        // In face order, the lock snapshot can be renumbered in place
+        // unless adjacency generation still needs the old indices.
+        const generate = wholeAddress(adjacencyOut) !== 0 && wholeAddress(adjacencyIn) === 0;
+        const newIndices = !order && !generate ? indices
+            : work.indices(indices.length, indexBytes(state) === 4);
+        for (let i = 0; i < newIndices.length; i++)
         {
-            const seen = new Set(faceIndices);
-            const used = [...new Set(faceIndices)];
-            kept = flags & MESHOPT.COMPACT ? used
-                : used.concat(kept.filter(vertex=>!seen.has(vertex)));
+            const old = indices[order ? order[Math.floor(i / 3)] * 3 + i % 3 : i];
+            if (dense)
+            {
+                dense[old] ||= ++used;
+                newIndices[i] = dense[old] - 1;
+            }
+            else if (sparse)
+            {
+                const index = sparse.get(old) ?? used;
+                if (index === used)
+                {
+                    sparse.set(old, used++);
+                }
+                newIndices[i] = index;
+            }
+            else
+            {
+                newIndices[i] = old;
+            }
         }
-        const newOf = new Map(kept.map((old, i)=>[old, i]));
-        const newIndices = faceIndices.map(index=>/** @type {number} */ (newOf.get(index)));
-        /** @type {number[] | null} */
-        let adjacency = null;
-        if ((adjacencyOut >>> 0) !== 0)
+        const compact = flags & MESHOPT.COMPACT;
+        const kept = ignore ? null : work.words(compact ? used : state.vertices);
+        if (kept && dense)
         {
-            let given = (adjacencyIn >>> 0) !== 0 ? adjacencyAt(state, adjacencyIn) : null;
+            for (let old = 0; old < dense.length; old++)
+            {
+                if (dense[old])
+                {
+                    kept[dense[old] - 1] = old;
+                }
+                else if (!compact)
+                {
+                    kept[used++] = old;
+                }
+            }
+        }
+        if (kept && sparse)
+        {
+            let at = 0;
+            for (const old of sparse.keys())
+            {
+                kept[at++] = old;
+            }
+            if (!compact)
+            {
+                for (let vertex = 0; vertex < state.vertices; vertex++)
+                {
+                    if (!sparse.has(vertex))
+                    {
+                        kept[at++] = vertex;
+                    }
+                }
+            }
+        }
+        /** @type {Uint8Array | undefined} */
+        let original;
+        /** @type {Uint32Array | null} */
+        let adjacency = null;
+        if (wholeAddress(adjacencyOut) !== 0)
+        {
+            /** @type {import('./mesh-topology.js').Words | null} */
+            let given = wholeAddress(adjacencyIn) !== 0
+                ? wordsAt(adjacencyIn, state.faces * 3) : null;
             if (!given)
             {
-                const bytes = await readVertices(state, thread);
-                const positions = typeof bytes === 'number' ? null : positionsOf(state, bytes);
+                const bytes = await readVertices(state, thread, work);
+                if (typeof bytes === 'number')
+                {
+                    return bytes;
+                }
+                original = bytes;
+                const positions = positionsOf(state, bytes);
                 if (!positions)
                 {
-                    return typeof bytes === 'number' ? bytes : D3DERR_INVALIDCALL;
+                    return D3DERR_INVALIDCALL;
                 }
-                given = adjacencyFromPointReps(indices, pointRepsFromPositions(positions, 0));
+                const reps = pointRepsFromPositions(positions, 0, work);
+                given = adjacencyFromPointReps(indices, reps, work);
             }
-            const faceOf = new Map(order.map((old, i)=>[old, i]));
-            const from = /** @type {number[]} */ (given);
-            adjacency = order.flatMap(old=>[0, 1, 2].map(edge=>{
-                const other = from[old * 3 + edge];
-                return other === NO_FACE ? NO_FACE : faceOf.get(other) ?? NO_FACE;
-            }));
+            if (order)
+            {
+                adjacency = work.words(newIndices.length);
+                const faceOf = work.words(order.length);
+                order.forEach((old, i)=>{ faceOf[old] = i; });
+                for (let i = 0; i < adjacency.length; i++)
+                {
+                    const other = wordAt(given, order[Math.floor(i / 3)] * 3 + i % 3);
+                    adjacency[i] = faceOf[other] ?? NO_FACE;
+                }
+            }
+            else if (given instanceof Uint32Array)
+            {
+                adjacency = given;
+            }
+            else
+            {
+                adjacency = work.words(newIndices.length);
+                for (let i = 0; i < adjacency.length; i++)
+                {
+                    const other = wordAt(given, i);
+                    adjacency[i] = other < state.faces ? other : NO_FACE;
+                }
+            }
         }
-        if (kept.some((old, i)=>old !== i) || kept.length !== state.vertices)
+        if (kept && (kept.length !== state.vertices || kept.some((old, i)=>old !== i)))
         {
-            const bytes = await readVertices(state, thread);
+            const bytes = original ?? await readVertices(state, thread, work);
             if (typeof bytes === 'number')
             {
                 return bytes;
             }
-            const moved = new Uint8Array(state.vertices * state.stride);
-            kept.forEach((old, i)=>moved.set(bytes.subarray(old * state.stride,
-                (old + 1) * state.stride), i * state.stride));
-            const written = await throughLock(thread, state.vb, moved.length, moved);
-            if (typeof written === 'number')
+            const stride = state.stride;
+            const written = await writeVertices(state, thread, (chunk, offset)=>{
+                // COMPACT shrinks the logical vertex count. The unused tail
+                // of the original allocation still has to read back as zero.
+                let at = 0;
+                for (let i = offset / stride; i < kept.length && at < chunk.length; i++)
+                {
+                    const from = kept[i] * stride;
+                    for (let k = 0; k < stride; k++)
+                    {
+                        chunk[at++] = bytes[from + k];
+                    }
+                }
+                chunk.fill(0, at);
+            });
+            if (written !== D3D_OK)
             {
                 return written;
             }
@@ -568,24 +746,44 @@ export function createMeshObjects(host, buffers){
         {
             return answer;
         }
-        const sorted = order.map(face=>attributes[face]);
-        putAll(state.attributes, sorted);
-        if (sorts)
+        if (sorted)
         {
-            state.table = attributeTable(sorted, newIndices);
+            putAll(state.attributes, sorted.values);
+            state.table = attributeTable(sorted.values, newIndices);
         }
         if (adjacency)
         {
             putAll(adjacencyOut, adjacency);
         }
-        if ((faceRemap >>> 0) !== 0)
+        if (wholeAddress(faceRemap) !== 0)
         {
-            putAll(faceRemap, order);
+            if (order)
+            {
+                putAll(faceRemap, order);
+            }
+            else
+            {
+                writeRecords(guest, faceRemap, state.faces * 4, (chunk, offset)=>{
+                    const words = new DataView(chunk.buffer, chunk.byteOffset, chunk.length);
+                    for (let i = 0; i < chunk.length; i += 4)
+                    {
+                        words.setUint32(i, (offset + i) / 4, true);
+                    }
+                }, 4);
+            }
         }
-        if ((vertexRemap >>> 0) !== 0)
+        if (wholeAddress(vertexRemap) !== 0)
         {
-            return buffers.giveBuffer(vertexRemap >>> 0, new Uint8Array(
-                Uint32Array.from(kept).buffer));
+            const remap = kept ?? work.words(state.vertices);
+            if (!kept)
+            {
+                for (let i = 0; i < remap.length; i++)
+                {
+                    remap[i] = i;
+                }
+            }
+            return buffers.giveBuffer(wholeAddress(vertexRemap), new Uint8Array(remap.buffer,
+                remap.byteOffset, remap.byteLength));
         }
         return D3D_OK;
     };
@@ -599,8 +797,16 @@ export function createMeshObjects(host, buffers){
     const BASE_METHODS = [
         /** HRESULT DrawSubset(DWORD AttribId) */
         later('DrawSubset', 8, async(state, [id], thread)=>{
-            const ranges = rangesOf(state, id >>> 0);
-            if (ranges.length === 0)
+            const wanted = id >>> 0;
+            // SetAttributeTable replaces the whole list. This reference
+            // remains stable across device calls without filtering a copy.
+            const ranges = state.table.length ? state.table : rangesOf(state, wanted);
+            let first = 0;
+            while (first < ranges.length && ranges[first].id !== wanted)
+            {
+                first++;
+            }
+            if (first === ranges.length)
             {
                 return D3D_OK;
             }
@@ -608,8 +814,13 @@ export function createMeshObjects(host, buffers){
             await method(thread, state.device, DEVICE.SetStreamSource, [0, state.vb, 0,
                 state.stride]);
             await method(thread, state.device, DEVICE.SetIndices, [state.ib]);
-            for (const range of ranges)
+            for (let i = first; i < ranges.length; i++)
             {
+                const range = ranges[i];
+                if (range.id !== wanted)
+                {
+                    continue;
+                }
                 const drawn = await method(thread, state.device, DEVICE.DrawIndexedPrimitive,
                     [D3DPT_TRIANGLELIST, 0, range.vertexStart, range.vertexCount,
                         range.faceStart * 3, range.faceCount]);
@@ -626,11 +837,11 @@ export function createMeshObjects(host, buffers){
         { sig: 'DWORD GetFVF()', name: 'GetFVF', invoke: object=>object.state.fvf },
         { sig: 'HRESULT GetDeclaration(D3DVERTEXELEMENT9 Declaration[MAX_FVF_DECL_SIZE])',
             name: 'GetDeclaration', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                guest.setBytes(out, declarationBytes(object.state.elements));
+                writeDeclaration(guest, out, object.state.elements);
                 return D3D_OK;
             } },
         { sig: 'DWORD GetNumBytesPerVertex()', name: 'GetNumBytesPerVertex',
@@ -639,21 +850,22 @@ export function createMeshObjects(host, buffers){
         /** HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice) -- a reference the caller releases. */
         later('GetDevice', 8, async(state, [out], thread)=>{
             await method(thread, state.device, UNKNOWN_ADDREF, []);
-            guest.set32s(out, [state.device]);
+            guest.setPtr(out, state.device);
             return D3D_OK;
-        }, (_, [out])=>(out >>> 0) === 0),
+        }, (_, [out])=>wholeAddress(out) === 0),
         /**
          * HRESULT CloneMeshFVF(DWORD Options, DWORD FVF, LPDIRECT3DDEVICE9 pD3DDevice,
          *     LPD3DXMESH *ppCloneMesh)
          */
         later('CloneMeshFVF', 20, (state, [options, fvf, device, out], thread)=>clone(state,
             options >>> 0, /** @type {any} */ (declaratorFromFvf(fvf >>> 0)), fvf >>> 0,
-            device >>> 0, out >>> 0, thread), (_, [, fvf, device, out])=>{
-            if ((out >>> 0) !== 0)
+            wholeAddress(device), wholeAddress(out), thread), (_, [, fvf, device, out])=>{
+            if (wholeAddress(out) !== 0)
             {
-                guest.set32s(out, [0]);
+                guest.setPtr(out, 0);
             }
-            return (out >>> 0) === 0 || (device >>> 0) === 0 || !declaratorFromFvf(fvf >>> 0);
+            return wholeAddress(out) === 0 || wholeAddress(device) === 0
+                || !declaratorFromFvf(fvf >>> 0);
         }),
         /**
          * HRESULT CloneMesh(DWORD Options, const D3DVERTEXELEMENT9 *pDeclaration,
@@ -662,36 +874,38 @@ export function createMeshObjects(host, buffers){
         later('CloneMesh', 20, (state, [options, declaration, device, out], thread)=>{
             const elements = /** @type {any} */ (readDeclaration(guest, declaration));
             return clone(state, options >>> 0, elements, fvfFromDeclarator(elements) ?? 0,
-                device >>> 0, out >>> 0, thread);
+                wholeAddress(device), wholeAddress(out), thread);
         }, (_, [, declaration, device, out])=>{
-            if ((out >>> 0) !== 0)
+            if (wholeAddress(out) !== 0)
             {
-                guest.set32s(out, [0]);
+                guest.setPtr(out, 0);
             }
-            return (out >>> 0) === 0 || (device >>> 0) === 0 || (declaration >>> 0) === 0
-                || !readDeclaration(guest, declaration);
+            return wholeAddress(out) === 0 || wholeAddress(device) === 0
+                || wholeAddress(declaration) === 0 || !readDeclaration(guest, declaration);
         }),
         /** HRESULT GetVertexBuffer(LPDIRECT3DVERTEXBUFFER9 *ppVB) */
         later('GetVertexBuffer', 8, async(state, [out], thread)=>{
             await method(thread, state.vb, UNKNOWN_ADDREF, []);
-            guest.set32s(out, [state.vb]);
+            guest.setPtr(out, state.vb);
             return D3D_OK;
-        }, (_, [out])=>(out >>> 0) === 0),
+        }, (_, [out])=>wholeAddress(out) === 0),
         /** HRESULT GetIndexBuffer(LPDIRECT3DINDEXBUFFER9 *ppIB) */
         later('GetIndexBuffer', 8, async(state, [out], thread)=>{
             await method(thread, state.ib, UNKNOWN_ADDREF, []);
-            guest.set32s(out, [state.ib]);
+            guest.setPtr(out, state.ib);
             return D3D_OK;
-        }, (_, [out])=>(out >>> 0) === 0),
+        }, (_, [out])=>wholeAddress(out) === 0),
         /** HRESULT LockVertexBuffer(DWORD Flags, LPVOID *ppData) */
         later('LockVertexBuffer', 12, (state, [flags, out], thread)=>method(thread, state.vb,
-            VERTEX_BUFFER.Lock, [0, 0, out >>> 0, flags >>> 0]), (_, [, out])=>(out >>> 0) === 0),
+            VERTEX_BUFFER.Lock, [0, 0, wholeAddress(out), flags >>> 0]),
+        (_, [, out])=>wholeAddress(out) === 0),
         /** HRESULT UnlockVertexBuffer() */
         later('UnlockVertexBuffer', 4, (state, _, thread)=>method(thread, state.vb,
             VERTEX_BUFFER.Unlock, [])),
         /** HRESULT LockIndexBuffer(DWORD Flags, LPVOID *ppData) */
         later('LockIndexBuffer', 12, (state, [flags, out], thread)=>method(thread, state.ib,
-            VERTEX_BUFFER.Lock, [0, 0, out >>> 0, flags >>> 0]), (_, [, out])=>(out >>> 0) === 0),
+            VERTEX_BUFFER.Lock, [0, 0, wholeAddress(out), flags >>> 0]),
+        (_, [, out])=>wholeAddress(out) === 0),
         /** HRESULT UnlockIndexBuffer() */
         later('UnlockIndexBuffer', 4, (state, _, thread)=>method(thread, state.ib,
             VERTEX_BUFFER.Unlock, [])),
@@ -699,59 +913,76 @@ export function createMeshObjects(host, buffers){
               + 'DWORD *pAttribTableSize)',
         name: 'GetAttributeTable', invoke: (object, [table, size])=>{
             const ranges = object.state.table;
-            if ((table >>> 0) !== 0)
+            if (wholeAddress(table) !== 0)
             {
-                putAll(table, ranges.flatMap((/** @type {any} */ r)=>[r.id, r.faceStart,
-                    r.faceCount, r.vertexStart, r.vertexCount]));
+                writeRecords(guest, table, ranges.length * 20, (chunk, offset)=>{
+                    const out = new DataView(chunk.buffer, chunk.byteOffset, chunk.length);
+                    for (let i = offset / 20, at = 0; at < chunk.length; i++, at += 20)
+                    {
+                        const range = ranges[i];
+                        out.setUint32(at + 0, range.id, true);
+                        out.setUint32(at + 4, range.faceStart, true);
+                        out.setUint32(at + 8, range.faceCount, true);
+                        out.setUint32(at + 12, range.vertexStart, true);
+                        out.setUint32(at + 16, range.vertexCount, true);
+                    }
+                }, 20);
             }
-            if ((size >>> 0) !== 0)
+            if (wholeAddress(size) !== 0)
             {
-                guest.set32s(size, [ranges.length]);
+                guest.set32(size, ranges.length);
             }
             return D3D_OK;
         } },
         /** HRESULT ConvertPointRepsToAdjacency(const DWORD *pPRep, DWORD *pAdjacency) */
-        later('ConvertPointRepsToAdjacency', 12, async(state, [reps, out], thread)=>{
-            const indices = await readIndices(state, thread);
-            if (typeof indices === 'number')
-            {
-                return indices;
-            }
-            const given = (reps >>> 0) === 0 ? Array.from({ length: state.vertices }, (_, i)=>i)
-                : Array.from({ length: state.vertices }, (_, i)=>guest.u32(reps + i * 4));
-            putAll(out, adjacencyFromPointReps(indices, given));
-            return D3D_OK;
-        }, (_, [, out])=>(out >>> 0) === 0),
+        later('ConvertPointRepsToAdjacency', 12, (state, [reps, out], thread)=>
+            withMeshWork(guest, async work=>{
+                const indices = await readIndices(state, thread, work);
+                if (typeof indices === 'number')
+                {
+                    return indices;
+                }
+                const given = wholeAddress(reps) === 0 ? state.vertices
+                    : wordsAt(reps, state.vertices);
+                putAll(out, adjacencyFromPointReps(indices, given, work));
+                return D3D_OK;
+            }), (_, [, out])=>wholeAddress(out) === 0),
         /** HRESULT ConvertAdjacencyToPointReps(const DWORD *pAdjacency, DWORD *pPRep) */
-        later('ConvertAdjacencyToPointReps', 12, async(state, [adjacency, out], thread)=>{
-            const indices = await readIndices(state, thread);
-            if (typeof indices === 'number')
-            {
-                return indices;
-            }
-            putAll(out, pointRepsFromAdjacency(indices, adjacencyAt(state, adjacency),
-                state.vertices));
-            return D3D_OK;
-        }, (_, [adjacency, out])=>(adjacency >>> 0) === 0 || (out >>> 0) === 0),
+        later('ConvertAdjacencyToPointReps', 12, (state, [adjacency, out], thread)=>
+            withMeshWork(guest, async work=>{
+                const indices = await readIndices(state, thread, work);
+                if (typeof indices === 'number')
+                {
+                    return indices;
+                }
+                putAll(out, pointRepsFromAdjacency(indices,
+                    wordsAt(adjacency, state.faces * 3), state.vertices, work));
+                return D3D_OK;
+            }), (_, [adjacency, out])=>wholeAddress(adjacency) === 0 || wholeAddress(out) === 0),
         /** HRESULT GenerateAdjacency(FLOAT Epsilon, DWORD *pAdjacency) */
-        later('GenerateAdjacency', 12, async(state, [epsilon, out], thread)=>{
-            const indices = await readIndices(state, thread);
-            const bytes = await readVertices(state, thread);
-            if (typeof indices === 'number' || typeof bytes === 'number')
-            {
-                return typeof indices === 'number' ? indices : /** @type {number} */ (bytes);
-            }
-            const positions = positionsOf(state, bytes);
-            if (!positions)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            const within = new Float32Array(Uint32Array.of(epsilon >>> 0).buffer)[0];
-            putAll(out, adjacencyFromPointReps(indices, pointRepsFromPositions(positions,
-                within)));
-            return D3D_OK;
-        }, (_, [epsilon, out])=>(out >>> 0) === 0
-            || !(new Float32Array(Uint32Array.of(epsilon >>> 0).buffer)[0] >= 0),
+        later('GenerateAdjacency', 12, (state, [epsilon, out], thread)=>
+            withMeshWork(guest, async work=>{
+                const indices = await readIndices(state, thread, work);
+                if (typeof indices === 'number')
+                {
+                    return indices;
+                }
+                const bytes = await readVertices(state, thread, work);
+                if (typeof bytes === 'number')
+                {
+                    return bytes;
+                }
+                const positions = positionsOf(state, bytes);
+                if (!positions)
+                {
+                    return D3DERR_INVALIDCALL;
+                }
+                const within = bitsFloat(epsilon);
+                const reps = pointRepsFromPositions(positions, within, work);
+                putAll(out, adjacencyFromPointReps(indices, reps, work));
+                return D3D_OK;
+            }), (_, [epsilon, out])=>wholeAddress(out) === 0
+            || !(bitsFloat(epsilon) >= 0),
         { floats: { 1: 'f32' } }),
         /**
          * HRESULT UpdateSemantics(D3DVERTEXELEMENT9 Declaration[MAX_FVF_DECL_SIZE]) --
@@ -760,11 +991,11 @@ export function createMeshObjects(host, buffers){
          */
         later('UpdateSemantics', 8, async(state, [declaration], thread)=>{
             const elements = /** @type {any} */ (readDeclaration(guest, declaration));
-            const made = await withScratch(4 + MAX_FVF_DECL_SIZE * 8, async at=>{
-                guest.setBytes(at + 4, declarationBytes(elements));
+            const made = await withScratch(pointer + MAX_FVF_DECL_SIZE * 8, async at=>{
+                writeDeclaration(guest, at + pointer, elements);
                 const answer = await method(thread, state.device, DEVICE.CreateVertexDeclaration,
-                    [at + 4, at]);
-                return answer === D3D_OK ? { declared: guest.u32(at) } : answer;
+                    [at + pointer, at]);
+                return answer === D3D_OK ? { declared: guest.ptr(at) } : answer;
             });
             if (typeof made === 'number')
             {
@@ -776,7 +1007,7 @@ export function createMeshObjects(host, buffers){
             state.fvf = fvfFromDeclarator(elements) ?? 0;
             return D3D_OK;
         }, (state, [declaration])=>{
-            const elements = (declaration >>> 0) === 0 ? null
+            const elements = wholeAddress(declaration) === 0 ? null
                 : readDeclaration(guest, declaration);
             return !elements || declVertexSize(elements, 0) > state.stride;
         }),
@@ -786,7 +1017,7 @@ export function createMeshObjects(host, buffers){
     const MESH_METHODS = [
         { sig: 'HRESULT LockAttributeBuffer(DWORD Flags, DWORD **ppData)',
             name: 'LockAttributeBuffer', invoke: (object, [, out])=>{
-                if ((out >>> 0) === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -815,18 +1046,18 @@ export function createMeshObjects(host, buffers){
             if (optimized !== D3D_OK)
             {
                 await method(thread, copy.pointer, UNKNOWN_RELEASE, []);
-                guest.set32s(out, [0]);
+                guest.setPtr(out, 0);
             }
             return optimized;
         }, (_, [flags, , , , vertexRemap, out])=>{
             for (const at of [vertexRemap, out])
             {
-                if ((at >>> 0) !== 0)
+                if (wholeAddress(at) !== 0)
                 {
-                    guest.set32s(at, [0]);
+                    guest.setPtr(at, 0);
                 }
             }
-            return (out >>> 0) === 0 || badFlags(flags);
+            return wholeAddress(out) === 0 || badFlags(flags);
         }),
         /**
          * HRESULT OptimizeInplace(DWORD Flags, const DWORD *pAdjacencyIn,
@@ -837,9 +1068,9 @@ export function createMeshObjects(host, buffers){
          */
         later('OptimizeInplace', 24, (state, args, thread)=>optimize(state, args, thread),
             (_, [flags, , , , vertexRemap])=>{
-                if ((vertexRemap >>> 0) !== 0)
+                if (wholeAddress(vertexRemap) !== 0)
                 {
-                    guest.set32s(vertexRemap, [0]);
+                    guest.setPtr(vertexRemap, 0);
                 }
                 return badFlags(flags);
             }),
@@ -847,7 +1078,7 @@ export function createMeshObjects(host, buffers){
               + 'DWORD cAttribTableSize)',
         name: 'SetAttributeTable', invoke: (object, [table, size])=>{
             const count = size >>> 0;
-            if ((table >>> 0) === 0 && count > 0)
+            if (wholeAddress(table) === 0 && count > 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -875,11 +1106,11 @@ export function createMeshObjects(host, buffers){
      * @returns {number | Promise<number>}
      */
     const createMesh = ([faces, vertices, options, , device, out], elements, fvf)=>{
-        if ((out >>> 0) !== 0)
+        if (wholeAddress(out) !== 0)
         {
-            guest.set32s(out, [0]);
+            guest.setPtr(out, 0);
         }
-        if ((out >>> 0) === 0 || (device >>> 0) === 0 || (faces >>> 0) === 0
+        if (wholeAddress(out) === 0 || wholeAddress(device) === 0 || (faces >>> 0) === 0
             || (vertices >>> 0) === 0 || !elements || declVertexSize(elements, 0) === 0
             || (!(options & D3DXMESH_32BIT) && (vertices >>> 0) > 0x10000)
             || !host.callGuest || !host.heap || !host.vtables)
@@ -887,21 +1118,21 @@ export function createMeshObjects(host, buffers){
             return D3DERR_INVALIDCALL;
         }
         const thread = host.currentThread?.();
-        return Promise.resolve().then(()=>make({ device: device >>> 0, faces: faces >>> 0,
+        return Promise.resolve().then(()=>make({ device: wholeAddress(device), faces: faces >>> 0,
             vertices: vertices >>> 0, options: options >>> 0, elements, fvf }, thread))
             .then(made=>{
                 if (made.answer === D3D_OK)
                 {
-                    guest.set32s(out, [made.pointer]);
+                    guest.setPtr(out, made.pointer);
                 }
                 return made.answer;
             });
     };
 
     return {
-        make, baseMesh, mesh, throughLock, writeIndices,
-        /** @param {number} pointer */
-        meshAt: pointer=>byPointer.get(pointer >>> 0) ?? null,
+        make, baseMesh, mesh, writeIndices, writeVertices,
+        /** @param {number} address */
+        meshAt: address=>byPointer.get(wholeAddress(address)) ?? null,
         exports: {
             D3DXCreateMesh: {
                 sig: 'HRESULT D3DXCreateMesh(DWORD NumFaces, DWORD NumVertices, DWORD Options, '

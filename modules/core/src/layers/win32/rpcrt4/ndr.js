@@ -621,8 +621,13 @@ export function createNdr(host){
             guest.set32(memory, 0);
             return;
         }
-        // Widened where memory holds more than the wire (an enum16), its high bytes zero.
-        guest.setBytes(memory, guest.snapshot(at, type.wire, new Uint8Array(type.memory)));
+        if (fc === FC.ENUM16)
+        {
+            // Read first even where the widened int overlaps its two wire bytes.
+            guest.set32(memory, guest.u16(at));
+            return;
+        }
+        guest.copy(memory, at, type.wire, true);
     };
 
     // --- layouts ----------------------------------------------------------------

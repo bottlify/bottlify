@@ -356,57 +356,71 @@ const CLOSING = new Set([0x29, 0x5d, 0x7d, 0x2046, 0x207e, 0x208e, 0x3001, 0x300
 const isAlphanumeric = code=>!isIdeographic(code) && (scriptOf(code) !== SCRIPT.Zyyy
     || (code >= 0x30 && code <= 0x39));
 
+/** @param {number} code @param {number | undefined} next */
+function breakAfter(code, next){
+    if (isMandatory(code))
+    {
+        return code === 0x0d && next === 0x0a ? BREAK.MAY_NOT_BREAK : BREAK.MUST_BREAK;
+    }
+    if (next === undefined)
+    {
+        return BREAK.CAN_BREAK;
+    }
+    if (isGlue(code) || isGlue(next) || isMandatory(next) || isSpace(next)
+        || scriptOf(next) === SCRIPT.Zinh || CLOSING.has(next) || OPENING.has(code)
+        || (OPENING.has(next) && isAlphanumeric(code)))
+    {
+        return BREAK.MAY_NOT_BREAK;
+    }
+    if (isSpace(code) || BREAK_AFTER.has(code))
+    {
+        return BREAK.CAN_BREAK;
+    }
+    if (isIdeographic(code) || isIdeographic(next) || OPENING.has(next))
+    {
+        return BREAK.CAN_BREAK;
+    }
+    return BREAK.MAY_NOT_BREAK;
+}
+
 /**
- * Each UTF-16 unit's DWRITE_LINE_BREAKPOINT byte: the break condition before
- * and after it, whether it is white space, whether it is a soft hyphen. No
- * line breaks before the text's first character.
+ * Write DWRITE_LINE_BREAKPOINT bytes in order, one per UTF-16 unit.
+ * A supplementary character can straddle two writes. Its second byte
+ * carries the condition after the pair, with no break inside the pair.
  *
  * @param {string} text
- * @returns {Uint8Array}
+ * @returns {(out: Uint8Array, offset: number) => void}
  */
-export function lineBreakpoints(text){
-    const points = codePoints(text);
-    const out = new Uint8Array(text.length);
-    /** @type {number[]} */
-    const after = points.map(({ code }, i)=>{
-        const next = points[i + 1]?.code;
-        if (isMandatory(code))
+export function breakpointWriter(text){
+    /** @type {number} */
+    let before = BREAK.MAY_NOT_BREAK;
+    let pending = -1;
+    return (out, offset)=>{
+        for (let i = 0; i < out.length; i++)
         {
-            return code === 0x0d && next === 0x0a ? BREAK.MAY_NOT_BREAK : BREAK.MUST_BREAK;
+            if (pending >= 0)
+            {
+                out[i] = pending;
+                pending = -1;
+                continue;
+            }
+            const at = offset + i;
+            const code = text.codePointAt(at) ?? 0;
+            const pair = code > 0xffff;
+            const after = breakAfter(code, text.codePointAt(at + (pair ? 2 : 1)));
+            if (pair)
+            {
+                out[i] = before | BREAK.MAY_NOT_BREAK << 2;
+                pending = BREAK.MAY_NOT_BREAK | after << 2;
+            }
+            else
+            {
+                out[i] = before | after << 2 | (isWhiteSpace(code) ? 0x10 : 0)
+                    | (code === 0xad ? 0x20 : 0);
+            }
+            before = after;
         }
-        if (next === undefined)
-        {
-            return BREAK.CAN_BREAK;
-        }
-        if (isGlue(code) || isGlue(next) || isMandatory(next) || isSpace(next)
-            || scriptOf(next) === SCRIPT.Zinh || CLOSING.has(next) || OPENING.has(code)
-            || (OPENING.has(next) && isAlphanumeric(code)))
-        {
-            return BREAK.MAY_NOT_BREAK;
-        }
-        if (isSpace(code) || BREAK_AFTER.has(code))
-        {
-            return BREAK.CAN_BREAK;
-        }
-        if (isIdeographic(code) || isIdeographic(next) || OPENING.has(next))
-        {
-            return BREAK.CAN_BREAK;
-        }
-        return BREAK.MAY_NOT_BREAK;
-    });
-    points.forEach(({ code, at, units }, i)=>{
-        const before = i === 0 ? BREAK.MAY_NOT_BREAK : after[i - 1];
-        const byte = before | after[i] << 2 | (isWhiteSpace(code) ? 0x10 : 0)
-            | (code === 0xad ? 0x20 : 0);
-        out.fill(byte, at, at + units);
-        if (units === 2)
-        {
-            // Within a surrogate pair no line breaks.
-            out[at] = before | BREAK.MAY_NOT_BREAK << 2;
-            out[at + 1] = BREAK.MAY_NOT_BREAK | after[i] << 2;
-        }
-    });
-    return out;
+    };
 }
 
 /** Characters a right to left run draws mirrored. */
@@ -454,38 +468,45 @@ const SEENS = new Set([0x633, 0x634, 0x635, 0x636, 0x69a, 0x69b, 0x69c, 0x69d, 0
  * @returns {number[]}
  */
 export function justification(codes, arabic){
-    return codes.map((code, i)=>{
-        if (isSpace(code))
-        {
-            return arabic ? JUSTIFY.ARABIC_BLANK : JUSTIFY.BLANK;
-        }
-        if (!arabic)
-        {
-            return JUSTIFY.CHARACTER;
-        }
-        if (code === 0x640)
-        {
-            return JUSTIFY.ARABIC_KASHIDA;
-        }
-        if (!isArabicLetter(code))
-        {
-            return JUSTIFY.NONE;
-        }
-        const before = i > 0 && joinsAfter(codes[i - 1]) && joinsBefore(code);
-        const after = i + 1 < codes.length && joinsAfter(code) && joinsBefore(codes[i + 1]);
-        if (SEENS.has(code) && after)
-        {
-            return before ? JUSTIFY.ARABIC_SEEN_M : JUSTIFY.ARABIC_SEEN;
-        }
-        if (!before)
-        {
-            return JUSTIFY.NONE;
-        }
-        if (after)
-        {
-            return JUSTIFY.NONE;
-        }
-        return ALEFS.has(code) ? JUSTIFY.ARABIC_ALEF : HAS.has(code) ? JUSTIFY.ARABIC_HA
-            : RAS.has(code) ? JUSTIFY.ARABIC_BARA : JUSTIFY.ARABIC_NORMAL;
-    });
+    return codes.map((code, i)=>justificationOf(code, codes[i - 1] ?? 0, codes[i + 1] ?? 0,
+        arabic));
+}
+
+/**
+ * A join depends only on the two neighbours. Zero at an end cannot join.
+ * @param {number} code @param {number} previous @param {number} next @param {boolean} arabic
+ */
+export function justificationOf(code, previous, next, arabic){
+    if (isSpace(code))
+    {
+        return arabic ? JUSTIFY.ARABIC_BLANK : JUSTIFY.BLANK;
+    }
+    if (!arabic)
+    {
+        return JUSTIFY.CHARACTER;
+    }
+    if (code === 0x640)
+    {
+        return JUSTIFY.ARABIC_KASHIDA;
+    }
+    if (!isArabicLetter(code))
+    {
+        return JUSTIFY.NONE;
+    }
+    const before = joinsAfter(previous) && joinsBefore(code);
+    const after = joinsAfter(code) && joinsBefore(next);
+    if (SEENS.has(code) && after)
+    {
+        return before ? JUSTIFY.ARABIC_SEEN_M : JUSTIFY.ARABIC_SEEN;
+    }
+    if (!before)
+    {
+        return JUSTIFY.NONE;
+    }
+    if (after)
+    {
+        return JUSTIFY.NONE;
+    }
+    return ALEFS.has(code) ? JUSTIFY.ARABIC_ALEF : HAS.has(code) ? JUSTIFY.ARABIC_HA
+        : RAS.has(code) ? JUSTIFY.ARABIC_BARA : JUSTIFY.ARABIC_NORMAL;
 }

@@ -37,6 +37,7 @@
  * was entered, as the system's consolidation frame makes it.
  */
 
+import { guestFields } from '../../../system/port.js';
 import { EXCEPTION_NONCONTINUABLE, STATUS } from './seh.js';
 import { UNW_FLAG, copyContext, stackOf } from './unwind.js';
 import { pointerArg, wholeAddress } from '../common/pointers.js';
@@ -438,23 +439,33 @@ export function createSeh64(host){
     };
 
     /**
-     * Reads a guest CONTEXT back into an unwind context.
+     * Read into the walk's registers if it is done with them. A virtual
+     * unwind instead owns its mutable copy for the duration of the call.
      *
-     * @param {number} at
+     * @param {number} at @param {UnwindContext} [into]
      * @returns {UnwindContext}
      */
-    const readContext = at=>{
-        const bytes = guest.view(at, CONTEXT64.SIZE);
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        return {
-            gpr: Array.from({ length: 16 }, (_, index)=>
-                view.getBigUint64(CONTEXT64.RAX + index * 8, true)),
-            rip: Number(view.getBigUint64(CONTEXT64.RIP, true)),
-            eflags: view.getUint32(CONTEXT64.EFLAGS, true),
-            xmm: bytes.slice(CONTEXT64.XMM0, CONTEXT64.XMM0 + 256),
-            mxcsr: view.getUint32(CONTEXT64.MXCSR, true),
-        };
+    const readContext = (at, into)=>{
+        const view = guestFields(guest, at, CONTEXT64.SIZE);
+        /** @type {UnwindContext} */
+        const context = into ?? { gpr: [], xmm: new Uint8Array(256), rip: 0, eflags: 0, mxcsr: 0 };
+        for (let index = 0; index < 16; index++)
+        {
+            context.gpr[index] = view.getBigUint64(CONTEXT64.RAX + index * 8, true);
+        }
+        context.rip = Number(view.getBigUint64(CONTEXT64.RIP, true));
+        context.eflags = view.getUint32(CONTEXT64.EFLAGS, true);
+        context.mxcsr = view.getUint32(CONTEXT64.MXCSR, true);
+        guest.snapshot(at + CONTEXT64.XMM0, 256, context.xmm);
+        return context;
     };
+
+    /** @param {UnwindContext} context  registers handed to the thread */
+    const resumeOwned = context=>host.continueAt({
+        rip: wholeAddress(context.rip),
+        rsp: stackOf(context),
+        long: { gpr: context.gpr, xmm: context.xmm, mxcsr: context.mxcsr },
+    });
 
     /**
      * Writes an EXCEPTION_RECORD where a filter or handler will read it.
@@ -780,11 +791,7 @@ export function createSeh64(host){
             unwindTo: async target=>{
                 await unwindFrames(pass, target);
             },
-            continueAt: context=>host.continueAt({
-                rip: wholeAddress(context.rip),
-                rsp: stackOf(context),
-                long: { gpr: context.gpr.slice(), xmm: context.xmm.slice(), mxcsr: context.mxcsr },
-            }),
+            continueAt: context=>resumeOwned(copyContext(context)),
         };
         return pass;
     };
@@ -1045,7 +1052,7 @@ export function createSeh64(host){
                         && (record.flags & EXCEPTION_NONCONTINUABLE) === 0)
                     {
                         return { handled: true,
-                            continuation: pass.continueAt(readContext(written)) };
+                            continuation: resumeOwned(readContext(written, context)) };
                     }
                 }
             }

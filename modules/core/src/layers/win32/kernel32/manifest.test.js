@@ -5,6 +5,8 @@
  */
 
 import { test } from 'node:test';
+import { checkedSpan } from '../../../system/byte-source.js';
+import { splitGuestOver } from '../common/guest.fixture.js';
 import assert from 'node:assert/strict';
 import {
     compareVersions, encodeIdentity, identityMatches, parseManifest, parseXml,
@@ -138,4 +140,35 @@ test('XML: entities, comments, CDATA, and what is not XML', ()=>{
     assert.equal(typeof parseXml('<a><b></a>'), 'string');
     assert.equal(typeof parseXml('<a x="1" x="2"/>'), 'string');
     assert.equal(typeof parseXml('<a/><b/>'), 'string');
+});
+
+test('a guest manifest is decoded synchronously through split BOMs and characters', ()=>{
+    const text = HEAD + ID.replace('Wine.Test', 'AЯ😀') + '</assembly>';
+    const expected = parseManifest(utf8(text));
+    assert.ok('manifest' in expected);
+    const wide = [true, false].map(little=>{
+        const bytes = new Uint8Array(2 + text.length * 2);
+        const view = new DataView(bytes.buffer);
+        view.setUint16(0, 0xfeff, little);
+        for (let i = 0; i < text.length; i++)
+        {
+            view.setUint16(2 + i * 2, text.charCodeAt(i), little);
+        }
+        return bytes;
+    });
+    const base = 0x1_80000000;
+    for (const bytes of [utf8(text), new Uint8Array([0xef, 0xbb, 0xbf, ...utf8(text)]),
+        ...wide, new Uint8Array(), new Uint8Array([0xff, 0xfe]), new Uint8Array([0, 1])])
+    {
+        const frames = Array.from({ length: Math.max(0, bytes.length - 1) }, (_, i)=>base + i + 1);
+        for (const split of [[], frames])
+        {
+            const guest = splitGuestOver(bytes.length ? bytes : new Uint8Array(1), 8,
+                split, 0, base);
+            guest.view = ()=>assert.fail('joined a manifest');
+            guest.snapshot = ()=>assert.fail('copied a manifest');
+            const result = parseManifest(checkedSpan(guest, base, bytes.length));
+            assert.deepEqual(result, bytes.length > 3 ? expected : parseManifest(bytes));
+        }
+    }
 });

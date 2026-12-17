@@ -6,8 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { OBJREF_BYTES, OBJREF_CUSTOM_BYTES, decodeObjref, encodeCustomHeader, encodeObjref }
+import { OBJREF_BYTES, OBJREF_CUSTOM_BYTES, beginCustomHeader, decodeObjref, encodeObjref }
     from './objref.js';
+import { splitGuestOver } from '../common/guest.fixture.js';
 import { parseGuid } from '../../../system/guid.js';
 
 const IID = /** @type {Uint8Array} */ (parseGuid('{8C5E2F10-4B1D-4E7A-9A61-3D2F0C9B7E01}'));
@@ -48,7 +49,13 @@ test('a packet marshaled into a table carries no reference of its own', ()=>{
 
 test('a custom OBJREF names the class that unmarshals it and the size of what follows', ()=>{
     const clsid = Uint8Array.from({ length: 16 }, (_, index)=>0xa0 + index);
-    const bytes = encodeCustomHeader(IID, clsid, 28);
+    const bytes = new Uint8Array(OBJREF_CUSTOM_BYTES).fill(0xcc);
+    const at = 0x140000000;
+    const guest = splitGuestOver(bytes, 8, [at + 2, at + 16, at + 30, at + 46], at, at);
+    beginCustomHeader(guest, at, '{8C5E2F10-4B1D-4E7A-9A61-3D2F0C9B7E01}');
+    guest.setBytes(at + 24, clsid);
+    assert.equal(guest.u32(at + 44), 0);
+    guest.set32(at + 44, 28);
     const view = new DataView(bytes.buffer);
     assert.equal(bytes.length, OBJREF_CUSTOM_BYTES);
     assert.equal(view.getUint32(0, true), 0x574f454d, 'MEOW');

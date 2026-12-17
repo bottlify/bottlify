@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { verifyGuestRange } from '../../../system/port.js';
 import { pointerArg } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
@@ -39,12 +40,32 @@ export function createBitmapFunctions({ guest }){
     const open = header=>{
         const size = guest.u32(header);
         const buffer = bufferOf(header);
-        // Read in place: every call reads what it looks for before it changes a bit.
-        const bytes = guest.view(buffer, Math.ceil(size / 8));
+        const length = Math.ceil(size / 8);
+        const bytes = guest.contiguous(buffer, length);
+        if (!bytes)
+        {
+            verifyGuestRange(guest, buffer, length);
+        }
+        // Searches finish before changing the bitmap. On scattered frames
+        // read each byte once, even when testing all eight bits.
+        let previous = -1;
+        let current = 0;
         return {
             size,
             /** @param {number} n */
-            get: n=>(bytes[n >> 3] >> (n & 7) & 1) === 1,
+            get(n){
+                const index = n >>> 3;
+                if (bytes)
+                {
+                    return (bytes[index] & (1 << (n & 7))) !== 0;
+                }
+                if (previous !== index)
+                {
+                    current = guest.u8(buffer + index);
+                    previous = index;
+                }
+                return (current & (1 << (n & 7))) !== 0;
+            },
             /** @param {number} start @param {number} count @param {boolean} on */
             fill: (start, count, on)=>{
                 const end = start + count;

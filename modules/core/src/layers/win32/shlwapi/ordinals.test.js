@@ -66,6 +66,30 @@ function machine(libraries = {}){
     return { ...m, object, guidAt };
 }
 
+test('SHWriteDataBlockList keeps original boundaries across Writes and sends one zero', ()=>{
+    const m = machine();
+    const list = m.put('', false, 32);
+    m.view.setUint32(list, 8, true);
+    m.view.setUint32(list + 8, 12, true);
+    /** @type {number[][]} */
+    const calls = [];
+    const stream = m.object([()=>0, ()=>0, ()=>0, ()=>0, ([, at, size, count])=>{
+        calls.push([size, m.dwordAt(at)]);
+        m.view.setUint32(list + 8, 8, true);
+        m.view.setUint32(count, size, true);
+        return 0;
+    }]);
+    assert.equal(m.fns.SHWriteDataBlockList.handler([stream, list]), 0);
+    assert.deepEqual(calls, [[8, 8], [12, 8], [4, 0]]);
+    calls.length = 0;
+    assert.equal(m.fns.SHWriteDataBlockList.handler([stream, 0]), 0);
+    assert.deepEqual(calls, [[4, 0]]);
+    const before = m.freed.length;
+    m.base.guest.fill = ()=>{ throw new Error('scratch init failed'); };
+    assert.throws(()=>m.fns.SHWriteDataBlockList.handler([stream, list]), /scratch init failed/);
+    assert.equal(m.freed.length, before + 1);
+});
+
 test('each numbered export has one number, and the loader is told every one', ()=>{
     const { fns } = machine();
     const numbers = new Set(SHLWAPI_NAMED_ORDINALS.map(([ordinal])=>ordinal));

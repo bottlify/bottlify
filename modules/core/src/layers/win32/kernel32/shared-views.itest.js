@@ -30,7 +30,7 @@ const CHILD = 'C:\\App\\child.exe';
 const NAME = 'Local\\bottlify_shared';
 
 /** The child: the section by name, its first word plus one written after it. */
-const child = ()=>buildExe({
+const child = (offset = 0, length = 0)=>buildExe({
     imports: { 'KERNEL32.dll': ['OpenFileMappingA', 'MapViewOfFile', 'ExitProcess'] },
     data: { name: cString(NAME) },
     codeSize: 0x40,
@@ -39,7 +39,7 @@ const child = ()=>buildExe({
         0x6a, 0x00, //                                  push FALSE
         0x68, ...u32(0xf001f), //                       push FILE_MAP_ALL_ACCESS
         0xff, 0x15, ...u32(iat('OpenFileMappingA')),
-        0x6a, 0x00, 0x6a, 0x00, 0x6a, 0x00, //          the whole section
+        0x68, ...u32(length), 0x68, ...u32(offset), 0x6a, 0x00,
         0x68, ...u32(0xf001f),
         0x50, //                                        push the mapping
         0xff, 0x15, ...u32(iat('MapViewOfFile')),
@@ -52,7 +52,7 @@ const child = ()=>buildExe({
 });
 
 /** The parent: the section, a word in it, the child, then the child's word. */
-const parent = ()=>buildExe({
+const parent = (size = 4096, offset = 0)=>buildExe({
     imports: {
         'KERNEL32.dll': ['CreateFileMappingA', 'MapViewOfFile', 'CreateProcessA',
             'WaitForSingleObject', 'ExitProcess'],
@@ -65,15 +65,16 @@ const parent = ()=>buildExe({
     },
     codeSize: 0x80,
     code: ({ iat, at })=>[
-        // CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096, name)
+        // CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, size, name)
         0x68, ...u32(at('name')),
-        0x68, ...u32(4096),
+        0x68, ...u32(size),
         0x6a, 0x00, 0x6a, 0x04, 0x6a, 0x00, 0x6a, 0xff,
         0xff, 0x15, ...u32(iat('CreateFileMappingA')),
         0x6a, 0x00, 0x6a, 0x00, 0x6a, 0x00,
         0x68, ...u32(0xf001f),
         0x50,
         0xff, 0x15, ...u32(iat('MapViewOfFile')),
+        0x05, ...u32(offset),
         0x89, 0xc6, //                                  mov esi, eax
         0xc7, 0x06, ...u32(0x1234), //                  mov dword [esi], 0x1234
         // CreateProcessA(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)
@@ -106,3 +107,71 @@ test('a word one process writes into a shared section the other reads, and back'
         assert.deepEqual(children, [0x1235], 'the child read the parent\'s word');
         assert.equal(code, 0x1235, 'and the parent the child\'s');
     });
+
+test('whole-frame mappings survive child exit and release their last binding',
+    { timeout: 120000 }, async t=>{
+        const app = await createApp({
+            executable: parent(2 * 65536),
+            imagePath: 'C:\\App\\parent.exe',
+            files: [{ path: CHILD, bytes: child() }],
+        });
+        t.after(()=>app.dispose());
+        assert.equal(await app.run({ timeoutMs: 60000 }), 0x1235);
+        const win32 = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'win32');
+        const shared = win32?.metrics?.mappings?.shared;
+        assert.equal(shared?.direct, 0);
+        assert.equal(shared?.retiring, 0);
+        assert.equal(shared?.pending, 0);
+        assert.equal(shared?.reservedBytes, 0);
+        assert.equal(shared?.storedBytes, 0);
+        assert.equal(shared?.sections, 0);
+        const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
+        if (cpu?.metrics?.frames?.shared !== undefined)
+        {
+            assert.equal(shared.joins, 2);
+            assert.equal(shared.compared, 0);
+        }
+        else
+        {
+            assert.equal(shared.joins, 0);
+        }
+        t.diagnostic(JSON.stringify(shared));
+    });
+
+test('a small bottle synchronizes a partial child view without a frame binding',
+    { timeout: 120000 }, async t=>{
+        const app = await createApp({
+            executable: parent(2 * 65536),
+            imagePath: 'C:\\App\\parent.exe',
+            files: [{ path: CHILD, bytes: child(0, 65532) }],
+            memorySize: 128 << 20,
+        });
+        t.after(()=>app.dispose());
+        assert.equal(await app.run({ timeoutMs: 60000 }), 0x1235);
+        const win32 = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'win32');
+        const shared = win32?.metrics?.mappings?.shared;
+        assert.equal(shared?.joins, 0);
+        assert.equal(shared?.retiring, 0);
+        assert.equal(shared?.pending, 0);
+        assert.equal(shared?.reservedBytes, 0);
+        assert.equal(shared?.storedBytes, 0);
+        assert.ok(shared.compared > 2 * 65536);
+        assert.equal(shared.sections, 0);
+    });
+
+test('offset views share their complete common frame and compare only the tail', async t=>{
+    const frame = 65536;
+    const app = await createApp({
+        executable: parent(2 * frame + 4096, frame),
+        imagePath: 'C:\\App\\parent.exe',
+        files: [{ path: CHILD, bytes: child(frame, frame + 4096) }],
+    });
+    t.after(()=>app.dispose());
+    assert.equal(await app.run({ timeoutMs: 60000 }), 0x1235);
+    const win32 = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'win32');
+    const shared = win32?.metrics?.mappings?.shared;
+    assert.equal(shared.joins, 1);
+    assert.ok(shared.compared > 0 && shared.compared < frame);
+    assert.equal(shared.reservedBytes, 0);
+    assert.equal(shared.direct, 0);
+});

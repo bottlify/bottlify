@@ -18,7 +18,9 @@
  * is in the control's one font.
  */
 
-import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { guestFields } from '../../../system/port.js';
+import { byteAt, guestInput } from '../kernel32/byte-input.js';
+import { ansiByteOf, ansiUnit } from '../kernel32/locale.js';
 import { readToEnd } from '../common/stream-read.js';
 
 /** The classes, as riched32 (1.0), riched20 (2.0 and 3.0) and msftedit (4.1) name them. */
@@ -79,15 +81,6 @@ const EDITSTREAM_CALLBACK = 8;
 /** How much of the stream one call of the callback is offered room for. */
 const STREAM_CHUNK = 4096;
 
-/** UTF-16LE units as text, NULs and all, a trailing odd byte left out. @param {Uint8Array} bytes */
-function unitsText(bytes){
-    let text = '';
-    for (let at = 0; at + 1 < bytes.length; at += 2)
-    {
-        text += String.fromCharCode(bytes[at] | bytes[at + 1] << 8);
-    }
-    return text;
-}
 /** A stream longer than this is not a document a person reads; the rest is dropped. */
 const MAX_STREAM = 1 << 22;
 
@@ -120,20 +113,11 @@ const CHARACTERS = new Map([
  * and is followed by `\ucN` characters for a reader that cannot take it,
  * which are skipped.
  *
- * @param {Uint8Array} bytes
+ * @param {import('../kernel32/byte-input.js').ByteInput} bytes
  * @returns {string}
  */
 export function rtfToText(bytes){
     let text = '';
-    /** @type {number[]} */
-    let pending = [];
-    const flush = ()=>{
-        if (pending.length > 0)
-        {
-            text += decodeAnsi(Uint8Array.from(pending));
-            pending = [];
-        }
-    };
     /** What a group knows: whether its text is read past, and \uc's count. */
     let state = { skip: false, uc: 1 };
     /** @type {{ skip: boolean, uc: number }[]} */
@@ -153,17 +137,11 @@ export function rtfToText(bytes){
         {
             return;
         }
-        if (typeof what === 'number')
-        {
-            pending.push(what);
-            return;
-        }
-        flush();
-        text += what;
+        text += typeof what === 'number' ? String.fromCharCode(ansiUnit(what)) : what;
     };
     for (let at = 0; at < bytes.length; at++)
     {
-        const byte = bytes[at];
+        const byte = byteAt(bytes, at);
         if (byte === 0x7b)
         {
             stack.push(state);
@@ -190,19 +168,20 @@ export function rtfToText(bytes){
             put(byte);
             continue;
         }
-        const next = bytes[at + 1];
-        if (next === undefined)
+        if (at + 1 >= bytes.length)
         {
             break;
         }
+        const next = byteAt(bytes, at + 1);
         const letter = (next >= 0x61 && next <= 0x7a) || (next >= 0x41 && next <= 0x5a);
         if (!letter)
         {
             at++;
             switch (next){
                 case 0x27: {
-                    const value = Number.parseInt(String.fromCharCode(bytes[at + 1] ?? 0,
-                        bytes[at + 2] ?? 0), 16);
+                    const value = Number.parseInt(String.fromCharCode(
+                        at + 1 < bytes.length ? byteAt(bytes, at + 1) : 0,
+                        at + 2 < bytes.length ? byteAt(bytes, at + 2) : 0), 16);
                     at += 2;
                     if (!Number.isNaN(value))
                     {
@@ -232,24 +211,35 @@ export function rtfToText(bytes){
             continue;
         }
         let end = at + 1;
-        while (end < bytes.length && (((bytes[end] | 0x20) >= 0x61 && (bytes[end] | 0x20) <= 0x7a)))
+        let word = '';
+        while (end < bytes.length)
         {
+            const code = byteAt(bytes, end);
+            if ((code | 0x20) < 0x61 || (code | 0x20) > 0x7a)
+            {
+                break;
+            }
+            word += String.fromCharCode(code);
             end++;
         }
-        const word = String.fromCharCode(...bytes.subarray(at + 1, end));
         let number = '';
-        if (bytes[end] === 0x2d)
+        if (end < bytes.length && byteAt(bytes, end) === 0x2d)
         {
             number = '-';
             end++;
         }
-        while (end < bytes.length && bytes[end] >= 0x30 && bytes[end] <= 0x39)
+        while (end < bytes.length)
         {
-            number += String.fromCharCode(bytes[end]);
+            const digit = byteAt(bytes, end);
+            if (digit < 0x30 || digit > 0x39)
+            {
+                break;
+            }
+            number += String.fromCharCode(digit);
             end++;
         }
         // A space after a control word ends it and is no part of the text.
-        at = bytes[end] === 0x20 ? end : end - 1;
+        at = end < bytes.length && byteAt(bytes, end) === 0x20 ? end : end - 1;
         const parameter = number === '' || number === '-' ? null : Number(number);
         if (wasOpening && SKIPPED.has(word))
         {
@@ -278,7 +268,6 @@ export function rtfToText(bytes){
             put(character);
         }
     }
-    flush();
     return text;
 }
 
@@ -373,11 +362,18 @@ export function createRichEditControls(host, toolkit){
      */
     const textAt = (address, codePage)=>{
         const wide = codePage === CP_UNICODE;
-        const text = guest.text(address, wide, MAX_SET_TEXT);
-        // RTF is ASCII, its other characters escaped; the parser reads bytes.
-        return text.startsWith('{\\rtf')
-            ? rtfToText(wide ? encodeAnsi(text) : guest.stringBytes(address, false, MAX_SET_TEXT))
-            : text;
+        const length = guest.stringByteLength(address, wide, MAX_SET_TEXT);
+        const prefix = wide ? 10 : 5;
+        if (length < prefix || guest.text(address, wide, prefix, true) !== '{\\rtf')
+        {
+            return guest.text(address, wide, length, true);
+        }
+        if (!wide)
+        {
+            return rtfToText(guestInput(guest, address, length));
+        }
+        const units = guestFields(guest, address, length);
+        return rtfToText({ length: length / 2, read: i=>ansiByteOf(units.getUint16(i * 2, true)) });
     };
 
     /**
@@ -391,11 +387,16 @@ export function createRichEditControls(host, toolkit){
         {
             return 0;
         }
-        // Decoded where the stream put it, before anything else runs.
-        const bytes = guest.view(block.at, block.length);
-        const text = (format & SF_RTF) !== 0 ? rtfToText(bytes)
-            : (format & SF_UNICODE) !== 0 ? unitsText(bytes) : decodeAnsi(bytes);
-        /** @type {NonNullable<typeof host.release>} */ (host.release)(block.at);
+        let text;
+        try
+        {
+            text = (format & SF_RTF) !== 0 ? rtfToText(guestInput(guest, block.at, block.length))
+                : guest.text(block.at, (format & SF_UNICODE) !== 0, block.length, true);
+        }
+        finally
+        {
+            /** @type {NonNullable<typeof host.release>} */ (host.release)(block.at);
+        }
         return place(record, text, (format & SFF_SELECTION) !== 0);
     });
 

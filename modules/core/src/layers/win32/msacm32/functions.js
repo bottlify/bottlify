@@ -18,8 +18,10 @@
  * Windows refuses one no installed driver can do.
  */
 
+import { guestFields } from '../../../system/port.js';
 import {
-    MS_COEFFICIENTS, decodeImaBlock, decodeMsBlock, imaSamplesPerBlock, msSamplesPerBlock,
+    MS_COEFFICIENTS, adpcmState, decodeImaBlock, decodeMsBlock,
+    imaSamplesPerBlock, msSamplesPerBlock,
 } from './codecs.js';
 import { struct } from '../../../system/layout.js';
 import { signed } from '../../../system/signature.js';
@@ -1241,23 +1243,25 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                     used = blocks * from.blockAlign;
                     // Each block read where it lies, each sample written to its place.
                     const perBlock = from.samplesPerBlock * from.channels;
+                    const ima = from.tag === WAVE_FORMAT_IMA_ADPCM;
+                    const state = adpcmState(from.channels, ima);
+                    let base = destinationAt;
+                    /** @param {number} index @param {number} sample */
+                    const put = (index, sample)=>guest.set16(base + index * 2, sample & 0xffff);
                     for (let block = 0; block < blocks; block++)
                     {
-                        const bytes = guest.view(sourceAt + block * from.blockAlign,
-                            from.blockAlign);
-                        const base = destinationAt + block * perBlock * 2;
-                        /** @param {number} index @param {number} sample */
-                        const put = (index, sample)=>
-                            guest.set16(base + index * 2, sample & 0xffff);
-                        if (from.tag === WAVE_FORMAT_IMA_ADPCM)
+                        const at = sourceAt + block * from.blockAlign;
+                        const bytes = guestFields(guest, at, from.blockAlign);
+                        if (ima)
                         {
-                            decodeImaBlock(bytes, from.channels, from.samplesPerBlock, put);
+                            decodeImaBlock(bytes, from.channels, from.samplesPerBlock, put, state);
                         }
                         else
                         {
                             decodeMsBlock(bytes, from.channels, from.samplesPerBlock,
-                                from.coefficients, put);
+                                from.coefficients, put, state);
                         }
+                        base += perBlock * 2;
                     }
                     produced = blocks * perBlock * 2;
                 }

@@ -4,20 +4,25 @@
  * See LICENSE for details
  */
 
+import { createMemory, framesBytes, mapFrame, openFrames, openQuiet, placeOf,
+    quietBytes, RoomRefused } from '@bottlify/cellar';
+import { createSharedViews } from './shared-views.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { recordingGuest } from '../common/guest.fixture.js';
-import {
-    createMappingFunctions, imageRefusal, imageSections, imageViewAt, sectionImageInformation,
-} from './mapping.js';
+import { guestOver, recordingGuest, splitGuestOver } from '../common/guest.fixture.js';
+import { createMappingFunctions, imageRefusal, imageSections } from './mapping.js';
+import { writeImageInformation } from './section-information.js';
 import { mapImage } from '../../loader/internal/image.js';
 import { imageKind } from '../../loader/internal/pe.js';
 import { imageWriteCopy, protectionWithin, sectionRights, viewProtection }
     from './view-rights.js';
 import { createNamedObjects } from './named-objects.js';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { readIntoBy } from './vfs.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 import { argBytesOf } from '../../../system/signature.js';
+
+const testRun = await createMemory({ memory: { hot: 16 << 20 } });
 
 const INVALID_HANDLE_VALUE = 0xffffffff;
 const PAGE_READWRITE = 0x04;
@@ -56,6 +61,7 @@ function setup(names = {}, extra = {}){
     const memory = recordingGuest({ names });
     memory.use(bytes);
     const fns = createMappingFunctions({
+        run: testRun,
         divergence: (api, detail)=>said.push(`${api}: ${detail}`),
         guest: memory.guest,
         namedObjects: createNamedObjects(),
@@ -75,7 +81,7 @@ function setup(names = {}, extra = {}){
             placed.add(address);
             return true;
         },
-        release: ()=>{},
+        release: address=>void placed.delete(address),
         zero: (address, length)=>void bytes.fill(0, address, address + length),
         handles: {
             open: (type, object)=>{
@@ -360,22 +366,6 @@ test('CreateFileMappingA argBytes accounts for the name', ()=>{
 test('unmapping an address nobody was given fails', ()=>{
     const { fns } = setup();
     assert.equal(fns.UnmapViewOfFile.handler([0x1234]), 0);
-});
-
-test('a pipe is one queue with two handles, and peeking does not consume', ()=>{
-    const { fns, bytes } = setup();
-    assert.equal(fns.CreatePipe.handler([0x200, 0x204, 0, 0]), 1);
-    const read = dword(bytes, 0x200);
-    const write = dword(bytes, 0x204);
-    assert.notEqual(read, write);
-
-    // Nothing has been written, so the queue is empty and says so rather than
-    // reporting bytes a caller would then try to read.
-    assert.equal(fns.PeekNamedPipe.handler([read, 0x300, 16, 0x310, 0x314, 0x318]), 1);
-    assert.equal(dword(bytes, 0x310), 0);
-    assert.equal(dword(bytes, 0x314), 0);
-    assert.equal(fns.PeekNamedPipe.handler([write, 0x300, 16, 0x310, 0x314, 0x318]), 0,
-        'and the writing end is not the end you peek');
 });
 
 test('a view of a file whose bytes are not here yet is answered when they are', async()=>{
@@ -879,17 +869,30 @@ test('an image view\'s sections take the protection a loaded image\'s do', ()=>{
     assert.equal(of(0x00000040), 0x01, 'none');
 });
 
-test('a view of an image at its base is the laid-out image itself; one moved is a copy', ()=>{
-    // A map copies the view into guest memory: a copy of the whole image made
-    // first for a view that moves nothing was a second copy, made and let go.
-    const laid = mapImage(imageAt(0x40000), undefined, { wide: true });
-    const before = laid.bytes.slice();
-    assert.equal(imageViewAt(laid, 0x40000), laid.bytes, 'at its base: the section\'s own bytes');
-    const moved = imageViewAt(laid, 0x50000);
-    assert.notEqual(moved, laid.bytes);
-    assert.equal(dword(moved, 0x1010), 0x51000, 'moved there');
-    assert.deepEqual(laid.bytes, before, 'and what the section keeps is as it was');
+test('a partial image view uses the original section snapshot even across a fixup', ()=>{
+    const { fns, bytes, file, fileHandle } = setup();
+    file.data = imageAt(0x79720000);
+    const original = mapImage(file.data, undefined, { wide: true });
+    const mapping = fns.CreateFileMappingA.handler(
+        [fileHandle, 0, PAGE_READONLY | SEC_IMAGE, 0, 0, 0]);
+    file.data.fill(0);
+    const length = 0x1012;
+    const view = fns.MapViewOfFile.handler([mapping, FILE_MAP_READ, 0, 0, length]);
+    assert.ok(view);
+    const expected = mapImage(imageAt(0x79720000), view, { wide: true });
+    assert.deepEqual(bytes.slice(view, view + length), expected.bytes.slice(0, length));
+    bytes[view + 0x1000] = 0x55;
+    const second = fns.MapViewOfFile.handler([mapping, FILE_MAP_READ, 0, 0, 0]);
+    assert.equal(bytes[second + 0x1000], original.bytes[0x1000]);
+    assert.equal(dword(bytes, pointerAt(second)), second + 0x1000);
 });
+
+/** @param {import('./section-information.js').ImageSource} source */
+function sectionImageInformation(source){
+    const bytes = new Uint8Array(48);
+    writeImageInformation(guestOver(bytes), 0, source);
+    return bytes;
+}
 
 test('an image information is read from the headers in its mapping, as from its file', ()=>{
     const file = buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess'] },
@@ -907,4 +910,585 @@ test('an image information is read from the headers in its mapping, as from its 
     assert.equal(view.getUint32(0, true), laid.base + laid.image.entryPointRva, 'entry');
     assert.equal(view.getUint32(40, true), file.length, 'ImageFileSize');
     assert.equal(view.getUint16(32, true), 0x014c, 'Machine');
+});
+
+test('process image queries read live PE and CLR fields across frames before writing', ()=>{
+    const file = buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess'] }, code: ()=>[0x90] });
+    const laid = mapImage(file);
+    const { image } = laid;
+    const clr = 0x1000;
+    image.directories[14] = { address: clr, size: 72 };
+    const view = new DataView(laid.bytes.buffer, laid.bytes.byteOffset, laid.bytes.length);
+    const optional = view.getUint32(0x3c, true) + 24;
+    view.setUint16(clr + 4, 2, true);
+    view.setUint16(clr + 6, 5, true);
+    view.setUint32(clr + 16, 1, true);
+    const size = file.length + 0x800000;
+    const read = (/** @type {number} */ at, /** @type {number} */ length)=>
+        laid.bytes.subarray(at, at + length);
+    for (const width of /** @type {const} */ ([4, 8]))
+    {
+        const mappedAt = width === 4 ? 0x400000 : 0x1_40000000;
+        const memory = laid.bytes.slice();
+        const guest = splitGuestOver(memory, width, [
+            mappedAt + 0x3e, mappedAt + optional + 66, mappedAt + clr + 17,
+        ], 0, mappedAt);
+        guest.snapshot = ()=>assert.fail('staged image header');
+        guest.view = ()=>assert.fail('joined image header');
+        const source = { mappedAt, image, size };
+        // Query after the application has changed its checksum. The output
+        // covers the checksum itself and must not affect the value returned.
+        guest.set32(mappedAt + optional + 64, 0x1234abcd);
+        const expected = new Uint8Array(width === 4 ? 48 : 64);
+        writeImageInformation(guestOver(expected, width), 0,
+            { image, size, headers: memory, read });
+        const at = optional + 48;
+        writeImageInformation(guest, mappedAt + at, source);
+        assert.deepEqual(memory.subarray(at, at + expected.length), expected);
+        const result = new DataView(expected.buffer);
+        assert.equal(result.getUint32(expected.length - 4, true), 0x1234abcd);
+        assert.equal(result.getUint32(expected.length - 8, true), size);
+        assert.ok(result.getUint8(expected.length - 13) & 2, 'IL-only from the CLR header');
+    }
+});
+
+test('the last anonymous view can be unmapped and mapped again through its handle', ()=>{
+    const shared = createSharedViews(testRun);
+    const { fns, bytes } = setup({}, { sharedViews: { shared, process: 1 } });
+    const handle = fns.CreateFileMappingA.handler(
+        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 0x10000000, 0]);
+    const map = ()=>fns.MapViewOfFile.handler([handle, FILE_MAP_WRITE, 0, 0x20000, 4096]);
+    const first = map();
+    assert.ok(first);
+    bytes[first + 15] = 87;
+    assert.equal(fns.UnmapViewOfFile.handler([first]), 1);
+    bytes[first + 15] = 0;
+    const second = map();
+    assert.equal(bytes[second + 15], 87);
+    assert.equal(fns.UnmapViewOfFile.handler([second]), 1);
+});
+
+test('shared mappings merge split pieces of one page without joined views', ()=>{
+    const shared = createSharedViews(testRun);
+    const bytes = new Uint8Array(0x100000);
+    const guest = splitGuestOver(bytes, 4,
+        [0x10002, 0x10007, 0x10009, 0x20001, 0x20004, 0x2000a]);
+    guest.view = ()=>assert.fail('shared view synchronization must borrow individual frames');
+    const { fns } = setup({}, { guest, sharedViews: { shared, process: 1 },
+        zero: (/** @type {number} */ at, /** @type {number} */ size)=>guest.fill(at, 0, size) });
+    const handle = fns.CreateFileMappingA.handler(
+        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 4096, 0]);
+    const map = ()=>fns.MapViewOfFile.handler([handle, FILE_MAP_WRITE, 0, 0, 4096]);
+    const first = map();
+    assert.equal(first, 0x10000);
+    bytes[first + 1] = 9;
+    bytes[first + 8] = 7;
+    const second = map();
+    assert.equal(second, 0x20000);
+    assert.deepEqual([bytes[second + 1], bytes[second + 8]], [9, 7]);
+    bytes[first + 1] = 0;
+    bytes[first + 6] = 11;
+    bytes[second + 5] = 4;
+    bytes[second + 10] = 21;
+    shared.leave(1);
+    shared.enter(1);
+    const expected = [0, 0, 0, 0, 0, 4, 11, 0, 7, 0, 21];
+    for (const at of [first, second])
+    {
+        assert.deepEqual([...bytes.subarray(at, at + expected.length)], expected);
+    }
+    bytes.fill(0, first, first + expected.length);
+    shared.leave(1);
+    shared.enter(1);
+    assert.ok(bytes.subarray(second, second + expected.length).every(byte=>byte === 0));
+    assert.equal(fns.UnmapViewOfFile.handler([first]), 1);
+    assert.equal(fns.UnmapViewOfFile.handler([second]), 1);
+});
+
+test('a private page in an anonymous view never reaches a sibling or the next mapping', ()=>{
+    const shared = createSharedViews(testRun);
+    const { fns, bytes } = setup({}, { sharedViews: { shared, process: 1 } });
+    const handle = fns.CreateFileMappingA.handler(
+        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 8192, 0]);
+    const map = (/** @type {number} */ access)=>fns.MapViewOfFile.handler(
+        [handle, access, 0, 0, 8192]);
+    const a = map(FILE_MAP_WRITE);
+    bytes[a] = 17;
+    const b = map(FILE_MAP_COPY);
+    assert.equal(bytes[b], 17);
+    bytes[b + 1] = 77;
+    bytes[a] = 18;
+    bytes[a + 4096] = 88;
+    shared.leave(1);
+    shared.enter(1);
+    assert.equal(bytes[a + 1], 0);
+    assert.equal(bytes[b], 17);
+    assert.equal(bytes[b + 1], 77);
+    assert.equal(bytes[b + 4096], 88);
+    assert.equal(fns.UnmapViewOfFile.handler([a]), 1);
+    bytes[b + 4096] = 99;
+    assert.equal(fns.UnmapViewOfFile.handler([b]), 1);
+    const c = map(FILE_MAP_READ);
+    assert.equal(bytes[c], 18);
+    assert.equal(bytes[c + 1], 0);
+    assert.equal(bytes[c + 4096], 88);
+});
+
+for (const cold of [false, true])
+{
+    test(`an image snapshot skips gaps and overlays on a ${cold ? 'cold' : 'resident'} file`,
+        async()=>{
+            const original = imageAt(0x40000);
+            const input = new Uint8Array(8 << 20);
+            const gap = 2 << 20;
+            const source = new DataView(original.buffer, original.byteOffset, original.byteLength);
+            const pe = source.getUint32(0x3c, true);
+            const table = pe + 24 + source.getUint16(pe + 20, true);
+            const header = source.getUint32(pe + 84, true);
+            input.set(original.subarray(0, header));
+            const view = new DataView(input.buffer);
+            for (let i = 0; i < source.getUint16(pe + 6, true); i++)
+            {
+                const at = table + 40 * i;
+                const from = source.getUint32(at + 20, true);
+                const count = source.getUint32(at + 16, true);
+                if (from && count)
+                {
+                    view.setUint32(at + 20, from + gap, true);
+                    input.set(original.subarray(from, from + count), from + gap);
+                }
+            }
+            let requested = 0;
+            const run = await trackedRun();
+            const { fns, bytes, fileHandle, table: handles } = setup({}, { run, files: {
+                size: ()=>input.length,
+                readInto: readIntoBy((node, at, n)=>{
+                    requested += n;
+                    const block = input.subarray(at, at + n);
+                    return cold ? Promise.resolve(block) : block;
+                }),
+                retain(){}, close(){},
+            } });
+            const answer = fns.CreateFileMappingA.handler(
+                [fileHandle, 0, PAGE_READONLY | SEC_IMAGE, 0, 0, 0]);
+            assert.equal(answer instanceof Promise, cold);
+            const handle = await answer;
+            assert.ok(handle);
+            assert.equal(requested, 4096 + original.length - header,
+                'the first page and the one section after the gap');
+            input.fill(0);
+            const first = fns.MapViewOfFile.handler([handle, FILE_MAP_READ, 0, 0, 0]);
+            assert.equal(first, 0x40000);
+            assert.deepEqual([...bytes.subarray(first + 0x1000, first + 0x1004)], [9, 8, 7, 6]);
+            const next = fns.MapViewOfFile.handler([handle, FILE_MAP_READ, 0, 0, 0]);
+            assert.equal(dword(bytes, pointerAt(next)), next + 0x1000);
+            assert.equal(fns.CreateFileMappingW.natives.NtQuerySection.handler(
+                [handle, 1, 0x300, 48, 0x340]), 0);
+            assert.equal(dword(bytes, 0x300 + 40), input.length);
+            const held = handles.get(handle)?.object.image;
+            assert.equal(held.headers.buffer, run.memory.buffer);
+            assert.equal(run.count(), 2);
+            held.dispose();
+            run.close();
+        });
+}
+
+test('a late PE header and its section table are read before any section body', async()=>{
+    const original = imageAt(0x40000, false);
+    const input = new Uint8Array(0x20000);
+    input.set(original.subarray(0, 0x40));
+    const pe = 0x2000;
+    const view = new DataView(input.buffer);
+    view.setUint32(0x3c, pe, true);
+    input.set(original.subarray(dword(original, 0x3c)), pe);
+    const table = pe + 24 + view.getUint16(pe + 20, true);
+    view.setUint32(pe + 84, 0x3000, true);
+    const raw = view.getUint32(table + 20, true);
+    input.set(original.subarray(raw), 0x10000);
+    view.setUint32(table + 20, 0x10000, true);
+    const { fns, file, fileHandle, bytes } = setup();
+    file.data = input;
+    file.arrives = Promise.resolve(true);
+    const mapping = await fns.CreateFileMappingA.handler(
+        [fileHandle, 0, PAGE_READONLY | SEC_IMAGE, 0, 0, 0]);
+    assert.ok(mapping);
+    const address = fns.MapViewOfFile.handler([mapping, FILE_MAP_READ, 0, 0, 0]);
+    const expected = mapImage(input, address, { wide: true });
+    assert.deepEqual(bytes.subarray(address, address + expected.bytes.length), expected.bytes);
+});
+
+test('one image section can cross the header and several file pieces without a full read', ()=>{
+    const original = imageAt(0x40000, false);
+    const input = new Uint8Array(3 << 20);
+    input.set(original);
+    const view = new DataView(input.buffer);
+    const pe = dword(input, 0x3c);
+    const table = pe + 24 + view.getUint16(pe + 20, true);
+    const raw = dword(input, table + 20);
+    const size = 0x201000;
+    view.setUint32(table + 8, size, true);
+    view.setUint32(table + 16, size, true);
+    view.setUint32(pe + 80, size + 0x1000, true);
+    for (let at = raw; at < raw + size; at++)
+    {
+        input[at] = at % 251;
+    }
+    let count = 0;
+    const { fns, table: handles, fileHandle } = setup({}, { files: {
+        size: ()=>input.length,
+        readInto: readIntoBy((node, at, n)=>{
+            count += n;
+            assert.ok(n <= 1 << 20);
+            return input.subarray(at, at + n);
+        }),
+        retain(){}, close(){},
+    } });
+    const handle = fns.CreateFileMappingA.handler(
+        [fileHandle, 0, PAGE_READONLY | SEC_IMAGE, 0, 0, 0]);
+    assert.ok(handle);
+    const image = handles.get(handle)?.object.image;
+    assert.equal(count, raw + size);
+    for (const boundary of [0x1000, 0x101000, 0x201000])
+    {
+        assert.deepEqual(image.read(0x1000 + boundary - raw - 3, 10),
+            input.subarray(boundary - 3, boundary + 7));
+    }
+});
+
+test('NtQuerySection writes the complete record in place, including the reserved fields', ()=>{
+    const memory = recordingGuest({ names: {} });
+    const output = new Uint8Array(0x2000).fill(0xcc);
+    memory.use(output);
+    memory.guest.setBytes = ()=>assert.fail('staged a query response');
+    const { fns, file, fileHandle, table } = setup({}, { guest: memory.guest });
+    file.data = imageAt(0x40000, true, true);
+    const handle = fns.CreateFileMappingA.handler(
+        [fileHandle, 0, PAGE_READONLY | SEC_IMAGE, 0, 0, 0]);
+    const query = fns.CreateFileMappingW.natives.NtQuerySection.handler;
+    const at = 0xff5;
+    const expected = sectionImageInformation(table.get(handle)?.object.image);
+    assert.equal(query([handle, 1, at, 47, 0x300]), 0xc0000004);
+    assert.ok(output.every(byte=>byte === 0xcc));
+    for (const bad of [at + 47, 0x303])
+    {
+        memory.guest.assertRange = (start, size, mode)=>{
+            assert.equal(mode, 'write');
+            if (start <= bad && bad < start + size)
+            {
+                throw new Error('test page fault');
+            }
+        };
+        assert.throws(()=>query([handle, 1, at, 48, 0x300]), /test page fault/);
+        assert.ok(output.every(byte=>byte === 0xcc));
+    }
+    memory.guest.assertRange = undefined;
+    assert.equal(query([handle, 1, at, 48, 0x300]), 0);
+    assert.deepEqual(output.subarray(at, at + 48), expected);
+    assert.equal(output[at - 1], 0xcc);
+    assert.equal(output[at + 48], 0xcc);
+    assert.equal(dword(output, 0x300), 48);
+    output.fill(0xcc);
+    assert.equal(query([handle, 0, at, 16, 0x300]), 0);
+    assert.equal(dword(output, at), 0);
+    assert.equal(dword(output, at + 4), SEC_FILE | SEC_IMAGE);
+    assert.equal(dword(output, at + 8), table.get(handle)?.object.size);
+    assert.equal(dword(output, at + 12), 0);
+    assert.equal(dword(output, 0x300), 16);
+    assert.equal(output[at + 16], 0xcc);
+});
+
+test('a refused second frame releases the requested address and its service watch', ()=>{
+    const size = 2 * 65536;
+    let left = 1;
+    const shared = createSharedViews({ memory: testRun.memory, give: testRun.give,
+        place: bytes=>{
+            if (left-- <= 0)
+            {
+                throw new RoomRefused('test full', 'none');
+            }
+            return testRun.place(bytes);
+        } });
+    const regions = new Map();
+    const { fns, bytes, errors, table } = setup({}, { viewRegions: regions,
+        sharedViews: { shared, process: 1 } });
+    const handle = fns.CreateFileMappingA.handler(
+        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, size, 0]);
+    const mapping = table.get(handle)?.object;
+    let watches = 0;
+    mapping.watch = ()=>{
+        watches++;
+        return ()=>watches--;
+    };
+    const map = (/** @type {number} */ at)=>fns.MapViewOfFileEx.handler(
+        [handle, FILE_MAP_WRITE, 0, 0, size, at]);
+    const a = map(0x10000);
+    assert.equal(a, 0x10000);
+    bytes.fill(33, a, a + size);
+    const b = 0x40000;
+    assert.equal(map(b), 0);
+    assert.equal(errors.at(-1), 8);
+    assert.equal(regions.has(b), false);
+    assert.equal(watches, 1);
+    assert.equal(fns.UnmapViewOfFile.handler([b]), 0);
+    assert.equal(shared.diagnostics().reservedBytes, 0);
+    left = 2;
+    bytes[a + 65536] = 66;
+    assert.equal(map(b), b);
+    assert.deepEqual(bytes.subarray(b, b + size), bytes.subarray(a, a + size));
+    shared.close(mapping);
+    assert.equal(fns.UnmapViewOfFile.handler([b]), 1);
+    assert.equal(fns.UnmapViewOfFile.handler([a]), 1);
+    assert.equal(watches, 0);
+    assert.equal(shared.diagnostics().reservedBytes, 0);
+});
+
+test('a failed file view gives back its hold and reports refusal to the waiting caller', async()=>{
+    const { fns, table, file, fileHandle, errorsFor, held, said } = setup();
+    const handle = fns.CreateFileMappingA.handler([fileHandle, 0, PAGE_READWRITE, 0, 8, 0]);
+    const mapping = table.get(handle)?.object;
+    const before = held();
+    const map = ()=>fns.MapViewOfFileEx.handler([handle, FILE_MAP_READ, 0, 0, 8, 0x10000]);
+    mapping.watch = ()=>{
+        throw new Error('test watch');
+    };
+    assert.throws(map, /test watch/);
+    assert.equal(held(), before);
+    file.arrives = Promise.resolve(true);
+    mapping.watch = ()=>{
+        throw new RoomRefused('test full', 'none');
+    };
+    assert.equal(await map(), 0);
+    assert.deepEqual(errorsFor, [['the-caller', 8]]);
+    assert.ok(said.some(line=>line.startsWith('MapViewOfFile:')));
+    assert.equal(held(), before);
+    mapping.watch = undefined;
+    assert.equal(await map(), 0x10000);
+    assert.equal(fns.UnmapViewOfFile.handler([0x10000]), 1);
+    assert.equal(held(), before);
+});
+
+test('a refused unmap keeps both frames writable until a successful retry', ()=>{
+    const size = 2 * 65536;
+    let left = 1;
+    const shared = createSharedViews({ memory: testRun.memory, give: testRun.give,
+        place: bytes=>{
+            if (left-- <= 0)
+            {
+                throw new RoomRefused('test full', 'none');
+            }
+            return testRun.place(bytes);
+        } });
+    const regions = new Map();
+    const { fns, bytes, errors, table, said } = setup({}, { viewRegions: regions,
+        sharedViews: { shared, process: 1 } });
+    const handle = fns.CreateFileMappingA.handler(
+        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, size, 0]);
+    const map = ()=>fns.MapViewOfFileEx.handler([handle, FILE_MAP_WRITE, 0, 0, size, 0x10000]);
+    const a = map();
+    assert.equal(a, 0x10000);
+    bytes.fill(33, a, a + size);
+    assert.equal(fns.UnmapViewOfFile.handler([a]), 0);
+    assert.equal(errors.at(-1), 8);
+    assert.ok(said.some(line=>line.startsWith('UnmapViewOfFile:')));
+    assert.equal(regions.has(a), true);
+    assert.equal(shared.diagnostics().reservedBytes, 0);
+    assert.equal(map(), 0);
+    bytes[a] = 77;
+    bytes[a + 65536] = 66;
+    left = 2;
+    assert.equal(fns.UnmapViewOfFile.handler([a]), 1);
+    assert.equal(regions.has(a), false);
+    bytes.fill(0, a, a + size);
+    assert.equal(map(), a);
+    assert.equal(bytes[a], 77);
+    assert.equal(bytes[a + 65536], 66);
+    assert.equal(bytes[a + size - 1], 33);
+    shared.close(table.get(handle)?.object);
+    assert.equal(fns.UnmapViewOfFile.handler([a]), 1);
+    assert.equal(shared.diagnostics().reservedBytes, 0);
+});
+
+test('invalid images and failed cold reads return section reservations', async()=>{
+    const run = await trackedRun();
+    const { fns, file, fileHandle, said } = setup({}, { run });
+    const map = ()=>fns.CreateFileMappingA.handler(
+        [fileHandle, 0, PAGE_READONLY | SEC_IMAGE, 0, 0, 0]);
+    assert.equal(map(), 0);
+    assert.equal(run.count(), 0);
+    file.data = imageAt(0x40000);
+    file.arrives = Promise.resolve(false);
+    await assert.rejects(map(), /block did not arrive/);
+    assert.equal(run.count(), 0);
+    run.place = ()=>{ throw new RoomRefused('image', 'none'); };
+    assert.equal(map(), 0);
+    assert.ok(said.some(line=>line.startsWith('NtCreateSection:')));
+    run.close();
+});
+
+test('NtQuerySection uses the caller width for the record and SIZE_T even for a PE32 file', ()=>{
+    const memory = recordingGuest({ pointerSize: 8 });
+    const output = new Uint8Array(0x2000).fill(0xcc);
+    memory.use(output);
+    const { guest } = memory;
+    guest.setBytes = ()=>assert.fail('staged a query response');
+    const { fns, file, fileHandle, table } = setup({}, { guest, pointerSize: 8 });
+    file.data = imageAt(0x40000, true, true);
+    const handle = fns.CreateFileMappingA.handler(
+        [fileHandle, 0, PAGE_READONLY | SEC_IMAGE, 0, 0, 0]);
+    const query = fns.CreateFileMappingW.natives.NtQuerySection.handler;
+    const at = 0xff5;
+    const length = 0x300;
+    const section = table.get(handle)?.object;
+    const image = section.image.image;
+    for (const [kind, size] of [[0, 24], [1, 64]])
+    {
+        assert.equal(query([handle, kind, at, size - 1, length]), 0xc0000004);
+        guest.assertRange = (start, bytes)=>{
+            if (start === length && bytes === 8)
+            {
+                throw new Error('last byte unavailable');
+            }
+        };
+        assert.throws(()=>query([handle, kind, at, size, length]), /last byte unavailable/);
+        guest.assertRange = undefined;
+        assert.ok(output.every(byte=>byte === 0xcc));
+    }
+    assert.equal(query([handle, 1, at, 64, length]), 0);
+    const view = new DataView(output.buffer);
+    assert.equal(view.getBigUint64(length, true), 64n);
+    assert.equal(view.getBigUint64(at, true), BigInt(image.imageBase + image.entryPointRva));
+    assert.equal(view.getBigUint64(at + 8, true), 0n);
+    assert.equal(view.getBigUint64(at + 16, true), BigInt(image.stackReserve));
+    assert.equal(view.getBigUint64(at + 24, true), BigInt(image.stackCommit));
+    assert.equal(view.getUint16(at + 48, true), 0x14c);
+    assert.equal(view.getUint32(at + 56, true), file.data.length);
+    assert.equal(output[at + 64], 0xcc);
+    output.fill(0xcc);
+    section.maximum = 0x2_00001234;
+    assert.equal(query([handle, 0, at, 24, length]), 0);
+    assert.equal(view.getBigUint64(length, true), 24n);
+    assert.equal(view.getBigUint64(at, true), 0n);
+    assert.equal(view.getUint32(at + 8, true), SEC_FILE | SEC_IMAGE);
+    assert.equal(view.getUint32(at + 12, true), 0);
+    assert.equal(view.getBigUint64(at + 16, true), 0x2_00001234n);
+    assert.equal(output[at + 24], 0xcc);
+});
+
+test('the last view gives its frames to the live section with no free RAM', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 }, threads: 2 });
+    t.after(()=>run.close());
+    const F = 65536;
+    const size = 2 * F;
+    const nullFrame = run.place(F);
+    const entries = new Uint32Array(run.memory.buffer, run.place(20), 5);
+    for (let i = 0; i < entries.length; i++)
+    {
+        mapFrame(entries, nullFrame, i, -1);
+    }
+    const quiet = openQuiet({ memory: run.memory, at: run.place(quietBytes(4)), slots: 4,
+        identity: run.identity });
+    const space = openFrames({ memory: run.memory, table: entries, nullFrame, pages: run.pages,
+        quiet, at: run.place(framesBytes(5, run.pages.count)) });
+    // The later reader already has its own blank range.
+    assert.equal(space.map(F, 2 * size), 'ok');
+    const shared = createSharedViews({ memory: run.memory, pages: run.pages, give: run.give,
+        place: ()=>assert.fail('staged a second frame') });
+    const { guest } = recordingGuest();
+    /** @param {number} at @param {number} count */
+    const view = (at, count)=>new Uint8Array(run.memory.buffer, placeOf(entries, at), count);
+    let transferring = false;
+    guest.view = (at, count)=>{
+        assert.equal(transferring, false, 'read guest bytes during frame transfer');
+        return view(at, count);
+    };
+    guest.setBytes = (at, data)=>view(at, data.length).set(data);
+    const { fns, table } = setup({}, { guest,
+        zero: ()=>{}, release: (/** @type {number} */ at)=>assert.ok(space.unmap(at, size)),
+        sharedViews: { shared, process: 1, share: space.share, take: space.takeResident } });
+    const handle = fns.CreateFileMappingA.handler(
+        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 3 * F, 0]);
+    const map = (/** @type {number} */ at)=>
+        fns.MapViewOfFileEx.handler([handle, FILE_MAP_WRITE, 0, F, size, at]);
+    assert.equal(map(F), F);
+    view(F, 1)[0] = 45;
+    view(3 * F - 1, 1)[0] = 89;
+    const held = [];
+    while (run.pages.free())
+    {
+        const page = run.pages.take();
+        assert.ok(page);
+        held.push(page.page);
+    }
+    transferring = true;
+    assert.equal(fns.UnmapViewOfFile.handler([F]), 1);
+    transferring = false;
+    assert.equal(run.pages.free(), 0);
+    assert.equal(shared.diagnostics().storedBytes, 8192);
+    assert.equal(shared.diagnostics().reservedBytes, size);
+    const { capture } = shared.diagnostics();
+    assert.equal(capture.tried, 1);
+    assert.equal(capture.taken, 1);
+    assert.equal(capture.takenBytes, size);
+    assert.equal(capture.byFill[1], 2);
+    assert.deepEqual(capture.refused, {});
+    assert.equal(map(3 * F), 3 * F);
+    assert.equal(view(3 * F, 1)[0], 45);
+    assert.equal(view(5 * F - 1, 1)[0], 89);
+    assert.equal(shared.diagnostics().reservedBytes, 0);
+    assert.equal(run.pages.free(), 2);
+    shared.close(table.get(handle)?.object);
+    assert.equal(fns.UnmapViewOfFile.handler([3 * F]), 1);
+    assert.equal(run.pages.free(), 4);
+    for (const page of held)
+    {
+        run.pages.give(page);
+    }
+    space.close({ end: true });
+});
+
+test('a refused flush or unmap keeps the writable view held for a retry', ()=>{
+    let attempts = 0;
+    let holds = 0;
+    /** @type {string[]} */
+    const losses = [];
+    /** @param {string} api @param {string} detail @param {string} kind */
+    const divergence = (api, detail, kind)=>losses.push([kind, api, detail].join(' '));
+    const { fns, fileHandle, file, bytes, errors } = setup({}, { divergence, files: {
+        retain: ()=>holds++, close: ()=>holds--,
+        /** @param {any} node */
+        size: node=>node.data.length,
+        /** @param {any} node @param {number} at @param {number} size */
+        readInto: readIntoBy((node, at, size)=>node.data.subarray(at, at + size)),
+        /** @param {any} node @param {number} at @param {Uint8Array} data */
+        write(node, at, data){
+            if (++attempts === 1)
+            {
+                throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+            }
+            if (attempts <= 3)
+            {
+                return 0;
+            }
+            node.data.set(data, at);
+            return data.length;
+        },
+    } });
+    const map = fns.CreateFileMappingA.handler([fileHandle, 0, PAGE_READWRITE, 0, 8, 0]);
+    const view = fns.MapViewOfFile.handler([map, FILE_MAP_WRITE, 0, 0, 8]);
+    const before = holds;
+    bytes[view + 1] = 0x99;
+    assert.equal(fns.FlushViewOfFile.handler([view, 0]), 0);
+    assert.equal(fns.UnmapViewOfFile.handler([view]), 0);
+    assert.deepEqual(errors.slice(-2), [112, 112]);
+    assert.equal(losses.length, 1);
+    assert.match(losses[0], /^loss UnmapViewOfFile .*still mapped/);
+    const previous = errors.length;
+    const nt = fns.CreateFileMappingW.natives.NtUnmapViewOfSection;
+    assert.equal(nt.handler([CURRENT_PROCESS, view + 1]), 0xc000007f);
+    assert.equal(errors.length, previous, 'the native failure leaves last error alone');
+    assert.equal(losses.length, 2);
+    assert.equal(holds, before);
+    assert.equal(fns.UnmapViewOfFile.handler([view]), 1);
+    assert.equal(holds, before - 1);
+    assert.equal(file.data[1], 0x99);
 });

@@ -51,6 +51,26 @@ test('a run-length TGA of 32 bits, top row first, keeps its alpha', ()=>{
     assert.deepEqual([...image.levels[0].data], [1, 2, 3, 40, 1, 2, 3, 40, 5, 6, 7, 80]);
 });
 
+test('TGA packets span rows and keep right-to-left 16-bit palette entries and alpha', ()=>{
+    const header = tgaHeader(9, 2, 2, 8, 0x31);
+    header[1] = 1;
+    header[3] = 5;
+    header[5] = 2;
+    header[7] = 16;
+    const file = Uint8Array.of(...header, 0x1f, 0x80, 0, 0x7c, 0x82, 5, 0, 6);
+    const result = readImage(file);
+    file.fill(0);
+    assert.deepEqual([...result.levels[0].data],
+        [255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 0, 255, 0, 0, 255]);
+});
+
+test('missing bytes in an RLE TGA stay zero and a short raw image is refused', ()=>{
+    const file = Uint8Array.of(...tgaHeader(10, 2, 1, 24, 0), 0x81, 5, 6);
+    assert.deepEqual([...readImage(file).levels[0].data], [5, 6, 0, 255, 5, 6, 0, 255]);
+    file[2] = 2;
+    assert.throws(()=>readImage(file), ImageError);
+});
+
 test('a 24-bit bitmap is read bottom-up, each row padded to four bytes', ()=>{
     const width = 1;
     const height = 2;
@@ -68,6 +88,32 @@ test('a 24-bit bitmap is read bottom-up, each row padded to four bytes', ()=>{
     assert.equal(image.fileFormat, IFF.BMP);
     assert.equal(image.format, FMT.R8G8B8);
     assert.deepEqual([...image.levels[0].data], [4, 5, 6, 255, 1, 2, 3, 255]);
+    const into = new Uint8Array(10).fill(81);
+    const target = into.subarray(1, 9);
+    assert.equal(readImage(file, target).levels[0].data, target);
+    assert.deepEqual([...into], [81, ...image.levels[0].data, 81]);
+});
+
+test('32-bit bitmap masks can exchange the outer channels without changing the source', ()=>{
+    const header = new Array(70).fill(0);
+    header[0] = 0x42;
+    header[1] = 0x4d;
+    put(header, 10, 70, 4);
+    put(header, 14, 56, 4);
+    put(header, 18, 1, 4);
+    put(header, 22, 2, 4);
+    put(header, 26, 1, 2);
+    put(header, 28, 32, 2);
+    put(header, 30, 3, 4);
+    for (let i = 0; i < 4; i++)
+    {
+        put(header, 54 + 4 * i, 255 << (8 * i), 4);
+    }
+    const file = Uint8Array.of(...header, 1, 2, 3, 4, 5, 6, 7, 8);
+    const pixels = readImage(file).levels[0].data;
+    assert.deepEqual([...file.subarray(70)], [1, 2, 3, 4, 5, 6, 7, 8]);
+    file.fill(0);
+    assert.deepEqual([...pixels], [7, 6, 5, 8, 3, 2, 1, 4]);
 });
 
 test('an 8-bit bitmap looks its texels up in the palette; a 565 one reads its bit fields', ()=>{
@@ -225,4 +271,20 @@ test('what the loader does not read is refused by name', ()=>{
     put(cube, 112, 0x200, 4);
     assert.throws(()=>readImage(Uint8Array.from([...cube, ...new Array(8).fill(0)])),
         /cube map/);
+});
+
+test('JPEG expands the last sample without overwriting unread components', ()=>{
+    for (const count of [1, 3, 4])
+    {
+        const components = [40, 0, 320, 80].slice(0, count)
+            .map(value=>({ h: 1, v: 1, blocks: [block(value)] }));
+        const file = encode({ width: 7, height: 5, quant: FLAT, components });
+        const target = new Uint8Array(7 * 5 * 4);
+        const image = readImage(file, target);
+        assert.equal(image.levels[0].data, target);
+        for (let at = 4; at < target.length; at += 4)
+        {
+            assert.deepEqual(target.subarray(at, at + 4), target.subarray(0, 4));
+        }
+    }
 });

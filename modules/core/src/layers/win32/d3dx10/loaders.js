@@ -36,9 +36,7 @@ const RT_RCDATA = 10;
  *     unpublish?: (object: any, interfaceId: string) => boolean }} [vtables]
  * @property {(path: string) => Promise<{ at: number, size: number } | typeof NO_ROOM | null>}
  *     [readIntoHeap]  a file read into a heap block the caller frees (`vfs.js` readIntoHeap)
- * @property {(module: number, name: string | number, type: number)
- *     => Uint8Array | null | Promise<Uint8Array | null>}
- *     [resource]
+ * @property {import('../common/image-work.js').ResourceReader} [resource]
  */
 
 /** The name its one table is published under: it has no IID, being no COM interface. */
@@ -129,15 +127,31 @@ export function createDataLoaders(host, how){
      * Bytes copied into the process's heap, for a loader to hand out; 0 when
      * there is no room.
      *
-     * @param {Uint8Array} bytes
+     * @param {Uint8Array | import('../common/image-work.js').ResourceRange} bytes
+     * @param {number} size
      */
-    const held = bytes=>{
-        const at = host.heap?.allocate(Math.max(1, bytes.length)) ?? 0;
-        if (at)
+    const held = (bytes, size)=>{
+        const at = host.heap?.allocate(Math.max(1, size)) ?? 0;
+        if (!at)
         {
-            guest.setBytes(at, bytes);
+            return 0;
         }
-        return at;
+        try
+        {
+            if ('address' in bytes)
+            {
+                guest.copy(at, bytes.address, size);
+            }
+            else
+            {
+                guest.setBytes(at, bytes);
+            }
+            return at;
+        }
+        catch (e){
+            host.heap?.free(at);
+            throw e;
+        }
     };
 
     /**
@@ -200,18 +214,20 @@ export function createDataLoaders(host, how){
             // MAKEINTRESOURCE: a number below 0x10000 in the pointer's place.
             const named = wholeAddress(nameAt);
             const name = named === 0 ? null : named < 0x10000 ? named : string(named, wide, 256);
-            const bytes = name === null ? null
-                : await host.resource?.(wholeAddress(module), name, RT_RCDATA) ?? null;
+            const found = name === null ? null
+                : host.resource?.(wholeAddress(module), name, RT_RCDATA) ?? null;
+            const bytes = found && 'address' in found ? found : await found;
             if (!bytes)
             {
                 return D3DX_ERR_INVALID_DATA;
             }
-            const at = held(bytes);
+            const size = 'address' in bytes ? bytes.size : bytes.length;
+            const at = held(bytes, size);
             if (!at)
             {
                 return E_FAIL;
             }
-            return publishLoader({ load: ()=>S_OK, data: ()=>({ at, size: bytes.length }),
+            return publishLoader({ load: ()=>S_OK, data: ()=>({ at, size }),
                 end: ()=>host.heap?.free(at) }, wholeAddress(out));
         },
     });

@@ -43,6 +43,9 @@
  * waits for the reader to have taken everything.
  */
 
+import { verifyGuestRange } from '../../../system/port.js';
+import { NoRoom, RoomRefused, bufferReaching, deadlineOf } from '@bottlify/cellar';
+import { timerAt } from '@bottlify/cellar/advanced';
 import { STATUS, toDosError } from '../ntdll/status.js';
 import { overlappedLayout, overlappedResult } from '../common/overlapped.js';
 import { OBJ_INHERIT, readObjectAttributes } from './object-attributes.js';
@@ -163,14 +166,6 @@ const PREFIXES = ['\\\\.\\pipe\\', '\\\\?\\pipe\\'];
 /** The run's table keys pipes under this, which no event or mutex name begins with. */
 const TABLE_PREFIX = 'pipe:';
 
-/**
- * Where a read across a link is finished as NtReadFile's (`acrossOf`): its
- * bytes, and its status block. No memory is behind either; the op's writes
- * there are kept.
- */
-const ACROSS_BUFFER = 1;
-const ACROSS_STATUS = 2;
-
 /** A name read whole, as Windows reads it: 256 characters is a pipe name's limit. */
 const NAME_BYTES = 520;
 
@@ -251,14 +246,16 @@ const DEVICE_CONTROLS = new Map([
  * What a process gives the pipes to finish its operations with.
  *
  * @typedef {Object} PipeHost
+ * @property {Pick<import('@bottlify/cellar').MemoryHandle, 'place' | 'give' | 'memory'>} run
  * @property {number} [pointerSize]  8 in a 64-bit process, whose OVERLAPPED is
  *     laid out wider (`overlappedLayout`); absent, 4.
  * @property {any} kernel  block, wake, onTimeout, clock
  * @property {{ open: (type: string, object: any, access?: number | null, flags?: number) => number,
+ *     close: (handle: number) => any,
  *     resolve: (handle: number, type?: string) => any,
  *     typeOf: (handle: number) => string | null,
  *     access: (handle: number) => number | null,
- *     list: () => { handle: number, type: string }[] }} handles
+ *     visit: (each: (handle: number, type: string) => void) => void }} handles
  *     The process's handle table; a pipe handle's HANDLE_FLAG_INHERIT is its own there.
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
@@ -281,7 +278,7 @@ const DEVICE_CONTROLS = new Map([
  * @property {(file: number, transferred: number, status: number, value: number) => boolean}
  *     [posted]  a native call's packet to the handle's port, its ApcContext the value
  * @property {(thread: any, routine: number, args: number[]) => void} [queueApc]
- * @property {(api: string, detail: string) => void} [divergence]
+ * @property {(api: string, detail: string, kind?: 'loss') => void} [divergence]
  * @property {(alertable: boolean, wait: () => any, answer: () => number) => any} [alertably]
  *     a wait made alertable: routines queued to the thread run first and end it at
  *     once, one queued while it waits ends it; `answer` is then the call's answer
@@ -473,13 +470,13 @@ export function pipeStandIn(id, described){
  */
 
 /**
- * A write as the reading end holds it: its bytes, how many were read, and
- * while the write has not finished, its op.
- *
  * @typedef {Object} Entry
+ * @property {PipeHost['run']} run
+ * @property {number} users  The queue and any reads still delivering a prefix.
  * @property {Uint8Array} bytes
  * @property {number} at
  * @property {Op} [op]
+ * @property {Entry | Uint8Array} [next]  Only after leaving the queue.
  */
 
 /**
@@ -531,6 +528,8 @@ export function pipeStandIn(id, described){
  * @property {End} [end]  the end it is on, whose signal it holds down while pending
  * @property {number} overlapped  0 for a synchronous call, parked
  * @property {number} buffer
+ * @property {(answer: AcrossAnswer) => void} [reply]  a pending operation across a link
+ * @property {Uint8Array} [received]  the bytes of a read across a link
  * @property {number} length
  * @property {number} out  the count's address
  * @property {boolean} [native]  NtReadFile's: `out` is the IO_STATUS_BLOCK
@@ -570,6 +569,93 @@ export function pipeStandIn(id, described){
  * @property {Map<number, number>} modes
  */
 
+/** @param {Entry} entry */
+function releaseEntry(entry){
+    if (--entry.users === 0 && entry.bytes.length > 0)
+    {
+        entry.run.give(entry.bytes.byteOffset);
+    }
+}
+
+/**
+ * @param {PipeHost['guest'] | Uint8Array} target
+ * @param {number} address @param {Uint8Array} bytes
+ */
+function writePart(target, address, bytes){
+    if (target instanceof Uint8Array)
+    {
+        target.set(bytes, address);
+    }
+    else
+    {
+        target.setBytes(address, bytes);
+    }
+}
+
+/**
+ * @param {PipeHost['guest']} guest @param {number | Uint8Array} source @param {Uint8Array} bytes
+ */
+function fillWrite(guest, source, bytes){
+    if (typeof source === 'number')
+    {
+        guest.snapshot(source, bytes.length, bytes);
+    }
+    else
+    {
+        writePart(bytes, 0, source);
+    }
+}
+
+/**
+ * A queued write outlives its caller's buffer. Charge the run even when
+ * a process on another link supplied the bytes.
+ *
+ * @param {PipeHost} host @param {number | Uint8Array} source @param {number} count
+ * @returns {Entry | null}
+ */
+function queueEntry(host, source, count){
+    const { run } = host;
+    if (!count)
+    {
+        return { run, users: 1, bytes: new Uint8Array(0), at: 0 };
+    }
+    let at;
+    try
+    {
+        at = run.place(count);
+    }
+    catch (e){
+        if (e instanceof RoomRefused || e instanceof NoRoom)
+        {
+            host.divergence?.('WriteFile', 'No room to queue the pipe write', 'loss');
+            return null;
+        }
+        throw e;
+    }
+    try
+    {
+        const bytes = new Uint8Array(bufferReaching(run.memory, at + count), at, count);
+        fillWrite(host.guest, source, bytes);
+        return { run, users: 1, bytes, at: 0 };
+    }
+    catch (e){
+        run.give(at);
+        throw e;
+    }
+}
+
+/** @param {Pipe} pipe */
+function firstListener(pipe){
+    for (const instance of pipe.instances)
+    {
+        if (instance.state === 'listening')
+        {
+            return instance;
+        }
+    }
+    return null;
+}
+
 /** @param {PipeHost} host */
 export function createNamedPipes(host){
     const { guest } = host;
@@ -598,14 +684,28 @@ export function createNamedPipes(host){
     }) });
     /** What startRead answers a read made with `tell` that waits. */
     const WAITING = Symbol('waiting');
-    /**
-     * This process's pipe handles, as its handle table holds them; whether a
-     * child inherits one is that handle's flag there.
-     *
-     * @returns {number[]}
-     */
-    const pipeHandles = ()=>host.handles.list().filter(({ type })=>type === 'pipe')
-        .map(({ handle })=>handle);
+    /** @param {number} handle @returns {InheritedEnd | null} */
+    const inheritedEnd = handle=>{
+        // An end the run serves this process is handed on as its
+        // stand-in, one more handle onto it.
+        const end = endOf(handle) ?? standInOf(handle);
+        if (!end || ('closed' in end && end.closed))
+        {
+            return null;
+        }
+        end.retain();
+        /** @type {InheritedEnd} */
+        const entry = { handle, type: 'pipe', object: end, held: true,
+            drop(){
+                if (entry.held)
+                {
+                    entry.held = false;
+                    letGo(end);
+                }
+            } };
+        return entry;
+    };
+
     /** @param {boolean} inherit @returns {number} the handle's HANDLE_FLAG_INHERIT */
     const inheritFlag = inherit=>(inherit ? 1 : 0);
 
@@ -616,9 +716,9 @@ export function createNamedPipes(host){
     };
     /** @param {number} address @param {number} value */
     const writeDwordIf = (address, value)=>{
-        if ((address >>> 0) !== 0)
+        if (wholeAddress(address) !== 0)
         {
-            guest.set32(address, value);
+            guest.set32(wholeAddress(address), value);
         }
     };
     /**
@@ -808,20 +908,34 @@ export function createNamedPipes(host){
         const length = messages && front ? front.bytes.length - front.at : 0;
         const total = available(end);
         const copied = Math.min(messages ? length : total, size >>> 0);
-        const bytes = new Uint8Array(copied);
+        return { copied, total, length, count: messages ? end.inbox.length : 0 };
+    };
+
+    /**
+     * Write the queued spans straight to the guest or to the independent
+     * answer a reader across a link takes away. The inbox stays untouched.
+     *
+     * @param {End} end @param {number} count @param {number | Uint8Array} into
+     */
+    const copyInbox = (end, count, into)=>{
         let at = 0;
         for (const message of end.inbox)
         {
-            if (at === copied)
+            if (at === count)
             {
                 break;
             }
-            const part = message.bytes.subarray(message.at,
-                message.at + Math.min(copied - at, message.bytes.length - message.at));
-            bytes.set(part, at);
-            at += part.length;
+            const size = Math.min(count - at, message.bytes.length - message.at);
+            if (size === 0)
+            {
+                continue;
+            }
+            const part = size === message.bytes.length ? message.bytes
+                : message.bytes.subarray(message.at, message.at + size);
+            writePart(typeof into === 'number' ? guest : into,
+                typeof into === 'number' ? into + at : at, part);
+            at += size;
         }
-        return { bytes, total, length, count: messages ? end.inbox.length : 0 };
     };
 
     /**
@@ -888,13 +1002,25 @@ export function createNamedPipes(host){
      * @param {End} end @param {number | null} status
      */
     const dropInbox = (end, status)=>{
-        const ops = [...end.inbox.flatMap(entry=>(entry.op ? [entry.op] : [])),
-            ...end.drains.splice(0)];
+        const entries = end.inbox;
+        const drains = end.drains;
         end.inbox = [];
+        end.drains = [];
+        for (const entry of entries)
+        {
+            releaseEntry(entry);
+        }
         end.waiting = 0;
         if (status !== null)
         {
-            for (const op of ops)
+            for (const entry of entries)
+            {
+                if (entry.op)
+                {
+                    finish(entry.op, status, 0);
+                }
+            }
+            for (const op of drains)
             {
                 finish(op, status, 0);
             }
@@ -997,9 +1123,15 @@ export function createNamedPipes(host){
         // one with an event leaves the handle as the request's start left it,
         // and a handle set to skip it (FILE_SKIP_SET_EVENT_ON_HANDLE) is never.
         if (op.end?.signal && !ownEvent(op)
-            && ((op.ctx.modes.get(op.handle) ?? 0) & FILE_SKIP_SET_EVENT_ON_HANDLE) === 0)
+            && (op.reply
+                || ((op.ctx.modes.get(op.handle) ?? 0) & FILE_SKIP_SET_EVENT_ON_HANDLE) === 0))
         {
             owner.kernel.setEvent(op.end.signal);
+        }
+        if (op.reply)
+        {
+            op.reply({ status: status >>> 0, count, bytes: op.received ?? new Uint8Array(0) });
+            return;
         }
         const error = toDosError(status);
         const succeeded = status === STATUS.SUCCESS;
@@ -1079,11 +1211,72 @@ export function createNamedPipes(host){
     };
 
     /**
-     * Takes what a read gets from an end's inbox, in the end's read mode, or
-     * null when there is nothing.
+     * @typedef {Object} Taken
+     * @property {Entry | Uint8Array} bytes
+     * @property {number} count
+     * @property {number} status
+     * @property {Entry} [pinned]  A prefix still in use even if settle closes the queue.
+     */
+
+    /** @param {Taken} got */
+    const releaseTaken = got=>{
+        let part = got.bytes;
+        while (!(part instanceof Uint8Array))
+        {
+            const next = part.next;
+            part.next = undefined;
+            releaseEntry(part);
+            if (!next)
+            {
+                break;
+            }
+            part = next;
+        }
+        if (got.pinned)
+        {
+            releaseEntry(got.pinned);
+        }
+    };
+
+    /**
+     * Deliver after settling the queue. A link needs an independent answer.
+     *
+     * @param {Taken} got @param {PipeHost['guest'] | null} target @param {number} address
+     */
+    const writeTaken = (got, target, address)=>{
+        try
+        {
+            const into = target ?? new Uint8Array(got.count);
+            /** @type {Entry | Uint8Array | undefined} */
+            let part = got.bytes;
+            while (part)
+            {
+                const bytes = part instanceof Uint8Array ? part
+                    : part.at === 0 ? part.bytes : part.bytes.subarray(part.at);
+                if (bytes.length > 0)
+                {
+                    writePart(into, address, bytes);
+                    address += bytes.length;
+                }
+                part = part instanceof Uint8Array ? undefined : part.next;
+            }
+            return into;
+        }
+        finally
+        {
+            releaseTaken(got);
+        }
+    };
+
+    /** @param {Taken} got */
+    const ownTaken = got=>/** @type {Uint8Array} */ (writeTaken(got, null, 0));
+
+    /**
+     * Exhausted entries themselves link the ranges. A partial last entry
+     * stays in the queue and lends its consumed prefix until delivery.
      *
      * @param {End} end @param {number} length
-     * @returns {{ bytes: Uint8Array, status: number } | null}
+     * @returns {Taken | null}
      */
     const take = (end, length)=>{
         if (end.inbox.length === 0)
@@ -1094,53 +1287,53 @@ export function createNamedPipes(host){
         {
             end.instance.heard = true;
         }
-        if (end.readMessages)
+        /** @type {Taken} */
+        const got = { bytes: end.inbox[0], count: 0, status: STATUS.SUCCESS };
+        /** @type {Entry | undefined} */
+        let last;
+        try
         {
-            const message = end.inbox[0];
-            const left = message.bytes.length - message.at;
-            const count = Math.min(left, length);
-            const bytes = message.bytes.slice(message.at, message.at + count);
-            if (count < left)
-            {
-                message.at += count;
-                settle(end);
-                return { bytes, status: STATUS.BUFFER_OVERFLOW };
+            do {
+                const message = end.inbox[0];
+                const size = message.bytes.length - message.at;
+                const count = Math.min(size, length - got.count);
+                got.count += count;
+                if (count < size)
+                {
+                    const prefix = message.bytes.subarray(message.at, message.at + count);
+                    if (last)
+                    {
+                        last.next = prefix;
+                    }
+                    else
+                    {
+                        got.bytes = prefix;
+                    }
+                    got.pinned = message;
+                    message.users++;
+                    message.at += count;
+                    if (end.readMessages)
+                    {
+                        got.status = STATUS.BUFFER_OVERFLOW;
+                    }
+                    break;
+                }
+                end.inbox.shift();
+                if (last)
+                {
+                    last.next = message;
+                }
+                last = message;
+                drained(end, message);
             }
-            drained(end, /** @type {Entry} */ (end.inbox.shift()));
+            while (!end.readMessages && got.count < length && end.inbox.length > 0);
             settle(end);
-            return { bytes, status: STATUS.SUCCESS };
+            return got;
         }
-        const parts = [];
-        let taken = 0;
-        while (taken < length && end.inbox.length > 0)
-        {
-            const message = end.inbox[0];
-            const count = Math.min(message.bytes.length - message.at, length - taken);
-            parts.push(message.bytes.subarray(message.at, message.at + count));
-            message.at += count;
-            taken += count;
-            if (message.at === message.bytes.length)
-            {
-                drained(end, /** @type {Entry} */ (end.inbox.shift()));
-            }
+        catch (e){
+            releaseTaken(got);
+            throw e;
         }
-        // A byte read that took nothing still takes an empty message at the
-        // front, and reads nothing; one whose buffer filled leaves the empty
-        // message behind it for the next read (Wine's test_blocking_rw).
-        if (taken === 0 && end.inbox.length > 0
-            && end.inbox[0].bytes.length === end.inbox[0].at)
-        {
-            drained(end, /** @type {Entry} */ (end.inbox.shift()));
-        }
-        settle(end);
-        const bytes = new Uint8Array(taken);
-        let at = 0;
-        for (const part of parts)
-        {
-            bytes.set(part, at);
-            at += part.length;
-        }
-        return { bytes, status: STATUS.SUCCESS };
     };
 
     /**
@@ -1176,11 +1369,15 @@ export function createNamedPipes(host){
             if (got)
             {
                 end.readers.shift();
-                if (got.bytes.length > 0)
+                if (op.reply)
                 {
-                    op.ctx.host.guest.setBytes(op.buffer, got.bytes);
+                    op.received = ownTaken(got);
                 }
-                finish(op, got.status, got.bytes.length);
+                else
+                {
+                    writeTaken(got, op.ctx.host.guest, op.buffer);
+                }
+                finish(op, got.status, got.count);
                 continue;
             }
             const why = blocked(end, false);
@@ -1234,6 +1431,10 @@ export function createNamedPipes(host){
         peer.inbox = peer.inbox.filter(entry=>!writes.includes(entry));
         peer.drains = peer.drains.filter(op=>!flushes.includes(op));
         peer.waiting -= writes.length;
+        for (const entry of writes)
+        {
+            releaseEntry(entry);
+        }
         for (const entry of writes)
         {
             const op = /** @type {Op} */ (entry.op);
@@ -1464,58 +1665,35 @@ export function createNamedPipes(host){
 
     /**
      * An end served across a link (`EndAcross`). What waits there is an op
-     * like any process's whose process is a promise: what `serve` writes for
-     * it is kept, the count with its status, and what wakes it answers it.
+     * on the same queue as a local call. Its promise receives the bytes,
+     * count and status directly from finish.
      * The end's own event is the kernel's here.
      *
      * @param {End} end
      * @returns {EndAcross}
      */
     const acrossOf = end=>{
-        /** @type {Set<Op>} */
-        const waiting = new Set();
+        // The queues already own pending operations. A distinct context marks
+        // this remote handle for cancellation, even on a shared pipe end.
+        const remote = { host, modes: ctx.modes };
+        /** @param {Op} op */
+        const mine = op=>op.ctx === remote;
         /**
-         * An operation that waits, finished as NtReadFile's is - its bytes at
-         * `buffer`, its status and count at `out` - and answered as it is
-         * woken. `place` puts the op where whatever finishes it finds it.
-         *
-         * @param {Op['kind']} kind @param {number} length @param {(op: Op) => void} place
+         * @param {Op['kind']} kind @param {number} length @param {Op[] | Entry} queue
          * @returns {Promise<AcrossAnswer>}
          */
-        const pending = (kind, length, place)=>new Promise(resolve=>{
-            let bytes = new Uint8Array(0);
-            let count = 0;
+        const pending = (kind, length, queue)=>new Promise(resolve=>{
             /** @type {Op} */
-            const op = { kind, thread: null, handle: 0, overlapped: 0, buffer: ACROSS_BUFFER,
-                length, out: ACROSS_STATUS, native: true, end, ctx: { modes: new Map(),
-                    host: /** @type {any} */ ({
-                        // What the op's finish writes, kept: its bytes, and the count
-                        // its status block's InternalHigh holds.
-                        guest: {
-                            setBytes: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>{
-                                if (at === ACROSS_BUFFER)
-                                {
-                                    bytes = data.slice();
-                                }
-                            },
-                            set32: (/** @type {number} */ at, /** @type {number} */ value)=>{
-                                if (at === ACROSS_STATUS + overlappedLayout().internalHigh)
-                                {
-                                    count = value >>> 0;
-                                }
-                            },
-                        },
-                        kernel: {
-                            setEvent: (/** @type {any} */ event)=>kernel.setEvent(event),
-                            wake: (/** @type {any} */ thread, /** @type {number} */ status)=>{
-                                void thread;
-                                waiting.delete(op);
-                                resolve({ status: status >>> 0, bytes, count });
-                            },
-                        },
-                    }) } };
-            waiting.add(op);
-            place(op);
+            const op = { kind, thread: null, handle: 0, overlapped: 0, buffer: 0,
+                length, out: 0, end, ctx: remote, reply: resolve };
+            if (Array.isArray(queue))
+            {
+                queue.push(op);
+            }
+            else
+            {
+                queue.op = op;
+            }
             if (end.signal)
             {
                 kernel.resetEvent(end.signal);
@@ -1531,7 +1709,7 @@ export function createNamedPipes(host){
                 const got = end.readers.length === 0 ? take(end, length >>> 0) : null;
                 if (got)
                 {
-                    return { status: got.status, bytes: got.bytes, count: got.bytes.length };
+                    return { status: got.status, bytes: ownTaken(got), count: got.count };
                 }
                 const why = blocked(end, false);
                 if (why !== null)
@@ -1542,7 +1720,7 @@ export function createNamedPipes(host){
                 {
                     return { status: STATUS_PIPE_LISTENING };
                 }
-                return pending('read', length >>> 0, op=>void end.readers.push(op));
+                return pending('read', length >>> 0, end.readers);
             },
             write(bytes, whole = false){
                 if (!end.canWrite)
@@ -1554,30 +1732,39 @@ export function createNamedPipes(host){
                 {
                     return { status: why === STATUS_PIPE_BROKEN ? STATUS_PIPE_CLOSING : why };
                 }
-                const { entry, written, waits } = enqueue(end, bytes.slice(), whole);
+                const queued = enqueue(end, bytes, bytes.length, whole);
+                if (!queued)
+                {
+                    return { status: STATUS.NO_MEMORY };
+                }
+                const { entry, written, waits } = queued;
                 if (!waits)
                 {
                     return { status: STATUS.SUCCESS, count: written };
                 }
                 /** @type {End} */ (peerOf(end)).waiting++;
-                return pending('write', bytes.length, op=>{
-                    /** @type {Entry} */ (entry).op = op;
-                });
+                return pending('write', bytes.length, /** @type {Entry} */ (entry));
             },
             peek(size){
+                if (!end.canRead)
+                {
+                    return { status: STATUS.ACCESS_DENIED };
+                }
                 const why = blocked(end, false);
                 if (why !== null && end.inbox.length === 0)
                 {
                     return { status: why };
                 }
                 const seen = peekAt(end, size);
-                return { status: STATUS.SUCCESS, bytes: seen.bytes, total: seen.total,
-                    left: (seen.length - seen.bytes.length) >>> 0 };
+                const bytes = new Uint8Array(seen.copied);
+                copyInbox(end, seen.copied, bytes);
+                return { status: STATUS.SUCCESS, bytes, total: seen.total,
+                    left: (seen.length - seen.copied) >>> 0 };
             },
             connect(){
                 const now = listenNow(end);
                 return now !== null ? { status: now }
-                    : pending('connect', 0, op=>void end.instance.connects.push(op));
+                    : pending('connect', 0, end.instance.connects);
             },
             disconnect: ()=>({ status: disconnect(end) }),
             flush(){
@@ -1588,7 +1775,7 @@ export function createNamedPipes(host){
                 }
                 const why = blocked(end, true);
                 return why !== null ? { status: why }
-                    : pending('flush', 0, op=>void peer.drains.push(op));
+                    : pending('flush', 0, peer.drains);
             },
             transact(bytes, room){
                 if (!end.instance.pipe.messages || !end.readMessages)
@@ -1608,9 +1795,9 @@ export function createNamedPipes(host){
                 end.readMessages = readMessages;
                 end.nowait = nowait;
             },
-            cancel: ()=>abort(end, op=>waiting.has(op)),
+            cancel: ()=>abort(end, mine),
             release(){
-                abort(end, op=>waiting.has(op));
+                abort(end, mine);
                 if (--end.refs <= 0 && !end.closed)
                 {
                     closeEnd(end);
@@ -1778,7 +1965,7 @@ export function createNamedPipes(host){
         {
             return { error: ERROR_FILE_NOT_FOUND };
         }
-        const instance = [...pipe.instances].find(one=>one.state === 'listening');
+        const instance = firstListener(pipe);
         if (!instance)
         {
             return { error: ERROR_PIPE_BUSY };
@@ -1836,7 +2023,7 @@ export function createNamedPipes(host){
         {
             return ERROR_FILE_NOT_FOUND;
         }
-        const instance = [...pipe.instances].find(one=>one.state === 'listening');
+        const instance = firstListener(pipe);
         if (!instance)
         {
             return ERROR_PIPE_BUSY;
@@ -1927,11 +2114,8 @@ export function createNamedPipes(host){
         const got = end.readers.length === 0 ? take(end, length >>> 0) : null;
         if (got)
         {
-            if (got.bytes.length > 0)
-            {
-                guest.setBytes(wholeAddress(buffer), got.bytes);
-            }
-            return answerNow(got.status, got.bytes.length);
+            writeTaken(got, guest, wholeAddress(buffer));
+            return answerNow(got.status, got.count);
         }
         const why = blocked(end, false);
         if (why !== null)
@@ -1998,42 +2182,114 @@ export function createNamedPipes(host){
      * a waiting reader takes, and the rest only if all of it fits; a message
      * goes whole or not at all.
      *
-     * @param {End} end @param {Uint8Array} bytes
+     * @param {End} end @param {number | Uint8Array} source  guest address or a link's bytes
+     * @param {number} count
      * @param {boolean} whole  a write that never waits (TransactNamedPipe's)
-     * @returns {{ entry: Entry | null, written: number, waits: boolean }}
+     * @returns {{ entry: Entry | null, written: number, waits: boolean } | null}
      */
-    const enqueue = (end, bytes, whole)=>{
+    const enqueue = (end, source, count, whole)=>{
         const peer = /** @type {End} */ (peerOf(end));
         const { messages } = end.instance.pipe;
-        const quota = quotaOf(peer);
-        const count = bytes.length;
-        /** @type {Entry | null} */
-        const entry = count > 0 || messages ? { bytes, at: 0 } : null;
-        if (!entry)
+        if (count === 0 && !messages)
         {
-            return { entry, written: 0, waits: false };
+            return { entry: null, written: 0, waits: false };
         }
-        if (end.nowait && count > 0)
+        const reader = peer.inbox.length === 0 ? peer.readers[0] : undefined;
+        const quota = quotaOf(peer);
+        let truncated = false;
+        if (end.nowait && count > 0 && available(peer) + count > quota)
         {
-            const reader = peer.inbox.length === 0 ? peer.readers[0] : undefined;
-            const takes = reader ? Math.min(reader.length, count) : 0;
-            if (messages && available(peer) + count - takes > quota)
+            // Message admission depends on the first read alone. A byte
+            // stream may satisfy several reads before testing the remainder.
+            if (messages || !reader)
             {
-                return { entry, written: 0, waits: false };
+                if (!reader || count - reader.length > quota)
+                {
+                    return { entry: null, written: 0, waits: false };
+                }
+            }
+            else
+            {
+                let takes = 0;
+                for (const op of peer.readers)
+                {
+                    takes += op.length;
+                    if (count - takes <= quota)
+                    {
+                        break;
+                    }
+                }
+                if (count - takes > quota)
+                {
+                    count = takes;
+                    truncated = true;
+                }
+            }
+        }
+        if (typeof source !== 'number' && count < source.length)
+        {
+            source = source.subarray(0, count);
+        }
+        // Consume an immediate write before signalling anything that could reuse it.
+        /** @type {Entry | null} */
+        let entry = null;
+        if (reader && count > 0 && reader.length >= count
+            && peer.drains.length === 0)
+        {
+            const target = reader.ctx.host.guest;
+            if (reader.reply)
+            {
+                reader.received = new Uint8Array(count);
+                fillWrite(guest, source, reader.received);
+            }
+            else if (typeof source === 'number' && target === guest)
+            {
+                guest.copy(reader.buffer, source, count);
+            }
+            else if (typeof source === 'number')
+            {
+                verifyGuestRange(guest, source, count);
+                verifyGuestRange(target, reader.buffer, count, 'write');
+                guest.foldBytes(source, count, (base, offset, part)=>{
+                    writePart(target, base + offset, part);
+                    return base;
+                }, reader.buffer);
+            }
+            else
+            {
+                writePart(target, reader.buffer, source);
+            }
+            if (peer.side === 'server')
+            {
+                peer.instance.heard = true;
+            }
+            peer.readers.shift();
+            finish(reader, STATUS.SUCCESS, count);
+        }
+        else if (!truncated || count > 0)
+        {
+            entry = queueEntry(host, source, count);
+            if (!entry)
+            {
+                return null;
             }
             peer.inbox.push(entry);
             serve(peer);
-            if (peer.inbox.includes(entry) && available(peer) > quota)
-            {
-                peer.inbox = peer.inbox.filter(one=>one !== entry);
-                return { entry, written: entry.at, waits: false };
-            }
-            return { entry, written: count, waits: false };
         }
-        peer.inbox.push(entry);
-        serve(peer);
-        return { entry, written: count, waits: !whole && count > 0 && peer.inbox.includes(entry)
-            && available(peer) > quota };
+        if (truncated)
+        {
+            // The refused tail still makes a pending zero-byte read ready.
+            while (peer.readers[0]?.length === 0)
+            {
+                if (peer.side === 'server')
+                {
+                    peer.instance.heard = true;
+                }
+                finish(/** @type {Op} */ (peer.readers.shift()), STATUS.SUCCESS, 0);
+            }
+        }
+        return { entry, written: count, waits: entry !== null && !end.nowait && !whole
+            && count > 0 && peer.inbox.includes(entry) && available(peer) > quota };
     };
 
     /**
@@ -2069,9 +2325,12 @@ export function createNamedPipes(host){
                 : toDosError(status));
         }
         const peer = /** @type {End} */ (peerOf(end));
-        // A copy: the pipe holds what was written until it is read, maybe by another process.
-        const { entry, written, waits } = enqueue(end, count === 0 ? new Uint8Array(0)
-            : guest.snapshot(wholeAddress(buffer), count), whole);
+        const queued = enqueue(end, wholeAddress(buffer), count, whole);
+        if (!queued)
+        {
+            return native ? STATUS.NO_MEMORY : fail(ERROR_NOT_ENOUGH_MEMORY);
+        }
+        const { entry, written, waits } = queued;
         if (waits)
         {
             const entryOf = /** @type {Entry} */ (entry);
@@ -2680,7 +2939,7 @@ export function createNamedPipes(host){
         {
             return fail(ERROR_FILE_NOT_FOUND);
         }
-        if ([...pipe.instances].some(one=>one.state === 'listening'))
+        if (firstListener(pipe))
         {
             return 1;
         }
@@ -2938,7 +3197,145 @@ export function createNamedPipes(host){
         },
     });
 
+    /** A handle that CreatePipe could not hand back. @param {number} handle */
+    const discard = handle=>closed(handle, host.handles.close(handle));
+
+    /**
+     * CreatePipe's pair, made as Windows makes it: a one-instance inbound
+     * byte pipe under a name nobody else knows (Win32Pipes.<process>.<n>),
+     * its server end the read handle and a client end opened for writing
+     * the write handle. So an anonymous pipe reads, writes, breaks, is
+     * duplicated and inherited as a named one does. Null when either
+     * end could not be made.
+     *
+     * @param {number} attributes  the SECURITY_ATTRIBUTES, for inheritance
+     * @param {number} size
+     * @returns {{ read: number, write: number } | null}
+     */
+    const anonymous = (attributes, size)=>{
+        anonymousCount++;
+        const name = `\\\\.\\pipe\\Win32Pipes.${(host.processId ?? 0).toString(16)
+            .padStart(8, '0')}.${anonymousCount.toString(16).padStart(8, '0')}`;
+        const reader = createPipe(name, [PIPE_ACCESS_INBOUND, 0, 1, size, size, 0,
+            attributes]);
+        if ((reader >>> 0) === INVALID_HANDLE_VALUE)
+        {
+            return null;
+        }
+        let writer;
+        try
+        {
+            writer = open(name, GENERIC_WRITE, 0, attributes);
+        }
+        finally
+        {
+            if (!writer || !('handle' in writer))
+            {
+                discard(reader);
+            }
+        }
+        if ('error' in writer)
+        {
+            host.setLastError(writer.error);
+            return null;
+        }
+        return { read: reader, write: writer.handle };
+    };
+
+    /**
+     * PeekNamedPipe on an end, or null for a handle that is none: the bytes
+     * waiting, what a read would see of them, and what is left of the
+     * message at the front.
+     *
+     * @param {number[]} args
+     */
+    const peek = ([handle, buffer, size, copiedOut, total, left])=>{
+        const end = endOf(handle);
+        const standIn = end ? null : standInOf(handle);
+        if (standIn)
+        {
+            const room = wholeAddress(buffer) === 0 ? 0 : size >>> 0;
+            const got = /** @type {PipesAcross} */ (host.across).peek(standIn.id, room);
+            if (got.status !== STATUS.SUCCESS)
+            {
+                return fail(toDosError(got.status));
+            }
+            const bytes = got.bytes ?? new Uint8Array(0);
+            if (room > 0 && bytes.length > 0)
+            {
+                guest.setBytes(wholeAddress(buffer), bytes);
+            }
+            writeDwordIf(copiedOut, bytes.length);
+            writeDwordIf(total, got.total ?? 0);
+            writeDwordIf(left, got.left ?? 0);
+            return 1;
+        }
+        if (!end)
+        {
+            return null;
+        }
+        if (!end.canRead)
+        {
+            return fail(ERROR_ACCESS_DENIED);
+        }
+        // A server end cut from its client is in no state to be peeked at
+        // (STATUS_INVALID_PIPE_STATE); the client end it cut is merely not
+        // connected.
+        if (end.side === 'server' && end.instance.state === 'disconnected')
+        {
+            return fail(ERROR_BAD_PIPE);
+        }
+        const why = blocked(end, false);
+        if (why !== null && end.inbox.length === 0)
+        {
+            return fail(toDosError(why));
+        }
+        const seen = peekAt(end, wholeAddress(buffer) === 0 ? 0 : size);
+        if (seen.copied > 0)
+        {
+            copyInbox(end, seen.copied, wholeAddress(buffer));
+        }
+        writeDwordIf(copiedOut, seen.copied);
+        writeDwordIf(total, seen.total);
+        writeDwordIf(left, (seen.length - seen.copied) >>> 0);
+        return 1;
+    };
+
     const functions = {
+        CreatePipe: {
+            sig: 'BOOL CreatePipe(PHANDLE hReadPipe, PHANDLE hWritePipe, LPSECURITY_ATTRIBUTES, '
+                + 'DWORD nSize)',
+            /** @param {number[]} args */
+            handler: ([readHandle, writeHandle, attributes, size])=>{
+                if (readHandle === 0 || writeHandle === 0)
+                {
+                    return fail(ERROR_INVALID_PARAMETER);
+                }
+                const made = anonymous(wholeAddress(attributes), (size >>> 0) || 4096);
+                if (!made)
+                {
+                    return 0;
+                }
+                try
+                {
+                    guest.setPtr(wholeAddress(readHandle), made.read);
+                    guest.setPtr(wholeAddress(writeHandle), made.write);
+                    return 1;
+                }
+                catch (e){
+                    discard(made.write);
+                    discard(made.read);
+                    throw e;
+                }
+            },
+        },
+        PeekNamedPipe: {
+            sig: 'BOOL PeekNamedPipe(HANDLE hNamedPipe, LPVOID lpBuffer, DWORD nBufferSize, '
+                + 'LPDWORD lpBytesRead, LPDWORD lpTotalBytesAvail, '
+                + 'LPDWORD lpBytesLeftThisMessage)',
+            /** @param {number[]} args */
+            handler: args=>peek(args) ?? fail(ERROR_INVALID_HANDLE),
+        },
         /**
          * Whose identity a server end can take on, for advapi32's
          * ImpersonateNamedPipeClient: 'none' for a handle that is no pipe's
@@ -3368,18 +3765,13 @@ export function createNamedPipes(host){
         {
             return answer(STATUS.INVALID_PARAMETER);
         }
-        const raw = guest.view(input + NAME_AT, nameBytes);
-        let name = '';
-        for (let at = 0; at + 1 < raw.length; at += 2)
-        {
-            name += String.fromCharCode(raw[at] | (raw[at + 1] << 8));
-        }
+        const name = guest.text(input + NAME_AT, true, nameBytes, true);
         const pipe = pipeAt(keyOf(`\\\\.\\pipe\\${name}`));
         if (!pipe)
         {
             return answer(STATUS.OBJECT_NAME_NOT_FOUND);
         }
-        if ([...pipe.instances].some(one=>one.state === 'listening'))
+        if (firstListener(pipe))
         {
             return answer(STATUS.SUCCESS);
         }
@@ -3555,22 +3947,6 @@ export function createNamedPipes(host){
     return {
         functions,
         /**
-         * A read a host call makes on its thread's behalf, which waits on that call
-         * already: settled once bytes come with ReadFile's answer (the count written at
-         * `out`), never parking the thread; across a link, the run's answer.
-         *
-         * @param {number} handle @param {number} buffer @param {number} length
-         * @param {number} out
-         * @returns {Promise<number>}
-         */
-        readFor(handle, buffer, length, out){
-            const end = endOf(handle);
-            return end ? settled(tell=>startRead(end, handle >>> 0, buffer, length, out >>> 0, 0,
-                false, undefined, 0, tell))
-                : Promise.resolve(read(handle, buffer, length, out)).then(answer=>
-                    (typeof answer === 'number' ? answer >>> 0 : 0));
-        },
-        /**
          * What the run answers a process across a link of the namespace
          * (`system-pipes.js`), on a host whose handles are the numbers it
          * serves that process's ends by: a server instance, a client end, a
@@ -3600,7 +3976,7 @@ export function createNamedPipes(host){
                 {
                     return { status: STATUS.OBJECT_NAME_NOT_FOUND };
                 }
-                if ([...pipe.instances].some(one=>one.state === 'listening'))
+                if (firstListener(pipe))
                 {
                     return { status: STATUS.SUCCESS };
                 }
@@ -3611,27 +3987,28 @@ export function createNamedPipes(host){
                     return { status: STATUS.IO_TIMEOUT };
                 }
                 return new Promise(resolve=>{
-                    /** @type {ReturnType<typeof setTimeout> | null} */
+                    /** @type {ReturnType<typeof timerAt> | null} */
                     let timer = null;
                     /** @type {Waiter} */
                     const waiter = { thread: null, ctx: { modes: ctx.modes,
                         host: /** @type {any} */ ({
                             setLastErrorFor(){},
                             kernel: { wake: ()=>{
-                                if (timer !== null)
-                                {
-                                    clearTimeout(timer);
-                                }
+                                timer?.clear();
                                 resolve({ status: STATUS.SUCCESS });
                             } },
                         }) } };
                     pipe.waiters.push(waiter);
                     if (wait !== NMPWAIT_WAIT_FOREVER)
                     {
-                        timer = setTimeout(()=>{
-                            pipe.waiters = pipe.waiters.filter(one=>one !== waiter);
-                            resolve({ status: STATUS.IO_TIMEOUT });
-                        }, wait);
+                        timer = timerAt(deadlineOf(wait), ()=>{
+                            const at = pipe.waiters.indexOf(waiter);
+                            if (at >= 0)
+                            {
+                                pipe.waiters.splice(at, 1);
+                                resolve({ status: STATUS.IO_TIMEOUT });
+                            }
+                        });
                     }
                 });
             },
@@ -3656,7 +4033,7 @@ export function createNamedPipes(host){
                 }
                 return null;
             }
-            end.signal ??= kernel.createEvent({ manualReset: true,
+            end.signal ??= kernel.createEvent({ runOwned: true, manualReset: true,
                 signalled: end.readers.length === 0
                     && !end.instance.connects.some(op=>op.end === end)
                     && !peerOf(end)?.inbox.some(entry=>entry.op?.end === end),
@@ -3794,85 +4171,8 @@ export function createNamedPipes(host){
         skipsPortOnSuccess: (/** @type {number} */ handle)=>
             ((ctx.modes.get(handle >>> 0) ?? 0) & FILE_SKIP_COMPLETION_PORT_ON_SUCCESS) !== 0,
 
-        /**
-         * CreatePipe's pair, made as Windows makes it: a one-instance inbound
-         * byte pipe under a name nobody else knows (Win32Pipes.<process>.<n>),
-         * its server end the read handle and a client end opened for writing
-         * the write handle. So an anonymous pipe reads, writes, breaks, is
-         * duplicated and inherited as a named one does. Null when either
-         * end could not be made.
-         *
-         * @param {number} attributes  the SECURITY_ATTRIBUTES, for inheritance
-         * @param {number} size
-         * @returns {{ read: number, write: number } | null}
-         */
-        anonymous(attributes, size){
-            anonymousCount++;
-            const name = `\\\\.\\pipe\\Win32Pipes.${(host.processId ?? 0).toString(16)
-                .padStart(8, '0')}.${anonymousCount.toString(16).padStart(8, '0')}`;
-            const reader = createPipe(name, [PIPE_ACCESS_INBOUND, 0, 1, size, size, 0,
-                attributes]);
-            if ((reader >>> 0) === INVALID_HANDLE_VALUE)
-            {
-                return null;
-            }
-            const writer = open(name, GENERIC_WRITE, 0, attributes);
-            return 'handle' in writer ? { read: reader, write: writer.handle } : null;
-        },
-
-        /**
-         * PeekNamedPipe on an end, or null for a handle that is none: the bytes
-         * waiting, what a read would see of them, and what is left of the
-         * message at the front.
-         *
-         * @param {number[]} args
-         */
-        peek([handle, buffer, size, copiedOut, total, left]){
-            const end = endOf(handle);
-            const standIn = end ? null : standInOf(handle);
-            if (standIn)
-            {
-                const got = /** @type {PipesAcross} */ (host.across).peek(standIn.id, size >>> 0);
-                if (got.status !== STATUS.SUCCESS)
-                {
-                    return fail(toDosError(got.status));
-                }
-                const bytes = got.bytes ?? new Uint8Array(0);
-                if ((buffer >>> 0) !== 0 && bytes.length > 0)
-                {
-                    guest.setBytes(wholeAddress(buffer), bytes);
-                }
-                writeDwordIf(copiedOut, bytes.length);
-                writeDwordIf(total, got.total ?? 0);
-                writeDwordIf(left, got.left ?? 0);
-                return 1;
-            }
-            if (!end)
-            {
-                return null;
-            }
-            // A server end cut from its client is in no state to be peeked at
-            // (STATUS_INVALID_PIPE_STATE); the client end it cut is merely not
-            // connected.
-            if (end.side === 'server' && end.instance.state === 'disconnected')
-            {
-                return fail(ERROR_BAD_PIPE);
-            }
-            const why = blocked(end, false);
-            if (why !== null && end.inbox.length === 0)
-            {
-                return fail(toDosError(why));
-            }
-            const seen = peekAt(end, (buffer >>> 0) === 0 ? 0 : size);
-            if (seen.bytes.length > 0)
-            {
-                guest.setBytes(wholeAddress(buffer), seen.bytes);
-            }
-            writeDwordIf(copiedOut, seen.bytes.length);
-            writeDwordIf(total, seen.total);
-            writeDwordIf(left, (seen.length - seen.bytes.length) >>> 0);
-            return 1;
-        },
+        anonymous,
+        peek,
 
         /**
          * NtFsControlFile on a pipe end: FSCTL_PIPE_PEEK fills a
@@ -3959,14 +4259,13 @@ export function createNamedPipes(host){
             guest.set32(wholeAddress(output) + 4, seen.total);
             guest.set32(wholeAddress(output) + 8, seen.count);
             guest.set32(wholeAddress(output) + 12, seen.length);
-            if (seen.bytes.length > 0)
+            if (seen.copied > 0)
             {
-                guest.setBytes(wholeAddress(output) + PEEK_HEAD, seen.bytes);
+                copyInbox(end, seen.copied, wholeAddress(output) + PEEK_HEAD);
             }
             // Only a message cut short overflows: a byte pipe's peek takes what fits.
-            const whole = end.instance.pipe.messages ? seen.length : seen.bytes.length;
-            const status = seen.bytes.length < whole ? STATUS.BUFFER_OVERFLOW : STATUS.SUCCESS;
-            const information = PEEK_HEAD + seen.bytes.length;
+            const status = seen.copied < seen.length ? STATUS.BUFFER_OVERFLOW : STATUS.SUCCESS;
+            const information = PEEK_HEAD + seen.copied;
             // Done at once on an end opened for overlapped I/O, its packet goes
             // to the port as a read's does, unless the handle skips it.
             const skips = ((ctx.modes.get(handle >>> 0) ?? 0)
@@ -4121,19 +4420,22 @@ export function createNamedPipes(host){
          * @returns {string[]}
          */
         describe(){
-            return pipeHandles().flatMap(handle=>{
-                const end = endOf(handle);
+            /** @type {string[]} */
+            const lines = [];
+            host.handles.visit((handle, type)=>{
+                const end = type === 'pipe' ? endOf(handle) : null;
                 if (!end)
                 {
-                    return [];
+                    return;
                 }
                 const peer = peerOf(end);
                 const unread = end.inbox.reduce((sum, one)=>sum + one.bytes.length - one.at, 0);
-                return [`${handle} ${end.instance.pipe.name ?? 'anonymous'} ${end.side}`
+                lines.push(`${handle} ${end.instance.pipe.name ?? 'anonymous'} ${end.side}`
                     + ` refs=${end.refs} peer=${peer ? `${peer.refs}${peer.closed ? ' closed' : ''}`
                         : 'none'} state=${end.instance.state} readers=${end.readers.length}`
-                    + ` unread=${unread}`];
+                    + ` unread=${unread}`);
             });
+            return lines;
         },
 
         /**
@@ -4151,27 +4453,19 @@ export function createNamedPipes(host){
          * @returns {InheritedEnd[]}
          */
         inherited(handles){
-            return handles.flatMap(handle=>{
-                // An end the run serves this process is handed on as its
-                // stand-in, one more handle onto it.
-                const end = endOf(handle) ?? standInOf(handle);
-                if (!end || ('closed' in end && end.closed))
+            /** @type {InheritedEnd[]} */
+            const ends = [];
+            for (const handle of handles)
+            {
+                const end = inheritedEnd(handle);
+                if (end)
                 {
-                    return [];
+                    ends.push(end);
                 }
-                end.retain();
-                /** @type {InheritedEnd} */
-                const entry = { handle, type: 'pipe', object: end, held: true,
-                    drop(){
-                        if (entry.held)
-                        {
-                            entry.held = false;
-                            letGo(end);
-                        }
-                    } };
-                return [entry];
-            });
+            }
+            return ends;
         },
+        inheritedEnd,
 
         /** Whether a handle is a pipe end. @param {number} handle */
         /**

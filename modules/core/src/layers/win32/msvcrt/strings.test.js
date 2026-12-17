@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { guestOver } from '../common/guest.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStringFunctions } from './strings.js';
@@ -402,4 +403,37 @@ test('_tolower and _toupper move the case without asking whether it is a letter'
     // Not a letter, moved all the same: the caller was meant to have checked.
     assert.equal(table._tolower.handler([0]), 0x20);
     assert.equal(table._toupper.handler([0]), -0x20);
+});
+
+test('split pairs swap across pages and overlapping blocks in either direction', ()=>{
+    const memory = fakeMemory();
+    const bytes = new Uint8Array(0x7000);
+    const guest = guestOver(bytes);
+    guest.view = ()=>assert.fail('requested a joined string');
+    guest.foldBytes = (address, count, take, seed)=>{
+        for (let offset = 0; offset < count;)
+        {
+            const at = address + offset;
+            const size = Math.min(count - offset, 4096 - at % 4096);
+            seed = take(seed, offset, bytes.subarray(at, at + size));
+            offset += size;
+        }
+        return seed;
+    };
+    const fns = createStringFunctions({ ...memory, guest });
+    const data = Uint8Array.from({ length: 0x2002 }, (_, index)=>index);
+    const from = 0xfff;
+    for (const delta of [3, -3, 0])
+    {
+        bytes.set(data, from);
+        fns._swab.handler([from, from + delta, data.length]);
+        for (let at = 0; at < data.length; at++)
+        {
+            assert.equal(bytes[from + delta + at], data[at ^ 1]);
+        }
+    }
+    bytes.set(data, from);
+    bytes.set(data, 0x4000);
+    bytes[0x4000 + 0x1001] = 90;
+    assert.equal(fns._memicmp.handler([from, 0x4000, data.length]), 1 - 122);
 });

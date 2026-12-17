@@ -13,6 +13,7 @@
  * documents for it, and the errors it documents for a layout that is not one.
  */
 
+import { verifyGuestRange } from '../../../system/port.js';
 import {
     ACL_HEADER, DACL_SECURITY_INFORMATION, EXPLICIT_ACCESS, GROUP_SECURITY_INFORMATION,
     LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, SACL_SECURITY_INFORMATION, SD,
@@ -423,22 +424,23 @@ export function createSecurityFunctions(host){
         argBytes: 20,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [trustee, objects, objectType, inheritedType, sid])=>{
-            const bytes = new Uint8Array(BY_SID.SIZE);
-            let present = 0;
-            if (wholeAddress(objectType) !== 0)
-            {
-                bytes.set(guest.view(objectType, 16), BY_SID.OBJECT_TYPE);
-                present |= ACE_OBJECT_TYPE_PRESENT;
-            }
-            if (wholeAddress(inheritedType) !== 0)
-            {
-                bytes.set(guest.view(inheritedType, 16), BY_SID.INHERITED_TYPE);
-                present |= ACE_INHERITED_OBJECT_TYPE_PRESENT;
-            }
-            const view = new DataView(bytes.buffer);
-            view.setUint32(BY_SID.PRESENT, present, true);
-            width.set(view, BY_SID.SID, wholeAddress(sid));
-            guest.setBytes(objects, bytes);
+            // Both GUIDs may alias the structure being filled.
+            const object = wholeAddress(objectType);
+            const inherited = wholeAddress(inheritedType);
+            const low = object ? guest.u64(object) : 0;
+            const high = object ? guest.u64(object + 8) : 0;
+            const inheritedLow = inherited ? guest.u64(inherited) : 0;
+            const inheritedHigh = inherited ? guest.u64(inherited + 8) : 0;
+            const at = wholeAddress(objects);
+            verifyGuestRange(guest, at, BY_SID.SIZE, 'write');
+            guest.fill(at, 0, BY_SID.SIZE);
+            guest.set32(at + BY_SID.PRESENT, (object ? ACE_OBJECT_TYPE_PRESENT : 0)
+                | (inherited ? ACE_INHERITED_OBJECT_TYPE_PRESENT : 0));
+            guest.set64(at + BY_SID.OBJECT_TYPE, low);
+            guest.set64(at + BY_SID.OBJECT_TYPE + 8, high);
+            guest.set64(at + BY_SID.INHERITED_TYPE, inheritedLow);
+            guest.set64(at + BY_SID.INHERITED_TYPE + 8, inheritedHigh);
+            guest.setPtr(at + BY_SID.SID, wholeAddress(sid));
             writeTrustee(trustee, TRUSTEE_IS_OBJECTS_AND_SID, objects);
             return 0;
         },
@@ -715,11 +717,9 @@ export function createSecurityFunctions(host){
                 {
                     return 0;
                 }
-                const head = new Uint8Array(8);
-                head[0] = 1;
-                head[1] = count & 0xff;
-                head.set(guest.view(authority, 6), 2);
-                guest.setBytes(sid, head);
+                verifyGuestRange(guest, sid, 8, 'write');
+                guest.copy(wholeAddress(sid) + 2, authority, 6);
+                guest.set16(sid, 1 | (count & 0xff) << 8);
                 return 1;
             },
         },

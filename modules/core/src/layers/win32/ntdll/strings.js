@@ -21,7 +21,7 @@
  */
 
 import { STATUS } from './status.js';
-import { decodeAnsi, decodeOem, encodeAnsi, encodeOem } from '../kernel32/locale.js';
+import { ANSI_PAGE, OEM_PAGE, decodeAnsi, decodeOem, writeSingleByte } from '../kernel32/locale.js';
 import { foldName } from '../../../system/text.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
@@ -163,7 +163,8 @@ export function createCountedStringFunctions(host){
         handler: ([destination, source, allocateDestination])=>{
             const from = readDescriptor(wholeAddress(source));
             const text = from.buffer === 0 || from.length === 0 ? ''
-                : decode(guest.view(from.buffer, from.length));
+                : guest.foldBytes(from.buffer, from.length, (value, offset, part)=>
+                    value + decode(part), '');
             const total = text.length * 2 + 2;
             if (total > MAX_MAXIMUM)
             {
@@ -204,10 +205,10 @@ export function createCountedStringFunctions(host){
      * valid string rather than an unterminated one, which is why this half of
      * the pair behaves differently from the other.
      *
-     * @param {{ encode: (text: string) => Uint8Array, upcase?: boolean,
+     * @param {{ page: number, upcase?: boolean,
      *     counted?: boolean }} how
      */
-    const wideToNarrow = ({ encode, upcase = false, counted = false })=>({
+    const wideToNarrow = ({ page, upcase = false, counted = false })=>({
         argBytes: 12,
         /** @param {number[]} args */
         handler: ([destination, source, allocateDestination])=>{
@@ -247,7 +248,7 @@ export function createCountedStringFunctions(host){
                 status = STATUS.BUFFER_OVERFLOW;
             }
 
-            guest.setBytes(buffer, encode(counted ? kept : `${kept}\0`));
+            writeSingleByte(guest, buffer, kept, kept.length, page, !counted);
             writeDescriptor(wholeAddress(destination), { length: kept.length, maximumLength,
                 buffer });
             return status;
@@ -294,29 +295,29 @@ export function createCountedStringFunctions(host){
         RtlUnicodeStringToAnsiString: signed(
             'NTSTATUS RtlUnicodeStringToAnsiString(PANSI_STRING DestinationString, '
                 + 'PCUNICODE_STRING SourceString, BOOLEAN AllocateDestinationString)',
-            wideToNarrow({ encode: encodeAnsi })),
+            wideToNarrow({ page: ANSI_PAGE })),
 
         RtlUnicodeStringToOemString: signed(
             'NTSTATUS RtlUnicodeStringToOemString(POEM_STRING, '
                 + 'PCUNICODE_STRING, BOOLEAN)',
-            wideToNarrow({ encode: encodeOem })),
+            wideToNarrow({ page: OEM_PAGE })),
 
         RtlUpcaseUnicodeStringToAnsiString: signed(
             'NTSTATUS RtlUpcaseUnicodeStringToAnsiString(PANSI_STRING, '
                 + 'PCUNICODE_STRING, BOOLEAN)',
-            wideToNarrow({ encode: encodeAnsi, upcase: true })),
+            wideToNarrow({ page: ANSI_PAGE, upcase: true })),
 
         RtlUpcaseUnicodeStringToOemString: signed(
             'NTSTATUS RtlUpcaseUnicodeStringToOemString(POEM_STRING, '
                 + 'PCUNICODE_STRING, BOOLEAN)',
-            wideToNarrow({ encode: encodeOem, upcase: true })),
+            wideToNarrow({ page: OEM_PAGE, upcase: true })),
 
         /** Counted: no terminator, and no room is made for one. */
         RtlUpcaseUnicodeStringToCountedOemString:
             signed(
                 'NTSTATUS RtlUpcaseUnicodeStringToCountedOemString(POEM_STRING, '
                 + 'PCUNICODE_STRING, BOOLEAN)',
-                wideToNarrow({ encode: encodeOem, upcase: true, counted: true })),
+                wideToNarrow({ page: OEM_PAGE, upcase: true, counted: true })),
 
         /**
          * A wide copy of an ANSI string in a buffer of its own, terminated, for

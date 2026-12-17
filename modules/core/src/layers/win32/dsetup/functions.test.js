@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver, heapOver, NO_HEAP, piecesVolume } from '../common/guest.fixture.js';
+import { guestOver, heapGuest, heapOver, NO_HEAP, piecesVolume } from '../common/guest.fixture.js';
 import { withFile } from '../kernel32/vfs.js';
 import { DIRECTX_VERSION } from '../advapi32/registry.js';
 import { DIRECTX_VERSION_WORDS, DSETUPERR_SUCCESS, createDsetupFunctions } from './functions.js';
@@ -106,7 +106,7 @@ test('the licence is the one the brought copy carries, in dsetup32\'s answers', 
         brought: ()=>'D:\\DirectX\\dsetup.dll',
         withFile: (path, use)=>{
             read.push(path);
-            return withFile(volume, { heap: room.left ? heap : NO_HEAP, guest: guestOver(memory) },
+            return withFile(volume, { heap: room.left ? heap : NO_HEAP, guest: heapGuest(memory) },
                 path, use);
         },
     }));

@@ -14,6 +14,7 @@
  * a 64-bit stream's size was its type and padding.
  */
 
+import { writeRecords } from '../../../system/records.js';
 import { GUID, struct } from '../../../system/layout.js';
 
 /**
@@ -49,4 +50,22 @@ const WIDE = layoutAt(8);
  */
 export function statstgLayout(pointerSize = 4){
     return pointerSize === 8 ? WIDE : NARROW;
+}
+
+/**
+ * A stream's STATSTG with no timestamps, locks or class information.
+ * @param {import('./guest.js').Guest} guest @param {number} at @param {number} size
+ * @param {number} [mode] @param {number} [name]
+ */
+export function writeStreamStat(guest, at, size, mode = 0, name = 0){
+    const layout = statstgLayout(guest.pointerSize);
+    writeRecords(guest, at, layout.SIZE_OF, bytes=>{
+        bytes.fill(0);
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        view.setUint32(layout.NAME, name, true);
+        view.setUint32(layout.TYPE, 2, true); // STGTY_STREAM
+        view.setUint32(layout.SIZE, size, true);
+        view.setUint32(layout.SIZE + 4, Math.floor(size / 0x100000000), true);
+        view.setUint32(layout.MODE, mode, true);
+    }, layout.SIZE_OF);
 }

@@ -34,15 +34,17 @@ function processOf(protections, pointerSize = 4){
     const errors = [];
     /** @type {number[]} */
     const patched = [];
-    /** What the patcher was handed, each time. @type {Uint8Array[]} */
+    /** @type {number[][]} */
     const handed = [];
+    const guest = guestOver(bytes);
+    guest.view = ()=>assert.fail('the source must stay in the guest');
     const memory = createProcessMemory({
         pointerSize,
-        guest: guestOver(bytes),
-        patchMemory: (address, data)=>{
+        guest,
+        patchMemory: (address, source, length)=>{
             patched.push(address);
-            handed.push(data);
-            bytes.set(data, address);
+            handed.push([source, length]);
+            guest.copy(address, source, length, true);
             return true;
         },
         pageState: address=>{
@@ -217,14 +219,14 @@ test('a 64-bit process is told its counts whole, a SIZE_T eight bytes wide', ()=
     assert.equal(view.getBigUint64(count, true), 2n);
 });
 
-test('a write within the process hands the patcher the bytes where they lie, a copy only '
-    + 'where the two ranges overlap', ()=>{
+test('a write within the process passes guest ranges, including overlaps', ()=>{
     const { native, bytes, handed } = processOf([PAGE_READWRITE, PAGE_READWRITE]);
     bytes.set([1, 2, 3, 4, 5, 6, 7, 8], 0x100);
     assert.equal(native.write([SELF, 0x800, 0x100, 8, 0x1000]), 0);
-    assert.equal(handed[0].buffer, bytes.buffer, 'the source itself, not a copy of it');
+    assert.deepEqual(handed[0], [0x100, 8]);
     assert.deepEqual([...bytes.subarray(0x800, 0x808)], [1, 2, 3, 4, 5, 6, 7, 8]);
     assert.equal(native.write([SELF, 0x102, 0x100, 8, 0x1000]), 0);
     assert.deepEqual([...bytes.subarray(0x102, 0x10a)], [1, 2, 3, 4, 5, 6, 7, 8],
         'overlapping, moved as memmove would');
+    assert.deepEqual(handed[1], [0x100, 8]);
 });

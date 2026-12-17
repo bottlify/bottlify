@@ -15,10 +15,10 @@
  * process's `Processors`, so the three spellings cannot disagree.
  */
 
+import { guestFields, verifyGuestRange } from '../../../system/port.js';
 import { TEB, TEB64 } from './teb.js';
 import { THREAD_QUERY_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION, allows } from './access.js';
 import { wholeAddress } from '../common/pointers.js';
-import { utf16z } from '../common/utf16.js';
 
 /** THREADINFOCLASS values answered here. */
 export const THREAD_INFO = Object.freeze({
@@ -142,7 +142,7 @@ export function createThreadInfoFunctions(host){
         }
         try
         {
-            return guest.view(wholeAddress(address), length);
+            return guestFields(guest, wholeAddress(address), length);
         }
         catch (e){
             void e;
@@ -150,15 +150,23 @@ export function createThreadInfoFunctions(host){
         }
     };
 
-    /** @param {number} address @param {Uint8Array} bytes @returns {boolean} */
-    const write = (address, bytes)=>{
-        if ((address >>> 0) === 0)
+    /** @param {number} address @param {number | string} value */
+    const write = (address, value)=>{
+        const at = wholeAddress(address);
+        if (!at)
         {
             return false;
         }
         try
         {
-            guest.setBytes(wholeAddress(address), bytes);
+            if (typeof value === 'string')
+            {
+                guest.writeWide(at, value);
+            }
+            else
+            {
+                guest.set32(at, value);
+            }
             return true;
         }
         catch (e){
@@ -167,68 +175,59 @@ export function createThreadInfoFunctions(host){
         }
     };
 
-    /** @param {number} value */
-    const dwordBytes = value=>{
-        const bytes = new Uint8Array(4);
-        new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-        return bytes;
-    };
-
     /** @param {any} thread */
     const ended = thread=>thread.state === 'terminated';
 
     /** @param {any} thread @param {number} offset @returns {number} */
     const tebDword = (thread, offset)=>{
         const bytes = thread.tebAddress ? read(thread.tebAddress + offset, 4) : null;
-        return bytes ? new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true) : 0;
+        return bytes?.getUint32(0, true) ?? 0;
     };
 
-    /**
-     * What one class answers for a thread: the bytes, before the length is
-     * looked at.
-     *
-     * @param {any} thread @param {number} infoClass @param {number} handle @param {number} at
-     * @returns {Uint8Array | null}  null for a class not answered here.
-     */
-    const answer = (thread, infoClass, handle, at)=>{
+    /** @type {Map<number, number>} */
+    const sizes = new Map([[THREAD_INFO.BASIC, BASIC_SIZE], [THREAD_INFO.TIMES, TIMES_SIZE],
+        [THREAD_INFO.AM_I_LAST_THREAD, 4], [THREAD_INFO.PRIORITY_BOOST, 4],
+        [THREAD_INFO.GROUP, GROUP_AFFINITY_SIZE], [THREAD_INFO.HIDE_FROM_DEBUGGER, 1]]);
+
+    /** All fields written after the complete destination was checked.
+     * @param {any} thread @param {number} infoClass @param {number} at */
+    const answer = (thread, infoClass, at)=>{
         switch (infoClass)
         {
             case THREAD_INFO.BASIC: {
-                const bytes = new Uint8Array(BASIC_SIZE);
-                const view = new DataView(bytes.buffer);
-                const exit = ended(thread) ? (thread.exitCode ?? 0) >>> 0 : STATUS_PENDING;
-                view.setUint32(0, exit, true);
-                view.setUint32(4, thread.tebAddress ?? 0, true);
-                view.setUint32(8, tebDword(thread, TEB.PROCESS_ID), true);
-                view.setUint32(12, thread.id >>> 0, true);
-                view.setUint32(16, processors.threadMask(thread), true);
-                view.setInt32(20, NORMAL_BASE_PRIORITY + (thread.priority ?? 0), true);
-                view.setInt32(24, thread.priority ?? 0, true);
-                return bytes;
+                // Capture the process ID before any output can alias the TEB.
+                const process = tebDword(thread, TEB.PROCESS_ID);
+                const mask = processors.threadMask(thread);
+                guest.set32(at, ended(thread) ? thread.exitCode ?? 0 : STATUS_PENDING);
+                guest.set32(at + 4, thread.tebAddress ?? 0);
+                guest.set32(at + 8, process);
+                guest.set32(at + 12, thread.id);
+                guest.set32(at + 16, mask);
+                guest.set32(at + 20, NORMAL_BASE_PRIORITY + (thread.priority ?? 0));
+                guest.set32(at + 24, thread.priority ?? 0);
+                break;
             }
-            case THREAD_INFO.TIMES: {
-            // Written in place by GetThreadTimes; read back to go out the one way.
-                host.threadTimes(handle, at);
-                return read(at, TIMES_SIZE) ?? new Uint8Array(TIMES_SIZE);
-            }
-            case THREAD_INFO.AM_I_LAST_THREAD: {
-                const others = kernel.threads()
-                    .filter((/** @type {any} */ each)=>each !== thread && !ended(each));
-                return dwordBytes(others.length === 0 ? 1 : 0);
-            }
+            case THREAD_INFO.AM_I_LAST_THREAD:
+                for (const other of kernel.threads('walk'))
+                {
+                    if (other !== thread && !ended(other))
+                    {
+                        guest.set32(at, 0);
+                        return;
+                    }
+                }
+                guest.set32(at, 1);
+                break;
             case THREAD_INFO.PRIORITY_BOOST:
-                return dwordBytes(thread.priorityBoostDisabled ? 1 : 0);
+                guest.set32(at, thread.priorityBoostDisabled ? 1 : 0);
+                break;
             case THREAD_INFO.HIDE_FROM_DEBUGGER:
-                // A BOOLEAN: whether the thread was hidden, by this class set
-                // or by THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER.
-                return new Uint8Array([thread.hiddenFromDebugger ? 1 : 0]);
-            case THREAD_INFO.GROUP: {
-                const bytes = new Uint8Array(GROUP_AFFINITY_SIZE);
-                new DataView(bytes.buffer).setUint32(0, processors.threadMask(thread), true);
-                return bytes;
-            }
-            default:
-                return null;
+                guest.set8(at, thread.hiddenFromDebugger ? 1 : 0);
+                break;
+            case THREAD_INFO.GROUP:
+                guest.set32(at, processors.threadMask(thread));
+                guest.fill(at + 4, 0, GROUP_AFFINITY_SIZE - 4);
+                break;
         }
     };
 
@@ -241,21 +240,28 @@ export function createThreadInfoFunctions(host){
     const queryName = (thread, at, length, returned)=>{
         const name = String(thread.description ?? '');
         const needed = NAME_SIZE + name.length * 2;
-        write(returned, dwordBytes(needed));
+        write(returned, needed);
         if (length < needed)
         {
             return STATUS_BUFFER_TOO_SMALL;
         }
-        const bytes = new Uint8Array(needed);
-        const view = new DataView(bytes.buffer);
-        view.setUint16(0, name.length * 2, true);
-        view.setUint16(2, name.length * 2, true);
-        view.setUint32(4, (at + NAME_SIZE) >>> 0, true);
-        for (let i = 0; i < name.length; i++)
+        if (!at)
         {
-            view.setUint16(NAME_SIZE + i * 2, name.charCodeAt(i), true);
+            return STATUS_ACCESS_VIOLATION;
         }
-        return write(at, bytes) ? STATUS_SUCCESS : STATUS_ACCESS_VIOLATION;
+        try
+        {
+            verifyGuestRange(guest, at, needed, 'write');
+            guest.set16(at, name.length * 2);
+            guest.set16(at + 2, name.length * 2);
+            guest.set32(at + 4, at + NAME_SIZE);
+            guest.setText(at + NAME_SIZE, name, true, name.length, false);
+            return STATUS_SUCCESS;
+        }
+        catch (e){
+            void e;
+            return STATUS_ACCESS_VIOLATION;
+        }
     };
 
     /** @param {number[]} args */
@@ -286,10 +292,6 @@ export function createThreadInfoFunctions(host){
         {
             return queryName(thread, at >>> 0, length >>> 0, returned >>> 0);
         }
-        /** @type {Map<number, number>} */
-        const sizes = new Map([[THREAD_INFO.BASIC, BASIC_SIZE], [THREAD_INFO.TIMES, TIMES_SIZE],
-            [THREAD_INFO.AM_I_LAST_THREAD, 4], [THREAD_INFO.PRIORITY_BOOST, 4],
-            [THREAD_INFO.GROUP, GROUP_AFFINITY_SIZE], [THREAD_INFO.HIDE_FROM_DEBUGGER, 1]]);
         const size = sizes.get(infoClass >>> 0);
         if (size === undefined)
         {
@@ -302,16 +304,27 @@ export function createThreadInfoFunctions(host){
         {
             return STATUS_INFO_LENGTH_MISMATCH;
         }
-        if (read(at, size) === null)
+        if ((at >>> 0) === 0)
         {
             return STATUS_ACCESS_VIOLATION;
         }
-        const bytes = /** @type {Uint8Array} */ (answer(thread, infoClass >>> 0, handle, at >>> 0));
-        if (!write(at, bytes))
+        try
         {
+            verifyGuestRange(guest, wholeAddress(at), size, 'write');
+            if ((infoClass >>> 0) === THREAD_INFO.TIMES)
+            {
+                host.threadTimes(handle, wholeAddress(at));
+            }
+            else
+            {
+                answer(thread, infoClass >>> 0, wholeAddress(at));
+            }
+        }
+        catch (e){
+            void e;
             return STATUS_ACCESS_VIOLATION;
         }
-        write(returned, dwordBytes(size));
+        write(returned, size);
         return STATUS_SUCCESS;
     };
 
@@ -359,9 +372,8 @@ export function createThreadInfoFunctions(host){
         {
             return { status: STATUS_ACCESS_VIOLATION };
         }
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        const mask = view.getUint32(0, true);
-        return view.getUint16(4, true) !== 0 || (mask & ~processors.systemMask()) !== 0
+        const mask = bytes.getUint32(0, true);
+        return bytes.getUint16(4, true) !== 0 || (mask & ~processors.systemMask()) !== 0
             ? { status: STATUS_INVALID_PARAMETER }
             : { mask };
     };
@@ -420,20 +432,20 @@ export function createThreadInfoFunctions(host){
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
-                const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
-                const bytes = view.getUint16(0, true) & ~1;
-                const text = bytes === 0 ? new Uint8Array(0) : read(view.getUint32(4, true), bytes);
-                if (!text)
+                const bytes = header.getUint16(0, true) & ~1;
+                const from = header.getUint32(4, true);
+                if (bytes && !from)
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
-                const units = new DataView(text.buffer, text.byteOffset, text.byteLength);
-                let name = '';
-                for (let i = 0; i < bytes; i += 2)
+                try
                 {
-                    name += String.fromCharCode(units.getUint16(i, true));
+                    thread.description = bytes ? guest.text(from, true, bytes, true) : '';
                 }
-                thread.description = name;
+                catch (e){
+                    void e;
+                    return STATUS_ACCESS_VIOLATION;
+                }
                 return STATUS_SUCCESS;
             }
             default:
@@ -502,11 +514,19 @@ export function createThreadInfoFunctions(host){
                     host.setLastError?.(errorOf(asked.status));
                     return 0;
                 }
-                const before = /** @type {Uint8Array} */ (answer(thread, THREAD_INFO.GROUP, handle, 0));
-                if (wholeAddress(previous) !== 0 && !write(previous, before))
+                const at = wholeAddress(previous);
+                if (at)
                 {
-                    host.setLastError?.(ERROR_NOACCESS);
-                    return 0;
+                    try
+                    {
+                        verifyGuestRange(guest, at, GROUP_AFFINITY_SIZE, 'write');
+                        answer(thread, THREAD_INFO.GROUP, at);
+                    }
+                    catch (e){
+                        void e;
+                        host.setLastError?.(ERROR_NOACCESS);
+                        return 0;
+                    }
                 }
                 return setAffinity(thread, asked.mask, 1);
             },
@@ -524,13 +544,12 @@ export function createThreadInfoFunctions(host){
                 const thread = threadOf(handle);
                 if (!thread)
                 {
-                    write(out, dwordBytes(0));
+                    write(out, 0);
                     return hresultFromNt(STATUS_INVALID_HANDLE);
                 }
                 const name = String(thread.description ?? '');
                 const block = host.allocate((name.length + 1) * 2);
-                const bytes = utf16z(name);
-                if (block === 0 || !write(block, bytes) || !write(out, dwordBytes(block)))
+                if (block === 0 || !write(block, name) || !write(out, block))
                 {
                     return hresultFromNt(STATUS_ACCESS_VIOLATION);
                 }
@@ -556,7 +575,7 @@ export function createThreadInfoFunctions(host){
                     {
                         return hresultFromNt(STATUS_ACCESS_VIOLATION);
                     }
-                    const code = unit[0] | unit[1] << 8;
+                    const code = unit.getUint16(0, true);
                     if (code === 0)
                     {
                         break;

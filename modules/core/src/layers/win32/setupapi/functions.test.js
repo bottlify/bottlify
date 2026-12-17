@@ -13,7 +13,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, testRange } from '../common/guest.fixture.js';
 import { testPageFile } from '../../../process/page-file.fixture.js';
 import { filesystemModule } from '../../filesystem/module.js';
 import { createVolume } from '../kernel32/vfs.js';
@@ -867,6 +867,111 @@ test('an OS component is registered, found and forgotten by its GUID', async()=>
     assert.equal(m.fns.SetupUnRegisterOsComponent.handler([guid]), 1);
     assert.equal(m.fns.SetupUnRegisterOsComponent.handler([guid]), 0);
     assert.equal(m.lastError(), ERROR_FILE_NOT_FOUND);
+});
+
+test('INF parsing and OEM comparison span repeated, asynchronous and split reads', async()=>{
+    const m = await machine();
+    const source = 'C:\\src\\driver.inf';
+    const target = 'C:\\WINDOWS\\inf\\oem0.inf';
+    const text = '[Version]\r\nSignature="$Chicago$"\r\nCatalogFile=driver.cat\r\n';
+    const bytes = Buffer.concat([Buffer.from([255, 254]), Buffer.from(text, 'utf16le'),
+        Buffer.from([77])]);
+    m.file(source, bytes);
+    m.file(target, bytes);
+    m.file('C:\\src\\driver.cat', 'old catalog');
+    const read = m.volume.read;
+    const into = m.volume.readInto;
+    m.volume.read = ()=>assert.fail('read the whole file');
+    m.volume.readInto = async(/** @type {any} */ node, /** @type {number} */ at,
+        /** @type {number} */ length, /** @type {any} */ put)=>
+    {
+        await Promise.resolve();
+        return into(node, at, length, (/** @type {Uint8Array} */ part,
+            /** @type {number} */ offset)=>
+        {
+            put(part.subarray(0, 1), offset);
+            put(part.subarray(0, 3), offset);
+            put(part.subarray(3), offset + 3);
+        });
+    };
+    const inf = m.str(source);
+    const handle = await m.fns.SetupOpenInfFileA.handler([inf, 0, INF_STYLE_WIN4, 0]);
+    assert.notEqual(handle, INVALID_HANDLE_VALUE);
+    m.fns.SetupCloseInfFile.handler([handle]);
+    const dest = m.buffer(260);
+    const copy = ()=>m.fns.SetupCopyOEMInfA.handler([inf, 0, 1, 0, dest, 260, 0, 0]);
+    assert.equal(await copy(), 1);
+    assert.equal(m.readCString(dest, 260), target);
+    bytes[bytes.length - 1]++;
+    m.file(source, bytes);
+    assert.equal(await copy(), 1);
+    assert.equal(m.readCString(dest, 260), 'C:\\WINDOWS\\inf\\oem1.inf');
+    m.volume.read = read;
+    assert.equal(m.contents(
+        'C:\\WINDOWS\\system32\\CatRoot\\{F750E6C3-38EE-11D1-85E5-00C04FC295EE}\\oem1.CAT'),
+    'old catalog');
+});
+
+test('SetupInstallFile forwards borrowed ranges and keeps a same-file source intact', async()=>{
+    const m = await machine();
+    const data = new Uint8Array((1 << 20) + 71).fill(7);
+    data[data.length - 1] = 88;
+    const from = 'C:\\src\\big.dat';
+    const to = 'C:\\dst\\copy.dat';
+    m.file(from, data);
+    const read = m.volume.read;
+    m.volume.read = ()=>assert.fail('materialised the source');
+    const copy = (/** @type {string} */ name)=>m.fns.SetupInstallFileA.handler([
+        0, 0, m.str('big.dat'), m.str('C:\\src'), m.str(name), 0, 0, 0,
+    ]);
+    assert.equal(copy(to), 1, 'a resident copy still completes synchronously');
+    assert.equal(copy(from.toUpperCase()), 1);
+    for (const path of [from, to])
+    {
+        const node = m.volume.open(path, { read: true });
+        assert.deepEqual(await read(node, 0, data.length + 1), data);
+        m.volume.close(node);
+    }
+});
+
+test('a failed SetupInstallFile closes both handles and reports a short write', async t=>{
+    const m = await machine();
+    m.file('C:\\src\\a', 'text');
+    const copy = ()=>m.fns.SetupInstallFileA.handler([0, 0, m.str('a'), m.str('C:\\src'),
+        m.str('C:\\dst\\a'), 0, 0, 0]);
+    const closed = t.mock.method(m.volume, 'close');
+    const short = t.mock.method(m.volume, 'write', ()=>2);
+    assert.equal(copy(), 0);
+    assert.equal(m.lastError(), 29);
+    assert.equal(closed.mock.callCount(), 2);
+    short.mock.restore();
+    t.mock.method(m.volume, 'readInto', async()=>{ throw new Error('fetch failed'); });
+    await assert.rejects(async()=>copy(), /fetch failed/);
+    assert.equal(closed.mock.callCount(), 4);
+});
+
+test('a short install write stops the volume before it fetches another piece', async t=>{
+    const m = await machine();
+    m.file('C:\\src\\a', new Uint8Array(64));
+    let handed = 0;
+    m.volume.readInto = async(/** @type {any} */ node, /** @type {number} */ at,
+        /** @type {number} */ length, /** @type {any} */ put)=>
+    {
+        for (let offset = 0; offset < length; offset += 32)
+        {
+            await Promise.resolve();
+            handed++;
+            put(new Uint8Array(32), offset);
+        }
+        return length;
+    };
+    const closed = t.mock.method(m.volume, 'close');
+    t.mock.method(m.volume, 'write', ()=>2);
+    assert.equal(await m.fns.SetupInstallFileA.handler([0, 0, m.str('a'), m.str('C:\\src'),
+        m.str('C:\\dst\\a'), 0, 0, 0]), 0);
+    assert.equal(m.lastError(), 29);
+    assert.equal(handed, 1);
+    assert.equal(closed.mock.callCount(), 2);
 });
 
 test('SetupCopyOEMInf puts an INF in the INF directory as oemN.inf, once', async()=>{
@@ -2704,7 +2809,8 @@ test('a media\'s cabinet is where its first file was sought, for the files after
         m.file('C:\\src\\alpha\\tessares.cab', await writeCabinet({ setID: 1, iCabinet: 0,
             folders: [{ compression: 1, files: [
                 { name: 'seven.txt', data: bytes('7'), date: 0, time: 0, attribs: 0 },
-                { name: 'eight.txt', data: bytes('8'), date: 0, time: 0, attribs: 0 }] }] }));
+                { name: 'eight.txt', data: bytes('8'), date: 0, time: 0, attribs: 0 }] }] },
+        testRange()));
         const queue = m.fns.SetupOpenFileQueue.handler();
         m.fns.SetupQueueCopyA.handler([queue, m.str('src'), m.str('alpha'), m.str('seven.txt'),
             m.str('desc'), m.str('tessares.cab'), m.str('dst'), 0, 0]);
@@ -2797,3 +2903,23 @@ test('in a 64-bit process the string pointers the Setup API answers through are 
         assert.equal(m.readCString(pointer(actual), 64), 'C:\\src\\plain.txt',
             'PSTR *ActualSourceFileName, whole');
     });
+
+test('SetupAPI reports a full disk when copying raw files or extracting a cabinet', async t=>{
+    const m = await machine();
+    m.file('C:\\src\\a', 'text');
+    m.file('C:\\src\\a.cab', buildCabinet({
+        folders: [{ compression: 0, blocks: [{ packed: Uint8Array.of(1, 2), size: 2 }] }],
+        files: [{ name: 'a', size: 2, offset: 0, folder: 0 }],
+    }));
+    const closed = t.mock.method(m.volume, 'close');
+    t.mock.method(m.volume, 'write', ()=>{
+        throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+    });
+    assert.equal(m.fns.SetupInstallFileA.handler([0, 0, m.str('a'), m.str('C:\\src'),
+        m.str('C:\\dst\\a'), 0, 0, 0]), 0);
+    assert.equal(m.lastError(), 112);
+    assert.equal(closed.mock.callCount(), 2);
+    assert.equal(await m.fns.SetupDecompressOrCopyFileA.handler([m.str('C:\\src\\a.cab'),
+        m.str('C:\\dst\\a'), 0]), 112);
+    assert.equal(closed.mock.callCount(), 5, 'also closes the compression header probe');
+});

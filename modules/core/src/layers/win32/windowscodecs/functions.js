@@ -14,8 +14,10 @@
  * it is ours, through its vtable when the program implemented it.
  */
 
+import { alphaPresent } from './formats.js';
 import { createCodecs } from './objects.js';
-import { flatten } from './kit.js';
+import { E_OUTOFMEMORY, flatten } from './kit.js';
+import { CodecError } from './frames.js';
 import { INTERFACES } from './layout.js';
 import { BITMAPINFOHEADER as B, BITMAP_LAYOUT } from '../gdi32/structs.js';
 import { ICONINFO } from '../user32/structs.js';
@@ -102,14 +104,20 @@ export function gdiPixels(host, system){
     const M = BITMAP_LAYOUT.at(guest.pointerSize);
     const I = ICONINFO.at(guest.pointerSize);
 
+    /** @param {number} size */
+    const allocate = size=>{
+        const at = size > 0xffffffff ? 0 : wholeAddress(host.heap.allocate(size));
+        if (!at)
+        {
+            throw new CodecError(E_OUTOFMEMORY, 'no room for GDI image data');
+        }
+        return at;
+    };
+
     /** @param {number} handle */
     const bitmapOf = handle=>{
         // The BITMAP GetObjectW fills, then the BITMAPINFOHEADER GetDIBits reads.
-        const at = wholeAddress(host.heap.allocate(M.SIZE + B.SIZE));
-        if (at === 0)
-        {
-            return null;
-        }
+        const at = allocate(M.SIZE + B.SIZE);
         try
         {
             guest.fill(at, 0, M.SIZE + B.SIZE);
@@ -126,25 +134,38 @@ export function gdiPixels(host, system){
             guest.set32(header + B.biHeight, -height);
             guest.set16(header + B.biPlanes, 1);
             guest.set16(header + B.biBitCount, 32);
-            const pixels = wholeAddress(host.heap.allocate(width * height * 4));
-            const dc = call('gdi32', 'CreateCompatibleDC', [0]);
+            if (width <= 0 || !height)
+            {
+                return null;
+            }
+            const pixels = allocate(width * height * 4);
             let handed = false;
             try
             {
-                const lines = call('gdi32', 'GetDIBits',
-                    [dc, handle, 0, height, pixels, header, 0]);
-                if (lines === 0)
+                const dc = call('gdi32', 'CreateCompatibleDC', [0]);
+                if (!dc)
                 {
                     return null;
                 }
-                // The block GDI wrote is handed over: the taker reads it in place.
+                try
+                {
+                    const lines = call('gdi32', 'GetDIBits',
+                        [dc, handle, 0, height, pixels, header, 0]);
+                    if (lines !== height)
+                    {
+                        return null;
+                    }
+                }
+                finally
+                {
+                    call('gdi32', 'DeleteDC', [dc]);
+                }
                 handed = true;
                 return { width, height, at: pixels, alpha: bits === 32,
-                    free: ()=>host.heap.free(pixels) };
+                    transfer: true, free: ()=>host.heap.free(pixels) };
             }
             finally
             {
-                call('gdi32', 'DeleteDC', [dc]);
                 if (!handed)
                 {
                     host.heap.free(pixels);
@@ -159,11 +180,9 @@ export function gdiPixels(host, system){
 
     /** @param {number} handle */
     const iconOf = handle=>{
-        const at = wholeAddress(host.heap.allocate(I.SIZE));
-        if (at === 0)
-        {
-            return null;
-        }
+        const at = allocate(I.SIZE);
+        let mask = null;
+        let colour = null;
         try
         {
             if (call('user32', 'GetIconInfo', [handle, at]) === 0)
@@ -172,43 +191,82 @@ export function gdiPixels(host, system){
             }
             const maskHandle = guest.u32(at + I.hbmMask);
             const colourHandle = guest.u32(at + I.hbmColor);
-            const mask = maskHandle ? bitmapOf(maskHandle) : null;
-            const colour = colourHandle ? bitmapOf(colourHandle) : null;
-            for (const h of [maskHandle, colourHandle])
+            try
             {
-                if (h)
+                if (!maskHandle)
                 {
-                    call('gdi32', 'DeleteObject', [h]);
+                    return null;
+                }
+                if (colourHandle)
+                {
+                    colour = bitmapOf(colourHandle);
+                    if (!colour)
+                    {
+                        return null;
+                    }
+                }
+                // Alpha wins over the mask. Only expand the mask if needed.
+                if (!colour || !guest.foldBytes(colour.at, colour.width * colour.height * 4,
+                    alphaPresent, false))
+                {
+                    mask = bitmapOf(maskHandle);
+                    if (!mask)
+                    {
+                        return null;
+                    }
                 }
             }
-            if (!mask)
+            finally
             {
-                colour?.free();
-                return null;
-            }
-            // A monochrome icon's mask is twice its height: AND above, XOR below.
-            // The alpha is made in the pixels' own block, where they lie.
-            const width = mask.width;
-            const height = colour ? colour.height : mask.height >> 1;
-            const length = width * height * 4;
-            const pixels = colour ? colour.at : mask.at + length;
-            const bgra = guest.view(pixels, length);
-            const hasAlpha = colour !== null && bgra.some((v, i)=>(i & 3) === 3 && v !== 0);
-            if (!hasAlpha)
-            {
-                const and = guest.view(mask.at, length);
-                for (let i = 0; i < width * height; i++)
+                try
                 {
-                    bgra[i * 4 + 3] = and[i * 4] ? 0 : 255;
+                    if (maskHandle)
+                    {
+                        call('gdi32', 'DeleteObject', [maskHandle]);
+                    }
+                }
+                finally
+                {
+                    if (colourHandle)
+                    {
+                        call('gdi32', 'DeleteObject', [colourHandle]);
+                    }
                 }
             }
-            return { width, height, at: pixels, alpha: true, free: ()=>{
-                mask.free();
-                colour?.free();
-            } };
+            if (mask)
+            {
+                const width = mask.width;
+                const height = colour ? colour.height : mask.height >> 1;
+                if (!height || (colour && (colour.width !== width || height !== mask.height)))
+                {
+                    return null;
+                }
+                const length = width * height * 4;
+                const pixels = colour ? colour.at : mask.at + length;
+                const maskAt = mask.at;
+                // The colour pixels (or lower XOR half) already occupy the
+                // result. Only alpha depends on the independent AND plane.
+                for (let i = 0; i < length; i += 4)
+                {
+                    guest.set8(pixels + i + 3, guest.u8(maskAt + i) ? 0 : 255);
+                }
+                if (!colour)
+                {
+                    // Monochrome masks store AND above XOR. Only the bottom
+                    // half belongs in the resulting bitmap.
+                    const free = mask.free;
+                    mask = null;
+                    return { width, height, at: pixels, alpha: true, free };
+                }
+            }
+            const image = colour;
+            colour = null;
+            return image && { ...image, alpha: true };
         }
         finally
         {
+            mask?.free();
+            colour?.free();
             host.heap.free(at);
         }
     };
@@ -297,11 +355,11 @@ export function createWindowscodecs(host){
                 wholeAddress(out)) },
         WICCreateBitmapFromSection: {
             argBytes: 28,
-            handler: (/** @type {number[]} */ args)=>codecs.bitmapFromSection(args.map(a=>a >>> 0)),
+            handler: codecs.bitmapFromSection,
         },
         WICCreateBitmapFromSectionEx: {
             argBytes: 32,
-            handler: (/** @type {number[]} */ args)=>codecs.bitmapFromSection(args.map(a=>a >>> 0)),
+            handler: codecs.bitmapFromSection,
         },
         WICCreateColorContext_Proxy: {
             sig: 'HRESULT WICCreateColorContext_Proxy(IWICImagingFactory *, '

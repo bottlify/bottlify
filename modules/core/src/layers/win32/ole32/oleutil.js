@@ -17,6 +17,7 @@
  */
 
 import { GUID_NULL, parseGuid } from '../../../system/guid.js';
+import { GuestStream } from '../common/guest-stream.js';
 import { wholeAddress } from '../common/pointers.js';
 import { statstgLayout } from '../common/statstg.js';
 import { utf16z } from '../common/utf16.js';
@@ -124,18 +125,34 @@ export function createOleUtil(env){
      * Bytes in a block of the heap: a string a callee reads, or a string the
      * caller frees with CoTaskMemFree. 0 when nothing fits.
      *
-     * @param {Uint8Array} bytes
+     * @param {Uint8Array | string} bytes
      */
     const lend = bytes=>{
-        const block = wholeAddress(env.heap.allocate(Math.max(bytes.length, 4)));
-        if (block !== 0)
+        const size = typeof bytes === 'string' ? (bytes.length + 1) * 2 : bytes.length;
+        const block = wholeAddress(env.heap.allocate(Math.max(size, 4)));
+        if (block === 0)
         {
-            guest.setBytes(block, bytes);
+            return 0;
         }
-        return block;
+        try
+        {
+            if (typeof bytes === 'string')
+            {
+                guest.writeWide(block, bytes);
+            }
+            else
+            {
+                guest.setBytes(block, bytes);
+            }
+            return block;
+        }
+        catch (e){
+            env.heap.free(block);
+            throw e;
+        }
     };
     /** @param {string} text */
-    const lendWide = text=>lend(utf16z(text));
+    const lendWide = text=>lend(text);
     /** @param {string} guid */
     const lendGuid = guid=>lend(/** @type {Uint8Array} */ (parseGuid(guid)));
 
@@ -181,9 +198,15 @@ export function createOleUtil(env){
         {
             return 0;
         }
-        const format = await system('USER32.dll', 'RegisterClipboardFormatW', [block], thread);
-        env.heap.free(block);
-        return (format ?? 0) & 0xffff;
+        try
+        {
+            const format = await system('USER32.dll', 'RegisterClipboardFormatW', [block], thread);
+            return (format ?? 0) & 0xffff;
+        }
+        finally
+        {
+            env.heap.free(block);
+        }
     };
 
     /**
@@ -203,11 +226,16 @@ export function createOleUtil(env){
         {
             return null;
         }
-        const length = await system('USER32.dll', 'GetClipboardFormatNameW',
-            [format, block, room], thread);
-        const name = length ? guest.wstr(block, length * 2) : null;
-        env.heap.free(block);
-        return name;
+        try
+        {
+            const length = await system('USER32.dll', 'GetClipboardFormatNameW',
+                [format, block, room], thread);
+            return length ? guest.wstr(block, length * 2) : null;
+        }
+        finally
+        {
+            env.heap.free(block);
+        }
     };
 
     /**
@@ -224,9 +252,9 @@ export function createOleUtil(env){
         {
             return null;
         }
-        guest.setBytes(block, new Uint8Array(bytes));
         try
         {
+            guest.fill(block, 0, bytes);
             return await use(block);
         }
         finally
@@ -258,82 +286,109 @@ export function createOleUtil(env){
      * @returns {Promise<{ hr: number, stream: number }>}
      */
     const openStream = async(storage, name, mode, create, thread)=>{
-        const text = lendWide(name);
-        const out = wholeAddress(env.heap.allocate(guest.pointerSize));
-        if (text === 0 || out === 0)
+        // Keep the output pointer aligned at the start of the same loan.
+        const out = wholeAddress(env.heap.allocate(guest.pointerSize + (name.length + 1) * 2));
+        if (out === 0)
         {
-            for (const block of [text, out].filter(address=>address !== 0))
-            {
-                env.heap.free(block);
-            }
             return { hr: 0x8007000e | 0, stream: 0 };
         }
-        guest.setPtr(out, 0);
-        const hr = (await env.callMethod(storage,
-            create ? SLOT.STORAGE_CREATE_STREAM : SLOT.STORAGE_OPEN_STREAM,
-            create ? [text, mode, 0, 0, out] : [text, 0, mode, 0, out], thread)) | 0;
-        const stream = hr < 0 ? 0 : guest.ptr(out);
-        env.heap.free(text);
-        env.heap.free(out);
-        return { hr, stream };
+        try
+        {
+            const text = out + guest.pointerSize;
+            guest.setPtr(out, 0);
+            guest.writeWide(text, name);
+            const hr = (await env.callMethod(storage,
+                create ? SLOT.STORAGE_CREATE_STREAM : SLOT.STORAGE_OPEN_STREAM,
+                create ? [text, mode, 0, 0, out] : [text, 0, mode, 0, out], thread)) | 0;
+            return { hr, stream: hr < 0 ? 0 : guest.ptr(out) };
+        }
+        finally
+        {
+            env.heap.free(out);
+        }
     };
 
     /**
      * Everything a stream has from its position on, read through its Read.
      *
      * @param {number} stream @param {unknown} thread
-     * @returns {Promise<{ hr: number, bytes: Uint8Array }>}
+     * Caller transfers the file to its cache entry or disposes it after decoding.
+     * @returns {Promise<{ hr: number, file: GuestStream }>}
      */
     const readStream = async(stream, thread)=>{
-        const block = wholeAddress(env.heap.allocate(READ_PIECE + 4));
-        if (block === 0)
+        const file = new GuestStream(guest, env.heap, 4);
+        try
         {
-            return { hr: 0x8007000e | 0, bytes: new Uint8Array(0) };
-        }
-        // The contents become the caller's own (a cache's presentation): each
-        // piece is taken from the block into one buffer, grown by doubling.
-        let bytes = new Uint8Array(READ_PIECE);
-        let total = 0;
-        let hr = S_OK;
-        while (total < READ_MAX)
-        {
-            guest.set32(block + READ_PIECE, 0);
-            hr = (await env.callMethod(stream, SLOT.STREAM_READ,
-                [block, READ_PIECE, block + READ_PIECE], thread)) | 0;
-            const count = hr < 0 ? 0 : Math.min(guest.u32(block + READ_PIECE), READ_PIECE);
-            if (total + count > bytes.length)
+            let hr = S_OK;
+            while (file.used < READ_MAX)
             {
-                const grown = new Uint8Array(bytes.length * 2);
-                grown.set(bytes.subarray(0, total));
-                bytes = grown;
+                if (!file.reserve(file.used + READ_PIECE))
+                {
+                    hr = 0x8007000e | 0;
+                    break;
+                }
+                guest.set32(file.base, 0);
+                hr = (await env.callMethod(stream, SLOT.STREAM_READ,
+                    [file.start + file.used, READ_PIECE, file.base], thread)) | 0;
+                const count = hr < 0 ? 0 : Math.min(guest.u32(file.base), READ_PIECE);
+                file.used += count;
+                if (hr < 0 || count < READ_PIECE)
+                {
+                    break;
+                }
             }
-            bytes.set(guest.view(block, count), total);
-            total += count;
-            if (hr < 0 || count < READ_PIECE)
-            {
-                break;
-            }
+            file.finish();
+            return { hr: hr < 0 ? hr : S_OK, file };
         }
-        env.heap.free(block);
-        return { hr: hr < 0 ? hr : S_OK, bytes: bytes.subarray(0, total) };
+        catch (e){
+            file.dispose();
+            throw e;
+        }
     };
 
     /**
-     * Writes bytes at a stream's position through its Write.
+     * @param {number} stream @param {number} address @param {number} size
+     * @param {unknown} thread
+     */
+    const writeAt = async(stream, address, size, thread)=>
+        (await env.callMethod(stream, SLOT.STREAM_WRITE, [address, size, 0], thread)) | 0;
+
+    /**
+     * One Write even for a header and payload held separately. All parts
+     * are consumed before the method call is allowed to suspend.
      *
-     * @param {number} stream @param {Uint8Array} bytes @param {unknown} thread
+     * @param {number} stream @param {Uint8Array | Uint8Array[]} bytes @param {unknown} thread
      * @returns {Promise<number>} the HRESULT
      */
     const writeStream = async(stream, bytes, thread)=>{
-        const block = lend(bytes);
+        const size = Array.isArray(bytes) ? bytes.reduce((n, part)=>n + part.length, 0)
+            : bytes.length;
+        const block = Array.isArray(bytes)
+            ? wholeAddress(env.heap.allocate(Math.max(size, 4))) : lend(bytes);
         if (block === 0)
         {
             return 0x8007000e | 0;
         }
-        const hr = (await env.callMethod(stream, SLOT.STREAM_WRITE, [block, bytes.length, 0],
-            thread)) | 0;
-        env.heap.free(block);
-        return hr;
+        try
+        {
+            if (Array.isArray(bytes))
+            {
+                let at = block;
+                for (const part of bytes)
+                {
+                    if (part.length)
+                    {
+                        guest.setBytes(at, part);
+                        at += part.length;
+                    }
+                }
+            }
+            return await writeAt(stream, block, size, thread);
+        }
+        finally
+        {
+            env.heap.free(block);
+        }
     };
 
     const F = FORMATETC.at(guest.pointerSize);
@@ -516,7 +571,7 @@ export function createOleUtil(env){
     return {
         utf16z, lend,
         lendWide, lendGuid, system, sayOnce, registerFormat, formatName, withScratch, release,
-        globalBytes, storageClass, openStream, readStream, writeStream, readFormat, writeFormat,
-        formatsOf, tymedOf, copyGlobal, duplicate,
+        globalBytes, storageClass, openStream, readStream, writeStream, writeAt, readFormat,
+        writeFormat, formatsOf, tymedOf, copyGlobal, duplicate,
     };
 }

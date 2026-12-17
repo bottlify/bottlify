@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
+import { isDeepStrictEqual } from 'node:util';
+import { heapGuest, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { createProfileFunctions } from './profile.js';
 import { decodeAnsi } from './locale.js';
 import { readIntoBy } from './vfs.js';
@@ -27,7 +28,7 @@ function fakeMemory(){
     const bytes = new Uint8Array(4 << 20);
     return {
         bytes,
-        guest: guestOver(bytes),
+        guest: heapGuest(bytes),
         heap: heapOver(HEAP, bytes.length),
         /** @param {number} address @param {string} text */
         put(address, text){
@@ -237,8 +238,8 @@ test('a profile the volume holds in pieces is parsed in the program heap and fre
     memory.put(KEY, 'Key');
     assert.equal(fns.GetPrivateProfileStringA.handler([SECTION, KEY, DEFAULT, OUT, 64, FILE]), 5);
     assert.equal(memory.guest.cstr(OUT, 64), 'Value');
-    assert.deepEqual(memory.bytes.subarray(allocated, allocated + LARGE_INI.length),
-        files.nodes.get(LARGE_PATH), 'the file was read into a block of the heap');
+    assert.ok(isDeepStrictEqual(memory.bytes.subarray(allocated, allocated + LARGE_INI.length),
+        files.nodes.get(LARGE_PATH)), 'the file was read into a block of the heap');
     assert.equal(memory.heap.live.size, 0, 'and the block freed once parsed');
 });
 

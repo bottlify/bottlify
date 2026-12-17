@@ -13,6 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
+import { shapeOf } from '../../../system/signature.js';
 import { createCefObjects } from './objects.js';
 import { createCefStrings } from './strings.js';
 
@@ -36,6 +37,92 @@ function hostOver(pointerSize = 4, origin = 0){
         register: ()=>0x9000,
     };
 }
+
+test('the CEF bridge distinguishes caller addresses from sizes before allocating', ()=>{
+    const host = hostOver(8);
+    const { exports } = createCefStrings(host);
+    assert.deepEqual(shapeOf(exports.cef_string_utf8_set).addresses, [0, 2]);
+    assert.deepEqual(shapeOf(exports.cef_string_wide_to_utf8).addresses, [0, 2]);
+    assert.equal(shapeOf(exports.cef_string_list_alloc).returns, 'pointer');
+    host.allocate = ()=>assert.fail('an invalid argument consumed memory');
+    assert.throws(()=>exports.cef_string_utf8_set.handler([0x100, 8, 0xfffc, 1]));
+    assert.throws(()=>exports.cef_string_utf8_set.handler([0xfffc, 8, 0x100, 1]));
+});
+
+test('one MiB CEF strings compare across differently aligned frames', ()=>{
+    const host = hostOver();
+    const length = 1 << 20;
+    const bytes = new Uint8Array(2 * length + 0x4000);
+    const guest = guestOver(bytes);
+    const fold = guest.foldBytes;
+    let pieces = 0;
+    guest.foldBytes = (address, count, take, seed)=>{
+        for (let at = 0; at < count;)
+        {
+            const size = Math.min(count - at, 4096 - ((address + at) % 4096));
+            pieces++;
+            seed = fold(address + at, size, (value, offset, part)=>take(value, at, part), seed);
+            at += size;
+        }
+        return seed;
+    };
+    guest.u8 = ()=>assert.fail('per-byte read');
+    guest.snapshot = ()=>assert.fail('copied string');
+    const { exports } = createCefStrings({ ...host, guest });
+    const left = 0x1001;
+    const right = left + length + 13;
+    const compare = ()=>exports.cef_string_utf8_cmp.handler([32, 64]);
+    guest.set32s(32, [left, length, 0]);
+    guest.set32s(64, [right, length, 0]);
+    assert.equal(compare(), 0);
+    assert.ok(pieces > 500 && pieces < 800);
+    bytes[left + length - 1] = 1;
+    assert.equal(compare(), 1);
+    bytes[right + 4093] = 3;
+    assert.equal(compare(), -1);
+});
+
+test('a UTF-8 replacement can use the old string up to its last byte', ()=>{
+    const host = hostOver();
+    const { guest } = host;
+    const { exports } = createCefStrings(host);
+    const set = exports.cef_string_utf8_set.handler;
+    const compare = exports.cef_string_utf8_cmp.handler;
+    const a = 0x200;
+    const b = 0x220;
+    host.bytes.set([97, 98, 99, 0], 0x100);
+    assert.equal(set([0x100, -1, a, 1]), 1);
+    const first = guest.ptr(a);
+    Object.assign(host, { free: (/** @type {number} */ at)=>guest.fill(at, 0xcc, 4) });
+    assert.equal(set([first + 1, 2, a, 1]), 1);
+    assert.equal(guest.u8(first), 0xcc);
+    assert.equal(set([0x101, 2, b, 0]), 1);
+    assert.equal(compare([a, b]), 0);
+    guest.set8(0x102, 98);
+    assert.equal(compare([a, b]), 1);
+    const kept = guest.ptr(a);
+    host.allocate = ()=>0;
+    assert.equal(set([0x100, 1, a, 1]), 0);
+    assert.equal(guest.ptr(a), kept);
+});
+
+test('a CEF string decodes UTF-8 split at any byte and resets between calls', ()=>{
+    const host = hostOver();
+    const { guest } = host;
+    const fold = guest.foldBytes;
+    guest.foldBytes = (address, length, take, seed)=>{
+        for (let i = 0; i < length; i++)
+        {
+            seed = fold(address + i, 1, (value, offset, part)=>take(value, i, part), seed);
+        }
+        return seed;
+    };
+    const strings = createCefStrings(host);
+    host.bytes.set([0xf0, 0x9f, 0x98, 0x80, 0], 0x100);
+    assert.equal(strings.utf8At(0x100, -1), '😀');
+    assert.equal(strings.utf8At(0x100, 2), '\ufffd');
+    assert.equal(strings.utf8At(0x100, 4), '😀');
+});
 
 test('utf8 to wide writes the UTF-16 string, and wide_clear empties it', ()=>{
     const host = hostOver();

@@ -30,8 +30,8 @@
  */
 
 import {
-    SYSTEM_CODECS, ICERR_OK, ICERR_BADHANDLE, ICERR_UNSUPPORTED, ICM_GETINFO, ICM_COMPRESS_QUERY,
-    ICM_DECOMPRESS_QUERY, ICM_DECOMPRESS_GET_FORMAT, ICM_DECOMPRESS_GET_PALETTE,
+    SYSTEM_CODECS, DRV_CLOSE, ICERR_OK, ICERR_BADHANDLE, ICERR_UNSUPPORTED, ICM_GETINFO,
+    ICM_COMPRESS_QUERY, ICM_DECOMPRESS_QUERY, ICM_DECOMPRESS_GET_FORMAT, ICM_DECOMPRESS_GET_PALETTE,
     ICM_COMPRESS_GET_FORMAT, ICM_COMPRESS_GET_SIZE, ICM_COMPRESS_BEGIN, ICM_COMPRESS,
     ICM_COMPRESS_END, ICINFO_SIZE, ICVERSION, HEADER_SIZE, BI_RGB, BI_BITFIELDS, fourcc,
     infoOf, readHeader, strideOf, coloursOf,
@@ -47,7 +47,6 @@ export const DRIVERS32 = 'Software\\Microsoft\\Windows NT\\CurrentVersion\\Drive
 const DRV_LOAD = 1;
 const DRV_ENABLE = 2;
 const DRV_OPEN = 3;
-const DRV_CLOSE = 4;
 const DRV_DISABLE = 5;
 const DRV_FREE = 6;
 
@@ -263,9 +262,9 @@ export function createIcm(host){
             return ICERR_BADHANDLE;
         }
         open.delete(hic >>> 0);
+        await instance.send(DRV_CLOSE, 0, 0);
         if (instance.driver.kind !== 'system')
         {
-            await instance.send(DRV_CLOSE, 0, 0);
             await callDriver(instance.driver, 0, hic, DRV_DISABLE, 0, 0);
             await callDriver(instance.driver, 0, hic, DRV_FREE, 0, 0);
         }
@@ -586,7 +585,10 @@ export function createIcm(host){
         guest.set32(call + C.dwFrameSize, sizeOut !== 0 ? guest.u32(sizeOut) : 0);
         guest.set32(call + C.dwQuality, field(pc, 'lQ'));
         guest.setPtr(call + C.lpbiPrev, key ? 0 : biIn);
-        guest.setPtr(call + C.lpPrev, key ? 0 : bitsPrev);
+        // The system encoder can use the sequence's own history. It reads
+        // nothing from it on a key frame. External drivers keep their ABI.
+        const system = open.get(hic)?.driver.kind === 'system';
+        guest.setPtr(call + C.lpPrev, key && !system ? 0 : bitsPrev);
         const answer = await send(hic, ICM_COMPRESS, call, C.SIZE);
         const flags = guest.u32(ckid + 4);
         host.free(call);

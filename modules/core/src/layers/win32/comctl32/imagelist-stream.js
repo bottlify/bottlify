@@ -23,6 +23,7 @@
  * called through its vtable with the bytes in guest memory.
  */
 
+import { guestFields } from '../../../system/port.js';
 import { createImageListIcons } from './imagelist-icon.js';
 import { createImageLists } from './imagelist.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -174,11 +175,13 @@ function createImageListStreams(host, lists){
      *
      * @template T
      * @param {number} stream @param {number} length @param {unknown} thread
-     * @param {(bytes: Uint8Array, block: number) => T | null} read
+     * @param {(view: import('../../../system/port.js').GuestFields,
+     *     block: number) => T | null} read
      * @returns {Promise<T | null>}
      */
     const readStream = (stream, length, thread, read)=>lend(length, async block=>
-        (await readInto(stream, block, length, thread) ? read(guest.view(block, length), block)
+        (await readInto(stream, block, length, thread)
+            ? read(guestFields(guest, block, length), block)
             : null));
 
     /**
@@ -193,8 +196,7 @@ function createImageListStreams(host, lists){
         const HEAD = BITMAPFILEHEADER_SIZE + BITMAPINFOHEADER_SIZE;
         // The headers say how big the rest is; the whole is read into one block
         // where it then lies, the headers moved there guest to guest.
-        const made = await readStream(stream, HEAD, thread, (head, from)=>{
-            const view = viewOf(head);
+        const made = await readStream(stream, HEAD, thread, (view, from)=>{
             const size = view.getUint32(BITMAPFILEHEADER_SIZE, true);
             const width = view.getInt32(BITMAPFILEHEADER_SIZE + 4, true);
             const height = view.getInt32(BITMAPFILEHEADER_SIZE + 8, true);
@@ -336,8 +338,7 @@ function createImageListStreams(host, lists){
                     return 0;
                 }
                 // The header read where it lies, its fields taken out at once.
-                const fields = await readStream(wholeAddress(stream), ILHEAD.SIZE, thread, head=>{
-                    const view = viewOf(head);
+                const fields = await readStream(wholeAddress(stream), ILHEAD.SIZE, thread, view=>{
                     const headWord = (/** @type {number} */ at)=>view.getUint16(at, true);
                     const read = {
                         count: headWord(ILHEAD.cCurImage), max: headWord(ILHEAD.cMaxImage),

@@ -25,18 +25,19 @@
  * UTF-16, which the file keeps as UTF-16 or UTF-8 (see widetext.js).
  */
 
+import { fileRange, truncateTo, writeAt } from '../kernel32/vfs.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from '../kernel32/console.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { EACCES, EBADF, EEXIST, EINVAL, EMFILE, ENOENT, ENOSPC } from './globals.js';
 import { Pipe } from './pipes.js';
 import {
-    O_U16TEXT, O_U8TEXT, O_UNICODE, O_WTEXT, decodeUnits, encodeUnits, encodingOf,
+    O_U16TEXT, O_U8TEXT, O_UNICODE, O_WTEXT, TextOutput, decodeUnits, encodingOf,
     foldUnits, markIn, markOf, textOfUnits, unitsOf, unmarkedEncodingOf,
 } from './widetext.js';
 import { wholeAddress } from '../common/pointers.js';
 import { bytesOfUnits } from '../common/utf16.js';
 import { fieldOf, struct, widthOf, write } from '../../../system/layout.js';
-import { bufferPort } from '../../../system/port.js';
+import { bufferPort, writeRange } from '../../../system/port.js';
 import { signed } from '../../../system/signature.js';
 
 /** `_open` flags, at msvcrt's values (fcntl.h). */
@@ -260,7 +261,7 @@ function lineEnd(raw, width){
  * @property {{ offset: number, count: number, whole: boolean } | null} ahead
  *           What a stream read last took from the volume into its window;
  *           `whole` when that read reached the end of the file.
- * @property {{ at: number, size: number } | null} window
+ * @property {import('../kernel32/vfs.js').FileRange | null} window
  *           The stream's buffer in the program's heap, as the runtime's
  *           `_base` is: held from the first read to the close.
  */
@@ -518,22 +519,22 @@ export function createDescriptors(host){
      * waits for the file's first bytes when the volume has not got them yet.
      *
      * @param {Descriptor} descriptor
-     * @returns {void | Promise<void>}
+     * @returns {boolean | Promise<boolean>} whether any required mark was written
      */
     const markFile = descriptor=>{
         const size = sizeOf(descriptor);
         if (size === 0 && descriptor.write)
         {
             const mark = markOf(descriptor.encoding);
-            descriptor.position = host.files.write(descriptor.node, 0, mark);
-            return;
+            descriptor.position = writeAt(host.files, descriptor.node, 0, mark);
+            return descriptor.position === mark.length;
         }
         const own = descriptor.read;
         const look = size === 0 ? null : own ? descriptor.node
             : host.files.open(descriptor.path, { read: true, write: false });
         if (!look)
         {
-            return;
+            return true;
         }
         return settle(host.files.read(look, 0, 3), head=>{
             if (!own)
@@ -546,6 +547,7 @@ export function createDescriptors(host){
             {
                 descriptor.position = mark.length;
             }
+            return true;
         });
     };
 
@@ -587,18 +589,26 @@ export function createDescriptors(host){
             return held;
         }
         const size = Math.max(length, READ_AHEAD);
-        const at = windowOf(descriptor, size);
-        const guest = host.guest;
-        if (at === 0 || !guest)
+        const range = windowOf(descriptor, size);
+        if (!range)
         {
             return host.files.read(descriptor.node, offset, length);
         }
         descriptor.ahead = null;
         return settle(host.files.readInto(descriptor.node, offset, size,
-            (/** @type {Uint8Array} */ bytes, /** @type {number} */ from)=>
-                guest.setBytes(at + from, bytes)), (/** @type {number} */ count)=>{
+            (/** @type {Uint8Array} */ bytes, /** @type {number} */ from)=>{
+                // A close or a larger request can retire the range during a fetch.
+                if (descriptor.window === range)
+                {
+                    writeRange(range.bytes, from, bytes);
+                }
+            }), (/** @type {number} */ count)=>{
+            if (descriptor.window !== range)
+            {
+                return new Uint8Array(0);
+            }
             descriptor.ahead = { offset, count, whole: count < size };
-            return guest.view(at, Math.min(length, count));
+            return range.bytes.subarray(0, Math.min(length, count));
         });
     };
 
@@ -616,33 +626,29 @@ export function createDescriptors(host){
         {
             return null;
         }
-        return host.guest.view(descriptor.window.at + offset - ahead.offset,
-            Math.min(length, end - offset));
+        const first = offset - ahead.offset;
+        return descriptor.window.bytes.subarray(first, first + Math.min(length, end - offset));
     };
 
     /**
-     * The descriptor's window, `size` bytes at least: 0 where the heap has no
-     * room for it.
-     *
+     * The retained read-ahead range is itself the codec input. Its placement
+     * lives until the window grows or the descriptor closes.
      * @param {Descriptor} descriptor @param {number} size
      */
     const windowOf = (descriptor, size)=>{
-        if (descriptor.window && descriptor.window.size >= size)
+        if (descriptor.window && descriptor.window.bytes.length >= size)
         {
-            return descriptor.window.at;
+            return descriptor.window;
         }
         letGoOfWindow(descriptor);
-        const at = host.heap?.allocate(size) ?? 0;
-        descriptor.window = at === 0 ? null : { at, size };
-        return at;
+        const { heap, guest } = host;
+        descriptor.window = guest && heap ? fileRange({ guest, heap }, size) : null;
+        return descriptor.window;
     };
 
     /** @param {Descriptor} descriptor */
     const letGoOfWindow = descriptor=>{
-        if (descriptor.window)
-        {
-            host.heap?.free(descriptor.window.at);
-        }
+        descriptor.window?.dispose();
         descriptor.window = null;
         descriptor.ahead = null;
     };
@@ -673,6 +679,86 @@ export function createDescriptors(host){
             });
         }
         return host.files.readInto(descriptor.node, offset, length, put);
+    };
+
+    /** @param {Descriptor} descriptor @param {Uint8Array} bytes */
+    const store = (descriptor, bytes)=>{
+        const written = writeAt(host.files, descriptor.node, descriptor.position, bytes);
+        descriptor.position += written;
+        descriptor.ahead = null;
+        return written;
+    };
+
+    /** @type {TextOutput | null} */
+    let available = null;
+    /** @type {Descriptor | null} */
+    let translating = null;
+
+    /**
+     * @typedef {{ file: Descriptor, done: number, output: TextOutput | null }} Transfer
+     * @param {Transfer} state @param {number} offset @param {Uint8Array} bytes
+     */
+    const transfer = (state, offset, bytes)=>{
+        const file = state.file;
+        if (offset === 0 && file.append)
+        {
+            file.position = sizeOf(file);
+        }
+        if (!state.output && state.done !== offset)
+        {
+            return state;
+        }
+        if (!state.output && !file.unicode && (!file.text || !bytes.includes(LF)))
+        {
+            state.done += store(file, bytes);
+            return state;
+        }
+        if (!state.output)
+        {
+            state.output = available ?? new TextOutput(writeBlock);
+            available = null;
+            translating = file;
+            state.output.begin(file.unicode ? file.encoding : 'ansi', !!file.unicode);
+        }
+        if (!state.output.short)
+        {
+            state.output.take(bytes);
+        }
+        return state;
+    };
+    /** @param {Uint8Array} bytes */
+    const writeBlock = bytes=>store(/** @type {Descriptor} */ (translating), bytes);
+
+    /**
+     * Binary data and text with no LF pass straight through. A conversion
+     * keeps only its partial unit and a bounded block, even for an odd address.
+     * @param {Descriptor} file @param {number} length
+     * @param {Uint8Array | import('../common/guest.js').Guest} source @param {number} [address]
+     */
+    const putFile = (file, length, source, address = 0)=>{
+        /** @type {Transfer} */
+        const state = { file, done: 0, output: null };
+        const before = translating;
+        try
+        {
+            if (source instanceof Uint8Array)
+            {
+                transfer(state, 0, source);
+            }
+            else
+            {
+                source.foldBytes(address, length, transfer, state);
+            }
+            return state.done + (state.output?.finish() ?? 0);
+        }
+        finally
+        {
+            translating = before;
+            if (state.output)
+            {
+                available = state.output;
+            }
+        }
     };
 
     return {
@@ -726,7 +812,15 @@ export function createDescriptors(host){
             });
             table.set(fd, descriptor);
             mirror(fd);
-            return descriptor.unicode === 0 ? fd : settle(markFile(descriptor), ()=>fd);
+            return descriptor.unicode === 0 ? fd : settle(markFile(descriptor), ok=>{
+                if (ok)
+                {
+                    return fd;
+                }
+                this.close(fd);
+                fail(ENOSPC);
+                return -1;
+            });
         },
 
         /**
@@ -1080,51 +1174,21 @@ export function createDescriptors(host){
                     : textOfUnits(unitsOf(bytes)));
                 return bytes.length;
             }
-            if (descriptor.append)
+            return putFile(descriptor, bytes.length, bytes);
+        },
+
+        /**
+         * @param {Descriptor} descriptor @param {import('../common/guest.js').Guest} guest
+         * @param {number} address @param {number} length
+         */
+        putGuest(descriptor, guest, address, length){
+            if (descriptor.node === null)
             {
-                descriptor.position = sizeOf(descriptor);
+                const text = guest.text(address, descriptor.unicode !== 0, length, true);
+                host.write?.(/** @type {number} */ (descriptor.console), text);
+                return length;
             }
-            if (descriptor.unicode !== 0)
-            {
-                const { bytes: raw, ends } = encodeUnits(unitsOf(bytes), descriptor.encoding);
-                const stored = host.files.write(descriptor.node, descriptor.position, raw);
-                descriptor.position += stored;
-                descriptor.ahead = null;
-                return ends.filter(end=>end <= stored).length * 2;
-            }
-            let raw = bytes;
-            if (descriptor.text)
-            {
-                const feeds = bytes.reduce((count, byte)=>count + (byte === LF ? 1 : 0), 0);
-                raw = new Uint8Array(bytes.length + feeds);
-                let to = 0;
-                for (const byte of bytes)
-                {
-                    if (byte === LF)
-                    {
-                        raw[to++] = CR;
-                    }
-                    raw[to++] = byte;
-                }
-            }
-            const stored = host.files.write(descriptor.node, descriptor.position, raw);
-            descriptor.position += stored;
-            descriptor.ahead = null;
-            if (stored === raw.length || !descriptor.text)
-            {
-                return Math.min(stored, bytes.length);
-            }
-            // A short text write: the source bytes whose whole expansion made it.
-            let used = 0;
-            for (let taken = 0; used < bytes.length; used++)
-            {
-                taken += bytes[used] === LF ? 2 : 1;
-                if (taken > stored)
-                {
-                    break;
-                }
-            }
-            return used;
+            return putFile(descriptor, length, guest, address);
         },
     };
 }
@@ -1165,8 +1229,7 @@ export function createIoFunctions(host, descriptors){
      *
      * @param {number} path @param {boolean} wide
      */
-    const pathText = (path, wide)=>(wide ? guest.wstr(wholeAddress(path), MAX_STRING)
-        : guest.cstr(wholeAddress(path), MAX_STRING));
+    const pathText = (path, wide)=>guest.text(wholeAddress(path), wide, MAX_STRING);
     /** @param {number} code */
     const fail = code=>{
         host.errno?.(code);
@@ -1635,7 +1698,11 @@ export function createIoFunctions(host, descriptors){
                 fail(EINVAL);
                 return -1;
             }
-            host.files.truncate(descriptor.node, size >>> 0);
+            if (!truncateTo(host.files, descriptor.node, size >>> 0))
+            {
+                fail(ENOSPC);
+                return -1;
+            }
             descriptor.ahead = null;
             return 0;
         }),
@@ -1767,8 +1834,9 @@ export function createIoFunctions(host, descriptors){
                     fail(EINVAL);
                     return -1;
                 }
-                const bytes = guest.view(wholeAddress(buffer), wanted);
-                if (descriptors.put(descriptor, bytes) < wanted)
+                const from = wholeAddress(buffer);
+                const stored = descriptors.putGuest(descriptor, guest, from, wanted);
+                if (stored < wanted)
                 {
                     fail(ENOSPC);
                     return -1;

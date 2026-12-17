@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { guestFields } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -327,31 +328,32 @@ export function createUnwinder(host){
      * @returns {UnwindContext | null}
      */
     const epilogue = (fn, pc, context, frameRegister)=>{
-        const code = guest.view(wholeAddress(pc), 48);
+        const code = guestFields(guest, wholeAddress(pc), 48);
         const after = copyContext(context);
         let at = 0;
         /** @param {number} offset */
-        const s8 = offset=>(code[offset] << 24 >> 24);
+        const s8 = offset=>code.getInt8(offset);
         /** @param {number} offset */
-        const s32 = offset=>(code[offset] | code[offset + 1] << 8 | code[offset + 2] << 16
-            | code[offset + 3] << 24);
-        const wide = (code[at] & 0xf8) === 0x48;
-        if (wide && code[at + 1] === 0x83 && code[at + 2] === 0xc4)
+        const s32 = offset=>code.getInt32(offset, true);
+        /** @param {number} offset */
+        const byte = offset=>offset < code.byteLength ? code.getUint8(offset) : -1;
+        const wide = (byte(at) & 0xf8) === 0x48;
+        if (wide && byte(at + 1) === 0x83 && byte(at + 2) === 0xc4)
         {
             after.gpr[RSP] = BigInt(stackOf(after) + s8(at + 3));
             at += 4;
         }
-        else if (wide && code[at + 1] === 0x81 && code[at + 2] === 0xc4)
+        else if (wide && byte(at + 1) === 0x81 && byte(at + 2) === 0xc4)
         {
             after.gpr[RSP] = BigInt(stackOf(after) + s32(at + 3));
             at += 7;
         }
-        else if (wide && (code[at] & 4) === 0 && code[at + 1] === 0x8d
-            && (code[at + 2] & 0x38) === 0x20 && (code[at + 2] & 0xc0) !== 0xc0)
+        else if (wide && (byte(at) & 4) === 0 && byte(at + 1) === 0x8d
+            && (byte(at + 2) & 0x38) === 0x20 && (byte(at + 2) & 0xc0) !== 0xc0)
         {
             // lea rsp, [base + displacement]: only through the frame register.
-            const modrm = code[at + 2];
-            const base = (modrm & 7) | ((code[at] & 1) << 3);
+            const modrm = byte(at + 2);
+            const base = (modrm & 7) | ((byte(at) & 1) << 3);
             const mod = modrm >> 6;
             if (frameRegister === 0 || base !== frameRegister || (modrm & 7) === 4)
             {
@@ -363,8 +365,8 @@ export function createUnwinder(host){
         }
         for (;;)
         {
-            const rex = (code[at] & 0xf0) === 0x40 ? code[at] : 0;
-            const op = code[at + (rex ? 1 : 0)];
+            const rex = (byte(at) & 0xf0) === 0x40 ? byte(at) : 0;
+            const op = byte(at + (rex ? 1 : 0));
             if (op >= 0x58 && op <= 0x5f && (rex & 0x0e) === 0)
             {
                 const register = (op - 0x58) | ((rex & 1) << 3);
@@ -376,19 +378,19 @@ export function createUnwinder(host){
             }
             break;
         }
-        const op = code[at];
-        const rexOp = (code[at] & 0xf0) === 0x40 ? code[at + 1] : -1;
+        const op = byte(at);
+        const rexOp = (byte(at) & 0xf0) === 0x40 ? byte(at + 1) : -1;
         const target = (/** @type {number} */ length, /** @type {number} */ displacement)=>
             pc + at + length + displacement;
         const outside = (/** @type {number} */ address)=>address < fn.begin || address >= fn.end;
         const ends = op === 0xc3
             || op === 0xc2
-            || op === 0xf3 && code[at + 1] === 0xc3
+            || op === 0xf3 && byte(at + 1) === 0xc3
             || op === 0xe9 && outside(target(5, s32(at + 1)))
             || op === 0xeb && outside(target(2, s8(at + 1)))
             // jmp [rip + n], or through a register: a tail call.
-            || op === 0xff && (code[at + 1] === 0x25 || (code[at + 1] & 0xf8) === 0xe0)
-            || rexOp === 0xff && (code[at + 2] === 0x25 || (code[at + 2] & 0xf8) === 0xe0);
+            || op === 0xff && (byte(at + 1) === 0x25 || (byte(at + 1) & 0xf8) === 0xe0)
+            || rexOp === 0xff && (byte(at + 2) === 0x25 || (byte(at + 2) & 0xf8) === 0xe0);
         if (!ends)
         {
             return null;
@@ -441,12 +443,19 @@ export function createUnwinder(host){
         let machineFrame = false;
         for (let chained = 0; ; chained++)
         {
-            const codes = guest.view(wholeAddress(info) + 4, head.count * 2 + 8);
-            const slot = (/** @type {number} */ index)=>codes[index * 2] | codes[index * 2 + 1] << 8;
+            const codes = guestFields(guest, wholeAddress(info) + 4, head.count * 2 + 8);
+            const slot = (/** @type {number} */ index)=>codes.getUint16(index * 2, true);
             const far = (/** @type {number} */ index)=>(slot(index) | slot(index + 1) << 16) >>> 0;
-            const setsFrame = head.frameRegister !== 0 && Array.from({ length: head.count },
-                (_, index)=>index).some(index=>(codes[index * 2 + 1] & 15) === UWOP.SET_FPREG
-                && codes[index * 2] <= prologOffset);
+            let setsFrame = false;
+            for (let index = 0; head.frameRegister !== 0 && index < head.count; index++)
+            {
+                const item = slot(index);
+                if ((item >> 8 & 15) === UWOP.SET_FPREG && (item & 255) <= prologOffset)
+                {
+                    setsFrame = true;
+                    break;
+                }
+            }
             // Saves are addressed from the frame base: the frame register's
             // value less its offset once it is set, RSP before that.
             const frame = setsFrame
@@ -454,9 +463,10 @@ export function createUnwinder(host){
                 : stackOf(context);
             for (let index = 0; index < head.count;)
             {
-                const offset = codes[index * 2];
-                const op = codes[index * 2 + 1] & 15;
-                const opInfo = codes[index * 2 + 1] >> 4;
+                const item = slot(index);
+                const offset = item & 255;
+                const op = item >> 8 & 15;
+                const opInfo = item >> 12;
                 const size = slotsOf(op, opInfo, head.version);
                 if (offset > prologOffset)
                 {
@@ -489,12 +499,12 @@ export function createUnwinder(host){
                         context.gpr[opInfo] = guest.u64(frame + far(index + 1));
                         break;
                     case UWOP.SAVE_XMM128:
-                        context.xmm.set(guest.view(frame + slot(index + 1) * 16, 16),
-                            opInfo * 16);
+                        guest.snapshot(frame + slot(index + 1) * 16, 16,
+                            context.xmm.subarray(opInfo * 16));
                         break;
                     case UWOP.SAVE_XMM128_FAR:
-                        context.xmm.set(guest.view(frame + far(index + 1), 16),
-                            opInfo * 16);
+                        guest.snapshot(frame + far(index + 1), 16,
+                            context.xmm.subarray(opInfo * 16));
                         break;
                     case UWOP.PUSH_MACHFRAME:
                     {

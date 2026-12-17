@@ -23,7 +23,7 @@ import {
 import { createGdiFunctions } from './functions.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { painted, pens } from './fixtures.test.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { testHold } from '../../cache/testing.fixture.js';
 
@@ -231,7 +231,8 @@ function fakeDrawing(){
             pixelFormat: {
                 count: ()=>3,
                 size: ()=>40,
-                choose: ()=>2,
+                /** @param {import('../../../system/port.js').GuestFields} fields */
+                choose: fields=>fields.getUint32(4, true) === 0x12345678 ? 2 : 1,
                 /** @param {number} index */
                 describe: index=>index >= 1 && index <= 3 ? new Uint8Array(40).fill(index) : null,
                 /** @param {number} hdc @param {number} index */
@@ -260,6 +261,10 @@ function fakeDrawing(){
 /** @param {any} [graphics] @param {Record<string, any>} [more]  pointerSize the process's width */
 function setup(graphics, more = {}){
     const memory = fakeMemory(undefined, more.pointerSize ?? 4);
+    if (more.frames)
+    {
+        memory.guest = splitGuestOver(memory.bytes, more.pointerSize ?? 4, more.frames);
+    }
     const fns = createGdiFunctions({ hold: testHold,
         ...more,
         guest: memory.guest,
@@ -964,6 +969,16 @@ test('UnrealizeObject succeeds for any live object and fails for one that is not
 });
 
 // --- pixel formats ---
+
+test('ChoosePixelFormat lends the descriptor fields across the guest page boundary', ()=>{
+    const graphics = fakeDrawing();
+    const { memory, fns, hdc } = setup(graphics.services);
+    const at = 0xffb;
+    memory.guest.set32(at + 4, 0x12345678);
+    assert.equal(fns.ChoosePixelFormat.handler([hdc, at]), 2);
+    memory.guest.set32(at + 4, 0);
+    assert.equal(fns.ChoosePixelFormat.handler([hdc, at]), 1);
+});
 
 test('a pixel format is set through the service that OPENGL32 reads, never on the DC', ()=>{
     // A program sets the format through GDI32 and creates its context through
@@ -2396,4 +2411,37 @@ test('a moved window origin moves every drawing call and the clip a program name
     fill(BLACK);
     assert.equal(fns.BitBlt.handler([dc, 0, 0, 2, 2, source.dc, 0, 0, SRCCOPY]), 1);
     assert.equal(pixel(0, 0) & 0xffffff, 0xff0000);
+});
+
+test('system palette clears flags after gamma output and stops at entry 255', ()=>{
+    const { memory, fns, hdc } = setup();
+    memory.bytes.fill(0xab, OUT, OUT + 24);
+    assert.equal(fns.GetDeviceGammaRamp.handler([hdc, RAMP + 1]), 1);
+    assert.equal(memory.u16(RAMP + 1 + 255 * 2), 65535);
+    assert.equal(fns.GetSystemPaletteEntries.handler([hdc, 253, 10, OUT + 1]), 0);
+    for (let i = 0; i < 3; i++)
+    {
+        assert.equal(memory.bytes[OUT + 4 + i * 4], 0);
+    }
+    assert.equal(memory.bytes[OUT], 0xab);
+    assert.equal(memory.bytes[OUT + 13], 0xab);
+});
+
+test('ExtTextOut counts ANSI bytes and UTF-16 units through split glyphs', ()=>{
+    const service = fakeDrawing();
+    /** @type {string[]} */
+    const seen = [];
+    const drawing = /** @type {any} */ (service.drawing);
+    drawing.extTextOutA = (/** @type {any[]} */ ...args)=>{
+        seen.push(args[5]);
+        return true;
+    };
+    const frames = [STRUCT + 1, STRUCT + 3, STRUCT + 5];
+    const { memory, fns, hdc } = setup(service.services, { frames });
+    memory.guest.view = ()=>assert.fail('joined a string');
+    memory.bytes.set([0x80, 0, 0x41, 0x42], STRUCT);
+    assert.equal(fns.ExtTextOutA.handler([hdc, 0, 0, 0, 0, STRUCT, 3, 0]), 1);
+    memory.bytes.set([0xa9, 3, 0x3d, 0xd8, 0, 0xde, 0x42, 0], STRUCT);
+    assert.equal(fns.ExtTextOutW.handler([hdc, 0, 0, 0, 0, STRUCT, 3, 0]), 1);
+    assert.deepEqual(seen, ['€\0A', 'Ω😀']);
 });

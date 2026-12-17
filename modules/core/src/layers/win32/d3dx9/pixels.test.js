@@ -118,3 +118,28 @@ test('a level halves by averaging two by two, an odd edge repeated', ()=>{
     assert.deepEqual([...resample(Uint8Array.from([1, 2, 3, 4]), 1, 1, 2, 1)],
         [1, 2, 3, 4, 1, 2, 3, 4]);
 });
+
+test('pixel conversions respect nonzero target offsets and reduce a level in place', ()=>{
+    const memory = new Uint8Array(80).fill(0xdd);
+    for (const format of [FMT.R5G6B5, FMT.DXT1, FMT.DXT5])
+    {
+        const expected = encodeTexels(format, SAMPLE, 2, 2);
+        const target = memory.subarray(9, 9 + expected.length);
+        assert.equal(encodeTexels(format, SAMPLE, 2, 2, target), target);
+        assert.deepEqual(target, expected);
+        const pixels = memory.subarray(40, 56);
+        assert.equal(decodeTexels(format, target, 2, 2, undefined, pixels), pixels);
+        assert.deepEqual(pixels, decodeTexels(format, expected, 2, 2));
+        assert.ok(memory.subarray(0, 9).every(byte=>byte === 0xdd));
+        assert.ok(memory.subarray(56).every(byte=>byte === 0xdd));
+    }
+    const original = Uint8Array.from({ length: 5 * 7 * 4 }, (_, i)=>i);
+    for (const pick of [false, true])
+    {
+        const level = original.slice();
+        const into = level.subarray(0, 2 * 3 * 4);
+        const made = pick ? resample(level, 5, 7, 2, 3, into) : halve(level, 5, 7, into).bgra;
+        assert.equal(made, into);
+        assert.deepEqual(made, pick ? resample(original, 5, 7, 2, 3) : halve(original, 5, 7).bgra);
+    }
+});

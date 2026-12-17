@@ -31,7 +31,8 @@
  */
 
 import { frameOf } from './frame.js';
-import { wholeAddress } from '../common/pointers.js';
+import { userLayouts } from './structs.js';
+import { messageAddress, wholeAddress } from '../common/pointers.js';
 
 const WM_CREATE = 0x0001;
 const WM_DESTROY = 0x0002;
@@ -132,6 +133,8 @@ export function createMdi(options){
     const { host, call, position, send, create, show, focus, destroy, defWindowProc, sizeOf }
         = options;
     const { guest } = host;
+    const { CREATESTRUCTA, MDICREATESTRUCT: request, CLIENTCREATESTRUCT: clientInfo, MSG }
+        = userLayouts(guest.pointerSize);
     /**
      * Each client's state, by its window: the Window menu, the first child's
      * id, the children by id, the active one, their stacking order (the
@@ -276,14 +279,16 @@ export function createMdi(options){
      * @returns {any} the child, or 0
      */
     const createChild = (client, params, thread, unicode)=>{
-        if (!clients.has(client) || (params >>> 0) === 0)
+        if (!clients.has(client) || params === 0)
         {
             return 0;
         }
-        const [className, title, owner, x, y, width, height, style, lParam]
-            = [0, 4, 8, 12, 16, 20, 24, 28, 32].map(offset=>guest.u32((params >>> 0) + offset));
-        return create([WS_EX_MDICHILD, className, title, style, x, y, width, height, client, 0,
-            owner, lParam], thread, unicode);
+        return create([WS_EX_MDICHILD, guest.ptr(params + request.szClass),
+            guest.ptr(params + request.szTitle), guest.u32(params + request.style),
+            guest.u32(params + request.x), guest.u32(params + request.y),
+            guest.u32(params + request.cx), guest.u32(params + request.cy), client, 0,
+            guest.ptr(params + request.hOwner), guest.ptr(params + request.lParam)],
+        thread, unicode);
     };
 
     /**
@@ -325,22 +330,23 @@ export function createMdi(options){
      * The MDIClient class's window procedure.
      *
      * @param {any} record @param {{ hwnd: number, message: number, wParam: number,
-     *     lParam: number }} message @param {unknown} [thread]
+     *     lParam: number, wide?: import('../common/pointers.js').WideParams }} message @param {unknown} [thread]
      * @returns {any}
      */
     const procedure = (record, message, thread)=>{
         const client = message.hwnd >>> 0;
         const wParam = message.wParam >>> 0;
-        const lParam = message.lParam >>> 0;
+        const lParam = messageAddress(message);
         const state = clients.get(client);
         switch (message.message >>> 0){
             case WM_CREATE: {
                 // CREATESTRUCT.lpCreateParams, the CLIENTCREATESTRUCT -- or, with
                 // no structure handed to a procedure on this side, the record's.
-                const params = lParam !== 0 ? guest.u32(lParam) : record?.createParams ?? 0;
+                const params = lParam !== 0 ? guest.ptr(lParam + CREATESTRUCTA.lpCreateParams)
+                    : record?.createParams ?? 0;
                 clients.set(client, {
-                    windowMenu: params === 0 ? 0 : guest.u32(params),
-                    firstChild: params === 0 ? 0 : guest.u32(params + 4),
+                    windowMenu: params === 0 ? 0 : guest.u32(params + clientInfo.hWindowMenu),
+                    firstChild: params === 0 ? 0 : guest.u32(params + clientInfo.idFirstChild),
                     ids: new Map(), active: 0, order: [], maximized: false,
                 });
                 return 0;
@@ -474,14 +480,14 @@ export function createMdi(options){
             // client's, its frame outside it (AdjustWindowRectEx's, no menu),
             // whatever the procedure proposed before.
             case WM_GETMINMAXINFO: {
-                if ((lParam >>> 0) === 0)
+                if (lParam === 0)
                 {
                     return 0;
                 }
                 const room = sizeOf(client);
                 const frame = frameOf(call('GetWindowLongA', [child, GWL_STYLE]) >>> 0,
                     call('GetWindowLongA', [child, GWL_EXSTYLE]) >>> 0);
-                guest.set32s((lParam >>> 0) + 8, [room.width + 2 * frame.edge,
+                guest.set32s(wholeAddress(lParam) + 8, [room.width + 2 * frame.edge,
                     room.height + 2 * frame.edge + frame.caption, -frame.edge,
                     -(frame.edge + frame.caption)]);
                 return 0;
@@ -515,12 +521,12 @@ export function createMdi(options){
      */
     const translateAccelerator = (client, msg, thread)=>{
         const state = clients.get(client >>> 0);
-        if (!state || (msg >>> 0) === 0 || state.active === 0)
+        if (!state || msg === 0 || state.active === 0)
         {
             return 0;
         }
-        const message = guest.u32((msg >>> 0) + 4);
-        const key = guest.u32((msg >>> 0) + 8);
+        const message = guest.u32(wholeAddress(msg) + MSG.message);
+        const key = guest.u32(wholeAddress(msg) + MSG.wParam);
         const control = ((host.keyState?.(VK_CONTROL) ?? 0) & 0x8000) !== 0;
         if ((message !== WM_KEYDOWN && message !== WM_SYSKEYDOWN) || !control
             || (key !== VK_F4 && key !== VK_F6))

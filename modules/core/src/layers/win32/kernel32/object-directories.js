@@ -17,7 +17,8 @@
  */
 
 import { STATUS } from '../ntdll/status.js';
-import { nameToWalk, readObjectAttributes, OBJ_OPENIF } from './object-attributes.js';
+import { nameToWalk, readObjectAttributes, readObjectName,
+    OBJ_OPENIF } from './object-attributes.js';
 import { DIRECTORY, SYMBOLIC_LINK, TYPE_NAMES } from './object-namespace.js';
 import { grantedAccess } from './access.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -25,9 +26,6 @@ import { wholeAddress } from '../common/pointers.js';
 const STATUS_BUFFER_TOO_SMALL = STATUS.BUFFER_TOO_SMALL;
 /** A query that wrote what fitted and has more to give. */
 const STATUS_MORE_ENTRIES = 0x00000105;
-/** DIRECTORY_BASIC_INFORMATION: two UNICODE_STRINGs, a 32-bit process's. */
-const ENTRY_BYTES = 16;
-
 /**
  * @typedef {Object} DirectoryNativesHost
  * @property {import('../common/guest.js').Guest} guest
@@ -41,6 +39,9 @@ const ENTRY_BYTES = 16;
  */
 export function createDirectoryNatives(host){
     const { guest } = host;
+    const width = guest.pointerSize;
+    // Two UNICODE_STRINGs per DIRECTORY_BASIC_INFORMATION.
+    const entryBytes = 4 * width;
     const { kernel, namedObjects } = host;
     /** Paths no name reaches, for the directories made with none. */
     let unnamed = 0;
@@ -59,12 +60,13 @@ export function createDirectoryNatives(host){
      * @param {(path: string | null) => any} make
      */
     const create = (kind, out, access, attributes, make)=>{
-        if ((out >>> 0) === 0)
+        out = wholeAddress(out);
+        if (out === 0)
         {
             return STATUS.ACCESS_VIOLATION;
         }
-        guest.set32(out, 0);
-        const given = readObjectAttributes(guest, attributes);
+        guest.setPtr(out, 0);
+        const given = readObjectAttributes(guest, attributes, width);
         const walked = nameToWalk(given, false);
         if ('status' in walked)
         {
@@ -73,7 +75,7 @@ export function createDirectoryNatives(host){
         if (given === null || walked.name === null)
         {
             const object = make(null);
-            guest.set32(out, kernel.handles.open(kind, object, opened(0, kind, access)));
+            guest.setPtr(out, kernel.handles.open(kind, object, opened(0, kind, access)));
             return STATUS.SUCCESS;
         }
         const place = namedObjects.place(given, kind);
@@ -92,7 +94,7 @@ export function createDirectoryNatives(host){
                 return STATUS.OBJECT_NAME_COLLISION;
             }
             namedObjects.reference(place.held.object);
-            guest.set32(out, kernel.handles.open(kind, place.held.object,
+            guest.setPtr(out, kernel.handles.open(kind, place.held.object,
                 opened(0, kind, access)));
             return STATUS.OBJECT_NAME_EXISTS;
         }
@@ -100,7 +102,7 @@ export function createDirectoryNatives(host){
             : `${place.directory}\\${place.name}`;
         const object = make(path);
         namedObjects.remember(place.key, kind, object, false, ()=>{});
-        guest.set32(out, kernel.handles.open(kind, object, opened(0, kind, access)));
+        guest.setPtr(out, kernel.handles.open(kind, object, opened(0, kind, access)));
         return STATUS.SUCCESS;
     };
 
@@ -110,12 +112,13 @@ export function createDirectoryNatives(host){
      * @param {string} kind @param {number} out @param {number} access @param {number} attributes
      */
     const open = (kind, out, access, attributes)=>{
-        if ((out >>> 0) === 0)
+        out = wholeAddress(out);
+        if (out === 0)
         {
             return STATUS.ACCESS_VIOLATION;
         }
-        guest.set32(out, 0);
-        const given = readObjectAttributes(guest, attributes);
+        guest.setPtr(out, 0);
+        const given = readObjectAttributes(guest, attributes, width);
         const walked = nameToWalk(given, true);
         if ('status' in walked || given === null)
         {
@@ -140,25 +143,21 @@ export function createDirectoryNatives(host){
             return STATUS.ACCESS_DENIED;
         }
         namedObjects.reference(place.held.object);
-        guest.set32(out, kernel.handles.open(kind, place.held.object, granted.granted));
+        guest.setPtr(out, kernel.handles.open(kind, place.held.object, granted.granted));
         return STATUS.SUCCESS;
     };
 
-    /**
-     * A UNICODE_STRING's text, or null for a null pointer.
-     *
-     * @param {number} pointer
-     */
-    const unicodeAt = pointer=>{
-        const length = guest.u32(pointer) & 0xffff;
-        const buffer = guest.u32(pointer + 4);
-        const units = length === 0 ? new Uint8Array(0) : guest.view(buffer, length & ~1);
-        let text = '';
-        for (let at = 0; at + 1 < units.length; at += 2)
+    /** @param {number} header @param {number} text @param {string} value */
+    const directoryField = (header, text, value)=>{
+        guest.set16(header, value.length * 2);
+        guest.set16(header + 2, value.length * 2 + 2);
+        if (width === 8)
         {
-            text += String.fromCharCode(units[at] | units[at + 1] << 8);
+            guest.set32(header + 4, 0);
         }
-        return text;
+        guest.setPtr(header + width, text);
+        guest.writeWide(text, value);
+        return text + value.length * 2 + 2;
     };
 
     return {
@@ -206,66 +205,67 @@ export function createDirectoryNatives(host){
                 }
                 const { path } = kernel.handles.resolve(handle >>> 0);
                 const start = (restart & 0xff) !== 0 ? 0 : guest.u32(context);
-                const left = namedObjects.list(path)
-                    .filter(entry=>TYPE_NAMES.has(entry.kind)).slice(start);
                 const room = length >>> 0;
-                /** @param {number} needed */
-                const answer = needed=>{
+                const one = (single & 0xff) !== 0;
+                let size = entryBytes;
+                let taken = 0;
+                let seen = 0;
+                let needed = 0;
+                // One more name distinguishes a lone short result from a
+                // partial page. Stop as soon as the answer is known.
+                namedObjects.visit(path, TYPE_NAMES, start, (name, type)=>{
+                    seen++;
+                    if (needed !== 0)
+                    {
+                        return false;
+                    }
+                    const next = size + entryBytes + (name.length + type.length + 2) * 2;
+                    if (next > room)
+                    {
+                        needed = next;
+                        return !one && taken === 0;
+                    }
+                    size = next;
+                    taken++;
+                    return !one;
+                });
+                if (seen === 1 && taken === 0)
+                {
                     if (wholeAddress(returned) !== 0)
                     {
                         guest.set32(returned, needed);
                     }
-                };
-                /** @param {number} count  the entries' strings' bytes, by how many are taken */
-                const bytesFor = count=>(count + 1) * ENTRY_BYTES + left.slice(0, count)
-                    .reduce((sum, entry)=>sum + (entry.name.length + 1) * 2
-                        + (/** @type {string} */ (TYPE_NAMES.get(entry.kind)).length + 1) * 2, 0);
-                if (left.length === 0)
-                {
-                    if (room >= ENTRY_BYTES)
-                    {
-                        guest.fill(wholeAddress(buffer), 0, ENTRY_BYTES);
-                    }
-                    answer(ENTRY_BYTES);
-                    return STATUS.NO_MORE_ENTRIES;
-                }
-                const wanted = (single & 0xff) !== 0 ? 1 : left.length;
-                let taken = wanted;
-                while (taken > 0 && bytesFor(taken) > room)
-                {
-                    taken--;
-                }
-                if (taken === 0 && wanted === 1)
-                {
-                    answer(bytesFor(1));
                     return STATUS_BUFFER_TOO_SMALL;
                 }
-                const size = bytesFor(taken);
-                const bytes = new Uint8Array(size);
-                const view = new DataView(bytes.buffer);
-                let text = (taken + 1) * ENTRY_BYTES;
-                /** @param {number} at @param {string} value */
-                const putUnicodeString = (at, value)=>{
-                    view.setUint16(at, value.length * 2, true);
-                    view.setUint16(at + 2, value.length * 2 + 2, true);
-                    view.setUint32(at + 4, wholeAddress(buffer) + text, true);
-                    for (let unit = 0; unit < value.length; unit++)
-                    {
-                        view.setUint16(text + unit * 2, value.charCodeAt(unit), true);
-                    }
-                    text += (value.length + 1) * 2;
-                };
-                left.slice(0, taken).forEach((entry, at)=>{
-                    putUnicodeString(at * ENTRY_BYTES, entry.name);
-                    putUnicodeString(at * ENTRY_BYTES + 8, /** @type {string} */ (TYPE_NAMES.get(entry.kind)));
-                });
-                if (room >= ENTRY_BYTES)
+                if (room >= entryBytes)
                 {
-                    guest.setBytes(wholeAddress(buffer), bytes.subarray(0, Math.min(size, room)));
+                    const base = wholeAddress(buffer);
+                    const stop = base + taken * entryBytes;
+                    if (taken > 0)
+                    {
+                        // The same live table, synchronously, with the text
+                        // starting immediately after the final empty record.
+                        let header = base;
+                        let text = stop + entryBytes;
+                        namedObjects.visit(path, TYPE_NAMES, start, (name, type)=>{
+                            text = directoryField(header, text, name);
+                            text = directoryField(header + 2 * width, text, type);
+                            header += entryBytes;
+                            return header < stop;
+                        });
+                    }
+                    guest.fill(stop, 0, entryBytes);
                 }
-                guest.set32(context, start + taken);
-                answer(size);
-                return taken < left.length && wanted > 1 ? STATUS_MORE_ENTRIES : STATUS.SUCCESS;
+                if (seen > 0)
+                {
+                    guest.set32(context, start + taken);
+                }
+                if (wholeAddress(returned) !== 0)
+                {
+                    guest.set32(returned, size);
+                }
+                return seen === 0 ? STATUS.NO_MORE_ENTRIES
+                    : taken < seen ? STATUS_MORE_ENTRIES : STATUS.SUCCESS;
             },
         },
 
@@ -282,7 +282,11 @@ export function createDirectoryNatives(host){
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                const text = unicodeAt(wholeAddress(target));
+                const text = readObjectName(guest, wholeAddress(target), width);
+                if (typeof text === 'number')
+                {
+                    return text;
+                }
                 if (text === '')
                 {
                     return STATUS.INVALID_PARAMETER;
@@ -328,13 +332,7 @@ export function createDirectoryNatives(host){
                 {
                     return STATUS_BUFFER_TOO_SMALL;
                 }
-                const bytes = new Uint8Array(needed);
-                for (let at = 0; at < target.length; at++)
-                {
-                    bytes[at * 2] = target.charCodeAt(at) & 0xff;
-                    bytes[at * 2 + 1] = target.charCodeAt(at) >>> 8;
-                }
-                guest.setBytes(guest.u32(wholeAddress(string) + 4), bytes);
+                guest.writeWide(guest.ptr(wholeAddress(string) + width), target);
                 guest.set16(wholeAddress(string), needed - 2);
                 return STATUS.SUCCESS;
             },

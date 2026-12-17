@@ -14,6 +14,7 @@
  * LoadImage and gdi32's bits, the hit test is the list box's own messages.
  */
 
+import { guestFields } from '../../../system/port.js';
 import { TBADDBITMAP, TB_ADDBITMAP, TB_ADDBUTTONSA, TB_BUTTONSTRUCTSIZE, TB_SETBITMAPSIZE,
     TOOLBAR_CLASS } from './toolbar.js';
 import { createRefusals } from '../common/refusal.js';
@@ -232,19 +233,24 @@ export function createHelperFunctions(host){
                     }
                     return withBlock(size, bits=>{
                         api('gdi32', 'GetBitmapBits', [bitmap, size, bits]);
-                        const pixels = guest.view(bits, size);
+                        const pixels = guestFields(guest, bits, size);
                         const step = depth >>> 3;
-                        for (let row = 0; row + rowBytes <= pixels.length; row += rowBytes)
+                        for (let row = 0; row + rowBytes <= pixels.byteLength; row += rowBytes)
                         {
                             for (let at = row; at < row + across * step; at += step)
                             {
-                                const rgb = pixels[at + 2] | pixels[at + 1] << 8 | pixels[at] << 16;
-                                const found = pairs.find(([from])=>from === rgb);
-                                if (found)
+                                const rgb = pixels.getUint8(at + 2) | pixels.getUint8(at + 1) << 8
+                                    | pixels.getUint8(at) << 16;
+                                for (let i = 0; i < pairs.length; i++)
                                 {
-                                    guest.set8(bits + at, found[1] >>> 16);
-                                    guest.set8(bits + at + 1, found[1] >>> 8);
-                                    guest.set8(bits + at + 2, found[1]);
+                                    if (pairs[i][0] === rgb)
+                                    {
+                                        const color = pairs[i][1];
+                                        guest.set8(bits + at, color >>> 16);
+                                        guest.set8(bits + at + 1, color >>> 8);
+                                        guest.set8(bits + at + 2, color);
+                                        break;
+                                    }
                                 }
                             }
                         }

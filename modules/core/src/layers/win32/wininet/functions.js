@@ -29,6 +29,8 @@
 import { URL_COMPONENTS as URL_COMPONENTS_LAYOUT, buildUrl, crackUrl, createUrl, defaultPort,
     schemeNumber } from './url.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { roomDenied } from '../../../system/byte-range.js';
+import { OwnedBytes } from '../common/owned-bytes.js';
 import { createCookieJar } from './cookies.js';
 import { parseInternetTime } from './time.js';
 import { createCacheFunctions } from './cache.js';
@@ -39,6 +41,7 @@ import { signed } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_INVALID_HANDLE = 6;
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_NEGATIVE_SEEK = 131;
@@ -362,14 +365,14 @@ const FALSE = 0;
  * @typedef {Object} WininetHost
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
- * @property {((api: string, detail: string) => void) | undefined} [divergence]
+ * @property {((api: string, detail: string, kind?: string) => void) | undefined} [divergence]
  *           Told, once per kind, when a call is answered differently from
  *           the real library.
  * @property {((request: { method: string, url: string,
  *                         headers: Record<string, string>,
  *                         body: Uint8Array | null }) => Promise<HttpResponse>) | null}
- *           [request]  The transport. Absent means this build has no network,
- *           and every question about connectivity is answered offline.
+ *           [request] The transport borrows the body until its promise settles.
+ *           An upload can be a view into shared memory. Absent means offline.
  * @property {() => number} [now]  The guest's wall clock, milliseconds since
  *           1970: what a cookie's expiry is compared with. Without it an
  *           expiry is kept and never acted on.
@@ -734,10 +737,10 @@ export function createWininetFunctions(host){
      * unless the request was opened without them or carries its own.
      *
      * @param {number} handle @param {WininetHandle} request
-     * @param {string} headerText @param {Uint8Array | null} body
+     * @param {string} headerText @param {Uint8Array | null} body @param {OwnedBytes} [file]
      * @returns {number | Promise<number>}
      */
-    const send = (handle, request, headerText, body)=>{
+    const send = (handle, request, headerText, body, file)=>{
         const url = requestUrl(request);
         if (!url)
         {
@@ -764,10 +767,18 @@ export function createWininetFunctions(host){
             }
         }
         const sending = { method: request.state.verb, url, headers, body };
-        return host.request(sending).then(response=>{
+        let delivery;
+        try
+        {
+            delivery = host.request(sending);
+        }
+        catch {
+            return deliveryFailed();
+        }
+        return delivery.then(response=>{
             // The handle may have been closed while this was in flight,
             // in which case there is nothing left to deliver it to.
-            if (!handles.has(handle >>> 0))
+            if (!handles.has(handle >>> 0) || file?.run?.scope?.closed)
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
@@ -788,6 +799,15 @@ export function createWininetFunctions(host){
                     cookies.set(url, null, one);
                 }
             }
+            request.state.responseFile?.dispose();
+            // The transport can echo a view into this upload. The
+            // response then owns it until replaced or closed.
+            const reply = response.body;
+            request.state.responseFile = file?.run && body && reply
+                && body.buffer === reply.buffer
+                && reply.byteOffset < body.byteOffset + body.length
+                && body.byteOffset < reply.byteOffset + reply.length ? file : null;
+            request.state.responseFile?.attach();
             request.state.response = {
                 status: response.status >>> 0,
                 statusText: response.statusText ?? '',
@@ -796,7 +816,12 @@ export function createWininetFunctions(host){
             };
             request.state.readOffset = 0;
             return TRUE;
-        }, ()=>fail(ERROR_INTERNET_CANNOT_CONNECT));
+        }, deliveryFailed);
+    };
+
+    const deliveryFailed = ()=>{
+        host.divergence?.('WinINet', 'HTTP transport failed to deliver the request', 'loss');
+        return fail(ERROR_INTERNET_CANNOT_CONNECT);
     };
 
     /**
@@ -993,12 +1018,44 @@ export function createWininetFunctions(host){
             return fail(ERROR_INVALID_PARAMETER);
         }
         const bodyLength = optionalLength >>> 0;
-        // A copy that has to be: fetch takes no view on shared memory, and the
-        // request sends it after the call has returned.
-        const body = optional !== 0 && bodyLength > 0
-            ? guest.snapshot(optional, bodyLength)
-            : null;
-        return send(handle, request, text, body);
+        if (!optional || !bodyLength || !host.request)
+        {
+            return send(handle, request, text, null);
+        }
+        // The caller can reuse the frame while the transport is pending.
+        // Transfer directly into the run placement that the transport borrows.
+        return sendUpload(handle, request, text, new OwnedBytes(undefined, guest.run),
+            optional, bodyLength, wide ? 'HttpSendRequestW' : 'HttpSendRequestA');
+    };
+
+    /** @param {string} api @param {unknown} error */
+    const uploadFailed = (api, error)=>{
+        if (!roomDenied(error))
+        {
+            throw error;
+        }
+        host.divergence?.(api, 'No room for the request body', 'loss');
+        return fail(ERROR_NOT_ENOUGH_MEMORY);
+    };
+
+    /**
+     * @typedef {{headerText: string, expected: number, file: OwnedBytes}} Upload
+     */
+
+    /**
+     * A substantial first write can use the declared size directly. Once
+     * streaming has begun, grow the same store across later writes. An
+     * untrusted total alone never causes a large allocation.
+     *
+     * @param {Upload} upload @param {number} address @param {number} length
+     */
+    const appendUpload = ({ expected, file }, address, length)=>{
+        if (!file.used && length && length <= expected && length * 2 >= expected)
+        {
+            file.reserveFor(expected, length);
+        }
+        const limit = file.used + length > expected ? Infinity : expected;
+        file.append(guest, address, length, limit, !file.used && length >= expected);
     };
 
     /**
@@ -1020,9 +1077,8 @@ export function createWininetFunctions(host){
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        let headerText = '';
-        /** @type {Uint8Array[]} */
-        const chunks = [];
+        /** @type {Upload} */
+        const pending = { headerText: '', expected: 0, file: new OwnedBytes(undefined, guest.run) };
         const base = buffersIn;
         if (base !== 0)
         {
@@ -1036,20 +1092,31 @@ export function createWininetFunctions(host){
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            headerText = text;
+            pending.headerText = text;
+            pending.expected = guest.u32(base + BUFFERS.dwBufferTotal);
             const first = guest.ptr(base + BUFFERS.lpvBuffer);
             const firstLength = guest.u32(base + BUFFERS.dwBufferLength);
             if (first !== 0 && firstLength > 0)
             {
-                // A copy that has to be: fetch takes no view on shared memory.
-                chunks.push(guest.snapshot(first, firstLength));
+                try
+                {
+                    appendUpload(pending, first, firstLength);
+                }
+                catch (e){
+                    pending.file.dispose();
+                    return uploadFailed(wide ? 'HttpSendRequestExW' : 'HttpSendRequestExA', e);
+                }
             }
         }
         if (!online())
         {
+            pending.file.dispose();
             return fail(ERROR_INTERNET_CANNOT_CONNECT);
         }
-        request.state.pending = { headerText, chunks };
+        request.state.pending?.file.dispose();
+        request.state.pending = pending;
+        request.state.responseFile?.dispose();
+        request.state.responseFile = null;
         request.state.response = null;
         host.setLastError(ERROR_SUCCESS);
         return TRUE;
@@ -1077,16 +1144,55 @@ export function createWininetFunctions(host){
             return fail(ERROR_INTERNET_INCORRECT_HANDLE_STATE);
         }
         request.state.pending = null;
-        const total = pending.chunks.reduce(
-            (/** @type {number} */ sum, /** @type {Uint8Array} */ chunk)=>sum + chunk.length, 0);
-        const body = new Uint8Array(total);
-        let at = 0;
-        for (const chunk of pending.chunks)
+        const { file, headerText } = /** @type {Upload} */ (pending);
+        return sendUpload(handle, request, headerText, file);
+    };
+
+    /**
+     * @param {number} handle @param {WininetHandle} request
+     * @param {string} headerText @param {OwnedBytes} file
+     * @param {number} [address] @param {number} [length] @param {string} [api]
+     */
+    const sendUpload = (handle, request, headerText, file, address = 0, length = 0,
+        api = 'HttpEndRequest')=>
+    {
+        let inFlight = false;
+        try
         {
-            body.set(chunk, at);
-            at += chunk.length;
+            if (length)
+            {
+                try
+                {
+                    file.append(guest, address, length, length, true);
+                }
+                catch (e){
+                    return uploadFailed(api, e);
+                }
+            }
+            const body = file.used ? file.result() : null;
+            // The transport can still be reading after process exit. Its
+            // settlement returns this range or passes it to a live response.
+            file.detach();
+            const answer = send(handle, request, headerText, body, file);
+            if (answer instanceof Promise)
+            {
+                inFlight = true;
+                return answer.finally(()=>{
+                    if (request.state.responseFile !== file)
+                    {
+                        file.dispose();
+                    }
+                });
+            }
+            return answer;
         }
-        return send(handle, request, pending.headerText, total > 0 ? body : null);
+        finally
+        {
+            if (!inFlight)
+            {
+                file.dispose();
+            }
+        }
     };
 
     /**
@@ -2131,8 +2237,14 @@ export function createWininetFunctions(host){
                 const length = count >>> 0;
                 if (length > 0)
                 {
-                    // A copy that has to be: fetch takes no view on shared memory.
-                    request.state.pending.chunks.push(guest.snapshot(buffer, length));
+                    try
+                    {
+                        appendUpload(request.state.pending, buffer, length);
+                    }
+                    catch (e){
+                        writeDwordIf(written, 0);
+                        return uploadFailed('InternetWriteFile', e);
+                    }
                 }
                 writeDwordIf(written, length);
                 return TRUE;
@@ -2477,6 +2589,8 @@ export function createWininetFunctions(host){
                 }
                 for (const id of doomed)
                 {
+                    handles.get(id)?.state.pending?.file.dispose();
+                    handles.get(id)?.state.responseFile?.dispose();
                     handles.delete(id);
                 }
                 return TRUE;

@@ -10,6 +10,7 @@ import {
     compareNames, createEntry, createRoot, isCompoundFile, nameKey, parseCompoundFile,
     serializeCompoundFile,
 } from './cfb.js';
+import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
 import { windowsFixture } from './cfb.fixture.js';
 
 const CLSID_A = '{12345678-9ABC-DEF0-1234-56789ABCDEF0}';
@@ -50,6 +51,29 @@ function flatten(entry, into = [], prefix = ''){
     }
     return into;
 }
+
+test('a guest docfile reads split sectors straight into their final streams', ()=>{
+    const root = createRoot();
+    root.clsid = CLSID_A;
+    addStream(root, 'short', Uint8Array.of(3, 5, 6));
+    addStream(root, 'long', Uint8Array.from({ length: 24013 }, (_, index)=>index & 255));
+    const file = serializeCompoundFile(root);
+    const address = 4093;
+    const memory = new Uint8Array(file.length + address + 40);
+    memory.set(file, address);
+    const guest = guestOver(memory);
+    guest.view = ()=>assert.fail('joined a guest file');
+    guest.contiguous = ()=>null;
+    const original = guest.snapshot;
+    guest.snapshot = (at, length, into)=>{
+        assert.ok(into, 'no intermediate stream or file');
+        return original(at, length, into);
+    };
+    const read = parseCompoundFile({ guest, address, length: file.length });
+    memory.fill(0);
+    assert.ok(read);
+    assert.deepEqual(flatten(read), flatten(root));
+});
 
 /** @param {Uint8Array} bytes @param {number} at */
 const u32 = (bytes, at)=>new DataView(bytes.buffer, bytes.byteOffset).getUint32(at, true);
@@ -229,6 +253,30 @@ test('damage reads as no file rather than as a partial one', ()=>{
     assert.equal(parseCompoundFile(dangling), null, 'a child that is not there');
 });
 
+test('a short stream crosses non-contiguous root sectors and owns its parsed data', ()=>{
+    const root = createRoot();
+    const data = Uint8Array.from({ length: 1411 }, (_, i)=>Math.floor(i / 512) + 1);
+    addStream(root, 'Small', data);
+    const bytes = serializeCompoundFile(root);
+    const view = new DataView(bytes.buffer);
+    const fat = 512 + u32(bytes, 0x4c) * 512;
+    const directory = 512 + u32(bytes, 0x30) * 512;
+    const first = u32(bytes, directory + 0x74);
+    const second = u32(bytes, fat + first * 4);
+    const third = u32(bytes, fat + second * 4);
+    const part = bytes.slice((second + 1) * 512, (second + 2) * 512);
+    bytes.copyWithin((second + 1) * 512, (third + 1) * 512, (third + 2) * 512);
+    bytes.set(part, (third + 1) * 512);
+    view.setUint32(fat + first * 4, third, true);
+    view.setUint32(fat + third * 4, second, true);
+    view.setUint32(fat + second * 4, 0xfffffffe, true);
+    const back = parseCompoundFile(bytes);
+    view.setUint32(fat + second * 4, third, true);
+    assert.equal(parseCompoundFile(bytes), null, 'cycle after an initial run');
+    bytes.fill(0);
+    assert.deepEqual(back?.children.get('SMALL')?.data, data);
+});
+
 test('a file too large for the header alone chains its FAT through DIFAT sectors', ()=>{
     const root = createRoot();
     // 109 FAT sectors cover 109 * 128 sectors; one byte more needs a 110th.
@@ -260,4 +308,27 @@ test('a file that ends partway into its last sector reads, the rest of it as zer
     const back = parseCompoundFile(bytes.slice(0, end));
     assert.ok(back);
     assert.deepEqual(back.children.get('LARGE')?.data, data);
+    // Truncated bytes must read as zero, even inside a larger, unaligned view.
+    const unaligned = new Uint8Array(bytes.length + 3).fill(0xcc);
+    unaligned.set(bytes, 3);
+    const shorter = parseCompoundFile(unaligned.subarray(3, 3 + end - 7));
+    assert.deepEqual(shorter?.children.get('LARGE')?.data, data.slice().fill(0, -7));
+});
+
+test('a short directory in guest memory never reads bytes beyond the file', ()=>{
+    const root = createRoot();
+    addStream(root, 'Small', Uint8Array.of(1, 2));
+    const bytes = serializeCompoundFile(root);
+    const directory = 512 + u32(bytes, 0x30) * 512;
+    const ram = new Uint8Array(bytes.length + 7);
+    ram.set(bytes, 3);
+    const guest = splitGuestOver(ram, 4, [5, 47, directory + 5, directory + 76]);
+    for (const offset of [1, 65, 78, 101, 103, 113, 127, 207, 255])
+    {
+        const length = directory + offset;
+        ram.set(bytes, 3);
+        ram.fill(0xcc, 3 + length);
+        const expected = parseCompoundFile(bytes.subarray(0, length));
+        assert.deepEqual(parseCompoundFile({ guest, address: 3, length }), expected);
+    }
 });

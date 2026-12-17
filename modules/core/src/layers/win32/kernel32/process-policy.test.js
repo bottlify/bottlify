@@ -64,7 +64,7 @@ function machine(given = {}){
     const fns = /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */ (
         createProcessPolicyFunctions({
             kernel,
-            guest: guestOver(bytes),
+            guest: guestOver(bytes, pointerSize === 8 ? 8 : 4),
             setLastError: code=>errors.push(code),
             currentThread: ()=>thread,
             registers: ()=>({ eax: 1, ecx: 2, edx: 3, ebx: 4, esi: 5, edi: 6, eflags: 0x246,
@@ -218,6 +218,10 @@ test('a job holds processes, keeps its limits and reads them back', ()=>{
     assert.equal(call('QueryInformationJobObject', job, 9, 0x2500, 100, 0), 0);
     assert.equal(errors.at(-1), ERROR_BAD_LENGTH);
 
+    view.setUint32(0x2608, 0x12345678, true);
+    assert.equal(call('QueryInformationJobObject', job, 3, 0x2600, 11, 0x2400), 0);
+    assert.equal(view.getUint32(0x2400, true), 8);
+    assert.equal(view.getUint32(0x2608, true), 0x12345678);
     assert.equal(call('QueryInformationJobObject', job, 3, 0x2600, 12, 0), 0);
     assert.equal(errors.at(-1), ERROR_MORE_DATA, 'room for one id of two');
     assert.deepEqual([0, 4, 8].map(at=>view.getUint32(0x2600 + at, true)), [2, 1, 0x2a0]);
@@ -302,6 +306,17 @@ test('cycle times are the processor time at the processor\'s rate', ()=>{
     assert.equal(call('QueryProcessCycleTime', CURRENT_PROCESS, 0x2000), 1);
     assert.equal(view.getBigUint64(0x2000, true), 5_000_000n);
     assert.equal(call('QueryThreadCycleTime', 0x9990, 0x2000), 0);
+});
+
+test('the handle count reads the live size without copying entries', ()=>{
+    const { call, view, handles } = machine();
+    handles.list = ()=>assert.fail('the entire table was requested');
+    const extra = handles.open('event', {});
+    assert.equal(call('GetProcessHandleCount', CURRENT_PROCESS, 0x2000), 1);
+    assert.equal(view.getUint32(0x2000, true), 3);
+    handles.close(extra);
+    assert.equal(call('GetProcessHandleCount', CURRENT_PROCESS, 0x2000), 1);
+    assert.equal(view.getUint32(0x2000, true), 2);
 });
 
 test('the handle count, debugging, power and memory notifications', ()=>{
@@ -437,6 +452,39 @@ test('a job made by name is the one OpenJobObject and NtOpenJobObject find', ()=
         'OBJ_OPENIF: STATUS_OBJECT_NAME_EXISTS');
 });
 
+test('a job in a wide process keeps pointer-sized completion and process records', ()=>{
+    const { call, view, errors, handles, childHandle, posted } = machine({ pointerSize: 8 });
+    const job = call('CreateJobObjectW', 0, 0);
+    const port = handles.open('iocp', { kind: 'iocp' });
+    view.setBigUint64(0x3000, 0x1_1111_2222n, true);
+    view.setBigUint64(0x3008, BigInt(port), true);
+    assert.equal(call('SetInformationJobObject', job, 7, 0x3000, 8), 0);
+    assert.equal(errors.at(-1), ERROR_BAD_LENGTH);
+    assert.equal(call('SetInformationJobObject', job, 7, 0x3000, 16), 1);
+    assert.equal(call('AssignProcessToJobObject', job, childHandle), 1);
+    assert.equal(posted[0][1].key, 0x1_1111_2222);
+    view.setBigUint64(0x3000, 0n, true);
+    assert.equal(call('QueryInformationJobObject', job, 7, 0x3000, 16, 0x3100), 1);
+    assert.equal(view.getUint32(0x3100, true), 16);
+    assert.equal(view.getBigUint64(0x3000, true), 0x1_1111_2222n);
+    assert.equal(view.getBigUint64(0x3008, true), BigInt(port));
+    assert.equal(call('QueryInformationJobObject', job, 3, 0x3000, 12, 0x3100), 0);
+    assert.equal(errors.at(-1), ERROR_MORE_DATA);
+    assert.equal(view.getUint32(0x3100, true), 8);
+    assert.equal(call('QueryInformationJobObject', job, 3, 0x3000, 16, 0x3100), 1);
+    assert.equal(view.getBigUint64(0x3008, true), 0x2a0n);
+});
+
+test('a job response with an inaccessible tail leaves the header untouched', ()=>{
+    const { call, bytes, childHandle } = machine();
+    const job = call('CreateJobObjectW', 0, 0);
+    assert.equal(call('AssignProcessToJobObject', job, childHandle), 1);
+    const out = bytes.length - 8;
+    bytes.fill(0xcc, out);
+    assert.throws(()=>call('QueryInformationJobObject', job, 3, out, 12, 0));
+    assert.ok(bytes.subarray(out).every(byte=>byte === 0xcc));
+});
+
 test('a job tells its completion port of its processes, and ends them with its last handle', ()=>{
     // Wine's process.c test_CompletionPort and test_KillOnJobClose.
     const { view, call, errors, handles, childHandle, child, ended, posted, jobEvents } =
@@ -458,7 +506,9 @@ test('a job tells its completion port of its processes, and ends them with its l
     assert.equal(associate(0x55, portHandle), 1);
     assert.deepEqual(posted, [[port, { transferred: NEW_PROCESS, key: 0x55, overlapped: 0x2a0 }]],
         'the port hears of the process the job already runs');
-    assert.equal(associate(0x55, portHandle), 0, 'one port, for good');
+    assert.equal(associate(0x99, portHandle), 0, 'one port, for good');
+    assert.equal(call('QueryInformationJobObject', job, 7, 0x3000, 8, 0), 1);
+    assert.equal(view.getUint32(0x3000, true), 0x55, 'retained the original key');
     assert.equal(errors.at(-1), ERROR_INVALID_PARAMETER);
     const second = { id: 0x2b0 };
     call('AssignProcessToJobObject', job, handles.open('process', second));
@@ -615,4 +665,12 @@ test('a child breaks away from nested jobs from the innermost out, until one kee
     const free = { id: 0x410, breakaway: true };
     jobEvents().started(free);
     assert.deepEqual([inJob(free, inner), inJob(free, outer)], [0, 0], 'out of both');
+});
+
+test('a job owns its signal and a memory notification follows its event handle', ()=>{
+    const { call, handles } = machine();
+    const job = call('CreateJobObjectW', 0, 0);
+    assert.equal(handles.resolve(job, 'job').waitable.runOwned, true);
+    const signal = call('CreateMemoryResourceNotification', 0);
+    assert.equal(handles.resolve(signal, 'event').handleOwned, true);
 });

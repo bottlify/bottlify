@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { ByteRange } from '../../../system/byte-range.js';
+import { stageRecords, writeRecords } from '../../../system/records.js';
 /**
  * The gdi32 entry points that move pixels, and the objects that only exist
  * because drawing needs them: regions, palettes and pixel formats.
@@ -34,10 +36,10 @@
  *   a program checks before deciding to redraw.
  */
 
+import { guestFields, verifyGuestRange } from '../../../system/port.js';
 import { readRect } from '../user32/structs.js';
 
 export { bezierPoints } from './paths.js';
-import { decodeAnsi } from '../kernel32/locale.js';
 import { boundsOf, intersectArea, subtractFromArea } from './rects.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
 import {
@@ -66,6 +68,7 @@ import {
     logFontBytes,
     paletteEntryToPixel,
     readBitmapInfoHeader,
+    readPoints,
 } from './structs.js';
 
 /**
@@ -149,7 +152,7 @@ const HALFTONE_ENTRIES = Object.freeze((()=>{
 function colorTableFor(shape, bitCount){
     if ((shape.section >>> 0) !== 0 && shape.bitCount === bitCount && shape.palette)
     {
-        return [...shape.palette];
+        return shape.palette;
     }
     if (bitCount === 1)
     {
@@ -295,15 +298,15 @@ const GAMMA_MAX_DEVIATION = 0x8000;
  */
 
 /**
- * The ramp at `bytes`, or null when SetDeviceGammaRamp would refuse it.
+ * Read the three channels in place, or return null if the device would refuse them.
  *
- * @param {Uint8Array} bytes  768 little-endian words: red, green, blue.
+ * @param {import('../common/guest.js').Guest} guest @param {number} address
  * @returns {GammaRamp | null}
  */
-function readGammaRamp(bytes){
-    const view = new DataView(bytes.buffer, bytes.byteOffset, GAMMA_RAMP_BYTES);
+function readGammaRamp(guest, address){
+    verifyGuestRange(guest, address, GAMMA_RAMP_BYTES);
     const channels = [0, 1, 2].map(channel=>Uint16Array.from({ length: GAMMA_CHANNEL_ENTRIES },
-        (_, index)=>view.getUint16((channel * GAMMA_CHANNEL_ENTRIES + index) * 2, true)));
+        (_, index)=>guest.u16(address + (channel * GAMMA_CHANNEL_ENTRIES + index) * 2)));
     for (const channel of channels)
     {
         for (let index = 0; index < GAMMA_CHANNEL_ENTRIES; index++)
@@ -549,9 +552,9 @@ const hasAlphaChannel = shape=>shape.bitCount === 32 && (shape.compression !== B
  *        a table of colours has entries `entryBytes` apart, four by default.
  * @param {(dc: any, point: { x: number, y: number }) => { x: number, y: number }}
  *        options.toDevice  A logical point as the device sees it, as LPtoDP maps it.
- * @param {(dc: any, point: { x: number, y: number }) => { x: number, y: number }}
- *        [options.toLogical]  A device point as the DC's logical space names it, as
- *        DPtoLP maps it; the identity when absent.
+ * @param {(dc: any, point: { x: number, y: number }, result?: { x: number, y: number })
+ *        => { x: number, y: number }} [options.toLogical]  Map a device point as DPtoLP does.
+ *        The identity when absent.
  * @param {(dc: any, text: string) => number[] | null} [options.spacedAdvances]
  *        Each character's advance under the DC's character spacing and
  *        justification, or null when neither is set.
@@ -564,7 +567,8 @@ export function createDrawingFunctions(
     { host, objects, dcOf, surfaceOf, currentMetrics, lend, readColorTable, toDevice,
         toLogical = (dc, point)=>point, spacedAdvances = ()=>null })
 {
-    const { guest } = host;
+    /** @type {import('../common/guest.js').Guest} */
+    const guest = host.guest;
     /** @type {DrawingServices} */
     const services = host.graphics ?? {};
     /** The display's ramp, when there is no graphics layer to hold it. @type {GammaRamp | null} */
@@ -613,13 +617,7 @@ export function createDrawingFunctions(
      * @param {number} address @param {number} count
      * @returns {{ x: number, y: number }[]}
      */
-    const pointsAt = (address, count)=>{
-        const bytes = guest.view(address, Math.max(0, count) * 8);
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        return Array.from({ length: Math.floor(bytes.byteLength / 8) }, (_, at)=>(
-            { x: view.getInt32(at * 8, true), y: view.getInt32(at * 8 + 4, true) }));
-    };
-
+    const pointsAt = (address, count)=>readPoints(guest, address, count);
 
     /**
      * Polygons laid one after another in a POINT array, each as long as its
@@ -1230,13 +1228,12 @@ export function createDrawingFunctions(
      * @returns {TriVertex}
      */
     const readVertex = (dc, address)=>{
-        const bytes = guest.view(address, TRIVERTEX_SIZE);
-        const view = new DataView(bytes.buffer, bytes.byteOffset, TRIVERTEX_SIZE);
-        const point = toDevice(dc, { x: view.getInt32(0, true), y: view.getInt32(4, true) });
+        verifyGuestRange(guest, address, TRIVERTEX_SIZE);
+        const point = toDevice(dc, { x: guest.i32(address), y: guest.i32(address + 4) });
         return {
             x: point.x, y: point.y,
-            red: view.getUint16(8, true), green: view.getUint16(10, true),
-            blue: view.getUint16(12, true), alpha: view.getUint16(14, true),
+            red: guest.u16(address + 8), green: guest.u16(address + 10),
+            blue: guest.u16(address + 12), alpha: guest.u16(address + 14),
         };
     };
 
@@ -1934,11 +1931,11 @@ export function createDrawingFunctions(
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
                 const corners = (mode >>> 0) === GRADIENT_FILL_TRIANGLE ? 3 : 2;
-                const indices = guest.view(wholeAddress(mesh), (entries >>> 0) * corners * 4);
-                const view = new DataView(indices.buffer, indices.byteOffset, indices.byteLength);
+                const indices = wholeAddress(mesh);
+                verifyGuestRange(guest, indices, (entries >>> 0) * corners * 4);
                 const listed = Array.from({ length: entries >>> 0 }, (_, entry)=>
                     Array.from({ length: corners }, (__, corner)=>
-                        view.getUint32((entry * corners + corner) * 4, true)));
+                        guest.u32(indices + (entry * corners + corner) * 4)));
                 if (listed.some(entry=>entry.some(index=>index >= (count >>> 0))))
                 {
                     return 0;
@@ -2364,8 +2361,11 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                const types = total === 0 ? new Uint8Array(0)
-                    : guest.view(wholeAddress(kinds), total);
+                const types = wholeAddress(kinds);
+                if (total)
+                {
+                    verifyGuestRange(guest, types, total);
+                }
                 const through = pointsAt(wholeAddress(points), total);
                 const began = { ...dc.position };
                 const path = dc.path?.open ? dc.path : null;
@@ -2375,7 +2375,7 @@ export function createDrawingFunctions(
                 for (let at = 0; at < total; at++)
                 {
                     const point = through[at];
-                    const type = types[at];
+                    const type = guest.u8(types + at);
                     if (type === PT_MOVETO)
                     {
                         interfaces.moveToEx(handle >>> 0, point.x, point.y);
@@ -2387,8 +2387,8 @@ export function createDrawingFunctions(
                         interfaces.lineTo(handle >>> 0, point.x, point.y);
                     }
                     else if (type === PT_BEZIERTO && at + 2 < total
-                        && types[at + 1] === PT_BEZIERTO
-                        && (types[at + 2] & ~PT_CLOSEFIGURE) === PT_BEZIERTO)
+                        && guest.u8(types + at + 1) === PT_BEZIERTO
+                        && (guest.u8(types + at + 2) & ~PT_CLOSEFIGURE) === PT_BEZIERTO)
                     {
                         curveTo(interfaces, handle, current, point, through[at + 1],
                             through[at + 2]);
@@ -2407,7 +2407,7 @@ export function createDrawingFunctions(
                         return 0;
                     }
                     current = through[at];
-                    if ((types[at] & PT_CLOSEFIGURE) !== 0)
+                    if ((guest.u8(types + at) & PT_CLOSEFIGURE) !== 0)
                     {
                         if (path)
                         {
@@ -2784,11 +2784,22 @@ export function createDrawingFunctions(
                     refuse(ERROR_INVALID_PARAMETER);
                     return 0xffffffff;
                 }
-                guest.set32s(wholeAddress(points), path.points.flatMap(point=>{
-                    const logical = toLogical(dc, point);
-                    return [logical.x, logical.y];
-                }));
-                guest.setBytes(wholeAddress(kinds), Uint8Array.from(path.types));
+                const scratch = { x: 0, y: 0 };
+                writeRecords(guest, wholeAddress(points), path.points.length * 8, (bytes, offset)=>{
+                    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+                    for (let at = 0; at < bytes.length; at += 8)
+                    {
+                        const logical = toLogical(dc, path.points[(offset + at) / 8], scratch);
+                        view.setInt32(at, logical.x, true);
+                        view.setInt32(at + 4, logical.y, true);
+                    }
+                }, 8);
+                writeRecords(guest, wholeAddress(kinds), path.types.length, (bytes, offset)=>{
+                    for (let i = 0; i < bytes.length; i++)
+                    {
+                        bytes[i] = path.types[offset + i];
+                    }
+                });
                 return path.points.length;
             },
         },
@@ -3178,17 +3189,27 @@ export function createDrawingFunctions(
                 {
                     // Indices into the DC's palette instead of colours, and
                     // the identity is the table that matches.
-                    colors.forEach((_, index)=>
-                        guest.set16(info + header.size + index * 2, index));
+                    for (let index = 0; index < colors.length; index++)
+                    {
+                        guest.set16(info + header.size + index * 2, index);
+                    }
                 }
-                else if (core)
+                else if (core && colors.length > 0)
                 {
-                    guest.setBytes(info + header.size, Uint8Array.from(colors.flatMap(color=>
-                        [color & 0xff, (color >>> 8) & 0xff, (color >>> 16) & 0xff])));
+                    writeRecords(guest, info + header.size, colors.length * 3,
+                        (/** @type {Uint8Array} */ chunk, /** @type {number} */ offset)=>{
+                            for (let at = 0; at < chunk.length; at += 3)
+                            {
+                                const color = colors[(offset + at) / 3];
+                                chunk[at] = color;
+                                chunk[at + 1] = color >>> 8;
+                                chunk[at + 2] = color >>> 16;
+                            }
+                        }, 3);
                 }
                 else if (colors.length > 0)
                 {
-                    guest.set32s(info + header.size, [...colors]);
+                    guest.set32s(info + header.size, colors);
                 }
                 if (describing)
                 {
@@ -3205,30 +3226,93 @@ export function createDrawingFunctions(
                     return 1;
                 }
                 const wanted = Math.min(lines >>> 0, height - (start >>> 0));
-                const buffer = new Uint8Array(dibStride(header.width, header.bitCount) * wanted);
-                /** @param {number} source @returns {number | null} */
-                const read = source=>{
-                    const interfaces = bound(source, false);
-                    return interfaces
-                        ? interfaces.getDIBits(source >>> 0, {
-                            header,
-                            bits: buffer,
-                            masks,
-                            colors,
-                            startScan: header.height < 0
-                                ? height - (start >>> 0) - wanted
-                                : start >>> 0,
-                            scanLines: wanted,
-                        })
-                        : null;
-                };
-                const written = dc.bitmap === (bitmap >>> 0) ? read(handle) : lend(bitmap, read);
-                if (written === null)
+                const stride = dibStride(header.width, header.bitCount);
+                if (stride === 0)
                 {
                     return 0;
                 }
-                guest.setBytes(wholeAddress(bits), buffer);
-                return written;
+                const destination = wholeAddress(bits);
+                const length = stride * wanted;
+                const first = header.height < 0 ? height - (start >>> 0) - wanted : start >>> 0;
+                // Do not overwrite a later source row when converting in place.
+                // Borrowed pixels can also have another mapping of the same pages.
+                const pitch = shape.pitch ?? dibStride(shape.width, shape.bitCount);
+                const overlaps = shape.bits && destination < shape.bits + pitch * shape.height
+                    && shape.bits < destination + length;
+                const reversed = shape.topDown !== (header.height < 0);
+                const sameRows = overlaps && !shape.borrowed && pitch === stride
+                    && height === shape.height && shape.topDown !== undefined
+                    && destination === shape.bits
+                        + (reversed ? height - first - wanted : first) * pitch;
+                /** @param {number} source @returns {number} */
+                const read = source=>{
+                    const interfaces = bound(source, false);
+                    if (!interfaces)
+                    {
+                        return 0;
+                    }
+                    let written = 0;
+                    /** @param {Uint8Array} chunk @param {number} offset */
+                    const encode = (chunk, offset)=>{
+                        // Clear unused columns, padding and rows outside the bitmap.
+                        chunk.fill(0);
+                        written += interfaces.getDIBits(source >>> 0, {
+                            header, bits: chunk, masks, colors,
+                            startScan: first + offset / stride,
+                            scanLines: chunk.length / stride,
+                        });
+                    };
+                    if (sameRows && reversed && wanted > 1 && length > 65536)
+                    {
+                        // Read both ends before replacing either. No subsequent
+                        // band depends on these rows, even for an odd height.
+                        const rows = Math.min(wanted >> 1, Math.max(1, Math.floor(32768 / stride)));
+                        const band = new ByteRange(guest.run);
+                        try
+                        {
+                            band.reserve(2 * rows * stride);
+                            const pair = band.bytes;
+                            let low = 0;
+                            let high = length;
+                            while (high - low > stride)
+                            {
+                                const remaining = Math.floor((high - low) / (2 * stride));
+                                const size = Math.min(rows, remaining) * stride;
+                                high -= size;
+                                const front = pair.subarray(0, size);
+                                const back = pair.subarray(size, size * 2);
+                                encode(front, low);
+                                encode(back, high);
+                                guest.setBytes(destination + low, front);
+                                guest.setBytes(destination + high, back);
+                                low += size;
+                            }
+                            if (low < high)
+                            {
+                                const middle = pair.subarray(0, stride);
+                                encode(middle, low);
+                                guest.setBytes(destination + low, middle);
+                            }
+                        }
+                        finally
+                        {
+                            band.dispose();
+                        }
+                    }
+                    else if (shape.bits || shape.borrowed)
+                    {
+                        // Batch reads from guest surfaces into complete rows.
+                        // Borrowed sections may alias at disjoint addresses.
+                        const all = shape.borrowed || (overlaps && (!sameRows || reversed));
+                        stageRecords(guest, destination, length, encode, all ? length : stride);
+                    }
+                    else
+                    {
+                        writeRecords(guest, destination, length, encode, stride);
+                    }
+                    return written;
+                };
+                return dc.bitmap === (bitmap >>> 0) ? read(handle) : lend(bitmap, read);
             },
         },
 
@@ -3451,10 +3535,8 @@ export function createDrawingFunctions(
                 {
                     return regionHolding(rects);
                 }
-                const bytes = guest.view(wholeAddress(xform), 24);
-                const view = new DataView(bytes.buffer, bytes.byteOffset, 24);
-                const [m11, m12, m21, m22, dx, dy] = Array.from({ length: 6 }, (_, index)=>
-                    view.getFloat32(index * 4, true));
+                const [m11, m12, m21, m22, dx, dy] = guest.f32s(wholeAddress(xform), 6,
+                    /** @type {number[]} */ (new Array(6)));
                 /** @param {number} x @param {number} y */
                 const map = (x, y)=>({ x: Math.round(m11 * x + m21 * y + dx),
                     y: Math.round(m12 * x + m22 * y + dy) });
@@ -4113,20 +4195,18 @@ export function createDrawingFunctions(
                 }
                 const first = start >>> 0;
                 const total = Math.min(count >>> 0, Math.max(0, 256 - first));
-                const bytes = new Uint8Array(total * 4);
-                for (let at = 0; at < total; at++)
-                {
-                    const index = first + at;
-                    const fixed = index < 10 ? index : index >= 246 ? index - 236 : -1;
-                    const pixel = fixed < 0 ? 0 : DEFAULT_PALETTE_COLORS[fixed];
-                    bytes[at * 4] = (pixel >>> 16) & 0xff;
-                    bytes[at * 4 + 1] = (pixel >>> 8) & 0xff;
-                    bytes[at * 4 + 2] = pixel & 0xff;
-                }
-                if (total > 0)
-                {
-                    guest.setBytes(wholeAddress(out), bytes);
-                }
+                writeRecords(guest, wholeAddress(out), total * PALETTEENTRY_SIZE, (bytes, offset)=>{
+                    for (let at = 0; at < bytes.length; at += PALETTEENTRY_SIZE)
+                    {
+                        const index = first + (offset + at) / PALETTEENTRY_SIZE;
+                        const fixed = index < 10 ? index : index >= 246 ? index - 236 : -1;
+                        const pixel = fixed < 0 ? 0 : DEFAULT_PALETTE_COLORS[fixed];
+                        bytes[at] = pixel >>> 16;
+                        bytes[at + 1] = pixel >>> 8;
+                        bytes[at + 2] = pixel;
+                        bytes[at + 3] = 0;
+                    }
+                }, PALETTEENTRY_SIZE);
                 return 0;
             },
         },
@@ -4534,18 +4614,19 @@ export function createDrawingFunctions(
                     return 0;
                 }
                 const shown = services.setGammaRamp ? services.gammaRamp?.() : keptGammaRamp;
-                const bytes = new Uint8Array(GAMMA_RAMP_BYTES);
-                const view = new DataView(bytes.buffer);
-                for (let channel = 0; channel < 3; channel++)
-                {
-                    const entries = shown ? [shown.red, shown.green, shown.blue][channel] : null;
-                    for (let index = 0; index < GAMMA_CHANNEL_ENTRIES; index++)
+                writeRecords(guest, wholeAddress(ramp), GAMMA_RAMP_BYTES, bytes=>{
+                    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+                    for (let channel = 0; channel < 3; channel++)
                     {
-                        const at = (channel * GAMMA_CHANNEL_ENTRIES + index) * 2;
-                        view.setUint16(at, entries ? entries[index] : index * 257, true);
+                        const entries = channel === 0 ? shown?.red
+                            : channel === 1 ? shown?.green : shown?.blue;
+                        for (let index = 0; index < GAMMA_CHANNEL_ENTRIES; index++)
+                        {
+                            const at = (channel * GAMMA_CHANNEL_ENTRIES + index) * 2;
+                            view.setUint16(at, entries ? entries[index] : index * 257, true);
+                        }
                     }
-                }
-                guest.setBytes(wholeAddress(ramp), bytes);
+                }, GAMMA_RAMP_BYTES);
                 return 1;
             },
         },
@@ -4563,7 +4644,7 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                const read = readGammaRamp(guest.view(wholeAddress(ramp), GAMMA_RAMP_BYTES));
+                const read = readGammaRamp(guest, wholeAddress(ramp));
                 if (!read)
                 {
                     return 0;
@@ -4614,7 +4695,7 @@ export function createDrawingFunctions(
                     return 0;
                 }
                 return services.pixelFormat.choose(
-                    guest.view(wholeAddress(descriptor), services.pixelFormat.size())) | 0;
+                    guestFields(guest, wholeAddress(descriptor), services.pixelFormat.size())) | 0;
             },
         },
 
@@ -4762,28 +4843,13 @@ export function createDrawingFunctions(
             return 0;
         }
         const length = count >>> 0;
-        const bytes = (string >>> 0) === 0 || length === 0
-            ? new Uint8Array(0)
-            : guest.view(wholeAddress(string), wide ? length * 2 : length);
-        let text = '';
-        if (!wide)
-        {
-            text = decodeAnsi(bytes.subarray(0, length));
-        }
-        else
-        {
-            for (let at = 0; at < length && at * 2 + 1 < bytes.length; at++)
-            {
-                text += String.fromCharCode(bytes[at * 2] | bytes[at * 2 + 1] << 8);
-            }
-        }
+        const text = (string >>> 0) === 0 || length === 0 ? ''
+            : guest.text(wholeAddress(string), wide, wide ? length * 2 : length, true);
         // Advances the program gave are its own; without them the DC's
         // character spacing and justification decide.
         const advances = (dx >>> 0) === 0 || length === 0
             ? spacedAdvances(dcOf(handle), text) ?? undefined
-            : [...Array(length).keys()].map(index=>{
-                return guest.i32(wholeAddress(dx) + index * 4);
-            });
+            : Array.from({ length }, (_, index)=>guest.i32(wholeAddress(dx) + index * 4));
         return interfaces.extTextOutA(handle >>> 0, x | 0, y | 0, options >>> 0,
             (rect >>> 0) === 0 ? null : readRect(guest, rect), text, advances) ? 1 : 0;
     };

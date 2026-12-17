@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 /**
  * DirectWrite's text analyzer and glyph run analysis.
  *
@@ -15,20 +16,22 @@
  *
  * A glyph run analysis is a run's coverage: its bounds from the glyphs'
  * boxes, its texture drawn from the font engine's glyphs (the browser's, as
- * GDI's text is), sampled through the run's transform. A face a program
- * loaded from a file has no rasteriser here, so its texture is empty and
- * that is said.
+ * GDI's text is), sampled through the run's transform. TrueType faces
+ * loaded from files use their own outlines.
  */
 
 import { createComObject } from '../ole32/objects.js';
 import { outlinesOf, rasterize } from './outline.js';
 import {
-    JUSTIFY, SCRIPT, bidiLevels, codePoints, itemize, justification, lineBreakpoints, mirrored,
+    SCRIPT, bidiLevels, breakpointWriter, itemize, justificationOf, mirrored,
 } from './text.js';
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+import { verifyGuestRange } from '../../../system/port.js';
 import { struct } from '../../../system/layout.js';
 import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
+const E_OUTOFMEMORY = 0x8007000e | 0;
 const E_INVALIDARG = 0x80070057 | 0;
 const E_NOT_SUFFICIENT_BUFFER = 0x8007007a | 0;
 const DWRITE_E_UNSUPPORTEDOPERATION = 0x88985009 | 0;
@@ -61,7 +64,6 @@ const isZeroWidth = code=>code === 0x200b || code === 0x200c || code === 0x200d
  * @typedef {Object} AnalysisHost
  * @property {import('./host.js').DwriteHost} host
  * @property {(thread: any, object: number, slot: number, rest: number[]) => Promise<number>} method
- * @property {(at: number, count: number) => number[]} u16sAt
  * @property {(bytes: number) => number} scratch
  * @property {(api: string, detail: string, kind?: 'loss') => void} say
  * @property {(bits: number) => number} floatOf
@@ -90,9 +92,23 @@ const coverGlyph = (image, run)=>{
         return true;
     }
     const { out, rect, width, height, origin, matrix, ppd, det, fit, ascent, x, y } = run;
-    for (let row = 0; row < height; row++)
+    // Project the glyph's four edges once. The inverse sample below still
+    // decides coverage, including fractional and mirrored transforms.
+    const left = x + fit * image.left;
+    const top = y + fit * (image.top - ascent);
+    const x0 = left * matrix[0] + top * matrix[2] + matrix[4] * ppd + origin.x - rect.left;
+    const y0 = left * matrix[1] + top * matrix[3] + matrix[5] * ppd + origin.y - rect.top;
+    const dx = fit * image.width * matrix[0];
+    const dy = fit * image.width * matrix[1];
+    const sx = fit * image.height * matrix[2];
+    const sy = fit * image.height * matrix[3];
+    const first = Math.max(0, Math.floor(x0 + Math.min(0, dx) + Math.min(0, sx)));
+    const last = Math.min(width, Math.ceil(x0 + Math.max(0, dx) + Math.max(0, sx)));
+    const start = Math.max(0, Math.floor(y0 + Math.min(0, dy) + Math.min(0, sy)));
+    const end = Math.min(height, Math.ceil(y0 + Math.max(0, dy) + Math.max(0, sy)));
+    for (let row = start; row < end; row++)
     {
-        for (let column = 0; column < width; column++)
+        for (let column = first; column < last; column++)
         {
             const tx = rect.left + column + 0.5 - origin.x - matrix[4] * ppd;
             const ty = rect.top + row + 0.5 - origin.y - matrix[5] * ppd;
@@ -114,12 +130,12 @@ const coverGlyph = (image, run)=>{
  * @param {AnalysisHost} a
  */
 export function createAnalysis(a){
-    const { host, method, u16sAt, scratch, say, floatOf, bitsOf, faceAt } = a;
+    const { host, method, scratch, say, floatOf, bitsOf, faceAt } = a;
     const { guest } = host;
     const pointer = guest.pointerSize;
 
     /** UTF-16 text in guest memory. @param {number} at @param {number} length */
-    const textAt = (at, length)=>String.fromCharCode(...u16sAt(at, length));
+    const textAt = (at, length)=>guest.text(at, true, length * 2, true);
 
     /**
      * The source's text from `position` for `length` units, as far as the
@@ -129,6 +145,10 @@ export function createAnalysis(a){
      */
     const sourceText = async(thread, source, position, length)=>{
         const cell = scratch(2 * pointer);
+        if (!cell)
+        {
+            return null;
+        }
         let text = '';
         try
         {
@@ -166,7 +186,15 @@ export function createAnalysis(a){
                     }
                     const thread = host.currentThread();
                     const text = await sourceText(thread, source, position >>> 0, length >>> 0);
-                    const cell = scratch(8);
+                    if (text === null)
+                    {
+                        return E_OUTOFMEMORY;
+                    }
+                    const cell = host.heap.allocate(8);
+                    if (!cell)
+                    {
+                        return E_OUTOFMEMORY;
+                    }
                     try
                     {
                         for (const run of itemize(text))
@@ -196,6 +224,10 @@ export function createAnalysis(a){
                     }
                     const thread = host.currentThread();
                     const text = await sourceText(thread, source, position >>> 0, length >>> 0);
+                    if (text === null)
+                    {
+                        return E_OUTOFMEMORY;
+                    }
                     // IDWriteTextAnalysisSource::GetParagraphReadingDirection().
                     const base = (await method(thread, source, 5, [])) === 1 ? 1 : 0;
                     const { explicit, resolved } = bidiLevels(text, base);
@@ -229,6 +261,10 @@ export function createAnalysis(a){
                 }
                 const thread = host.currentThread();
                 const cell = scratch(2 * pointer);
+                if (!cell)
+                {
+                    return E_OUTOFMEMORY;
+                }
                 try
                 {
                     for (let at = 0; at < (length >>> 0);)
@@ -269,18 +305,25 @@ export function createAnalysis(a){
                     }
                     const thread = host.currentThread();
                     const text = await sourceText(thread, source, position >>> 0, length >>> 0);
+                    if (text === null)
+                    {
+                        return E_OUTOFMEMORY;
+                    }
                     if (!text.length)
                     {
                         return S_OK;
                     }
-                    const breaks = lineBreakpoints(text);
-                    const at = scratch(breaks.length);
+                    const at = host.heap.allocate(text.length);
+                    if (!at)
+                    {
+                        return E_OUTOFMEMORY;
+                    }
                     try
                     {
-                        guest.setBytes(at, breaks);
+                        writeRecords(guest, at, text.length, breakpointWriter(text));
                         // IDWriteTextAnalysisSink::SetLineBreakpoints(position, length,
                         // breakpoints).
-                        const hr = await method(thread, sink, 4, [position >>> 0, breaks.length,
+                        const hr = await method(thread, sink, 4, [position >>> 0, text.length,
                             at]);
                         return hr === 0 ? S_OK : hr | 0;
                     }
@@ -356,35 +399,59 @@ export function createAnalysis(a){
         }
         noFeatures(featureRanges);
         const text = textAt(textAt_, n);
-        const points = codePoints(text);
-        guest.set32s(countOut, [points.length]);
-        if (points.length > (maxGlyphs >>> 0))
+        // The text stays valid even when one of the outputs aliases its units.
+        let count = 0;
+        for (let at = 0; at < n; count++)
+        {
+            at += (text.codePointAt(at) ?? 0) > 0xffff ? 2 : 1;
+        }
+        guest.set32(countOut, count);
+        if (count > (maxGlyphs >>> 0))
         {
             return E_NOT_SUFFICIENT_BUFFER;
         }
-        const clusters = new Uint8Array(n * 2);
-        const glyphs = new Uint8Array(points.length * 2);
-        const properties = new Uint8Array(points.length * 2);
-        const classes = justification(points.map(point=>point.code),
-            (guest.u32(analysisAt) & 0xffff) === SCRIPT.Arab);
-        points.forEach(({ code, at, units }, i)=>{
-            const shown = isRtl !== 0 ? mirrored(code) : code;
-            const glyph = face.cmap.lookup(shown) || face.cmap.lookup(code);
-            glyphs[i * 2] = glyph & 0xff;
-            glyphs[i * 2 + 1] = glyph >> 8;
-            for (let k = 0; k < units; k++)
+        const arabic = (guest.u32(analysisAt) & 0xffff) === SCRIPT.Arab;
+        let next = 0;
+        let cluster = -1;
+        writeRecords(guest, clusterMap, n * 2, (clusters, offset)=>{
+            for (let i = 0; i < clusters.length; i += 2)
             {
-                clusters[(at + k) * 2] = i & 0xff;
-                clusters[(at + k) * 2 + 1] = i >> 8;
+                if ((offset + i) / 2 === next)
+                {
+                    next += (text.codePointAt(next) ?? 0) > 0xffff ? 2 : 1;
+                    cluster++;
+                }
+                clusters[i] = cluster & 0xff;
+                clusters[i + 1] = cluster >> 8;
             }
-            // justification 4 bits, then isClusterStart, isDiacritic, isZeroWidthSpace.
-            properties[i * 2] = (classes[i] ?? JUSTIFY.NONE) | 0x10
-                | (isZeroWidth(code) ? 0x40 : 0);
-        });
-        guest.setBytes(clusterMap, clusters);
-        guest.setBytes(textProperties, new Uint8Array(n * 2));
-        guest.setBytes(glyphsOut, glyphs);
-        guest.setBytes(glyphProperties, properties);
+        }, 2);
+        guest.fill(textProperties, 0, n * 2);
+        let unit = 0;
+        writeRecords(guest, glyphsOut, count * 2, glyphs=>{
+            for (let i = 0; i < glyphs.length; i += 2)
+            {
+                const code = text.codePointAt(unit) ?? 0;
+                unit += code > 0xffff ? 2 : 1;
+                const shown = isRtl !== 0 ? mirrored(code) : code;
+                const glyph = face.cmap.lookup(shown) || face.cmap.lookup(code);
+                glyphs[i] = glyph & 0xff;
+                glyphs[i + 1] = glyph >> 8;
+            }
+        }, 2);
+        unit = 0;
+        let previous = 0;
+        writeRecords(guest, glyphProperties, count * 2, properties=>{
+            for (let i = 0; i < properties.length; i += 2)
+            {
+                const code = text.codePointAt(unit) ?? 0;
+                unit += code > 0xffff ? 2 : 1;
+                const kind = justificationOf(code, previous, text.codePointAt(unit) ?? 0, arabic);
+                // Justification, isClusterStart and isZeroWidthSpace.
+                properties[i] = kind | 0x10 | (isZeroWidth(code) ? 0x40 : 0);
+                properties[i + 1] = 0;
+                previous = code;
+            }
+        }, 2);
         return S_OK;
     };
 
@@ -408,23 +475,78 @@ export function createAnalysis(a){
             return E_INVALIDARG;
         }
         noFeatures(featureRanges);
-        const glyphs = u16sAt(glyphsAt, n);
-        const properties = u16sAt(propertiesAt, n);
+        if (!n)
+        {
+            return S_OK;
+        }
+        const indices = wholeAddress(glyphsAt);
+        const properties = wholeAddress(propertiesAt);
+        const target = wholeAddress(advancesOut);
         const units = face.metrics.designUnitsPerEm;
-        const advances = new Uint8Array(n * 4);
-        const view = new DataView(advances.buffer);
-        glyphs.forEach((glyph, i)=>{
-            let advance = 0;
-            if (!(properties[i] & 0x40))
+        const overlaps = (/** @type {number} */ at)=>at < target + 4 * n && target < at + 2 * n;
+        const primary = overlaps(indices) ? indices : properties;
+        verifyGuestRange(guest, indices, 2 * n);
+        verifyGuestRange(guest, properties, 2 * n);
+        verifyGuestRange(guest, target, 4 * n, 'write');
+        verifyGuestRange(guest, offsetsOut, 8 * n, 'write');
+        // If both inputs overlap the expansion, one ordering
+        // cannot protect both. Keep just the one property bit per glyph.
+        let flags;
+        try
+        {
+            if (primary !== properties && overlaps(properties))
             {
-                const design = a.designMetrics(face, glyph).advanceWidth;
-                advance = ppem === null ? design * emSize / units
-                    : Math.round(design * ppem / units) * emSize / ppem;
+                flags = new ByteRange(guest.run);
+                flags.reserve(Math.ceil(n / 8));
+                flags.bytes.fill(0);
+                for (let i = 0; i < n; i++)
+                {
+                    if (guest.u8(properties + i * 2) & 0x40)
+                    {
+                        flags.bytes[i >>> 3] |= 1 << (i & 7);
+                    }
+                }
             }
-            view.setUint32(i * 4, bitsOf(advance), true);
-        });
-        guest.setBytes(advancesOut, advances);
-        guest.setBytes(offsetsOut, new Uint8Array(n * 8));
+            const mask = flags?.bytes;
+            /** @param {number} i */
+            const write = i=>{
+                const zero = mask ? mask[i >>> 3] & (1 << (i & 7))
+                    : guest.u8(properties + i * 2) & 0x40;
+                let advance = 0;
+                if (!zero)
+                {
+                    const glyph = guest.u16(indices + i * 2);
+                    const design = a.designMetrics(face, glyph).advanceWidth;
+                    advance = ppem === null ? design * emSize / units
+                        : Math.round(design * ppem / units) * emSize / ppem;
+                }
+                guest.setF32(target + i * 4, advance);
+            };
+            // Expanded records ending before the next unread input go
+            // forward. Above the crossing, consume the input backwards.
+            const split = overlaps(primary)
+                ? Math.min(n, Math.max(0, Math.floor((primary - target) / 2))) : n;
+            for (let i = 0; i < split; i++)
+            {
+                write(i);
+            }
+            for (let i = n - 1; i >= split; i--)
+            {
+                write(i);
+            }
+        }
+        catch (e){
+            if (roomDenied(e))
+            {
+                return E_OUTOFMEMORY;
+            }
+            throw e;
+        }
+        finally
+        {
+            flags?.dispose();
+        }
+        guest.fill(offsetsOut, 0, n * 8);
         return S_OK;
     };
 
@@ -433,9 +555,10 @@ export function createAnalysis(a){
      *
      * @param {number[]} args  run*, FLOAT pixelsPerDip, DWRITE_MATRIX const*,
      *     DWRITE_RENDERING_MODE, DWRITE_MEASURING_MODE, FLOAT originX, FLOAT originY
+     * @param {number[]} [target]  the bitmap target replaces its matrix on every change
      * @returns {import('../ole32/objects.js').ComObject | number}
      */
-    const glyphRun = args=>{
+    const glyphRun = (args, target)=>{
         const [runAt, ppdBits, transformAt, mode, measuring, xBits, yBits] = args;
         const ppd = floatOf(ppdBits);
         if ((runAt >>> 0) === 0 || !(ppd > 0) || (mode >>> 0) === RENDERING.DEFAULT
@@ -453,19 +576,22 @@ export function createAnalysis(a){
         }
         const emSize = guest.f32(runAt + R.fontEmSize);
         const count = guest.u32(runAt + R.glyphCount);
-        const glyphs = u16sAt(guest.ptr(runAt + R.glyphIndices), count);
+        const indicesAt = guest.ptr(runAt + R.glyphIndices);
+        verifyGuestRange(guest, indicesAt, count * 2);
         const advancesAt = guest.ptr(runAt + R.glyphAdvances);
         const offsetsAt = guest.ptr(runAt + R.glyphOffsets);
         const rtl = (guest.u32(runAt + R.bidiLevel) & 1) === 1;
-        const matrix = (transformAt >>> 0) === 0 ? [1, 0, 0, 1, 0, 0]
-            : Array.from({ length: 6 }, (_, i)=>guest.f32(transformAt + i * 4));
+        const matrix = target ?? ((transformAt >>> 0) === 0 ? [1, 0, 0, 1, 0, 0]
+            : Array.from({ length: 6 }, (_, i)=>guest.f32(transformAt + i * 4)));
         const units = face.metrics.designUnitsPerEm;
         const scale = emSize * ppd / units;
         // Each glyph's pen position along the baseline, in pixels before the transform.
         /** @type {{ glyph: number, x: number, y: number }[]} */
         const placed = [];
         let pen = 0;
-        glyphs.forEach((glyph, i)=>{
+        for (let i = 0; i < count; i++)
+        {
+            const glyph = guest.u16(indicesAt + i * 2);
             const advance = (advancesAt !== 0 ? guest.f32(advancesAt + i * 4) * ppd
                 : a.designMetrics(face, glyph).advanceWidth * scale);
             const dx = offsetsAt !== 0 ? guest.f32(offsetsAt + i * 8) * ppd : 0;
@@ -479,7 +605,13 @@ export function createAnalysis(a){
             {
                 pen += advance;
             }
-        });
+        }
+        // Coverage is the maximum of the glyphs. Once positions are final we
+        // can draw equal file glyphs together and reuse one raster block.
+        if (!face.system)
+        {
+            placed.sort((p, q)=>p.glyph - q.glyph);
+        }
         const origin = { x: floatOf(xBits), y: floatOf(yBits) };
         /** A point of the run in the texture's pixels. @param {number} x @param {number} y */
         const toTexture = (x, y)=>({
@@ -527,51 +659,54 @@ export function createAnalysis(a){
         : face.glyphs.box(glyph));
 
     /**
-     * A face loaded from a file draws its own outlines: each glyph drawn once
-     * a size, kept with the face for as long as it stands.
-     *
-     * @type {WeakMap<object, { outline: (glyph: number) => any[],
-     *     drawn: Map<string, ReturnType<typeof rasterize>> }>}
+     * Coverage overlaps glyphs by maximum alpha. Keep one byte per covered
+     * pixel until the synchronous DIB or texture writer has consumed it.
+     * @param {import('../ole32/objects.js').ComObject} analysis
+     * @param {{ left: number, top: number, right: number, bottom: number }} rect
+     * @param {(bytes: Uint8Array) => void} read
      */
-    const drawnFaces = new WeakMap();
-    /**
-     * A glyph of a face from a file at `pixels` to the em, as `rasterize` draws it.
-     *
-     * @param {import('./fonts.js').Face} face @param {number} glyph @param {number} pixels
-     */
-    const fileGlyph = (face, glyph, pixels)=>{
-        let held = drawnFaces.get(face);
-        if (!held)
+    const withCoverage = (analysis, rect, read)=>{
+        const work = new ByteRange(guest.run);
+        try
         {
-            held = { outline: outlinesOf(face.tables), drawn: new Map() };
-            drawnFaces.set(face, held);
+            const size = (rect.right - rect.left) * (rect.bottom - rect.top);
+            if (!Number.isSafeInteger(size) || size > 0xffffffff)
+            {
+                return E_OUTOFMEMORY;
+            }
+            work.reserve(size);
+            work.bytes.fill(0);
+            coverage(analysis.state, rect, work.bytes);
+            if (analysis.state.mode === RENDERING.ALIASED)
+            {
+                for (let at = 0; at < size; at++)
+                {
+                    work.bytes[at] = work.bytes[at] >= 128 ? 255 : 0;
+                }
+            }
+            read(work.bytes);
+            return S_OK;
         }
-        const key = `${glyph}@${pixels}`;
-        let image = held.drawn.get(key);
-        if (!image)
+        catch (e){
+            if (roomDenied(e))
+            {
+                return E_OUTOFMEMORY;
+            }
+            throw e;
+        }
+        finally
         {
-            image = rasterize(held.outline(glyph),
-                pixels / Math.max(1, face.metrics.designUnitsPerEm));
-            held.drawn.set(key, image);
+            work.dispose();
         }
-        return image;
     };
 
     /**
-     * The run's coverage over a rectangle, a byte a pixel: each pixel's centre
-     * taken back through the transform into the run and read from the glyph
-     * the engine drew there.
-     *
      * @param {any} state @param {{ left: number, top: number, right: number, bottom: number }} rect
+     * @param {Uint8Array} out
      */
-    const coverage = (state, rect)=>{
+    const coverage = (state, rect, out)=>{
         const width = rect.right - rect.left;
         const height = rect.bottom - rect.top;
-        const out = new Uint8Array(Math.max(0, width) * Math.max(0, height));
-        if (out.length === 0)
-        {
-            return out;
-        }
         const { face, matrix, ppd, origin, placed } = state;
         const system = face.system;
         if (!system)
@@ -588,7 +723,7 @@ export function createAnalysis(a){
         {
             say('IDWriteGlyphRunAnalysis::CreateAlphaTexture', 'no font engine to draw the'
                 + ' glyphs with', 'loss');
-            return out;
+            return;
         }
         // Each glyph read where the engine keeps it, its coverage the most of
         // any glyph over a pixel: a pixel's value is the same whichever glyph
@@ -601,14 +736,6 @@ export function createAnalysis(a){
             run.y = y;
             host.measure.glyph(glyph, request, coverGlyph, run);
         }
-        if (state.mode === RENDERING.ALIASED)
-        {
-            for (let at = 0; at < out.length; at++)
-            {
-                out[at] = out[at] >= 128 ? 255 : 0;
-            }
-        }
-        return out;
     };
 
     /**
@@ -626,34 +753,36 @@ export function createAnalysis(a){
         {
             say('IDWriteGlyphRunAnalysis::CreateAlphaTexture', 'a face of PostScript (CFF)'
                 + ' outlines loaded from a file is not drawn', 'loss');
-            return out;
+            return;
         }
         const pixels = state.emSize * ppd;
-        const drawn = placed.map((/** @type {{ glyph: number, x: number, y: number }} */
-            { glyph, x, y })=>({ x, y, image: fileGlyph(face, glyph, pixels) }));
-        for (let row = 0; row < rect.bottom - rect.top; row++)
+        const outline = outlinesOf(face.tables);
+        const scale = pixels / Math.max(1, face.metrics.designUnitsPerEm);
+        const run = { out, rect, width, height: rect.bottom - rect.top, origin, matrix, ppd,
+            det, fit: 1, ascent: 0, x: 0, y: 0 };
+        const work = new ByteRange(guest.run);
+        try
         {
-            for (let column = 0; column < width; column++)
+            let previous = -1;
+            let image;
+            for (const { glyph, x, y } of placed)
             {
-                const tx = rect.left + column + 0.5 - origin.x - matrix[4] * ppd;
-                const ty = rect.top + row + 0.5 - origin.y - matrix[5] * ppd;
-                const rx = (tx * matrix[3] - ty * matrix[2]) / det;
-                const ry = (ty * matrix[0] - tx * matrix[1]) / det;
-                let value = 0;
-                for (const { x, y, image } of drawn)
+                if (!image || glyph !== previous)
                 {
-                    const gx = Math.floor(rx - x - image.left);
-                    const gy = Math.floor(ry - y - image.top);
-                    if (gx >= 0 && gy >= 0 && gx < image.width && gy < image.height)
-                    {
-                        value = Math.max(value, image.coverage[gy * image.width + gx]);
-                    }
+                    const drawn = rasterize(outline(glyph), scale, work);
+                    image = { left: drawn.left, top: drawn.top, width: drawn.width,
+                        height: drawn.height, bytes: drawn.coverage, offset: 0, advance: 0 };
+                    previous = glyph;
                 }
-                out[row * width + column] = state.mode === RENDERING.ALIASED
-                    ? (value >= 128 ? 255 : 0) : value;
+                run.x = x;
+                run.y = y;
+                coverGlyph(image, run);
             }
         }
-        return out;
+        finally
+        {
+            work.dispose();
+        }
     };
 
     /** RECT. @param {number} at */
@@ -702,24 +831,54 @@ export function createAnalysis(a){
                 const b = o.state.bounds;
                 const inside = { left: Math.max(rect.left, b.left), top: Math.max(rect.top, b.top),
                     right: Math.min(rect.right, b.right), bottom: Math.min(rect.bottom, b.bottom) };
-                const out = new Uint8Array(width * height * bytesPerPixel);
-                if (inside.right > inside.left && inside.bottom > inside.top)
+                const length = width * height * bytesPerPixel;
+                if (!length)
                 {
-                    const drawn = coverage(o.state, inside);
-                    const w = inside.right - inside.left;
-                    for (let row = 0; row < inside.bottom - inside.top; row++)
-                    {
-                        for (let column = 0; column < w; column++)
-                        {
-                            const value = drawn[row * w + column];
-                            const at = ((inside.top - rect.top + row) * width + inside.left
-                            - rect.left + column) * bytesPerPixel;
-                            out.fill(value, at, at + bytesPerPixel);
-                        }
-                    }
+                    return S_OK;
                 }
-                guest.setBytes(buffer, out);
-                return S_OK;
+                verifyGuestRange(guest, buffer, length, 'write');
+                if (inside.right <= inside.left || inside.bottom <= inside.top)
+                {
+                    guest.fill(buffer, 0, length);
+                    return S_OK;
+                }
+                return withCoverage(o, inside, drawn=>{
+                    const w = inside.right - inside.left;
+                    if (bytesPerPixel === 1 && drawn.length === length)
+                    {
+                        guest.setBytes(buffer, drawn);
+                        return;
+                    }
+                    // Expand ClearType only in the output block, including all
+                    // transparent margins requested outside the ink bounds.
+                    writeRecords(guest, buffer, length, (chunk, offset)=>{
+                        chunk.fill(0);
+                        const start = offset / bytesPerPixel;
+                        const end = start + chunk.length / bytesPerPixel;
+                        for (let first = start; first < end;)
+                        {
+                            const row = Math.floor(first / width);
+                            const next = Math.min(end, (row + 1) * width);
+                            const y = row + rect.top;
+                            if (y >= inside.top && y < inside.bottom)
+                            {
+                                const left = row * width + inside.left - rect.left;
+                                const last = Math.min(next, left + w);
+                                for (let i = Math.max(first, left); i < last; i++)
+                                {
+                                    const value = drawn[(y - inside.top) * w + i - left];
+                                    const at = (i - start) * bytesPerPixel;
+                                    chunk[at] = value;
+                                    if (bytesPerPixel === 3)
+                                    {
+                                        chunk[at + 1] = chunk[at + 2] = value;
+                                    }
+                                }
+                            }
+                            first = next;
+                        }
+                    }, bytesPerPixel);
+                });
             } },
         { sig: 'HRESULT GetAlphaBlendParams(IDWriteRenderingParams*, FLOAT *gamma, '
               + 'FLOAT *contrast, FLOAT *clearTypeLevel)',
@@ -749,12 +908,6 @@ export function createAnalysis(a){
     return {
         analyzer: ()=>analyzer,
         glyphRun,
-        /**
-         * A glyph run analysis' coverage over a rectangle, a byte a pixel.
-         *
-         * @param {import('../ole32/objects.js').ComObject} analysis
-         * @param {{ left: number, top: number, right: number, bottom: number }} rect
-         */
-        coverageOf: (analysis, rect)=>coverage(analysis.state, rect),
+        withCoverage,
     };
 }

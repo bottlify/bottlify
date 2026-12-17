@@ -124,3 +124,34 @@ test('a cube\'s flag is added to what the program asks; a format with no codec t
     assert.equal(desc(refused.made), E_FAIL);
     assert.match(refused.said.join('\n'), /no codec/);
 });
+
+test('unchanged volume slices share their file until a slice is independently converted', ()=>{
+    const file = dds10({ width: 4, height: 4, depth: 4, format: 61,
+        dimension: DIMENSION.TEXTURE3D, bytes: 64 });
+    const volume = readImage10(file);
+    const { made } = plan(volume, { mips: 1 });
+    assert.ok(!('hr' in made));
+    const top = made.subresources[0].data;
+    assert.equal(top.buffer, file.buffer);
+    assert.deepEqual(top, file.subarray(148));
+    assert.ok(volume.volume);
+    volume.volume[0][1].data = new Uint8Array(16).fill(83);
+    const separate = plan(volume, { mips: 1 }).made;
+    assert.ok(!('hr' in separate));
+    const changed = separate.subresources[0].data;
+    assert.notEqual(changed.buffer, file.buffer);
+    assert.deepEqual(changed.subarray(16, 32), volume.volume[0][1].data);
+    assert.deepEqual(changed.subarray(32), top.subarray(32));
+});
+
+test('conversion applies the transfer function only when the two formats differ in gamma', ()=>{
+    for (const [from, to, power] of [[29, 28, 2.2], [28, 29, 1 / 2.2]])
+    {
+        const file = dds10({ width: 1, height: 1, format: from, bytes: 4 });
+        file.set([128, 128, 128, 255], 148);
+        const { made } = plan(readImage10(file), { format: to });
+        assert.ok(!('hr' in made));
+        const grey = Math.round(255 * (128 / 255) ** power);
+        assert.deepEqual([...made.subresources[0].data], [grey, grey, grey, 255]);
+    }
+});

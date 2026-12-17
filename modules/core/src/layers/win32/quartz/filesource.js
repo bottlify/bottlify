@@ -19,7 +19,7 @@
 
 import { describe } from './describe.js';
 import {
-    GUID_NULL, MEDIATYPE_STREAM, mediaType,
+    GUID_NULL, MEDIATYPE_STREAM, mediaType, waitForFilter, wakeFilter,
 } from './filter.js';
 import { CLSID_ASYNC_READER } from './interfaces.js';
 import { utf16z } from '../common/utf16.js';
@@ -33,6 +33,7 @@ const E_INVALIDARG = 0x80070057 | 0;
 const HRESULT_FILE_NOT_FOUND = 0x80070002 | 0;
 const VFW_E_WRONG_STATE = 0x80040227 | 0;
 const VFW_E_TIMEOUT = 0x8004022e | 0;
+const VFW_E_BUFFER_OVERFLOW = 0x8004020d | 0;
 const VFW_E_BADALIGN = 0x8004020e | 0;
 
 export const IID_IFILE_SOURCE_FILTER = '{56A868A6-0AD4-11CE-B03A-0020AF0BA770}';
@@ -61,7 +62,7 @@ export const MEDIASUBTYPE = {
 };
 
 /** IMediaSample's slots this calls on a sample it is handed. */
-const SAMPLE = { GetPointer: 3, GetTime: 5, SetActualDataLength: 12 };
+const SAMPLE = { GetPointer: 3, GetSize: 4, GetTime: 5, SetActualDataLength: 12 };
 /** IMemAllocator's. */
 const ALLOCATOR = { SetProperties: 3 };
 
@@ -72,6 +73,8 @@ const UNITS = 10_000_000;
  * @typedef {Object} OpenFile
  * @property {number} size
  * @property {(offset: number, length: number) => Promise<Uint8Array>} read
+ * @property {(offset: number, length: number, put: (part: Uint8Array, at: number) => void)
+ *     => number | Promise<number>} [readInto]
  * @property {() => void} close
  */
 
@@ -157,32 +160,84 @@ export function createFileSource(base, host, files){
      */
 
     /**
-     * Reads a sample's range into its buffer: the part of it past the file's end
-     * is not there, and a short read is S_FALSE.
+     * A file can hand out pieces as they arrive. A reader exposing only
+     * `read` is asked for at most 64 KiB at a time.
+     *
+     * @param {OpenFile} file @param {number} start @param {number} length @param {number} buffer
+     */
+    const readInto = async(file, start, length, buffer)=>{
+        if (file.readInto)
+        {
+            return file.readInto(start, length, (part, at)=>guest.setBytes(buffer + at, part));
+        }
+        let done = 0;
+        while (done < length)
+        {
+            const count = Math.min(0x10000, length - done);
+            const bytes = await file.read(start + done, count);
+            guest.setBytes(buffer + done, bytes);
+            done += bytes.length;
+            if (bytes.length < count)
+            {
+                break;
+            }
+        }
+        return done;
+    };
+
+    /**
+     * Reads the requested part of a sample that exists in the file. The
+     * file can also end earlier than the size reported when it was opened.
      *
      * @param {OpenFile} file @param {number} sample
      */
     const fill = async(file, sample, align = 1)=>{
-        const times = host.allocate(16);
-        await base.call(sample, SAMPLE.GetTime, [times, times + 8]);
-        const start = Math.floor(Number(guest.i64(times)) / UNITS);
-        const stop = Math.floor(Number(guest.i64(times + 8)) / UNITS);
-        host.free(times);
-        if (start % align !== 0 || (stop - start) % align !== 0)
+        const slot = host.allocate(16);
+        let start;
+        let wanted;
+        let length;
+        let buffer = 0;
+        try
         {
-            return VFW_E_BADALIGN;
+            const timed = await base.call(sample, SAMPLE.GetTime, [slot, slot + 8]);
+            if ((timed | 0) < 0)
+            {
+                return timed | 0;
+            }
+            start = Math.floor(Number(guest.i64(slot)) / UNITS);
+            const stop = Math.floor(Number(guest.i64(slot + 8)) / UNITS);
+            wanted = stop - start;
+            if (start < 0 || wanted < 0)
+            {
+                return E_INVALIDARG;
+            }
+            if (start % align !== 0 || wanted % align !== 0)
+            {
+                return VFW_E_BADALIGN;
+            }
+            length = Math.max(0, Math.min(stop, file.size) - start);
+            if (length)
+            {
+                if (length > (await base.call(sample, SAMPLE.GetSize) | 0))
+                {
+                    return VFW_E_BUFFER_OVERFLOW;
+                }
+                guest.setPtr(slot, 0);
+                const got = await base.call(sample, SAMPLE.GetPointer, [slot]);
+                buffer = guest.ptr(slot);
+                if ((got | 0) < 0 || !buffer)
+                {
+                    return (got | 0) < 0 ? got | 0 : E_POINTER;
+                }
+            }
         }
-        const slot = host.allocate(guest.pointerSize);
-        await base.call(sample, SAMPLE.GetPointer, [slot]);
-        const buffer = guest.ptr(slot);
-        host.free(slot);
-        const length = Math.max(0, Math.min(stop, file.size) - start);
-        if (length > 0)
+        finally
         {
-            guest.setBytes(buffer, await file.read(start, length));
+            host.free(slot);
         }
-        await base.call(sample, SAMPLE.SetActualDataLength, [length]);
-        return length === stop - start ? S_OK : S_FALSE;
+        const count = length ? await readInto(file, start, length, buffer) : 0;
+        const answer = await base.call(sample, SAMPLE.SetActualDataLength, [count]);
+        return (answer | 0) < 0 ? answer | 0 : count === wanted ? S_OK : S_FALSE;
     };
 
     /** @param {import('./filter.js').Pin} pin @returns {SourceState} */
@@ -265,15 +320,7 @@ export function createFileSource(base, host, files){
             }
             if (source.done.length === 0 && !source.flushing && timeout !== 0)
             {
-                // A request is read when it is made, so one still owed is never
-                // coming unless a flush ends the wait.
-                await new Promise(resolve=>{
-                    source.waiting.push(()=>resolve(undefined));
-                    if (timeout !== 0xffffffff)
-                    {
-                        setTimeout(()=>resolve(undefined), timeout);
-                    }
-                });
+                await waitForFilter(source.waiting, timeout);
             }
             const next = source.done.shift();
             if (!next)
@@ -304,18 +351,18 @@ export function createFileSource(base, host, files){
             {
                 return E_UNEXPECTED;
             }
-            if ((length | 0) < 0)
+            if ((length | 0) < 0 || (high | 0) < 0)
             {
                 return E_INVALIDARG;
             }
             const position = (high | 0) * 0x1_0000_0000 + (low >>> 0);
-            const count = Math.max(0,
-                Math.min(position + (length | 0), source.file.size) - position);
-            if (count > 0)
+            const count = Math.max(0, Math.min(length | 0, source.file.size - position));
+            if (count && !buffer)
             {
-                guest.setBytes(buffer, await source.file.read(position, count));
+                return E_POINTER;
             }
-            return count === (length | 0) ? S_OK : S_FALSE;
+            const actual = count ? await readInto(source.file, position, count, buffer) : 0;
+            return actual === (length | 0) ? S_OK : S_FALSE;
         },
         /** HRESULT Length(LONGLONG *pTotal, LONGLONG *pAvailable) */
         Length: (pin, [total, available])=>{
@@ -332,10 +379,7 @@ export function createFileSource(base, host, files){
         BeginFlush: pin=>{
             const source = sourceOf(pin);
             source.flushing = true;
-            for (const wake of source.waiting.splice(0))
-            {
-                wake();
-            }
+            wakeFilter(source.waiting);
             return S_OK;
         },
         EndFlush: pin=>{
@@ -434,6 +478,8 @@ export function createFileSource(base, host, files){
         destroy: filter=>{
             /** @type {SourceState} */
             const source = filter.state2;
+            source.flushing = true;
+            wakeFilter(source.waiting);
             source.file?.close();
             source.file = null;
         },

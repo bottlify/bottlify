@@ -89,6 +89,97 @@ test('a thin Draw outside Begin is a list of segments in its own Begin and End',
     assert.equal(invoke('Draw', [0, 3, 0]), D3DERR_INVALIDCALL);
 });
 
+test('a rejected state setup returns the saved block and permits a fresh Begin', async()=>{
+    const { r, invoke } = setup();
+    const call = r.host.callGuest;
+    r.host.callGuest = async request=>{
+        if (request.entry === 0xe0000 + 57)
+        {
+            throw new Error('device lost');
+        }
+        return call(request);
+    };
+    await assert.rejects(invoke('Begin'), /device lost/);
+    assert.deepEqual(r.calls.slice(-2).map(c=>c[0]), ['Apply', 'Release']);
+    r.host.callGuest = call;
+    assert.equal(await invoke('Begin'), 0);
+    assert.equal(await invoke('End'), 0);
+});
+
+test('a release failure cannot hide the original device error', async()=>{
+    const { r, invoke } = setup();
+    const call = r.host.callGuest;
+    const lost = new Error('device lost');
+    const release = new Error('release failed');
+    r.host.callGuest = async request=>{
+        if (request.entry === 0xe0000 + 57)
+        {
+            throw lost;
+        }
+        if (request.entry === 0xe0000 + 2)
+        {
+            throw release;
+        }
+        return call(request);
+    };
+    await assert.rejects(invoke('Begin'), error=>{
+        assert.ok(error instanceof AggregateError);
+        assert.equal(error.message, lost.message);
+        assert.equal(error.cause, release);
+        assert.deepEqual(error.errors, [lost, release]);
+        return true;
+    });
+});
+
+test('a long line retains the joint at each bounded write and skips empty segments', async()=>{
+    const { r, invoke, draws } = setup();
+    invoke('SetWidth', [bits(2)]);
+    const points = floatsAt(r, Array.from({ length: 2400 }, (_, i)=>
+        i % 2 ? 0 : Math.floor(i / 4)));
+    await invoke('Begin');
+    const before = new Set(r.live);
+    const drawing = invoke('Draw', [points, 1200, 0x11223344]);
+    r.memory.fill(0, points, points + 2400 * 4);
+    assert.equal(await drawing, 0);
+    assert.deepEqual(r.live, before);
+    const [one] = draws();
+    assert.equal(one.count, 599 * 2);
+    for (const index of [0, 272, 273, 545, 546, 598])
+    {
+        assert.deepEqual(one.vertices[6 * index], [index, 1, 0, 1, 0x11223344]);
+    }
+    await invoke('End');
+});
+
+test('a projected draw owns its input across the viewport wait and cleans up errors', async()=>{
+    const { r, invoke, draws } = setup();
+    const identity = floatsAt(r, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    const points = floatsAt(r, [0, 0, 0.5, 1, 1, 0]);
+    await invoke('Begin');
+    const before = new Set(r.live);
+    const draw = ()=>invoke('DrawTransform', [points, 2, identity, 0]);
+    const drawing = draw();
+    r.memory.fill(0, points, points + 24);
+    assert.equal(await drawing, 0);
+    assert.equal(draws()[0].vertices[1][0], 640);
+    assert.deepEqual(r.live, before);
+    const call = r.host.callGuest;
+    for (const slot of [48, 83])
+    {
+        r.host.callGuest = async request=>{
+            if (request.entry === 0xe0000 + slot)
+            {
+                throw new Error('device unavailable');
+            }
+            return call(request);
+        };
+        await assert.rejects(draw(), /device unavailable/);
+        assert.deepEqual(r.live, before);
+    }
+    r.host.callGuest = call;
+    await invoke('End');
+});
+
 test('a wide line is a quad along each segment, half the width to each side', async()=>{
     const { r, invoke, draws } = setup();
     invoke('SetWidth', [bits(4)]);

@@ -27,7 +27,7 @@
  * database was opened to be written.
  */
 
-import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { decodeAnsi, encodeAnsi, encodeAnsiInto } from '../kernel32/locale.js';
 import { decoderFor as labelDecoder, utf8 } from '../../../system/text.js';
 
 /** The bits of a column's type. */
@@ -192,7 +192,7 @@ const encodingLabel = codepage=>(codepage === 65001 ? 'utf-8' : codepage === 932
  * cannot hold becomes "?", as WideCharToMultiByte's default character.
  *
  * The Encoding standard decodes every page but encodes only UTF-8, so a
- * page's table is built once by decoding each of its byte sequences -- every
+ * page's table is built by decoding each of its byte sequences -- every
  * byte, and every lead byte with every trail byte where the page has them.
  *
  * @param {number} codepage @returns {(text: string) => Uint8Array}
@@ -206,7 +206,27 @@ export function encoderFor(codepage){
     {
         return utf8.encode;
     }
-    let table = encoderTables.get(codepage);
+    const table = pageFor(codepage);
+    if (!table)
+    {
+        return encodeAnsi;
+    }
+    return text=>{
+        const out = new Uint8Array(pageBytes(table, text));
+        pageBytes(table, text, out);
+        return out;
+    };
+}
+
+/** @typedef {Uint16Array[]} EncodingPage */
+
+/** Hold the reverse index while an encoder uses it, not for the life of a worker.
+ * @type {Map<number, WeakRef<EncodingPage>>} */
+const encoderTables = new Map();
+
+/** @param {number} codepage @returns {EncodingPage | null} */
+function pageFor(codepage){
+    let table = encoderTables.get(codepage)?.deref();
     if (!table)
     {
         let decoder;
@@ -215,18 +235,25 @@ export function encoderFor(codepage){
             decoder = labelDecoder(encodingLabel(codepage), { fatal: true });
         }
         catch {
-            return encodeAnsi;
+            return null;
         }
-        /** @type {Map<string, number[]>} */
-        const built = new Map();
-        /** @param {number[]} sequence */
+        /** @type {EncodingPage} */
+        const built = [];
+        const single = new Uint8Array(1);
+        const pair = new Uint8Array(2);
+        /** @param {Uint8Array} sequence */
         const learn = sequence=>{
             try
             {
-                const text = decoder.decode(Uint8Array.from(sequence));
-                if (text.length > 0 && !built.has(text))
+                const text = decoder.decode(sequence);
+                const point = text.codePointAt(0);
+                // The encoder consumes one Unicode scalar at a time. Two
+                // separate characters can never match one input character.
+                if (point && (text.length === 1 || (text.length === 2 && point > 0xffff)))
                 {
-                    built.set(text, sequence);
+                    const row = built[point >>> 8] ??= new Uint16Array(256);
+                    row[point & 255] ||= sequence.length === 1 ? sequence[0]
+                        : sequence[0] << 8 | sequence[1];
                 }
                 return true;
             }
@@ -236,31 +263,56 @@ export function encoderFor(codepage){
         };
         for (let lead = 0; lead < 0x100; lead++)
         {
-            if (!learn([lead]) && lead >= 0x80)
+            single[0] = lead;
+            if (!learn(single) && lead >= 0x80)
             {
+                pair[0] = lead;
                 for (let trail = 0x40; trail < 0x100; trail++)
                 {
-                    learn([lead, trail]);
+                    pair[1] = trail;
+                    learn(pair);
                 }
             }
         }
         table = built;
-        encoderTables.set(codepage, table);
+        encoderTables.set(codepage, new WeakRef(table));
     }
-    const known = table;
-    return text=>{
-        /** @type {number[]} */
-        const out = [];
-        for (const character of text)
-        {
-            out.push(...(known.get(character) ?? [0x3f]));
-        }
-        return Uint8Array.from(out);
-    };
+    return table;
 }
 
-/** @type {Map<number, Map<string, number[]>>} */
-const encoderTables = new Map();
+/**
+ * Measure the encoded string, or write it at an offset of the final byte stream.
+ * Zero is the empty slot and NUL is always encoded by byte zero.
+ *
+ * @param {EncodingPage} table @param {string} text
+ * @param {Uint8Array} [output] @param {number} [start]
+ */
+function pageBytes(table, text, output, start = 0){
+    let at = start;
+    for (let i = 0; i < text.length; i++)
+    {
+        const point = /** @type {number} */ (text.codePointAt(i));
+        if (point > 0xffff)
+        {
+            i++;
+        }
+        const code = point === 0 ? 0 : table[point >>> 8]?.[point & 255] || 0x3f;
+        if (code > 0xff)
+        {
+            if (output)
+            {
+                output[at] = code >>> 8;
+            }
+            at++;
+        }
+        if (output)
+        {
+            output[at] = code & 0xff;
+        }
+        at++;
+    }
+    return at - start;
+}
 
 /** The tables the format describes itself. */
 export const SYSTEM_COLUMNS = Object.freeze({
@@ -323,6 +375,26 @@ export function readStringPool(pool, data){
     return { strings, codepage, longRefs };
 }
 
+/** UTF-8 bytes, including three for a lone surrogate replaced with U+FFFD.
+ * @param {string} text */
+function utf8Length(text){
+    let size = 0;
+    for (let i = 0; i < text.length; i++)
+    {
+        const code = /** @type {number} */ (text.codePointAt(i));
+        if (code > 0xffff)
+        {
+            i++;
+            size += 4;
+        }
+        else
+        {
+            size += code < 0x80 ? 1 : code < 0x800 ? 2 : 3;
+        }
+    }
+    return size;
+}
+
 /**
  * A string pool written out, the inverse of `readStringPool`: each string
  * numbered by its place in `strings` (0 being null and never written), with
@@ -332,47 +404,64 @@ export function readStringPool(pool, data){
  * @returns {{ pool: Uint8Array, data: Uint8Array, longRefs: boolean }}
  */
 export function writeStringPool(strings, refs, codepage){
-    const encode = encoderFor(codepage);
-    // A number past what two bytes hold makes every reference three bytes.
+    const unicode = codepage === 65001;
+    const page = unicode || codepage === 0 || codepage === 1252 ? null : pageFor(codepage);
     const longRefs = strings.length - 1 > 0xffff;
-    /** @type {number[]} */
-    const words = [codepage & 0xffff, (codepage >>> 16 & 0x7fff) | (longRefs ? 0x8000 : 0)];
-    /** @type {Uint8Array[]} */
-    const chunks = [];
+    // The first pass sizes the two streams. A long string uses a second
+    // entry for its length. Nothing encoded is kept between passes.
+    let entries = Math.max(1, strings.length);
     let size = 0;
     for (let id = 1; id < strings.length; id++)
     {
         const text = strings[id];
-        const bytes = text ? encode(text) : new Uint8Array(0);
-        if (bytes.length === 0)
+        if (text)
         {
-            words.push(0, 0);
+            const length = unicode ? utf8Length(text) : page ? pageBytes(page, text) : text.length;
+            size += length;
+            if (length > 0xffff)
+            {
+                entries++;
+            }
+        }
+    }
+    const data = new Uint8Array(size);
+    const pool = new Uint8Array(entries * 4);
+    const view = new DataView(pool.buffer);
+    view.setUint32(0, (codepage & 0x7fffffff) | (longRefs ? 0x80000000 : 0), true);
+    let at = 0;
+    for (let id = 1, entry = 4; id < strings.length; id++, entry += 4)
+    {
+        const text = strings[id];
+        if (!text)
+        {
             continue;
         }
-        const count = Math.min(refs[id] ?? 1, 0xffff);
-        if (bytes.length > 0xffff)
+        let length;
+        if (unicode)
         {
-            words.push(0, count, bytes.length & 0xffff, bytes.length >>> 16);
+            length = utf8.encodeInto(text, data.subarray(at)).written;
+        }
+        else if (page)
+        {
+            length = pageBytes(page, text, data, at);
         }
         else
         {
-            words.push(bytes.length, count);
+            encodeAnsiInto(text, data, at);
+            length = text.length;
         }
-        chunks.push(bytes);
-        size += bytes.length;
+        at += length;
+        view.setUint16(entry + 2, Math.min(refs[id] ?? 1, 0xffff), true);
+        if (length > 0xffff)
+        {
+            entry += 4;
+            view.setUint32(entry, length, true);
+        }
+        else
+        {
+            view.setUint16(entry, length, true);
+        }
     }
-    const data = new Uint8Array(size);
-    let at = 0;
-    for (const chunk of chunks)
-    {
-        data.set(chunk, at);
-        at += chunk.length;
-    }
-    const pool = new Uint8Array(words.length * 2);
-    words.forEach((word, index)=>{
-        pool[index * 2] = word & 0xff;
-        pool[index * 2 + 1] = word >>> 8;
-    });
     return { pool, data, longRefs };
 }
 

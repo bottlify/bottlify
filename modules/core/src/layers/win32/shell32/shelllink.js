@@ -363,11 +363,16 @@ function createShellLink(host){
     const blockAt = (at, length)=>(at === 0 ? null : { at, length });
     /** A block of the program's, copied into the heap. @param {number} from @param {number} length */
     const keepGuest = (from, length)=>
-        blockAt(keepBlock(guest, host.allocate, from, length), length);
+        blockAt(keepBlock(guest, host, from, length), length);
     /** Bytes the link made, put in the heap. @param {Uint8Array} bytes */
-    const keepHost = bytes=>blockAt(keepBytes(guest, host.allocate, bytes), bytes.length);
-    /** @param {Kept} block */
-    const viewOf = block=>guest.view(block.at, block.length);
+    const keepHost = bytes=>blockAt(keepBytes(guest, host, bytes), bytes.length);
+    /** @param {Kept} block @returns {import('../common/shell-link.js').LinkPart} */
+    const partOf = block=>({
+        length: block.length,
+        write: (into, offset)=>{
+            guest.snapshot(block.at, block.length, into.subarray(offset, offset + block.length));
+        },
+    });
     /** @param {Kept | null} block */
     const letGo = block=>{
         if (block)
@@ -660,7 +665,7 @@ function createShellLink(host){
      */
     const fieldsOf = state=>({
         target: state.path,
-        idList: state.idList && state.path === '' ? viewOf(state.idList) : null,
+        idList: state.idList && state.path === '' ? partOf(state.idList) : null,
         description: state.description,
         relativePath: state.relativePath,
         workingDirectory: state.workingDirectory,
@@ -670,7 +675,7 @@ function createShellLink(host){
         showCommand: state.showCmd,
         hotkey: state.hotkey,
         expand: host.expand,
-        blocks: state.blocks.map(block=>({ signature: block.signature, bytes: viewOf(block) })),
+        blocks: state.blocks.map(block=>({ signature: block.signature, bytes: partOf(block) })),
     });
 
     /**

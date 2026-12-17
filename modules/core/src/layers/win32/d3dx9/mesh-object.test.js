@@ -8,7 +8,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMeshObjects, vertexConverter } from './mesh-object.js';
 import { createMeshFunctions } from './mesh.js';
+import { adjacencyFromPointReps, pointRepsFromPositions } from './mesh-topology.js';
+import { withMeshWork } from './mesh-work.js';
 import { declarationBytes, declaratorFromFvf } from './fvf.js';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { deviceRig } from './device.fixture.js';
 
 const D3DERR_INVALIDCALL = 0x8876086c;
@@ -27,8 +30,9 @@ const SLOT = { DrawSubset: 3, GetNumFaces: 4, GetNumVertices: 5, GetFVF: 6, GetD
     UpdateSemantics: 23, LockAttributeBuffer: 24, UnlockAttributeBuffer: 25, Optimize: 26,
     OptimizeInplace: 27, SetAttributeTable: 28 };
 
-function setup(){
-    const r = deviceRig();
+/** @param {4 | 8} [pointerSize] */
+function setup(pointerSize = 4){
+    const r = deviceRig({ pointerSize });
     /** @type {Uint8Array[]} */
     const given = [];
     const meshes = createMeshObjects(r.host, { giveBuffer: (out, bytes)=>{
@@ -173,11 +177,23 @@ test('DrawSubset draws the subset\'s faces: the attribute buffer\'s runs, then t
 test('OptimizeInplace with ATTRSORT sorts the faces by attribute, the vertices as the faces'
     + ' first use them, and builds the attribute table', async()=>{
     const { r, given, out, words, make, call, fill, vertexFloats, indicesOf } = setup();
+    const run = await trackedRun();
+    Object.assign(r.host.guest, { run });
+    const { snapshot } = r.host.guest;
+    /** @type {number[]} */
+    const reads = [];
+    r.host.guest.snapshot = (at, length, into)=>{
+        assert.equal(into?.buffer, run.memory.buffer);
+        reads.push(length);
+        return snapshot(at, length, into);
+    };
     const mesh = await make(4, 8);
     await fill(mesh, QUADS, QUAD_FACES, [1, 0, 1, 0]);
     const adjacency = r.heap.allocate(48);
     const remap = r.heap.allocate(16);
     assert.equal(await call(mesh, 'OptimizeInplace', [ATTRSORT, 0, adjacency, remap, out]), 0);
+    assert.deepEqual(reads, [24, 8 * 24]);
+    run.close();
     assert.deepEqual(words(remap, 4), [1, 3, 0, 2], 'each new face\'s old number');
     assert.deepEqual([...new Uint32Array(given[0].buffer)], [4, 5, 6, 7, 0, 1, 2, 3],
         'each new vertex\'s old number, in a buffer');
@@ -198,6 +214,111 @@ test('OptimizeInplace with ATTRSORT sorts the faces by attribute, the vertices a
         'no optimisation named');
     assert.equal(await call(mesh, 'OptimizeInplace', [0x0c000000, 0, 0, 0, 0]),
         D3DERR_INVALIDCALL, 'VERTEXCACHE and STRIPREORDER both');
+});
+
+test('mesh attribute tables preserve complete records across scratch boundaries', async()=>{
+    const { r, make, call, out } = setup();
+    const mesh = await make(2, 4);
+    const count = 3279;
+    const length = count * 20;
+    const source = r.heap.allocate(length);
+    const target = r.heap.allocate(length + 4);
+    for (let i = 0; i < length; i += 4)
+    {
+        r.view.setUint32(source + i, 0x80000000 + i, true);
+    }
+    r.view.setUint32(target + length, 123, true);
+    assert.equal(await call(mesh, 'SetAttributeTable', [source, count]), 0);
+    assert.equal(await call(mesh, 'GetAttributeTable', [target, out]), 0);
+    assert.equal(r.view.getUint32(out, true), count);
+    assert.deepEqual(r.memory.subarray(target, target + length),
+        r.memory.subarray(source, source + length));
+    assert.equal(r.view.getUint32(target + length, true), 123);
+});
+
+test('mesh index writes respect typed subranges and convert across a scratch boundary', async()=>{
+    const { meshes, make, indicesOf } = setup();
+    const count = 32769;
+    for (const wide of [0, 1])
+    {
+        const mesh = await make(count / 3, 3, MANAGED | wide);
+        const state = /** @type {any} */ (meshes.meshAt(mesh)).state;
+        const Index = wide ? Uint32Array : Uint16Array;
+        const indices = new Index(count + 2).fill(7);
+        indices[1] = 1;
+        indices[count] = wide ? 65537 : 2;
+        assert.equal(await meshes.writeIndices(state, indices.subarray(1, count + 1), null), 0);
+        const stored = indicesOf(mesh, count);
+        assert.equal(stored[0], 1);
+        assert.equal(stored[count - 1], indices[count]);
+        const other = wide ? new Uint16Array(count) : new Uint32Array(count);
+        other[count - 1] = 2;
+        assert.equal(await meshes.writeIndices(state, other, null), 0);
+        assert.equal(indicesOf(mesh, count)[count - 1], 2);
+    }
+});
+
+test('32-bit dense remap keeps first appearances, then unused vertices in order', async()=>{
+    for (const flags of [ATTRSORT, ATTRSORT | COMPACT])
+    {
+        const { r, out, given, make, call, indicesOf } = setup();
+        const mesh = await make(2, 6, MANAGED | 1);
+        assert.equal(await call(mesh, 'LockIndexBuffer', [0, out]), 0);
+        const base = r.view.getUint32(out, true);
+        [4, 1, 3, 3, 1, 4].forEach((v, i)=>r.view.setUint32(base + 4 * i, v, true));
+        await call(mesh, 'UnlockIndexBuffer');
+        assert.equal(await call(mesh, 'OptimizeInplace', [flags, 0, 0, 0, out]), 0);
+        assert.deepEqual(indicesOf(mesh, 6), [0, 1, 2, 2, 1, 0]);
+        assert.deepEqual([...new Uint32Array(given[0].buffer)],
+            flags & COMPACT ? [4, 1, 3] : [4, 1, 3, 0, 2, 5]);
+    }
+});
+
+test('IGNOREVERTS sorts faces without renumbering vertices', async()=>{
+    const { make, fill, call, indicesOf } = setup();
+    const mesh = await make(4, 8);
+    await fill(mesh, QUADS, QUAD_FACES, [1, 0, 1, 0]);
+    const IGNOREVERTS = 0x10000000;
+    assert.equal(await call(mesh, 'OptimizeInplace', [ATTRSORT | IGNOREVERTS, 0, 0, 0, 0]), 0);
+    assert.deepEqual(indicesOf(mesh, 12), [4, 5, 6, 6, 5, 7, 0, 1, 2, 2, 1, 3]);
+});
+
+test('COMPACT keeps face order and attributes with an aliased adjacency', async()=>{
+    const { r, out, words, make, call, fill } = setup();
+    const mesh = await make(2, 4);
+    await fill(mesh, [], [2, 0, 3, 3, 0, 2], [22, 11]);
+    const odd = out + 1;
+    [1, NO, 20, NO, 0, NO].forEach((v, i)=>r.view.setUint32(odd + i * 4, v, true));
+    assert.equal(await call(mesh, 'OptimizeInplace', [COMPACT, odd, odd, out + 28, 0]), 0);
+    assert.deepEqual(words(odd, 6), [1, NO, NO, NO, 0, NO]);
+    assert.deepEqual(words(out + 28, 2), [0, 1]);
+    assert.equal(await call(mesh, 'LockAttributeBuffer', [0, out]), 0);
+    assert.deepEqual(words(words(out, 1)[0], 2), [22, 11]);
+    await call(mesh, 'UnlockAttributeBuffer');
+});
+
+test('COMPACT shares the adjacency read and zeroes the old tail beyond the first band', async()=>{
+    const { r, meshes, make, call, fill, vertexFloats } = setup();
+    const mesh = await make(2, 3000);
+    const state = /** @type {any} */ (meshes.meshAt(mesh)).state;
+    const start = r.objects.get(state.vb).data;
+    r.memory.fill(0x55, start, start + 3000 * 24);
+    await fill(mesh, QUADS, [4, 5, 6, 6, 5, 7]);
+    const snapshot = r.host.guest.snapshot;
+    let reads = 0;
+    r.host.guest.snapshot = (address, length, into)=>{
+        if (address === start)
+        {
+            reads++;
+        }
+        return snapshot(address, length, into);
+    };
+    const adjacency = r.heap.allocate(24);
+    assert.equal(await call(mesh, 'OptimizeInplace', [COMPACT, 0, adjacency, 0, 0]), 0);
+    assert.equal(reads, 1);
+    assert.equal(await call(mesh, 'GetNumVertices'), 4);
+    assert.deepEqual(vertexFloats(mesh, 6), [0, 0, 5, 9, 9, 9]);
+    assert.ok(r.memory.subarray(start + 4 * 24, start + 3000 * 24).every(b=>b === 0));
 });
 
 test('COMPACT drops the vertices no face uses; Optimize does it all on a copy', async()=>{
@@ -274,6 +395,45 @@ test('a clone converts each vertex to its declaration and keeps the faces and at
             'a colour, B G R A in memory, as R G B A floats');
     });
 
+test('a mesh clone converts whole vertices and clears gaps across reused chunks', async()=>{
+    const { r, meshes, out, make, call } = setup();
+    const count = 1900;
+    const mesh = await make(1, count);
+    const state = /** @type {any} */ (meshes.meshAt(mesh)).state;
+    const start = r.objects.get(state.vb).data;
+    for (let i = 0; i < count; i++)
+    {
+        r.putFloats(start + i * 24, [i, 1, 2, 3, 4, 5]);
+    }
+    const original = r.host.guest.writeInto;
+    let bands = 0;
+    r.host.guest.writeInto = (address, length, fill, unit)=>original(address, length,
+        (chunk, offset)=>{
+            if (length === 1820 * 36 || length === (count - 1820) * 36)
+            {
+                assert.equal(chunk.length % 36, 0);
+                chunk.fill(0xcc);
+                bands++;
+            }
+            fill(chunk, offset);
+        }, unit);
+    assert.equal(await call(mesh, 'CloneMeshFVF', [MANAGED, 0x4112, r.device, out]), 0);
+    const copy = /** @type {any} */ (meshes.meshAt(r.view.getUint32(out, true))).state;
+    const target = r.objects.get(copy.vb).data;
+    assert.equal(bands, 2);
+    for (const i of [0, 1819, 1820, count - 1])
+    {
+        assert.deepEqual(r.floats(target + i * 36, 9), [i, 1, 2, 1, 3, 4, 5, 0, 0]);
+    }
+});
+
+test('adjacency chooses the first other face across reversed edges with repeated points', ()=>{
+    const indices = Uint32Array.of(0, 1, 2, 1, 0, 3, 1, 0, 4, 0, 1, 0);
+    const adjacent = adjacencyFromPointReps(indices, [0xffffffff, 7, 9, 20, 33]);
+    assert.deepEqual([...adjacent], [1, NO, NO, 0, NO, NO, 0, NO, NO, 1, 0, NO]);
+    assert.deepEqual([...adjacencyFromPointReps([0, 1, 0], [1, 2])], [NO, NO, NO]);
+});
+
 test('adjacency and point representatives, each from the other and from the positions',
     async()=>{
         const { r, out, words, make, call, fill } = setup();
@@ -288,6 +448,12 @@ test('adjacency and point representatives, each from the other and from the posi
         assert.deepEqual(words(out, 6), [0, 1, 2, 2, 1, 5]);
         assert.equal(await call(mesh, 'ConvertPointRepsToAdjacency', [out, adjacency]), 0);
         assert.deepEqual(words(adjacency, 6), [NO, 1, NO, 0, NO, NO]);
+        const odd = out + 1;
+        assert.equal(await call(mesh, 'ConvertAdjacencyToPointReps', [adjacency, odd]), 0);
+        assert.equal(await call(mesh, 'ConvertPointRepsToAdjacency', [odd, odd]), 0);
+        assert.deepEqual(words(odd, 6), [NO, 1, NO, 0, NO, NO]);
+        assert.equal(await call(mesh, 'ConvertAdjacencyToPointReps', [odd, odd]), 0);
+        assert.deepEqual(words(odd, 6), [0, 1, 2, 2, 1, 5]);
         assert.equal(await call(mesh, 'ConvertPointRepsToAdjacency', [0, adjacency]), 0);
         assert.deepEqual(words(adjacency, 6), new Array(6).fill(NO), 'every vertex its own point');
         assert.equal(await call(mesh, 'ConvertAdjacencyToPointReps', [0, out]),
@@ -327,4 +493,93 @@ test('UpdateSemantics reads the same vertices another way, and refuses a wider d
         r.memory.set(declarationBytes([elements[0], { ...elements[1], offset: 16 }]),
             declaration);
         assert.equal(await call(mesh, 'UpdateSemantics', [declaration]), D3DERR_INVALIDCALL);
+    });
+
+test('64-bit mesh locks preserve high addresses and stop when GenerateAdjacency cannot lock',
+    async()=>{
+        const { r, meshes, out, make, call } = setup(8);
+        const run = await trackedRun();
+        const guest = r.host.guest;
+        Object.assign(guest, { run });
+        r.memory.fill(0xcc, out, out + 16);
+        const mesh = await make(1, 3);
+        assert.equal(guest.ptr(out), mesh);
+        const { state } = /** @type {any} */ (meshes.meshAt(mesh));
+        const high = 0x100000000;
+        const { callGuest } = r.host;
+        const { snapshot } = guest;
+        const allocate = r.heap.allocate;
+        let size = 0;
+        r.heap.allocate = bytes=>{
+            size = bytes;
+            return allocate(bytes);
+        };
+        let refuse = 0;
+        /** @type {number[]} */
+        const locks = [];
+        /** @type {number[]} */
+        const unlocks = [];
+        r.host.callGuest = async request=>{
+            const { entry, args } = request;
+            if (args[0] === state.ib || args[0] === state.vb)
+            {
+                if (entry === guest.method(args[0], 11))
+                {
+                    assert.equal(size, 8);
+                    locks.push(args[0]);
+                    if (refuse === args[0])
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
+                    guest.setPtr(args[3], high + r.objects.get(args[0]).data);
+                    return 0;
+                }
+                if (entry === guest.method(args[0], 12))
+                {
+                    unlocks.push(args[0]);
+                }
+            }
+            return callGuest(request);
+        };
+        guest.snapshot = (address, length, into)=>{
+            assert.ok(address >= high);
+            return snapshot(address - high, length, into);
+        };
+        assert.equal(await call(mesh, 'GenerateAdjacency', [0, out]), 0);
+        assert.deepEqual(locks, [state.ib, state.vb]);
+        assert.deepEqual(unlocks, locks);
+        locks.length = unlocks.length = 0;
+        refuse = state.ib;
+        assert.equal(await call(mesh, 'GenerateAdjacency', [0, out]), D3DERR_INVALIDCALL);
+        assert.deepEqual(locks, [state.ib]);
+        assert.deepEqual(unlocks, []);
+        locks.length = 0;
+        refuse = state.vb;
+        assert.equal(await call(mesh, 'GenerateAdjacency', [0, out]), D3DERR_INVALIDCALL);
+        assert.deepEqual(locks, [state.ib, state.vb]);
+        assert.deepEqual(unlocks, [state.ib]);
+        run.close();
+    });
+
+test('topology keeps only results through later calls and merges transitively at tolerance',
+    async()=>{
+        const { r } = setup();
+        const run = await trackedRun();
+        Object.assign(r.host.guest, { run });
+        const points = [[0, 2, 0], [1, 0, 0], [0, 2, 0], [0, 1, 0], [0, 2, 0], [0, 0, 0]];
+        assert.equal(await withMeshWork(r.host.guest, async work=>{
+            const exact = pointRepsFromPositions(points, 0, work);
+            assert.deepEqual([...exact], [0, 1, 0, 3, 0, 5]);
+            assert.equal(exact.buffer, run.memory.buffer);
+            assert.equal(run.count(), 1);
+            const near = pointRepsFromPositions({ length: points.length,
+                get: (i, axis)=>points[i][axis] }, 1, work);
+            assert.deepEqual([...near], [0, 0, 0, 0, 0, 0]);
+            const adjacent = adjacencyFromPointReps([0, 1, 3, 1, 2, 5], exact, work);
+            assert.deepEqual([...adjacent], [1, NO, NO, 0, NO, NO]);
+            assert.equal(adjacent.buffer, run.memory.buffer);
+            assert.equal(run.count(), 3);
+            return 0;
+        }), 0);
+        run.close();
     });

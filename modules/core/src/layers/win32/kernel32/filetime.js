@@ -24,6 +24,7 @@
  * rather than an invented one.
  */
 
+import { guestFields, verifyGuestRange } from '../../../system/port.js';
 import { ZONE_KEYS, zoneForYear } from './timezones.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
@@ -46,6 +47,13 @@ const ERROR_NO_MORE_ITEMS = 259;
  * registry key as WCHAR[128], and whether its year-by-year rules are off.
  */
 const DYNAMIC_TIME_ZONE = Object.freeze({ KeyName: 172, Disabled: 428, SIZE: 432 });
+/** @typedef {import('../../../system/port.js').GuestFields} TimeFields */
+
+/** @param {Uint8Array} bytes */
+function zoneFields(bytes){
+    return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
 /** The key of the zone this machine is in. */
 const MACHINE_ZONE_KEY = 'UTC';
 
@@ -108,11 +116,11 @@ const SYSTEMTIME_SIZE = 16;
  * when they do not name a moment -- a month or day out of range, an hour past
  * 23 -- which is what SystemTimeToFileTime refuses too.
  *
- * @param {Uint8Array} bytes
+ * @param {Uint8Array | TimeFields} bytes
  * @returns {number | null}
  */
 export function systemTimeToMs(bytes){
-    const view = new DataView(bytes.buffer, bytes.byteOffset, SYSTEMTIME_SIZE);
+    const view = bytes instanceof Uint8Array ? zoneFields(bytes) : bytes;
     const [year, month, , day, hour, minute, second, millisecond] =
         Array.from({ length: 8 }, (_, at)=>view.getUint16(at * 2, true));
     if (year < 1601 || month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59
@@ -145,10 +153,10 @@ export function setSystemTime(guest, address, ms){
  * wDay is which wDayOfWeek of wMonth, the first to the fourth, and 5 the
  * last one the month has.
  *
- * @param {DataView} rule @param {number} year
+ * @param {TimeFields} rule @param {number} base @param {number} year
  */
-function transitionIn(rule, year){
-    const ruleWord = (/** @type {number} */ index)=>rule.getUint16(index * 2, true);
+function transitionIn(rule, base, year){
+    const ruleWord = (/** @type {number} */ index)=>rule.getUint16(base + index * 2, true);
     const [ruleYear, month, weekday, week, hour, minute, second, millisecond] =
         Array.from({ length: 8 }, (_, at)=>ruleWord(at));
     if (ruleYear !== 0)
@@ -180,18 +188,17 @@ function transitionIn(rule, year){
  * standard clock unless the caller reads it by another year's rules: then a
  * moment past that year is after both, and one before it before both.
  *
- * @param {DataView} zone TIME_ZONE_INFORMATION @param {number} utc
+ * @param {TimeFields} zone TIME_ZONE_INFORMATION @param {number} utc
  * @param {number} [year]
  */
 function biasAt(zone, utc, year){
     const bias = zone.getInt32(TIME_ZONE_INFORMATION.Bias, true);
     const standardBias = zone.getInt32(TIME_ZONE_INFORMATION.StandardBias, true);
     const daylightBias = zone.getInt32(TIME_ZONE_INFORMATION.DaylightBias, true);
-    const standardRule = new DataView(zone.buffer,
-        zone.byteOffset + TIME_ZONE_INFORMATION.StandardDate, SYSTEMTIME_SIZE);
-    const daylightRule = new DataView(zone.buffer,
-        zone.byteOffset + TIME_ZONE_INFORMATION.DaylightDate, SYSTEMTIME_SIZE);
-    if (standardRule.getUint16(2, true) === 0 || daylightRule.getUint16(2, true) === 0)
+    const standardRule = TIME_ZONE_INFORMATION.StandardDate;
+    const daylightRule = TIME_ZONE_INFORMATION.DaylightDate;
+    if (zone.getUint16(standardRule + 2, true) === 0
+        || zone.getUint16(daylightRule + 2, true) === 0)
     {
         return bias;
     }
@@ -199,12 +206,14 @@ function biasAt(zone, utc, year){
     const rulesYear = year ?? new Date(utc - (bias + standardBias) * minute).getUTCFullYear();
     // Daylight from 1 January at midnight is daylight from before the year:
     // a moment of the year before read by these rules is inside it.
-    const fromYearStart = daylightRule.getUint16(2, true) === 1
-        && daylightRule.getUint16(6, true) === 1 && daylightRule.getUint16(8, true) === 0
-        && daylightRule.getUint16(12, true) === 0;
+    const fromYearStart = zone.getUint16(daylightRule + 2, true) === 1
+        && zone.getUint16(daylightRule + 6, true) === 1
+        && zone.getUint16(daylightRule + 8, true) === 0
+        && zone.getUint16(daylightRule + 12, true) === 0;
     const daylightStarts = fromYearStart ? -Infinity
-        : transitionIn(daylightRule, rulesYear) + (bias + standardBias) * minute;
-    const daylightEnds = transitionIn(standardRule, rulesYear) + (bias + daylightBias) * minute;
+        : transitionIn(zone, daylightRule, rulesYear) + (bias + standardBias) * minute;
+    const daylightEnds = transitionIn(zone, standardRule, rulesYear)
+        + (bias + daylightBias) * minute;
     const daylight = daylightStarts < daylightEnds
         ? utc >= daylightStarts && utc < daylightEnds
         : !(utc >= daylightEnds && utc < daylightStarts);
@@ -215,24 +224,23 @@ function biasAt(zone, utc, year){
  * The bias a zone gives a moment on its own clock: the transitions compared
  * as the zone writes them, each on the clock in force just before it.
  *
- * @param {DataView} zone  A TIME_ZONE_INFORMATION.
+ * @param {TimeFields} zone  A TIME_ZONE_INFORMATION.
  * @param {number} local  The wall clock, as milliseconds read as UTC.
  */
 function biasOnLocalClock(zone, local){
     const bias = zone.getInt32(TIME_ZONE_INFORMATION.Bias, true);
     const standardBias = zone.getInt32(TIME_ZONE_INFORMATION.StandardBias, true);
     const daylightBias = zone.getInt32(TIME_ZONE_INFORMATION.DaylightBias, true);
-    const standardRule = new DataView(zone.buffer,
-        zone.byteOffset + TIME_ZONE_INFORMATION.StandardDate, SYSTEMTIME_SIZE);
-    const daylightRule = new DataView(zone.buffer,
-        zone.byteOffset + TIME_ZONE_INFORMATION.DaylightDate, SYSTEMTIME_SIZE);
-    if (standardRule.getUint16(2, true) === 0 || daylightRule.getUint16(2, true) === 0)
+    const standardRule = TIME_ZONE_INFORMATION.StandardDate;
+    const daylightRule = TIME_ZONE_INFORMATION.DaylightDate;
+    if (zone.getUint16(standardRule + 2, true) === 0
+        || zone.getUint16(daylightRule + 2, true) === 0)
     {
         return bias;
     }
     const year = new Date(local).getUTCFullYear();
-    const daylightStarts = transitionIn(daylightRule, year);
-    const daylightEnds = transitionIn(standardRule, year);
+    const daylightStarts = transitionIn(zone, daylightRule, year);
+    const daylightEnds = transitionIn(zone, standardRule, year);
     const daylight = daylightStarts < daylightEnds
         ? local >= daylightStarts && local < daylightEnds
         : !(local >= daylightEnds && local < daylightStarts);
@@ -427,20 +435,7 @@ export function createFileTimeFunctions(host){
     };
 
     /** A DYNAMIC_TIME_ZONE_INFORMATION's key. @param {number} address */
-    const zoneKeyOf = address=>{
-        const bytes = guest.view(address + DYNAMIC_TIME_ZONE.KeyName, 256);
-        let key = '';
-        for (let at = 0; at < 256; at += 2)
-        {
-            const code = bytes[at] | bytes[at + 1] << 8;
-            if (code === 0)
-            {
-                break;
-            }
-            key += String.fromCharCode(code);
-        }
-        return key;
-    };
+    const zoneKeyOf = address=>guest.text(address + DYNAMIC_TIME_ZONE.KeyName, true, 256);
 
     /**
      * A zone's TIME_ZONE_INFORMATION for a year, by its key; the machine's
@@ -459,14 +454,16 @@ export function createFileTimeFunctions(host){
      * @param {number} address @param {number} year
      */
     const dynamicRules = (address, year)=>{
-        // Read in place: every caller reads its rules before it writes its answer.
-        const carried = guest.view(address, DYNAMIC_TIME_ZONE.SIZE);
-        if (carried[DYNAMIC_TIME_ZONE.Disabled] !== 0)
+        verifyGuestRange(guest, address, DYNAMIC_TIME_ZONE.SIZE);
+        if (!guest.u8(address + DYNAMIC_TIME_ZONE.Disabled))
         {
-            return carried.subarray(0, TIME_ZONE_INFORMATION.SIZE);
+            const found = zoneByKey(zoneKeyOf(address), year);
+            if (found)
+            {
+                return zoneFields(found);
+            }
         }
-        return zoneByKey(zoneKeyOf(address), year)
-            ?? carried.subarray(0, TIME_ZONE_INFORMATION.SIZE);
+        return guestFields(guest, address, TIME_ZONE_INFORMATION.SIZE);
     };
 
     /** @param {number} address @param {Uint8Array} zone @param {string} key */
@@ -1011,7 +1008,7 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const utc = systemTimeToMs(guest.view(wholeAddress(universal),
+                const utc = systemTimeToMs(guestFields(guest, wholeAddress(universal),
                     SYSTEMTIME_SIZE));
                 if (utc === null)
                 {
@@ -1019,10 +1016,9 @@ export function createFileTimeFunctions(host){
                 }
                 /** @param {number} year */
                 const localBy = year=>{
-                    const data = zone === 0 ? currentZone() : dynamicRules(wholeAddress(zone),
-                        year);
-                    const rules = new DataView(data.buffer, data.byteOffset);
-                    return utc - biasAt(rules, utc, year) * 60_000;
+                    const data = zone === 0 ? zoneFields(currentZone())
+                        : dynamicRules(wholeAddress(zone), year);
+                    return utc - biasAt(data, utc, year) * 60_000;
                 };
                 // Windows reads a time by the rules of its own year, except
                 // that 1 January is read by the year before's first - its
@@ -1048,14 +1044,15 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const wall = systemTimeToMs(guest.view(wholeAddress(local), SYSTEMTIME_SIZE));
+                const wall = systemTimeToMs(guestFields(guest, wholeAddress(local),
+                    SYSTEMTIME_SIZE));
                 if (wall === null)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const data = zone === 0 ? currentZone()
+                const data = zone === 0 ? zoneFields(currentZone())
                     : dynamicRules(wholeAddress(zone), new Date(wall).getUTCFullYear());
-                const bias = biasOnLocalClock(new DataView(data.buffer, data.byteOffset), wall);
+                const bias = biasOnLocalClock(data, wall);
                 setSystemTime(guest, wholeAddress(universal), wall + bias * 60_000);
                 return 1;
             },
@@ -1077,16 +1074,16 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const utc = systemTimeToMs(guest.view(wholeAddress(universal),
+                const utc = systemTimeToMs(guestFields(guest, wholeAddress(universal),
                     SYSTEMTIME_SIZE));
                 if (utc === null)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const data = zone === 0
-                    ? currentZone()
-                    : guest.view(wholeAddress(zone), TIME_ZONE_INFORMATION.SIZE);
-                const bias = biasAt(new DataView(data.buffer, data.byteOffset), utc);
+                    ? zoneFields(currentZone())
+                    : guestFields(guest, wholeAddress(zone), TIME_ZONE_INFORMATION.SIZE);
+                const bias = biasAt(data, utc);
                 setSystemTime(guest, wholeAddress(local), utc - bias * 60_000);
                 return 1;
             },
@@ -1110,15 +1107,16 @@ export function createFileTimeFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const wall = systemTimeToMs(guest.view(wholeAddress(local), SYSTEMTIME_SIZE));
+                const wall = systemTimeToMs(guestFields(guest, wholeAddress(local),
+                    SYSTEMTIME_SIZE));
                 if (wall === null)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const data = zone === 0
-                    ? currentZone()
-                    : guest.view(wholeAddress(zone), TIME_ZONE_INFORMATION.SIZE);
-                const bias = biasOnLocalClock(new DataView(data.buffer, data.byteOffset), wall);
+                    ? zoneFields(currentZone())
+                    : guestFields(guest, wholeAddress(zone), TIME_ZONE_INFORMATION.SIZE);
+                const bias = biasOnLocalClock(data, wall);
                 setSystemTime(guest, wholeAddress(universal), wall + bias * 60_000);
                 return 1;
             },

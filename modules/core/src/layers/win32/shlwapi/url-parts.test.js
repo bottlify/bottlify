@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { splitGuestOver } from '../common/guest.fixture.js';
 import { shlwapiMachine } from './memory.fixture.js';
 import { applyScheme, escapeUrl, hashData, parseUrl, urlPart } from './url-parts.js';
 
@@ -180,4 +181,47 @@ test('UrlHash and HashData hash alike in either spelling, and refuse no pointer'
     assert.equal(m.fns.HashData.handler([0xdeadbeef, 0, 0xdeadbeef, 0]), S_OK,
         'nothing to hash reads nothing');
     assert.equal(m.divergences.filter(d=>d.startsWith('HashData')).length, 1);
+});
+
+test('HashData hashes split frames before overwriting input and repeats its 256-byte period', ()=>{
+    const memory = new Uint8Array(0x40000);
+    const at = 0x10000;
+    const guest = splitGuestOver(memory, 4, [at + 1, at + 3, at + 4, at + 270, at + 65432]);
+    const { fns } = shlwapiMachine({ guest });
+    const data = Uint8Array.of(1, 2, 3, 4, 5, 6);
+    guest.setBytes = ()=>assert.fail('staged an overlapping hash');
+    const size = 0x1000b;
+    const expected = hashData(data, size);
+    assert.deepEqual([...expected.subarray(0, 12)],
+        [162, 174, 117, 140, 11, 90, 231, 214, 173, 127, 119, 19]);
+    memory.set(data, at);
+    memory[at + size + 1] = 0x55;
+    assert.equal(fns.HashData.handler([at, data.length, at + 1, size]), S_OK);
+    assert.deepEqual(memory.subarray(at + 1, at + 1 + size), expected);
+    assert.equal(memory[at + size + 1], 0x55);
+    for (const tail of [9, 10, 11, 255])
+    {
+        memory.set(data, at);
+        memory[at + tail] = 0x55;
+        assert.equal(fns.HashData.handler([at, data.length, at, tail]), S_OK);
+        assert.deepEqual(memory.subarray(at, at + tail), hashData(data, tail));
+        assert.equal(memory[at + tail], 0x55);
+    }
+});
+
+test('HashData writes independent words directly, including split input and short tails', ()=>{
+    const memory = new Uint8Array(4096);
+    const guest = splitGuestOver(memory, 4, [101, 105, 259, 514]);
+    const { fns } = shlwapiMachine({ guest });
+    guest.setBytes = ()=>assert.fail('staged a disjoint hash');
+    const data = Uint8Array.from({ length: 193 }, (_, i)=>i * 13);
+    for (const size of [1, 2, 3, 4, 5, 15, 255, 256, 511])
+    {
+        memory.set(data, 100);
+        const dest = size <= 4 ? 101 : 512;
+        const after = memory[dest + size];
+        assert.equal(fns.HashData.handler([100, data.length, dest, size]), S_OK);
+        assert.deepEqual(memory.subarray(dest, dest + size), hashData(data, size));
+        assert.equal(memory[dest + size], after);
+    }
 });

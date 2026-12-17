@@ -7,7 +7,8 @@
 import { D3D9_CHECK_DEVICE_FORMAT, DEVICE, LOCKED_RECT_BYTES, POINTER_BYTES, TEXTURE,
     UNKNOWN_RELEASE, VOLUME_TEXTURE, createDeviceCalls } from './device.js';
 import { D3DX_DEFAULT } from './texture.js';
-import { FMT, decodeTexels, encodeTexels, halve, isCompressed, isSupported, layoutOf, resample }
+import { readLevel, textureWork, writeRows } from './texture-work.js';
+import { FMT, encodeTexels, halve, isCompressed, isSupported, layoutOf, resample }
     from './pixels.js';
 import { D3DXFloat32To16Array } from './inguest-vector.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -150,62 +151,61 @@ export function formatCandidates(format){
 const FLOATS = new Map([[111, [2, 1]], [112, [2, 2]], [113, [2, 4]], [114, [4, 1]],
     [115, [4, 2]], [116, [4, 4]]]);
 
-/** A float as the library's own conversion makes a half of it. @param {number} value */
-const halfOf = value=>{
-    const bits = floatBits(value);
-    let half = 0;
-    D3DXFloat32To16Array(/** @type {any} */ ({ u32: ()=>bits,
-        setU16: (/** @type {number} */ _, /** @type {number} */ v)=>{
-            half = v;
-        } }), 0, 0, 1);
-    return half;
-};
-
 /**
- * A level's texels in its format, from the RGBA each texel was given, rows
- * packed; null for a format this does not write.
+ * Pack each callback's result before the next call can overwrite it. Only
+ * the packed plane survives until LockRect or the slice write.
  *
- * @param {number} format @param {Float32Array} rgba @param {number} width @param {number} height
- * @returns {Uint8Array | null}
+ * @param {import('../common/guest.js').Guest} guest @param {number} color
+ * @param {number} format @param {number} width @param {number} height
+ * @param {import('./texture-work.js').Work} work
  */
-function packFilled(format, rgba, width, height){
+function fillPlane(guest, color, format, width, height, work){
+    const rgba = new Float32Array(4);
     const floats = FLOATS.get(format);
     if (floats)
     {
         const [bytes, channels] = floats;
-        const out = new Uint8Array(width * height * bytes * channels);
-        const view = new DataView(out.buffer);
-        for (let i = 0; i < width * height; i++)
-        {
+        const out = work.allocate(width * height * bytes * channels);
+        const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+        const pixels = {
+            u32: (/** @type {number} */ at)=>floatBits(rgba[at / 4]),
+            setU16: (/** @type {number} */ at, /** @type {number} */ value)=>
+                view.setUint16(at, value, true),
+        };
+        /** @param {number} index */
+        const put = index=>{
+            guest.f32s(color, 4, rgba);
+            const at = index * channels * bytes;
+            if (bytes === 2)
+            {
+                D3DXFloat32To16Array(/** @type {any} */ (pixels), at, 0, channels);
+                return;
+            }
             for (let c = 0; c < channels; c++)
             {
-                const at = (i * channels + c) * bytes;
-                if (bytes === 2)
-                {
-                    view.setUint16(at, halfOf(rgba[i * 4 + c]), true);
-                }
-                else
-                {
-                    view.setFloat32(at, rgba[i * 4 + c], true);
-                }
+                view.setFloat32(at + c * bytes, rgba[c], true);
             }
-        }
-        return out;
+        };
+        return { put, packed: ()=>out };
     }
-    if (!isSupported(format))
-    {
-        return null;
-    }
-    const bgra = new Uint8Array(width * height * 4);
+    const bgra = work.allocate(width * height * 4);
+    const { rowBytes, rows } = layoutOf(format, width, height);
+    const encoded = format === FMT.A8R8G8B8 ? null : work.allocate(rowBytes * rows);
     /** @param {number} v */
     const unorm = v=>Math.round(Math.min(1, Math.max(0, v)) * 255);
-    for (let i = 0; i < width * height; i++)
-    {
-        bgra.set([unorm(rgba[i * 4 + 2]), unorm(rgba[i * 4 + 1]), unorm(rgba[i * 4]),
-            unorm(rgba[i * 4 + 3])], i * 4);
-    }
-    return encodeTexels(format, bgra, width, height);
+    /** @param {number} index */
+    const put = index=>{
+        guest.f32s(color, 4, rgba);
+        const at = index * 4;
+        bgra[at] = unorm(rgba[2]);
+        bgra[at + 1] = unorm(rgba[1]);
+        bgra[at + 2] = unorm(rgba[0]);
+        bgra[at + 3] = unorm(rgba[3]);
+    };
+    return { put, packed: ()=>encoded
+        ? encodeTexels(format, bgra, width, height, encoded) : bgra };
 }
+
 /** D3DCAPS9's size, and where TextureCaps and MaxTextureWidth and Height are in it. */
 const CAPS_BYTES = 304;
 const CAPS_TEXTURE = 60;
@@ -310,7 +310,7 @@ export function textureRequirements(asked, caps){
  * @param {TextureToolsHost} host
  */
 export function createTextureTools(host){
-    const { lockedRect, method } = createDeviceCalls(host);
+    const { lockedRect, method, pointer } = createDeviceCalls(host);
     const { guest } = host;
 
     /**
@@ -375,7 +375,7 @@ export function createTextureTools(host){
             {
                 return found;
             }
-            const d3d = guest.u32(at);
+            const d3d = guest.ptr(at);
             try
             {
                 for (const answer of [
@@ -507,22 +507,24 @@ export function createTextureTools(host){
      * `fillTexture`, a slice at a time.
      *
      * @param {number} texture @param {number} fill @param {number} data @param {any} thread
+     * @param {import('./texture-work.js').Work} work
      * @returns {Promise<number>}
      */
-    const fillVolume = async(texture, fill, data, thread)=>{
+    const fillVolume = async(texture, fill, data, thread, work)=>{
         await null;
         const heap = /** @type {NonNullable<TextureToolsHost['heap']>} */ (host.heap);
         const callGuest = /** @type {NonNullable<TextureToolsHost['callGuest']>} */ (
             host.callGuest);
         // The level's description, its locked box, then the out vector, the
         // texel's centre and the texel's size the function is handed.
-        const scratch = heap.allocate(D3DVOLUME_DESC_BYTES + 12 + 16 + 24);
+        const desc = Math.ceil(D3DVOLUME_DESC_BYTES / pointer) * pointer;
+        const scratch = heap.allocate(desc + 8 + pointer + 16 + 24);
         if (scratch === 0)
         {
             return E_OUTOFMEMORY;
         }
-        const locked = scratch + D3DVOLUME_DESC_BYTES;
-        const out = locked + 12;
+        const locked = scratch + desc;
+        const out = locked + 8 + pointer;
         const coord = out + 16;
         const size = coord + 12;
         try
@@ -546,44 +548,47 @@ export function createTextureTools(host){
                         + 'fill writes: answered D3DERR_INVALIDCALL');
                     return D3DERR_INVALIDCALL;
                 }
-                guest.setBytes(size, new Uint8Array(Float32Array.of(1 / width, 1 / height,
-                    1 / depth).buffer));
+                guest.setF32(size, 1 / width);
+                guest.setF32(size + 4, 1 / height);
+                guest.setF32(size + 8, 1 / depth);
                 const answer = await method(thread, texture, VOLUME_TEXTURE.LockBox,
                     [level, locked, 0, 0]);
                 if (answer !== D3D_OK)
                 {
                     return answer;
                 }
-                const rowPitch = guest.u32(locked);
-                const slicePitch = guest.u32(locked + 4);
-                const bits = guest.u32(locked + 8);
-                for (let z = 0; z < depth; z++)
+                try
                 {
-                    const rgba = new Float32Array(width * height * 4);
-                    for (let y = 0; y < height; y++)
+                    const rowPitch = guest.u32(locked);
+                    const slicePitch = guest.u32(locked + 4);
+                    const bits = guest.ptr(locked + 8);
+                    const plane = fillPlane(guest, out, format, width, height, work);
+                    for (let z = 0; z < depth; z++)
                     {
-                        for (let x = 0; x < width; x++)
+                        for (let y = 0; y < height; y++)
                         {
-                            guest.fill(out, 0, 16);
-                            guest.setBytes(coord, new Uint8Array(Float32Array.of(
-                                (x + 0.5) / width, (y + 0.5) / height, (z + 0.5) / depth).buffer));
-                            await callGuest({ entry: fill >>> 0, args: [out, coord, size,
-                                data >>> 0], ...(thread === undefined ? {} : { thread }) });
-                            guest.f32s(out, 4, rgba.subarray((y * width + x) * 4,
-                                (y * width + x) * 4 + 4));
+                            for (let x = 0; x < width; x++)
+                            {
+                                guest.fill(out, 0, 16);
+                                guest.setF32(coord, (x + 0.5) / width);
+                                guest.setF32(coord + 4, (y + 0.5) / height);
+                                guest.setF32(coord + 8, (z + 0.5) / depth);
+                                await callGuest({ entry: fill, args: [out, coord, size, data],
+                                    ...(thread === undefined ? {} : { thread }) });
+                                plane.put(y * width + x);
+                            }
                         }
-                    }
-                    const packed = /** @type {Uint8Array} */ (packFilled(format, rgba, width,
-                        height));
-                    const rows = FLOATS.has(format) ? height : layoutOf(format, width, height).rows;
-                    const rowBytes = packed.length / rows;
-                    for (let row = 0; row < rows; row++)
-                    {
-                        guest.setBytes(bits + z * slicePitch + row * rowPitch,
-                            packed.subarray(row * rowBytes, (row + 1) * rowBytes));
+                        const packed = plane.packed();
+                        const rows = FLOATS.has(format) ? height
+                            : layoutOf(format, width, height).rows;
+                        writeRows(guest, bits + z * slicePitch, rowPitch, rows, packed);
                     }
                 }
-                await method(thread, texture, VOLUME_TEXTURE.UnlockBox, [level]);
+                finally
+                {
+                    await method(thread, texture, VOLUME_TEXTURE.UnlockBox, [level]);
+                    work.rewind(-1);
+                }
             }
             return D3D_OK;
         }
@@ -594,7 +599,7 @@ export function createTextureTools(host){
     };
 
     /** @param {number} at  A UINT in-out pointer: D3DX_DEFAULT when null. */
-    const given = at=>((at >>> 0) === 0 ? D3DX_DEFAULT : guest.u32(at));
+    const given = at=>(wholeAddress(at) === 0 ? D3DX_DEFAULT : guest.u32(at));
 
     /**
      * A check's answer: the corrections written through the pointers that
@@ -610,7 +615,7 @@ export function createTextureTools(host){
         }
         for (const [at, field] of pointers)
         {
-            if ((at >>> 0) !== 0)
+            if (wholeAddress(at) !== 0)
             {
                 guest.set32s(at, [found[field]]);
             }
@@ -622,9 +627,10 @@ export function createTextureTools(host){
      * D3DXFillTexture's work, once its handler has returned.
      *
      * @param {number} texture @param {number} fill @param {number} data @param {any} thread
+     * @param {import('./texture-work.js').Work} work
      * @returns {Promise<number>}
      */
-    const fillTexture = async(texture, fill, data, thread)=>{
+    const fillTexture = async(texture, fill, data, thread, work)=>{
         await null;
         const heap = /** @type {NonNullable<TextureToolsHost['heap']>} */ (host.heap);
         const callGuest = /** @type {NonNullable<TextureToolsHost['callGuest']>} */ (
@@ -660,39 +666,40 @@ export function createTextureTools(host){
                         + 'writes: answered D3DERR_INVALIDCALL');
                     return D3DERR_INVALIDCALL;
                 }
-                const rgba = new Float32Array(width * height * 4);
-                guest.setBytes(size, new Uint8Array(Float32Array.of(1 / width, 1 / height)
-                    .buffer));
+                const plane = fillPlane(guest, out, format, width, height, work);
+                guest.setF32(size, 1 / width);
+                guest.setF32(size + 4, 1 / height);
                 for (let y = 0; y < height; y++)
                 {
                     for (let x = 0; x < width; x++)
                     {
                         guest.fill(out, 0, 16);
-                        guest.setBytes(coord, new Uint8Array(Float32Array.of(
-                            (x + 0.5) / width, (y + 0.5) / height).buffer));
-                        await callGuest({ entry: fill >>> 0, args: [out, coord, size,
-                            data >>> 0], ...(thread === undefined ? {} : { thread }) });
-                        guest.f32s(out, 4, rgba.subarray((y * width + x) * 4,
-                            (y * width + x) * 4 + 4));
+                        guest.setF32(coord, (x + 0.5) / width);
+                        guest.setF32(coord + 4, (y + 0.5) / height);
+                        await callGuest({ entry: fill, args: [out, coord, size, data],
+                            ...(thread === undefined ? {} : { thread }) });
+                        plane.put(y * width + x);
                     }
                 }
-                const packed = /** @type {Uint8Array} */ (packFilled(format, rgba, width,
-                    height));
+                const packed = plane.packed();
                 const answer = await method(thread, texture, TEXTURE.LockRect,
                     [level, locked, 0, 0]);
                 if (answer !== D3D_OK)
                 {
                     return answer;
                 }
-                const { pitch, bits } = lockedRect(locked);
-                const rows = FLOATS.has(format) ? height : layoutOf(format, width, height).rows;
-                const rowBytes = packed.length / rows;
-                for (let row = 0; row < rows; row++)
+                try
                 {
-                    guest.setBytes(bits + row * pitch, packed.subarray(row * rowBytes,
-                        (row + 1) * rowBytes));
+                    const { pitch, bits } = lockedRect(locked);
+                    const rows = FLOATS.has(format) ? height
+                        : layoutOf(format, width, height).rows;
+                    writeRows(guest, bits, pitch, rows, packed);
                 }
-                await method(thread, texture, TEXTURE.UnlockRect, [level]);
+                finally
+                {
+                    await method(thread, texture, TEXTURE.UnlockRect, [level]);
+                    work.rewind(-1);
+                }
             }
             return D3D_OK;
         }
@@ -706,9 +713,10 @@ export function createTextureTools(host){
      * D3DXFilterTexture's work, once its handler has returned.
      *
      * @param {number} texture @param {number} source @param {number} filter @param {any} thread
+     * @param {import('./texture-work.js').Work} work
      * @returns {Promise<number>}
      */
-    const filterTexture = async(texture, source, filter, thread)=>{
+    const filterTexture = async(texture, source, filter, thread, work)=>{
         await null;
         const api = 'D3DXFilterTexture';
         const type = await method(thread, texture, TEXTURE.GetType, []);
@@ -769,37 +777,41 @@ export function createTextureTools(host){
                 for (let level = top; level < levels; level++)
                 {
                     const { width, height } = described[level];
-                    const { rowBytes, rows } = layoutOf(format, width, height);
+                    const { rows } = layoutOf(format, width, height);
                     const answer = await lock(level);
                     if (answer !== D3D_OK)
                     {
                         return answer;
                     }
-                    const { pitch, bits } = lockedRect(locked);
-                    if (bgra === null)
+                    try
                     {
-                        const packed = new Uint8Array(rowBytes * rows);
-                        for (let row = 0; row < rows; row++)
+                        const { pitch, bits } = lockedRect(locked);
+                        if (bgra === null)
                         {
-                            guest.snapshot(bits + row * pitch, rowBytes,
-                                packed.subarray(row * rowBytes, (row + 1) * rowBytes));
+                            bgra = readLevel(guest, work, bits, pitch, described[level]);
+                            continue;
                         }
-                        bgra = decodeTexels(format, packed, width, height);
-                    }
-                    else
-                    {
                         const above = described[level - 1];
-                        bgra = picked ? resample(bgra, above.width, above.height, width, height)
-                            : halve(bgra, above.width, above.height).bgra;
-                        const bytes = encodeTexels(format, bgra, width, height);
-                        for (let row = 0; row < rows; row++)
-                        {
-                            guest.setBytes(bits + row * pitch,
-                                bytes.subarray(row * rowBytes, (row + 1) * rowBytes));
-                        }
+                        // Both filters consume the source in increasing order. The
+                        // smaller level fits in the prefix already read.
+                        /** @type {Uint8Array | import('./texture-work.js').Work} */
+                        const into = width <= above.width && height <= above.height
+                            ? bgra.subarray(0, width * height * 4) : work;
+                        bgra = picked
+                            ? resample(bgra, above.width, above.height, width, height, into)
+                            : halve(bgra, above.width, above.height, into).bgra;
+                        const mark = work.head;
+                        const bytes = format === FMT.A8R8G8B8 ? bgra
+                            : encodeTexels(format, bgra, width, height, work);
+                        writeRows(guest, bits, pitch, rows, bytes);
+                        work.rewind(mark);
                     }
-                    await method(thread, texture, TEXTURE.UnlockRect, [...which, level]);
+                    finally
+                    {
+                        await method(thread, texture, TEXTURE.UnlockRect, [...which, level]);
+                    }
                 }
+                work.rewind(-1);
             }
             return D3D_OK;
         }
@@ -843,7 +855,7 @@ export function createTextureTools(host){
         argBytes: 4,
         /** @param {number[]} args */
         handler: ([device])=>{
-            if ((device >>> 0) === 0 || !host.callGuest || !host.heap)
+            if (wholeAddress(device) === 0 || !host.callGuest || !host.heap)
             {
                 return 0;
             }
@@ -851,7 +863,7 @@ export function createTextureTools(host){
             return (async()=>{
                 // Into the guest only once the handler has returned.
                 await null;
-                const caps = await capsOf(device >>> 0, thread);
+                const caps = await capsOf(wholeAddress(device), thread);
                 if (typeof caps === 'number')
                 {
                     return 0;
@@ -1018,8 +1030,8 @@ export function createTextureTools(host){
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return fillVolume(wholeAddress(texture), wholeAddress(fill), data,
-                    host.currentThread?.());
+                return textureWork(guest, work=>fillVolume(wholeAddress(texture),
+                    wholeAddress(fill), wholeAddress(data), host.currentThread?.(), work));
             },
         },
 
@@ -1038,8 +1050,8 @@ export function createTextureTools(host){
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return fillTexture(wholeAddress(texture), wholeAddress(fill), data,
-                    host.currentThread?.());
+                return textureWork(guest, work=>fillTexture(wholeAddress(texture),
+                    wholeAddress(fill), wholeAddress(data), host.currentThread?.(), work));
             },
         },
 
@@ -1060,8 +1072,8 @@ export function createTextureTools(host){
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return filterTexture(wholeAddress(texture), source >>> 0, filter >>> 0,
-                    host.currentThread?.());
+                return textureWork(guest, work=>filterTexture(wholeAddress(texture),
+                    source >>> 0, filter >>> 0, host.currentThread?.(), work));
             },
         },
     };

@@ -6,6 +6,8 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { NoRoom } from '@bottlify/cellar';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { createD3dx10Functions } from './functions.js';
 import { DIMENSION } from './dds10.js';
 import { dds10 } from './dds10.fixture.js';
@@ -433,34 +435,368 @@ test('D3DX10CheckVersion holds the program to its own SDK versions', ()=>{
     assert.equal(fns.D3DX10CheckVersion.handler([29, 33]), 0);
 });
 
-test('a texture made from memory is read from a block of the heap the file is copied to, '
-    + 'given back when the texture is made', async()=>{
-    // D3DX reads the file after its first wait: it keeps it in its own memory,
-    // not in a host buffer.
-    const { host, device, memory } = machine();
-    const file = dds(4, 2);
-    memory.set(file, 0x8000);
-    /** @type {Map<number, number>} */
-    const live = new Map();
-    const allocate = host.heap.allocate;
-    host.heap = /** @type {any} */ ({ allocate: (/** @type {number} */ bytes)=>{
-        const at = allocate(bytes);
-        live.set(at, bytes);
-        return at;
-    }, free: (/** @type {number} */ at)=>void live.delete(at) });
-    /** @type {number[]} */
-    const seen = [];
-    host.heap.allocate = (inner=>(/** @type {number} */ bytes)=>{
-        const at = inner(bytes);
-        if (bytes === file.length)
-        {
-            seen.push(at);
-        }
-        return at;
-    })(host.heap.allocate);
+test('a texture from caller memory reaches the device before yielding and stays borrowed',
+    async()=>{
+        const { host, device, memory, calls } = machine();
+        const file = dds(4, 2);
+        memory.set(file, 0x8000);
+        const live = new Set();
+        const fns = createD3dx10Functions({ ...host, heap: {
+            allocate: bytes=>{
+                const at = host.heap.allocate(bytes);
+                live.add(at);
+                return at;
+            },
+            free: at=>assert.ok(live.delete(at), 'only release owned storage'),
+        } }, 34);
+        const pending = fns.D3DX10CreateTextureFromMemory.handler([device, 0x8000, file.length,
+            0, 0, 0x200, 0x204]);
+        assert.equal(calls.length, 1, 'device already called');
+        assert.equal(live.size, 1, 'one block for the descriptors and generated levels');
+        assert.equal(await pending, 0);
+        assert.equal(live.size, 0);
+        assert.deepEqual(memory.subarray(0x8000, 0x8000 + file.length), file);
+    });
+
+test('immediate image information reads guest memory without keeping another file', async()=>{
+    const base = 2 ** 32;
+    const { host } = machine(8, base);
+    const file = dds10({ width: 4, height: 2, format: 10, mips: 3, bytes: 88 });
+    const data = base + 0x8000;
+    const out = base + 0x300;
+    host.guest.setBytes(data, file);
+    host.heap.allocate = ()=>assert.fail('staged an immediate information query');
     const fns = createD3dx10Functions(host, 34);
-    assert.equal(await fns.D3DX10CreateTextureFromMemory.handler([device, 0x8000, file.length, 0,
-        0, 0x200, 0x204]), 0);
-    assert.equal(seen.length, 1, 'the file copied into one block of the heap');
-    assert.equal(live.has(seen[0]), false, 'given back once the texture is made');
+    const result = fns.D3DX10GetImageInfoFromMemory.handler([data, file.length, 0, out, 0]);
+    host.guest.fill(data, 0, file.length);
+    assert.equal(await result, 0);
+    assert.equal(host.guest.u32(out), 4);
+    assert.equal(host.guest.u32(out + 4), 2);
+    assert.equal(host.guest.u32(out + 24), 10);
+});
+
+test('a failed view of a file gives the heap block back on both load paths', async()=>{
+    for (const info of [true, false])
+    {
+        const { host, device } = machine();
+        const file = 0x50000;
+        /** @type {number[]} */
+        const freed = [];
+        const fns = createD3dx10Functions({ ...host,
+            heap: { ...host.heap, free: at=>freed.push(at) },
+            readIntoHeap: async()=>({ at: file, size: 128 }),
+        }, 34);
+        const view = host.guest.contiguous;
+        host.guest.contiguous = (at, size)=>{
+            if (at === file)
+            {
+                throw new Error('test page unavailable');
+            }
+            return view(at, size);
+        };
+        const status = info ? fns.D3DX10GetImageInfoFromFileA.handler([0x400, 0, 0x500, 0])
+            : fns.D3DX10CreateTextureFromFileA.handler([device, 0x400, 0, 0, 0x500, 0]);
+        await assert.rejects(status, /test page unavailable/);
+        assert.deepEqual(freed, [file]);
+    }
+});
+
+test('unchanged DDS levels point into the original guest file at both pointer widths', async()=>{
+    for (const base of [0, 2 ** 32])
+    {
+        const { host, device, calls } = machine(base ? 8 : 4, base);
+        const file = dds10({ width: 4, height: 2, format: 10, mips: 3, bytes: 88 });
+        host.guest.setBytes(base + 0x8000, file);
+        /** @type {number[]} */
+        const allocations = [];
+        const fns = createD3dx10Functions({ ...host, heap: {
+            allocate: size=>{
+                allocations.push(size);
+                return host.heap.allocate(size);
+            },
+            free: host.heap.free,
+        } }, 34);
+        host.guest.setBytes = ()=>assert.fail('staged an unchanged DDS level');
+        assert.equal(await fns.D3DX10CreateTextureFromMemory.handler(
+            [device, base + 0x8000, file.length, 0, 0, base + 0x200, 0]), 0);
+        const start = base + 0x8000 + 148;
+        assert.deepEqual(calls[0].data.map(([at])=>at), [start, start + 64, start + 80]);
+        assert.deepEqual(allocations, [base ? 48 + 3 * 16 : 44 + 3 * 12]);
+    }
+});
+
+test('a queued DDS retains guest bytes through a pending device call and replacement', async()=>{
+    const { host, device, memory } = machine();
+    const file = dds10({ width: 4, height: 2, format: 10, mips: 3, bytes: 88 });
+    const run = await trackedRun();
+    host.guest.run = run;
+    memory.set(file, 0x8000);
+    /** @type {Map<string, any>} */
+    const methods = new Map();
+    /** @type {number[]} */
+    const freed = [];
+    let finish = ()=>{};
+    const pending = new Promise(resolve=>{ finish = ()=>resolve(0); });
+    let pixels = 0;
+    /** @type {number[]} */
+    const allocations = [];
+    const fns = createD3dx10Functions({ ...host,
+        heap: { allocate: size=>{
+            allocations.push(size);
+            return host.heap.allocate(size);
+        }, free: at=>freed.push(at) },
+        vtables: { publish: (object, id)=>{
+            if (id === 'ID3DXDataProcessor')
+            {
+                for (const method of object.interfaceFor(id).methods)
+                {
+                    methods.set(method.name, method.invoke);
+                }
+            }
+            return 0x5000;
+        } },
+        callGuest: async({ entry, args })=>{
+            if (entry === 3)
+            {
+                return 0;
+            }
+            assert.equal(entry, 73);
+            pixels = host.guest.ptr(args[2]);
+            return Number(await pending);
+        },
+    }, 34);
+    assert.equal(await fns.D3DX10CreateTextureFromMemory.handler(
+        [device, 0x8000, file.length, 0, device, 0x200, 0]), 0);
+    const process = methods.get('Process');
+    const create = methods.get('CreateDeviceObject');
+    assert.equal(process(null, [0x8000, file.length]), 0);
+    const creating = create(null, [0x204]);
+    assert.ok(pixels);
+    const held = pixels;
+    assert.equal(held, 0x10010);
+    assert.deepEqual(allocations, [8, 88, 80], 'pair, final levels, device records');
+    memory.fill(0, 0x8000, 0x8000 + file.length);
+    assert.equal(memory[pixels + 5], 5);
+    assert.equal(process(null, [0x8000, 3]) >>> 0, 0x80004005);
+    assert.equal(await create(null, [0x208]) >>> 0, 0x80004005);
+    assert.equal(allocations.length, 3, 'no allocation on a failed decode');
+    memory.set(file, 0x8000);
+    const copy = host.guest.copy;
+    host.guest.copy = ()=>{ throw new Error('test copy failed'); };
+    assert.throws(()=>process(null, [0x8000, file.length]), /test copy failed/);
+    host.guest.copy = copy;
+    assert.equal(freed.length, 2, 'pair and partially filled block');
+    assert.equal(await create(null, [0x208]) >>> 0, 0x80004005);
+    const replacement = dds(4, 2);
+    memory.set(replacement, 0x8000);
+    assert.equal(process(null, [0x8000, replacement.length]), 0);
+    assert.equal(allocations[4], 32 + 8 + 4, 'generated levels kept without the file');
+    const bmp = twoPixels();
+    memory.set(bmp, 0x8000);
+    assert.equal(process(null, [0x8000, bmp.length]), 0);
+    assert.equal(run.count(), 0, 'only the guest levels survive Process');
+    run.place = size=>{ throw new NoRoom('frame', size, 'after'); };
+    assert.equal(process(null, [0x8000, bmp.length]), 0x8007000e);
+    run.close();
+    methods.get('Destroy')(null, []);
+    assert.equal(freed.length, 4, 'replacement levels released');
+    assert.equal(freed.includes(held), false);
+    finish();
+    assert.equal(await creating, 0);
+    assert.equal(freed.filter(at=>at === held).length, 1);
+});
+
+test('a DDS read from disk keeps its guest block through the asynchronous device call',
+    async()=>{
+        const { host, device, calls } = machine();
+        const file = dds10({ width: 4, height: 2, format: 10, mips: 3, bytes: 88 });
+        const at = 0x70000;
+        host.guest.setBytes(at, file);
+        const freed = new Set();
+        const fns = createD3dx10Functions({ ...host,
+            heap: { ...host.heap, free: address=>freed.add(address) },
+            readIntoHeap: async()=>({ at, size: file.length }),
+            callGuest: async call=>{
+                await Promise.resolve();
+                assert.equal(freed.has(at), false);
+                return host.callGuest(call);
+            },
+        }, 34);
+        assert.equal(await fns.D3DX10CreateTextureFromFileA.handler(
+            [device, 0x400, 0, 0, 0x500, 0]), 0);
+        assert.equal(calls[0].data[0][0], at + 148);
+        assert.equal(freed.has(at), true);
+    });
+
+test('a failed shader view releases its temporary texture on both devices', async()=>{
+    for (const profile of [undefined, D3DX11_PROFILE])
+    {
+        for (const throws of [false, true])
+        {
+            const { host, device, memory } = machine();
+            const file = dds(4, 2);
+            memory.set(file, 0x8000);
+            const texture = 0xabc0;
+            host.guest.setPtr(texture, host.guest.ptr(device));
+            /** @type {number[]} */
+            const calls = [];
+            const freed = new Set();
+            const fns = createD3dx10Functions({ ...host,
+                heap: { ...host.heap, free: address=>freed.add(address) },
+                callGuest: async call=>{
+                    calls.push(call.entry);
+                    if (call.entry === (profile ? 5 : 73))
+                    {
+                        return host.callGuest(call);
+                    }
+                    if (call.entry === 2)
+                    {
+                        assert.deepEqual(call.args, [texture]);
+                        return 0;
+                    }
+                    assert.equal(call.args[1], texture);
+                    if (throws)
+                    {
+                        throw new Error('test device stopped');
+                    }
+                    return 0x80004005;
+                },
+            }, 34, profile);
+            const api = (profile?.prefix ?? 'D3DX10') + 'CreateShaderResourceViewFromMemory';
+            const task = fns[api].handler([device, 0x8000, file.length, 0, 0, 0x200, 0]);
+            if (throws)
+            {
+                await assert.rejects(task, /test device stopped/);
+            }
+            else
+            {
+                assert.equal(await task >>> 0, 0x80004005);
+            }
+            assert.deepEqual(calls, profile ? [5, 7, 2] : [73, 75, 2]);
+            assert.equal(freed.size, 2);
+        }
+    }
+});
+
+function twoPixels(){
+    return Uint8Array.of(0x42, 0x4d, 62, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 2, 0,
+        0, 0, 1, 0, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0xff, 0, 0, 0, 0, 0xff, 0, 0);
+}
+
+test('D3DX10 and 11 return decoded planes before the device call, including at 64 bits', async()=>{
+    for (const profile of [undefined, D3DX11_PROFILE])
+    {
+        const run = await trackedRun();
+        const { host, calls, device, memory } = machine(profile ? 8 : 4);
+        const place = run.place;
+        const sizes = /** @type {number[]} */ ([]);
+        run.place = size=>{
+            sizes.push(size);
+            return place(size);
+        };
+        host.guest.run = run;
+        const call = host.callGuest;
+        host.callGuest = args=>{
+            assert.equal(run.count(), 0);
+            return call(args);
+        };
+        const file = twoPixels();
+        memory.set(file, 0x8000);
+        const fns = createD3dx10Functions(host, 43, profile);
+        const prefix = profile?.prefix ?? 'D3DX10';
+        const info = fns[prefix + 'GetImageInfoFromMemory'].handler;
+        const create = fns[prefix + 'CreateTextureFromMemory'].handler;
+        const args = [device, 0x8000, file.length, 0, 0, 0x200, 0x210];
+        assert.equal(await info([0x8000, file.length, 0, 0x300, 0x210]), 0);
+        assert.equal(run.count(), 0);
+        assert.equal(await create(args), 0);
+        assert.deepEqual(sizes, [16, 16], 'one 8-byte plane plus link per decode');
+        const at = calls[0].data[0][0];
+        assert.deepEqual([...memory.subarray(at, at + 8)], [0, 0, 255, 255, 255, 0, 0, 255]);
+        assert.deepEqual(memory.subarray(0x8000, 0x8000 + file.length), file);
+        host.guest.contiguous = ()=>null;
+        assert.equal(await create(args), 0);
+        assert.equal(run.count(), 0, 'the staged file and its decode ended before the call');
+        assert.deepEqual(sizes.slice(2), [file.length + 8, 16]);
+        run.place = size=>{ throw new NoRoom('frame', size, 'after'); };
+        assert.equal(await create(args), 0x8007000e);
+        assert.equal(host.guest.u32(0x210), 0x8007000e);
+        assert.equal(await info([0x8000, file.length, 0, 0x300, 0x210]), 0x8007000e);
+        assert.equal(calls.length, 2);
+        run.close();
+    }
+});
+
+test('a guest device failure is distinct from a refused decode', async()=>{
+    const run = await trackedRun();
+    const { host, device, memory } = machine();
+    host.guest.run = run;
+    const failure = new NoRoom('device', 64, 'after');
+    host.callGuest = async()=>{ throw failure; };
+    const fns = createD3dx10Functions(host, 34);
+    const file = twoPixels();
+    memory.set(file, 0x8000);
+    host.guest.set32(0x210, 0x1234);
+    await assert.rejects(fns.D3DX10CreateTextureFromMemory.handler(
+        [device, 0x8000, file.length, 0, 0, 0x200, 0x210]),
+    (/** @type {unknown} */ error)=>error === failure);
+    assert.equal(host.guest.u32(0x210), 0x1234);
+    run.close();
+});
+
+test('a split DDS passes its original levels to the device without borrowing the texels',
+    async()=>{
+        const { host, calls, device } = machine();
+        const file = dds10({ width: 64, height: 64, format: 28, mips: 7, bytes: 21844 });
+        const at = 0x20ffd;
+        host.guest.setBytes(at, file);
+        const run = await trackedRun();
+        host.guest.run = run;
+        run.place = ()=>assert.fail('staged a native DDS level');
+        host.guest.contiguous = (address, length)=>{
+            if (address === at)
+            {
+                assert.ok(length <= 148, 'only a DDS header can be requested');
+            }
+            return null;
+        };
+        const fns = createD3dx10Functions(host, 34);
+        const make = fns.D3DX10CreateTextureFromMemory.handler;
+        assert.equal(await make([device, at, file.length, 0, 0, 0x200, 0]), 0);
+        const start = at + 148;
+        assert.deepEqual(calls[0].data.map(([address])=>address),
+            [start, start + 16384, start + 20480, start + 21504, start + 21760,
+                start + 21824, start + 21840]);
+        assert.equal(await make([device, at, file.length - 1, 0, 0, 0x200, 0]) >>> 0, 0x80004005);
+        assert.equal(calls.length, 1, 'a truncated last level must be refused');
+        run.close();
+    });
+
+test('a 64-bit module supplies DDS resource headers and levels from its mapped pages', async()=>{
+    const base = 2 ** 32;
+    const { host, calls, device } = machine(8, base);
+    const file = dds10({ width: 64, height: 64, format: 28, mips: 1, bytes: 16384 });
+    const address = base + 0x20ffd;
+    for (let i = 148; i < file.length; i++)
+    {
+        file[i] = (i - 148) & 255;
+    }
+    host.guest.setBytes(address, file);
+    host.guest.snapshot = ()=>assert.fail('staged a mapped DDS');
+    host.guest.contiguous = ()=>null;
+    const fns = createD3dx10Functions({ ...host, resource: (module, name, type)=>{
+        assert.deepEqual([module, name, type], [base, 7, 10]);
+        return { address, size: file.length };
+    } }, 34);
+    const info = base + 0x400;
+    assert.equal(await fns.D3DX10GetImageInfoFromResourceA.handler([base, 7, 0, info, 0]), 0);
+    assert.equal(host.guest.u32(info), 64);
+    assert.equal(await fns.D3DX10CreateTextureFromResourceW.handler(
+        [device, base, 7, 0, 0, base + 0x200, 0]), 0);
+    const levels = calls[0].data;
+    assert.equal(levels.length, 7);
+    assert.equal(levels[0][0], address + 148);
+    assert.equal(host.guest.u8(levels[1][0]), 2);
+    assert.equal(host.guest.u8(levels[6][0]), 126, 'each mip reads its immediate predecessor');
 });

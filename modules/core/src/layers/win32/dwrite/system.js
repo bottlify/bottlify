@@ -21,7 +21,7 @@
  */
 
 import { FACES, FIXED_PITCH, FF_ROMAN } from '../gdi32/faces.js';
-import { nameTable, pack, writeSfnt } from './sfnt.js';
+import { nameTable, pack, writeGuestSfnt } from './sfnt.js';
 import { isInvisible } from './text.js';
 
 /** Design units to the em, as Windows' TrueType faces have them. */
@@ -37,6 +37,7 @@ const SCALE = UNITS_PER_EM / PROBE_EM;
 const LONG_METRICS = 0x250;
 /** maxp's count: the Basic Multilingual Plane but U+FFFF. */
 export const GLYPH_COUNT = 0xffff;
+const TAILS = new Map([['hmtx', (GLYPH_COUNT - LONG_METRICS) * 2]]);
 
 /** The faces the font engine measures, by what a LOGFONT asks of it. */
 const FAMILY_NAMES = FACES.filter(face=>!face.substitute && ![
@@ -216,13 +217,13 @@ export function createSystemFace(font, measure){
         return drawn === false ? null : drawn;
     };
 
-    /** @type {Uint8Array | null} */
-    let file = null;
-    /** The face's file: its tables written out. */
-    const bytes = ()=>{
-        if (file)
+    /** @type {Map<string, Uint8Array> | null} */
+    let held = null;
+    /** Tables needed for measurement, without the trailing zero bearings. */
+    const tables = ()=>{
+        if (held)
         {
-            return file;
+            return held;
         }
         const em = UNITS_PER_EM;
         const capHeight = Math.round(em * 0.716);
@@ -266,7 +267,7 @@ export function createSystemFace(font, measure){
         const post = pack([['u32', 0x00030000], ['i32', font.italic ? -12 * 65536 : 0],
             ['i16', -Math.round(em * 0.1)], ['i16', Math.round(em / 14)],
             ['u32', font.fixed ? 1 : 0], ['u32', 0], ['u32', 0], ['u32', 0], ['u32', 0]]);
-        const hmtx = new Uint8Array(LONG_METRICS * 4 + (GLYPH_COUNT - LONG_METRICS) * 2);
+        const hmtx = new Uint8Array(LONG_METRICS * 4);
         const view = new DataView(hmtx.buffer);
         for (let glyph = 0; glyph < LONG_METRICS; glyph++)
         {
@@ -274,11 +275,12 @@ export function createSystemFace(font, measure){
         }
         const name = nameTable([[1, font.family], [2, font.faceName],
             [3, `Bottlify: ${fullName}`], [4, fullName], [5, 'Version 1.00'], [6, postscript]]);
-        file = writeSfnt(new Map([['cmap', CHARACTER_MAP], ['head', head],
+        held = new Map([['cmap', CHARACTER_MAP], ['head', head],
             ['hhea', hhea], ['hmtx', hmtx], ['maxp', maxp], ['name', name], ['OS/2', os2],
-            ['post', post]]));
-        return file;
+            ['post', post]]);
+        return held;
     };
-
-    return { font, request, bytes, advance, box };
+    /** @param {import('./sfnt.js').FontStorage} host */
+    const intoGuest = host=>writeGuestSfnt(host, tables(), TAILS);
+    return { font, request, tables, intoGuest, advance, box };
 }

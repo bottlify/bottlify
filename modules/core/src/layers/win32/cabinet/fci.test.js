@@ -4,12 +4,17 @@
  * See LICENSE for details
  */
 
+import { ByteRange } from '../../../system/byte-range.js';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { COMPRESSION, decodeFolder, readCabinet } from './cabinet.js';
-import { writeCabinet } from './fci.js';
+import { writeCabinet as write } from './fci.js';
 import { createCabinetFunctions } from './functions.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, testRange } from '../common/guest.fixture.js';
+
+const writeCabinet = (/** @type {Parameters<typeof write>[0]} */ spec, output = testRange())=>
+    write(spec, output);
 
 /** @param {number} length @param {number} seed */
 const pattern = (length, seed)=>Uint8Array.from({ length },
@@ -35,7 +40,8 @@ test('a cabinet written reads back: folders, files, every block\'s checksum', as
             [['big.bin', 70000, 0], ['empty.txt', 0, 0], ['dir\\small.bin', 1000, 1]]);
         assert.deepEqual(decodeFolder(cabinet, 0), big, `compression ${compression}`);
         assert.deepEqual(decodeFolder(cabinet, 1), small);
-        assert.equal(new DataView(bytes.buffer).getUint32(8, true), bytes.length, 'cbCabinet');
+        assert.equal(new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+            .getUint32(8, true), bytes.length, 'cbCabinet');
     }
     const packed = await writeCabinet({ setID: 1, iCabinet: 0, folders: [
         { compression: COMPRESSION.MSZIP, files: [{ name: 'z', data: new Uint8Array(65536),
@@ -84,11 +90,11 @@ test('FCI makes a cabinet through the program\'s callbacks, and FDI extracts it'
     };
     /** @type {Set<number>} */
     const live = new Set();
+    const guest = guestOver(memory);
+    guest.snapshot = ()=>assert.fail('a file taken out to the host');
+    guest.view = ()=>assert.fail('a joined file');
     const host = {
-        // A file added is never taken out to the host: it waits where it was read.
-        guest: Object.assign(guestOver(memory), {
-            snapshot: ()=>assert.fail('a file taken out to the host'),
-        }),
+        guest,
         allocate: (/** @type {number} */ bytes)=>{
             const at = top;
             top += (bytes + 15) & ~15;
@@ -226,4 +232,34 @@ test('FCI makes a cabinet through the program\'s callbacks, and FDI extracts it'
     // Read where it stays: each read past the last, not one buffer gathered on the host.
     assert.ok(readsAt.length >= 3);
     readsAt.slice(1).forEach((at, i)=>assert.ok(at > readsAt[i], 'a read past the last'));
+});
+
+test('a folder streams across file boundaries into one owned cabinet', async()=>{
+    const run = await trackedRun();
+    const source = pattern(81920, 7);
+    for (const compression of [COMPRESSION.NONE, COMPRESSION.MSZIP])
+    {
+        const output = new ByteRange(run);
+        const files = [source.subarray(0, 123), source.subarray(0, 0), source.subarray(123)]
+            .map((data, index)=>({
+                name: String(index),
+                data: {
+                    length: data.length,
+                    /** @param {number} from @param {Uint8Array} into */
+                    readInto(from, into){
+                        assert.ok(into.length <= 32768);
+                        assert.equal(run.count(), 1);
+                        into.set(data.subarray(from, from + into.length));
+                    },
+                },
+                attribs: 0, date: 0, time: 0,
+            }));
+        const bytes = await writeCabinet({ setID: 1, iCabinet: 0,
+            folders: [{ compression, files }] }, output);
+        assert.equal(bytes.buffer, run.memory.buffer);
+        assert.deepEqual(decodeFolder(readCabinet(bytes), 0), source);
+        output.dispose();
+        assert.equal(run.count(), 0);
+    }
+    run.close();
 });

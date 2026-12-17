@@ -735,6 +735,7 @@ function createQuartz(host){
      *        played yet. Null where nothing can say -- no mixer, nothing
      *        draining it, a film that has produced no sound yet -- and then
      *        nothing holds the picture back and the graph says so.
+     * @param {import('./clip.js').FilmAudio} [play] synchronous mixer
      * @returns {{ hwnd: number, width: number, height: number,
      *             window: { left: number, top: number, width: number, height: number,
      *                       visible: boolean, fullScreen: boolean },
@@ -742,7 +743,7 @@ function createQuartz(host){
      *             sampleRate: number, channels: number,
      *             positionMs: number, film: number } | null}
      */
-    const tick = (nowMs, soundOwedMs = null)=>{
+    const tick = (nowMs, soundOwedMs = null, play = undefined)=>{
         /** @type {ReturnType<typeof tick>} */
         let shown = null;
         for (const graph of [...playing])
@@ -823,11 +824,20 @@ function createQuartz(host){
             // and the film went over to the host clock and back - in jerks.
             const soundTo = want * 1000 / clip.fps + SOUND_LEAD_MS;
             let steps = 0;
+            let sent = false;
+            // Where several graphs compete only the last to produce a
+            // picture or sound is shown. Keep their old selection order.
+            const send = play && playing.size === 1
+                ? (/** @type {Int16Array} */ samples)=>{
+                    play(samples, graph.film, clip.sampleRate, clip.channels);
+                    graph.soundMs += samples.length / clip.channels * 1000 / clip.sampleRate;
+                    sent = true;
+                } : undefined;
             while (clip.hasAudio && !graph.soundDone && graph.soundMs < soundTo
                 && steps++ < STEPS_PER_TICK)
             {
                 const what = clip.decodeAudio();
-                const block = clip.readAudio();
+                const block = clip.readAudio(send);
                 if (block)
                 {
                     audio.push(block);
@@ -863,7 +873,7 @@ function createQuartz(host){
             {
                 graph.startedAt = nowMs - (graph.shown * 1000 / clip.fps);
             }
-            if (frame || audio.length > 0)
+            if (frame || sent || audio.length > 0)
             {
                 shown = {
                     hwnd: graph.window.Owner >>> 0,
@@ -2131,8 +2141,7 @@ function createQuartz(host){
  *
  * @param {import('../ole32/objects.js').ComRegistry} registry
  * @param {QuartzHost} host
- * @returns {{ tick: (nowMs: number, soundOwedMs?: number | null) =>
- *             ReturnType<ReturnType<typeof createQuartz>['tick']>,
+ * @returns {{ tick: ReturnType<typeof createQuartz>['tick'],
  *             film: () => Film | null }}
  */
 export function registerQuartzClasses(registry, host){

@@ -34,7 +34,7 @@ const WHOLE_STRING = 32767;
 const ERROR_INVALID_HANDLE = 6;
 
 /** The handle kinds that are file objects, which a driver below them refuses. */
-const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write']);
+const FILE_OBJECTS = new Set(['file', 'directory', 'pipe', 'pipe-read', 'pipe-write']);
 
 /**
  * Every serial call, with its arguments' bytes: the ones a program sets a

@@ -37,6 +37,7 @@
  * (dlls/ole32/tests/usrmarshal.c) check them byte for byte.
  */
 
+import { verifyGuestRange } from '../../../system/port.js';
 import { GUID_NULL, formatGuid } from '../../../system/guid.js';
 import { OBJREF_BYTES, decodeObjref } from './objref.js';
 import { IID_ISTORAGE, IID_ISTREAM } from './storage.js';
@@ -217,16 +218,6 @@ export function createUserMarshalFunctions(host){
      * @param {number} address
      */
     const wideUnits = address=>guest.wstr(address, WHOLE).length;
-    /** @param {Uint8Array} bytes */
-    const wideText = bytes=>{
-        let text = '';
-        for (let index = 0; index + 1 < bytes.length; index += 2)
-        {
-            text += String.fromCharCode(bytes[index] | bytes[index + 1] << 8);
-        }
-        return text;
-    };
-
     /**
      * A method of a guest object, through its vtable.
      *
@@ -742,7 +733,7 @@ export function createUserMarshalFunctions(host){
                 {
                     fault(RPC_S_INVALID_BOUND);
                 }
-                const name = wideText(guest.view(at + 20, (units - 1) * 2));
+                const name = guest.text(at + 20, true, (units - 1) * 2, true);
                 const format = host.clipboardFormats?.register(name) ?? 0;
                 if (format === 0)
                 {
@@ -1108,16 +1099,19 @@ export function createUserMarshalFunctions(host){
             // The strings' ends found where they lie; the characters are moved into
             // the block once it is had, guest to guest, the wire buffer the caller's
             // until the unmarshal is done.
-            const characters = guest.view(at + 12, units * 2);
+            verifyGuestRange(guest, at + 12, units * 2);
             /** @type {number[]} */
             const starts = [];
-            for (let index = 0, from = 0; index < units && starts.length < count; index++)
+            for (let from = 0; from < units && starts.length < count;)
             {
-                if (characters[index * 2] === 0 && characters[index * 2 + 1] === 0)
+                const end = from + guest.stringByteLength(at + 12 + from * 2, true,
+                    (units - from) * 2) / 2;
+                if (end === units)
                 {
-                    starts.push(from);
-                    from = index + 1;
+                    break;
                 }
+                starts.push(from);
+                from = end + 1;
             }
             const table = (starts.length + 1) * guest.pointerSize;
             return after(stubAllocate(flags, table + units * 2, thread), block=>{

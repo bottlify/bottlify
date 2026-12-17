@@ -28,7 +28,7 @@ const OBJ_CASE_INSENSITIVE = 0x40;
 const OBJ_OPENIF = 0x80;
 
 /** A process: its memory, its handles, its view of a run's table. */
-function machine(table = new Map()){
+function machine(table = new Map(), /** @type {4 | 8} */ width = 4, base = 0){
     const bytes = new Uint8Array(0x4000);
     const view = new DataView(bytes.buffer);
     /** @type {Map<number, { kind: string, object: any }>} */
@@ -44,9 +44,10 @@ function machine(table = new Map()){
         resolve: (/** @type {number} */ handle)=>entries.get(handle)?.object,
     };
     const named = createNamedObjects({ table, handles });
+    const guest = guestOver(bytes, width, [], base, base);
     const natives = /** @type {Record<string, { handler: (args: number[]) => number }>} */ (
         createDirectoryNatives({
-            guest: guestOver(bytes),
+            guest,
             kernel: { handles }, namedObjects: named,
         }));
     const OUT = 0x10;
@@ -73,7 +74,7 @@ function machine(table = new Map()){
     /** @param {string} name @param {number[]} args */
     const call = (name, ...args)=>natives[name].handler(args) >>> 0;
     return {
-        named, entries, view, bytes, OUT,
+        named, entries, view, bytes, guest, OUT, call,
         out: ()=>view.getUint32(OUT, true),
         /** @param {string | null} name @param {number} [root] @param {number} [flags] */
         dir: (name, root, flags)=>call('NtCreateDirectoryObject', OUT, 0xf000f,
@@ -204,11 +205,21 @@ test('links: a link is followed on the way, opened as itself last, and read back
 
     const target = '\\Sessions\\1\\BaseNamedObjects';
     const whole = target.length * 2 + 2;
+    const setBytes = m.guest.setBytes;
+    let staged = 0;
+    m.guest.setBytes = (address, bytes)=>{
+        staged++;
+        setBytes(address, bytes);
+    };
+    m.bytes.fill(0xcc, 0x310, 0x310 + whole + 1);
     let read = m.queryLink(local, 256);
     assert.deepEqual([read.status, read.length, read.returned],
         [STATUS_SUCCESS, whole - 2, whole]);
     assert.equal(String.fromCharCode(...new Uint16Array(m.bytes.slice(0x310, 0x310 + whole - 2)
         .buffer)), target);
+    assert.equal(staged, 0, 'no private buffer for the symbolic link');
+    assert.equal(m.view.getUint16(0x310 + whole - 2, true), 0);
+    assert.equal(m.bytes[0x310 + whole], 0xcc);
     read = m.queryLink(local, whole - 2);
     assert.deepEqual([read.status, read.length, read.returned],
         [STATUS_BUFFER_TOO_SMALL, 0x4444, whole], 'no room for the terminator');
@@ -220,6 +231,28 @@ test('a directory made by one process is found by another over the run\'s table'
     const second = machine(table);
     assert.equal(first.dir('\\BaseNamedObjects\\shared-dir'), STATUS_SUCCESS);
     assert.equal(second.openDir('\\BaseNamedObjects\\shared-dir'), STATUS_SUCCESS);
+});
+
+test('directory continuation skips invisible kinds and requests only the current page', ()=>{
+    const m = machine();
+    const path = '\\BaseNamedObjects\\pages';
+    assert.equal(m.dir(path), STATUS_SUCCESS);
+    const dir = m.out();
+    for (let i = 0; i < 8; i++)
+    {
+        m.named.remember(path + '\\hidden' + i, 'unknown', {}, false, ()=>{});
+        m.named.remember(path + '\\item' + i, 'event', {}, false, ()=>{});
+    }
+    const first = m.query(dir, 200, true, true);
+    assert.equal(first.name(0), 'item0');
+    for (let i = 1; i < 8; i++)
+    {
+        const page = m.query(dir, first.size, false, false);
+        assert.equal(page.name(0), 'item' + i);
+        assert.equal(page.context, i + 1);
+        assert.equal(page.status, i === 7 ? STATUS_SUCCESS : 0x105);
+    }
+    assert.equal(m.query(dir, 0, false, false).status, 0x8000001a);
 });
 
 test('a directory\'s names are listed in the order they were made, as many as fit', ()=>{
@@ -238,8 +271,13 @@ test('a directory\'s names are listed in the order they were made, as many as fi
     const one = read.size;
     read = m.query(dir, one - 1, true, true);
     assert.deepEqual([read.status, read.size], [STATUS_BUFFER_TOO_SMALL, one]);
+    m.guest.writeInto(0x1800, 256, bytes=>bytes.fill(0xaa));
+    m.bytes.fill(0xcc, 0x1000, 0x1100);
     read = m.query(dir, 200, false, true);
     assert.deepEqual([read.status, read.context, read.name(1)], [STATUS_SUCCESS, 2, 'Oileus']);
+    assert.ok(m.bytes.subarray(0x1020, 0x1030).every(b=>b === 0));
+    assert.equal(m.view.getUint16(0x1000 + read.size - 2, true), 0);
+    assert.equal(m.bytes[0x1000 + read.size], 0xcc);
     read = m.query(dir, read.size - 1, false, true);
     assert.deepEqual([read.status, read.context, read.name(0)],
         [STATUS_MORE_ENTRIES, 1, 'Telamon'], 'as many as fit');
@@ -249,4 +287,77 @@ test('a directory\'s names are listed in the order they were made, as many as fi
     read = m.query(dir, 200, false, false);
     assert.deepEqual([read.status, read.context, read.name(0)], [STATUS_SUCCESS, 2, 'Oileus'],
         'from the context on');
+});
+
+test('a directory page goes directly to the caller without collecting its names or staging bytes',
+    ()=>{
+        const m = machine();
+        const path = '\\BaseNamedObjects\\entries';
+        assert.equal(m.dir(path), STATUS_SUCCESS);
+        const dir = m.out();
+        for (let i = 0; i < 128; i++)
+        {
+            m.named.remember(path + '\\item' + i, 'event', {}, false, ()=>{});
+        }
+        m.guest.writeInto = ()=>assert.fail('staged a complete directory page');
+        const result = m.query(dir, 0x3000, false, true);
+        assert.equal(result.status, STATUS_SUCCESS);
+        assert.equal(result.context, 128);
+        assert.equal(result.name(127), 'item127');
+        assert.equal(result.type(127), 'Event');
+    });
+
+test('64-bit object names, links, headers and return handles above 4 GiB', ()=>{
+    const base = 2 ** 32;
+    const m = machine(new Map(), 8, base);
+    const g = m.guest;
+    const out = base;
+    const attributes = base + 0x100;
+    const name = base + 0x200;
+    const target = base + 0x400;
+    const result = base + 0x800;
+    const page = base + 0x1000;
+    const context = base + 0x30;
+    const size = base + 0x40;
+    /** @param {number} at @param {string} text */
+    const string = (at, text)=>{
+        g.set16(at, text.length * 2);
+        g.set16(at + 2, text.length * 2 + 2);
+        g.setPtr(at + 8, at + 16);
+        g.writeWide(at + 16, text);
+    };
+    g.set32(attributes, 48);
+    g.setPtr(attributes + 16, name);
+    string(name, '\\BaseNamedObjects\\wide');
+    g.fill(out, 0xcc, 8);
+    assert.equal(m.call('NtCreateDirectoryObject', out, 1, attributes), STATUS_SUCCESS);
+    const dir = g.ptr(out);
+    assert.equal(dir, 0x104);
+    g.setPtr(attributes + 8, dir);
+    string(name, 'to-device');
+    string(target, '\\Device');
+    assert.equal(m.call('NtCreateSymbolicLinkObject', out, 1, attributes, target), STATUS_SUCCESS);
+    g.fill(out, 0xcc, 8);
+    assert.equal(m.call('NtOpenSymbolicLinkObject', out, 1, attributes), STATUS_SUCCESS);
+    assert.equal(g.ptr(out), 0x10c);
+    g.setPtr(result + 8, result + 16);
+    g.set16(result + 2, 16);
+    assert.equal(m.call('NtQuerySymbolicLinkObject', g.ptr(out), result, size), STATUS_SUCCESS);
+    assert.equal(g.u32(size), 16);
+    assert.equal(g.u16(result), 14);
+    assert.equal(g.wstr(result + 16), '\\Device');
+    const needed = 64 + 2 * ('to-device'.length + 'SymbolicLink'.length + 2);
+    g.fill(page, 0xcc, needed + 1);
+    assert.equal(m.call('NtQueryDirectoryObject', dir, page, needed - 1, 1, 1, context, size),
+        STATUS_BUFFER_TOO_SMALL);
+    assert.equal(g.u32(size), needed);
+    assert.equal(g.u8(page), 0xcc);
+    assert.equal(m.call('NtQueryDirectoryObject', dir, page, needed, 0, 1, context, size),
+        STATUS_SUCCESS);
+    assert.equal(g.u32(context), 1);
+    assert.equal(g.ptr(page + 8), page + 64);
+    assert.equal(g.wstr(g.ptr(page + 8)), 'to-device');
+    assert.equal(g.wstr(g.ptr(page + 24)), 'SymbolicLink');
+    assert.ok(g.view(page + 32, 32).every(b=>b === 0));
+    assert.equal(g.u8(page + needed), 0xcc);
 });

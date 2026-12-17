@@ -644,7 +644,8 @@ export function createProcessBlocks(options){
      * its thread-local array, and its copy of each image's thread-local block
      * by the slot it is in.
      *
-     * @type {Map<number, { tls: number, blocks: number[], locals: Map<number, number> }>}
+     * @type {Map<number, { tls: number, blocks: number[], exceptionCell?: number,
+     *     locals: Map<number, number> }>}
      */
     const threadHeld = new Map();
     /**
@@ -789,6 +790,28 @@ export function createProcessBlocks(options){
 
             threadHeld.set(teb, { tls, blocks: [teb, tls], locals: copies });
             return { teb, tls };
+        },
+
+        /**
+         * The CRT's exception pointer cell belongs to this thread for as
+         * long as its TLS does. Allocate it only on first use.
+         *
+         * @param {number} teb
+         */
+        exceptionCell(teb){
+            const held = threadHeld.get(teb);
+            if (!held || held.exceptionCell)
+            {
+                return held?.exceptionCell ?? 0;
+            }
+            const cell = threadMemory.allocate(pointer);
+            if (cell)
+            {
+                held.blocks.push(cell);
+                guest.setPtr(cell, 0);
+                held.exceptionCell = cell;
+            }
+            return cell;
         },
 
         /**

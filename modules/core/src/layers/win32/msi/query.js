@@ -95,6 +95,20 @@ function tableFor(db, name){
 }
 
 /**
+ * @param {Database} db @param {string} name @param {number} size
+ * @returns {import('./record.js').StreamSource}
+ */
+export function databaseStream(db, name, size){
+    return { name, size, read: async(offset, length, use)=>{
+        const bytes = await db.readStreamRange(name, offset, length);
+        if (bytes)
+        {
+            use(bytes);
+        }
+    } };
+}
+
+/**
  * A record for a row: integers and strings as they are, a binary column as
  * the stream it names.
  *
@@ -114,8 +128,7 @@ function recordOf(db, values){
             if (size !== null)
             {
                 record.fields[index + 1] = {
-                    stream: { size, read: (offset, length)=>db.readStreamRange(name, offset, length)
-                        .then(bytes=>bytes ?? new Uint8Array(0)) },
+                    stream: databaseStream(db, name, size),
                     position: 0,
                 };
             }

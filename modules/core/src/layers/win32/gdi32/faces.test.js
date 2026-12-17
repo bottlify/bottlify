@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bufferPort, guestFields } from '../../../system/port.js';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import {
     faceNamed, fontFaces, fontFamilies, outlineCell, rasterFace, rasterRealization, scaledAdvances,
@@ -21,7 +22,7 @@ import {
  */
 export function fontWithNames(names, version = 0x00010000){
     const strings = names.map(([platform, , text])=>(platform === 3
-        ? Uint8Array.from([...text].flatMap(ch=>[0, ch.charCodeAt(0)]))
+        ? Uint8Array.from(text.split('').flatMap(ch=>[ch.charCodeAt(0) >>> 8, ch.charCodeAt(0)]))
         : Uint8Array.from([...text].map(ch=>ch.charCodeAt(0)))));
     const tableAt = 12 + 16;
     const stringsAt = 6 + names.length * 12;
@@ -111,6 +112,16 @@ function fontWithCell(family, unitsPerEm, ascent, descent, vdmx){
     }
     return bytes;
 }
+
+test('a split font directory and its big-endian names are read by address', ()=>{
+    const data = fontWithCell('Face Ω', 2048, 1624, 424);
+    const guest = bufferPort(data);
+    guest.contiguous = ()=>null;
+    guest.snapshot = ()=>assert.fail('the font is not a codec input');
+    const fields = guestFields(guest, 0, data.length);
+    assert.deepEqual(fontFaces(fields), fontFaces(data));
+    assert.deepEqual(fontFamilies(fields), ['Face Ω']);
+});
 
 test('a font file brings its own cell, and a face added measures by it', ()=>{
     const [face] = fontFaces(fontWithCell('Shipped Face', 1000, 900, 200));

@@ -17,20 +17,19 @@
  *
  * This file reads one into a tree of entries and writes such a tree back out
  * with the writer in ../common/compound-writer.js, the one every compound file
- * here is written with. It knows nothing about COM or guest memory: the
- * objects a program holds are built over these entries in storage.js, and a
- * file is read whole and written whole, because a docfile a program persists
- * an object through is small and the alternative -- sector-level updates in
- * place -- is where every corrupt docfile ever seen came from.
+ * here is written with. Storage objects in storage.js own their resulting
+ * streams. The file they came from can be a guest range, borrowed only
+ * during the synchronous parse.
  *
  * Only version 3 (512-byte sectors) is written. Version 4 (4096-byte sectors)
  * is read, since the header names the sector size and nothing else differs.
  */
 
 import {
-    CFB_ENTRY, CFB_HEADER, MAX_NAME_LENGTH, compareNames, compoundBytesSync, memorySource, nameKey,
+    CFB_ENTRY, CFB_HEADER, MAX_NAME_LENGTH, compareNames, memorySource, nameKey, planCompound,
 } from '../common/compound-writer.js';
 import { GUID_NULL, GUID_SIZE, formatGuid } from '../../../system/guid.js';
+import { guestFields, paddedUnsigned, paddedBigUnsigned } from '../../../system/port.js';
 import { fieldOf } from '../../../system/layout.js';
 
 export { MAX_NAME_LENGTH, compareNames, nameKey };
@@ -38,7 +37,7 @@ export { MAX_NAME_LENGTH, compareNames, nameKey };
 /** The eight bytes every compound file begins with. */
 const SIGNATURE = Object.freeze([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
 
-const HEADER_SIZE = CFB_HEADER.SIZE;
+export const HEADER_SIZE = CFB_HEADER.SIZE;
 const DIRECTORY_ENTRY_SIZE = CFB_ENTRY.SIZE;
 const MINI_SECTOR_SIZE = 64;
 /** A stream shorter than this lives in the mini stream. */
@@ -97,11 +96,28 @@ export function createRoot(){
 }
 
 /**
- * @param {Uint8Array} bytes
- * @returns {boolean} whether the bytes begin the way a compound file does
+ * @typedef {Uint8Array | { guest: import('../common/guest.js').Guest, address: number,
+ *     length: number }} CompoundSource
  */
+
+/** @param {CompoundSource} bytes */
 export function isCompoundFile(bytes){
-    return bytes.length >= HEADER_SIZE && SIGNATURE.every((byte, index)=>bytes[index] === byte);
+    return bytes.length >= HEADER_SIZE && hasCompoundSignature(bytes);
+}
+
+/** A commit checks only the signature of a file already opened.
+ * @param {CompoundSource} bytes
+ */
+export function hasCompoundSignature(bytes){
+    return bytes.length >= SIGNATURE.length && SIGNATURE.every((byte, index)=>
+        (bytes instanceof Uint8Array ? bytes[index] : bytes.guest.u8(bytes.address + index))
+            === byte);
+}
+
+/** @param {Uint8Array} into @param {number} offset @param {Uint8Array} piece */
+function copyPiece(into, offset, piece){
+    into.set(piece, offset);
+    return into;
 }
 
 /**
@@ -112,7 +128,7 @@ export function isCompoundFile(bytes){
  * directory are all the same "this is not a docfile we can trust", and a
  * program is better told so than handed half of its data.
  *
- * @param {Uint8Array} given
+ * @param {CompoundSource} given
  * @returns {CfbEntry | null} the root, or null if the bytes are not a compound file
  */
 export function parseCompoundFile(given){
@@ -120,9 +136,40 @@ export function parseCompoundFile(given){
     {
         return null;
     }
-    const header = new DataView(given.buffer, given.byteOffset, HEADER_SIZE);
-    const sectorShift = header.getUint16(CFB_HEADER.sectorShift, true);
-    const miniShift = header.getUint16(CFB_HEADER.miniSectorShift, true);
+    const base = given instanceof Uint8Array ? 0 : given.address;
+    const fields = given instanceof Uint8Array
+        ? new DataView(given.buffer, given.byteOffset, given.length)
+        : guestFields(given.guest, base, given.length);
+    // The final sector may end within a field. Its missing bytes are zero.
+    /** @param {number} at @param {number} length @param {Uint8Array} into @param {number} done */
+    const copy = (at, length, into, done)=>{
+        const count = Math.min(length, given.length - at);
+        if (count > 0)
+        {
+            if (given instanceof Uint8Array)
+            {
+                into.set(given.subarray(at, at + count), done);
+            }
+            else
+            {
+                given.guest.foldBytes(base + at, count, copyPiece,
+                    into.subarray(done, done + count));
+            }
+        }
+    };
+    /** @param {number} at */
+    const guidAt = at=>{
+        if (at + GUID_SIZE <= given.length)
+        {
+            return given instanceof Uint8Array ? formatGuid(given.subarray(at, at + GUID_SIZE))
+                : given.guest.guid(base + at);
+        }
+        const partial = new Uint8Array(GUID_SIZE);
+        copy(at, GUID_SIZE, partial, 0);
+        return formatGuid(partial);
+    };
+    const sectorShift = paddedUnsigned(fields, CFB_HEADER.sectorShift, 2);
+    const miniShift = paddedUnsigned(fields, CFB_HEADER.miniSectorShift, 2);
     if ((sectorShift !== 9 && sectorShift !== 12) || miniShift !== 6)
     {
         return null;
@@ -132,55 +179,33 @@ export function parseCompoundFile(given){
     // and a file may end partway into its last one, where the stream in it
     // ends: Windows opens it, and what is missing reads as zeros.
     const sectorCount = Math.max(0, Math.ceil((given.length - sectorSize) / sectorSize));
-    const whole = sectorSize * (sectorCount + 1);
-    const bytes = given.length >= whole ? given : new Uint8Array(whole);
-    if (bytes !== given)
-    {
-        bytes.set(given);
-    }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const entriesPerFatSector = sectorSize / 4;
 
     /** @param {number} sector */
     const sectorOffset = sector=>sectorSize + sector * sectorSize;
-    /** @param {number} sector @returns {Uint32Array | null} */
-    const sectorWords = sector=>{
-        if (sector > MAXREGSECT || sector >= sectorCount)
-        {
-            return null;
-        }
-        const words = new Uint32Array(entriesPerFatSector);
-        const at = sectorOffset(sector);
-        for (let index = 0; index < words.length; index++)
-        {
-            words[index] = view.getUint32(at + index * 4, true);
-        }
-        return words;
-    };
-
     // The DIFAT: which sectors hold the FAT. The header's own 109 entries
     // come first, then a chain of DIFAT sectors whose last word is the next.
-    const fatSectorCount = view.getUint32(CFB_HEADER.fatSectors, true);
+    const fatSectorCount = paddedUnsigned(fields, CFB_HEADER.fatSectors, 4);
     /** @type {number[]} */
     const fatSectors = [];
     for (let index = 0; index < HEADER_DIFAT_ENTRIES && fatSectors.length < fatSectorCount; index++)
     {
-        fatSectors.push(view.getUint32(CFB_HEADER.difat + index * 4, true));
+        fatSectors.push(paddedUnsigned(fields, CFB_HEADER.difat + index * 4, 4));
     }
-    let difatSector = view.getUint32(CFB_HEADER.difatStart, true);
-    const difatCount = view.getUint32(CFB_HEADER.difatSectors, true);
+    let difatSector = paddedUnsigned(fields, CFB_HEADER.difatStart, 4);
+    const difatCount = paddedUnsigned(fields, CFB_HEADER.difatSectors, 4);
     for (let seen = 0; seen < difatCount && difatSector <= MAXREGSECT; seen++)
     {
-        const words = sectorWords(difatSector);
-        if (!words)
+        if (difatSector >= sectorCount)
         {
             return null;
         }
-        for (let index = 0; index < words.length - 1 && fatSectors.length < fatSectorCount; index++)
+        const at = sectorOffset(difatSector);
+        for (let i = 0; i < entriesPerFatSector - 1 && fatSectors.length < fatSectorCount; i++)
         {
-            fatSectors.push(words[index]);
+            fatSectors.push(paddedUnsigned(fields, at + i * 4, 4));
         }
-        difatSector = words[words.length - 1];
+        difatSector = paddedUnsigned(fields, at + sectorSize - 4, 4);
     }
     if (fatSectors.length !== fatSectorCount)
     {
@@ -188,39 +213,59 @@ export function parseCompoundFile(given){
     }
 
     const fat = new Uint32Array(fatSectorCount * entriesPerFatSector);
+    const fatBytes = new Uint8Array(fat.buffer);
     for (let index = 0; index < fatSectors.length; index++)
     {
-        const words = sectorWords(fatSectors[index]);
-        if (!words)
+        const sector = fatSectors[index];
+        if (sector > MAXREGSECT || sector >= sectorCount)
         {
             return null;
         }
-        fat.set(words, index * entriesPerFatSector);
+        copy(sectorOffset(sector), sectorSize, fatBytes, index * sectorSize);
     }
 
     /**
-     * Every sector of a chain, in order; null on a loop or a bad number.
-     *
+     * Validate the whole chain before allocating its output. The slow cursor
+     * advances every other step, so cycles need no per-stream set.
      * @param {Uint32Array} table @param {number} first @param {number} limit
-     *        How many sectors the table describes.
      */
-    const chainOf = (table, first, limit)=>{
-        /** @type {number[]} */
-        const chain = [];
-        const seen = new Set();
-        let sector = first;
-        while (sector !== ENDOFCHAIN)
+    const chainLength = (table, first, limit)=>{
+        let length = 0;
+        let slow = first;
+        for (let sector = first; sector !== ENDOFCHAIN;)
         {
-            if (sector > MAXREGSECT || sector >= limit || sector >= table.length
-                || seen.has(sector))
+            if (sector > MAXREGSECT || sector >= limit || sector >= table.length)
             {
-                return null;
+                return -1;
             }
-            seen.add(sector);
-            chain.push(sector);
             sector = table[sector];
+            if (++length % 2 === 0)
+            {
+                slow = table[slow];
+            }
+            if (sector === slow)
+            {
+                return -1;
+            }
         }
-        return chain;
+        return length;
+    };
+
+    /** Only metadata needs a sector index. @param {number} first */
+    const sectorIndex = first=>{
+        const length = chainLength(fat, first, sectorCount);
+        if (length < 0)
+        {
+            return null;
+        }
+        const sectors = new Uint32Array(length);
+        let sector = first;
+        for (let i = 0; i < length; i++)
+        {
+            sectors[i] = sector;
+            sector = fat[sector];
+        }
+        return sectors;
     };
 
     /** @param {number} first @param {number} size @returns {Uint8Array | null} */
@@ -229,26 +274,31 @@ export function parseCompoundFile(given){
         {
             return new Uint8Array(0);
         }
-        const chain = chainOf(fat, first, sectorCount);
-        if (!chain || chain.length * sectorSize < size)
+        if (chainLength(fat, first, sectorCount) * sectorSize < size)
         {
             return null;
         }
         const out = new Uint8Array(size);
-        chain.forEach((sector, index)=>{
+        let sector = first;
+        for (let done = 0; done < size;)
+        {
             const at = sectorOffset(sector);
-            const take = Math.min(sectorSize, size - index * sectorSize);
-            if (take > 0)
+            let take = sectorSize;
+            while (done + take < size && fat[sector] === sector + 1)
             {
-                out.set(bytes.subarray(at, at + take), index * sectorSize);
+                take += sectorSize;
+                sector++;
             }
-        });
+            take = Math.min(take, size - done);
+            copy(at, take, out, done);
+            sector = fat[sector];
+            done += take;
+        }
         return out;
     };
 
     // The directory, as a flat list of entries; the tree is walked afterwards.
-    const directoryChain = chainOf(fat, view.getUint32(CFB_HEADER.directoryStart, true),
-        sectorCount);
+    const directoryChain = sectorIndex(paddedUnsigned(fields, CFB_HEADER.directoryStart, 4));
     if (!directoryChain)
     {
         return null;
@@ -262,10 +312,11 @@ export function parseCompoundFile(given){
     const raw = [];
     for (const sector of directoryChain)
     {
+        const start = sectorOffset(sector);
         for (let slot = 0; slot < entriesPerDirectorySector; slot++)
         {
-            const at = sectorOffset(sector) + slot * DIRECTORY_ENTRY_SIZE;
-            const nameBytes = view.getUint16(at + CFB_ENTRY.nameLength, true);
+            const at = start + slot * DIRECTORY_ENTRY_SIZE;
+            const nameBytes = paddedUnsigned(fields, at + CFB_ENTRY.nameLength, 2);
             let name = '';
             // The length counts the terminator; a length of zero is an
             // unallocated entry and an odd one is damage, both read as empty.
@@ -274,7 +325,7 @@ export function parseCompoundFile(given){
                 : 0;
             for (let index = 0; index < units; index++)
             {
-                const unit = view.getUint16(at + CFB_ENTRY.name + index * 2, true);
+                const unit = paddedUnsigned(fields, at + CFB_ENTRY.name + index * 2, 2);
                 if (unit === 0)
                 {
                     break;
@@ -283,20 +334,20 @@ export function parseCompoundFile(given){
             }
             // Version 3 files carry a 32-bit size and leave the high word to
             // chance, so only the low word is trusted there.
-            const sizeLow = view.getUint32(at + CFB_ENTRY.size, true);
-            const sizeHigh = sectorShift === 9 ? 0 : view.getUint32(at + CFB_ENTRY.sizeHigh, true);
+            const sizeLow = paddedUnsigned(fields, at + CFB_ENTRY.size, 4);
+            const sizeHigh = sectorShift === 9 ? 0
+                : paddedUnsigned(fields, at + CFB_ENTRY.sizeHigh, 4);
             raw.push({
                 name,
-                type: view.getUint8(at + CFB_ENTRY.type),
-                left: view.getUint32(at + CFB_ENTRY.left, true),
-                right: view.getUint32(at + CFB_ENTRY.right, true),
-                child: view.getUint32(at + CFB_ENTRY.child, true),
-                clsid: formatGuid(bytes.subarray(at + CFB_ENTRY.clsid,
-                    at + CFB_ENTRY.clsid + GUID_SIZE)),
-                stateBits: view.getUint32(at + CFB_ENTRY.stateBits, true),
-                created: view.getBigUint64(at + CFB_ENTRY.created, true),
-                modified: view.getBigUint64(at + CFB_ENTRY.modified, true),
-                start: view.getUint32(at + CFB_ENTRY.start, true),
+                type: paddedUnsigned(fields, at + CFB_ENTRY.type, 1),
+                left: paddedUnsigned(fields, at + CFB_ENTRY.left, 4),
+                right: paddedUnsigned(fields, at + CFB_ENTRY.right, 4),
+                child: paddedUnsigned(fields, at + CFB_ENTRY.child, 4),
+                clsid: guidAt(at + CFB_ENTRY.clsid),
+                stateBits: paddedUnsigned(fields, at + CFB_ENTRY.stateBits, 4),
+                created: paddedBigUnsigned(fields, at + CFB_ENTRY.created),
+                modified: paddedBigUnsigned(fields, at + CFB_ENTRY.modified),
+                start: paddedUnsigned(fields, at + CFB_ENTRY.start, 4),
                 size: sizeHigh === 0 ? sizeLow : Number.MAX_SAFE_INTEGER,
             });
         }
@@ -306,19 +357,21 @@ export function parseCompoundFile(given){
         return null;
     }
 
-    // The mini stream is the root entry's own stream, and the mini FAT is
-    // chained through the regular FAT like anything else.
-    const miniStream = readChain(raw[0].start, raw[0].size);
-    const miniFatChain = chainOf(fat, view.getUint32(CFB_HEADER.miniFatStart, true), sectorCount);
-    if (!miniStream || !miniFatChain)
+    // Map mini sectors through the root's regular sectors. There is no
+    // reason to retain a second copy of all short streams during parsing.
+    const miniSize = raw[0].size;
+    const miniSectors = miniSize ? sectorIndex(raw[0].start) : new Uint32Array(0);
+    const miniFatChain = sectorIndex(paddedUnsigned(fields, CFB_HEADER.miniFatStart, 4));
+    if (!miniSectors || miniSectors.length * sectorSize < miniSize || !miniFatChain)
     {
         return null;
     }
     const miniFat = new Uint32Array(miniFatChain.length * entriesPerFatSector);
+    const miniFatBytes = new Uint8Array(miniFat.buffer);
     miniFatChain.forEach((sector, index)=>{
-        miniFat.set(/** @type {Uint32Array} */ (sectorWords(sector)), index * entriesPerFatSector);
+        copy(sectorOffset(sector), sectorSize, miniFatBytes, index * sectorSize);
     });
-    const miniSectorCount = Math.floor(miniStream.length / MINI_SECTOR_SIZE);
+    const miniSectorCount = Math.floor(miniSize / MINI_SECTOR_SIZE);
 
     /** @param {number} first @param {number} size @returns {Uint8Array | null} */
     const readMiniChain = (first, size)=>{
@@ -326,20 +379,21 @@ export function parseCompoundFile(given){
         {
             return new Uint8Array(0);
         }
-        const chain = chainOf(miniFat, first, miniSectorCount);
-        if (!chain || chain.length * MINI_SECTOR_SIZE < size)
+        if (chainLength(miniFat, first, miniSectorCount) * MINI_SECTOR_SIZE < size)
         {
             return null;
         }
         const out = new Uint8Array(size);
-        chain.forEach((sector, index)=>{
-            const at = sector * MINI_SECTOR_SIZE;
-            const take = Math.min(MINI_SECTOR_SIZE, size - index * MINI_SECTOR_SIZE);
-            if (take > 0)
-            {
-                out.set(miniStream.subarray(at, at + take), index * MINI_SECTOR_SIZE);
-            }
-        });
+        let sector = first;
+        for (let done = 0; done < size; done += MINI_SECTOR_SIZE)
+        {
+            const offset = sector * MINI_SECTOR_SIZE;
+            const physical = miniSectors[Math.floor(offset / sectorSize)];
+            const at = sectorOffset(physical) + offset % sectorSize;
+            const take = Math.min(MINI_SECTOR_SIZE, size - done);
+            copy(at, take, out, done);
+            sector = miniFat[sector];
+        }
         return out;
     };
 
@@ -433,7 +487,12 @@ export function parseCompoundFile(given){
  *         the format cannot hold
  */
 export function serializeCompoundFile(root){
-    return compoundBytesSync(/** @type {WriteStorage} */ (writeNode(root)));
+    return planCompoundFile(root).bytes();
+}
+
+/** @param {CfbEntry} root */
+export function planCompoundFile(root){
+    return planCompound(/** @type {WriteStorage} */ (writeNode(root)));
 }
 
 /**

@@ -19,14 +19,16 @@ const MAX_SCALE = 28;
 /**
  * A DECIMAL's sixteen bytes; the first two are the variant's type or reserved.
  *
- * @param {Uint8Array} bytes
+ * @param {import('../../../system/port.js').Port} guest @param {number} at
  * @returns {Exact}
  */
-export function readDecimal(bytes){
-    const view = new DataView(bytes.buffer, bytes.byteOffset, 16);
-    const magnitude = BigInt(view.getUint32(4, true)) << 64n
-        | BigInt(view.getUint32(12, true)) << 32n | BigInt(view.getUint32(8, true));
-    return { value: (bytes[3] & DECIMAL_NEG) !== 0 ? -magnitude : magnitude, scale: bytes[2] };
+export function readDecimal(guest, at){
+    const flags = guest.u32(at);
+    const magnitude = BigInt(guest.u32(at + 4)) << 64n | guest.u64(at + 8);
+    return {
+        value: ((flags >>> 24) & DECIMAL_NEG) !== 0 ? -magnitude : magnitude,
+        scale: (flags >>> 16) & 0xff,
+    };
 }
 
 /**

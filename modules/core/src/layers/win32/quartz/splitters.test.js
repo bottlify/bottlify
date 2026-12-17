@@ -6,10 +6,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { audioSubtype, parseAvi, parseWave, videoSubtype } from './splitters.js';
+import { audioSubtype, createParsers, parseAvi, parseWave, videoSubtype } from './splitters.js';
 import {
-    FORMAT_VIDEO_INFO, FORMAT_WAVE_FORMAT_EX, MEDIATYPE_AUDIO, MEDIATYPE_VIDEO,
+    FORMAT_VIDEO_INFO, FORMAT_WAVE_FORMAT_EX, MEDIATYPE_AUDIO, MEDIATYPE_VIDEO, createFilterBase,
 } from './filter.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 /** @param {string} id @param {Uint8Array} body */
 const chunk = (id, body)=>{
@@ -149,6 +150,34 @@ test('an AVI file\'s streams are its strl lists, its packets its index, each tim
         assert.equal(parsed.duration, 2_000_000);
     });
 
+test('an AVI index and padded headers are consumed without requesting either list whole',
+    async()=>{
+        const hdrl = list('hdrl', [chunk('JUNK', new Uint8Array(0x20000)),
+            list('strl', [strh('auds', 1, 8000, 4), chunk('strf', pcm)])]);
+        const head = concat([text('RIFF'), new Uint8Array(4), text('AVI '), hdrl]);
+        const count = 0x1001;
+        const movi = list('movi', [chunk('00wb', new Uint8Array(4))]);
+        const index = bytes(count * 16, view=>{
+            for (let entry = 0; entry < count; entry++)
+            {
+                view.setUint32(entry * 16, 0x62773030, true);
+                view.setUint32(entry * 16 + 8, 4, true);
+                view.setUint32(entry * 16 + 12, 4, true);
+            }
+        });
+        const file = concat([head, movi, chunk('idx1', index)]);
+        const parsed = await parseAvi(async(offset, length)=>{
+            assert.ok(length <= 0x10000, 'at most 64 KiB of metadata');
+            return file.slice(offset, offset + length);
+        }, file.length);
+        assert.ok(parsed);
+        assert.equal(parsed.packets.length, count);
+        assert.equal(parsed.packets[count - 1].offset, head.length + 20);
+        assert.equal(parsed.packets[count - 1].start, (count - 1) * 1250);
+        const short = file.subarray(0, file.length - 4);
+        assert.equal(await parseAvi(reader(short), short.length), null);
+    });
+
 test('an AVI file with no index is walked through its movi list', async()=>{
     const bitmap = bytes(40, view=>{
         view.setUint32(0, 40, true);
@@ -167,4 +196,96 @@ test('the subtypes are the format tag and the FOURCC in the base GUID, RGB by de
     assert.equal(audioSubtype(0x55), '{00000055-0000-0010-8000-00AA00389B71}');
     assert.equal(videoSubtype(0x30323449, 12), '{30323449-0000-0010-8000-00AA00389B71}');
     assert.equal(videoSubtype(0, 24), '{E436EB7D-524F-11CE-9F53-0020AF0BA770}');
+});
+
+test('the splitter reads into the allocator sample and never delivers a partial packet', async()=>{
+    const guest = guestOver(new Uint8Array(0x4000));
+    const readerAt = 0x100;
+    const allocator = 0x110;
+    const sample = 0x120;
+    const input = 0x130;
+    const peer = 0x140;
+    const destination = 0x1000;
+    for (const self of [readerAt, allocator, sample, input, peer])
+    {
+        guest.setPtr(self, 0x200);
+    }
+    for (let slot = 0; slot < 18; slot++)
+    {
+        guest.setPtr(0x200 + 4 * slot, slot);
+    }
+    let largest = 0;
+    let releases = 0;
+    let delivered = 0;
+    let actual = 0;
+    let capacity = 128;
+    /** @type {number[][]} */
+    const pulls = [];
+    /** @type {import('./filter.js').FilterHost} */
+    const host = {
+        guest,
+        allocate(length){
+            largest = Math.max(largest, length);
+            return 0x800;
+        },
+        free: ()=>{},
+        currentThread: ()=>null,
+        publish: ()=>0,
+        createInstance: ()=>0,
+        callGuest: async(slot, [self, a, b, count, buffer])=>{
+            if (self === allocator && slot === 7)
+            {
+                guest.setPtr(a, sample);
+            }
+            if (self === sample)
+            {
+                switch (slot)
+                {
+                    case 2: releases++; break;
+                    case 3: guest.setPtr(a, destination); break;
+                    case 4: return capacity;
+                    case 12: actual = a; break;
+                }
+            }
+            if (self === readerAt)
+            {
+                pulls.push([slot, a, b, count, buffer]);
+                return pulls.length === 2 ? 1 : 0;
+            }
+            if (self === input && slot === 6)
+            {
+                delivered++;
+            }
+            return 0;
+        },
+    };
+    const base = createFilterBase(host);
+    /** @type {import('./filter.js').FilterSpec[]} */
+    const specs = [];
+    createParsers({ ...base, defineFilter(spec){
+        specs.push(spec);
+        return base.defineFilter(spec);
+    } }, host);
+    const packets = [0, 1, 2].map(n=>({ offset: 0x1_0000_0000 + n * 128, stream: 0,
+        length: 128, start: n, stop: n + 1, sync: true }));
+    /** @type {any} */
+    const filter = {
+        state2: { file: { packets, streams: [{}] }, reader: readerAt,
+            current: 0, stop: 3, rate: 1 },
+        pins: [{ spec: { direction: 'output' }, peer, memInput: input, allocator }],
+    };
+    await specs[0].changed?.(filter, 0, 1);
+    await filter.state2.loop;
+    assert.deepEqual(pulls, [[7, 0, 1, 128, destination], [7, 128, 1, 128, destination]]);
+    assert.equal(delivered, 1);
+    assert.equal(actual, 128);
+    assert.equal(releases, 2);
+    assert.equal(largest, 24, 'only the allocator scratch area');
+    await specs[0].changed?.(filter, 1, 0);
+    capacity = 64;
+    await specs[0].changed?.(filter, 0, 1);
+    await filter.state2.loop;
+    assert.equal(pulls.length, 2, 'never write past the allocator capacity');
+    assert.equal(releases, 3);
+    assert.equal(delivered, 1);
 });

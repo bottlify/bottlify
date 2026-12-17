@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { GuestSpan } from '../../../system/byte-source.js';
+import { splitGuestOver } from '../common/guest.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateRawSync } from 'node:zlib';
@@ -140,3 +142,35 @@ test('a file continued from another cabinet of a set has no folder here', ()=>{
     assert.equal(folderOf(cabinet, cabinet.files[0]), null);
     assert.equal(folderOf(cabinet, cabinet.files[1]), cabinet.folders[0]);
 });
+
+test('a guest cabinet directory and checksums read split fields without materialising a page',
+    ()=>{
+        const file = buildCabinet({
+            reserve: Uint8Array.of(10, 20, 30, 40),
+            dataReserve: 3,
+            next: ['next.cab', 'D\xe9p\xf4t 2'],
+            folders: [{ compression: 0, blocks: [{ packed: bytes('end'), size: 3 }] }],
+            files: [{ name: 'caf\xe9', size: 3, offset: 0, folder: 0 }],
+        });
+        const base = 2 ** 32;
+        const guest = splitGuestOver(file, 8,
+            Array.from({ length: file.length - 1 }, (_, i)=>base + i + 1), 0, base);
+        guest.snapshot = ()=>assert.fail('never join the directory');
+        const span = new GuestSpan(guest, base, file.length);
+        const expected = readCabinet(file);
+        const parsed = readCabinet(span);
+        assert.deepEqual(parsed.files, expected.files);
+        assert.deepEqual(parsed.folders, expected.folders);
+        assert.equal(parsed.next, expected.next);
+        assert.equal(parsed.nextDisk, expected.nextDisk);
+        assert.equal(parsed.bytes.length, 0);
+        assert.equal(parsed.reserve.length, 0);
+        assert.equal(parsed.dataReserve, 3);
+        for (let length = 0; length < 20; length++)
+        {
+            assert.equal(cabinetChecksum(span.subarray(9, 9 + length), 0xfe012345),
+                cabinetChecksum(file.subarray(9, 9 + length), 0xfe012345));
+        }
+        assert.throws(()=>readCabinet(span.subarray(0, 37)), CabinetError);
+        assert.throws(()=>readCabinet(span.subarray(0, 43)), CabinetError);
+    });

@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { utf16z } from '../common/utf16.js';
+import { fnv1aString } from '../../../system/hash.js';
 import { signed } from '../../../system/signature.js';
 
 /**
@@ -18,8 +18,8 @@ import { signed } from '../../../system/signature.js';
  * bucket area, 509 DWORDs; a string is an entry after it -- the offset of
  * the next entry in its bucket, the string in UTF-16 and its terminator,
  * and its extra data -- and its id is the entry's offset, so the string a
- * table hands back is in that data. Which strings it has is looked up here,
- * beside it.
+ * table hands back is in that data. The buckets and links live
+ * in that same allocation. Only live handles are tracked here.
  *
  * Each call is exported under its name and again with pSetup before it,
  * the name later Windows give it.
@@ -46,16 +46,14 @@ const LOCALE_EN_US = 0x409;
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} free
- *
- * @typedef {{ id: number, text: string }} Entry
  */
 
 /**
  * @param {StringTableHost} host
  */
 export function createStringTableFunctions(host){
-    /** Each table's strings, by the table's address. @type {Map<number, Entry[]>} */
-    const tables = new Map();
+    /** @type {Set<number>} */
+    const tables = new Set();
 
     const { guest } = host;
 
@@ -69,43 +67,93 @@ export function createStringTableFunctions(host){
         const data = table ? host.allocate(size) : 0;
         if (!data)
         {
+            if (table)
+            {
+                host.free(table);
+            }
             return 0;
         }
         guest.fill(data, 0, BUCKETS * 4);
         // DATA, NEXT, ALLOCATED, the two words, EXTRA and LCID, in that order.
         guest.set32s(table + TABLE.DATA, [data, BUCKETS * 4, size, 1, 1, extraSize, LOCALE_EN_US]);
-        tables.set(table, []);
+        tables.add(table);
         return table;
     };
 
-    /**
-     * The entry for a string: the same text, or the same case aside unless
-     * asked otherwise.
-     *
-     * @param {number} table @param {string} text @param {number} flags
-     */
-    const find = (table, text, flags)=>{
-        const sensitive = (flags & ST_CASE_SENSITIVE_COMPARE) !== 0;
-        return tables.get(table)?.find(entry=>(sensitive ? entry.text === text
-            : entry.text.toLowerCase() === text.toLowerCase())) ?? null;
-    };
+    /** @param {number} pointer */
+    const inputText = pointer=>guest.wstr(pointer, 0x10000);
+
+    /** @param {string} folded */
+    const bucket = folded=>fnv1aString(folded) % BUCKETS * 4;
 
     /**
-     * Copies a string's extra data out, as much as both sides hold.
-     *
-     * @param {number} table @param {Entry} entry @param {number} buffer @param {number} size
+     * Links run from newest to oldest in a bucket. The first spelling
+     * inserted wins a case-insensitive lookup, including after a duplicate.
+     * @param {number} table @param {string} text @param {number} flags
+     * @param {string} [folded] @param {number} [exact] Check a specific id.
      */
-    const extraOut = (table, entry, buffer, size)=>{
+    const find = (table, text, flags, folded = text.toLowerCase(), exact = 0)=>{
+        const sensitive = (flags & ST_CASE_SENSITIVE_COMPARE) !== 0;
+        const data = guest.u32(table + TABLE.DATA);
+        const extra = guest.u32(table + TABLE.EXTRA);
+        let end = guest.u32(table + TABLE.NEXT);
+        let found = 0;
+        for (let id = guest.u32(data + bucket(folded)); id >= BUCKETS * 4
+            && id + 6 + extra <= end; id = guest.u32(data + id))
+        {
+            if (exact)
+            {
+                if (id <= exact)
+                {
+                    return id === exact ? id : 0;
+                }
+            }
+            else
+            {
+                const value = guest.wstr(data + id + 4, end - id - extra - 4);
+                if (sensitive ? value === text : value.toLowerCase() === folded)
+                {
+                    found = id;
+                }
+            }
+            end = id;
+        }
+        return found;
+    };
+
+    /** A pointer into the table is valid only at an entry named by its bucket.
+     * @param {number} table @param {number} id
+     */
+    const entryAt = (table, id)=>{
+        table >>>= 0;
+        if (!tables.has(table) || id < BUCKETS * 4)
+        {
+            return 0;
+        }
+        const room = guest.u32(table + TABLE.NEXT) - guest.u32(table + TABLE.EXTRA) - id - 4;
+        if (room < 2)
+        {
+            return 0;
+        }
+        const at = guest.u32(table + TABLE.DATA) + id + 4;
+        const text = guest.wstr(at, room);
+        return find(table, text, 0, text.toLowerCase(), id) ? at : 0;
+    };
+
+    /** @param {number} table @param {number} at */
+    const extraAt = (table, at)=>{
+        const end = guest.u32(table + TABLE.DATA) + guest.u32(table + TABLE.NEXT);
+        return at + guest.stringByteLength(at, true, end - at) + 2;
+    };
+
+    /** @param {number} table @param {number} at @param {number} buffer @param {number} size */
+    const extraOut = (table, at, buffer, size)=>{
         const length = Math.min(size >>> 0, guest.u32(table + TABLE.EXTRA));
         if (buffer !== 0 && length > 0)
         {
-            guest.copy(buffer, extraAt(table, entry), length);
+            guest.copy(buffer, extraAt(table, at), length);
         }
     };
-
-    /** Where an entry's extra data is. @param {number} table @param {Entry} entry */
-    const extraAt = (table, entry)=>guest.u32(table + TABLE.DATA) + entry.id + 4
-        + (entry.text.length + 1) * 2;
 
     /**
      * Adds a string, its extra data with it, and answers its id; a string
@@ -115,47 +163,73 @@ export function createStringTableFunctions(host){
      * @param {number} extra @param {number} extraSize
      */
     const add = (table, pointer, flags, extra, extraSize)=>{
-        const entries = tables.get(table >>> 0);
-        if (!entries || !pointer)
+        table >>>= 0;
+        if (!tables.has(table) || !pointer)
         {
             return 0xffffffff;
         }
-        const text = guest.wstr(pointer, 0x10000);
-        const found = find(table >>> 0, text, flags);
+        const text = inputText(pointer);
+        const folded = text.toLowerCase();
+        const found = find(table >>> 0, text, flags, folded);
         if (found)
         {
-            return found.id;
+            return found;
         }
         const maxExtra = guest.u32(table + TABLE.EXTRA);
         const entrySize = 4 + (text.length + 1) * 2 + maxExtra;
-        let data = guest.u32(table + TABLE.DATA);
+        const original = guest.u32(table + TABLE.DATA);
         const next = guest.u32(table + TABLE.NEXT);
-        let allocated = guest.u32(table + TABLE.ALLOCATED);
-        if (next + entrySize > allocated)
+        const allocated = guest.u32(table + TABLE.ALLOCATED);
+        const used = next + entrySize;
+        if (used > 0xffffffff)
         {
-            const grown = Math.max(allocated * 2, next + entrySize);
-            const moved = host.allocate(grown);
-            if (!moved)
+            return 0xffffffff;
+        }
+        const grown = used > allocated ? Math.min(0xffffffff, Math.max(allocated * 2, used))
+            : allocated;
+        const data = grown === allocated ? original : host.allocate(grown);
+        if (!data)
+        {
+            return 0xffffffff;
+        }
+        try
+        {
+            if (data !== original)
             {
-                return 0xffffffff;
+                guest.copy(data, original, next);
             }
-            guest.copy(moved, data, next);
-            host.free(data);
-            data = moved;
-            allocated = grown;
-            guest.set32(table + TABLE.DATA, data);
-            guest.set32(table + TABLE.ALLOCATED, allocated);
+            // Either input can still point into the old table during growth.
+            const head = data + bucket(folded);
+            const out = data + next;
+            const bytes = text.length * 2;
+            const copied = extra ? Math.min(extraSize >>> 0, maxExtra) : 0;
+            if (copied)
+            {
+                guest.copy(out + 6 + bytes, extra, copied);
+            }
+            if (copied < maxExtra)
+            {
+                guest.fill(out + 6 + bytes + copied, 0, maxExtra - copied);
+            }
+            guest.copy(out + 4, pointer, bytes);
+            guest.set16(out + 4 + bytes, 0);
+            guest.set32(out, guest.u32(head));
+            guest.set32(head, next);
         }
-        const entry = new Uint8Array(entrySize);
-        entry.set(utf16z(text), 4);
-        if (extra !== 0 && maxExtra > 0)
+        catch (e){
+            if (data !== original)
+            {
+                host.free(data);
+            }
+            throw e;
+        }
+        if (data !== original)
         {
-            entry.set(guest.view(extra, Math.min(extraSize >>> 0, maxExtra)),
-                4 + (text.length + 1) * 2);
+            guest.set32(table + TABLE.DATA, data);
+            guest.set32(table + TABLE.ALLOCATED, grown);
+            host.free(original);
         }
-        guest.setBytes(data + next, entry);
-        guest.set32(table + TABLE.NEXT, next + entrySize);
-        entries.push({ id: next, text });
+        guest.set32(table + TABLE.NEXT, used);
         return next;
     };
 
@@ -193,8 +267,7 @@ export function createStringTableFunctions(host){
         StringTableDuplicate: signed(
             'HSTRING_TABLE StringTableDuplicate(HSTRING_TABLE hStringTable)',
             stdcall(4, ([table])=>{
-                const entries = tables.get(table >>> 0);
-                if (!entries)
+                if (!tables.has(table >>> 0))
                 {
                     return 0;
                 }
@@ -205,7 +278,6 @@ export function createStringTableFunctions(host){
                     guest.copy(guest.u32(copy + TABLE.DATA), guest.u32(table + TABLE.DATA),
                         guest.u32(table + TABLE.NEXT));
                     guest.set32(copy + TABLE.NEXT, guest.u32(table + TABLE.NEXT));
-                    tables.set(copy, entries.map(entry=>({ ...entry })));
                 }
                 return copy;
             })),
@@ -230,8 +302,7 @@ export function createStringTableFunctions(host){
                 {
                     return 0xffffffff;
                 }
-                return find(table >>> 0, guest.wstr(text, 0x10000), flags)?.id
-                ?? 0xffffffff;
+                return find(table >>> 0, inputText(text), flags) || 0xffffffff;
             })),
 
         /**
@@ -246,21 +317,19 @@ export function createStringTableFunctions(host){
                 {
                     return 0xffffffff;
                 }
-                const entry = find(table >>> 0, guest.wstr(text, 0x10000),
-                    flags);
+                const entry = find(table >>> 0, inputText(text), flags);
                 if (!entry)
                 {
                     return 0xffffffff;
                 }
-                extraOut(table >>> 0, entry, extra, size);
-                return entry.id;
+                extraOut(table, guest.u32(table + TABLE.DATA) + entry + 4, extra, size);
+                return entry;
             })),
 
         /** In the table's own data */
         StringTableStringFromId: { sig: 'LPWSTR StringTableStringFromId(HSTRING_TABLE, DWORD dwId)',
             ...stdcall(8, ([table, id])=>{
-                const entry = tables.get(table >>> 0)?.find(candidate=>candidate.id === (id >>> 0));
-                return entry ? guest.u32(table + TABLE.DATA) + entry.id + 4 : 0;
+                return entryAt(table, id >>> 0);
             }) },
 
         /** More than the table carries is a failure. */
@@ -268,7 +337,7 @@ export function createStringTableFunctions(host){
             'BOOL StringTableGetExtraData(HSTRING_TABLE, '
                 + 'DWORD dwId, LPVOID lpExtraData, DWORD dwExtraDataSize)',
             stdcall(16, ([table, id, extra, size])=>{
-                const entry = tables.get(table >>> 0)?.find(candidate=>candidate.id === (id >>> 0));
+                const entry = entryAt(table, id >>> 0);
                 if (!entry || (size >>> 0) > guest.u32(table + TABLE.EXTRA))
                 {
                     return 0;
@@ -281,7 +350,7 @@ export function createStringTableFunctions(host){
             'BOOL StringTableSetExtraData(HSTRING_TABLE, '
                 + 'DWORD dwId, LPVOID lpExtraData, DWORD dwExtraDataSize)',
             stdcall(16, ([table, id, extra, size])=>{
-                const entry = tables.get(table >>> 0)?.find(candidate=>candidate.id === (id >>> 0));
+                const entry = entryAt(table, id >>> 0);
                 if (!entry || (size >>> 0) > guest.u32(table + TABLE.EXTRA) || !extra)
                 {
                     return 0;

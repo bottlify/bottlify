@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { box, createShapes, cylinder, polygon, sphere, torus } from './shapes.js';
 import { createMeshObjects } from './mesh-object.js';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { deviceRig } from './device.fixture.js';
 
 const D3DERR_INVALIDCALL = 0x8876086c;
@@ -72,11 +73,32 @@ test('each shape has the vertices and faces its description gives, every face fa
     assert.ok(made.polygon.normals.every(n=>n[2] === 1), 'facing +Z');
 });
 
+test('D3DXCreatePolygon packs positions and normals across a whole-vertex boundary', async()=>{
+    const r = deviceRig();
+    const buffers = { giveBuffer: ()=>0 };
+    const meshes = createMeshObjects(r.host, buffers);
+    const shapes = createShapes(r.host, meshes, buffers);
+    const out = r.heap.allocate(4);
+    const sides = 2800;
+    const expected = polygon(1, sides);
+    assert.equal(await r.call(shapes.D3DXCreatePolygon, [r.device, bits(1), sides, out, 0]), 0);
+    const state = /** @type {any} */ (meshes.meshAt(r.view.getUint32(out, true))).state;
+    const start = r.objects.get(state.vb).data;
+    for (const i of [0, 2729, 2730, sides])
+    {
+        assert.deepEqual(r.floats(start + i * 24, 6),
+            [...expected.positions[i], ...expected.normals[i]].map(Math.fround));
+    }
+});
+
 test('D3DXCreateBox makes a managed XYZ | NORMAL mesh of one subset, and its adjacency', async()=>{
     const r = deviceRig();
+    const run = await trackedRun();
+    Object.assign(r.host.guest, { run });
     /** @type {Uint8Array[]} */
     const given = [];
     const giveBuffer = (/** @type {number} */ out, /** @type {Uint8Array} */ bytes)=>{
+        assert.equal(bytes.buffer, run.memory.buffer);
         given.push(bytes.slice());
         r.view.setUint32(out, 0xb0f, true);
         return 0;
@@ -126,4 +148,5 @@ test('D3DXCreateBox makes a managed XYZ | NORMAL mesh of one subset, and its adj
     }
     assert.equal(r.call(shapes.D3DXCreateSphere, [r.device, bits(1), 0x10000, 0x10000, out, 0]),
         0x8007000e, 'more vertices than are made');
+    run.close();
 });

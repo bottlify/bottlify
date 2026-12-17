@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { guestFields, paddedUnsigned } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -815,7 +816,7 @@ export function byteText(bytes){
  * slots join the zeros this engine already answers for a format that outran
  * its arguments.
  *
- * @param {(address: number, length: number) => Uint8Array} readSlots
+ * @param {import('../../../system/port.js').Port} guest
  * @param {(address: number) => { base: number, size: number } | null} locate
  *         The region containing an address; null when nothing does, and then
  *         the whole window is read and a genuinely unmapped list faults there.
@@ -824,24 +825,24 @@ export function byteText(bytes){
  *         eight bytes (`wideSlots`).
  * @returns {number[]}
  */
-export function varargsSlots(readSlots, locate, list, slots, slotWords = 1){
+export function varargsSlots(guest, locate, list, slots, slotWords = 1){
     const words = slots * slotWords;
     const width = words * 4;
     const at = wholeAddress(list);
     const region = locate(at);
-    const read = readSlots(at, region
-        ? Math.max(0, Math.min(width, region.base + region.size - at))
-        : width);
-    // Read where they lie: zeros are laid under them only when the region
-    // ended before the window did, the rare list at the edge of a mapping.
-    let bytes = read;
-    if (read.length < width)
+    const length = region ? Math.max(0, Math.min(width, region.base + region.size - at)) : width;
+    const values = /** @type {number[]} */ (new Array(words));
+    const view = guestFields(guest, at, length);
+    const whole = Math.floor(length / 4);
+    for (let word = 0; word < whole; word++)
     {
-        bytes = new Uint8Array(width);
-        bytes.set(read);
+        values[word] = view.getInt32(word * 4, true);
     }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, width);
-    const values = Array.from({ length: words }, (unused, word)=>view.getInt32(word * 4, true));
+    if (length < width)
+    {
+        values.fill(0, whole);
+        values[whole] = paddedUnsigned(view, whole * 4, 4);
+    }
     return slotWords === 1 ? values : wideSlots(values);
 }
 
@@ -994,17 +995,11 @@ export function formatToString(format, varargs, readString, options = {}){
         {
             return null;
         }
-        const bytes = guest.view(buffer, length);
         if (!asWide)
         {
-            return decode(bytes);
+            return guest.foldBytes(buffer, length, (text, offset, part)=>text + decode(part), '');
         }
-        let text = '';
-        for (let unit = 0; unit + 1 < length; unit += 2)
-        {
-            text += String.fromCharCode(bytes[unit] | bytes[unit + 1] << 8);
-        }
-        return narrowed(text);
+        return narrowed(guest.text(buffer, true, length, true));
     };
     /** @param {number} code @param {boolean} asWide */
     const character = (code, asWide)=>{

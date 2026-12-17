@@ -33,13 +33,12 @@ import { IID_IPICTURE, IID_IPICTUREDISP, createPictureObjects } from './picture.
 import { createStdDispatchObjects } from './stddispatch.js';
 import { createRecordInfoObjects } from './recordinfo.js';
 import { TKIND_DISPATCH, TKIND_INTERFACE, TKIND_RECORD } from './typelib.js';
-import { parseTypeLibrary } from './sltg.js';
+import { readLibrary } from './library-file.js';
+import { NO_ROOM, readIntoBy, readIntoHeap } from '../kernel32/vfs.js';
 import { STDOLE2, isStdole } from './stdole.js';
 import {
     dayName, formatFixed, formatNamedDate, formatValue, monthName,
 } from './varformat.js';
-import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
-import { findResource } from '../../loader/internal/resources.js';
 import { compareStrings, decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { dateOf, fieldsOf, rollYear } from './dates.js';
 import {
@@ -62,8 +61,10 @@ import {
 } from './vartypes.js';
 import { wholeAddress } from '../common/pointers.js';
 import { WHOLE } from '../common/guest.js';
+import { VARIANT as VARIANT_LAYOUT, setScalarVariant } from '../common/variant.js';
 import { safeArrayLayout } from '../common/safearray.js';
 import { utf16, utf16z } from '../common/utf16.js';
+import { compareGuestBytes, verifyGuestRange } from '../../../system/port.js';
 import { signed as signedSpec } from '../../../system/signature.js';
 
 /** The prefix, in bytes, and where the caller's pointer sits relative to it. */
@@ -81,7 +82,6 @@ const PSOAINTERFACE = '{00020424-0000-0000-C000-000000000046}';
 const PSDISPATCH = '{00020420-0000-0000-C000-000000000046}';
 
 /** A VARIANT, and the offset of the union inside it. */
-const VARIANT_BYTES = 16;
 const VARIANT_VALUE = 8;
 
 /** The feature bits of a SAFEARRAY that say what its elements own. */
@@ -110,7 +110,8 @@ const DISP_E_ARRAYISLOCKED = 0x8002000d | 0;
  */
 const ELEMENT_BYTES = Object.freeze({
     [VT_I2]: 2, [VT_I4]: 4, [VT_R4]: 4, [VT_R8]: 8, [VT_BSTR]: 4, [VT_DISPATCH]: 4,
-    [VT_ERROR]: 4, [VT_BOOL]: 2, [VT_VARIANT]: VARIANT_BYTES, [VT_UNKNOWN]: 4, [VT_I1]: 1,
+    [VT_ERROR]: 4, [VT_BOOL]: 2, [VT_VARIANT]: VARIANT_LAYOUT.sizeOf(4), [VT_UNKNOWN]: 4,
+    [VT_I1]: 1,
     [VT_UI1]: 1, [VT_UI2]: 2, [VT_UI4]: 4, [VT_INT]: 4, [VT_UINT]: 4, [VT_CY]: 8, [VT_DATE]: 8,
     [VT_I8]: 8, [VT_UI8]: 8, [VT_DECIMAL]: 16,
 });
@@ -137,6 +138,7 @@ const INET_E_UNKNOWN_PROTOCOL = 0x800c000d | 0;
 /** CTL_E_FILENOTFOUND and CTL_E_PATHFILEACCESSERROR: no file at a picture's path, or no path. */
 const CTL_E_FILENOTFOUND = 0x800a0035 | 0;
 const CTL_E_PATHFILEACCESSERROR = 0x800a004b | 0;
+const STG_E_READFAULT = 0x8003001e | 0;
 const E_OUTOFMEMORY = 0x8007000e;
 const DISP_E_PARAMNOTFOUND = 0x80020004 | 0;
 const DISP_E_BADINDEX = 0x8002000b | 0;
@@ -209,17 +211,15 @@ const VARCMP_NULL = 3;
  * @typedef {Object} AutomationHeap
  * @property {(bytes: number) => number} allocate  The address, or 0 if nothing fits.
  * @property {(address: number) => boolean} free
+ * @property {(address: number, bytes: number, trim?: boolean) => boolean} [resize]
  */
 
 /**
- * The volume, as far as loading a type library needs it: whether a path is a
- * file, and its bytes.
- *
- * @typedef {Object} AutomationFiles
- * @property {(path: string) => { exists: boolean, isDirectory: boolean, size: number } | null} stat
- * @property {(path: string, mode: { read: boolean }) => any} open
- * @property {(node: any, offset: number, length: number) => Uint8Array | Promise<Uint8Array>} read
- * @property {(node: any) => void} close
+ * As in the volume, read transfers ownership and readInto lends the bytes.
+ * @typedef {Omit<import('../kernel32/vfs.js').NamedFiles, 'readInto'> & {
+ *     readInto?: import('../kernel32/vfs.js').NamedFiles['readInto'],
+ *     read: (node: any, offset: number, length: number) => Uint8Array | Promise<Uint8Array>
+ * }} AutomationFiles
  */
 
 /**
@@ -299,10 +299,19 @@ const VARCMP_NULL = 3;
 export function createAutomationFunctions(host){
     const report = host.divergence ?? (()=>{});
     const { guest } = host;
+    const volume = host.files;
+    /** @type {import('../kernel32/vfs.js').NamedFiles | undefined} */
+    const namedFiles = volume?.readInto
+        ? /** @type {import('../kernel32/vfs.js').NamedFiles} */ (volume)
+        : volume && {
+            stat: path=>volume.stat(path),
+            open: (path, mode)=>volume.open(path, mode),
+            close: node=>volume.close(node),
+            readInto: readIntoBy(volume.read.bind(volume)),
+        };
     const POINTER = guest.pointerSize;
     const SAFEARRAY = safeArrayLayout(POINTER);
-    /** A variant in an array: 24 bytes at 64 bits, where a record's two pointers need them. */
-    const VARIANT_ELEMENT = POINTER === 8 ? 24 : VARIANT_BYTES;
+    const VARIANT_BYTES = VARIANT_LAYOUT.sizeOf(POINTER);
     /**
      * One element of an array of `type`: a string, an interface or a pointer
      * as wide as the process's pointers; 0 for a type no array holds.
@@ -314,7 +323,7 @@ export function createAutomationFunctions(host){
         {
             return POINTER;
         }
-        return type === VT_VARIANT ? VARIANT_ELEMENT : ELEMENT_BYTES[type] ?? 0;
+        return type === VT_VARIANT ? VARIANT_BYTES : ELEMENT_BYTES[type] ?? 0;
     };
     /**
      * The IRecordInfo a record array keeps in front of its descriptor.
@@ -400,7 +409,7 @@ export function createAutomationFunctions(host){
                 return { ...none, exact: { value: guest.i64(at), scale: 4 } };
             case VT_DECIMAL:
                 // A DECIMAL fills the variant, its reserved word over the type.
-                return { ...none, exact: readDecimal(guest.view(byref ? at : pvar, 16)) };
+                return { ...none, exact: readDecimal(guest, byref ? at : pvar) };
             case VT_DISPATCH:
             case VT_UNKNOWN:
             case VT_ERROR:
@@ -505,20 +514,7 @@ export function createAutomationFunctions(host){
      *
      * @param {number} bstr
      */
-    const readBstr = bstr=>{
-        if (bstr === 0)
-        {
-            return '';
-        }
-        const units = byteLengthOf(bstr) >> 1;
-        const bytes = guest.view(bstr, units * 2);
-        let text = '';
-        for (let index = 0; index < units; index++)
-        {
-            text += String.fromCharCode(bytes[index * 2] | (bytes[index * 2 + 1] << 8));
-        }
-        return text;
-    };
+    const readBstr = bstr=>guest.text(bstr, true, byteLengthOf(bstr), true);
 
     /** @param {number} bstr */
     const freeBstr = bstr=>{
@@ -1391,6 +1387,7 @@ export function createAutomationFunctions(host){
     // The standard picture (`picture.js`), over GDI and user32.
     const pictures = host.vtables && host.call ? createPictureObjects({
         guest,
+        resize: (address, bytes, trim)=>host.heap.resize?.(address, bytes, trim) ?? false,
         allocate: bytes=>host.heap.allocate(bytes),
         free: address=>host.heap.free(address),
         gdi32: (name, args)=>host.gdi32?.(name)?.handler(args) ?? 0,
@@ -1403,35 +1400,41 @@ export function createAutomationFunctions(host){
     }) : null;
 
     /**
-     * Reads a file whole off the volume; null when it is not there. The bytes
-     * may still be on their way, in which case the caller parks on them.
-     *
-     * @param {string} path
-     * @returns {Uint8Array | Promise<Uint8Array> | null}
+     * Read directly into the picture's guest block with room for its
+     * eight-byte IPersistStream header. The picture takes ownership.
+     * @param {string} path @param {string} iid @param {number} out @param {number} missing
      */
-    const fileBytes = path=>{
-        const files = host.files;
-        if (!files)
+    const pictureFile = async(path, iid, out, missing)=>{
+        if (!path || !pictures || !namedFiles)
         {
-            return null;
+            return missing;
         }
-        const entry = files.stat(path);
-        if (!entry?.exists || entry.isDirectory)
+        const heap = {
+            /** @param {number} length */
+            allocate(length){
+                const address = host.heap.allocate(length + 8);
+                return address ? address + 8 : 0;
+            },
+            /** @param {number} address */
+            free: address=>host.heap.free(address - 8),
+        };
+        const byPath = missing === INET_E_RESOURCE_NOT_FOUND;
+        const api = byPath ? 'OleLoadPicturePath' : 'OleLoadPictureFile';
+        let file;
+        try
         {
-            return null;
+            file = await readIntoHeap(namedFiles, { heap, guest }, path);
         }
-        const node = files.open(path, { read: true });
-        if (!node)
+        catch (e){
+            report(api, e instanceof Error ? e.message : String(e), 'loss');
+            return byPath ? STG_E_READFAULT : CTL_E_PATHFILEACCESSERROR;
+        }
+        if (file === NO_ROOM)
         {
-            return null;
+            report(api, 'no room for the picture in guest memory', 'loss');
+            return E_OUTOFMEMORY;
         }
-        const bytes = files.read(node, 0, entry.size);
-        if (bytes instanceof Promise)
-        {
-            return bytes.finally(()=>files.close(node));
-        }
-        files.close(node);
-        return bytes;
+        return file ? pictures.fromHeap(file.at - 8, file.size, iid, out) : missing;
     };
 
     /**
@@ -1461,29 +1464,7 @@ export function createAutomationFunctions(host){
             }
             return INET_E_UNKNOWN_PROTOCOL;
         }
-        const answer = (/** @type {Uint8Array | null} */ bytes)=>(bytes
-            ? pictures.fromFile(bytes, iid, out) : INET_E_RESOURCE_NOT_FOUND);
-        const bytes = fileBytes(file);
-        return bytes instanceof Promise ? bytes.then(answer, ()=>INET_E_RESOURCE_NOT_FOUND)
-            : answer(bytes);
-    };
-
-    /**
-     * The TYPELIB resource of an image, as LoadTypeLib reads a library an
-     * executable or a DLL carries inside itself.
-     *
-     * @param {Uint8Array} file @param {number} index
-     * @returns {Uint8Array}
-     */
-    const typeLibResource = (file, index)=>{
-        const image = parsePe(file, { wide: true });
-        const found = findResource(file, image, 'TYPELIB', index);
-        if (!found)
-        {
-            throw new Error(`the image has no TYPELIB resource ${index}`);
-        }
-        const at = rvaToFileOffset(image, found.rva);
-        return file.subarray(at, at + found.size);
+        return pictureFile(file, iid, out, INET_E_RESOURCE_NOT_FOUND);
     };
 
     /**
@@ -1503,42 +1484,52 @@ export function createAutomationFunctions(host){
         // A library inside an image is named by the image's path, and one past
         // the first by the image's path and \N, its TYPELIB resource number.
         const indexed = /^(.*)\\(\d+)$/.exec(named);
-        const path = indexed && fileBytes(named) === null ? indexed[1] : named;
-        const index = indexed && path !== named ? Number(indexed[2]) : 1;
-        const bytes = fileBytes(path);
-        // The system's own stdole2.tlb is there whether or not its file is.
-        if (bytes === null && typeLibraries && isStdole(path))
+        if (!typeLibraries)
         {
-            const pointer = typeLibraries.open(STDOLE2, path);
-            guest.setPtr(out, pointer);
-            return pointer === 0 ? E_OUTOFMEMORY : S_OK;
-        }
-        if (bytes === null || !typeLibraries)
-        {
-            report('LoadTypeLib', typeLibraries
-                ? `"${path}" is not there`
-                : 'this build has nowhere to put an ITypeLib');
+            report('LoadTypeLib', 'this build has nowhere to put an ITypeLib');
             return TYPE_E_CANTLOADLIBRARY;
         }
-        /** @param {Uint8Array} data */
-        const publish = data=>{
-            let library;
-            try
+        let path = named;
+        /** @param {unknown} e */
+        const failed = e=>{
+            report('LoadTypeLib', `"${path}": ${e instanceof Error ? e.message : String(e)}`);
+            return TYPE_E_CANTLOADLIBRARY;
+        };
+        let loaded;
+        try
+        {
+            loaded = namedFiles ? readLibrary(namedFiles, host, path, 1) : null;
+            if (indexed && loaded === null)
             {
-                library = parseTypeLibrary(data[0] === 0x4d && data[1] === 0x5a
-                    ? typeLibResource(data, index) : data);
+                path = indexed[1];
+                loaded = namedFiles
+                    ? readLibrary(namedFiles, host, path, Number(indexed[2])) : null;
             }
-            catch (e){
-                report('LoadTypeLib', `"${path}": ${e instanceof Error ? e.message : String(e)}`);
-                return TYPE_E_CANTLOADLIBRARY;
+        }
+        catch (e){
+            return failed(e);
+        }
+        // The system's own stdole2.tlb is there whether or not its file is.
+        if (loaded === null && isStdole(path))
+        {
+            loaded = STDOLE2;
+        }
+        if (loaded === null)
+        {
+            report('LoadTypeLib', `"${path}" is not there`);
+            return TYPE_E_CANTLOADLIBRARY;
+        }
+        /** @param {import('./typelib.js').TypeLibrary | typeof NO_ROOM} library */
+        const publish = library=>{
+            if (library === NO_ROOM)
+            {
+                return E_OUTOFMEMORY;
             }
             const pointer = typeLibraries.open(library, path);
             guest.setPtr(out, pointer);
             return pointer === 0 ? E_OUTOFMEMORY : S_OK;
         };
-        return bytes instanceof Promise
-            ? bytes.then(publish, ()=>TYPE_E_CANTLOADLIBRARY)
-            : publish(bytes);
+        return loaded instanceof Promise ? loaded.then(publish, failed) : publish(loaded);
     };
 
     /**
@@ -2233,7 +2224,7 @@ export function createAutomationFunctions(host){
             case VT_CY:
                 return { exact: { value: guest.i64(at), scale: 4 } };
             case VT_DECIMAL: {
-                const exact = readDecimal(guest.view(base, 16));
+                const exact = readDecimal(guest, base);
                 return exact.scale > 28 ? null : { exact };
             }
             case VT_I8:
@@ -2452,9 +2443,10 @@ export function createAutomationFunctions(host){
                 return variantValue(type,
                     { exact: { value: view.getBigInt64(0, true), scale: 4 } });
             case VT_DECIMAL: {
-                const bytes = guest.view(wholeAddress(args[0]), 16);
-                return bytes[2] > 28 || (bytes[3] & 0x7f) !== 0 ? E_INVALIDARG
-                    : variantValue(type, { exact: readDecimal(bytes) });
+                const at = wholeAddress(args[0]);
+                const exact = readDecimal(guest, at);
+                return exact.scale > 28 || (guest.u8(at + 3) & 0x7f) !== 0 ? E_INVALIDARG
+                    : variantValue(type, { exact });
             }
             case VT_BSTR:
                 return wholeAddress(args[0]) === 0 ? DISP_E_TYPEMISMATCH
@@ -3664,30 +3656,18 @@ export function createAutomationFunctions(host){
                     return leftEmpty === rightEmpty ? VARCMP_EQ
                         : leftEmpty ? VARCMP_LT : VARCMP_GT;
                 }
-                const a = guest.view(wholeAddress(left), leftBytes);
-                const b = guest.view(wholeAddress(right), rightBytes);
+                const a = wholeAddress(left);
+                const b = wholeAddress(right);
+                verifyGuestRange(guest, a, leftBytes);
+                verifyGuestRange(guest, b, rightBytes);
                 if ((lcid >>> 0) !== 0)
                 {
-                    /** @param {Uint8Array} bytes */
-                    const text = bytes=>{
-                        let out = '';
-                        for (let at = 0; at + 1 < bytes.length; at += 2)
-                        {
-                            out += String.fromCharCode(bytes[at] | bytes[at + 1] << 8);
-                        }
-                        return out;
-                    };
-                    return compareStrings(text(a), text(b), flags >>> 0) - 1;
+                    return compareStrings(guest.text(a, true, leftBytes, true),
+                        guest.text(b, true, rightBytes, true), flags >>> 0) - 1;
                 }
-                for (let at = 0; at < Math.min(a.length, b.length); at++)
-                {
-                    if (a[at] !== b[at])
-                    {
-                        return a[at] < b[at] ? VARCMP_LT : VARCMP_GT;
-                    }
-                }
-                return a.length === b.length ? VARCMP_EQ
-                    : a.length < b.length ? VARCMP_LT : VARCMP_GT;
+                const order = compareGuestBytes(guest.foldBytes, a, b,
+                    Math.min(leftBytes, rightBytes));
+                return VARCMP_EQ + (order || Math.sign(leftBytes - rightBytes));
             },
         },
 
@@ -3912,9 +3892,8 @@ export function createAutomationFunctions(host){
                     const bytes = new Uint8Array(VARIANT_BYTES);
                     const size = (reference & VT_ARRAY) !== 0 ? 4
                         : ELEMENT_BYTES[reference & VT_TYPEMASK];
-                    bytes.set(guest.view(at, size),
-                        (reference & VT_TYPEMASK) === VT_DECIMAL && size === 16 ? 0
-                            : VARIANT_VALUE);
+                    const decimal = (reference & VT_TYPEMASK) === VT_DECIMAL && size === 16;
+                    guest.snapshot(at, size, decimal ? bytes : bytes.subarray(VARIANT_VALUE));
                     new DataView(bytes.buffer).setUint16(0, reference & ~VT_BYREF, true);
                     return bytes;
                 };
@@ -4093,9 +4072,12 @@ export function createAutomationFunctions(host){
                     case VT_I4:
                     case VT_UI4:
                     case VT_INT:
-                    case VT_UINT:
-                        return writeVariant(out, value.type,
-                            guest.view(wholeAddress(pin) + VARIANT_VALUE, 8));
+                    case VT_UINT: {
+                        // The operands may be the same variant.
+                        const bits = guest.u64(wholeAddress(pin) + VARIANT_VALUE);
+                        setScalarVariant(guest, out, value.type, bits);
+                        return S_OK;
+                    }
                     default:
                         return DISP_E_BADVARTYPE;
                 }
@@ -4374,10 +4356,21 @@ export function createAutomationFunctions(host){
                     return E_INVALIDARG;
                 }
                 const count = Math.max(guest.i32(numprs + NUMPARSE_C_DIG), 0);
-                const digits = [...guest.view(wholeAddress(rgbDig), count)];
+                const at = wholeAddress(rgbDig);
+                const shift = guest.i32(numprs + NUMPARSE_BASE_SHIFT);
+                const magnitude = shift === 0
+                    ? BigInt(guest.foldBytes(at, count, joinDigits, '') || '0')
+                    : guest.foldBytes(at, count, (bits, offset, part)=>{
+                        const width = BigInt(shift);
+                        for (const digit of part)
+                        {
+                            bits = (bits << width) + BigInt(digit);
+                        }
+                        return bits;
+                    }, BigInt(0));
                 const negative = (guest.u32(numprs + NUMPARSE_OUT_FLAGS) & NUMPRS_NEG) !== 0;
-                const made = numberVariant(digits, guest.i32(numprs + NUMPARSE_PWR10),
-                    guest.i32(numprs + NUMPARSE_BASE_SHIFT), negative, vtBits >>> 0);
+                const made = numberVariant(magnitude, count, guest.i32(numprs + NUMPARSE_PWR10),
+                    shift, negative, vtBits >>> 0);
                 if (made === null)
                 {
                     return DISP_E_OVERFLOW;
@@ -4700,7 +4693,7 @@ export function createAutomationFunctions(host){
                 }
                 if ((features & FADF_VARIANT) !== 0)
                 {
-                    guest.fill(wholeAddress(pv), 0, VARIANT_ELEMENT);
+                    guest.fill(wholeAddress(pv), 0, VARIANT_BYTES);
                     return settle(owed, thread, copyVariant(wholeAddress(pv), at.address, owed));
                 }
                 const held = guest.ptr(at.address);
@@ -5201,12 +5194,7 @@ export function createAutomationFunctions(host){
                     report('OLE Automation', 'OleLoadPictureFile: no COM to publish with', 'loss');
                     return E_NOTIMPL;
                 }
-                const answer = (/** @type {Uint8Array | null} */ bytes)=>(bytes
-                    ? pictures.fromFile(bytes, IID_IPICTUREDISP,
-                        wholeAddress(out)) : CTL_E_FILENOTFOUND);
-                const bytes = file === '' ? null : fileBytes(file);
-                return bytes instanceof Promise ? bytes.then(answer, ()=>CTL_E_FILENOTFOUND)
-                    : answer(bytes);
+                return pictureFile(file, IID_IPICTUREDISP, wholeAddress(out), CTL_E_FILENOTFOUND);
             },
         },
 
@@ -5614,18 +5602,25 @@ function parseNumberText(text, allowed, capacity){
 }
 
 /**
+ * @param {string} text @param {number} offset @param {Uint8Array} part
+ */
+function joinDigits(text, offset, part){
+    return text + part.join('');
+}
+
+/**
  * The VARIANT VarNumFromParseNum makes of parsed digits: the first type in
  * `vtBits` (a mask of 1 << VT_*) that holds the value, integers smallest
  * first, then R4 for at most seven significant digits, R8, CY, DECIMAL. A
  * fraction given only integer types is rounded to one, a half to the even
  * neighbour. null when nothing holds it.
  *
- * @param {number[]} digits @param {number} pwr10 @param {number} baseShift
+ * @param {bigint} magnitude @param {number} count @param {number} pwr10 @param {number} baseShift
  * @param {boolean} negative @param {number} vtBits
  * @returns {{ type: number, bytes: Uint8Array } | null} the eight value bytes, or
  *     a DECIMAL's sixteen
  */
-function numberVariant(digits, pwr10, baseShift, negative, vtBits){
+function numberVariant(magnitude, count, pwr10, baseShift, negative, vtBits){
     const bytes = new Uint8Array(16);
     const data = new DataView(bytes.buffer);
     const allows = (/** @type {number} */ type)=>(vtBits & (1 << type)) !== 0;
@@ -5651,7 +5646,7 @@ function numberVariant(digits, pwr10, baseShift, negative, vtBits){
     {
         // Hex and octal digits are bits: the first type wide enough holds
         // them as they are, so &H82 is the I1 -126 and &H7F the I1 127.
-        const bits = digits.reduce((sum, digit)=>(sum << BigInt(baseShift)) + BigInt(digit), 0n);
+        const bits = magnitude;
         const fitting = integers.find(([type, width])=>allows(type) && bits < 1n << BigInt(width));
         if (fitting)
         {
@@ -5661,7 +5656,6 @@ function numberVariant(digits, pwr10, baseShift, negative, vtBits){
     }
     else
     {
-        const magnitude = BigInt(digits.join('') || '0');
         const signed = negative ? -magnitude : magnitude;
         exact = pwr10 >= 0 ? { value: signed * 10n ** BigInt(pwr10), scale: 0 }
             : { value: signed, scale: -pwr10 };
@@ -5682,7 +5676,7 @@ function numberVariant(digits, pwr10, baseShift, negative, vtBits){
         }
     }
     const value = toNumber(exact);
-    if (allows(VT_R4) && digits.length <= 7 && Math.abs(value) <= 3.4028234663852886e38)
+    if (allows(VT_R4) && count <= 7 && Math.abs(value) <= 3.4028234663852886e38)
     {
         data.setFloat32(0, value, true);
         return { type: VT_R4, bytes: bytes.subarray(0, 8) };

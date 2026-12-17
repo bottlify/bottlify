@@ -26,29 +26,49 @@
  * Colour is R = Y + 2V, G = Y - U/2 - V, B = Y + 2U, each clamped to a byte.
  */
 
-/** One strip's two codebooks, 256 entries of four RGB pixels each. */
-const newBooks = ()=>({ v4: new Uint8Array(256 * 12), v1: new Uint8Array(256 * 12) });
+import { ByteRange } from '../../../system/byte-range.js';
+import { sourceFields } from '../../../system/byte-source.js';
 
-/**
- * @typedef {Object} CinepakState  what a stream's frames carry over: each
- *     strip's codebooks, which a later frame updates in part
- * @property {{ v4: Uint8Array, v1: Uint8Array }[]} strips
- */
+/** @typedef {import('../../../system/port.js').GuestFields} Frame */
 
-/** @returns {CinepakState} */
-export const newCinepakState = ()=>({ strips: [] });
+const BOOK_BYTES = 256 * 12;
+
+/** @param {import('../../../system/byte-range.js').ByteRun} [run] */
+function newBooks(run){
+    const owner = new ByteRange(run);
+    owner.reserve(BOOK_BYTES * 2);
+    owner.bytes.fill(0);
+    return { owner, v4: owner.bytes.subarray(0, BOOK_BYTES),
+        v1: owner.bytes.subarray(BOOK_BYTES) };
+}
+
+/** @param {import('../../../system/byte-range.js').ByteRun} [run] */
+export function newCinepakState(run){
+    /** @type {ReturnType<typeof newBooks>[]} */
+    const strips = [];
+    return {
+        run,
+        strips,
+        clear(){
+            for (const books of strips)
+            {
+                books.owner.dispose();
+            }
+            strips.length = 0;
+        },
+    };
+}
 
 const clamp = (/** @type {number} */ value)=>(value < 0 ? 0 : value > 255 ? 255 : value);
-const big16 = (/** @type {Uint8Array} */ data, /** @type {number} */ at)=>
-    (data[at] ?? 0) << 8 | (data[at + 1] ?? 0);
-const big24 = (/** @type {Uint8Array} */ data, /** @type {number} */ at)=>
-    (data[at] ?? 0) << 16 | (data[at + 1] ?? 0) << 8 | (data[at + 2] ?? 0);
-const big32 = (/** @type {Uint8Array} */ data, /** @type {number} */ at)=>
-    ((data[at] ?? 0) << 24 | (data[at + 1] ?? 0) << 16 | (data[at + 2] ?? 0) << 8 | (data[at +
-        3] ?? 0)) >>> 0;
+const big16 = (/** @type {Frame} */ data, /** @type {number} */ at)=>
+    data.getUint8(at) << 8 | data.getUint8(at + 1);
+const big24 = (/** @type {Frame} */ data, /** @type {number} */ at)=>
+    big16(data, at) << 8 | data.getUint8(at + 2);
+const big32 = (/** @type {Frame} */ data, /** @type {number} */ at)=>
+    (big16(data, at) << 16 | big16(data, at + 2)) >>> 0;
 
 /**
- * @param {Uint8Array} book @param {number} id @param {Uint8Array} data
+ * @param {Uint8Array} book @param {number} id @param {Frame} data
  * @param {number} at @param {number} end
  */
 function readCodebook(book, id, data, at, end){
@@ -80,11 +100,11 @@ function readCodebook(book, id, data, at, end){
             return;
         }
         const base = entry * 12;
-        const u = length === 6 ? (data[at + 4] << 24 >> 24) : 0;
-        const v = length === 6 ? (data[at + 5] << 24 >> 24) : 0;
+        const u = length === 6 ? (data.getUint8(at + 4) << 24 >> 24) : 0;
+        const v = length === 6 ? (data.getUint8(at + 5) << 24 >> 24) : 0;
         for (let k = 0; k < 4; k++)
         {
-            const y = data[at + k];
+            const y = data.getUint8(at + k);
             book[base + k * 3] = clamp(y + v * 2);
             // U/2 truncates toward zero, as a C division does.
             book[base + k * 3 + 1] = clamp(y - Math.trunc(u / 2) - v);
@@ -98,17 +118,18 @@ function readCodebook(book, id, data, at, end){
  * Decodes one frame into `rgb` (width * height * 3, top row first), over the
  * frame before it: a block a later frame leaves unchanged keeps its pixels.
  *
- * @param {Uint8Array} data
+ * @param {import('../../../system/byte-source.js').ByteSource} source
  * @param {number} width @param {number} height
  * @param {Uint8Array} rgb
- * @param {CinepakState} state
+ * @param {ReturnType<typeof newCinepakState>} state
  */
-export function decodeCinepak(data, width, height, rgb, state){
-    if (data.length < 10)
+export function decodeCinepak(source, width, height, rgb, state){
+    let data = sourceFields(source);
+    if (data.byteLength < 10)
     {
         return;
     }
-    const frameFlags = data[0];
+    const frameFlags = data.getUint8(0);
     const strips = big16(data, 8);
     let at = 10;
     let top = 0;
@@ -126,10 +147,10 @@ export function decodeCinepak(data, width, height, rgb, state){
             rgb[to + 2] = book[from + 2];
         }
     };
-    for (let s = 0; s < strips && at + 12 <= data.length; s++)
+    for (let s = 0; s < strips && at + 12 <= data.byteLength; s++)
     {
         const size = big24(data, at + 1);
-        const end = Math.min(at + size, data.length);
+        const end = Math.min(at + size, data.byteLength);
         let y1 = big16(data, at + 4);
         const x1 = big16(data, at + 6);
         let y2 = big16(data, at + 8);
@@ -142,7 +163,8 @@ export function decodeCinepak(data, width, height, rgb, state){
         top = y2;
         if (!state.strips[s])
         {
-            state.strips[s] = newBooks();
+            state.strips[s] = newBooks(state.run);
+            data = sourceFields(source);
         }
         const books = state.strips[s];
         if (s > 0 && (frameFlags & 0x01) === 0)
@@ -153,7 +175,7 @@ export function decodeCinepak(data, width, height, rgb, state){
         let chunk = at + 12;
         while (chunk + 4 <= end)
         {
-            const id = data[chunk];
+            const id = data.getUint8(chunk);
             const chunkEnd = Math.min(chunk + big24(data, chunk + 1), end);
             const body = chunk + 4;
             if (id >= 0x20 && id <= 0x27)
@@ -171,12 +193,12 @@ export function decodeCinepak(data, width, height, rgb, state){
             }
             chunk = chunkEnd;
         }
-        at = end > at ? end : data.length;
+        at = end > at ? end : data.byteLength;
     }
 }
 
 /**
- * @param {number} id @param {Uint8Array} data @param {number} at @param {number} end
+ * @param {number} id @param {Frame} data @param {number} at @param {number} end
  * @param {{ v4: Uint8Array, v1: Uint8Array }} books
  * @param {{ x1: number, x2: number, y1: number, y2: number }} area
  * @param {(x: number, y: number, book: Uint8Array, entry: number, pixel: number) => void} put
@@ -230,7 +252,7 @@ function decodeVectors(id, data, at, end, books, area, put){
                 {
                     return;
                 }
-                const entry = data[at++];
+                const entry = data.getUint8(at++);
                 for (let dy = 0; dy < 4; dy++)
                 {
                     for (let dx = 0; dx < 4; dx++)
@@ -246,7 +268,7 @@ function decodeVectors(id, data, at, end, books, area, put){
             }
             for (let quarter = 0; quarter < 4; quarter++)
             {
-                const entry = data[at + quarter];
+                const entry = data.getUint8(at + quarter);
                 const qx = x + (quarter & 1) * 2;
                 const qy = y + (quarter >> 1) * 2;
                 for (let pixel = 0; pixel < 4; pixel++)

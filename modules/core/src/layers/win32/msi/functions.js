@@ -23,7 +23,8 @@
 import { openCompound } from './compound.js';
 import { createEmptyDatabase, decoderFor, isKey, openDatabase } from './database.js';
 import {
-    ERROR_BAD_QUERY_SYNTAX, ERROR_FUNCTION_FAILED, ERROR_NO_MORE_ITEMS, columnInfo, openView,
+    ERROR_BAD_QUERY_SYNTAX, ERROR_FUNCTION_FAILED, ERROR_NO_MORE_ITEMS, columnInfo,
+    databaseStream, openView,
 } from './query.js';
 import {
     MAX_FIELDS, MSI_NULL_INTEGER, clearRecord, createRecord, dataSize, getInteger,
@@ -44,10 +45,10 @@ import {
     ERROR_PATCH_PACKAGE_OPEN_FAILED, applyPatch, effectivePatches, openPatch,
 } from './patch.js';
 import { finishAsync } from './custom.js';
-import { createChannel, fieldsOf, recordFrom, serveCustomAction, sessionClient } from './remote.js';
+import { fieldsOf, fillStream, recordFrom, runCustomAction, serveCustomAction } from './remote.js';
 import { SYSNATIVE_DIRECTORY, WOW64_DIRECTORY } from '../programs/table.js';
 import { parsePe } from '../../loader/internal/pe.js';
-import { NO_ROOM, readIntoHeap, withFile } from '../kernel32/vfs.js';
+import { NO_ROOM, readIntoHeap, withFile, writeAndClose, writeAt } from '../kernel32/vfs.js';
 import { createRegistration, squashGuid, valueText } from './registration.js';
 import { installerVersion } from './version.js';
 import { encodeAnsi } from '../kernel32/locale.js';
@@ -211,10 +212,9 @@ const IDOK = 1;
  *     One that runs beside the installation; `settle` waits for it and answers its exit code.
  * @property {32 | 64} [bits]  This process's width: a library of the other runs in a
  *     custom action server (`remote.js`).
- * @property {(commandLine: string, thread: unknown) => Promise<{
- *     channel: import('./remote.js').PipeIo, settle: () => Promise<number> } | null>}
- *     [startServer]  A program started on its standard input and output's pipes,
- *     as Windows Installer starts a custom action server.
+ * @property {import('@bottlify/cellar').MemoryHandle} [run]
+ * @property {(commandLine: string, at: number) => { settle: () => Promise<number> } | null}
+ *     [startServer]  Start a custom action server with a link in the run.
  * @property {(path: string) => Uint8Array | null | Promise<Uint8Array | null>} [versionInfo]
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {(text: string) => void} [log]
@@ -229,7 +229,7 @@ export const SERVE_CUSTOM_ACTIONS = Symbol('serve custom actions');
 /**
  * @param {MsiHost} host
  * @returns {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>
- *     & { [SERVE_CUSTOM_ACTIONS]: (io: import('./remote.js').PipeIo, thread: unknown)
+ *     & { [SERVE_CUSTOM_ACTIONS]: (at: number, thread: unknown)
  *     => Promise<number> }}
  */
 export function createMsiFunctions(host){
@@ -358,9 +358,15 @@ export function createMsiFunctions(host){
                 return;
             }
             const at = log.fresh ? 0 : files.stat(path)?.size ?? 0;
-            files.write(node, at, encodeAnsi(lines.map(line=>`${line}\r\n`).join('')));
-            files.close(node);
-            log.fresh = false;
+            const bytes = encodeAnsi(lines.map(line=>`${line}\r\n`).join(''));
+            if (writeAndClose(files, node, bytes, at))
+            {
+                log.fresh = false;
+            }
+            else
+            {
+                host.log?.(`The installer's log ${path} could not be written: disk full`);
+            }
         }
         catch (e){
             host.log?.(`The installer's log ${path} could not be written: ${e}`);
@@ -817,30 +823,22 @@ export function createMsiFunctions(host){
      */
     async function callInServer(path, entry, handle, width, thread){
         const owner = sessionOf(handle);
-        const server = owner && host.startServer ? await host.startServer(
-            `"${width === 64 ? SYSNATIVE_DIRECTORY : WOW64_DIRECTORY}\\msiexec.exe" -Embedding`,
-            thread) : null;
-        if (!owner || !server)
+        const launch = host.startServer;
+        if (!owner || !host.run || !launch)
         {
-            note(`Library ${path} is ${width}-bit and no custom action server started.`);
+            note('No custom action server available.');
             return null;
         }
-        const channel = createChannel(server.channel);
-        try
+        const directory = width === 64 ? SYSNATIVE_DIRECTORY : WOW64_DIRECTORY;
+        const code = await serveCustomAction(host.run, { library: path, entry },
+            read=>sessionCalls(owner, thread, read),
+            at=>launch(`"${directory}\\msiexec.exe" -Embedding`, at),
+            detail=>host.divergence?.('MSI', detail));
+        if (code === null)
         {
-            const code = await serveCustomAction(channel, { library: path, entry },
-                sessionCalls(owner, thread), detail=>host.divergence?.('MSI', detail));
-            if (code === null)
-            {
-                note(`The custom action server for ${path} ended without an answer.`);
-            }
-            return code;
+            note('The custom action server for ' + path + ' ended without an answer.');
         }
-        finally
-        {
-            await channel.close();
-            await server.settle();
-        }
+        return code;
     }
 
     /**
@@ -851,8 +849,9 @@ export function createMsiFunctions(host){
      * @param {{ session: import('./session.js').Session, deferred: string | null }} owner
      * @param {unknown} thread  The installation's, which an action, a
      *     message's handler and the installer's own calls run on.
+     * @param {import('./remote.js').ReadField} read
      */
-    const sessionCalls = (owner, thread)=>{
+    const sessionCalls = (owner, thread, read)=>{
         const db = owner.session.active;
         /** @type {Map<number, any>} */
         const views = new Map();
@@ -860,6 +859,9 @@ export function createMsiFunctions(host){
         return {
             /** @param {string} name */
             getProperty: name=>propertyOf(owner, name),
+            /** @param {string} name @param {number} offset @param {Uint8Array} into */
+            readStream: (name, offset, into)=>fillStream(
+                databaseStream(db, name, db.streamSize(name) ?? 0), offset, into),
             /** @param {string} name @param {string | null} value */
             setProperty: (name, value)=>{
                 if (!name)
@@ -890,9 +892,9 @@ export function createMsiFunctions(host){
                 return component ? [component.installed, component.action] : null;
             },
             /** @param {any[]} fields */
-            format: fields=>owner.session.format(recordFrom(fields), owner.deferred !== null),
+            format: fields=>owner.session.format(recordFrom(fields, read), owner.deferred !== null),
             /** @param {number} type @param {any[]} fields */
-            message: (type, fields)=>deliver(type >>> 0, recordFrom(fields), owner.session,
+            message: (type, fields)=>deliver(type >>> 0, recordFrom(fields, read), owner.session,
                 thread),
             /** @param {string} query */
             openView: query=>{
@@ -906,9 +908,9 @@ export function createMsiFunctions(host){
             },
             /** @param {number} id @param {any[] | null} fields */
             execute: (id, fields)=>views.get(id)?.execute(fields === null ? null
-                : recordFrom(fields)) ?? ERROR_INVALID_HANDLE,
+                : recordFrom(fields, read)) ?? ERROR_INVALID_HANDLE,
             /** @param {number} id */
-            fetch: async id=>{
+            fetch: id=>{
                 const view = views.get(id);
                 if (!view)
                 {
@@ -919,7 +921,7 @@ export function createMsiFunctions(host){
                     return [ERROR_FUNCTION_FAILED, null];
                 }
                 const record = view.fetch();
-                return record ? [ERROR_SUCCESS, await fieldsOf(record)]
+                return record ? [ERROR_SUCCESS, fieldsOf(record)]
                     : [view.kind === 'select' ? ERROR_NO_MORE_ITEMS : ERROR_FUNCTION_FAILED, null];
             },
             /** @param {number} id */
@@ -950,29 +952,27 @@ export function createMsiFunctions(host){
      * and entry the installation hands it, loaded and called with a session
      * handle whose calls go back to the installation; its answer handed back.
      *
-     * @param {import('./remote.js').PipeIo} io  standard input and output
+     * @param {number} at  The installation's link in the run.
      * @param {unknown} thread  the server's own, which the action runs on
      * @returns {Promise<number>}  the server's exit code
      */
-    async function serveAsServer(io, thread){
-        const channel = createChannel(io);
-        const start = await channel.receive();
-        if (!start)
+    async function serveAsServer(at, thread){
+        if (!host.run)
         {
             return 1;
         }
-        const client = sessionClient(channel);
-        const handle = open('remote-session', { client });
-        try
-        {
-            const code = await callDll(start.library, start.entry, [handle], thread);
-            await channel.send({ done: code ?? ERROR_INSTALL_FAILURE });
-            return 0;
-        }
-        finally
-        {
-            handles.delete(handle);
-        }
+        return runCustomAction(host.run, at, async(start, client)=>{
+            const handle = open('remote-session', { client });
+            try
+            {
+                return await callDll(start.library, start.entry, [handle], thread)
+                    ?? ERROR_INSTALL_FAILURE;
+            }
+            finally
+            {
+                handles.delete(handle);
+            }
+        }, detail=>host.divergence?.('MSI', detail));
     }
 
     /**
@@ -1111,8 +1111,14 @@ export function createMsiFunctions(host){
         }
         try
         {
-            await writeDatabase(db,
-                { write: (offset, bytes)=>host.files.write(node, offset, bytes) }, options);
+            await writeDatabase(db, {
+                write: (offset, bytes)=>{
+                    if (writeAt(host.files, node, offset, bytes) !== bytes.length)
+                    {
+                        throw new Error('incomplete database write');
+                    }
+                },
+            }, options);
         }
         catch (e){
             host.files.close(node);
@@ -1722,7 +1728,7 @@ export function createMsiFunctions(host){
      * a view the installation keeps for it by `id`.
      *
      * @param {number} handle @param {'remote-session' | 'remote-database' | 'remote-view'} kind
-     * @returns {{ client: ReturnType<typeof sessionClient>, id: number } | null}
+     * @returns {{ client: import('./remote.js').SessionClient, id: number } | null}
      */
     const remoteOf = (handle, kind)=>get(handle, kind);
 
@@ -1930,13 +1936,15 @@ export function createMsiFunctions(host){
                 return ERROR_FILE_NOT_FOUND;
             }
             const { at, size } = block;
+            /** @type {import('./record.js').StreamSource} */
             const stream = { size,
-                read: (/** @type {number} */ offset, /** @type {number} */ length)=>
-                    guest.view(at + offset, Math.max(0, Math.min(length, size - offset))),
+                read: (offset, length, use)=>guest.foldBytes(at + offset,
+                    Math.max(0, Math.min(length, size - offset)),
+                    (consume, start, part)=>use(part), /** @type {void} */ (undefined)),
                 release: ()=>host.free(at) };
             if (!setStream(record, field >>> 0, stream))
             {
-                stream.release();
+                stream.release?.();
                 return ERROR_INVALID_PARAMETER;
             }
             return ERROR_SUCCESS;
@@ -1970,11 +1978,16 @@ export function createMsiFunctions(host){
                     return ERROR_SUCCESS;
                 }
                 const want = Math.min(readU32(size), value.stream.size - value.position);
-                const bytes = want > 0 ? await value.stream.read(value.position, want)
-                    : new Uint8Array(0);
-                guest.setBytes(buffer, bytes);
-                value.position += bytes.length;
-                writeU32(size, bytes.length);
+                let copied = 0;
+                if (want > 0)
+                {
+                    await value.stream.read(value.position, want, bytes=>{
+                        guest.setBytes(buffer + copied, bytes);
+                        copied += bytes.length;
+                    });
+                }
+                value.position += copied;
+                writeU32(size, copied);
                 return ERROR_SUCCESS;
             },
         },
@@ -1999,7 +2012,7 @@ export function createMsiFunctions(host){
             const remote = remoteOf(install, 'remote-session');
             if (remote)
             {
-                return fieldsOf(record).then(fields=>remote.client.ask('format', fields))
+                return remote.client.askRecord('format', [], record)
                     .then(text=>answerString(wide, text ?? '', buffer, size));
             }
             const owner = sessionOf(install);
@@ -2085,8 +2098,7 @@ export function createMsiFunctions(host){
                 if (remote)
                 {
                     const record = (params >>> 0) === 0 ? null : recordOf(params);
-                    return (record ? fieldsOf(record) : Promise.resolve(null))
-                        .then(fields=>remote.client.ask('execute', remote.id, fields))
+                    return remote.client.askRecord('execute', [remote.id], record)
                         .then(code=>code ?? ERROR_FUNCTION_FAILED);
                 }
                 const opened = get(view, 'view');
@@ -2109,7 +2121,7 @@ export function createMsiFunctions(host){
                     }
                     return remote.client.ask('fetch', remote.id).then(answer=>{
                         const [code, fields] = answer ?? [ERROR_FUNCTION_FAILED, null];
-                        writeU32(out, fields ? open('record', recordFrom(fields)) : 0);
+                        writeU32(out, fields ? open('record', remote.client.record(fields)) : 0);
                         return code;
                     });
                 }
@@ -2227,7 +2239,7 @@ export function createMsiFunctions(host){
                     const [code, fields] = answer ?? [ERROR_FUNCTION_FAILED, null];
                     if (fields)
                     {
-                        writeU32(out, open('record', recordFrom(fields)));
+                        writeU32(out, open('record', remote.client.record(fields)));
                     }
                     return code;
                 });
@@ -2379,8 +2391,7 @@ export function createMsiFunctions(host){
                 return ERROR_INVALID_PARAMETER;
             }
             const value = wanted === VT.LPSTR ? reader(wide)(text) ?? ''
-                : wanted === VT.FILETIME ? new DataView(guest.snapshot(filetime, 8)
-                    .slice().buffer).getBigUint64(0, true) : integer | 0;
+                : wanted === VT.FILETIME ? guest.u64(filetime) : integer | 0;
             summary.set(property >>> 0, { type: wanted, value });
             const owner = summaries.get(summary);
             if (owner)
@@ -2792,8 +2803,8 @@ export function createMsiFunctions(host){
                 {
                     return -1;
                 }
-                return remote ? (await remote.client.ask('message', type >>> 0,
-                    await fieldsOf(record))) ?? -1
+                return remote
+                    ? (await remote.client.askRecord('message', [type >>> 0], record)) ?? -1
                     : deliver(type >>> 0, record, /** @type {any} */ (owner).session);
             },
         },

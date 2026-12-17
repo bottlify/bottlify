@@ -15,6 +15,7 @@
  * expects.
  */
 
+import { verifyGuestRange } from '../../../system/port.js';
 import { STATUS } from './status.js';
 import { DLL_SEARCH_PATH } from '../kernel32/modules.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -129,7 +130,7 @@ export function createLoaderFunctions({
         // A string that is not there faults before a block is made for it.
         if (length > 0)
         {
-            guest.view(source, length);
+            verifyGuestRange(guest, source, length);
         }
         const at = allocate(length + unit);
         if (length > 0)

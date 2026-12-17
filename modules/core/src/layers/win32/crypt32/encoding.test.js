@@ -45,6 +45,42 @@ test('bytes as base64, PEM and hex text, and back', ()=>{
     assert.equal(stringToBinary('not base64!', 1), null);
 });
 
+test('encoding keeps rows and triples across frames, even when expanding into the input', ()=>{
+    const { bytes, call, guest, put, u32 } = setup();
+    const size = put(new Uint8Array(4));
+    const data = Uint8Array.from({ length: 42001 }, (_, i)=>i % 119);
+    const input = 0x80000;
+    let reads = 0;
+    guest.foldBytes = (at, length, take, state)=>{
+        reads++;
+        for (let i = 0; i < length;)
+        {
+            const n = Math.min(length - i, i < 10 ? 1 : 1001);
+            state = take(state, i, bytes.subarray(at + i, at + i + n));
+            i += n;
+        }
+        return state;
+    };
+    for (const flags of [0, 1, 2, 4, 9 | 0x40000000, 12 | 0x80000000])
+    {
+        for (const length of [0, 47, data.length])
+        {
+            const expected = binaryToString(data.subarray(0, length), flags);
+            assert.ok(expected !== null);
+            reads = 0;
+            assert.equal(call('CryptBinaryToStringW', input, length, flags, 0, size), 1);
+            assert.equal(reads, 0, 'size only');
+            assert.equal(u32(size), expected.length + 1);
+            const out = input - 18000;
+            bytes.set(data, input);
+            assert.equal(call('CryptBinaryToStringW', input, length, flags, out, size), 1);
+            assert.equal(u32(size), expected.length);
+            assert.equal(guest.text(out, true, expected.length * 2, true), expected);
+            assert.equal(guest.u16(out + expected.length * 2), 0);
+        }
+    }
+});
+
 test('the A and W calls follow the size protocol', ()=>{
     const { call, put, u32, view, errors, bytes } = setup();
     const data = put(Uint8Array.of(0xde, 0xad, 0xbe, 0xef));
@@ -201,4 +237,19 @@ test('X.500 names from text and back, quoting where a value needs it', ()=>{
     assert.equal(call('CertStrToNameA', 1, bad, 3, 0, out, size, error), 0);
     assert.equal(errors.at(-1), CRYPT_E_INVALID_X500_STRING);
     assert.equal(u32(error), bad + 6, 'where it could not read on');
+});
+
+test('binary to text keeps the whole input, output and size addresses on x64', ()=>{
+    const { call, put, guest } = setup({ pointerSize: 8, at: 2 ** 32 });
+    const data = put(Uint8Array.of(0xab, 0xcd));
+    const size = put(new Uint8Array(4));
+    const out = put(new Uint8Array(24));
+    for (const wide of [false, true])
+    {
+        guest.set32(size, 10);
+        assert.equal(call(wide ? 'CryptBinaryToStringW' : 'CryptBinaryToStringA',
+            data, 2, 12, out, size), 1);
+        assert.equal(guest.u32(size), 6);
+        assert.equal(guest.text(out, wide, 8 * (wide ? 2 : 1)), 'abcd\r\n');
+    }
 });

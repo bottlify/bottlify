@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { guestFields } from '../../../system/port.js';
 import { COUNTERS, criticalLayout, enterCode, enterLongCode, leaveCode, leaveLongCode, tryEnterCode,
     tryEnterLongCode } from './critical.js';
 import { INTERLOCKED, INTERLOCKED_64 } from './interlocked.js';
@@ -18,7 +19,7 @@ import { createProcessPolicyFunctions } from './process-policy.js';
 import { askChild, threadArg, threadEnd } from './cross-process.js';
 import { mergeContextGroups } from './debug-events.js';
 import { SYNCHRONIZE, allows } from './access.js';
-import { floatGroupsOf, writeFloatGroups } from './fpu-context.js';
+import { restoreFloatGroups, writeFloatGroups } from './fpu-context.js';
 import { CONTEXT_DEBUG_REGISTERS, debugGroupOf, setDebugRegisters, writeDebugGroup }
     from './debug-registers.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -186,6 +187,9 @@ const FILETIME_EPOCH_MS = 11644473600000;
  *           is suspended, resumed and read through. Absent, no child is reached.
  * @property {(thread: any, code: number) => void} [setLastErrorFor]
  */
+
+/** The internal wait used by User32, outside the guest exports. */
+export const WAIT_WITH_INPUT = Symbol('wait with input');
 
 /**
  * Builds the function table: name -> { argBytes, handler } for a trap, or
@@ -429,7 +433,7 @@ export function createSyncFunctions(host){
      * rest.
      */
     const alwaysReady = ()=>{
-        standing ??= kernel.createEvent({ manualReset: true, signalled: true,
+        standing ??= kernel.createEvent({ runOwned: true, manualReset: true, signalled: true,
             name: 'standard stream' });
         return standing;
     };
@@ -483,64 +487,66 @@ export function createSyncFunctions(host){
     };
 
     /**
-     * A long-mode thread's sixteen general registers whole, its XMM registers
-     * and MXCSR, from the state block its context saved. The first eight's low
-     * dwords are the context's dword view, as a restore writes them over the
-     * block: a thread made and not yet run has its stack pointer there alone,
-     * and read from the block it had none (a context set from it sent the
-     * thread off with RSP 0).
-     *
-     * @param {any} context
+     * Read the register that a stopped x64 thread would resume with. A pending
+     * stack takes precedence over the saved stub's RSP. The low dwords of the
+     * first eight saved registers live in reg32 even before the first run.
+     * @param {any} thread @param {DataView} saved @param {number} index
+     * @returns {bigint}
      */
-    const savedLong = context=>{
-        const { block, layout } = context;
-        const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
-        /** @param {number} index */
-        const whole = index=>{
-            const value = view.getBigUint64(layout.regs + index * 8, true);
-            return index < 8
-                ? (value & 0xffffffff00000000n) | BigInt(context.reg32[index] >>> 0)
-                : value;
-        };
-        return {
-            gpr: Array.from({ length: 16 }, (_, index)=>whole(index)),
-            xmm: block.slice(layout.xmm, layout.xmm + 256),
-            mxcsr: view.getUint32(layout.mxcsr, true),
-        };
+    const registerAt = (thread, saved, index)=>{
+        const pending = thread.resumeRegisters?.long?.gpr?.[index];
+        if (pending !== undefined)
+        {
+            return pending;
+        }
+        if (index === RSP_INDEX && thread.resumeStack != null)
+        {
+            return BigInt(wholeAddress(thread.resumeStack));
+        }
+        const { layout, reg32 } = thread.context;
+        const value = saved.getBigUint64(layout.regs + index * 8, true);
+        return index < 8 ? (value & 0xffffffff00000000n) | BigInt(reg32[index] >>> 0) : value;
     };
 
+    /** @param {Uint8Array} block */
+    const savedView = block=>new DataView(block.buffer, block.byteOffset, block.byteLength);
+
     /**
-     * GetThreadContext's answer for another thread of a 64-bit process: the
-     * groups its flags ask for, in the 64-bit CONTEXT's layout.
-     *
+     * GetThreadContext reads just the requested groups. Only SetThreadContext
+     * needs an independent set of registers for a later resume.
      * @param {number} at @param {any} thread
      */
     const writeLongContext = (at, thread)=>{
         const flags = guest.u32(at + CONTEXT64.FLAGS);
-        const long = thread.resumeRegisters?.long ?? savedLong(thread.context);
-        const { eip, eflags } = stoppedRegisters(thread);
-        const gpr = [...long.gpr];
-        if (!thread.resumeRegisters?.long && thread.resumeStack !== null
-            && thread.resumeStack !== undefined)
-        {
-            gpr[RSP_INDEX] = BigInt(thread.resumeStack >>> 0);
-        }
+        const { block, layout, eip } = thread.context;
+        const saved = savedView(block);
+        const pending = thread.resumeRegisters;
         /** @param {number} index */
-        const put = index=>guest.set64(at + CONTEXT64.RAX + index * 8, gpr[index]);
+        const put = index=>guest.set64(at + CONTEXT64.RAX + index * 8,
+            registerAt(thread, saved, index));
         if ((flags & CONTEXT64_INTEGER) === CONTEXT64_INTEGER)
         {
-            gpr.forEach((_, index)=>index !== RSP_INDEX && put(index));
+            for (let index = 0; index < 16; index++)
+            {
+                if (index !== RSP_INDEX)
+                {
+                    put(index);
+                }
+            }
         }
         if ((flags & CONTEXT64_CONTROL) === CONTEXT64_CONTROL)
         {
             put(RSP_INDEX);
-            guest.set64(at + CONTEXT64.RIP, thread.parkedReturn ?? eip ?? 0);
-            guest.set32(at + CONTEXT64.EFLAGS, eflags ?? 0x202);
+            guest.set64(at + CONTEXT64.RIP, wholeAddress(thread.parkedReturn ?? eip));
+            guest.set32(at + CONTEXT64.EFLAGS, pending?.eflags
+                ?? saved.getUint32(layout.eflags, true));
         }
         if ((flags & CONTEXT64_FLOATING_POINT) === CONTEXT64_FLOATING_POINT)
         {
-            guest.setBytes(at + CONTEXT64.XMM0, long.xmm.subarray(0, 256));
-            guest.set32(at + CONTEXT64.MXCSR, long.mxcsr);
+            const long = pending?.long;
+            guest.setBytes(at + CONTEXT64.XMM0, long?.xmm?.subarray(0, 256)
+                ?? block.subarray(layout.xmm, layout.xmm + 256));
+            guest.set32(at + CONTEXT64.MXCSR, long?.mxcsr ?? saved.getUint32(layout.mxcsr, true));
         }
     };
 
@@ -557,8 +563,7 @@ export function createSyncFunctions(host){
         const values = {};
         if (handleSize === 4)
         {
-            const bytes = guest.snapshot(at, CONTEXT_BYTES);
-            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            const view = guestFields(guest, at, CONTEXT_BYTES);
             const flags = view.getUint32(0, true);
             for (const [group, fields] of /** @type {const} */ ([
                 [CONTEXT_INTEGER, CONTEXT_INTEGERS], [CONTEXT_CONTROL, CONTEXT_CONTROLS]]))
@@ -568,8 +573,7 @@ export function createSyncFunctions(host){
                     values[name] = view.getUint32(offset, true);
                 }
             }
-            const groups = floatGroupsOf(bytes, flags);
-            if (groups !== null && host.float?.restore(thread.context, groups) !== true)
+            if (!restoreFloatGroups(guest, at, flags, host.float, thread.context))
             {
                 host.divergence?.('SetThreadContext',
                     'the floating-point registers of a context are not put back');
@@ -577,32 +581,38 @@ export function createSyncFunctions(host){
         }
         else
         {
-            const bytes = guest.snapshot(at, CONTEXT64.SIZE);
-            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            const view = guestFields(guest, at, CONTEXT64.SIZE);
             const flags = view.getUint32(CONTEXT64.FLAGS, true);
-            const long = { ...thread.resumeRegisters?.long ?? savedLong(thread.context) };
-            const gpr = [...long.gpr];
-            /** @param {number} index */
-            const take = index=>{
-                gpr[index] = view.getBigUint64(CONTEXT64.RAX + index * 8, true);
-            };
-            if ((flags & CONTEXT64_INTEGER) === CONTEXT64_INTEGER)
+            const replaceXmm = (flags & CONTEXT64_FLOATING_POINT) === CONTEXT64_FLOATING_POINT;
+            const { block, layout } = thread.context;
+            const saved = savedView(block);
+            const pending = thread.resumeRegisters?.long;
+            const integer = (flags & CONTEXT64_INTEGER) === CONTEXT64_INTEGER;
+            const control = (flags & CONTEXT64_CONTROL) === CONTEXT64_CONTROL;
+            const gpr = Array.from({ length: 16 }, (_, index)=>
+                (index === RSP_INDEX ? control : integer)
+                    ? view.getBigUint64(CONTEXT64.RAX + index * 8, true)
+                    : registerAt(thread, saved, index));
+            if (control)
             {
-                gpr.forEach((_, index)=>index !== RSP_INDEX && take(index));
-            }
-            if ((flags & CONTEXT64_CONTROL) === CONTEXT64_CONTROL)
-            {
-                take(RSP_INDEX);
-                values.esp = Number(BigInt.asUintN(32, gpr[RSP_INDEX]));
+                values.esp = Number(gpr[RSP_INDEX]);
                 values.eip = Number(view.getBigUint64(CONTEXT64.RIP, true));
                 values.eflags = view.getUint32(CONTEXT64.EFLAGS, true);
             }
-            if ((flags & CONTEXT64_FLOATING_POINT) === CONTEXT64_FLOATING_POINT)
+            // The thread owns its pending image. An update before resume
+            // can reuse it without changing the saved processor state.
+            const xmm = pending?.xmm ?? (replaceXmm ? new Uint8Array(256)
+                : block.slice(layout.xmm, layout.xmm + 256));
+            if (replaceXmm)
             {
-                long.xmm = bytes.slice(CONTEXT64.XMM0, CONTEXT64.XMM0 + 256);
-                long.mxcsr = view.getUint32(CONTEXT64.MXCSR, true);
+                guest.snapshot(at + CONTEXT64.XMM0, 256, xmm);
             }
-            values.long = { ...long, gpr };
+            values.long = {
+                gpr,
+                mxcsr: replaceXmm ? view.getUint32(CONTEXT64.MXCSR, true)
+                    : pending?.mxcsr ?? saved.getUint32(layout.mxcsr, true),
+                xmm,
+            };
             // RAX whole goes with the rest; its low dword is what the resume answers.
             values.eax = Number(BigInt.asUintN(32, gpr[0]));
         }
@@ -694,22 +704,27 @@ export function createSyncFunctions(host){
      * The same call made on a child's first thread, where the child runs, when
      * the handle is the one CreateProcess handed out for it; null otherwise.
      *
-     * @param {number} handle @param {string} name
-     * @param {import('./cross-process.js').CrossArg[]} rest  after the thread
-     * @param {(number | null)[]} [into]  after the thread
+     * @param {number} handle
+     * @param {'GetThreadContext' | 'SetThreadContext' | 'SuspendThread' | 'ResumeThread'} name
+     * @param {number} [address]  the caller's context when the call has one
      * @returns {number | Promise<number> | null}
      */
-    const onChildThread = (handle, name, rest, into = [])=>{
+    const onChildThread = (handle, name, address)=>{
         /** @type {import('./cross-process.js').ChildThread | null} */
         const child = (handle >>> 0) === CURRENT_THREAD ? null : object(handle, 'process-thread');
         if (!child)
         {
             return null;
         }
+        // Only a call crossing processes needs an independent context.
+        const read = name === 'GetThreadContext';
+        const bytes = address === undefined ? null : guest.snapshot(address, CONTEXT_BYTES);
         const asked = host.setLastErrorFor ? askChild({ askChild: host.askChild,
             guest, currentThread: host.currentThread,
             setLastErrorFor: host.setLastErrorFor }, child.process,
-        { call: name, args: [threadArg(child), ...rest] }, [null, ...into]) : null;
+        { call: name, args: bytes === null ? [threadArg(child)]
+            : [threadArg(child), read ? { inout: bytes } : { in: bytes }] },
+        read ? [null, address ?? null] : [null]) : null;
         if (asked === null)
         {
             host.setLastError?.(ERROR_ACCESS_DENIED);
@@ -791,6 +806,147 @@ export function createSyncFunctions(host){
         guest.fill(address, 0xff, host.pointerSize ?? 4);
         guest.set32(address + cs.LOCK_COUNT, CS_UNLOCKED);
         guest.set32(address + cs.SPIN_COUNT, spinCount);
+    };
+
+    /**
+     * Resolve the caller's array in place. User32 can wait for one more
+     * object after the handles, without giving it a guest handle.
+     * @param {number} count @param {number} handles @param {number} waitAll
+     * @param {number} timeout @param {any} [input]
+     */
+    const waitMany = (count, handles, waitAll, timeout, input)=>{
+        const total = count >>> 0;
+        if (total === 0 || total + (input ? 1 : 0) > MAXIMUM_WAIT_OBJECTS)
+        {
+            host.setLastError?.(ERROR_INVALID_PARAMETER);
+            return WAIT_FAILED;
+        }
+        /** @type {any[]} */
+        const objects = [];
+        const array = wholeAddress(handles);
+        let remote = false;
+        for (let at = 0; at < total; at++)
+        {
+            const handle = guest.u32(array + at * handleSize);
+            // No pseudo-handle is a member of a set, not even the two
+            // WaitForSingleObject takes: none is in the table.
+            const target = isStandardHandle(handle) ? alwaysReady() : object(handle);
+            if (!target)
+            {
+                host.setLastError?.(ERROR_INVALID_HANDLE);
+                return WAIT_FAILED;
+            }
+            // One opened without SYNCHRONIZE fails the whole wait.
+            if (!isStandardHandle(handle)
+                && !allows(kernel.handles.access(untagged(handle)), SYNCHRONIZE))
+            {
+                host.setLastError?.(ERROR_ACCESS_DENIED);
+                return WAIT_FAILED;
+            }
+            // A child process is in a set as the event its exit sets,
+            // one already set for one the engine answered for; a
+            // child's thread as the one this process sets once the
+            // child says it has ended.
+            const kind = kernel.handles.typeOf(untagged(handle));
+            objects.push(kind === 'process' ? target.exited
+                : kind === 'process-thread'
+                    ? threadEnd({ kernel, askChild: host.askChild }, target)
+                    : FILE_OBJECT_KINDS.has(kind ?? '') ? alwaysReady()
+                        : target.waitable ?? target);
+            if (objects[at]?.remote)
+            {
+                remote = true;
+            }
+        }
+
+        if (input)
+        {
+            objects.push(input);
+        }
+
+        // A wait for all of a set may not name one object twice, under
+        // one handle or two (NtWaitForMultipleObjects answers
+        // STATUS_INVALID_PARAMETER_MIX): taking it once for each made
+        // the second take of a semaphore with one count block for good.
+        if (waitAll)
+        {
+            for (let at = 1; at < objects.length; at++)
+            {
+                if (objects.indexOf(objects[at]) !== at)
+                {
+                    host.setLastError?.(ERROR_INVALID_PARAMETER);
+                    return WAIT_FAILED;
+                }
+            }
+        }
+
+        const thread = host.currentThread();
+
+        // Zero is a poll: it asks whether the set is ready now and
+        // never blocks, so a program checking is not stopped by the
+        // question.
+        const wait = wholeAddress(timeout);
+        // An object another process of the run holds is answered there:
+        // its stand-in here says nothing of whether it is signalled.
+        if (wait === 0 && !waitAll && remote)
+        {
+            const any = kernel.pollAny(objects, thread);
+            if (any === null)
+            {
+                return WAIT_TIMEOUT;
+            }
+            const base = any.result === KERNEL_ABANDONED ? WAIT_ABANDONED_0 : WAIT_OBJECT_0;
+            return (base + any.index) >>> 0;
+        }
+        if (wait === 0)
+        {
+            let satisfied = false;
+            for (const target of objects)
+            {
+                satisfied = ready(target, thread);
+                if (waitAll ? !satisfied : satisfied)
+                {
+                    break;
+                }
+            }
+            if (!satisfied)
+            {
+                return WAIT_TIMEOUT;
+            }
+        }
+
+        // Anything else is a real wait with a deadline behind it. This
+        // used to poll once, credit the clock and report a timeout,
+        // because expiry needed a timer the scheduler did not have. It
+        // has one now, and the difference is not academic: a program
+        // that waits a second for a worker and is told immediately that
+        // the second elapsed never gives the worker a turn, so the loop
+        // it is in cannot terminate however long it runs.
+        const timed = wait === INFINITE
+            ? undefined
+            : { deadline: kernel.clock.virtualTime() + wait, result: WAIT_TIMEOUT };
+
+        if (waitAll)
+        {
+            const result = kernel.waitAll(objects, thread, timed);
+            if (result === null)
+            {
+                return host.park();
+            }
+            // Waiting for all of them reports one answer for the set:
+            // there is no index, because every one of them was taken.
+            return result === KERNEL_ABANDONED ? WAIT_ABANDONED_0 : WAIT_OBJECT_0;
+        }
+
+        const any = kernel.waitAny(objects, thread, timed);
+        if (any === null)
+        {
+            return host.park();
+        }
+        // The index is added to the base, which is what makes
+        // WAIT_OBJECT_0 a base rather than a value.
+        const base = any.result === KERNEL_ABANDONED ? WAIT_ABANDONED_0 : WAIT_OBJECT_0;
+        return (base + any.index) >>> 0;
     };
 
     return {
@@ -1012,122 +1168,12 @@ export function createSyncFunctions(host){
             sig: 'DWORD WaitForMultipleObjects(DWORD nCount, const HANDLE *lpHandles, '
                 + 'BOOL bWaitAll, DWORD dwMilliseconds)',
             /** @param {number[]} args */
-            handler: ([count, handles, waitAll, timeout])=>{
-                const total = count >>> 0;
-                if (total === 0 || total > MAXIMUM_WAIT_OBJECTS)
-                {
-                    host.setLastError?.(ERROR_INVALID_PARAMETER);
-                    return WAIT_FAILED;
-                }
-                /** @type {any[]} */
-                const objects = [];
-                /** Where each of `objects` sits in the caller's handle array. */
-                /** @type {number[]} */
-                const indices = [];
-                for (let at = 0; at < total; at++)
-                {
-                    const handle = guest.u32(wholeAddress(handles) + at * handleSize);
-                    // No pseudo-handle is a member of a set, not even the two
-                    // WaitForSingleObject takes: none is in the table.
-                    const target = isStandardHandle(handle) ? alwaysReady() : object(handle);
-                    if (!target)
-                    {
-                        host.setLastError?.(ERROR_INVALID_HANDLE);
-                        return WAIT_FAILED;
-                    }
-                    // One opened without SYNCHRONIZE fails the whole wait.
-                    if (!isStandardHandle(handle)
-                        && !allows(kernel.handles.access(untagged(handle)), SYNCHRONIZE))
-                    {
-                        host.setLastError?.(ERROR_ACCESS_DENIED);
-                        return WAIT_FAILED;
-                    }
-                    // A child process is in a set as the event its exit sets,
-                    // one already set for one the engine answered for; a
-                    // child's thread as the one this process sets once the
-                    // child says it has ended.
-                    const kind = kernel.handles.typeOf(untagged(handle));
-                    objects.push(kind === 'process' ? target.exited
-                        : kind === 'process-thread'
-                            ? threadEnd({ kernel, askChild: host.askChild }, target)
-                            : FILE_OBJECT_KINDS.has(kind ?? '') ? alwaysReady()
-                                : target.waitable ?? target);
-                    indices.push(at);
-                }
-
-                // A wait for all of a set may not name one object twice, under
-                // one handle or two (NtWaitForMultipleObjects answers
-                // STATUS_INVALID_PARAMETER_MIX): taking it once for each made
-                // the second take of a semaphore with one count block for good.
-                if (waitAll && new Set(objects).size < objects.length)
-                {
-                    host.setLastError?.(ERROR_INVALID_PARAMETER);
-                    return WAIT_FAILED;
-                }
-
-                const thread = host.currentThread();
-
-                // Zero is a poll: it asks whether the set is ready now and
-                // never blocks, so a program checking is not stopped by the
-                // question.
-                const wait = wholeAddress(timeout);
-                // An object another process of the run holds is answered there:
-                // its stand-in here says nothing of whether it is signalled.
-                if (wait === 0 && !waitAll && objects.some(target=>target.remote))
-                {
-                    const any = kernel.pollAny(objects, thread);
-                    if (any === null)
-                    {
-                        return WAIT_TIMEOUT;
-                    }
-                    const base = any.result === KERNEL_ABANDONED ? WAIT_ABANDONED_0 : WAIT_OBJECT_0;
-                    return (base + indices[any.index]) >>> 0;
-                }
-                if (wait === 0)
-                {
-                    const satisfied = waitAll
-                        ? objects.every(target=>ready(target, thread))
-                        : objects.some(target=>ready(target, thread));
-                    if (!satisfied)
-                    {
-                        return WAIT_TIMEOUT;
-                    }
-                }
-
-                // Anything else is a real wait with a deadline behind it. This
-                // used to poll once, credit the clock and report a timeout,
-                // because expiry needed a timer the scheduler did not have. It
-                // has one now, and the difference is not academic: a program
-                // that waits a second for a worker and is told immediately that
-                // the second elapsed never gives the worker a turn, so the loop
-                // it is in cannot terminate however long it runs.
-                const timed = wait === INFINITE
-                    ? undefined
-                    : { deadline: kernel.clock.virtualTime() + wait, result: WAIT_TIMEOUT };
-
-                if (waitAll)
-                {
-                    const result = kernel.waitAll(objects, thread, timed);
-                    if (result === null)
-                    {
-                        return host.park();
-                    }
-                    // Waiting for all of them reports one answer for the set:
-                    // there is no index, because every one of them was taken.
-                    return result === KERNEL_ABANDONED ? WAIT_ABANDONED_0 : WAIT_OBJECT_0;
-                }
-
-                const any = kernel.waitAny(objects, thread, timed);
-                if (any === null)
-                {
-                    return host.park();
-                }
-                // The index is added to the base, which is what makes
-                // WAIT_OBJECT_0 a base rather than a value.
-                const base = any.result === KERNEL_ABANDONED ? WAIT_ABANDONED_0 : WAIT_OBJECT_0;
-                return (base + any.index) >>> 0;
-            },
+            handler: ([count, handles, all, timeout])=>waitMany(count, handles, all, timeout),
         },
+
+        /** @param {number[]} args @param {any} input */
+        [WAIT_WITH_INPUT]: ([count, handles, timeout], input)=>
+            waitMany(count, handles, 0, timeout, input),
 
         GetCurrentThread: {
             sig: 'HANDLE GetCurrentThread(VOID)',
@@ -1323,11 +1369,7 @@ export function createSyncFunctions(host){
             sig: 'BOOL GetThreadContext(HANDLE hThread, LPCONTEXT lpContext)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
-                // The flags it asks for travel in the structure, and the rest
-                // comes back. A copy: it crosses to the child's process.
-                const child = onChildThread(handle, 'GetThreadContext',
-                    [{ inout: guest.snapshot(wholeAddress(out),
-                        CONTEXT_BYTES) }], [wholeAddress(out)]);
+                const child = onChildThread(handle, 'GetThreadContext', wholeAddress(out));
                 if (child !== null)
                 {
                     return child;
@@ -1348,12 +1390,8 @@ export function createSyncFunctions(host){
                 // from the context its exception carries: that is its context.
                 if (!own && handleSize === 4 && thread.debugStop)
                 {
-                    const wanted = guest.snapshot(wholeAddress(out), CONTEXT_BYTES);
-                    const record = guest.snapshot(wholeAddress(thread.debugStop),
-                        CONTEXT_BYTES);
-                    record.set(wanted.subarray(0, 4), 0);
-                    mergeContextGroups(wanted, record);
-                    guest.setBytes(wholeAddress(out), wanted);
+                    mergeContextGroups(guest, wholeAddress(out), wholeAddress(thread.debugStop),
+                        wholeAddress(out));
                     return 1;
                 }
                 const answer = ()=>{
@@ -1400,9 +1438,7 @@ export function createSyncFunctions(host){
             sig: 'BOOL SetThreadContext(HANDLE hThread, const CONTEXT *lpContext)',
             /** @param {number[]} args */
             handler: ([handle, context])=>{
-                // A copy: it crosses to the child's process.
-                const child = onChildThread(handle, 'SetThreadContext',
-                    [{ in: guest.snapshot(wholeAddress(context), CONTEXT_BYTES) }]);
+                const child = onChildThread(handle, 'SetThreadContext', wholeAddress(context));
                 if (child !== null)
                 {
                     return child;
@@ -1417,20 +1453,16 @@ export function createSyncFunctions(host){
                 // exception's context once continued: that is what is replaced.
                 if (thread !== host.currentThread() && handleSize === 4 && thread.debugStop)
                 {
-                    const record = guest.snapshot(wholeAddress(thread.debugStop),
-                        CONTEXT_BYTES);
-                    mergeContextGroups(record,
-                        guest.view(wholeAddress(context), CONTEXT_BYTES));
-                    guest.setBytes(wholeAddress(thread.debugStop), record);
+                    mergeContextGroups(guest, wholeAddress(thread.debugStop),
+                        wholeAddress(context));
                     return 1;
                 }
                 // The debug registers are the thread's to keep, its own
                 // included (`debug-registers.js`); a record that names nothing
                 // else is done once they are kept.
                 const head = handleSize === 4
-                    ? guest.snapshot(wholeAddress(context), CONTEXT_DEBUG_BYTES) : null;
-                const headFlags = head === null ? 0 : new DataView(head.buffer, head.byteOffset,
-                    CONTEXT_DEBUG_BYTES).getUint32(0, true);
+                    ? guestFields(guest, wholeAddress(context), CONTEXT_DEBUG_BYTES) : null;
+                const headFlags = head?.getUint32(0, true) ?? 0;
                 const debug = head === null ? null : debugGroupOf(head, headFlags);
                 if (debug !== null && (headFlags & CONTEXT_PARTS & ~CONTEXT_DEBUG_REGISTERS) === 0)
                 {
@@ -1519,7 +1551,7 @@ export function createSyncFunctions(host){
             sig: 'DWORD SuspendThread(HANDLE hThread)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const child = onChildThread(handle, 'SuspendThread', []);
+                const child = onChildThread(handle, 'SuspendThread');
                 if (child !== null)
                 {
                     return child;
@@ -1552,7 +1584,7 @@ export function createSyncFunctions(host){
             handler: ([handle])=>{
                 // A child's first thread is resumed where the child runs: one
                 // made CREATE_SUSPENDED runs its first instruction now.
-                const child = onChildThread(handle, 'ResumeThread', []);
+                const child = onChildThread(handle, 'ResumeThread');
                 if (child !== null)
                 {
                     return child;

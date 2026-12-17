@@ -918,6 +918,24 @@ test('lstrcmpW compares wide strings in the word sort, by sign, folded or not', 
     assert.equal(argBytesOf(fns.lstrcmpW), 8);
 });
 
+test('the lstr family keeps both halves of a 64-bit address', ()=>{
+    const host = fakeHost(0x1000, 8);
+    const base = 0x100000000;
+    host.guest = guestOver(host.bytes, 8, [], base, base);
+    const fns = createSystemFunctions(host);
+    const suffix = base + 0x100;
+    host.guest.writeAnsi(base, 'a');
+    host.guest.writeAnsi(suffix, 'bc');
+    assert.equal(fns.lstrlenA.handler([base]), 1);
+    assert.equal(fns.lstrcatA.handler([base, suffix]), base);
+    assert.equal(host.guest.cstr(base), 'abc');
+    host.guest.writeWide(base, 'a');
+    host.guest.writeWide(suffix, 'bc');
+    assert.equal(fns.lstrlenW.handler([base]), 1);
+    assert.equal(fns.lstrcatW.handler([base, suffix]), base);
+    assert.equal(host.guest.wstr(base), 'abc');
+});
+
 test('the lstr family reads a string to the edge of mapped memory', ()=>{
     const host = fakeHost();
     const fns = createSystemFunctions(host);

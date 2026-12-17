@@ -17,6 +17,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { NoRoom } from '@bottlify/cellar';
+import { processBytes } from '../../../system/byte-range.js';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
+import { createHandleTable } from '../../kernel/internal/handles.js';
 import { createMessageQueue } from './messages.js';
 import { createWindowFunctions } from './windows.js';
 import { OBJECT_LAYOUT } from './objects.js';
@@ -161,7 +165,7 @@ function setup(extra = {}, pointerSize = 4){
     const fns = createWindowFunctions({
         ...extra,
         guest: memory.guest,
-        handles: fakeHandles(),
+        handles: extra.handles ?? fakeHandles(),
         queue,
         dispatch: ()=>0,
         park: ()=>({ parked: true }),
@@ -1100,6 +1104,81 @@ test('CopyImage makes a new handle on the same picture, and can let the original
     assert.equal(fns.DestroyCursor.handler([copy]), 0, 'LR_COPYDELETEORG let it go');
     assert.equal(fns.CopyImage.handler([0x7777, 1, 0, 0, 0]), 0, 'nothing to copy');
     assert.equal(fns.CopyImage.handler([moved, 0, 0, 0, 0]), 0, 'a bitmap is not copied here');
+});
+
+test('cursor planes survive copying, a duplicate in another process and creator exit', async()=>{
+    const run = await trackedRun();
+    const owner = processBytes(run);
+    const handles = createHandleTable();
+    const other = createHandleTable();
+    const { memory, fns } = setup({ handles });
+    memory.guest.run = owner;
+    memory.bytes.set([0, 1, 2, 3], 4095);
+    memory.bytes.set([0x80, 5, 6, 7], 8191);
+    const cursor = fns.CreateCursor.handler([0, 2, 1, 8, 2, 4095, 8191]);
+    const original = handles.resolve(cursor, 'cursor');
+    assert.equal(run.count(), 1);
+    assert.deepEqual([...original.bits.mask], [0, 1, 2, 3, 0x80, 5, 6, 7]);
+    const copy = fns.CopyIcon.handler([cursor]);
+    const moved = fns.CopyImage.handler([copy, 1, 0, 0, 8]);
+    assert.ok(moved);
+    assert.equal(fns.DestroyIcon.handler([copy]), 0);
+    const duplicate = other.open('icon', handles.resolve(moved, 'icon'));
+    assert.equal(fns.DestroyIcon.handler([moved]), 1);
+    assert.equal(fns.SetSystemCursor.handler([cursor, 32512]), 1);
+    assert.equal(handles.size(), 0);
+    assert.equal(run.count(), 1);
+    memory.bytes.fill(0);
+    owner.scope.close();
+    assert.equal(run.count(), 1, 'the other process still owns the original planes');
+    assert.deepEqual([...other.resolve(duplicate, 'icon').bits.mask], [0, 1, 2, 3, 0x80, 5, 6, 7]);
+    other.dispose();
+    assert.equal(run.count(), 0);
+    assert.deepEqual([...original.picture.bgra.subarray(0, 4)], [255, 255, 255, 255]);
+    handles.dispose();
+    run.close();
+});
+
+test('one Cellar block holds a colour icon, including its unmasked pixels', async()=>{
+    const run = await trackedRun();
+    const handles = createHandleTable();
+    const { memory, fns } = setup({ handles });
+    memory.guest.run = run;
+    memory.bytes.set([0x80, 0], 4095);
+    memory.bytes.set([11, 12, 13, 14, 15, 16, 17, 18], 8191);
+    const icon = fns.CreateIcon.handler([0, 2, 1, 1, 32, 4095, 8191]);
+    const { mask, colour } = handles.resolve(icon, 'icon').bits;
+    assert.equal(run.count(), 1);
+    assert.equal(mask.buffer, colour.buffer);
+    assert.equal(mask.byteOffset + mask.length, colour.byteOffset);
+    memory.bytes.fill(0);
+    assert.deepEqual([...mask], [0x80, 0]);
+    assert.deepEqual([...colour], [11, 12, 13, 0, 15, 16, 17, 0]);
+    const scaled = fns.CopyImage.handler([icon, 1, 4, 2, 8]);
+    assert.ok(scaled);
+    assert.equal(run.count(), 0, 'a scaled copy has its own new planes');
+    assert.equal(fns.DestroyIcon.handler([scaled]), 1);
+    const zero = fns.CreateCursor.handler([0, 0, 0, 8, 2, 0, 0]);
+    assert.deepEqual([...handles.resolve(zero, 'cursor').bits.mask], Array(8).fill(0));
+    assert.equal(fns.DestroyCursor.handler([zero]), 1);
+    handles.dispose();
+    run.close();
+});
+
+test('icon and cursor memory is returned after a read fault or refused handle', async()=>{
+    const run = await trackedRun();
+    const handles = createHandleTable();
+    const { memory, fns } = setup({ handles: { ...handles, open: ()=>0 } });
+    memory.guest.run = run;
+    assert.equal(fns.CreateIcon.handler([0, 8, 2, 1, 1, 4095, 8191]), 0);
+    assert.equal(run.count(), 0);
+    memory.guest.snapshot = ()=>{ throw new Error('inaccessible plane'); };
+    assert.throws(()=>fns.CreateCursor.handler([0, 0, 0, 8, 2, 0, 8191]), /inaccessible plane/);
+    assert.equal(run.count(), 0);
+    memory.guest.run = { ...run, place: ()=>{ throw new NoRoom('icon', 8, 'nothing'); } };
+    assert.equal(fns.CreateIcon.handler([0, 8, 2, 1, 1, 4095, 8191]), 0);
+    handles.dispose();
+    run.close();
 });
 
 test('CreateIcon makes an icon of the size given, its hot spot in the middle', ()=>{

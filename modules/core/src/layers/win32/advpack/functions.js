@@ -16,7 +16,7 @@
  * the keys a COM server's DllRegisterServer would otherwise write by hand.
  */
 
-import { infText, parseInf } from '../setupapi/inf.js';
+import { InfReader, parseInf } from '../setupapi/inf.js';
 import { standardDirids } from '../setupapi/dirids.js';
 import { installRegistry } from '../setupapi/registry.js';
 import { struct } from '../../../system/layout.js';
@@ -129,7 +129,10 @@ export function createAdvpackFunctions(host){
         }
         const path = host.modulePath?.(module) ?? '';
         const systemRoot = host.folders?.Windows ?? '';
-        const parsed = parseInf(infText(guest.view(base + found.rva, found.size)), {
+        const reader = new InfReader();
+        guest.foldBytes(base + found.rva, found.size,
+            (state, offset, part)=>reader.push(part), /** @type {void} */ (undefined));
+        const parsed = parseInf(reader.finish().text, {
             dirid: host.folders ? standardDirids(host.folders) : undefined,
             // The library's own entries are written last, over the predefined.
             strings: new Map([...predefined(path, systemRoot), ...table]),

@@ -34,7 +34,7 @@ const winCertificate = (length, type)=>{
 function machine(image, writable = true){
     const memory = new Uint8Array(8 << 20);
     const view = new DataView(memory.buffer);
-    const file = { bytes: image.slice() };
+    const file = { bytes: image.slice(), full: false, shortDirectory: false };
     /** The longest range read off the volume as one array. */
     const reads = { largest: 0 };
     let lastError = 0;
@@ -51,6 +51,14 @@ function machine(image, writable = true){
                 return node.bytes.slice(offset, offset + length);
             },
             write: (node, offset, bytes)=>{
+                if (node.full)
+                {
+                    throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+                }
+                if (node.shortDirectory && bytes.length === 8)
+                {
+                    return 0;
+                }
                 if (offset + bytes.length > node.bytes.length)
                 {
                     const grown = new Uint8Array(offset + bytes.length);
@@ -137,4 +145,19 @@ test('refusals: not an image, not writable, no such entry, no such handle', ()=>
     assert.equal(writing.fns.ImageRemoveCertificate.handler([4, 0]), 0);
     assert.equal(writing.error(), ERROR_INVALID_PARAMETER);
     assert.equal(writing.fns.ImageEnumerateCertificates.handler([9, 0xff, 0x84, 0, 0]), 0);
+});
+
+test('certificate updates report full disks for a refused table or short directory', ()=>{
+    const image = buildExe({ imports: {}, data: {}, codeSize: 0x10, code: ()=>[0xc3] });
+    const { memory, view, file, fns, error } = machine(image);
+    memory.set(winCertificate(13, 2), 0x100);
+    view.setUint32(0x80, 0xfeed, true);
+    for (const full of [true, false])
+    {
+        file.full = full;
+        file.shortDirectory = !full;
+        assert.equal(fns.ImageAddCertificate.handler([4, 0x100, 0x80]), 0);
+        assert.equal(error(), 112);
+        assert.equal(view.getUint32(0x80, true), 0xfeed);
+    }
 });

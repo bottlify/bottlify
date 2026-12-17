@@ -7,7 +7,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBcryptFunctions, createBcryptPrimitivesFunctions } from './functions.js';
-import { IN_PLACE, externalGrowth, guestOver } from '../common/guest.fixture.js';
+import { createCipheriv, createHmac } from 'node:crypto';
+import { processBytes } from '../../../system/byte-range.js';
+import { NoRoom } from '@bottlify/cellar';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
+import { IN_PLACE, externalGrowth, guestOver, splitGuestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const STATUS_INVALID_HANDLE = 0xc0000008 | 0;
@@ -15,16 +19,16 @@ const STATUS_INVALID_PARAMETER = 0xc000000d | 0;
 const STATUS_NOT_FOUND = 0xc0000225 | 0;
 const BCRYPT_USE_SYSTEM_PREFERRED_RNG = 2;
 
-/** @param {4 | 8} [pointerSize] */
-function machine(pointerSize = 4){
-    const memory = new Uint8Array(0x1000);
-    const fns = createBcryptFunctions({
-        guest: guestOver(memory, pointerSize),
-    });
+/** @param {4 | 8} [pointerSize] @param {number[]} [frames] @param {number} [size] */
+function machine(pointerSize = 4, frames = [], size = 0x1000){
+    const memory = new Uint8Array(size);
+    const guest = frames.length ? splitGuestOver(memory, pointerSize, frames)
+        : guestOver(memory, pointerSize);
+    const fns = createBcryptFunctions({ guest });
     /** @param {number} at @param {string} text */
     const putWide = (at, text)=>memory.set(
         new Uint8Array(Uint16Array.from(`${text}\0`, c=>c.charCodeAt(0)).buffer), at);
-    return { memory, fns, putWide, view: new DataView(memory.buffer) };
+    return { memory, fns, guest, putWide, view: new DataView(memory.buffer) };
 }
 
 test('BCryptGenRandom fills a buffer from the system generator the flag names', ()=>{
@@ -159,10 +163,9 @@ const bytesOf = text=>Uint8Array.from(text.match(/../g) ?? [], byte=>parseInt(by
 /**
  * An AES key of `secret` (hex) in a fresh machine; the algorithm's handle and the key's.
  *
- * @param {string} secret
+ * @param {string} secret @param {ReturnType<typeof machine>} [m]
  */
-function aesKey(secret){
-    const m = machine();
+function aesKey(secret, m = machine()){
     m.putWide(0x200, 'AES');
     assert.equal(m.fns.BCryptOpenAlgorithmProvider.handler([0x300, 0x200, 0, 0]), 0);
     const algorithm = m.view.getUint32(0x300, true);
@@ -292,4 +295,243 @@ test('in a 64-bit process the handles BCrypt answers are written at eight bytes'
     assert.equal(fns.BCryptCreateHash.handler([algorithm, 0x210, 0, 0, 0, 0, 0]), 0);
     assert.ok(view.getUint32(0x210, true) !== 0);
     assert.equal(view.getUint32(0x214, true), 0, 'BCRYPT_HASH_HANDLE, eight bytes');
+});
+
+test('padded CBC can overlap and leaves both IV and output alone on failure', ()=>{
+    const { memory, fns, view, key, guest } = aesKey('000102030405060708090a0b0c0d0e0f');
+    const snapshot = guest.snapshot;
+    guest.snapshot = (address, length, into)=>{
+        assert.ok(into, 'work bytes are part of the output allocation');
+        return snapshot(address, length, into);
+    };
+    const plain = Uint8Array.from({ length: 31 }, (_, i)=>i + 1);
+    memory.set(plain, 0x600);
+    assert.equal(fns.BCryptEncrypt.handler([key, 0x600, 31, 0, 0x500, 16, 0x601, 32, 0x800, 1]), 0);
+    const sealed = memory.slice(0x601, 0x621);
+    const last = sealed.slice(16);
+    assert.deepEqual(memory.slice(0x500, 0x510), last);
+    memory.fill(0, 0x500, 0x510);
+    const decrypt = (room = 31)=>fns.BCryptDecrypt.handler(
+        [key, 0x601, 32, 0, 0x500, 16, 0x601, room, 0x800, 1]);
+    assert.equal(decrypt(30), 0xc0000023 | 0);
+    assert.equal(view.getUint32(0x800, true), 31);
+    assert.deepEqual(memory.slice(0x601, 0x621), sealed);
+    memory[0x610] ^= 1;
+    assert.equal(decrypt(), 0xc000003e | 0);
+    memory[0x610] ^= 1;
+    assert.deepEqual(memory.slice(0x601, 0x621), sealed);
+    assert.deepEqual(memory.slice(0x500, 0x510), new Uint8Array(16));
+    assert.equal(decrypt(), 0);
+    assert.deepEqual(memory.slice(0x601, 0x620), plain);
+    assert.deepEqual(memory.slice(0x500, 0x510), last);
+});
+
+test('HMAC duplicates share one Cellar block through finish and destruction', async()=>{
+    const run = await trackedRun();
+    const { memory, fns, guest, putWide, view } = machine(4, [0x202]);
+    guest.run = run;
+    const { snapshot } = guest;
+    guest.snapshot = (at, length, into)=>{
+        assert.equal(into?.buffer, run.memory.buffer);
+        return snapshot(at, length, into);
+    };
+    putWide(0x100, 'SHA256');
+    assert.equal(fns.BCryptOpenAlgorithmProvider.handler([0x10, 0x100, 0, 8]), 0);
+    const algorithm = view.getUint32(0x10, true);
+    for (const length of [3, 80, 0])
+    {
+        const input = Uint8Array.from({ length }, (_, i)=>i + 1);
+        memory.set(input, 0x200);
+        assert.equal(fns.BCryptCreateHash.handler([algorithm, 0x20, 0, 0, 0x200, length, 0]), 0);
+        const first = view.getUint32(0x20, true);
+        memory.fill(0, 0x200, 0x200 + length);
+        assert.equal(fns.BCryptDuplicateHash.handler([first, 0x24, 0, 0, 0]), 0);
+        assert.equal(run.count(), 1);
+        assert.equal(fns.BCryptDestroyHash.handler([first]), 0);
+        assert.equal(run.count(), 1);
+        const second = view.getUint32(0x24, true);
+        assert.equal(fns.BCryptFinishHash.handler([second, 0x300, 32, 0]), 0);
+        assert.equal(hex(memory.subarray(0x300, 0x320)), createHmac('sha256', input).digest('hex'));
+        assert.equal(run.count(), 0);
+        assert.equal(fns.BCryptDestroyHash.handler([second]), 0);
+    }
+    run.close();
+});
+
+test('AES handles own a single block per secret through export and process exit', async()=>{
+    const run = await trackedRun();
+    const process = processBytes(run);
+    const { memory, fns, guest, putWide, view } = machine(4, [0x405, 0x50e, 0x60f]);
+    guest.run = process;
+    const { snapshot } = guest;
+    guest.snapshot = (at, length, into)=>{
+        assert.equal(into?.buffer, run.memory.buffer);
+        return snapshot(at, length, into);
+    };
+    putWide(0x100, 'AES');
+    putWide(0x140, 'KeyDataBlob');
+    assert.equal(fns.BCryptOpenAlgorithmProvider.handler([0x10, 0x100, 0, 0]), 0);
+    const algorithm = view.getUint32(0x10, true);
+    const bytes = bytesOf('000102030405060708090a0b0c0d0e0f');
+    memory.set(bytes, 0x400);
+    const make = [algorithm, 0x20, 0, 0, 0x400, 16, 0];
+    assert.equal(fns.BCryptGenerateSymmetricKey.handler(make), 0);
+    const first = view.getUint32(0x20, true);
+    memory.fill(0, 0x400, 0x410);
+    assert.equal(fns.BCryptDuplicateKey.handler([first, 0x24, 0, 0, 0]), 0);
+    assert.equal(run.count(), 1);
+    assert.equal(fns.BCryptDestroyKey.handler([first]), 0);
+    const second = view.getUint32(0x24, true);
+    assert.equal(fns.BCryptExportKey.handler([second, 0, 0x140, 0x500, 28, 0x30, 0]), 0);
+    assert.deepEqual(memory.subarray(0x50c, 0x51c), bytes);
+    assert.equal(fns.BCryptImportKey.handler([algorithm, 0, 0x140, 0x28, 0, 0, 0x500, 28, 0]), 0);
+    assert.equal(run.count(), 2);
+    assert.equal(fns.BCryptDestroyKey.handler([second]), 0);
+    memory.fill(0, 0x500, 0x51c);
+    const third = view.getUint32(0x28, true);
+    assert.equal(fns.BCryptExportKey.handler([third, 0, 0x140, 0x600, 28, 0x30, 0]), 0);
+    assert.deepEqual(memory.subarray(0x60c, 0x61c), bytes);
+    process.scope.close();
+    assert.equal(run.count(), 0);
+    assert.equal(fns.BCryptGenerateSymmetricKey.handler(make), 0xc0000017 | 0);
+    assert.equal(view.getUint32(0x20, true), first);
+    run.close();
+});
+
+test('multi-frame AES reuses bounded Cellar bytes even when output overtakes input', async()=>{
+    const run = await trackedRun();
+    const m = machine(4, [0x1009, 0x100a, 0x4ffe, 0x5007, 0x9040, 0x11000], 0x30000);
+    const { guest, memory, fns, view } = m;
+    const secret = '000102030405060708090a0b0c0d0e0f';
+    /** @type {number[]} */
+    const sizes = [];
+    guest.run = { ...run, place: size=>{
+        sizes.push(size);
+        return run.place(size);
+    } };
+    const { key } = aesKey(secret, m);
+    const plain = Uint8Array.from({ length: 65557 }, (_, i)=>(i * 43) & 255);
+    const iv = Uint8Array.from({ length: 16 }, (_, i)=>i + 1);
+    const cipher = createCipheriv('aes-128-cbc', bytesOf(secret), iv);
+    const sealed = new Uint8Array(Buffer.concat([cipher.update(plain), cipher.final()]));
+    const read = guest.snapshot;
+    guest.snapshot = (address, count, into)=>{
+        assert.equal(into?.buffer, run.memory.buffer);
+        assert.ok(count <= 16, 'only the IV, last block and tail need a snapshot');
+        return read(address, count, into);
+    };
+    guest.copy = ()=>assert.fail('the small shift fits the existing batch');
+    const size = 0x800;
+    const from = 0x1000;
+    const to = from + 17;
+    assert.equal(fns.BCryptEncrypt.handler([key, 0, plain.length, 0, 0, 0, 0, 0, size, 1]), 0);
+    assert.equal(view.getUint32(size, true), sealed.length);
+    assert.equal(sizes.length, 1);
+    memory.set(plain, from);
+    memory.set(iv, 0x500);
+    assert.equal(fns.BCryptEncrypt.handler(
+        [key, from, plain.length, 0, 0x500, 16, to, sealed.length, size, 1]), 0);
+    assert.deepEqual(memory.subarray(to, to + sealed.length), sealed);
+    assert.deepEqual(memory.subarray(0x500, 0x510), sealed.subarray(-16));
+    memory.set(iv, 0x500);
+    const decrypt = ()=>fns.BCryptDecrypt.handler(
+        [key, to, sealed.length, 0, 0x500, 16, to + 1, plain.length, size, 1]);
+    memory[to + sealed.length - 17] ^= 1;
+    view.setUint32(size, 77, true);
+    assert.equal(decrypt(), 0xc000003e | 0);
+    assert.equal(view.getUint32(size, true), 77);
+    assert.deepEqual(memory.subarray(0x500, 0x510), iv);
+    memory[to + sealed.length - 17] ^= 1;
+    assert.deepEqual(memory.subarray(to, to + sealed.length), sealed);
+    const before = sizes.length;
+    assert.equal(decrypt(), 0);
+    assert.equal(sizes.length, before);
+    assert.deepEqual(memory.subarray(to + 1, to + 1 + plain.length), plain);
+    assert.deepEqual(memory.subarray(0x500, 0x510), sealed.subarray(-16));
+    assert.ok(Math.max(...sizes) <= 16384 + 64);
+    assert.equal(fns.BCryptDestroyKey.handler([key]), 0);
+    run.close();
+});
+
+test('AES allocation refusal never falls back to a host array or publishes a result', async()=>{
+    const run = await trackedRun();
+    const m = machine();
+    m.guest.run = { ...run, place: size=>{
+        if (run.count())
+        {
+            throw new NoRoom('batch', size, 'nothing');
+        }
+        return run.place(size);
+    } };
+    const { key, fns, memory } = aesKey('000102030405060708090a0b0c0d0e0f', m);
+    const before = memory.slice();
+    assert.equal(fns.BCryptEncrypt.handler(
+        [key, 0x600, 32, 0, 0x500, 16, 0x700, 32, 0x800, 0]), 0xc0000017 | 0);
+    assert.deepEqual(memory, before);
+    assert.equal(fns.BCryptDestroyKey.handler([key]), 0);
+    run.close();
+});
+
+test('AES-256 ECB handles backwards overlap and an exact multiple of the batch size', async()=>{
+    const run = await trackedRun();
+    const m = machine(8, [0x9011, 0x9013, 0xd005, 0xe014], 0x20000);
+    m.guest.run = run;
+    const secret = '000102030405060708090a0b0c0d0e0f'.repeat(2);
+    const { memory, fns, key, putWide, guest } = aesKey(secret, m);
+    putWide(0x280, 'ChainingMode');
+    putWide(0x2c0, 'ChainingModeECB');
+    assert.equal(fns.BCryptSetProperty.handler([key, 0x280, 0x2c0, 32, 0]), 0);
+    const plain = Uint8Array.from({ length: 32768 }, (_, i)=>(i * 13) & 255);
+    const cipher = createCipheriv('aes-256-ecb', bytesOf(secret), null);
+    const sealed = new Uint8Array(Buffer.concat([cipher.update(plain), cipher.final()]));
+    memory.set(plain, 0x9000);
+    guest.snapshot = ()=>assert.fail('an entire block was available');
+    assert.equal(fns.BCryptEncrypt.handler(
+        [key, 0x9000, plain.length, 0, 0, 0, 0x3001, sealed.length, 0x800, 1]), 0);
+    assert.deepEqual(memory.subarray(0x3001, 0x3001 + sealed.length), sealed);
+    assert.equal(fns.BCryptDecrypt.handler(
+        [key, 0x3001, plain.length, 0, 0, 0, 0x3001, plain.length, 0x800, 0]), 0);
+    assert.deepEqual(memory.subarray(0x3001, 0x3001 + plain.length), plain);
+    assert.equal(fns.BCryptDestroyKey.handler([key]), 0);
+    run.close();
+});
+
+test('refused AES growth preserves the previous placement and published bytes', async()=>{
+    const run = await trackedRun();
+    const m = machine();
+    m.guest.run = { ...run, grow: undefined, place: size=>{
+        if (run.count() === 2)
+        {
+            throw new NoRoom('batch', size, 'nothing');
+        }
+        return run.place(size);
+    } };
+    const { key, fns, memory } = aesKey('000102030405060708090a0b0c0d0e0f', m);
+    /** @param {number} length */
+    const encrypt = length=>fns.BCryptEncrypt.handler(
+        [key, 0x600, length, 0, 0x500, 16, 0x700, 64, 0x800, 0]);
+    assert.equal(encrypt(16), 0);
+    const before = memory.slice();
+    assert.equal(encrypt(64), 0xc0000017 | 0);
+    assert.deepEqual(memory, before);
+    assert.equal(encrypt(16), 0);
+    assert.equal(fns.BCryptDestroyKey.handler([key]), 0);
+    run.close();
+});
+
+test('forward shifts on both sides of the delay limit preserve the final short batch', ()=>{
+    const secret = '000102030405060708090a0b0c0d0e0f';
+    const plain = Uint8Array.from({ length: 32769 }, (_, i)=>i + 2);
+    const cipher = createCipheriv('aes-128-cbc', bytesOf(secret), new Uint8Array(16));
+    const sealed = new Uint8Array(Buffer.concat([cipher.update(plain), cipher.final()]));
+    for (const gap of [8191, 8192, 8193, 24578])
+    {
+        const { key, fns, memory } = aesKey(secret, machine(4, [0x3101, 0x7003], 0x20000));
+        const start = 0x1000;
+        const to = start + gap;
+        memory.set(plain, start);
+        assert.equal(fns.BCryptEncrypt.handler(
+            [key, start, plain.length, 0, 0, 0, to, sealed.length, 0x800, 1]), 0);
+        assert.deepEqual(memory.subarray(to, to + sealed.length), sealed);
+    }
 });

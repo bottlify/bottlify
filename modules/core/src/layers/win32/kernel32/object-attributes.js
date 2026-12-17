@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { verifyGuestRange } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -46,6 +47,33 @@ const LONGEST_NAME = 0xfffc;
  */
 
 /**
+ * The counted name a native call keeps, or the status of an invalid name.
+ * A zero length never reads through the buffer pointer.
+ *
+ * @param {import('../common/guest.js').Guest} port
+ * @param {number} string @param {4 | 8} width
+ * @returns {string | number}
+ */
+export function readObjectName(port, string, width){
+    verifyGuestRange(port, string, 2 * width);
+    const length = port.u16(string);
+    if ((length & 1) !== 0 || length > LONGEST_NAME)
+    {
+        return STATUS_OBJECT_NAME_INVALID;
+    }
+    if (!length)
+    {
+        return '';
+    }
+    const at = width === 8 ? port.ptr(string + width) : port.u32(string + width);
+    if ((at & 1) !== 0)
+    {
+        return STATUS_DATATYPE_MISALIGNMENT;
+    }
+    return port.text(at, true, length, true);
+}
+
+/**
  * Reads an OBJECT_ATTRIBUTES; null for a null pointer.
  *
  * The kernel checks the structure before it walks the name: a Length that is
@@ -55,7 +83,7 @@ const LONGEST_NAME = 0xfffc;
  * character's boundary is STATUS_DATATYPE_MISALIGNMENT. A pointer it cannot
  * reach faults, which a native call answers as STATUS_ACCESS_VIOLATION.
  *
- * A pointer field is read by its low dword, where it lies at either width.
+ * Addresses retain both words in a 64-bit structure. Handles use the low word.
  *
  * @param {import('../common/guest.js').Guest} port
  * @param {number} pointer
@@ -63,7 +91,7 @@ const LONGEST_NAME = 0xfffc;
  * @returns {ObjectAttributes | null}
  */
 export function readObjectAttributes(port, pointer, pointerSize = 4){
-    if ((pointer >>> 0) === 0)
+    if (wholeAddress(pointer) === 0)
     {
         return null;
     }
@@ -71,12 +99,12 @@ export function readObjectAttributes(port, pointer, pointerSize = 4){
     const base = wholeAddress(pointer);
     const p = pointerSize;
     // The structure is checked whole before a field is taken, as the kernel probes it.
-    port.view(base, size);
+    verifyGuestRange(port, base, size);
     const read = {
         root: port.u32(base + p),
         name: /** @type {string | null} */ (null),
         attributes: port.u32(base + p * 3),
-        security: port.u32(base + p * 4),
+        security: p === 8 ? port.ptr(base + p * 4) : port.u32(base + p * 4),
         invalid: 0,
     };
     if (port.u32(base) !== size)
@@ -84,24 +112,18 @@ export function readObjectAttributes(port, pointer, pointerSize = 4){
         read.invalid = STATUS_INVALID_PARAMETER;
         return read;
     }
-    const string = port.u32(base + p * 2);
+    const string = p === 8 ? port.ptr(base + p * 2) : port.u32(base + p * 2);
     if (string !== 0)
     {
-        port.view(string, pointerSize === 8 ? 16 : 8);
-        const length = port.u16(string);
-        const at = port.u32(string + p);
-        if ((length & 1) !== 0 || length > LONGEST_NAME)
+        const name = readObjectName(port, string, p);
+        if (typeof name === 'number')
         {
-            read.invalid = STATUS_OBJECT_NAME_INVALID;
-            return read;
+            read.invalid = name;
         }
-        if (length !== 0 && (at & 1) !== 0)
+        else
         {
-            read.invalid = STATUS_DATATYPE_MISALIGNMENT;
-            return read;
+            read.name = name;
         }
-        // An empty name may have no buffer at all: nothing is read of it.
-        read.name = length === 0 ? '' : port.text(at, true, length, true);
     }
     return read;
 }

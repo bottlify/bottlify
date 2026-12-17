@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 /**
  * shlwapi's URL functions: escapes, the parts of a URL, a URL made from a
  * path, and the canonical and combined forms a browser control or an update
@@ -23,9 +24,9 @@
 
 import { hasScheme } from './path.js';
 import { dwordBytes } from './text.js';
-import { applyScheme, escapeUrl, hashData, parseUrl, urlPart, URL_ESCAPE_AS_UTF8 }
-    from './url-parts.js';
-import { encodeAnsi } from '../kernel32/locale.js';
+import { applyScheme, escapeUrl, hashData, hashPeriod, hashWord, parseUrl, urlPart,
+    URL_ESCAPE_AS_UTF8 } from './url-parts.js';
+import { verifyGuestRange } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signedAll } from '../../../system/signature.js';
 
@@ -872,15 +873,13 @@ export function createUrlFunctions(host, { A, W }){
 
     /** Said once: HashData's table is not Windows'. */
     let ownTable = false;
-    /** @param {Uint8Array} input @param {number} size */
-    const hash = (input, size)=>{
+    const noteHashTable = ()=>{
         if (!ownTable)
         {
             ownTable = true;
             host.divergence?.('HashData', 'a permutation of our own: the hash differs from '
                 + 'Windows\'');
         }
-        return hashData(input, size);
     };
 
     /**
@@ -1092,7 +1091,17 @@ export function createUrlFunctions(host, { A, W }){
                 {
                     return E_INVALIDARG;
                 }
-                guest.setBytes(out, hash(encodeAnsi(url), size >>> 0));
+                noteHashTable();
+                const bytes = size >>> 0;
+                const period = Math.min(256, bytes);
+                if (period)
+                {
+                    writeRecords(guest, out, period, chunk=>hashData(url, period, chunk), period);
+                    for (let used = period; used < bytes; used *= 2)
+                    {
+                        guest.copy(out + used, out, Math.min(used, bytes - used));
+                    }
+                }
                 return S_OK;
             })),
 
@@ -1112,7 +1121,30 @@ export function createUrlFunctions(host, { A, W }){
                 {
                     return S_OK;
                 }
-                guest.setBytes(out, hash(guest.view(input, length >>> 0), size >>> 0));
+                noteHashTable();
+                const bytes = size >>> 0;
+                const from = wholeAddress(input);
+                const target = wholeAddress(out);
+                const count = length >>> 0;
+                verifyGuestRange(guest, target, bytes, 'write');
+                const overlap = from < target + bytes && target < from + count;
+                const period = hashPeriod(bytes, overlap,
+                    seed=>guest.foldBytes(from, count, hashWord, seed),
+                    (at, word)=>{
+                        if (bytes - at >= 4)
+                        {
+                            guest.set32(target + at, word);
+                            return;
+                        }
+                        for (let i = 0; i < bytes - at; i++)
+                        {
+                            guest.set8(target + at + i, word >>> (8 * i) & 255);
+                        }
+                    });
+                for (let used = period; used < bytes; used *= 2)
+                {
+                    guest.copy(target + used, target, Math.min(used, bytes - used));
+                }
                 return S_OK;
             },
         },

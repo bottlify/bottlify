@@ -104,6 +104,10 @@ export function readToTerminator(memory, address, unit = 1, limit = Infinity){
             break;
         }
     }
+    if (pieces.length === 1)
+    {
+        return { bytes: pieces[0], terminated };
+    }
     const bytes = new Uint8Array(length);
     let at = 0;
     for (const piece of pieces)

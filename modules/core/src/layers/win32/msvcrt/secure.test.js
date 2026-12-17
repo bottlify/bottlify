@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { createSecureFunctions, STRUNCATE } from './secure.js';
 import { fakeMemory } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
-import { writeMade } from '../../../system/port.js';
+import { MADE_BYTES, writeMade } from '../../../system/port.js';
 
 const EINVAL = 22;
 const ERANGE = 34;
@@ -93,6 +93,17 @@ test('strcat_s and strncat_s need a terminator within the size', ()=>{
     assert.equal(table.strncat_s.handler([0, 4, memory.put(''), 0]), EINVAL);
 });
 
+test('a forward overlap repeats its prefix even at an odd distance between wide strings', ()=>{
+    const { memory, table, filled, bytes } = build();
+    const at = filled(32);
+    memory.bytes.set([65, 66, 0], at);
+    assert.equal(table.strcpy_s.handler([at + 2, 7, at]), ERANGE);
+    assert.equal(bytes(at, 10), 'AB\0BABABAX');
+    memory.bytes.set([0, 65, 0, 66, 66, 66, 66, 66], at);
+    assert.equal(table.wcscpy_s.handler([at + 3, 5, at]), 0);
+    assert.deepEqual([...memory.bytes.subarray(at + 3, at + 8)], [0, 65, 0, 0, 66]);
+});
+
 test('wcscpy_s and wcsncat_s count wide characters', ()=>{
     const { memory, table } = build();
     const dest = memory.allocate(16);
@@ -137,6 +148,33 @@ test('the case functions measure before they fold, and clear on any refusal', ()
     assert.equal(table._wcsupr_s.handler([good, 32]), 0);
     assert.equal(memory.wide(good), 'MIXED CASE 1');
     assert.equal(table._strupr_s.handler([0, 4]), EINVAL);
+});
+
+test('a wide fold preserves non-ASCII units and a long set overwrites both bytes', ()=>{
+    const { memory, table, filled } = build();
+    const length = MADE_BYTES / 2 + 1;
+    const at = filled(length * 2 + 4) + 1;
+    memory.guest.set16(at, 0x0161);
+    memory.guest.set16(at + 2, 0x61);
+    memory.guest.set16(at + (length - 1) * 2, 0x7a);
+    memory.guest.set16(at + length * 2, 0);
+    const { writeInto } = memory.guest;
+    /** @type {number[]} */
+    const writes = [];
+    memory.guest.writeInto = (address, count, make, unit)=>writeInto(address, count,
+        (part, offset)=>{
+            writes.push(part.length);
+            make(part, offset);
+        }, unit);
+    assert.equal(table._wcsupr_s.handler([at, length + 1]), 0);
+    assert.equal(memory.guest.u16(at), 0x0161);
+    assert.equal(memory.guest.u16(at + 2), 0x41);
+    assert.equal(memory.guest.u16(at + (length - 1) * 2), 0x5a);
+    assert.equal(table._wcsset_s.handler([at, length + 1, 0x5678]), 0);
+    assert.deepEqual(writes, [MADE_BYTES, 2, MADE_BYTES, 2]);
+    assert.equal(memory.guest.u16(at + (length - 1) * 2), 0x5678);
+    assert.equal(memory.guest.u16(at + length * 2), 0);
+    assert.equal(memory.bytes[at - 1], 0x58);
 });
 
 test('the set functions write as they walk, short of the last place', ()=>{
@@ -190,7 +228,7 @@ test('memcpy_s makes no buffer of the program\'s length: a large room is zeroed,
     // What is written a chunk at a time is counted; a fill is the memory
     // layer's own, in place, and only the host's growth says it made nothing.
     const table = /** @type {Record<string, any>} */ (createSecureFunctions({
-        guest: { ...memory.guest, setMade: (address, length, make)=>writeMade((at, bytes)=>{
+        guest: { ...memory.guest, writeInto: (address, length, make)=>writeMade((at, bytes)=>{
             largest = Math.max(largest, bytes.length);
             memory.guest.setBytes(at, bytes);
         }, address, length, make) },
@@ -241,3 +279,48 @@ test('at 64 bits past 4 GiB: a buffer whose low dword is zero is no null, its un
         assert.equal(text(base + 0x200, 6), 'copied');
         assert.deepEqual(errno, []);
     });
+
+test('overlapping copies grow the prefix in guest memory without a string-sized buffer', ()=>{
+    const bytes = new Uint8Array(0x40000);
+    const original = guestWindow(bytes);
+    const guest = { ...original, writeInto: ()=>assert.fail('staged the output'),
+        setBytes: ()=>assert.fail('staged the string'),
+        /** @param {number} at @param {number} length */
+        view(at, length){
+            assert.ok(length <= 3, 'only the prefix may be borrowed');
+            return original.view(at, length);
+        } };
+    const fns = createSecureFunctions({ guest }, { inGuest: false });
+    const from = 0xfffe;
+    const size = 0x20001;
+    bytes.set([65, 66, 67], from);
+    assert.equal(fns.strcpy_s.handler([from + 3, size, from]), ERANGE);
+    for (let i = 1; i < size; i++)
+    {
+        assert.equal(bytes[from + 3 + i], 65 + i % 3);
+    }
+    assert.equal(bytes[from + 3], 0);
+    assert.equal(bytes[from + 3 + size], 0);
+    bytes.set([65, 66, 0], from);
+    assert.equal(fns.strcpy_s.handler([from - 1, 3, from]), 0);
+    assert.deepEqual([...bytes.subarray(from - 1, from + 2)], [65, 66, 0]);
+});
+
+test('a forward copy checks the entire destination before the first write', ()=>{
+    const bytes = new Uint8Array(64).fill(0x58);
+    const guest = guestWindow(bytes);
+    bytes[8] = 65;
+    const fns = createSecureFunctions({ guest: { ...guest,
+        /** @param {number} at @param {number} size @param {string} mode */
+        assertRange(at, size, mode){
+            if (mode === 'write')
+            {
+                assert.equal(at, 9);
+                assert.equal(size, 24);
+                throw new RangeError('read-only tail');
+            }
+        },
+    } }, { inGuest: false });
+    assert.throws(()=>fns.strcpy_s.handler([9, 24, 8]), /read-only tail/);
+    assert.equal(bytes[9], 0x58);
+});

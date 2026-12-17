@@ -31,15 +31,14 @@
  */
 
 import { HKEY_CLASSES_ROOT } from '../advapi32/registry.js';
+import { verifyGuestRange } from '../../../system/port.js';
 import { formatGuid } from '../../../system/guid.js';
 import {
     TKIND_ALIAS, TKIND_COCLASS, TKIND_DISPATCH, TKIND_ENUM, TKIND_INTERFACE, TKIND_RECORD,
     VT_BOOL, VT_BSTR, VT_CARRAY, VT_I1, VT_I2, VT_I4, VT_PTR, VT_R4, VT_R8, VT_SAFEARRAY,
     VT_UI1, VT_UI2, VT_UI4, VT_USERDEFINED, isImport, resolveReference, slotOf,
 } from './typelib.js';
-import { STDOLE_GUID, STDOLE_TYPES, parseTypeLibrary } from './sltg.js';
-import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
-import { findResource } from '../../loader/internal/resources.js';
+import { STDOLE_GUID, STDOLE_TYPES } from './sltg.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { safeArrayLayout } from '../common/safearray.js';
@@ -158,6 +157,8 @@ const SYS_WIN64 = 3;
  *           A reference from the other side as a pointer here, holding one
  *           reference for whoever receives it.
  * @property {(pointer: number) => Promise<unknown>} releaseInterface
+ * @property {(reference: any) => Promise<unknown>} releaseReference
+ *           Return an export when its packet could not be built.
  */
 
 /**
@@ -750,9 +751,8 @@ export function describeType(library, type){
  * @property {{ root: (id: number) => any, open: (key: any, path: string) => any,
  *     getValue: (key: any, name: string) => { data: Uint8Array } | null,
  *     subkeys?: (key: any) => string[] }} [hive]
- * @property {<T>(path: string, use: (bytes: Uint8Array) => T) => T
- *     | typeof import('../kernel32/vfs.js').NO_ROOM | null
- *     | Promise<T | typeof import('../kernel32/vfs.js').NO_ROOM | null>} withFile  `vfs.js`'s
+ * @property {(path: string, index: number) =>
+ *     ReturnType<typeof import('./library-file.js').readLibrary>} readLibrary
  * @property {4 | 8} [pointerSize]  8 loads a library registered for `win64` before `win32`.
  */
 
@@ -790,29 +790,12 @@ export function createInterfaceCatalog(host){
         {
             return cached;
         }
-        /**
-         * The library in a file, read into the process as LoadTypeLib maps
-         * it: a .tlb whole, or an image's TYPELIB resource `index`. The
-         * library keeps nothing of the bytes.
-         *
-         * @param {number} index @returns {(bytes: Uint8Array) => any}
-         */
-        const parsed = index=>bytes=>{
-            if (bytes[0] !== 0x4d || bytes[1] !== 0x5a)
-            {
-                return parseTypeLibrary(bytes);
-            }
-            const image = parsePe(bytes, { wide: true });
-            const found = findResource(bytes, image, 'TYPELIB', index);
-            const at = found ? rvaToFileOffset(image, found.rva) : 0;
-            return found ? parseTypeLibrary(bytes.subarray(at, at + found.size)) : null;
-        };
         const loading = (async()=>{
             const indexed = /^(.*)\\(\d+)$/.exec(file);
-            let made = await host.withFile(file, parsed(1));
+            let made = await host.readLibrary(file, 1);
             if (made === null && indexed)
             {
-                made = await host.withFile(indexed[1], parsed(Number(indexed[2])));
+                made = await host.readLibrary(indexed[1], Number(indexed[2]));
             }
             return made === NO_ROOM ? null : made;
         })().catch(()=>null);
@@ -874,10 +857,55 @@ export function createInterfaceCatalog(host){
 function createWire(side){
     const { guest } = side;
     const layout = layoutOf(guest.pointerSize);
+    // Until the packet is complete, the channel owns every reference it
+    // exported. On failure it must return even those in a partial record.
+    /** @type {any[] | undefined} */
+    let references;
+    let transfers = 0;
+    /** @param {unknown} error @returns {Promise<never>} */
+    const rollback = async error=>{
+        for (const reference of references ?? [])
+        {
+            await side.releaseReference(reference);
+        }
+        throw error;
+    };
+
+    // The array destructor and the owners of BYREF cells release the
+    // original interfaces themselves. Take independent references for those.
+    /** @param {WireContext} context */
+    const borrowed = context=>context.transfer ? { ...context, transfer: false } : context;
+
     /** @param {WireType} type */
     const size = type=>sizeOf(type, layout);
-    /** A pointer where it is stored. @param {Uint8Array} bytes @param {number} [at] */
-    const pointerIn = (bytes, at = 0)=>layout.read(bytes, at);
+    /** A guest address or bytes already owned by the call. @typedef {number | Uint8Array} Stored */
+    /** @param {Stored} bytes @param {number} [at] */
+    const pointerIn = (bytes, at = 0)=>typeof bytes === 'number'
+        ? guest.ptr(bytes + at) : layout.read(bytes, at);
+    /** @param {Stored} bytes @param {number} offset @param {number} length */
+    const fieldAt = (bytes, offset, length)=>typeof bytes === 'number'
+        ? bytes + offset : bytes.subarray(offset, offset + length);
+    /** Only payloads that must survive a wait. @param {Stored} bytes @param {number} length
+     * @param {number} [offset] */
+    const keep = (bytes, length, offset = 0)=>{
+        if (typeof bytes !== 'number')
+        {
+            return bytes.slice(offset, offset + length);
+        }
+        // Fill the packet field itself, even when it spans several frames.
+        const field = new Uint8Array(length);
+        guest.snapshot(bytes + offset, length, field);
+        return field;
+    };
+    /** @param {Stored} bytes */
+    const variantType = bytes=>{
+        if (typeof bytes !== 'number')
+        {
+            return u16Of(bytes, 0);
+        }
+        verifyGuestRange(guest, bytes, layout.variant);
+        return guest.u16(bytes);
+    };
     const VARIANT = layout.variant;
     const SAFEARRAY = layout.safeArray;
     const DISPPARAMS = layout.dispParams;
@@ -887,7 +915,10 @@ function createWire(side){
      *
      * @param {number} address @param {boolean} wide
      */
-    const stringOf = (address, wide)=>guest.stringBytes(address, wide, LONGEST_STRING).slice();
+    const stringOf = (address, wide)=>{
+        const length = guest.stringByteLength(address, wide, LONGEST_STRING);
+        return guest.snapshot(address, length, new Uint8Array(length));
+    };
 
     /** @param {number} address */
     const bstrOf = address=>guest.snapshot(address, guest.u32(address - 4));
@@ -919,11 +950,10 @@ function createWire(side){
     };
 
     /**
-     * A stored value, taken out of memory. `bytes` may be a view of guest
-     * memory (`guest.view`): every path reads what it needs of them before it
-     * first waits, and what crosses is copied.
+     * Read pointers and tags before the first wait. Copy only payloads crossing
+     * to the other side, directly into the bytes the wire keeps.
      *
-     * @param {WireType} type @param {Uint8Array} bytes  The value as stored.
+     * @param {WireType} type @param {Stored} bytes  The value as stored.
      * @param {WireContext} context
      * @returns {Promise<any>}
      */
@@ -931,7 +961,7 @@ function createWire(side){
         switch (type.kind)
         {
             case 'word':
-                return bytes.slice(0, type.bytes);
+                return keep(bytes, size(type));
             case 'null':
                 return null;
             case 'bstr': {
@@ -950,18 +980,24 @@ function createWire(side){
                     return null;
                 }
                 const iid = type.iid ?? context.iidOf(type.iidFrom ?? -1) ?? IID_IUNKNOWN;
-                return { iid, reference: await side.exportInterface(at, iid, context.transfer) };
+                const reference = await side.exportInterface(at, iid, context.transfer);
+                (references ??= []).push(reference);
+                if (context.transfer)
+                {
+                    transfers++;
+                }
+                return { iid, reference };
             }
             case 'pointer': {
                 const at = pointerIn(bytes);
                 const to = /** @type {WireType} */ (type.to);
                 return at === 0
                     ? null
-                    : { value: await decode(to, guest.view(at, size(to)), context) };
+                    : { value: await decode(to, at, context) };
             }
             case 'record': {
                 const record = recordIn(type, layout);
-                const raw = bytes.slice(0, record.bytes);
+                const raw = keep(bytes, size(type));
                 const fields = [];
                 for (const field of record.fields ?? [])
                 {
@@ -981,7 +1017,7 @@ function createWire(side){
                 const elements = [];
                 for (let index = 0; index < count; index++)
                 {
-                    elements.push(await decode(to, guest.view(at + index * size(to), size(to)),
+                    elements.push(await decode(to, at + index * size(to),
                         context));
                 }
                 return elements;
@@ -1003,7 +1039,7 @@ function createWire(side){
                 const args = [];
                 for (let index = 0; index < count; index++)
                 {
-                    args.push(await decodeVariant(guest.view(variants + index * VARIANT, VARIANT),
+                    args.push(await decodeVariant(variants + index * VARIANT,
                         context));
                 }
                 return { args, named: Array.from({ length: named }, (_, index)=>guest.u32(ids
@@ -1014,13 +1050,13 @@ function createWire(side){
         }
     };
 
-    /** @param {Uint8Array} bytes @param {WireContext} context */
+    /** @param {Stored} bytes @param {WireContext} context */
     const decodeVariant = async(bytes, context)=>{
-        const vt = u16Of(bytes, 0);
+        const vt = variantType(bytes);
         const base = vt & VT_TYPEMASK;
         if (base === VT_DECIMAL && (vt & VT_BYREF) === 0)
         {
-            return { vt, raw: bytes.slice(0, VARIANT) };
+            return { vt, raw: keep(bytes, VARIANT) };
         }
         if (vt & VT_ARRAY)
         {
@@ -1043,9 +1079,9 @@ function createWire(side){
             // but the first, as COM hands it.
             const at = pointerIn(bytes, 8);
             return at === 0 ? { vt, value: null, absent: true }
-                : { vt, value: await decode(type, guest.view(at, size(type)), context) };
+                : { vt, value: await decode(type, at, borrowed(context)) };
         }
-        return { vt, value: await decode(type, bytes.subarray(8, 8 + size(type)), context) };
+        return { vt, value: await decode(type, fieldAt(bytes, 8, size(type)), context) };
     };
 
     /** @param {number} at @param {WireContext} context */
@@ -1073,11 +1109,15 @@ function createWire(side){
             // A copy: the elements cross to the other side after the call that read them.
             return { vt, bounds, data: guest.snapshot(data, count * elementBytes) };
         }
+        if (elementBytes < size(type))
+        {
+            throw new RangeError('a SAFEARRAY element is shorter than its type');
+        }
         const elements = [];
+        const held = borrowed(context);
         for (let index = 0; index < count; index++)
         {
-            elements.push(await decode(type, guest.view(data + index * elementBytes, elementBytes),
-                context));
+            elements.push(await decode(type, data + index * elementBytes, held));
         }
         return { vt, bounds, elements };
     };
@@ -1110,7 +1150,7 @@ function createWire(side){
                 const unit = type.kind === 'lpwstr' ? 2 : 1;
                 const at = side.allocate(wire.length + unit);
                 guest.setBytes(at, wire);
-                guest.setBytes(at + wire.length, new Uint8Array(unit));
+                guest.fill(at + wire.length, 0, unit);
                 return layout.bytes(at);
             }
             case 'interface':
@@ -1256,13 +1296,17 @@ function createWire(side){
 
     /**
      * Frees what a stored value owns. An interface whose reference already
-     * went with it (`transferred`) is left alone. `bytes` may be a view of
-     * guest memory, read before the first wait as `decode` reads it.
+     * went with it (`transferred`) is left alone. Resolve addresses before the
+     * first wait, as `decode` does.
      *
-     * @param {WireType} type @param {Uint8Array} bytes
+     * @param {WireType} type @param {Stored} bytes
      * @param {WireContext} context @param {boolean} [transferred]
      */
     const dispose = async(type, bytes, context, transferred = false)=>{
+        if (typeof bytes === 'number' && (type.kind === 'record' || type.kind === 'word'))
+        {
+            verifyGuestRange(guest, bytes, size(type));
+        }
         const at = type.kind === 'word' || type.kind === 'record' || type.kind === 'variant'
             ? 0 : pointerIn(bytes);
         switch (type.kind)
@@ -1281,7 +1325,13 @@ function createWire(side){
                 }
                 return;
             case 'interface':
-                if (at !== 0 && !transferred)
+                // Decode and dispose walk output fields in the same order.
+                // A failed record transferred only a prefix of its interfaces.
+                if (at !== 0 && transferred && transfers > 0)
+                {
+                    transfers--;
+                }
+                else if (at !== 0)
                 {
                     await side.releaseInterface(at);
                 }
@@ -1292,14 +1342,14 @@ function createWire(side){
                     return;
                 }
                 const to = /** @type {WireType} */ (type.to);
-                await dispose(to, guest.view(at, size(to)), context, transferred);
+                await dispose(to, at, context, transferred);
                 side.free(at);
                 return;
             }
             case 'record': {
                 // Its fields are taken before the first of them is waited on.
                 const fields = (recordIn(type, layout).fields ?? []).map(field=>({ type: field.type,
-                    stored: bytes.slice(field.offset, field.offset + size(field.type)) }));
+                    stored: keep(bytes, size(field.type), field.offset) }));
                 for (const field of fields)
                 {
                     await dispose(field.type, field.stored, context, transferred);
@@ -1315,14 +1365,14 @@ function createWire(side){
                 const count = context.countOf(type.countFrom ?? -1);
                 for (let index = 0; index < count; index++)
                 {
-                    await dispose(to, guest.view(at + index * size(to), size(to)), context,
+                    await dispose(to, at + index * size(to), context,
                         transferred);
                 }
                 side.free(at);
                 return;
             }
             case 'variant': {
-                const vt = u16Of(bytes, 0);
+                const vt = variantType(bytes);
                 if (vt & VT_BYREF)
                 {
                     return;
@@ -1338,7 +1388,7 @@ function createWire(side){
                 const inner = typeOfVartype(vt & VT_TYPEMASK);
                 if (inner && inner.kind !== 'word' && inner.kind !== 'variant')
                 {
-                    await dispose(inner, bytes.subarray(8, 8 + layout.pointer), context,
+                    await dispose(inner, fieldAt(bytes, 8, layout.pointer), context,
                         transferred);
                 }
                 return;
@@ -1360,7 +1410,7 @@ function createWire(side){
                 for (let index = 0; index < count; index++)
                 {
                     await dispose({ kind: 'variant' },
-                        guest.view(variants + index * VARIANT, VARIANT), context, transferred);
+                        variants + index * VARIANT, context, transferred);
                 }
                 side.free(variants);
                 side.free(ids);
@@ -1376,12 +1426,13 @@ function createWire(side){
     const disposeOwned = async context=>{
         for (const { type, address } of context.owned.splice(0))
         {
-            await dispose(type, guest.view(address, size(type)), context);
+            await dispose(type, address, context);
             side.free(address);
         }
     };
 
-    return { decode, encode, dispose, disposeOwned, decodeVariant, encodeVariant, layout };
+    return { decode, encode, dispose, disposeOwned, decodeVariant, encodeVariant, layout,
+        rollback };
 }
 
 /**
@@ -1497,8 +1548,15 @@ const isOut = flags=>(flags & PARAMFLAG_FOUT) !== 0;
  */
 export async function marshalRequest(side, method, args){
     const wire = createWire(side);
+    return requestOf(wire, method, args).catch(wire.rollback);
+}
+
+/**
+ * @param {ReturnType<typeof createWire>} wire @param {MethodDescription} method
+ * @param {number[]} args
+ */
+async function requestOf(wire, method, args){
     const { layout } = wire;
-    const { guest } = side;
     const bytes = bytesOfWords(args);
     const { offsets } = frameOf(method, layout);
     /** @type {any[]} */
@@ -1516,7 +1574,7 @@ export async function marshalRequest(side, method, args){
             layout));
         // A value passed by reference is read where the slot points.
         const at = byReference(parameter.type, layout)
-            ? guest.view(layout.read(slot, 0), sizeOf(parameter.type, layout))
+            ? layout.read(slot, 0)
             : slot.subarray(0, sizeOf(parameter.type, layout));
         // A caller's array of results is a buffer, not a value: it crosses
         // as whether there is one, like a pointer that is only [out].
@@ -1565,7 +1623,7 @@ export async function unmarshalRequest(side, method, request){
                         * sizeOf(/** @type {WireType} */ (type.to), layout)
                     : sizeOf(/** @type {WireType} */ (type.to), layout);
                 address = side.allocate(bytes);
-                guest.setBytes(address, new Uint8Array(bytes));
+                guest.fill(address, 0, bytes);
             }
             const given = new Uint8Array(stackSize(type, layout));
             given.set(layout.bytes(address));
@@ -1608,62 +1666,77 @@ export async function unmarshalRequest(side, method, request){
  */
 export async function marshalReply(side, method, request, call){
     const wire = createWire(side);
+    return replyOf(wire, side, method, request, call).catch(wire.rollback);
+}
+
+/**
+ * @param {ReturnType<typeof createWire>} wire
+ * @param {MarshalSide} side @param {MethodDescription} method
+ * @param {any[]} request
+ * @param {{ laid: Uint8Array[], copies?: number[], context: WireContext }} call
+ */
+async function replyOf(wire, side, method, request, call){
     const { layout } = wire;
-    const { guest } = side;
     const context = { ...contextOver(request, true), owned: call.context.owned };
     /** @type {any[]} */
     const reply = [];
-    for (const [index, parameter] of method.parameters.entries())
+    try
     {
-        const type = parameter.type;
-        const at = layout.read(call.laid[index], 0);
-        if (!isOut(parameter.flags) || at === 0)
+        for (const [index, parameter] of method.parameters.entries())
         {
-            continue;
-        }
-        if (type.kind === 'dispparams')
-        {
-            reply[index] = await byrefValues(side, wire, at, context);
-            continue;
-        }
-        const to = /** @type {WireType} */ (type.to);
-        if (type.kind === 'array')
-        {
-            reply[index] = await wire.decode(type, call.laid[index], context);
-            continue;
-        }
-        reply[index] = await wire.decode(to, guest.view(at, sizeOf(to, layout)), context);
-    }
-    for (const [index, parameter] of method.parameters.entries())
-    {
-        const type = parameter.type;
-        const at = layout.read(call.laid[index], 0);
-        if (isOut(parameter.flags) && type.kind !== 'dispparams')
-        {
-            if (at !== 0)
+            const type = parameter.type;
+            const at = layout.read(call.laid[index], 0);
+            if (!isOut(parameter.flags) || at === 0)
             {
-                if (type.kind === 'array')
-                {
-                    await wire.dispose(type, call.laid[index], context, true);
-                }
-                else
-                {
-                    await wire.dispose(/** @type {WireType} */ (type.to),
-                        guest.view(at, sizeOf(/** @type {WireType} */ (type.to), layout)),
-                        context, true);
-                    side.free(at);
-                }
+                continue;
             }
-            continue;
+            if (type.kind === 'dispparams')
+            {
+                reply[index] = await byrefValues(side, wire, at, context);
+                continue;
+            }
+            const to = /** @type {WireType} */ (type.to);
+            if (type.kind === 'array')
+            {
+                reply[index] = await wire.decode(type, call.laid[index], context);
+                continue;
+            }
+            reply[index] = await wire.decode(to, at, context);
         }
-        await wire.dispose(type, call.laid[index], context);
+        return reply;
     }
-    await wire.disposeOwned(context);
-    for (const copy of call.copies ?? [])
+    finally
     {
-        side.free(copy);
+        // A bad result can fail decoding before the final parameter. The
+        // stub still owns its slots and any output it has not transferred.
+        for (const [index, parameter] of method.parameters.entries())
+        {
+            const type = parameter.type;
+            const at = layout.read(call.laid[index], 0);
+            if (isOut(parameter.flags) && type.kind !== 'dispparams')
+            {
+                if (at !== 0)
+                {
+                    if (type.kind === 'array')
+                    {
+                        await wire.dispose(type, call.laid[index], context, true);
+                    }
+                    else
+                    {
+                        await wire.dispose(/** @type {WireType} */ (type.to), at, context, true);
+                        side.free(at);
+                    }
+                }
+                continue;
+            }
+            await wire.dispose(type, call.laid[index], context);
+        }
+        await wire.disposeOwned(context);
+        for (const copy of call.copies ?? [])
+        {
+            side.free(copy);
+        }
     }
-    return reply;
 }
 
 /**
@@ -1684,8 +1757,7 @@ async function byrefValues(side, wire, at, context){
         const variant = variants + index * layout.variant;
         if (guest.u16(variant) & VT_BYREF)
         {
-            updates.push({ index, value: await wire.decodeVariant(
-                guest.view(variant, layout.variant), context) });
+            updates.push({ index, value: await wire.decodeVariant(variant, context) });
         }
     }
     return updates;
@@ -1725,7 +1797,7 @@ export async function unmarshalReply(side, method, args, request, reply){
                 {
                     continue;
                 }
-                await wire.dispose(target, guest.view(cell, sizeOf(target, layout)), context);
+                await wire.dispose(target, cell, context);
                 guest.setBytes(cell, await wire.encode(target, update.value.value, context));
             }
             continue;
@@ -1743,7 +1815,7 @@ export async function unmarshalReply(side, method, args, request, reply){
         const to = /** @type {WireType} */ (type.to);
         if ((parameter.flags & PARAMFLAG_FIN) !== 0)
         {
-            await wire.dispose(to, guest.view(at, sizeOf(to, layout)), context);
+            await wire.dispose(to, at, context);
         }
         guest.setBytes(at, await wire.encode(to, reply[index], context));
     }

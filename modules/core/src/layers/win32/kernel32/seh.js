@@ -37,6 +37,7 @@
  *   handler run backwards. The context keeps the flags the fault had.
  */
 
+import { guestFields } from '../../../system/port.js';
 import { DBG_CONTINUE, DEBUG_EVENT } from './debug-events.js';
 import { privilegedAt, storeMachineStatus } from './machine-status.js';
 import { TEB } from './teb.js';
@@ -374,6 +375,7 @@ export function createSeh(host){
         {
             guest.set32(at + field, selector);
         }
+        return images;
     };
 
     /**
@@ -405,11 +407,14 @@ export function createSeh(host){
      * @param {number | undefined} flags  The thread's at the exception.
      * @param {any} thread  Whose exception it is, which keeps the debug
      *        registers the record names.
+     * @param {import('./fpu-context.js').FloatImages | null} [images]
      */
-    const continuation = (at, flags, thread)=>{
+    const continuation = (at, flags, thread, images)=>{
         /** @type {Record<string, number>} */
         const registers = readContext(at);
-        const debug = debugGroupOf(guest.view(at, CONTEXT.SIZE), guest.u32(at + CONTEXT.FLAGS));
+        const fields = guestFields(guest, at, CONTEXT.SIZE);
+        const groupsWanted = fields.getUint32(CONTEXT.FLAGS, true);
+        const debug = debugGroupOf(fields, groupsWanted);
         if (debug !== null && thread)
         {
             setDebugRegisters(thread, debug, host.divergence, 'exception');
@@ -417,8 +422,7 @@ export function createSeh(host){
         // The floating-point groups the record names go back with the rest,
         // where the thread resumes: by then the registers on the processor
         // may be another thread's (`resumeContextAt`'s `float`).
-        const groups = floatGroupsOf(guest.view(at, CONTEXT.SIZE),
-            guest.u32(at + CONTEXT.FLAGS));
+        const groups = floatGroupsOf(guest, at, groupsWanted, images);
         if (groups !== null && host.float)
         {
             /** @type {any} */ (registers).float = groups;
@@ -747,7 +751,8 @@ export function createSeh(host){
      *        is not those registers: RaiseException shows its caller as it stands once
      *        the call has returned.
      * @returns {Promise<{ handled: boolean, registers?: Record<string, number>,
-     *     record?: number, context?: number, top?: number, asked?: any, flags?: number }>}
+     *     record?: number, context?: number, top?: number, asked?: any, flags?: number,
+     *     images?: import('./fpu-context.js').FloatImages | null }>}
      *     When nothing handled it, where the record and context were built,
      *     for the last-chance filter to be handed the same ones.
      */
@@ -769,7 +774,7 @@ export function createSeh(host){
             address: what.address >>> 0,
             parameters: what.parameters,
         });
-        writeContext(at.context, shown ?? registers);
+        const images = writeContext(at.context, shown ?? registers);
 
         // Whose fault this is, read before the walk. Each handler is guest
         // code and the loop turns between them, so from the second one onwards
@@ -783,7 +788,7 @@ export function createSeh(host){
         // context as the debugger left it.
         if (await toDebugger(what, asked, at.context, true) === DBG_CONTINUE)
         {
-            return { handled: true, registers: continuation(at.context, flags, asked) };
+            return { handled: true, registers: continuation(at.context, flags, asked, images) };
         }
 
         const pointers = (at.top - 8) >>> 0;
@@ -792,7 +797,7 @@ export function createSeh(host){
         if (await callVectored(vectored.exception, pointers, asked, flags))
         {
             await callVectored(vectored.continue, pointers, asked, flags);
-            return { handled: true, registers: continuation(at.context, flags, asked) };
+            return { handled: true, registers: continuation(at.context, flags, asked, images) };
         }
 
         // The asking thread's chain: after the vectored handlers the thread on
@@ -908,7 +913,7 @@ export function createSeh(host){
                     guest.set32(pointers + 4, at.context);
                     await callVectored(vectored.continue, pointers, asked, flags);
                 }
-                return { handled: true, registers: continuation(at.context, flags, asked) };
+                return { handled: true, registers: continuation(at.context, flags, asked, images) };
             }
             if (answer === Disposition.NESTED_EXCEPTION
                 || answer === Disposition.COLLIDED_UNWIND)
@@ -922,6 +927,7 @@ export function createSeh(host){
 
         return {
             handled: false, record: at.record, context: at.context, top: at.top, asked, flags,
+            images,
         };
     };
 
@@ -1033,7 +1039,7 @@ export function createSeh(host){
      *
      * @param {{ code: number, flags?: number, address: number }} what
      * @param {{ record: number, context: number, top: number, asked?: any,
-     *     flags?: number }} at  `flags`: the thread's at the exception.
+     *     images?: import('./fpu-context.js').FloatImages | null, flags?: number }} at
      * @returns {Promise<{ handled: boolean, registers?: Record<string, number> }>}
      */
     const lastChance = async(what, at)=>{
@@ -1044,7 +1050,8 @@ export function createSeh(host){
         {
             if (await toDebugger(what, at.asked, at.context, false) === DBG_CONTINUE)
             {
-                return { handled: true, registers: continuation(at.context, at.flags, at.asked) };
+                return { handled: true,
+                    registers: continuation(at.context, at.flags, at.asked, at.images) };
             }
         }
         else if (topLevelFilter !== 0)
@@ -1064,7 +1071,8 @@ export function createSeh(host){
             if (answer === EXCEPTION_CONTINUE_EXECUTION
                 && ((what.flags ?? 0) & EXCEPTION_NONCONTINUABLE) === 0)
             {
-                return { handled: true, registers: continuation(at.context, at.flags, at.asked) };
+                return { handled: true,
+                    registers: continuation(at.context, at.flags, at.asked, at.images) };
             }
         }
         host.trace?.(`unhandled exception ${hex(what.code)} at ${hex(what.address)}`);
@@ -1091,7 +1099,7 @@ export function createSeh(host){
         }
         return lastChance(what, {
             record: result.record ?? 0, context: result.context ?? 0,
-            top: result.top ?? 0, asked: result.asked, flags: result.flags,
+            top: result.top ?? 0, asked: result.asked, flags: result.flags, images: result.images,
         });
     };
 
@@ -1234,6 +1242,7 @@ export function createSeh(host){
             return lastChance({ code, address: registers.eip }, {
                 record: result.record ?? 0, context: result.context ?? 0,
                 top: result.top ?? 0, asked: result.asked, flags: result.flags,
+                images: result.images,
             });
         },
 

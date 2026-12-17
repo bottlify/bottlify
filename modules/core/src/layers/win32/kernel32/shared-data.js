@@ -108,7 +108,6 @@ export function createSharedUserData(options){
     });
     // Written while it may be, and read-only from then on, as the program
     // finds it on Windows; the clocks move through the RAM's own words.
-    const words = memory.wordsOver(place, KUSER.SIZE);
     try
     {
         region(memory.Access.READ_WRITE);
@@ -143,10 +142,13 @@ export function createSharedUserData(options){
         }
         return null;
     }
+    // A space backs an independent page on registration. Pin its final
+    // backing only after the initial write succeeds, then change permissions
+    // without replacing the mapping under the retained clock words.
+    const words = memory.wordsOver(place, KUSER.SIZE);
     if (words && ownRegion)
     {
-        memory.unregister(KUSER_REGION);
-        region(memory.Access.READ);
+        memory.protect(KUSER_REGION, memory.Access.READ);
     }
 
     /**

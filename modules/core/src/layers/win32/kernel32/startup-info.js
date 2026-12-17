@@ -57,13 +57,14 @@ const DWORDS = /** @type {const} */ ([
  * What a parent's STARTUPINFO says, as values. A NULL desktop is the
  * parent's own, which a child inherits; a NULL title stays unnamed.
  *
- * @param {Uint8Array} bytes  The structure, STARTUPINFO.SIZE of it.
+ * @param {Uint8Array | import('../../../system/port.js').GuestFields} bytes
  * @param {(address: number) => string} readText  In the call's width.
  * @param {string | null} parentDesktop
  * @returns {StartupRecord}
  */
 export function readStartupInfo(bytes, readText, parentDesktop){
-    const view = new DataView(bytes.buffer, bytes.byteOffset, STARTUPINFO.SIZE);
+    const view = bytes instanceof Uint8Array
+        ? new DataView(bytes.buffer, bytes.byteOffset, STARTUPINFO.SIZE) : bytes;
     /** @param {number} at */
     const fieldU32 = at=>view.getUint32(at, true);
     /** @param {number} at */

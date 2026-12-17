@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { NoRoom } from '@bottlify/cellar';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ICINFO_SIZE, createMsvfwFunctions } from './functions.js';
@@ -163,6 +165,9 @@ for (const [pointerSize, base] of /** @type {[4 | 8, number][]} */ ([[4, 0], [8,
         width})`, async()=>{
         const m = machine({ pointerSize, base });
         const g = m.guest;
+        const run = await trackedRun();
+        g.run = run;
+        run.place = ()=>assert.fail('the sequence already holds the previous frame');
         const hic = await m.fns.ICOpen.handler([VIDC, fourcc('mrle'), 1]);
         const input = m.header({ width: 32, height: 1, bitCount: 8 });
         // COMPVARS (vfw.h): cbSize, dwFlags, HIC hic, ... LONG lKey after four pointers.
@@ -184,10 +189,15 @@ for (const [pointerSize, base] of /** @type {[4 | 8, number][]} */ ([[4, 0], [8,
                 [1, 1, 1, 2, 4, 3, 0, 3, 2, 3, 1, 0, 23, 0, 0, 0, 0, 1]);
             assert.equal(g.u32(key), 1);
         }
+        g.set32(pc + (pointerSize === 8 ? 60 : 40), 10);
+        const delta = await m.fns.ICSeqCompressFrame.handler([pc, 0, bits, key, size]);
+        assert.deepEqual([...g.snapshot(delta, g.u32(size))], [0, 0, 0, 1]);
+        assert.equal(g.u32(key), 0);
         await m.fns.ICSeqCompressFrameEnd.handler([pc]);
         await m.fns.ICCompressorFree.handler([pc]);
         assert.equal(await m.fns.ICClose.handler([hic]), ICERR_BADHANDLE,
             'ICCompressorFree closed it');
+        run.close();
     });
 
     test(`a function driver is handed an ICOPEN and its messages' LPARAMs at the process's width (${
@@ -224,4 +234,119 @@ test('an MCIWnd is never made, and its class is not offered', ()=>{
     assert.equal(fns.MCIWndCreateA.handler(), 0);
     assert.equal(fns.MCIWndCreateW.handler(), 0);
     assert.equal(fns.MCIWndRegisterClass.handler(), 0);
+});
+
+test('delta pixels belong to one Cellar placement until a format change, End or Close', async()=>{
+    const run = await trackedRun();
+    const m = machine();
+    m.guest.run = run;
+    for (const codec of ['msvc', 'mrle'])
+    {
+        const video = codec === 'msvc';
+        const hic = await m.fns.ICOpen.handler([VIDC, fourcc(codec), 2]);
+        const header = m.header({ width: 4, height: 4, bitCount: video ? 16 : 8,
+            compression: video ? fourcc('MSVC') : 1 });
+        const format = m.header({ width: 4, height: 4, bitCount: video ? 32 : 8 });
+        const data = m.alloc(4);
+        const output = m.alloc(128);
+        const play = ()=>m.fns.ICDecompress.handler([hic, 0, header, data, format, output]);
+        m.guest.set32(header + 20, 4);
+        m.guest.set32(data, video ? 0xfc00 : 0x01000704);
+        assert.equal(await play(), 0);
+        assert.equal(run.count(), 1);
+        m.guest.set32(data, video ? 0x8401 : 0x0100);
+        m.guest.fill(output, 0, 64);
+        const place = run.place;
+        run.place = ()=>assert.fail('second allocation for a delta');
+        assert.equal(await play(), 0);
+        assert.equal(m.guest.u32(output), video ? 0xff0000 : 0x07070707);
+        run.place = place;
+        m.guest.set32(header + 4, 8);
+        m.guest.set32(format + 4, 8);
+        assert.equal(await play(), 0);
+        assert.equal(m.guest.u32(output), 0);
+        assert.equal(run.count(), 1);
+        assert.equal(await m.fns.ICSendMessage.handler([hic, 0x400e, 0, 0]), 0);
+        assert.equal(run.count(), 0);
+        assert.equal(await play(), 0);
+        assert.equal(run.count(), 1);
+        assert.equal(await m.fns.ICClose.handler([hic]), 0);
+        assert.equal(run.count(), 0);
+    }
+    run.close();
+});
+
+test('Cinepak returns its history and codebooks together on refusal, end and close', async()=>{
+    const run = await trackedRun();
+    const m = machine();
+    m.guest.run = run;
+    const hic = await m.fns.ICOpen.handler([VIDC, fourcc('cvid'), 2]);
+    const header = m.header({ width: 4, height: 4, bitCount: 24, compression: fourcc('cvid') });
+    const output = m.header({ width: 4, height: 4, bitCount: 32 });
+    const frame = Uint8Array.of(0, 0, 0, 35, 0, 4, 0, 4, 0, 1,
+        0x10, 0, 0, 25, 0, 0, 0, 0, 0, 4, 0, 4,
+        0x26, 0, 0, 8, 7, 7, 7, 7, 0x32, 0, 0, 5, 0);
+    const input = m.alloc(frame.length);
+    const bits = m.alloc(64);
+    m.guest.set32(header + 20, frame.length);
+    m.guest.setBytes(input, frame);
+    const play = ()=>m.fns.ICDecompress.handler([hic, 0, header, input, output, bits]);
+    const place = run.place;
+    run.place = size=>{
+        if (run.count())
+        {
+            throw new NoRoom('frame', size, 'after');
+        }
+        return place(size);
+    };
+    assert.equal(await play(), 0xfffffffd, 'ICERR_MEMORY for the refused codebook');
+    assert.equal(run.count(), 0);
+    run.place = place;
+    assert.equal(await play(), 0);
+    assert.equal(run.count(), 2);
+    assert.equal(m.guest.u32(bits), 0x070707);
+    assert.equal(await m.fns.ICSendMessage.handler([hic, 0x403f, 0, 0]), 0);
+    assert.equal(run.count(), 0);
+    assert.equal(await play(), 0);
+    assert.equal(await m.fns.ICClose.handler([hic]), 0);
+    run.close();
+});
+
+test('standalone RLE history survives aliasing the output, and ends with the handle', async()=>{
+    const run = await trackedRun();
+    const m = machine();
+    m.guest.run = run;
+    const hic = await m.fns.ICOpen.handler([VIDC, fourcc('mrle'), 1]);
+    const input = m.header({ width: 5, height: 2 });
+    const output = m.header({ width: 5, height: 2, compression: 1 });
+    const bits = m.alloc(64);
+    const flags = m.alloc(4);
+    const play = ()=>m.fns.ICCompress.handler([hic, 0, output, bits, input, bits,
+        0, flags, 0, 0, 0, 0, 0]);
+    const frame = Uint8Array.of(1, 2, 3, 4, 5, 0, 0, 0, 9, 9, 9, 9, 9, 0, 0, 0);
+    const g = m.guest;
+    const place = run.place;
+    run.place = size=>{ throw new NoRoom('frame', size, 'after'); };
+    g.setBytes(bits, frame);
+    assert.equal(await play(), 0xfffffffd);
+    assert.equal(run.count(), 0);
+    run.place = place;
+    assert.equal(await play(), 0);
+    assert.equal(run.count(), 1);
+    assert.deepEqual([...g.snapshot(bits, g.u32(output + 20))],
+        [0, 5, 1, 2, 3, 4, 5, 0, 0, 0, 5, 9, 0, 0, 0, 1]);
+    assert.equal(g.u32(flags), 0x10);
+    g.setBytes(bits, frame);
+    g.set8(bits + 7, 0xff);
+    assert.equal(await play(), 0);
+    assert.deepEqual([...g.snapshot(bits, g.u32(output + 20))], [0, 0, 0, 0, 0, 1]);
+    assert.equal(g.u32(flags), 0);
+    assert.equal(run.count(), 1);
+    assert.equal(await m.fns.ICSendMessage.handler([hic, 0x4009, 0, 0]), 0);
+    assert.equal(run.count(), 0);
+    g.setBytes(bits, frame);
+    assert.equal(await play(), 0);
+    assert.equal(run.count(), 1);
+    assert.equal(await m.fns.ICClose.handler([hic]), 0);
+    run.close();
 });

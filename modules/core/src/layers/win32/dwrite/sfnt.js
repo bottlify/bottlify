@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 /**
  * OpenType files as DirectWrite reads them, and the files it is handed made
  * here: a face's table directory, its tables found by tag, the character map
@@ -35,9 +36,66 @@ export const FACE_TYPE = Object.freeze({ CFF: 0, TRUETYPE: 1, COLLECTION: 2, UNK
 export class FontFormatError extends Error {}
 
 /**
+ * A face can outlive a mapping of any one frame. Keep the guest address
+ * and read OpenType's big-endian fields through the current mapping.
+ */
+export class GuestFont {
+    /** @param {import('../../../system/port.js').Port} guest
+     * @param {number} at @param {number} length */
+    constructor(guest, at, length){
+        this.guest = guest;
+        this.byteOffset = at;
+        this.byteLength = length;
+    }
+
+    get length(){ return this.byteLength; }
+
+    /** @param {number} offset @param {number} size */
+    at(offset, size){
+        if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(size)
+            || size < 0 || offset + size > this.byteLength)
+        {
+            throw new RangeError('Outside the font table');
+        }
+        return this.byteOffset + offset;
+    }
+
+    /** @param {number} start @param {number} end @returns {GuestFont} */
+    subarray(start, end){
+        return new GuestFont(this.guest, this.at(start, end - start), end - start);
+    }
+
+    /** @param {number} offset */
+    getUint8(offset){ return this.guest.u8(this.at(offset, 1)); }
+
+    /** @param {number} offset */
+    getInt8(offset){ return this.guest.i8(this.at(offset, 1)); }
+
+    /** @param {number} offset */
+    getUint16(offset){
+        const value = this.guest.u16(this.at(offset, 2));
+        return (value & 255) << 8 | value >>> 8;
+    }
+
+    /** @param {number} offset */
+    getInt16(offset){ return this.getUint16(offset) << 16 >> 16; }
+
+    /** @param {number} offset */
+    getUint32(offset){
+        const value = this.guest.u32(this.at(offset, 4));
+        return (value << 24 | (value & 0xff00) << 8 | value >>> 8 & 0xff00 | value >>> 24) >>> 0;
+    }
+}
+
+/** @typedef {Uint8Array | GuestFont} FontBytes */
+/** @param {FontBytes} bytes */
+const fieldsOf = bytes=>bytes instanceof GuestFont ? bytes
+    : new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+/**
  * What kind of font file the bytes are, and where each face's directory is.
  *
- * @param {Uint8Array} bytes
+ * @param {FontBytes} bytes
  * @returns {{ fileType: number, faceType: number, faces: number[] }}
  */
 export function analyzeFile(bytes){
@@ -45,7 +103,7 @@ export function analyzeFile(bytes){
     {
         return { fileType: FILE_TYPE.UNKNOWN, faceType: FACE_TYPE.UNKNOWN, faces: [] };
     }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const view = fieldsOf(bytes);
     const head = view.getUint32(0);
     if (head === tagOf('ttcf'))
     {
@@ -71,17 +129,17 @@ export function analyzeFile(bytes){
 /**
  * A face's tables, by tag, as views into the file.
  *
- * @param {Uint8Array} bytes @param {number} directory  where the face's table directory is
- * @returns {Map<string, Uint8Array>}
+ * @param {FontBytes} bytes @param {number} directory  where the face's table directory is
+ * @returns {Map<string, FontBytes>}
  */
 export function tablesOf(bytes, directory){
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const view = fieldsOf(bytes);
     if (directory + 12 > bytes.length)
     {
         throw new FontFormatError('a font whose table directory is past its end');
     }
     const count = view.getUint16(directory + 4);
-    /** @type {Map<string, Uint8Array>} */
+    /** @type {Map<string, FontBytes>} */
     const tables = new Map();
     for (let i = 0; i < count; i++)
     {
@@ -90,7 +148,8 @@ export function tablesOf(bytes, directory){
         {
             throw new FontFormatError('a font whose table directory is cut short');
         }
-        const tag = String.fromCharCode(...bytes.subarray(record, record + 4));
+        const tag = String.fromCharCode(view.getUint8(record), view.getUint8(record + 1),
+            view.getUint8(record + 2), view.getUint8(record + 3));
         const offset = view.getUint32(record + 8);
         const length = view.getUint32(record + 12);
         if (offset + length <= bytes.length)
@@ -101,16 +160,15 @@ export function tablesOf(bytes, directory){
     return tables;
 }
 
-/** @param {Uint8Array | undefined} table */
-const viewOf = table=>(table ? new DataView(table.buffer, table.byteOffset, table.byteLength)
-    : null);
+/** @param {FontBytes | undefined} table */
+export const viewOf = table=>(table ? fieldsOf(table) : null);
 
 /**
  * The character map a face is read through: the best Unicode subtable of its
  * 'cmap' (format 12, then 4, then 6 or 0), and whether it is a symbol font's
  * (platform 3, encoding 0), whose characters live at U+F000 and up.
  *
- * @param {Uint8Array | undefined} cmap
+ * @param {FontBytes | undefined} cmap
  * @returns {{ lookup: (code: number) => number, symbol: boolean }}
  */
 export function characterMapOf(cmap){
@@ -227,7 +285,7 @@ const STYLE = Object.freeze({ NORMAL: 0, OBLIQUE: 1, ITALIC: 2 });
  * line spacing adds as the gap; the underline from 'post'; thickness that is
  * zero made 1/14 em.
  *
- * @param {Map<string, Uint8Array>} tables
+ * @param {Map<string, FontBytes>} tables
  */
 export function metricsOf(tables){
     const head = viewOf(tables.get('head'));
@@ -322,7 +380,7 @@ export function metricsOf(tables){
  * side bearing from 'hhea' and 'hmtx' (a glyph past the long metrics taking
  * the last advance), and its box from 'glyf' where the face has one.
  *
- * @param {Map<string, Uint8Array>} tables
+ * @param {Map<string, FontBytes>} tables
  */
 export function glyphsOf(tables){
     const maxp = viewOf(tables.get('maxp'));
@@ -385,7 +443,7 @@ export function glyphsOf(tables){
  * The strings of a face's 'name' table: each record's id, language and text
  * (Windows Unicode ones, and Macintosh Roman ones where a name has no other).
  *
- * @param {Uint8Array | undefined} table
+ * @param {FontBytes | undefined} table
  * @returns {{ id: number, language: number, platform: number, text: string }[]}
  */
 export function namesOf(table){
@@ -426,7 +484,7 @@ export function namesOf(table){
 /**
  * The weight, stretch and style a face's OS/2 and head say.
  *
- * @param {Map<string, Uint8Array>} tables
+ * @param {Map<string, FontBytes>} tables
  */
 export function styleOf(tables){
     const os2 = viewOf(tables.get('OS/2'));
@@ -449,42 +507,98 @@ export function styleOf(tables){
  * @returns {Uint8Array}
  */
 export function writeSfnt(tables){
+    const { writeHeader, records, size } = directoryOf(tables);
+    const bytes = new Uint8Array(size);
+    writeHeader(bytes);
+    for (const { table, offset } of records)
+    {
+        bytes.set(table, offset);
+    }
+    return bytes;
+}
+
+/**
+ * A table can omit a zero-filled tail when generated in memory. Those
+ * bytes still count in the file but contribute nothing to its checksum.
+ * @param {ReadonlyMap<string, Uint8Array>} tables
+ * @param {ReadonlyMap<string, number>} [tails]
+ */
+function directoryOf(tables, tails){
     const tags = [...tables.keys()].sort();
     const count = tags.length;
-    let size = 12 + count * 16;
-    /** @type {number[]} */
-    const offsets = [];
-    for (const tag of tags)
-    {
-        offsets.push(size);
-        size += (/** @type {Uint8Array} */ (tables.get(tag)).length + 3) & ~3;
-    }
-    const bytes = new Uint8Array(size);
-    const view = new DataView(bytes.buffer);
-    view.setUint32(0, 0x00010000);
-    view.setUint16(4, count);
-    const power = 2 ** Math.floor(Math.log2(Math.max(1, count)));
-    view.setUint16(6, power * 16);
-    view.setUint16(8, Math.log2(power));
-    view.setUint16(10, count * 16 - power * 16);
-    tags.forEach((tag, i)=>{
+    const headerSize = 12 + count * 16;
+    let size = headerSize;
+    const records = tags.map(tag=>{
         const table = /** @type {Uint8Array} */ (tables.get(tag));
-        const record = 12 + i * 16;
-        for (let k = 0; k < 4; k++)
-        {
-            bytes[record + k] = tag.charCodeAt(k);
-        }
-        bytes.set(table, offsets[i]);
+        const length = table.length + (tails?.get(tag) ?? 0);
+        const offset = size;
+        size += (length + 3) & ~3;
         let sum = 0;
         for (let at = 0; at < table.length; at += 4)
         {
-            sum = (sum + view.getUint32(offsets[i] + at)) >>> 0;
+            const word = table[at] << 24 | table[at + 1] << 16 | table[at + 2] << 8
+                | (table[at + 3] ?? 0);
+            sum = (sum + word) >>> 0;
         }
-        view.setUint32(record + 4, sum);
-        view.setUint32(record + 8, offsets[i]);
-        view.setUint32(record + 12, table.length);
+        return { table, tag, sum, length, offset, padding: size - offset - table.length };
     });
-    return bytes;
+    /** @param {Uint8Array} header */
+    const writeHeader = header=>{
+        const view = new DataView(header.buffer, header.byteOffset, headerSize);
+        view.setUint32(0, 0x00010000);
+        view.setUint16(4, count);
+        const power = 2 ** Math.floor(Math.log2(Math.max(1, count)));
+        view.setUint16(6, power * 16);
+        view.setUint16(8, Math.log2(power));
+        view.setUint16(10, count * 16 - power * 16);
+        let at = 12;
+        for (const { tag, sum, length, offset } of records)
+        {
+            for (let k = 0; k < 4; k++)
+            {
+                header[at + k] = tag.charCodeAt(k);
+            }
+            view.setUint32(at + 4, sum);
+            view.setUint32(at + 8, offset);
+            view.setUint32(at + 12, length);
+            at += 16;
+        }
+    };
+    return { headerSize, writeHeader, records, size };
+}
+
+/**
+ * Write into the file's final guest block. A short heap leaves no file.
+ * @typedef {{guest: import('../../../system/port.js').Port,
+ *     heap: {allocate(size: number): number, free(address: number): void}}} FontStorage
+ * @param {FontStorage} host
+ * @param {ReadonlyMap<string, Uint8Array>} tables
+ * @param {ReadonlyMap<string, number>} tails
+ */
+export function writeGuestSfnt(host, tables, tails){
+    const { headerSize, writeHeader, records, size } = directoryOf(tables, tails);
+    const start = host.heap.allocate(size);
+    if (!start)
+    {
+        return null;
+    }
+    try
+    {
+        writeRecords(host.guest, start, headerSize, writeHeader, headerSize);
+        for (const { table, offset, padding } of records)
+        {
+            host.guest.setBytes(start + offset, table);
+            if (padding)
+            {
+                host.guest.fill(start + offset + table.length, 0, padding);
+            }
+        }
+        return new GuestFont(host.guest, start, size);
+    }
+    catch (e){
+        host.heap.free(start);
+        throw e;
+    }
 }
 
 /**

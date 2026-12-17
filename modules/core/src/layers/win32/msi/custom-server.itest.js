@@ -104,17 +104,13 @@ function serverPackage(){
     return databaseBytes(db);
 }
 
-// A process in a worker of its own makes no pipe another process can hold: the
-// run's pipe namespace is on the run's thread, so its CreatePipe pair is its
-// own alone and its children inherit nothing of it.
-const NO_PIPES_ACROSS = 'a process in a worker of its own has no pipes its children inherit';
-for (const [where, options, todo] of /** @type {[string, any, string | undefined][]} */ ([
-    ['beside the installation', {}, undefined],
-    ['in a worker of its own', { concurrency: 4 }, NO_PIPES_ACROSS],
+for (const [where, options] of /** @type {[string, any][]} */ ([
+    ['beside the installation', {}],
+    ['in a worker of its own', { concurrency: 4 }],
 ]))
 {
     test(`a 64-bit library action of a 32-bit installation runs in a custom action server ${where}`,
-        { timeout: 180000, todo }, async t=>{
+        { timeout: 180000 }, async t=>{
             const app = await createApp({
                 executable: waitingParent('msiexec /i wide.msi /qn'),
                 imagePath: 'C:\\App\\setup.exe',

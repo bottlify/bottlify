@@ -18,6 +18,7 @@
  * capitals; a GUID as a string is its braced uppercase form.
  */
 
+import { compareGuestBytes, verifyGuestRange } from '../../../system/port.js';
 import { parseGuid } from '../../../system/guid.js';
 import { VARIANT } from '../common/variant.js';
 import { safeArrayLayout } from '../common/safearray.js';
@@ -93,7 +94,7 @@ function roundEven(value){
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => any }} heap
  *     The task allocator's heap: CoTaskMemFree and PropVariantClear free what is made in it.
  * @property {(text: string) => number | Promise<number>} [bstr]  a BSTR holding the text, or 0
- * @property {(bytes: Uint8Array) => number | Promise<number>} [byteArray]
+ * @property {(address: number, length: number) => number} [byteArrayFrom]
  *     A one-dimensional SAFEARRAY of VT_UI1 from 0 holding the bytes, or 0.
  * @property {(fileTime: number) => number | null | Promise<number | null>} [fileTimeToDate]
  *     The DATE a FILETIME is, as FileTimeToSystemTime and SystemTimeToVariantTime make it,
@@ -399,17 +400,6 @@ export function createPropsysFunctions(host){
 
     /** @param {number} a @param {number} b */
     const sign = (a, b)=>(a < b ? -1 : a > b ? 1 : 0);
-    /** @param {Uint8Array} a @param {Uint8Array} b */
-    const bytesOrder = (a, b)=>{
-        for (let i = 0; i < Math.min(a.length, b.length); i++)
-        {
-            if (a[i] !== b[i])
-            {
-                return sign(a[i], b[i]);
-            }
-        }
-        return sign(a.length, b.length);
-    };
     /** @type {Map<number, bigint[]>} the range of each integer type, by VT */
     const RANGE_OF = new Map([[VT.I1, [-128n, 127n]], [VT.UI1, [0n, 255n]], [VT.I2, RANGE.I16],
         [VT.UI2, RANGE.U16], [VT.BOOL, RANGE.I16], [VT.I4, RANGE.I32], [VT.INT, RANGE.I32],
@@ -463,20 +453,44 @@ export function createPropsysFunctions(host){
         }
         if (vt === VT.CLSID)
         {
-            const left = guest.view(guest.ptr(a + PV.value), 16);
+            const left = guest.ptr(a + PV.value);
+            verifyGuestRange(guest, left, 16);
+            if (guest.u16(b) === VT.CLSID)
+            {
+                return compareGuestBytes(guest.foldBytes, left, guest.ptr(b + PV.value), 16);
+            }
             const held = valueOf(b);
-            const right = guest.u16(b) === VT.CLSID ? guest.view(guest.ptr(b + PV.value), 16)
-                : held && 'string' in held && held.string !== null ? parseGuid(held.string) : null;
-            return right ? bytesOrder(left, right) : -1;
+            const right = held && 'string' in held && held.string !== null
+                ? parseGuid(held.string) : null;
+            if (!right)
+            {
+                return -1;
+            }
+            for (let i = 0; i < right.length; i++)
+            {
+                const order = sign(guest.u8(left + i), right[i]);
+                if (order)
+                {
+                    return order;
+                }
+            }
+            return 0;
         }
         if (vt === (VT.VECTOR | VT.UI1) && guest.u16(b) === vt)
         {
-            const bytesAt = (/** @type {number} */ at)=>{
-                const count = guest.u32(at + PV.cElems);
-                return count === 0 ? new Uint8Array(0)
-                    : guest.view(guest.ptr(at + PV.pElems), count);
-            };
-            return bytesOrder(bytesAt(a), bytesAt(b));
+            const n = guest.u32(a + PV.cElems);
+            const m = guest.u32(b + PV.cElems);
+            const left = n ? guest.ptr(a + PV.pElems) : 0;
+            const right = m ? guest.ptr(b + PV.pElems) : 0;
+            if (n)
+            {
+                verifyGuestRange(guest, left, n);
+            }
+            if (m)
+            {
+                verifyGuestRange(guest, right, m);
+            }
+            return compareGuestBytes(guest.foldBytes, left, right, Math.min(n, m)) || sign(n, m);
         }
         return -1;
     };
@@ -615,9 +629,11 @@ export function createPropsysFunctions(host){
         InitVariantFromBuffer: { sig: 'HRESULT InitVariantFromBuffer(const void *, UINT, '
                                      + 'VARIANT *)',
         handler: (/** @type {number[]} */ [data, size, out])=>{
-            const bytes = (size >>> 0) === 0 ? new Uint8Array(0)
-                : guest.view(data, size >>> 0);
-            return recordOf(out, VT.ARRAY | VT.UI1, host.byteArray?.(bytes) ?? 0);
+            if (size >>> 0)
+            {
+                verifyGuestRange(guest, data, size >>> 0);
+            }
+            return recordOf(out, VT.ARRAY | VT.UI1, host.byteArrayFrom?.(data, size >>> 0) ?? 0);
         } },
         InitPropVariantFromCLSID: { sig: 'HRESULT InitPropVariantFromCLSID(REFCLSID, '
                                         + 'PROPVARIANT *)',

@@ -11,7 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { INF_ERROR, INF_STYLE_OLDNT, INF_STYLE_WIN4, infText, parseInf } from './inf.js';
+import { INF_ERROR, INF_STYLE_OLDNT, INF_STYLE_WIN4, InfReader, infText, parseInf } from './inf.js';
 
 const HEADER = '[Version]\r\nSignature="$CHICAGO$"\r\n';
 
@@ -180,4 +180,27 @@ test('strings a caller adds stand beside [Strings] and over its own of the same 
     assert.deepEqual(added.inf.section('S')?.lines[0].fields,
         ['caller', 'file', '%SystemRoot%\\x.dll'],
         'the names fold case, and a value holding %...% is not read again');
+});
+
+test('streamed INF comparison keeps all ANSI bytes and both sides of UTF-16 seams', ()=>{
+    const ansi = Uint8Array.from({ length: 256 }, (_, i)=>i);
+    assert.equal(new Set(infText(ansi)).size, 256);
+    for (const data of [ansi, Uint8Array.of(255), Uint8Array.of(255, 1),
+        Uint8Array.of(255, 254, 1, 0, 2, 0, 7)])
+    {
+        const original = new InfReader();
+        original.push(data);
+        original.finish();
+        for (let split = 0; split <= data.length; split++)
+        {
+            const check = new InfReader(original);
+            check.push(data.subarray(0, split));
+            check.push(data.subarray(split));
+            assert.equal(check.finish().same, true);
+        }
+        const changed = new InfReader(original);
+        changed.push(data.subarray(0, data.length - 1));
+        changed.push(Uint8Array.of(data[data.length - 1] ^ 1));
+        assert.equal(changed.finish().same, false);
+    }
 });

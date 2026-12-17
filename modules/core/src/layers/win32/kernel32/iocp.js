@@ -664,7 +664,8 @@ export function createIoCompletionPorts(host){
      * on that.
      */
     const makePort = ()=>{
-        const port = Object.assign(kernel.createEvent({ manualReset: true, signalled: false,
+        const port = Object.assign(kernel.createEvent({ runOwned: true,
+            manualReset: true, signalled: false,
             name: 'completion port' }), { queue: [], takers: [], handle: 0 });
         port.handle = kernel.handles.open('iocp', port);
         ports.add(port);

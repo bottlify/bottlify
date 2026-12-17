@@ -12,16 +12,16 @@
  * posts to it, and the handle it holds means the same window to every
  * process. So the numbers are handed out here, once per run, and every
  * question about a window another process made goes to that process, which
- * answers with values: what crosses is numbers and strings, never the
- * window's record, so the same calls can later be carried over a ring to a
- * process in a worker of its own.
+ * returns values without exposing the window record. Synchronous sends
+ * may lend a span until the receiving endpoint returns. A worker transport
+ * must serialize that input before returning, never enqueue a borrowed port.
  *
  * Window handles are numbers a kernel handle never is -- kernel handles are
  * multiples of four, these are two more than one -- so neither table can
  * hand out a number the other already did, in any process.
  */
 
-import { WINDOW_CELLS, createWindowManager, windowCells } from './manager.js';
+import { createWindowManager } from './manager.js';
 
 /**
  * The first number a name registered with RegisterWindowMessage or
@@ -54,6 +54,7 @@ const WINDOW_STRIDE = 4;
  *     Puts a message sent from another process in front of the thread that
  *     made the window, as one sent from another thread of its own: a number
  *     to ask for the answer by, or null for a window that is not there.
+ *     The endpoint consumes borrowed input synchronously, before returning.
  * @property {(id: number) => SentAnswer | null} answer
  *     Where a sent message stands; null once its window is gone unanswered.
  *     An answer is handed out once.
@@ -70,8 +71,9 @@ const WINDOW_STRIDE = 4;
  */
 
 /**
- * A message another process sent, in values: what its pointers pointed at
- * travels as bytes, and the receiving process puts them in its own memory.
+ * A message another process sent. The receiver writes any borrowed bytes
+ * to its own memory before queuing the message. A text source may omit
+ * the trailing zero, giving its width separately for the receiver to add.
  *
  * @typedef {Object} SentRequest
  * @property {number} message
@@ -79,8 +81,10 @@ const WINDOW_STRIDE = 4;
  * @property {number} lParam
  * @property {boolean} unicode  Whether the text it carries is wide.
  * @property {boolean} wait     False for a notification, which nobody waits on.
- * @property {{ kind: 'copydata', data: number, bytes: Uint8Array }
- *     | { kind: 'text', bytes: Uint8Array }
+ * @property {{ kind: 'copydata', data: number,
+ *         bytes: import('../../../system/byte-source.js').ByteSource }
+ *     | { kind: 'text', bytes: import('../../../system/byte-source.js').ByteSource,
+ *         terminator?: 1 | 2 }
  *     | { kind: 'room', bytes: number } | null} carried
  *     WM_COPYDATA's block; the text WM_SETTEXT and its kind carry, terminated;
  *     the buffer WM_GETTEXT and its kind fill, by its size.
@@ -106,10 +110,10 @@ const WINDOW_STRIDE = 4;
 
 /**
  * @param {Object} [options]
- * @param {Int32Array} [options.cells]  where the run's foreground window, focus
+ * @param {import('./manager.js').WindowCells | null} [options.cells]  foreground, focus
  *     and captured window are kept (`manager.js`), every process reading them
  */
-export function createWindowDirectory({ cells = windowCells() } = {}){
+export function createWindowDirectory({ cells = null } = {}){
     let next = FIRST_WINDOW;
     /** The run's windows as their processes tell them, and their order (`manager.js`). */
     const manager = createWindowManager({ cells });
@@ -213,7 +217,7 @@ export function createWindowDirectory({ cells = windowCells() } = {}){
          */
         cells,
         /** The window with the run's focus, or zero. */
-        focus: ()=>Atomics.load(cells, WINDOW_CELLS.focus) >>> 0,
+        focus: manager.focus,
         /** @param {import('./manager.js').WindowState} state */
         publish: state=>manager.publish(state),
         /** @param {number} hwnd */

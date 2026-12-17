@@ -36,7 +36,7 @@ import { IID_IAUDIO_CLIENT, IID_IAUDIO_SESSION_MANAGER, createAudioClients }
     from './audio-client.js';
 import { SOUND_DEVICE_GUID } from '../devices.js';
 import { IID_IUNKNOWN } from './objects.js';
-import { formatGuid, parseGuid } from '../../../system/guid.js';
+import { parseGuid } from '../../../system/guid.js';
 import { IID_IAUDIO_ENDPOINT_VOLUME, createEndpointVolume } from './endpoint-volume.js';
 
 export const CLSID_MMDEVICE_ENUMERATOR = '{BCDE0395-E52F-467C-8E3D-C4579291692E}';
@@ -172,7 +172,7 @@ const deviceFormat = ()=>endpointFormat(16, SUBTYPE_PCM);
  * @property {import('./objects.js').ComRegistry} registry
  * @property {{ publish: (object: import('./objects.js').ComObject,
  *     id: string) => number }} vtables
- * @property {{ allocate: (bytes: number) => number, free?: (address: number) => void }} heap
+ * @property {{ allocate: (bytes: number) => number, free: (address: number) => void }} heap
  *     The task allocator's memory.
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {4 | 8} [pointerSize]  8 in a 64-bit process, whose pointers and
@@ -263,11 +263,7 @@ export function registerMmDevApiClasses(host){
     };
 
     /** A PROPERTYKEY at an address, as `{fmtid} pid`. @param {number} at */
-    const readKey = at=>{
-        const bytes = guest.view(at, 20);
-        return `${formatGuid(bytes)} ${new DataView(bytes.buffer, bytes.byteOffset, 20)
-            .getUint32(16, true)}`;
-    };
+    const readKey = at=>`${guest.guid(at)} ${guest.u32(at + 16)}`;
 
     /**
      * A PROPVARIANT written: its type, and at 8 its value -- a number, a pointer to
@@ -487,7 +483,7 @@ export function registerMmDevApiClasses(host){
         }
         guest.setGuid(guid, SOUND_DEVICE_GUID);
         const initialized = (await host.callMethod(object, made.initialize, [guid])) | 0;
-        host.heap.free?.(guid);
+        host.heap.free(guid);
         if (initialized < 0)
         {
             await host.callMethod(object, 2, []);

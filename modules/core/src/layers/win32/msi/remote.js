@@ -4,181 +4,248 @@
  * See LICENSE for details
  */
 
-import { utf8 } from '../../../system/text.js';
+import { createLinkMemory, linkBytes, linkMemoryAt } from '@bottlify/cellar';
+import { linkSide } from '../../../system/run-link.js';
 
 /**
- * A library custom action of the other width, run in a custom action server:
- * a process of the library's own width (msiexec.exe -Embedding, as Windows
- * Installer starts one) that loads it and calls its entry, while the session
- * stays in the installing process.
+ * @typedef {import('@bottlify/cellar').MemoryHandle} Run
+ * @typedef {import('@bottlify/cellar').Link} Link
+ * @typedef {import('./record.js').Record} Row
+ * @typedef {(detail: string) => void} Report
+ * @typedef {{ library: string, entry: string }} Action
+ */
+
+/**
+ * @typedef {import('./record.js').StreamSource['read']} Read
+ * @typedef {(field: number, offset: number, into: Uint8Array) => Promise<number>} Fill
+ * @typedef {(field: number, offset: number, length: number, use: Parameters<Read>[2])
+ *     => Promise<void>} ReadField
+ * @typedef {Record<string, (...args: any[]) => any>} Methods
+ */
+
+const SHAPE = { capacity: 16 << 10, stash: 4096 };
+
+/**
+ * Database streams stay in the database. An input record belongs to the action
+ * until its call returns, so a callback can ask for one field by index.
  *
- * The two talk through the server's standard input and output - a pair of
- * anonymous pipes the installation hands it, which reach a process in a
- * worker of its own as well as one beside it. Each message is its length, four
- * bytes, and that much JSON. The installation opens with the library and the
- * entry; the server answers with each call the action makes on its session
- * (`{ call, args }`, answered `{ result }`) and ends with `{ done }`, the
- * entry's answer. What crosses is values only: a property's text, a record's
- * fields - a stream field as its bytes - and the numbers that name the views
- * the installation keeps open for the server, as Windows' remote API keeps
- * them in the service.
+ * @param {Row} record
  */
-
-/** The most one read of the pipe asks for: what a message's pieces come in. */
-const RECEIVE_BYTES = 64 * 1024;
-
-/**
- * @typedef {Object} PipeIo  Two pipe ends, used from the host on a thread's behalf.
- * @property {(bytes: Uint8Array) => Promise<boolean>} write
- * @property {(most: number) => Promise<Uint8Array | null>} read  what came, up to `most`
- *     bytes, waited for; null once the other end is gone
- * @property {() => Promise<void>} close
- */
-
-/**
- * A record's fields as values that cross: a stream's bytes in place of the
- * stream, read whole.
- *
- * @param {import('./record.js').Record} record
- * @returns {Promise<any[]>}
- */
-export async function fieldsOf(record){
-    return Promise.all(record.fields.map(async field=>(field === null || typeof field !== 'object'
-        ? field : { bytes: [...await field.stream.read(0, field.stream.size)] })));
+export function fieldsOf(record){
+    return record.fields.map(field=>field === null || typeof field !== 'object'
+        ? field : { size: field.stream.size, name: field.stream.name });
 }
 
 /**
- * A record from fields that crossed (`fieldsOf`).
- *
  * @param {any[]} fields
- * @returns {import('./record.js').Record}
+ * @param {(index: number, offset: number, length: number, use: Parameters<Read>[2],
+ *     name: string) => Promise<void>} read
+ * @returns {Row}
  */
-export function recordFrom(fields){
-    return { fields: fields.map(field=>{
-        if (field === null || typeof field !== 'object')
+export function recordFrom(fields, read){
+    return { fields: fields.map((field, index)=>field === null || typeof field !== 'object'
+        ? field : { position: 0, stream: { size: field.size,
+            read: (offset, length, use)=>read(index, offset, length, use, field.name) } }) };
+}
+
+/**
+ * @param {import('./record.js').StreamSource} stream
+ * @param {number} offset @param {Uint8Array} into
+ */
+export async function fillStream(stream, offset, into){
+    let count = 0;
+    await stream.read(offset, Math.min(into.length, Math.max(0, stream.size - offset)), bytes=>{
+        into.set(bytes, count);
+        count += bytes.length;
+    });
+    return count;
+}
+
+/**
+ * The reader owns a single page at most, even when the guest asks for the
+ * entire stream. Both sides see the same destination. It goes back after
+ * the synchronous consumer has written the last piece to its guest.
+ *
+ * @param {Run} run @param {(offset: number, into: Uint8Array) => Promise<number>} fill
+ * @param {number} offset @param {number} length @param {Parameters<Read>[2]} use
+ */
+async function readRange(run, fill, offset, length, use){
+    if (length === 0)
+    {
+        return;
+    }
+    const size = Math.min(length, 65536);
+    const at = run.place(size);
+    try
+    {
+        for (let done = 0; done < length;)
         {
-            return field;
-        }
-        const bytes = Uint8Array.from(field.bytes);
-        return { stream: { size: bytes.length,
-            read: (/** @type {number} */ at, /** @type {number} */ length)=>
-                bytes.subarray(at, at + length) }, position: 0 };
-    }) };
-}
-
-/**
- * Messages over two pipe ends: each its length and its JSON.
- *
- * @param {PipeIo} io
- */
-export function createChannel(io){
-    /** @type {Uint8Array} */
-    let held = new Uint8Array(0);
-    return {
-        /** @param {any} message @returns {Promise<boolean>} */
-        send: async message=>{
-            const body = utf8.encode(JSON.stringify(message));
-            const framed = new Uint8Array(4 + body.length);
-            new DataView(framed.buffer).setUint32(0, body.length, true);
-            framed.set(body, 4);
-            return io.write(framed);
-        },
-        /**
-         * The next message, or null once the other side is gone.
-         *
-         * @returns {Promise<any>}
-         */
-        receive: async()=>{
-            for (;;)
+            const into = new Uint8Array(run.memory.buffer, at, Math.min(size, length - done));
+            const count = await fill(offset + done, into);
+            if (!Number.isInteger(count) || count < 0 || count > into.length)
             {
-                if (held.length >= 4)
-                {
-                    const length = new DataView(held.buffer, held.byteOffset).getUint32(0, true);
-                    if (held.length >= 4 + length)
-                    {
-                        const message = JSON.parse(utf8.decode(held.subarray(4, 4 + length)));
-                        held = held.slice(4 + length);
-                        return message;
-                    }
-                }
-                const bytes = await io.read(RECEIVE_BYTES);
-                if (bytes === null)
-                {
-                    return null;
-                }
-                const joined = new Uint8Array(held.length + bytes.length);
-                joined.set(held);
-                joined.set(bytes, held.length);
-                held = joined;
+                throw new RangeError('Invalid MSI stream read count');
             }
-        },
-        close: ()=>io.close(),
-    };
+            if (!count)
+            {
+                break;
+            }
+            use(into.subarray(0, count));
+            done += count;
+        }
+    }
+    finally
+    {
+        run.give(at);
+    }
 }
 
-/** @typedef {ReturnType<typeof createChannel>} Channel */
+/**
+ * @template T
+ * @param {Run} run @param {Parameters<Run['link']>[0]} end
+ * @param {Record<string, Methods>} handlers @param {Report} lost
+ * @param {(link: Link) => Promise<T>} work
+ */
+async function connected(run, end, handlers, lost, work){
+    const side = linkSide({ handlers, lost });
+    const link = side.open(run.link(end, side.handlers));
+    const serving = link.serve().catch(error=>{
+        link.close();
+        lost(String(error));
+    });
+    try
+    {
+        return await work(link);
+    }
+    finally
+    {
+        link.close();
+        await serving;
+        await link.whenReleased();
+    }
+}
 
 /**
- * The installation's side: hands the server its library and entry, answers
- * every call it makes from `calls`, and gives back the entry's answer - null
- * when the server ended without one.
+ * The installation owns the link until the server exits, even if it never
+ * joined or left without returning the DLL's answer.
  *
- * @param {Channel} channel
- * @param {{ library: string, entry: string }} start
- * @param {Record<string, (...args: any[]) => any>} calls
- * @param {(detail: string) => void} say
+ * @param {Run} run @param {Action} start
+ * @param {(read: ReadField) => Methods} methods
+ * @param {(at: number) => { settle: () => Promise<number> } | null} launch
+ * @param {Report} lost
  * @returns {Promise<number | null>}
  */
-export async function serveCustomAction(channel, start, calls, say){
-    if (!await channel.send(start))
+export async function serveCustomAction(run, start, methods, launch, lost){
+    const at = run.place(linkBytes(SHAPE));
+    try
     {
-        return null;
+        const { a } = createLinkMemory({ ...SHAPE, memory: run.memory, at });
+        /** @type {Methods} */
+        let calls;
+        /** @type {number | null} */
+        let result = null;
+        return await connected(run, a, { session: {
+            start: ()=>start,
+            ask: async(name, args)=>{
+                if (!Object.hasOwn(calls, name))
+                {
+                    lost(`a custom action server asked for ${name}, which is not carried`);
+                    return null;
+                }
+                return await calls[name](...args) ?? null;
+            },
+            done: code=>{
+                result = code >>> 0;
+            },
+        } }, lost, async link=>{
+            calls = methods((i, offset, length, use)=>readRange(run, (pos, into)=>
+                link.call('action', 'read', [i, pos, into]), offset, length, use));
+            const server = launch(at);
+            if (server)
+            {
+                await server.settle();
+            }
+            return result;
+        });
     }
-    for (;;)
+    finally
     {
-        const message = await channel.receive();
-        if (message === null)
-        {
-            return null;
-        }
-        if ('done' in message)
-        {
-            return message.done >>> 0;
-        }
-        const call = Object.hasOwn(calls, message.call) ? calls[message.call] : null;
-        if (!call)
-        {
-            say(`a custom action server asked for ${message.call}, which is not carried`);
-        }
-        const result = call ? await call(...message.args) : null;
-        await channel.send({ result: result ?? null });
+        run.give(at);
     }
 }
 
 /**
- * The server's side of one call: asked of the installation, answered with
- * its result, or null when the installation is gone. An answer names no call,
- * so the action's threads ask one at a time: each call is sent once the one
- * before it has its answer, and no thread reads another's.
+ * Serialize session mutations from the DLL's threads, including releases made
+ * just before it returns. A stream read during a callback must bypass this
+ * queue because the call at its head is waiting on the callback.
  *
- * @param {Channel} channel
+ * @param {Run} run @param {Link} link
  */
-export function sessionClient(channel){
-    /** The last call asked, settled once it has its answer. @type {Promise<unknown>} */
+function sessionClient(run, link){
+    /** @type {Row | null} */
+    let current = null;
     let last = Promise.resolve();
-    return {
-        /** @param {string} call @param {...any} args @returns {Promise<any>} */
-        ask: (call, ...args)=>{
-            const asked = last.then(async()=>{
-                if (!await channel.send({ call, args }))
+    /** @param {string} call @param {any[]} args @param {Row | null} [row] */
+    const askRecord = (call, args, row)=>{
+        const asked = last.then(async()=>{
+            current = row ?? null;
+            try
+            {
+                if (row !== undefined)
                 {
-                    return null;
+                    args.push(row ? fieldsOf(row) : null);
                 }
-                const reply = await channel.receive();
-                return reply === null ? null : reply.result;
-            });
-            last = asked.catch(()=>{});
-            return asked;
+                return await link.call('session', 'ask', [call, args]);
+            }
+            finally
+            {
+                current = null;
+            }
+        });
+        last = asked.then(()=>{}, ()=>{});
+        return asked;
+    };
+    return {
+        /** @param {string} call @param {...any} args */
+        ask: (call, ...args)=>askRecord(call, args),
+        askRecord,
+        /** @param {any[]} fields */
+        record: fields=>recordFrom(fields, (_index, offset, length, use, name)=>
+            readRange(run, (pos, into)=>link.call('session', 'ask',
+                ['readStream', [name, pos, into]]), offset, length, use)),
+        /** @type {Fill} */
+        read: async(index, offset, into)=>{
+            const field = current?.fields[index];
+            if (!field || typeof field !== 'object')
+            {
+                throw new Error('No current MSI stream');
+            }
+            return fillStream(field.stream, offset, into);
+        },
+        /** @param {number} code */
+        done: async code=>{
+            await last;
+            await link.call('session', 'done', [code]);
         },
     };
+}
+
+/** @typedef {ReturnType<typeof sessionClient>} SessionClient */
+
+/**
+ * @param {Run} run @param {number} at
+ * @param {(start: Action, client: SessionClient) => Promise<number>} execute
+ * @param {Report} lost
+ */
+export function runCustomAction(run, at, execute, lost){
+    /** @type {SessionClient} */
+    let client;
+    return connected(run, linkMemoryAt(run.memory, at).b, { action: {
+        read: (index, offset, into)=>client.read(index, offset, into),
+    } }, lost, async link=>{
+        client = sessionClient(run, link);
+        const start = await link.call('session', 'start', []);
+        await client.done(await execute(start, client));
+        return 0;
+    });
 }

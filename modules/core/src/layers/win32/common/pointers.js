@@ -127,7 +127,9 @@ export { wholeAddress } from '../../../system/address.js';
  * `r` is the answer the procedure gave, set where the dword it resolved with
  * is not the whole of it, for the sender to answer whole (`wholeAnswer`).
  *
- * @typedef {{ w?: bigint, l?: bigint, r?: bigint }} WideParams
+ * A translated message may substitute an address. Its answer still belongs
+ * to the original sender, whose parameters must stay unchanged.
+ * @typedef {{ w?: bigint, l?: bigint, r?: bigint, reply?: WideParams }} WideParams
  */
 
 /**
@@ -170,21 +172,44 @@ export const wholeAnswer = (result, wide)=>(result !== null && wide?.r !== undef
     && Number(wide.r & 0xffffffffn) === (result >>> 0) ? wide.r : result);
 
 /**
- * What a procedure is handed for a message's WPARAM and LPARAM: the dwords
- * widened as ever, or the whole value carried beside them where it is still
- * the value of that dword (a message converted on the way has another).
- *
+ * Address supplied by a library in place of LPARAM. A signed LONG would
+ * turn addresses from 2 to 4 GiB into negative values on the x64 bridge.
+ * @param {number} width @param {number} address @param {WideParams} [original]
+ * @returns {WideParams | undefined}
+ */
+export function addressParams(width, address, original){
+    if (width !== 8 || (original?.l === undefined && address < 0x80000000))
+    {
+        return original;
+    }
+    return { w: original?.w, l: BigInt(address), reply: original?.reply ?? original };
+}
+
+/** @param {WideParams} wide @param {bigint} result */
+export function recordAnswer(wide, result){
+    (wide.reply ?? wide).r = result;
+}
+
+/**
+ * A message can carry a full numeric address or its two words from the bridge.
+ * A replacement address takes precedence over the original high word.
+ * @param {number} value @param {bigint} [saved]
+ */
+const carried = (value, saved)=>value >= 2 ** 32 ? BigInt(value)
+    : saved !== undefined && Number(saved & 0xffffffffn) === (value >>> 0) ? saved : undefined;
+
+/** @param {{ lParam: number, wide?: WideParams }} message */
+export const messageAddress = message=>Number(carried(message.lParam, message.wide?.l)
+    ?? (message.lParam >>> 0));
+
+/**
  * @param {{ wParam: number, lParam: number, wide?: WideParams }} message
  * @returns {[number | bigint, number | bigint]}
  */
-export const paramsOf = message=>{
-    const { w, l } = message.wide ?? {};
-    /** @param {bigint | undefined} whole @param {number} dword */
-    const still = (whole, dword)=>whole !== undefined
-        && Number(whole & 0xffffffffn) === (dword >>> 0);
-    return [still(w, message.wParam) ? /** @type {bigint} */ (w) : message.wParam >>> 0,
-        still(l, message.lParam) ? /** @type {bigint} */ (l) : message.lParam | 0];
-};
+export const paramsOf = message=>[
+    carried(message.wParam, message.wide?.w) ?? (message.wParam >>> 0),
+    carried(message.lParam, message.wide?.l) ?? (message.lParam | 0),
+];
 
 /**
  * An argument a handler only hands on to a routine of the program's - an

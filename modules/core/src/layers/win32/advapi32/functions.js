@@ -23,6 +23,7 @@
  * want of a right succeeds here.
  */
 
+import { guestFields } from '../../../system/port.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { COMPUTER_NAME } from '../kernel32/drives.js';
 import {
@@ -38,9 +39,9 @@ import { createLsaFunctions } from './lsa.js';
 import { isTextUnicode } from './text.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16 } from '../common/utf16.js';
-import { foldName, streamDecoder, utf8 } from '../../../system/text.js';
+import { foldName, readGuestText, streamDecoder, utf8 } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
-import { readInOrder } from '../kernel32/vfs.js';
+import { ERROR_DISK_FULL, readInOrder, writeAndClose } from '../kernel32/vfs.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -297,10 +298,10 @@ export function createRegistryFunctions(host){
         },
         /**
          * @param {any} key @param {string} name @param {number} type @param {Uint8Array} data
-         * @param {boolean} [exact]
+         * @param {boolean} [exact] @param {'take'} [ownership]
          */
-        setValue(key, name, type, data, exact = false){
-            const value = host.hive.setValue(key, name, type, data, exact);
+        setValue(key, name, type, data, exact = false, ownership){
+            const value = host.hive.setValue(key, name, type, data, exact, ownership);
             notify(key, REG_NOTIFY_CHANGE_LAST_SET);
             return value;
         },
@@ -388,19 +389,19 @@ export function createRegistryFunctions(host){
 
 
     /**
-     * The narrow form of UTF-16 bytes: the hive holds every string as the
-     * A calls read it, in the ANSI page, so what a W call brings is stored
-     * as WideCharToMultiByte(CP_ACP) narrows it and read back by either.
+     * A value the hive can keep. Narrow UTF-16 as its frames are read, preserving
+     * embedded NULs. Other values need one snapshot before the guest resumes.
      *
-     * @param {Uint8Array} bytes
+     * @param {number} type @param {number} address @param {number} length @param {boolean} wide
      */
-    const narrowed = bytes=>{
-        let text = '';
-        for (let i = 0; i + 1 < bytes.length; i += 2)
+    const valueBytes = (type, address, length, wide)=>{
+        if (length === 0)
         {
-            text += String.fromCharCode(bytes[i] | bytes[i + 1] << 8);
+            return new Uint8Array(0);
         }
-        return encodeAnsi(text);
+        return wide && STRING_TYPES.has(type)
+            ? encodeAnsi(readGuestText(guest.foldBytes, address, length, true))
+            : guest.snapshot(address, length);
     };
 
     /**
@@ -428,7 +429,7 @@ export function createRegistryFunctions(host){
     const writeFileTime = pointer=>{
         if (pointer !== 0)
         {
-            guest.setBytes(pointer, new Uint8Array(8));
+            guest.fill(pointer, 0, 8);
         }
     };
 
@@ -745,12 +746,8 @@ export function createRegistryFunctions(host){
                     sig: 'NTSTATUS NtSetValueKey(HANDLE, PUNICODE_STRING ValueName, '
                         + 'ULONG TitleIndex, ULONG Type, PVOID Data, ULONG DataSize)',
                     handler: onHeld((key, [, name, , type, data, size])=>{
-                        // A copy: the hive keeps the value past the call, as the registry does.
-                        const bytes = (size >>> 0) === 0 ? new Uint8Array(0)
-                            : guest.snapshot(data, size >>> 0);
-                        // The hive keeps a string in the ANSI page, as a W call stores it.
-                        hive.setValue(key, counted(name >>> 0), type >>> 0,
-                            STRING_TYPES.has(type >>> 0) ? narrowed(bytes) : bytes);
+                        const bytes = valueBytes(type >>> 0, data, size >>> 0, true);
+                        hive.setValue(key, counted(name >>> 0), type >>> 0, bytes, false, 'take');
                         return STATUS.SUCCESS;
                     }),
                 },
@@ -1112,7 +1109,7 @@ export function createRegistryFunctions(host){
         const ended = last >= 0 && bytes[last] === 0 && bytes[bytes.length - 1] === 0;
         if (STRING_TYPES.has(type) && !ended && room >= bytes.length + unit)
         {
-            guest.setBytes(data + bytes.length, new Uint8Array(unit));
+            guest.fill(data + bytes.length, 0, unit);
         }
     }
 
@@ -1126,7 +1123,6 @@ export function createRegistryFunctions(host){
      * @property {(pointer: number) => string | null} read
      * @property {(pointer: number, text: string) => void} write  With its terminator.
      * @property {(value: { type: number, data: Uint8Array }) => Uint8Array} answer
-     * @property {(type: number, bytes: Uint8Array) => Uint8Array} store
      * @property {number} unit  Bytes a character takes.
      */
     /** @type {TextForm} */
@@ -1134,7 +1130,6 @@ export function createRegistryFunctions(host){
         read: readText,
         write: writeText,
         answer: value=>value.data,
-        store: (type, bytes)=>bytes,
         unit: 1,
     };
     /** @type {TextForm} */
@@ -1142,7 +1137,6 @@ export function createRegistryFunctions(host){
         read: readWideText,
         write: (pointer, text)=>guest.setBytes(pointer, widened(encodeAnsi(`${text}\0`))),
         answer: value=>(STRING_TYPES.has(value.type) ? widened(value.data) : value.data),
-        store: (type, bytes)=>(STRING_TYPES.has(type) ? narrowed(bytes) : bytes),
         unit: 2,
     };
 
@@ -1401,7 +1395,7 @@ export function createRegistryFunctions(host){
     const copyInto = (from, to)=>{
         for (const value of hive.values(from))
         {
-            hive.setValue(to, value.name, value.type, value.data.slice());
+            hive.setValue(to, value.name, value.type, value.data);
         }
         for (const name of hive.subkeys(from))
         {
@@ -1540,9 +1534,8 @@ export function createRegistryFunctions(host){
                 // The count reaches the end of what is mapped: nothing follows.
             }
         }
-        // A copy: the hive keeps the value past the call, as the registry does.
-        const bytes = counted === 0 ? new Uint8Array(0) : guest.snapshot(data, counted);
-        hive.setValue(key, name ?? '', type >>> 0, text.store(type >>> 0, bytes), true);
+        const bytes = valueBytes(type >>> 0, data, counted, text.unit === 2);
+        hive.setValue(key, name ?? '', type >>> 0, bytes, true, 'take');
         return ERROR_SUCCESS;
     };
 
@@ -1630,7 +1623,8 @@ export function createRegistryFunctions(host){
     const importTree = (key, tree)=>{
         for (const value of tree.values ?? [])
         {
-            hive.setValue(key, value.name, value.type >>> 0, Uint8Array.from(value.data ?? []));
+            hive.setValue(key, value.name, value.type >>> 0, Uint8Array.from(value.data ?? []),
+                false, 'take');
         }
         for (const child of tree.keys ?? [])
         {
@@ -1684,7 +1678,8 @@ export function createRegistryFunctions(host){
         {
             return ERROR_ACCESS_DENIED;
         }
-        if (!replace && files.stat(path)?.exists)
+        const exists = files.stat(path)?.exists;
+        if (!replace && exists)
         {
             return ERROR_ALREADY_EXISTS;
         }
@@ -1693,9 +1688,15 @@ export function createRegistryFunctions(host){
         {
             return ERROR_ACCESS_DENIED;
         }
-        files.write(node, 0, utf8.encode(
-            `${HIVE_MAGIC}${JSON.stringify(exportTree(key))}`));
-        files.close(node);
+        if (!writeAndClose(files, node, utf8.encode(
+            `${HIVE_MAGIC}${JSON.stringify(exportTree(key))}`)))
+        {
+            if (!exists)
+            {
+                files.remove(path);
+            }
+            return ERROR_DISK_FULL;
+        }
         if (!saidFormat)
         {
             saidFormat = true;
@@ -1965,7 +1966,8 @@ export function createRegistryFunctions(host){
                 const target = name === null || name === ''
                     ? key
                     : hive.create(key, name).key;
-                hive.setValue(target, '', REG_SZ, encodeAnsi(`${readText(data) ?? ''}\0`));
+                const bytes = encodeAnsi(`${readText(data) ?? ''}\0`);
+                hive.setValue(target, '', REG_SZ, bytes, false, 'take');
                 return ERROR_SUCCESS;
             }),
         },
@@ -2131,12 +2133,10 @@ export function createRegistryFunctions(host){
                     : guest.u32(result);
                 const answer = wholeAddress(buffer) === 0
                     ? { unicode: false, passed: 0 }
-                    : isTextUnicode(guest.view(buffer, length), asked);
+                    : isTextUnicode(guestFields(guest, buffer, length), asked);
                 if (wholeAddress(result) !== 0)
                 {
-                    const out = new Uint8Array(4);
-                    new DataView(out.buffer).setUint32(0, answer.passed, true);
-                    guest.setBytes(result, out);
+                    guest.set32(result, answer.passed);
                 }
                 return answer.unicode ? 1 : 0;
             },
@@ -2194,17 +2194,12 @@ export function createRegistryFunctions(host){
                 }
                 const size = 8 + 4 * wanted;
                 const sid = host.allocate(size);
-                const bytes = new Uint8Array(size);
-                bytes[0] = 1;
-                bytes[1] = wanted;
-                bytes.set(guest.view(authority, 6), 2);
+                guest.copy(sid + 2, authority, 6);
+                guest.set16(sid, 1 | (wanted << 8));
                 for (let at = 0; at < wanted; at++)
                 {
-                    const value = rest[at] >>> 0;
-                    bytes.set([value & 0xff, value >>> 8 & 0xff,
-                        value >>> 16 & 0xff, value >>> 24 & 0xff], 8 + at * 4);
+                    guest.set32(sid + 8 + at * 4, rest[at]);
                 }
-                guest.setBytes(sid, bytes);
                 guest.set32(out, sid);
                 return 1;
             },
@@ -2322,7 +2317,8 @@ export function createRegistryFunctions(host){
                 }
                 const name = readWideText(subKey);
                 const target = name === null || name === '' ? key : hive.create(key, name).key;
-                hive.setValue(target, '', REG_SZ, encodeAnsi(`${readWideText(data) ?? ''}\0`));
+                const bytes = encodeAnsi(`${readWideText(data) ?? ''}\0`);
+                hive.setValue(target, '', REG_SZ, bytes, false, 'take');
                 return ERROR_SUCCESS;
             }),
         },

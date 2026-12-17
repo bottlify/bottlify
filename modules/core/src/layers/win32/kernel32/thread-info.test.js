@@ -54,7 +54,12 @@ function setup({ processors: count = 4, onChildThread } = {}){
             access: handle=>(handle === LIMITED_HANDLE || handle === CHILD_LIMITED ? 0x800
                 : null),
         },
-        threads: ()=>threads,
+        // The query needs a live peer, never a copy of the list.
+        /** @param {string} mode */
+        threads(mode){
+            assert.equal(mode, 'walk');
+            return threads.values();
+        },
         clock: { virtualTime: ()=>0 },
         block: ()=>{},
     };
@@ -142,6 +147,18 @@ test('ThreadBasicInformation names the thread, its process and its block', ()=>{
     assert.equal(query([0x99, THREAD_INFO.BASIC, 0x1000, 28, 0]), STATUS_INVALID_HANDLE);
     assert.equal(query([CURRENT_THREAD, 2, 0x1000, 4, 0]), STATUS_INVALID_INFO_CLASS,
         'a class not answered is refused, not filled with nothing');
+});
+
+test('a thread query reads its TEB first and leaves a short destination untouched', ()=>{
+    const { natives, view, self } = setup();
+    const query = natives.NtQueryInformationThread.handler;
+    const at = self.tebAddress + TEB.PROCESS_ID;
+    assert.equal(query([CURRENT_THREAD, THREAD_INFO.BASIC, at, 28, 0]), STATUS_SUCCESS);
+    assert.equal(view.getUint32(at + 8, true), 0x2a4);
+    view.setUint32(0x3ffc, 0x12345678, true);
+    assert.equal(query([CURRENT_THREAD, THREAD_INFO.BASIC, 0x3ffc, 28, 0]),
+        STATUS_ACCESS_VIOLATION);
+    assert.equal(view.getUint32(0x3ffc, true), 0x12345678);
 });
 
 test('the small classes: times, last thread, priority boost', ()=>{

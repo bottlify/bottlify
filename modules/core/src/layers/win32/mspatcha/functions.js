@@ -16,9 +16,19 @@
  * and stops it by answering FALSE.
  */
 
-import { APPLY_OPTION, PATCH_ERROR, PATCH_OPTION, SIGNATURE_LENGTH, applyPatch, patchSignature,
-    readPatchHeader } from './pa19.js';
+import { applyOnVolume, pe32OnVolume, pieces } from './volume.js';
+import { PatchRegion } from './region.js';
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+import { APPLY_OPTION, PATCH_ERROR, PATCH_OPTION, PE_FIXES, SIGNATURE_LENGTH, PatchDigest,
+    PatchError, ERROR_INSUFFICIENT_BUFFER, finishPatch, matchPatch, isPe32 } from './pa19.js';
+import { ERROR_DISK_FULL, replaceContents } from '../kernel32/vfs.js';
 import { createMd5 } from '../crypto/digest.js';
+
+/** @param {PatchDigest} digest @param {number} offset @param {Uint8Array} bytes */
+function digestPart(digest, offset, bytes){
+    digest.update(bytes);
+    return digest;
+}
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -26,9 +36,9 @@ const ERROR_PATH_NOT_FOUND = 3;
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_NOT_ENOUGH_MEMORY = 8;
+const ERROR_SHARING_VIOLATION = 32;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_CALL_NOT_IMPLEMENTED = 120;
-const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_CANCELLED = 1223;
 
 const INVALID_HANDLE_VALUE = 0xffffffff;
@@ -105,12 +115,10 @@ export function createMspatchaFunctions(host){
     };
 
     /**
-     * A file's bytes by name, or the error opening it gives.
-     *
      * @param {string} path
-     * @returns {Promise<{ bytes: Uint8Array } | { error: number }>}
+     * @returns {{ node: any, size: number } | { error: number }}
      */
-    const load = async path=>{
+    const open = path=>{
         const entry = files.stat(path);
         if (!entry?.exists || entry.isDirectory)
         {
@@ -121,23 +129,16 @@ export function createMspatchaFunctions(host){
         {
             return { error: ERROR_ACCESS_DENIED };
         }
-        try
-        {
-            return { bytes: await files.read(node, 0, entry.size) };
-        }
-        finally
-        {
-            files.close(node);
-        }
+        return { node, size: entry.size };
     };
 
-    /**
-     * A file's bytes through a kernel32 handle, read from its start and
-     * leaving the handle where it stood.
-     *
-     * @param {OpenFile} file
-     */
-    const loadHandle = async file=>await files.read(file.node, 0, files.stat(file.path)?.size ?? 0);
+    /** @param {OpenFile} file */
+    const fromHandle = file=>({ node: file.node, size: files.stat(file.path)?.size ?? 0 });
+
+    /** @param {number} progress @param {number} context @param {any} thread */
+    const progressOf = (progress, context, thread)=>!progress ? null
+        : async(/** @type {number} */ done, /** @type {number} */ size)=>
+            Boolean(await host.call(progress, [context, done, size], thread));
 
     /** @param {number} handle */
     const fileOf = handle=>(handle >>> 0 === INVALID_HANDLE_VALUE ? null
@@ -158,31 +159,85 @@ export function createMspatchaFunctions(host){
      * Applies or tests a patch with the program's progress callback told the
      * start and the end of the decode.
      *
-     * @param {Uint8Array | null} old @param {Uint8Array} patch @param {number} flags
-     * @param {{ headerOnly: boolean, progress?: number, context?: number, thread?: any }} how
+     * @param {import('./pa19.js').PatchInput | null} old
+     * @param {import('./pa19.js').PatchInput} patch @param {number} flags
+     * @param {{ headerOnly: boolean, progress?: number, context?: number, thread?: any,
+     *     capacity?: number, newSizeAt?: number, output: ByteRange }} how
      * @returns {Promise<import('./pa19.js').PatchResult>}
      */
-    const run = async(old, patch, flags, { headerOnly, progress = 0, context = 0, thread })=>{
-        if (headerOnly || progress === 0)
+    const decode = async(old, patch, flags, how)=>{
+        const { headerOnly, progress = 0, context = 0, thread, capacity, newSizeAt = 0 } = how;
+        const notify = !headerOnly && progress !== 0;
+        const match = matchPatch(old, patch, flags, capacity);
+        const { size, timestamp } = match;
+        if (!('file' in match) || headerOnly)
         {
-            return applyPatch(old, patch, flags, { headerOnly });
+            if (newSizeAt && size !== undefined)
+            {
+                guest.set32(newSizeAt, size);
+            }
+            return 'file' in match ? { code: 0, size, timestamp } : match;
         }
-        const tested = applyPatch(old, patch, flags, { headerOnly: true });
-        if (tested.code !== 0)
+        // The size cell can alias either input. Preserve the selected bytes
+        // before writing it only when the program can run before the decode.
+        if (notify && match.stream instanceof PatchRegion)
         {
-            return tested;
+            const stream = match.stream;
+            const source = match.source;
+            const storage = stream.scratch;
+            const span = stream.length + (source instanceof PatchRegion ? source.length : 0);
+            storage.reserve(span);
+            match.stream = storage.bytes.subarray(0, stream.length);
+            guest.snapshot(stream.address, stream.length, match.stream);
+            if (source instanceof PatchRegion)
+            {
+                match.source = storage.bytes.subarray(stream.length, span);
+                guest.snapshot(source.address, source.length, match.source);
+            }
         }
-        const size = tested.size ?? 0;
-        if (!(await host.call(progress, [context, 0, size], thread)))
+        if (notify)
         {
-            return { code: ERROR_CANCELLED, size, timestamp: tested.timestamp };
+            if (newSizeAt)
+            {
+                guest.set32(newSizeAt, match.size);
+            }
+            if (!(await host.call(progress, [context, 0, match.size], thread)))
+            {
+                return { code: ERROR_CANCELLED, size, timestamp };
+            }
         }
-        const result = applyPatch(old, patch, flags);
-        if (result.code === 0 && !(await host.call(progress, [context, size, size], thread)))
+        const result = finishPatch(match, flags, how.output);
+        if (!notify && newSizeAt)
         {
-            return { code: ERROR_CANCELLED, size, timestamp: result.timestamp };
+            guest.set32(newSizeAt, match.size);
+        }
+        if (notify && result.code === 0)
+        {
+            if (patch instanceof PatchRegion)
+            {
+                patch.scratch.dispose();
+            }
+            if (!(await host.call(progress, [context, match.size, match.size], thread)))
+            {
+                return { code: ERROR_CANCELLED, size, timestamp };
+            }
         }
         return result;
+    };
+
+    /** @type {typeof decode} */
+    const run = async(old, patch, flags, how)=>{
+        try
+        {
+            return await decode(old, patch, flags, how);
+        }
+        catch (e){
+            if (roomDenied(e))
+            {
+                return { code: ERROR_NOT_ENOUGH_MEMORY };
+            }
+            throw e;
+        }
     };
 
     /** @param {string} api @param {import('./pa19.js').PatchResult} result */
@@ -191,6 +246,18 @@ export function createMspatchaFunctions(host){
         {
             host.divergence?.(api, result.reason ?? 'the patch could not be decoded');
         }
+    };
+
+    /** @param {string} a @param {string} b */
+    const sameFile = (a, b)=>{
+        const left = a.replaceAll('/', '\\').toLowerCase();
+        const right = b.replaceAll('/', '\\').toLowerCase();
+        if (left === right)
+        {
+            return true;
+        }
+        const id = files.fileId?.(a);
+        return Boolean(id && left.slice(0, 2) === right.slice(0, 2) && files.fileId(b) === id);
     };
 
     /**
@@ -205,55 +272,88 @@ export function createMspatchaFunctions(host){
     const byName = async(api, readName, args, test)=>{
         const [patchName, oldName, newName, flags, progress, context] = args;
         const thread = host.callerThread();
-        const patch = await load(readName(patchName));
+        const path = readName(patchName);
+        const patch = open(path);
         if ('error' in patch)
         {
             return answer(thread, patch.error);
         }
         let old = null;
-        if (oldName !== 0)
+        let node = null;
+        let target = '';
+        let discard = false;
+        const output = new ByteRange(guest.run);
+        try
         {
-            const loaded = await load(readName(oldName));
-            if ('error' in loaded)
+            const oldPath = oldName !== 0 ? readName(oldName) : null;
+            if (oldPath !== null)
             {
-                return answer(thread, loaded.error);
+                const opened = open(oldPath);
+                if ('error' in opened)
+                {
+                    return answer(thread, opened.error);
+                }
+                old = opened;
             }
-            old = loaded.bytes;
+            const writes = !test && (flags & APPLY_OPTION.TEST_ONLY) === 0;
+            if (writes)
+            {
+                target = readName(newName);
+                if (sameFile(path, target) || (oldPath !== null && sameFile(oldPath, target)))
+                {
+                    return answer(thread, ERROR_SHARING_VIOLATION);
+                }
+                discard = !files.stat(target)?.exists;
+                node = files.open(target, { write: true, create: true });
+                if (!node)
+                {
+                    return answer(thread, files.stat(parentOf(target))?.isDirectory
+                        ? ERROR_ACCESS_DENIED : ERROR_PATH_NOT_FOUND);
+                }
+            }
+            const result = await applyOnVolume(files, patch, old, flags, output, test,
+                progressOf(progress, context, thread));
+            report(api, result);
+            if (node && result.code === 0 && result.bytes)
+            {
+                const stored = replaceContents(files, node, result.bytes,
+                    files.stat(target)?.size ?? 0);
+                if (!stored.complete)
+                {
+                    discard ||= stored.written > 0;
+                    return answer(thread, ERROR_DISK_FULL);
+                }
+                files.close(node);
+                node = null;
+                if (result.timestamp != null)
+                {
+                    files.setModified?.(target, result.timestamp * 1000);
+                }
+            }
+            return answer(thread, result.code);
         }
-        const writes = !test && (flags & APPLY_OPTION.TEST_ONLY) === 0;
-        const target = writes ? readName(newName) : '';
-        const node = writes ? files.open(target, { write: true, create: true, truncate: true })
-            : null;
-        if (writes && !node)
+        finally
         {
-            return answer(thread, files.stat(parentOf(target))?.isDirectory ? ERROR_ACCESS_DENIED
-                : ERROR_PATH_NOT_FOUND);
-        }
-        const result = await run(old, patch.bytes, flags,
-            { headerOnly: test, progress, context, thread });
-        report(api, result);
-        if (node)
-        {
-            if (result.code === 0 && result.bytes)
+            output.dispose();
+            files.close(patch.node);
+            if (old)
             {
-                files.write(node, 0, result.bytes);
+                files.close(old.node);
             }
-            files.close(node);
-            if (result.code !== 0)
+            if (node)
             {
-                files.remove(target);
-            }
-            else if (result.timestamp != null)
-            {
-                files.setModified?.(target, result.timestamp * 1000);
+                files.close(node);
+                if (discard)
+                {
+                    files.remove(target);
+                }
             }
         }
-        return answer(thread, result.code);
     };
 
     /**
-     * The calls by handle: the new file is cut to nothing first, written
-     * from its start, and left positioned at its end.
+     * The calls by handle write the verified result from the start, leaving
+     * the destination positioned at its end. Inputs keep their positions.
      *
      * @param {string} api
      * @param {number[]} args  The patch, old and new handles, the flags, the
@@ -269,32 +369,43 @@ export function createMspatchaFunctions(host){
         {
             return answer(thread, ERROR_INVALID_HANDLE);
         }
-        if (target)
-        {
-            files.truncate(target.node, 0);
-            target.position = 0;
-        }
         const patchFile = fileOf(patchHandle);
         const oldFile = oldHandle >>> 0 === INVALID_HANDLE_VALUE ? null : fileOf(oldHandle);
         if (!patchFile || (oldHandle >>> 0 !== INVALID_HANDLE_VALUE && !oldFile))
         {
             return answer(thread, ERROR_INVALID_HANDLE);
         }
-        const patch = await loadHandle(patchFile);
-        const old = oldFile ? await loadHandle(oldFile) : null;
-        const result = await run(old, patch, flags,
-            { headerOnly: test, progress, context, thread });
-        report(api, result);
-        if (target && result.code === 0 && result.bytes)
+        const patch = fromHandle(patchFile);
+        const old = oldFile ? fromHandle(oldFile) : null;
+        const output = new ByteRange(guest.run);
+        try
         {
-            files.write(target.node, 0, result.bytes);
-            target.position = result.bytes.length;
-            if (result.timestamp != null)
+            const result = await applyOnVolume(files, patch, old, flags, output, test,
+                progressOf(progress, context, thread));
+            report(api, result);
+            if (target && result.code === 0 && result.bytes)
             {
-                files.setModified?.(target.path, result.timestamp * 1000);
+                const stored = replaceContents(files, target.node, result.bytes,
+                    files.stat(target.path)?.size ?? 0);
+                if (stored.written || !result.bytes.length)
+                {
+                    target.position = stored.written;
+                }
+                if (!stored.complete)
+                {
+                    return answer(thread, ERROR_DISK_FULL);
+                }
+                if (result.timestamp != null)
+                {
+                    files.setModified?.(target.path, result.timestamp * 1000);
+                }
             }
+            return answer(thread, result.code);
         }
-        return answer(thread, result.code);
+        finally
+        {
+            output.dispose();
+        }
     };
 
     /**
@@ -319,19 +430,21 @@ export function createMspatchaFunctions(host){
         return { ignore, retain };
     };
 
-    /**
-     * Answers a signature request for bytes in hand.
-     *
-     * @param {string} api @param {Uint8Array} bytes
-     * @param {number[]} args  The flags, option data, ranges, and the buffer and its size.
-     * @param {boolean} wide  The buffer takes UTF-16.
-     * @param {any} thread  Whose call this answers.
-     */
-    const sign = (api, bytes, args, wide, thread)=>{
-        const [flags, , ignoreCount, ignoreArray, retainCount, retainArray, size, buffer] = args;
+    /** @param {number[]} args */
+    const digestFor = args=>{
+        const [flags, , ignoreCount, ignoreArray, retainCount, retainArray] = args;
         const { ignore, retain } = rangesOf(ignoreCount >>> 0, ignoreArray,
             retainCount >>> 0, retainArray);
-        const signature = patchSignature(bytes, flags >>> 0, ignore, retain, createMd5);
+        return new PatchDigest(ignore.concat(retain),
+            (flags & PATCH_OPTION.SIGNATURE_MD5) !== 0 ? createMd5() : undefined);
+    };
+
+    /**
+     * @param {string} api @param {string | null} signature
+     * @param {number[]} args @param {boolean} wide @param {any} thread
+     */
+    const sign = (api, signature, args, wide, thread)=>{
+        const [flags, , , , , , size, buffer] = args;
         if (signature === null)
         {
             host.divergence?.(api, 'the signature of a normalised 32-bit PE image');
@@ -348,6 +461,36 @@ export function createMspatchaFunctions(host){
     };
 
     /**
+     * @param {string} api @param {any} node @param {number} size
+     * @param {number[]} args @param {boolean} wide @param {any} thread
+     */
+    const signFile = async(api, node, size, args, wide, thread)=>{
+        const scratch = new ByteRange(guest.run);
+        try
+        {
+            const file = { node, size };
+            if ((args[0] & PE_FIXES) !== PE_FIXES && await pe32OnVolume(files, file, scratch))
+            {
+                return sign(api, null, args, wide, thread);
+            }
+            const digest = digestFor(args);
+            await pieces(files, file, 0, size, bytes=>digest.update(bytes));
+            return sign(api, digest.finish(), args, wide, thread);
+        }
+        catch (e){
+            if (roomDenied(e) || e instanceof PatchError)
+            {
+                return answer(thread, e instanceof PatchError ? e.code : ERROR_NOT_ENOUGH_MEMORY);
+            }
+            throw e;
+        }
+        finally
+        {
+            scratch.dispose();
+        }
+    };
+
+    /**
      * GetFilePatchSignatureA/W: the same, of a file by name.
      *
      * @param {string} api @param {(address: number) => string} readName
@@ -355,12 +498,19 @@ export function createMspatchaFunctions(host){
      */
     const signByName = async(api, readName, [name, ...rest], wide)=>{
         const thread = host.callerThread();
-        const loaded = await load(readName(name));
-        if ('error' in loaded)
+        const file = open(readName(name));
+        if ('error' in file)
         {
-            return answer(thread, loaded.error);
+            return answer(thread, file.error);
         }
-        return sign(api, loaded.bytes, rest, wide, thread);
+        try
+        {
+            return await signFile(api, file.node, file.size, rest, wide, thread);
+        }
+        finally
+        {
+            files.close(file.node);
+        }
     };
 
     /** @param {number} address */
@@ -386,54 +536,54 @@ export function createMspatchaFunctions(host){
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        // Copies: the progress callback runs guest code while they are read.
-        const patch = guest.snapshot(patchAt, patchSize >>> 0);
-        const old = oldAt === 0 ? null : guest.snapshot(oldAt, oldSize >>> 0);
         const given = newBufferAt === 0 ? 0 : guest.ptr(newBufferAt);
-        // The new size is told, and a buffer too small for it refused, as
-        // soon as the header is read: before the old file is looked for.
-        let header = null;
+        const capacity = given === 0 ? undefined : newBufferSize >>> 0;
+        const storage = new ByteRange(guest.run);
+        const output = new ByteRange(guest.run);
         try
         {
-            header = readPatchHeader(patch);
-        }
-        catch (e){
-            void e;
-        }
-        if (header && newSizeAt !== 0)
-        {
-            guest.set32(newSizeAt, header.newSize);
-        }
-        if (header && given !== 0 && (newBufferSize >>> 0) < header.newSize)
-        {
-            return fail(ERROR_INSUFFICIENT_BUFFER);
-        }
-        const result = await run(old, patch, flags,
-            { headerOnly: test, progress, context, thread });
-        report(api, result);
-        if (result.code !== 0)
-        {
-            return fail(result.code);
-        }
-        if (writes && result.bytes)
-        {
-            let into = given;
-            if (into === 0)
+            const patch = new PatchRegion(guest, patchAt, patchSize >>> 0, storage);
+            const old = oldAt === 0 ? null : new PatchRegion(guest, oldAt, oldSize >>> 0, storage);
+            const result = await run(old, patch, flags, {
+                headerOnly: test, progress, context, thread, capacity, newSizeAt, output,
+            });
+            report(api, result);
+            if (result.code !== 0)
             {
-                into = host.virtualAlloc(Math.max(1, result.bytes.length));
+                return fail(result.code);
+            }
+            if (writes && result.bytes)
+            {
+                let into = given;
                 if (into === 0)
                 {
-                    return fail(ERROR_NOT_ENOUGH_MEMORY);
+                    into = host.virtualAlloc(Math.max(1, result.bytes.length));
+                    if (into === 0)
+                    {
+                        return fail(ERROR_NOT_ENOUGH_MEMORY);
+                    }
+                    guest.setPtr(newBufferAt, into);
                 }
-                guest.setPtr(newBufferAt, into);
+                guest.setBytes(into, result.bytes);
             }
-            guest.setBytes(into, result.bytes);
+            if (newTimeAt !== 0)
+            {
+                writeFileTime(newTimeAt, result.timestamp);
+            }
+            return 1;
         }
-        if (newTimeAt !== 0)
+        catch (e){
+            if (roomDenied(e))
+            {
+                return fail(ERROR_NOT_ENOUGH_MEMORY);
+            }
+            throw e;
+        }
+        finally
         {
-            writeFileTime(newTimeAt, result.timestamp);
+            storage.dispose();
+            output.dispose();
         }
-        return 1;
     };
 
     return {
@@ -525,17 +675,42 @@ export function createMspatchaFunctions(host){
                 {
                     return answer(thread, ERROR_INVALID_HANDLE);
                 }
-                return sign('GetFilePatchSignatureByHandle', await loadHandle(file), rest, false,
-                    thread);
+                return signFile('GetFilePatchSignatureByHandle', file.node,
+                    files.stat(file.path)?.size ?? 0, rest, false, thread);
             },
         },
         GetFilePatchSignatureByBuffer: {
             sig: 'BOOL GetFilePatchSignatureByBuffer(PBYTE, ULONG, ULONG, PVOID, ..., LPSTR)',
             argBytes: 40,
             /** @param {number[]} args */
-            handler: ([address, size, ...rest])=>sign('GetFilePatchSignatureByBuffer',
-                guest.view(address, size >>> 0), rest, false,
-                host.callerThread()),
+            handler: ([address, size, ...rest])=>{
+                const api = 'GetFilePatchSignatureByBuffer';
+                const thread = host.callerThread();
+                const length = size >>> 0;
+                const tables = new ByteRange(guest.run);
+                try
+                {
+                    const input = new PatchRegion(guest, address, length, tables);
+                    if ((rest[0] & PE_FIXES) !== PE_FIXES && isPe32(input))
+                    {
+                        return sign(api, null, rest, false, thread);
+                    }
+                }
+                catch (e){
+                    if (roomDenied(e))
+                    {
+                        return answer(thread, ERROR_NOT_ENOUGH_MEMORY);
+                    }
+                    throw e;
+                }
+                finally
+                {
+                    tables.dispose();
+                }
+                const digest = digestFor(rest);
+                guest.foldBytes(address, length, digestPart, digest);
+                return sign(api, digest.finish(), rest, false, thread);
+            },
         },
         /**
          * What it answers for each outcome is not known here, so it answers

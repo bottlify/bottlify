@@ -30,6 +30,7 @@
  * or cGrow -- rounded up to a multiple of four -- whichever is more, plus one.
  */
 
+import { guestFields } from '../../../system/port.js';
 import { CLSID_IMAGELIST, createImageListObjects } from './imagelist-com.js';
 import { STANDARD_STRIPS } from './strips.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -468,9 +469,9 @@ export function createImageLists(host){
             {
                 return null;
             }
-            const bytes = guest.view(at, count * 4);
-            return Array.from({ length: count }, (_, index)=>bytes[index * 4]
-                | bytes[index * 4 + 1] << 8 | bytes[index * 4 + 2] << 16);
+            const colors = guestFields(guest, at, count * 4);
+            return Array.from({ length: count }, (_, index)=>
+                colors.getUint32(index * 4, true) & 0xffffff);
         }
         finally
         {
@@ -607,17 +608,20 @@ export function createImageLists(host){
         {
             return false;
         }
-        /** @param {Uint8Array} pixels @param {number} start @param {number} end */
-        const anyAlpha = (pixels, start, end)=>{
-            for (let i = start + 3; i < end; i += 4)
+        /** @param {number} address @param {number} size */
+        const anyAlpha = (address, size)=>guest.foldBytes(address, size, (found, offset, part)=>{
+            if (!found)
             {
-                if (pixels[i] !== 0)
+                for (let i = 3 - (offset & 3); i < part.length; i += 4)
                 {
-                    return true;
+                    if (part[i] !== 0)
+                    {
+                        return true;
+                    }
                 }
             }
-            return false;
-        };
+            return found;
+        }, false);
         try
         {
             if (gdi('GetObjectA', bitmap, 24, info) === 0)
@@ -637,8 +641,7 @@ export function createImageLists(host){
                 // A DIB section's bits are in memory: its rows read in place.
                 for (let row = 0; row < rows; row++)
                 {
-                    const line = guest.view(pointer + row * stride + from * 4, width * 4);
-                    if (anyAlpha(line, 0, line.length))
+                    if (anyAlpha(pointer + row * stride + from * 4, width * 4))
                     {
                         return true;
                     }
@@ -656,7 +659,7 @@ export function createImageLists(host){
                 list.cy, source, from, 0, SRCCOPY));
             gdi('GetBitmapBits', copy, size, at);
             gdi('DeleteObject', copy);
-            const found = anyAlpha(guest.view(at, size), 0, size);
+            const found = anyAlpha(at, size);
             host.release?.(at);
             return found;
         }

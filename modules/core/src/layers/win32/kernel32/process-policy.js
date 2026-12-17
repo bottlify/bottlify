@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 /**
  * What a sandboxing browser asks of the process it runs in before it does
  * anything else: job objects to put its children in, mitigation and DEP
@@ -17,9 +18,10 @@
  * accepts, the errors for the ones it refuses.
  */
 
+import { guestFields } from '../../../system/port.js';
 import { blockLayouts } from './teb.js';
 import { SELECTORS } from './seh.js';
-import { floatGroupsOf } from './fpu-context.js';
+import { restoreFloatGroups } from './fpu-context.js';
 import { debugGroupOf, setDebugRegisters } from './debug-registers.js';
 import { PROCESSOR } from './processor.js';
 import { TAKEN } from './named-objects.js';
@@ -104,7 +106,6 @@ const EXTENDED_LIMIT_BYTES = BASIC_LIMIT_BYTES + 48 + 16;
 const KEPT_JOB_CLASSES = new Map([
     [JOB.BASIC_UI_RESTRICTIONS, 4],
     [JOB.END_OF_JOB_TIME, 4],
-    [JOB.ASSOCIATE_COMPLETION_PORT, 8],
     [JOB.GROUP, 2],
     [JOB.CPU_RATE_CONTROL, 8],
 ]);
@@ -319,7 +320,7 @@ export function createProcessPolicyFunctions(host){
      *
      * @typedef {{ kind: 'job', name: string | null, processes: Set<any>, terminated: boolean,
      *     total: number, waitable: any, extended: Uint8Array, kept: Map<number, Uint8Array>,
-     *     port: { object: any, key: number } | null, parent: Job | null }} Job
+     *     port: { object: any, key: number, handle: number } | null, parent: Job | null }} Job
      */
     /** Every job made or reached, a closed one let go when it is next looked through. @type {Set<Job>} */
     const jobs = new Set();
@@ -483,7 +484,8 @@ export function createProcessPolicyFunctions(host){
         }
         /** @type {Job} */
         const job = found ?? { kind: 'job', name, processes: new Set(), terminated: false,
-            total: 0, waitable: kernel.createEvent({ manualReset: true, signalled: false,
+            total: 0, waitable: kernel.createEvent({ runOwned: true,
+                manualReset: true, signalled: false,
                 name: name ?? 'job' }),
             extended: new Uint8Array(EXTENDED_LIMIT_BYTES), kept: new Map(), port: null,
             parent: null };
@@ -565,8 +567,18 @@ export function createProcessPolicyFunctions(host){
     /** @param {any} process @returns {number} its id, this one's as its own */
     const idOf = process=>(process === SELF ? host.processId ?? 0 : process.id ?? 0) >>> 0;
 
-    /** The ids of the processes a job holds that run, this one's as its own. @param {Job} job */
-    const jobProcessIds = job=>[...job.processes].filter(running).map(idOf);
+    /** @param {Job} job */
+    const activeCount = job=>{
+        let count = 0;
+        for (const process of job.processes)
+        {
+            if (running(process))
+            {
+                count++;
+            }
+        }
+        return count;
+    };
 
     /**
      * Posts a job's message to the completion port it was associated with,
@@ -588,12 +600,11 @@ export function createProcessPolicyFunctions(host){
      * no port at all is accepted and changes nothing, as from Windows 8. The
      * port hears at once of each process the job already runs.
      *
-     * @param {Job} job @param {Uint8Array} given  JOBOBJECT_ASSOCIATE_COMPLETION_PORT
+     * @param {Job} job @param {number} from  JOBOBJECT_ASSOCIATE_COMPLETION_PORT
      */
-    const associatePort = (job, given)=>{
-        const view = new DataView(given.slice().buffer);
-        const key = view.getUint32(0, true);
-        const handle = view.getUint32(4, true);
+    const associatePort = (job, from)=>{
+        const key = guest.ptr(from);
+        const handle = guest.ptr(from + guest.pointerSize);
         if (handle === 0)
         {
             return 1;
@@ -603,8 +614,7 @@ export function createProcessPolicyFunctions(host){
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        job.port = { object, key };
-        job.kept.set(JOB.ASSOCIATE_COMPLETION_PORT, given.slice());
+        job.port = { object, key, handle };
         for (const process of [...job.processes].filter(running))
         {
             tell(job, JOB_OBJECT_MSG.NEW_PROCESS, idOf(process));
@@ -854,7 +864,7 @@ export function createProcessPolicyFunctions(host){
     let werFlags = 0;
 
     /** How many handles this process holds. */
-    const handleCount = ()=>kernel.handles.list().length;
+    const handleCount = ()=>kernel.handles.size();
 
     /**
      * NTSTATUS NtContinue(PCONTEXT ContextRecord, BOOLEAN TestAlert)
@@ -891,14 +901,12 @@ export function createProcessPolicyFunctions(host){
             // The floating-point groups go back with the rest, as Windows
             // continues from the whole record.
             // On the calling thread, whose call this is: its own registers now.
-            const bytes = guest.view(at, CONTEXT_BYTES);
-            const debug = debugGroupOf(bytes, flags);
+            const debug = debugGroupOf(guestFields(guest, at, CONTEXT_BYTES), flags);
             if (debug !== null)
             {
                 setDebugRegisters(host.currentThread(), debug, host.divergence, 'NtContinue');
             }
-            const groups = floatGroupsOf(bytes, flags);
-            if (groups !== null && host.float?.restore(null, groups) !== true)
+            if (!restoreFloatGroups(guest, at, flags, host.float, null))
             {
                 host.divergence?.('NtContinue',
                     'the floating-point registers of a context are not put back');
@@ -1056,6 +1064,11 @@ export function createProcessPolicyFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
+                if ((type >>> 0) === JOB.ASSOCIATE_COMPLETION_PORT)
+                {
+                    return (length >>> 0) === 2 * guest.pointerSize
+                        ? associatePort(job, wholeAddress(from)) : fail(ERROR_BAD_LENGTH);
+                }
                 const record = jobClass(job, type >>> 0);
                 if (!record)
                 {
@@ -1065,11 +1078,7 @@ export function createProcessPolicyFunctions(host){
                 {
                     return fail(ERROR_BAD_LENGTH);
                 }
-                if ((type >>> 0) === JOB.ASSOCIATE_COMPLETION_PORT)
-                {
-                    return associatePort(job, guest.view(wholeAddress(from), record.length));
-                }
-                record.set(guest.view(wholeAddress(from), record.length));
+                guest.snapshot(wholeAddress(from), record.length, record);
                 return 1;
             },
         },
@@ -1090,18 +1099,35 @@ export function createProcessPolicyFunctions(host){
                     return fail(ERROR_INVALID_HANDLE);
                 }
                 const room = length >>> 0;
-                /** @type {Uint8Array} */
-                let answer;
+                const out = wholeAddress(to);
+                let lengthOut;
                 let more = false;
                 switch (type >>> 0)
                 {
+                    case JOB.ASSOCIATE_COMPLETION_PORT: {
+                        lengthOut = 2 * guest.pointerSize;
+                        if (room < lengthOut)
+                        {
+                            return fail(ERROR_BAD_LENGTH);
+                        }
+                        guest.assertRange?.(out, lengthOut, 'write');
+                        guest.setPtr(out, job.port?.key ?? 0);
+                        guest.setPtr(out + guest.pointerSize, job.port?.handle ?? 0);
+                        break;
+                    }
                     case JOB.BASIC_ACCOUNTING:
                     case JOB.BASIC_AND_IO_ACCOUNTING: {
-                        answer = new Uint8Array(type === JOB.BASIC_ACCOUNTING ? 48 : 96);
-                        const view = new DataView(answer.buffer);
-                        // TotalProcesses, then ActiveProcesses.
-                        view.setUint32(36, job.total, true);
-                        view.setUint32(40, [...job.processes].filter(running).length, true);
+                        lengthOut = type === JOB.BASIC_ACCOUNTING ? 48 : 96;
+                        if (room < lengthOut)
+                        {
+                            return fail(ERROR_BAD_LENGTH);
+                        }
+                        writeRecords(guest, out, lengthOut, bytes=>{
+                            bytes.fill(0);
+                            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+                            view.setUint32(36, job.total, true);
+                            view.setUint32(40, activeCount(job), true);
+                        }, lengthOut);
                         break;
                     }
                     case JOB.BASIC_PROCESS_ID_LIST: {
@@ -1109,15 +1135,27 @@ export function createProcessPolicyFunctions(host){
                         {
                             return fail(ERROR_BAD_LENGTH);
                         }
-                        const ids = jobProcessIds(job);
-                        const fits = Math.min(ids.length, Math.floor((room - 8) / 4));
-                        answer = new Uint8Array(8 + fits * 4);
-                        const view = new DataView(answer.buffer);
-                        view.setUint32(0, ids.length, true);
-                        view.setUint32(4, fits, true);
-                        ids.slice(0, fits).forEach((id, index)=>
-                            view.setUint32(8 + index * 4, id, true));
-                        more = fits < ids.length;
+                        const total = activeCount(job);
+                        const width = guest.pointerSize;
+                        const fits = Math.min(total, Math.floor((room - 8) / width));
+                        lengthOut = 8 + fits * width;
+                        guest.assertRange?.(out, lengthOut, 'write');
+                        guest.set32(out, total);
+                        guest.set32(out + 4, fits);
+                        let at = 8;
+                        for (const process of job.processes)
+                        {
+                            if (at === lengthOut)
+                            {
+                                break;
+                            }
+                            if (running(process))
+                            {
+                                guest.setPtr(out + at, idOf(process));
+                                at += width;
+                            }
+                        }
+                        more = fits < total;
                         break;
                     }
                     default: {
@@ -1126,17 +1164,17 @@ export function createProcessPolicyFunctions(host){
                         {
                             return fail(ERROR_INVALID_PARAMETER);
                         }
-                        answer = record;
+                        lengthOut = record.length;
+                        if (room < lengthOut)
+                        {
+                            return fail(ERROR_BAD_LENGTH);
+                        }
+                        guest.setBytes(out, record);
                     }
                 }
-                if (room < answer.length)
-                {
-                    return fail(ERROR_BAD_LENGTH);
-                }
-                guest.setBytes(wholeAddress(to), answer);
                 if (wholeAddress(returned) !== 0)
                 {
-                    guest.set32(wholeAddress(returned), answer.length);
+                    guest.set32(wholeAddress(returned), lengthOut);
                 }
                 return more ? fail(ERROR_MORE_DATA) : 1;
             },
@@ -1528,7 +1566,7 @@ export function createProcessPolicyFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const event = kernel.createEvent({ manualReset: true,
+                const event = kernel.createEvent({ handleOwned: true, manualReset: true,
                     signalled: kind === HIGH_MEMORY,
                     name: kind === HIGH_MEMORY ? 'high memory' : 'low memory' });
                 return kernel.handles.open('event', event);

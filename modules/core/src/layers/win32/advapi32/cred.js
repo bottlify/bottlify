@@ -4,8 +4,9 @@
  * See LICENSE for details
  */
 
+import { guestFields } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
-import { utf16, utf16z } from '../common/utf16.js';
+import { utf16z } from '../common/utf16.js';
 
 /**
  * The credential manager: what a program saves a user name and a password
@@ -49,13 +50,19 @@ const CERT_HASH_LENGTH = 20;
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789#-';
 
-/** @param {Uint8Array} bytes @returns {string} six bits to a character, lowest first */
+/**
+ * @param {number | import('../../../system/port.js').GuestFields} bytes
+ *     The four-byte count or the payload, each encoded independently.
+ * @returns {string} six bits to a character, lowest first
+ */
 const encode = bytes=>{
     let text = '';
     let bits = 0;
     let held = 0;
-    for (const byte of bytes)
+    const length = typeof bytes === 'number' ? 4 : bytes.byteLength;
+    for (let i = 0; i < length; i++)
     {
+        const byte = typeof bytes === 'number' ? (bytes >>> (8 * i)) & 0xff : bytes.getUint8(i);
         held |= byte << bits;
         bits += 8;
         while (bits >= 6)
@@ -488,19 +495,17 @@ export function createCredFunctions(host){
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
-                    body = encode(guest.view(credential + 4, CERT_HASH_LENGTH));
+                    body = encode(guestFields(guest, credential + 4, CERT_HASH_LENGTH));
                 }
                 else if ((kind >>> 0) === UsernameTargetCredential)
                 {
-                    const user = guest.optionalText(guest.u32(credential), true, 0x8000 * 2);
-                    if (!user)
+                    const user = guest.u32(credential);
+                    const length = user ? guest.stringByteLength(user, true, 0x8000 * 2) : 0;
+                    if (!length)
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
-                    const name = utf16(user);
-                    const size = new Uint8Array(4);
-                    new DataView(size.buffer).setUint32(0, name.length, true);
-                    body = encode(size) + encode(name);
+                    body = encode(length) + encode(guestFields(guest, user, length));
                 }
                 else
                 {

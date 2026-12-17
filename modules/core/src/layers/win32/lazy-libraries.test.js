@@ -24,6 +24,24 @@ test('a library is made when first read, once, and its names are known before', 
     assert.equal(lazy.made('B.dll'), false);
 });
 
+test('a failed factory can retry and a made library can still be replaced', ()=>{
+    const lazy = createLazyLibraries();
+    let attempts = 0;
+    lazy.define('A.dll', ()=>{
+        if (++attempts === 1)
+        {
+            throw new Error('not ready');
+        }
+        return { version: 1 };
+    });
+    assert.throws(()=>lazy.table['A.dll'], /not ready/);
+    assert.equal(lazy.table['A.dll'].version, 1);
+    lazy.define('A.dll', ()=>({ version: 2 }));
+    assert.equal(lazy.table['A.dll'].version, 2);
+    lazy.table['A.dll'] = { version: 3 };
+    assert.equal(lazy.table['A.dll'].version, 3);
+});
+
 test('patches apply in order when the library is made, or at once when it was', ()=>{
     const lazy = createLazyLibraries();
     lazy.define('A.dll', ()=>({ shared: 1 }));

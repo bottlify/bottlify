@@ -598,6 +598,36 @@ test('every write hands the volume the guest\'s bytes where they lie, a frame at
         'XYZ', 'ReadFileScatter: the bytes the gather wrote');
 });
 
+test('a write parked between guest frames resumes at the next borrowed range', async()=>{
+    const { memory, files, fns, open } = setup({}, 0x4000);
+    files.put('C:\\GAME\\SAVE.DAT', '');
+    const handle = open('C:\\GAME\\SAVE.DAT', OPEN_EXISTING);
+    memory.guest.view = ()=>assert.fail('requested a contiguous write');
+    memory.guest.foldBytes = (address, length, take, seed)=>{
+        for (let offset = 0; offset < length;)
+        {
+            const start = address + offset;
+            const size = Math.min(length - offset, 0x1000 - start % 0x1000);
+            seed = take(seed, offset, memory.bytes.subarray(start, start + size));
+            offset += size;
+        }
+        return seed;
+    };
+    /** @type {number[][]} */
+    const parts = [];
+    /** @type {any} */ (files).writeOrFetch = (/** @type {any} */ _node,
+        /** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
+    {
+        parts.push([at, bytes.byteOffset, bytes.length]);
+        return parts.length === 2 ? Promise.resolve(bytes.length) : bytes.length;
+    };
+    const pending = fns.WriteFile.handler([handle, 0xffe, 0x1005, OUT_COUNT, 0]);
+    assert.deepEqual(parts, [[0, 0xffe, 2], [2, 0x1000, 0x1000]]);
+    assert.equal(await pending, 1);
+    assert.deepEqual(parts[2], [0x1002, 0x2000, 3]);
+    assert.equal(memory.dword(OUT_COUNT), 0x1005);
+});
+
 test('a write whose file is still being fetched parks, then reports its count', async()=>{
     // A bundled file is copied up on its first write; when its blocks are not
     // here the volume answers with a promise, and the guest is parked on it
@@ -898,9 +928,12 @@ test('deleting reports which half of the path was not there', ()=>{
 });
 
 test('a move never replaces what is already at the destination', ()=>{
-    const { error, files, fns, at } = setup();
+    const { error, files, fns, at, handles } = setup();
+    handles.list = ()=>assert.fail('snapshot of the handle table for a move');
     files.put('C:\\GAME\\A.DAT', 'a');
     files.put('C:\\GAME\\B.DAT', 'b');
+    const opened = { path: 'C:\\GAME\\A.DAT' };
+    handles.open('file', opened);
 
     assert.equal(fns.MoveFileA.handler(
         [at(NAME, 'C:\\GAME\\A.DAT'), at(NAME2, 'C:\\GAME\\B.DAT')]), 0);
@@ -910,6 +943,7 @@ test('a move never replaces what is already at the destination', ()=>{
     assert.equal(fns.MoveFileA.handler(
         [at(NAME, 'C:\\GAME\\A.DAT'), at(NAME2, 'C:\\GAME\\C.DAT')]), 1);
     assert.equal(files.text('C:\\GAME\\C.DAT'), 'a');
+    assert.equal(opened.path, 'C:\\GAME\\C.DAT');
     assert.equal(files.nodes.has('C:\\GAME\\A.DAT'), false);
 });
 
@@ -3401,6 +3435,7 @@ test('the serial calls refuse a file as its file system does, anything else as n
         said.push(api) });
     const file = open('C:\\GAME\\COM1.txt', CREATE_ALWAYS);
     const event = handles.open('event', { kind: 'event' });
+    const pipe = handles.open('pipe', {});
     const ERROR_INVALID_FUNCTION = 1;
     const calls = {
         GetCommState: 8, SetCommState: 8, SetupComm: 12, PurgeComm: 8, WaitCommEvent: 12,
@@ -3413,6 +3448,8 @@ test('the serial calls refuse a file as its file system does, anything else as n
         assert.equal(argBytesOf(call), argBytes, `${name} pops its arguments`);
         assert.equal(call.handler([file, 0x200, 0x200]), 0, `${name} on a file`);
         assert.equal(error.code, ERROR_INVALID_FUNCTION, `${name}: the file system's no`);
+        assert.equal(call.handler([pipe, 0x200, 0x200]), 0);
+        assert.equal(error.code, ERROR_INVALID_FUNCTION, `${name}: a pipe is a file object`);
         assert.equal(call.handler([event, 0x200, 0x200]), 0);
         assert.equal(error.code, ERROR_INVALID_HANDLE, `${name}: an event is no device`);
         assert.equal(call.handler([0x7770, 0x200, 0x200]), 0);
@@ -3496,6 +3533,25 @@ test('a program this build runs in the system folder stands there as a file too'
         'a file there wins');
 });
 
+test('stat and an exact search use the library size without materialising its image', ()=>{
+    const real = /** @type {any} */ ({ stat: ()=>null, list: ()=>[], open: ()=>null });
+    let reads = 0;
+    const volume = withSystemLibraries(real, ()=>['KERNEL32.dll'], {
+        sizeOf: ()=>123,
+        imageOf: ()=>{
+            reads++;
+            return new Uint8Array(123);
+        },
+    });
+    const system = 'C:\\WINDOWS\\system32';
+    const path = system + '\\kernel32.dll';
+    assert.equal(volume.stat(path).size, 123);
+    assert.equal(volume.list(system, 'kernel32.dll')[0].size, 123);
+    assert.equal(reads, 0);
+    assert.ok(volume.open(path, { read: true }));
+    assert.equal(reads, 1);
+});
+
 test('a library standing in the system folder is held by its mapping past its handle', ()=>{
     // Wine's kernel32:virtual maps system32\\kernel32.dll as an image: the
     // section asks the file's size and holds it, the file handle is closed,
@@ -3518,15 +3574,20 @@ test('a library standing in the system folder is held by its mapping past its ha
     const volume = withSystemLibraries(real, ()=>['KERNEL32.dll'],
         { imageOf: ()=>image });
     const node = volume.open('C:\\WINDOWS\\system32\\kernel32.dll', { read: true });
-    assert.deepEqual([...volume.standInImage?.(node) ?? []], [...image], 'its bytes, its size');
-    assert.equal(volume.standInImage?.({}), null, 'a node of the volume is not one');
+    assert.equal(volume.standInSize?.(node), image.length);
+    assert.equal(volume.standInSize?.({}), null, 'a node of the volume is not one');
+    const target = new Uint8Array(image.length);
+    assert.equal(volume.readInto(node, 0, image.length,
+        (/** @type {Uint8Array} */ bytes, /** @type {number} */ at)=>target.set(bytes, at)),
+    image.length);
+    assert.deepEqual(target, image);
     assert.equal(volume.section?.(node, 'image'), null, 'the mapping holds the stand-in itself');
     volume.retain?.(node);
     volume.close(node);
     assert.deepEqual([...volume.read(node, 0, 2)], [0x4d, 0x5a],
         'the file handle closed, the mapping still reads it');
     volume.close(node);
-    assert.equal(volume.standInImage?.(node), null, 'gone with the last hold');
+    assert.equal(volume.standInSize?.(node), null, 'gone with the last hold');
     assert.deepEqual(realCalls, [], 'none of it reached the volume');
 });
 
@@ -4115,6 +4176,14 @@ test('NtQueryDirectoryFile lists a folder a call at a time, from where it left o
         0x100, 1, 0, 0, 1]), 0);
     const next = memory.dword(BUFFER);
     assert.ok(next > 0 && next % 8 === 0, `the next record at ${next}`);
+    memory.bytes.fill(0xcc, BUFFER, BUFFER + 32);
+    assert.equal(natives.NtQueryDirectoryFile.handler([handle, 0, 0, 0, NT_STATUS, BUFFER,
+        13, 12, 0, 0, 1]), 0x80000005, 'the first name is cut to the room');
+    assert.equal(memory.dword(NT_STATUS + 4), 13);
+    assert.equal(memory.bytes[BUFFER + 13], 0xcc);
+    assert.equal(natives.NtQueryDirectoryFile.handler([handle, 0, 0, 0, NT_STATUS, BUFFER,
+        0x100, 12, 1, 0, 0]), 0);
+    assert.equal(memory.dword(BUFFER + 8), 4, 'continues with ..');
 });
 
 test('a reparse point listed through its own handle holds "." and ".." alone', ()=>{
@@ -4439,3 +4508,179 @@ test('ReadFile whose volume fails at once - a volume across a link that could no
     // Past the program's memory: what writing there throws is the program's fault.
     assert.throws(()=>fns.ReadFile.handler([file, memory.bytes.length - 2, 4, OUT_COUNT, 0]));
 });
+
+test('paged stand-ins borrow only from a live file or mapping, including after handle close', ()=>{
+    const real = /** @type {any} */ ({ stat: ()=>null, open: ()=>null });
+    const data = Uint8Array.of(7, 9);
+    let returned = 0;
+    const file = {
+        dispose: ()=>returned++,
+        length: data.length,
+        slice: ()=>assert.fail('stand-in size and readInto must not assemble the file'),
+        /** @param {number} offset @param {number} count
+         * @param {(bytes: Uint8Array, at: number) => void} put */
+        readInto(offset, count, put){
+            put(data.subarray(offset, offset + count), 0);
+            return count;
+        },
+    };
+    /** @type {boolean[]} */
+    const reused = [];
+    const volume = withSystemLibraries(real, ()=>['test.dll'], {
+        imageOf: (name, previous)=>{
+            reused.push(previous === file);
+            return file;
+        },
+    });
+    const open = ()=>volume.open('C:\\WINDOWS\\system32\\test.dll', { read: true });
+    const first = open();
+    volume.retain(first);
+    volume.close(first);
+    assert.equal(returned, 0, 'mapping still holds the first image');
+    const second = open();
+    assert.equal(volume.standInSize(second), 2);
+    assert.equal(volume.readInto(second, 1, 1,
+        (/** @type {Uint8Array} */ page)=>assert.equal(page[0], 9)), 1);
+    volume.close(second);
+    assert.equal(returned, 1);
+    volume.close(first);
+    assert.equal(returned, 2);
+    volume.close(open());
+    assert.equal(returned, 3);
+    assert.deepEqual(reused, [false, true, false]);
+});
+
+test('GetBinaryType follows a distant header in a fragmented file without reading its body',
+    async()=>{
+        const { memory, files, fns, error } = setup();
+        const path = 'C:\\GAME\\big.exe';
+        const at = 0x200001;
+        const dos = new Uint8Array(64);
+        dos.set([0x4d, 0x5a]);
+        new DataView(dos.buffer).setUint32(0x3c, at, true);
+        const pe = new Uint8Array(26);
+        pe.set([0x50, 0x45]);
+        pe.set([0x22, 0, 0x0b, 2], 22);
+        files.put(path, 'MZ');
+        const stat = files.stat;
+        files.stat = name=>name === path ? { exists: true, isDirectory: false,
+            size: 512 * 1024 * 1024 } : stat(name);
+        files.read = ()=>assert.fail('no assembled file prefix');
+        let total = 0;
+        files.readInto = async(node, offset, length, put)=>{
+            assert.ok(files.isOpen(node.path));
+            assert.ok(offset === 0 || offset === at);
+            const bytes = offset ? pe : dos;
+            assert.equal(length, bytes.length);
+            total += length;
+            // A cache miss can replay a prefix before the rest arrives.
+            put(Uint8Array.of(255, 255), 0);
+            await Promise.resolve();
+            for (let i = 0; i < bytes.length; i++)
+            {
+                put(bytes.subarray(i, i + 1), i);
+            }
+            return length;
+        };
+        putWide(memory, NAME, path);
+        assert.equal(await fns.GetBinaryTypeW.handler([NAME, OUT_COUNT]), 1);
+        assert.equal(memory.dword(OUT_COUNT), 6);
+        assert.equal(total, 90);
+        assert.ok(!files.isOpen(path));
+        pe[23] = 0x20;
+        assert.equal(await fns.GetBinaryTypeW.handler([NAME, OUT_COUNT]), 0);
+        assert.equal(error.code, 193);
+        assert.ok(!files.isOpen(path));
+        pe.set([0x4e, 0x45]);
+        assert.equal(await fns.GetBinaryTypeW.handler([NAME, OUT_COUNT]), 1);
+        assert.equal(memory.dword(OUT_COUNT), 2);
+    });
+
+test('GetBinaryType keeps a short DOS image and closes the file on a failed second read',
+    async()=>{
+        const { memory, files, fns } = setup();
+        const path = 'C:\\GAME\\short.exe';
+        memory.putString(NAME, path);
+        files.put(path, 'MZ');
+        assert.equal(await fns.GetBinaryTypeA.handler([NAME, OUT_COUNT]), 1);
+        assert.equal(memory.dword(OUT_COUNT), 1);
+        files.put(path, 'MZ' + '\0'.repeat(58) + '\x40\0\0\0NE');
+        assert.equal(await fns.GetBinaryTypeA.handler([NAME, OUT_COUNT]), 1);
+        assert.equal(memory.dword(OUT_COUNT), 2);
+        const read = files.readInto.bind(files);
+        files.readInto = async(node, offset, length, put)=>{
+            if (offset)
+            {
+                throw new Error('test read failure');
+            }
+            return read(node, offset, length, put);
+        };
+        await assert.rejects(fns.GetBinaryTypeA.handler([NAME, OUT_COUNT]), /test read failure/);
+        assert.ok(!files.isOpen(path));
+    });
+
+test('GetBinaryType uses the full address of its result above four GiB', async()=>{
+    const base = 2 ** 32;
+    const guest = guestOver(new Uint8Array(0x1000), 8, [], 0, base);
+    const { files, fns } = setup({ guest, pointerSize: 8 });
+    const path = 'C:\\GAME\\dos.exe';
+    files.put(path, 'MZ');
+    guest.setBytes(base + NAME, new TextEncoder().encode(path + '\0'));
+    guest.set32(base + OUT_COUNT, 0xcccccccc);
+    assert.equal(await fns.GetBinaryTypeA.handler([base + NAME, base + OUT_COUNT]), 1);
+    assert.equal(guest.u32(base + OUT_COUNT), 1);
+});
+
+test('GetBinaryType borrows both system library headers in one turn without opening an image',
+    async()=>{
+        const real = fakeFiles();
+        const path = 'C:\\WINDOWS\\system32\\test.dll';
+        const at = 0x200ffd;
+        const dos = new Uint8Array(64);
+        dos.set([0x4d, 0x5a]);
+        new DataView(dos.buffer).setUint32(0x3c, at, true);
+        const pe = new Uint8Array(26);
+        pe.set([0x50, 0x45]);
+        pe.set([0, 0x20, 0x0b, 2], 22);
+        let reads = 0;
+        let opens = 0;
+        const libraries = ()=>['test.dll'];
+        const files = withSystemLibraries(real, libraries, {
+            sizeOf: ()=>16 << 20,
+            imageOf: ()=>{
+                opens++;
+                return dos;
+            },
+            borrow: name=>{
+                assert.equal(name, 'test.dll');
+                return (offset, length, put)=>{
+                    reads++;
+                    const source = offset === 0 ? dos : pe;
+                    assert.equal(length, source.length);
+                    assert.ok(offset === 0 || offset === at);
+                    put(source.subarray(0, 3), 0);
+                    put(source.subarray(3), 3);
+                    return length;
+                };
+            },
+        });
+        const { memory, fns, error } = setup({ files, systemLibraries: libraries });
+        memory.putString(NAME, path);
+        const answer = fns.GetBinaryTypeA.handler([NAME, OUT_COUNT]);
+        assert.equal(reads, 2);
+        pe[23] = 0;
+        assert.equal(await answer, 0);
+        assert.equal(error.code, 193);
+        putWide(memory, NAME, path);
+        assert.equal(await fns.GetBinaryTypeW.handler([NAME, OUT_COUNT]), 1);
+        assert.equal(memory.dword(OUT_COUNT), 6);
+        assert.equal(opens, 0);
+        const node = files.open(path, { read: true });
+        assert.ok(node);
+        files.close(node);
+        assert.equal(opens, 1);
+        real.put(path, 'MZ');
+        assert.equal(await fns.GetBinaryTypeW.handler([NAME, OUT_COUNT]), 1);
+        assert.equal(memory.dword(OUT_COUNT), 1);
+        assert.equal(reads, 4);
+    });

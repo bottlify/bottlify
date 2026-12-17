@@ -13,6 +13,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { encodeBmp, encodePng as savePng, encoders } from './codecs.js';
 import { gdiplusMachine } from './machine.fixture.js';
 import { encodePng } from '../user32/png.fixture.js';
 
@@ -34,6 +35,173 @@ const out = m=>{
     m.guest.set32(at + 4, 0xffffffff);
     return at;
 };
+
+test('icon import uses alpha or mask and frees both temporary handles on partial failure', ()=>{
+    /** @type {number[]} */
+    const deleted = [];
+    /** @type {number[]} */
+    const freed = [];
+    let alpha = 32;
+    let bits = 0;
+    let fail = false;
+    const m = wide({
+        free: (/** @type {number} */ at)=>freed.push(at),
+        user32: (/** @type {string} */ name, /** @type {number[]} */ [, at])=>{
+            assert.equal(name, 'GetIconInfo');
+            m.guest.setIptr(at + 16, HIGH + 1);
+            m.guest.setIptr(at + 24, HIGH + 2);
+            return 1;
+        },
+        gdi32: (/** @type {string} */ name, /** @type {number[]} */ args)=>{
+            if (name === 'GetObjectW')
+            {
+                assert.equal(args[1], 32);
+                m.guest.set32s(args[2] + 4, [2, 1]);
+                m.guest.set16(args[2] + 18, args[0] === HIGH + 1 ? 1 : 32);
+            }
+            if (name === 'GetDIBits')
+            {
+                if (args[1] === HIGH + 1)
+                {
+                    m.guest.set32s(args[5] + 40, [0, 0xffffff]);
+                    m.guest.set8(args[4], 0x80);
+                }
+                else
+                {
+                    bits = args[4];
+                    m.guest.setBytes(bits, Uint8Array.of(1, 2, 3, alpha, 4, 5, 6, 0));
+                    if (fail)
+                    {
+                        return 0;
+                    }
+                }
+            }
+            if (name === 'DeleteObject')
+            {
+                deleted.push(args[0]);
+            }
+            return 1;
+        },
+    });
+    for (alpha of [32, 0])
+    {
+        const bitmap = m.make('GdipCreateBitmapFromHICON', [0x77]);
+        const data = m.slot(48);
+        assert.equal(m.call('GdipBitmapLockBits', [bitmap, 0, 1, ARGB32, data]), Ok);
+        assert.equal(m.guest.ptr(data + 16), bits);
+        assert.deepEqual([...m.guest.snapshot(bits, 8)],
+            [1, 2, 3, alpha, 4, 5, 6, alpha ? 0 : 255]);
+        assert.equal(m.call('GdipBitmapUnlockBits', [bitmap, data]), Ok);
+        assert.ok(!freed.includes(bits));
+        assert.equal(m.call('GdipDisposeImage', [bitmap]), Ok);
+        assert.equal(freed.filter(at=>at === bits).length, 1);
+    }
+    fail = true;
+    assert.equal(m.call('GdipCreateBitmapFromHICON', [0x77, out(m)]), 2);
+    assert.ok(freed.includes(bits));
+    assert.deepEqual(deleted, [HIGH + 1, HIGH + 2, HIGH + 1, HIGH + 2, HIGH + 1, HIGH + 2]);
+});
+
+test('a monochrome icon takes its mask from the upper half and colour from the lower', ()=>{
+    const m = wide({
+        user32: (/** @type {string} */ name, /** @type {number[]} */ [, at])=>{
+            assert.equal(name, 'GetIconInfo');
+            m.guest.setIptr(at + 16, HIGH + 1);
+            return 1;
+        },
+        gdi32: (/** @type {string} */ name, /** @type {number[]} */ args)=>{
+            if (name === 'GetObjectW')
+            {
+                m.guest.set32s(args[2] + 4, [2, 2]);
+                m.guest.set16(args[2] + 18, 1);
+            }
+            if (name === 'GetDIBits')
+            {
+                m.guest.set32s(args[5] + 40, [0, 0xffffff]);
+                m.guest.set32s(args[4], [0x80, 0x40]);
+            }
+            return 1;
+        },
+    });
+    const bitmap = m.make('GdipCreateBitmapFromHICON', [0x77]);
+    const data = m.slot(48);
+    assert.equal(m.call('GdipBitmapLockBits', [bitmap, 0, 1, ARGB32, data]), Ok);
+    const bits = m.guest.ptr(data + 16);
+    assert.equal(m.guest.u32(bits), 0);
+    assert.equal(m.guest.u32(bits + 4), 0xffffffff);
+    assert.equal(m.call('GdipBitmapUnlockBits', [bitmap, data]), Ok);
+    assert.equal(m.call('GdipDisposeImage', [bitmap]), Ok);
+});
+
+test('icon export writes wide handles and releases both bitmaps on failure', ()=>{
+    /** @type {number[]} */
+    const deleted = [];
+    let fail = false;
+    const m = wide({
+        gdi32: (/** @type {string} */ name, /** @type {number[]} */ args)=>{
+            if (name === 'CreateDIBSection')
+            {
+                m.guest.setPtr(args[3], bits);
+                return HIGH + 0x11;
+            }
+            if (name === 'DeleteObject')
+            {
+                deleted.push(args[0]);
+            }
+            return name === 'CreateBitmap' ? HIGH + 0x22 : 1;
+        },
+        user32: (/** @type {string} */ name, /** @type {number[]} */ [at])=>{
+            assert.equal(name, 'CreateIconIndirect');
+            assert.equal(m.guest.iptr(at + 16), HIGH + 0x22);
+            assert.equal(m.guest.iptr(at + 24), HIGH + 0x11);
+            assert.equal(m.guest.u32(bits), 0x80203040);
+            if (fail)
+            {
+                throw new Error('icon refused');
+            }
+            return HIGH + 0x33;
+        },
+    });
+    const bits = m.slot(4);
+    const bitmap = m.make('GdipCreateBitmapFromScan0', [1, 1, 0, ARGB32, 0]);
+    m.call('GdipBitmapSetPixel', [bitmap, 0, 0, 0x80203040]);
+    const icon = out(m);
+    assert.equal(m.call('GdipCreateHICONFromBitmap', [bitmap, icon]), Ok);
+    assert.equal(m.guest.iptr(icon), HIGH + 0x33);
+    fail = true;
+    assert.throws(()=>m.call('GdipCreateHICONFromBitmap', [bitmap, icon]), /icon refused/);
+    assert.deepEqual(deleted, [HIGH + 0x11, HIGH + 0x22, HIGH + 0x11, HIGH + 0x22]);
+});
+
+test('GDI+ writes a top-down DIB over multiple bands from negative-stride rows', ()=>{
+    const width = 257;
+    const height = 65;
+    const stride = width * 4;
+    const size = stride * height;
+    const m = wide({
+        gdi32: (/** @type {string} */ name, /** @type {number[]} */ args)=>{
+            assert.equal(name, 'CreateDIBSection');
+            m.guest.setPtr(args[3], bits);
+            return 0x77;
+        },
+    });
+    const pixels = m.slot(size);
+    const bits = m.slot(size + 4);
+    m.guest.set32(bits + size, 0x12345678);
+    for (let y = 0; y < height; y++)
+    {
+        m.guest.set32(pixels + y * stride, 0xff000000 + y);
+    }
+    const bitmap = m.make('GdipCreateBitmapFromScan0',
+        [width, height, -stride, ARGB32, pixels + size - stride]);
+    assert.equal(m.call('GdipCreateHBITMAPFromBitmap', [bitmap, out(m), 0x112233]), Ok);
+    for (let y = 0; y < height; y++)
+    {
+        assert.equal(m.guest.u32(bits + y * stride), 0xff000000 + height - 1 - y);
+        assert.equal(m.guest.u32(bits + y * stride + 4), 0xff112233);
+    }
+    assert.equal(m.guest.u32(bits + size), 0x12345678);
+});
 
 test('in a 64-bit process the DIB section\'s pixels and the handles answered are whole', ()=>{
     /** @type {ReturnType<typeof gdiplusMachine>} */
@@ -127,4 +295,122 @@ test('in a 64-bit process the codecs\' strings and the families listed are whole
     const named = m.slot(64);
     assert.equal(m.call('GdipGetFamilyName', [second, named, 0]), Ok);
     assert.notEqual(m.guest.wstr(named), '');
+});
+
+test('SaveImageToStream fills one high guest block across the 64 KiB boundary', async()=>{
+    for (const codec of encoders())
+    {
+        const width = 20000;
+        const row = Uint8Array.from({ length: width * 4 }, (_, i)=>i * 13);
+        const source = { width, height: 1, bpp: 32, rows: [row], palette: [], alpha: true };
+        const file = codec.name === 'Bmp' ? encodeBmp(source) : savePng(source);
+        const write = HIGH + 0x9000;
+        let calls = 0;
+        /** @type {number[]} */
+        const freed = [];
+        const m = wide({
+            free: (/** @type {number} */ at)=>freed.push(at),
+            callGuest: async(/** @type {number} */ entry, /** @type {number[]} */ args)=>{
+                const [, at, size, written] = args;
+                calls++;
+                assert.equal(entry, write);
+                assert.ok(at > HIGH);
+                assert.equal(size, file.length);
+                assert.equal(m.guest.u32(written), 0);
+                await Promise.resolve();
+                assert.deepEqual(m.guest.view(at, size), file);
+                m.guest.set32(written, size);
+                return Ok;
+            },
+        });
+        const table = m.slot(40);
+        m.guest.setPtr(table + 32, write);
+        const stream = m.slot(8);
+        m.guest.setPtr(stream, table);
+        const encoder = m.slot(16);
+        m.guest.setGuid(encoder, codec.clsid);
+        const scan = m.slot(row.length);
+        m.guest.setBytes(scan, row);
+        const image = m.make('GdipCreateBitmapFromScan0', [width, 1, row.length, ARGB32, scan]);
+        const before = freed.length;
+        m.guest.setBytes = ()=>assert.fail('the complete file copied to the guest');
+        assert.equal(await m.call('GdipSaveImageToStream', [image, stream, encoder, 0]), Ok);
+        assert.equal(calls, 1);
+        assert.equal(freed.length, before + 1);
+    }
+});
+
+test('a short or failed picture stream write releases its loan', async()=>{
+    let fail = false;
+    let released = 0;
+    const m = wide({
+        free: ()=>{ released++; },
+        callGuest: async()=>{
+            if (fail)
+            {
+                throw new Error('writer failed');
+            }
+            return 0;
+        },
+    });
+    const table = m.slot(40);
+    m.guest.setPtr(table + 32, HIGH + 0x9000);
+    const stream = m.slot(8);
+    m.guest.setPtr(stream, table);
+    const encoder = m.slot(16);
+    m.guest.setGuid(encoder, encoders()[0].clsid);
+    const image = m.make('GdipCreateBitmapFromScan0', [1, 1, 4, ARGB32, m.slot(4)]);
+    const before = released;
+    const save = ()=>m.call('GdipSaveImageToStream', [image, stream, encoder, 0]);
+    assert.equal(await save(), 7);
+    fail = true;
+    await assert.rejects(save(), /writer failed/);
+    assert.equal(released, before + 2);
+});
+
+test('properties use pointer-sized headers and keep their values after cloning', ()=>{
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        const m = pointerSize === 8 ? wide() : gdiplusMachine();
+        const header = pointerSize === 8 ? 24 : 16;
+        const ptr = header - pointerSize;
+        const bitmap = m.make('GdipCreateBitmapFromScan0', [1, 1, 0, ARGB32, 0]);
+        const sizes = m.slot(8);
+        const ids = m.slot(8);
+        const buffer = m.slot(2 * header + 6);
+        assert.equal(m.call('GdipGetPropertySize', [bitmap, sizes, sizes + 4]), Ok);
+        assert.equal(m.u32(sizes), 0);
+        assert.equal(m.u32(sizes + 4), 0);
+        assert.equal(m.call('GdipGetAllPropertyItems', [bitmap, 0, 0, buffer]), Ok);
+        const item = m.slot(header);
+        const value = m.dwords([0x44332211]);
+        m.guest.setPtr(item + ptr, value);
+        for (const [id, length, type] of [[9, 3, 1], [4, 2, 3]])
+        {
+            m.guest.set32s(item, [id, length, type]);
+            assert.equal(m.call('GdipSetPropertyItem', [bitmap, item]), Ok);
+        }
+        m.guest.set32(value, 0);
+        const clone = m.make('GdipCloneImage', [bitmap]);
+        assert.equal(m.call('GdipRemovePropertyItem', [bitmap, 9]), Ok);
+        assert.equal(m.call('GdipRemovePropertyItem', [bitmap, 4]), Ok);
+        assert.equal(m.call('GdipGetPropertyCount', [bitmap, sizes]), Ok);
+        assert.equal(m.u32(sizes), 0);
+        const total = header * 2 + 5;
+        assert.equal(m.call('GdipGetPropertySize', [clone, sizes, sizes + 4]), Ok);
+        assert.equal(m.u32(sizes), total);
+        assert.equal(m.u32(sizes + 4), 2);
+        assert.equal(m.call('GdipGetPropertyIdList', [clone, 2, ids]), Ok);
+        assert.deepEqual([m.u32(ids), m.u32(ids + 4)], [9, 4]);
+        m.guest.fill(buffer, 0xaa, total + 1);
+        assert.equal(m.call('GdipGetAllPropertyItems', [clone, total - 1, 2, buffer]), 2);
+        assert.equal(m.u32(buffer), 0xaaaaaaaa);
+        assert.equal(m.call('GdipGetAllPropertyItems', [clone, total, 2, buffer]), Ok);
+        assert.equal(m.u32(buffer + 8), 1);
+        assert.equal(m.u32(buffer + header + 8), 3);
+        const values = buffer + 2 * header;
+        assert.equal(m.guest.ptr(buffer + ptr), values);
+        assert.equal(m.guest.ptr(buffer + header + ptr), values + 3);
+        assert.deepEqual([...m.guest.view(values, 6)], [17, 34, 51, 17, 34, 0xaa]);
+    }
 });

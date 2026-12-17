@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeAdpcm, parseWave } from './wave.js';
+import { guestOver } from '../common/guest.fixture.js';
+import { decodeAdpcm, keepWave, parseWave } from './wave.js';
 
 /** @param {string} s */
 const text = s=>[...s].map(c=>c.charCodeAt(0));
@@ -123,4 +124,29 @@ test('an ADPCM WAVE is played as 16-bit PCM at its own rate and channel count', 
     assert.deepEqual(wave.format, { sampleRate: 22050, channels: 1, bitsPerSample: 16 });
     assert.equal(wave.pcm.length, 40);
     assert.deepEqual([...new Int16Array(wave.pcm.buffer, 0, 3)], [6, 5, 5]);
+});
+
+test('a split WAVE decodes to its sole guest block and returns it on a read fault', ()=>{
+    const block = [0, ...le16(16), ...le16(5), ...le16(6), 0x21, 0x43];
+    const image = riff([...chunk('fmt ', adpcmFormat(1, block.length, 6)),
+        ...chunk('data', [...block, ...block])]);
+    const memory = new Uint8Array(0x20000);
+    const from = 0x10000 - image.length + 5;
+    memory.set(image, from);
+    const guest = guestOver(memory);
+    const answer = 0x400;
+    const freed = /** @type {number[]} */ ([]);
+    const heap = { allocate: (/** @type {number} */ n)=>{
+        assert.equal(n, 24);
+        return answer;
+    }, free: (/** @type {number} */ at)=>{ freed.push(at); } };
+    guest.view = ()=>assert.fail('joined the WAVE input');
+    guest.contiguous = ()=>null;
+    const wave = keepWave(guest, heap, from, image.length);
+    assert.ok(wave);
+    assert.deepEqual(memory.subarray(answer, answer + 24), parseWave(image)?.pcm);
+    assert.deepEqual(freed, []);
+    guest.u8 = ()=>{ throw new Error('ADPCM read'); };
+    assert.throws(()=>keepWave(guest, heap, from, image.length), /ADPCM read/);
+    assert.deepEqual(freed, [answer]);
 });

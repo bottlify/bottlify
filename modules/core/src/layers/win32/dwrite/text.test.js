@@ -6,7 +6,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BREAK, JUSTIFY, SCRIPT, SHAPES, bidiLevels, itemize, justification, lineBreakpoints,
+import { BREAK, JUSTIFY, SCRIPT, SHAPES, bidiLevels, breakpointWriter, itemize, justification,
     mirrored, scriptOf } from './text.js';
 
 test('scripts are numbered in Windows\' order and Common text joins the run beside it', ()=>{
@@ -44,9 +44,20 @@ test('bidi levels: strong text, numbers, boundary neutrals and embeddings', ()=>
 });
 
 test('line breakpoints follow the break classes', ()=>{
+    const lineBreakpoints = (/** @type {string} */ text)=>{
+        const out = new Uint8Array(text.length);
+        const write = breakpointWriter(text);
+        for (let i = 0; i < out.length; i++)
+        {
+            write(out.subarray(i, i + 1), i);
+        }
+        return out;
+    };
     const at = (/** @type {string} */ text)=>[...lineBreakpoints(text)].map(byte=>
         [byte & 3, byte >> 2 & 3, byte >> 4 & 1]);
     const { MAY_NOT_BREAK: NB, CAN_BREAK: CB, MUST_BREAK: B } = BREAK;
+    assert.deepEqual(at(' 😀張'), [[NB, CB, 1], [CB, NB, 0], [NB, CB, 0], [CB, CB, 0]],
+        'the two bytes for one supplementary character span two writes');
     assert.deepEqual(at('a b'), [[NB, NB, 0], [NB, CB, 1], [CB, CB, 0]]);
     assert.deepEqual(at('a-b'), [[NB, NB, 0], [NB, CB, 0], [CB, CB, 0]], 'after a hyphen');
     assert.deepEqual(at('a֊b').map(([, after])=>after), [NB, CB, CB], 'break-after class');

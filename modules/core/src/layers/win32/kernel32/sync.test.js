@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
-import { createSyncFunctions } from './sync.js';
+import { WAIT_WITH_INPUT, createSyncFunctions } from './sync.js';
 import { floatImages, restoreFloatImages } from '../../cpu/internal/fpu-image.js';
 import { createCriticalSections, enterCode, leaveCode, tryEnterCode } from './critical.js';
 import { INTERLOCKED, INTERLOCKED_64 } from './interlocked.js';
@@ -1142,6 +1142,7 @@ test('a count of nothing or of too much is ERROR_INVALID_PARAMETER', ()=>{
 test('GetThreadContext fills the groups asked for, and SetThreadContext of the calling'
     + ' thread is refused', ()=>{
     const host = /** @type {any} */ (fakeHost());
+    host.guest.snapshot = ()=>assert.fail('local context read made a snapshot');
     const said = /** @type {string[]} */ ([]);
     host.divergence = (/** @type {string} */ api)=>said.push(api);
     host.registers = ()=>({ eax: 1, ecx: 2, edx: 3, ebx: 4, esp: 0x5000, ebp: 6, esi: 7, edi: 8,
@@ -1176,6 +1177,7 @@ test('GetThreadContext fills the groups asked for, and SetThreadContext of the c
 test('SetThreadContext puts its groups where the thread next runs: a stopped one from them,'
     + ' a waiting one after its wait', ()=>{
     const host = /** @type {any} */ (fakeHost());
+    host.guest.snapshot = ()=>assert.fail('local context read made a snapshot');
     /** @type {any[]} */
     const scheduled = [];
     host.kernel.scheduleResume = (/** @type {any} */ thread, /** @type {any} */ where)=>{
@@ -1224,6 +1226,7 @@ test("a stopped thread's x87 and SSE state is read into its CONTEXT and put back
         // floating-point groups too, which it restores itself. Read as
         // nothing, the record put back whatever it held before.
         const host = /** @type {any} */ (fakeHost());
+        host.guest.snapshot = ()=>assert.fail('local context read made a snapshot');
         host.kernel.scheduleResume = ()=>{};
         host.float = { images: floatImages, restore: restoreFloatImages };
         const fns = createSyncFunctions(host);
@@ -1400,3 +1403,136 @@ test('GetSystemTimes: the processors\' time since boot, user what this process r
     assert.equal(fns.GetSystemTimes.handler([0, 0, 0]), 1, 'every pointer may be null');
 });
 
+
+test('64-bit local contexts read in place and keep only the state needed on resume', ()=>{
+    const host = /** @type {any} */ (fakeHost(0, 8));
+    host.pointerSize = 8;
+    const retain = host.guest.snapshot;
+    host.guest.view = ()=>assert.fail('assembled a local context');
+    host.guest.contiguous = ()=>null;
+    host.guest.snapshot = (/** @type {number} */ from, /** @type {number} */ size,
+        /** @type {Uint8Array} */ into)=>
+    {
+        assert.equal(from, 0x400 + 0x1a0);
+        assert.equal(size, 256, 'only the XMM image lives until resume');
+        assert.equal(into, host.threads.second.resumeRegisters.long.xmm);
+        return retain(from, size, into);
+    };
+    const other = host.threads.second;
+    const block = new Uint8Array(512);
+    const layout = { regs: 0, eflags: 128, xmm: 144, mxcsr: 400 };
+    other.context = { block, layout, reg32: new Int32Array(8), eip: 0x401000 };
+    other.context.reg32[4] = 0x5100;
+    block[layout.xmm] = 0x42;
+    host.register(0x20, 'thread', other);
+    host.kernel.scheduleResume = (/** @type {any} */ thread, /** @type {any} */ where)=>{
+        thread.resumeRegisters = where.registers;
+    };
+    const fns = createSyncFunctions(host);
+    const at = 0x400;
+    const view = new DataView(host.bytes.buffer, at);
+    view.setUint32(0x30, 0x100009, true);
+    assert.equal(fns.GetThreadContext.handler([0x20, at]), 1);
+    assert.equal(view.getBigUint64(0x98, true), 0x5100n);
+    assert.equal(view.getUint8(0x1a0), 0x42);
+    view.setUint32(0x30, 0x100002, true);
+    view.setBigUint64(0x78, 0x1122334455667788n, true);
+    assert.equal(fns.SetThreadContext.handler([0x20, at]), 1);
+    block[layout.xmm] = 0;
+    view.setUint32(0x30, 0x10000a, true);
+    view.setBigUint64(0x78, 0n, true);
+    view.setUint8(0x1a0, 0);
+    assert.equal(fns.GetThreadContext.handler([0x20, at]), 1);
+    assert.equal(view.getBigUint64(0x78, true), 0x1122334455667788n);
+    assert.equal(view.getUint8(0x1a0), 0x42);
+    view.setUint32(0x30, 0x100008, true);
+    view.setUint8(0x1a0, 0x67);
+    assert.equal(fns.SetThreadContext.handler([0x20, at]), 1);
+    view.setUint8(0x1a0, 0);
+    assert.equal(fns.GetThreadContext.handler([0x20, at]), 1);
+    assert.equal(view.getUint8(0x1a0), 0x67);
+});
+
+test('a stopped exception uses requested groups without overwriting the saved flags', ()=>{
+    const host = /** @type {any} */ (fakeHost());
+    const other = host.threads.second;
+    other.debugStop = 0x800;
+    host.register(0x20, 'thread', other);
+    const fns = createSyncFunctions(host);
+    const view = new DataView(host.bytes.buffer);
+    const at = 0x400;
+    view.setUint32(at, 0x10002, true);
+    view.setUint32(at + 0xb8, 0x1234, true);
+    view.setUint32(other.debugStop, 0x10001, true);
+    view.setUint32(other.debugStop + 0xb0, 0x5678, true);
+    assert.equal(fns.GetThreadContext.handler([0x20, at]), 1);
+    assert.equal(view.getUint32(at + 0xb0, true), 0x5678);
+    assert.equal(view.getUint32(at + 0xb8, true), 0x1234);
+    assert.equal(view.getUint32(other.debugStop, true), 0x10001);
+});
+
+test('the input wait appends a kernel event without touching the guest handle array', ()=>{
+    for (const width of /** @type {const} */ ([4, 8]))
+    {
+        const base = width === 8 ? 0x140000000 : 0;
+        const host = fakeHost(base, width);
+        const fns = createSyncFunctions({ ...host, pointerSize: width });
+        const input = host.kernel.createEvent({ signalled: true });
+        const first = host.kernel.createEvent({ signalled: false });
+        const second = host.kernel.createEvent({ signalled: false });
+        host.register(0x10, 'event', first);
+        host.register(0x14, 'event', second);
+        const at = host.bytes.length - 2 * width;
+        const view = new DataView(host.bytes.buffer);
+        view.setUint32(at, 0x10, true);
+        view.setUint32(at + width, 0x14, true);
+        const args = [2, base + at, INFINITE];
+        assert.equal(fns[WAIT_WITH_INPUT](args, input), WAIT_OBJECT_0 + 2);
+        assert.equal(input.signalled, false);
+        second.signalled = input.signalled = true;
+        assert.equal(fns[WAIT_WITH_INPUT](args, input), WAIT_OBJECT_0 + 1);
+        assert.equal(input.signalled, true);
+        assert.equal(view.getUint32(at, true), 0x10);
+        assert.equal(view.getUint32(at + width, true), 0x14);
+        assert.equal(fns[WAIT_WITH_INPUT]([64, base + at, 0], input), WAIT_FAILED);
+    }
+});
+
+test('x64 control addresses survive a wait, a partial edit and a new continuation', ()=>{
+    const host = /** @type {any} */ (fakeHost(0, 8));
+    host.pointerSize = 8;
+    const other = host.threads.second;
+    const layout = { regs: 0, eflags: 128, xmm: 144, mxcsr: 400 };
+    const block = new Uint8Array(512);
+    other.context = { block, layout, reg32: new Int32Array(8), eip: 0x1_00401000 };
+    other.context.reg32[4] = 0x5100;
+    new DataView(block.buffer).setUint32(4 * 8 + 4, 2, true);
+    host.register(0x20, 'thread', other);
+    host.kernel.scheduleResume = (/** @type {any} */ thread, /** @type {any} */ where)=>{
+        thread.parkedReturn = where.eip;
+        thread.resumeStack = where.esp;
+        thread.resumeRegisters = where.registers;
+    };
+    const fns = createSyncFunctions(host);
+    const at = 0x400;
+    const view = new DataView(host.bytes.buffer, at);
+    const control = ()=>{
+        view.setUint32(0x30, 0x100001, true);
+        view.setBigUint64(0x98, 0n, true);
+        view.setBigUint64(0xf8, 0n, true);
+        assert.equal(fns.GetThreadContext.handler([0x20, at]), 1);
+        return [view.getBigUint64(0x98, true), view.getBigUint64(0xf8, true)];
+    };
+    assert.deepEqual(control(), [0x2_00005100n, 0x1_00401000n]);
+    other.parkedReturn = 0x3_00402000;
+    other.resumeStack = 0x4_00006000;
+    assert.deepEqual(control(), [0x4_00006000n, 0x3_00402000n]);
+    view.setUint32(0x30, 0x100002, true);
+    assert.equal(fns.SetThreadContext.handler([0x20, at]), 1);
+    assert.deepEqual(control(), [0x4_00006000n, 0x3_00402000n]);
+    view.setBigUint64(0x98, 0x5_00007000n, true);
+    view.setBigUint64(0xf8, 0x6_00403000n, true);
+    assert.equal(fns.SetThreadContext.handler([0x20, at]), 1);
+    assert.equal(other.resumeStack, 0x5_00007000);
+    assert.deepEqual(control(), [0x5_00007000n, 0x6_00403000n]);
+});

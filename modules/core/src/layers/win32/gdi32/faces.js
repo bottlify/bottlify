@@ -442,13 +442,15 @@ export function rasterRealization(font){
     return { face: bitmap, strike, scaleX, scaleY, advances };
 }
 
+/** @typedef {Uint8Array | import('../../../system/port.js').GuestFields} FontData */
+
 /**
  * The family names a font file declares, one for each face in it: the `name`
  * table's family (name 1), Windows' Unicode record first, US English among
  * those, and the Macintosh one where there is no other. A collection
  * ('ttcf') names one per face. Not a font file, it names none.
  *
- * @param {Uint8Array} bytes
+ * @param {FontData} bytes
  * @returns {string[]}
  */
 export function fontFamilies(bytes){
@@ -459,14 +461,17 @@ export function fontFamilies(bytes){
  * The faces a font file holds: each one's family (see `fontFamilies`) and,
  * where its 'head' and 'OS/2' tables are there, its cell (`OutlineCell`).
  *
- * @param {Uint8Array} bytes
+ * @param {FontData} bytes
  * @returns {{ family: string, cell: OutlineCell | null }[]}
  */
 export function fontFaces(bytes){
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const be16 = (/** @type {number} */ at)=>view.getUint16(at);
-    const be32 = (/** @type {number} */ at)=>view.getUint32(at);
-    const tag = (/** @type {number} */ at)=>String.fromCharCode(...bytes.subarray(at, at + 4));
+    const view = bytes instanceof Uint8Array
+        ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) : bytes;
+    // The font directory is big-endian even on a little-endian guest.
+    const be16 = (/** @type {number} */ at)=>view.getUint16(at, false);
+    const be32 = (/** @type {number} */ at)=>view.getUint32(at, false);
+    const tag = (/** @type {number} */ at)=>String.fromCharCode(
+        view.getUint8(at), view.getUint8(at + 1), view.getUint8(at + 2), view.getUint8(at + 3));
     /**
      * Where a face's table starts, null where it has none.
      *
@@ -485,7 +490,7 @@ export function fontFaces(bytes){
         }
         return null;
     };
-    const s16 = (/** @type {number} */ at)=>view.getInt16(at);
+    const s16 = (/** @type {number} */ at)=>(be16(at) << 16) >> 16;
     /**
      * The VDMX group Windows measures by: the first ratio record for the
      * Windows ANSI set (bCharSet 1; Windows passes over a record for every
@@ -505,7 +510,10 @@ export function fontFaces(bytes){
         for (let index = 0; index < ratios; index++)
         {
             const ratio = table + 6 + index * 4;
-            const [charSet, x, yStart, yEnd] = bytes.subarray(ratio, ratio + 4);
+            const charSet = view.getUint8(ratio);
+            const x = view.getUint8(ratio + 1);
+            const yStart = view.getUint8(ratio + 2);
+            const yEnd = view.getUint8(ratio + 3);
             const any = x === 0 && yStart === 0 && yEnd === 0;
             if (charSet !== 1 || !(any || (yStart <= x && x <= yEnd)))
             {
@@ -544,17 +552,22 @@ export function fontFaces(bytes){
             for (let entry = 0; entry < count; entry++)
             {
                 const name = table + 6 + entry * 12;
-                const [platform, , language, id, length, offset] =
-                    [0, 2, 4, 6, 8, 10].map(field=>be16(name + field));
+                const platform = be16(name);
+                const language = be16(name + 4);
+                const id = be16(name + 6);
                 const here = id !== 1 ? 0 : platform === 3 ? (language === 0x409 ? 3 : 2)
                     : platform === 1 ? 1 : 0;
                 if (here > rank)
                 {
-                    const raw = bytes.subarray(strings + offset, strings + offset + length);
-                    best = platform === 3
-                        ? String.fromCharCode(...Array.from({ length: length >> 1 },
-                            (_, unit)=>raw[unit * 2] << 8 | raw[unit * 2 + 1]))
-                        : String.fromCharCode(...raw);
+                    const length = be16(name + 8);
+                    const start = strings + be16(name + 10);
+                    const step = platform === 3 ? 2 : 1;
+                    best = '';
+                    for (let i = 0; i + step <= length; i += step)
+                    {
+                        best += String.fromCharCode(step === 2
+                            ? be16(start + i) : view.getUint8(start + i));
+                    }
                     rank = here;
                 }
             }

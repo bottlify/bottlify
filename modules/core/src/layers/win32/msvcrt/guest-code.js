@@ -269,7 +269,7 @@ function x87Words(fpu){
 
 /**
  * @typedef {Object} GuestHost
- * @property {import('../common/guest.js').Guest} [guest]  The process's view
+ * @property {import('../../../system/port.js').Port} [guest]  The process's view
  *     (`host.guest`), read and written in place at its pointer width: what
  *     win32's libraries hand. Without it, `readMemory` and `writeMemory`.
  * @property {(address: number, length: number) => Uint8Array} [readMemory]
@@ -294,9 +294,6 @@ function x87Words(fpu){
  * @typedef {Omit<Guest, 'controlWord' | 'setControlWord' | 'statusWord' | 'clearExceptions'
  *     | 'mxcsr' | 'setMxcsr' | 'pointerBytes'>} GuestMemory
  */
-
-/** Where a long copy's chunk is held between its read and its write. */
-const moving = new Uint8Array(MOVE_CHUNK);
 
 /**
  * win32's view made over a raw reader and writer, as far as guest code reads
@@ -368,21 +365,27 @@ export function guestMemory(host){
     const at = guest.pointerSize === 8 ? wholeAddress
         : (/** @type {number} */ address)=>address >>> 0;
     /**
-     * A run of the program's length moved a chunk at a time, no buffer of it
-     * made on the host: each chunk read whole before it is written, from the
-     * end down where the destination is above the source, so an overlap
-     * moves as the byte loop it stands for does.
-     *
+     * Keep the order of the original loop across faults and a 32-bit wrap.
+     * Each piece can be moved by the port, even when it crosses a frame.
      * @param {number} destination @param {number} source @param {number} length
      * @param {boolean} down
      */
     const moveChunks = (destination, source, length, down)=>{
-        for (let done = 0; done < length; done += MOVE_CHUNK)
+        const wraps = guest.pointerSize === 4;
+        for (let done = 0; done < length;)
         {
-            const size = Math.min(MOVE_CHUNK, length - done);
+            const start = down ? length - done - 1 : done;
+            let size = Math.min(MOVE_CHUNK, length - done);
+            if (wraps)
+            {
+                const from = (source + start) >>> 0;
+                const to = (destination + start) >>> 0;
+                size = Math.min(size, down ? Math.min(from, to) + 1
+                    : 0x100000000 - Math.max(from, to));
+            }
             const offset = down ? length - done - size : done;
-            guest.setBytes(at(destination + offset),
-                guest.snapshot(at(source + offset), size, moving.subarray(0, size)));
+            guest.copy(at(destination + offset), at(source + offset), size);
+            done += size;
         }
     };
     /** @param {number} address */
@@ -465,7 +468,7 @@ export function guestMemory(host){
 
 /**
  * @typedef {Object} EntryHost
- * @property {import('../common/guest.js').Guest} [guest]  The process's view,
+ * @property {import('../../../system/port.js').Port} [guest]  The process's view,
  *     wanted by a function that takes the guest's helpers: win32's libraries
  *     hand it, and its width is the process's.
  * @property {(address: number, length: number) => Uint8Array} [readMemory]

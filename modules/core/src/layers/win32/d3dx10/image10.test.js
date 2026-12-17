@@ -193,8 +193,20 @@ test('a DX10 file\'s levels, slices and faces cut where each before ends', ()=>{
 
 test('a classic file\'s texels are made its DXGI format\'s, channels widened by rounding', ()=>{
     /** @param {[number, number, number, number[]]} pf @param {number[]} texels */
-    const top = (pf, texels)=>[...readImage10(classic({ pf, width: 1, height: 1, texels }))
-        .levels[0].data];
+    const top = (pf, texels)=>{
+        const bytes = classic({ pf, width: 1, height: 1, texels });
+        const backing = new Uint8Array(32).fill(91);
+        const image = readImage10(bytes, { target: {
+            allocate: size=>backing.subarray(8, 8 + size),
+        } });
+        const plane = image.levels[0].data;
+        assert.equal(plane.buffer, backing.buffer);
+        assert.equal(plane.byteOffset, 8);
+        assert.ok(backing.subarray(0, 8).every(v=>v === 91));
+        assert.ok(backing.subarray(8 + plane.length).every(v=>v === 91));
+        assert.deepEqual(plane, readImage10(bytes).levels[0].data);
+        return [...plane];
+    };
     assert.deepEqual(top([PF.RGB, 0, 16, [0x7c00, 0x3e0, 0x1f, 0]], [0x0e, 0x42]),
         [132, 132, 115, 255], 'X1R5G5B5: 16 and 14 of 31');
     assert.deepEqual(top([PF.RGB | PF.ALPHA, 0, 32, [0xff0000, 0xff00, 0xff, 0xff000000]],
@@ -224,7 +236,11 @@ test('every other file is R8G8B8A8: a bitmap\'s colours, GIF and TIFF; TGA and a
     const bmp = Uint8Array.of(0x42, 0x4d, 62, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 2, 0,
         0, 0, 1, 0, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0xff, 0, 0, 0, 0, 0xff, 0, 0);
-    const image = readImage10(bmp);
+    const before = bmp.slice();
+    const target = new Uint8Array(8).fill(73);
+    const image = readImage10(bmp, { target });
+    assert.equal(image.levels[0].data, target);
+    assert.deepEqual(bmp, before);
     assert.deepEqual([image.fileFormat, image.dxgi, image.converted, ...image.levels[0].data],
         [IFF10.BMP, 28, true, 0, 0, 0xff, 0xff, 0xff, 0, 0, 0xff]);
     assert.throws(()=>readImage10(bmp.subarray(0, 61)), /bitmap of 62 bytes/);
@@ -238,4 +254,16 @@ test('every other file is R8G8B8A8: a bitmap\'s colours, GIF and TIFF; TGA and a
     assert.throws(()=>readImage10(tga), ImageError);
     assert.throws(()=>readImage10(Uint8Array.of(0x49, 0x49, 0xbc, 1, 0, 0, 0, 0)), NotRead);
     assert.throws(()=>readImage10(Uint8Array.of(0xef, 0xbe, 0xad, 0xde)), ImageError);
+});
+
+test('GIF and TIFF retain the single plane supplied by the caller', ()=>{
+    for (const file of [PICTURES.gif_plain, PICTURES.tiff_rgb_raw])
+    {
+        const bytes = Uint8Array.from(Buffer.from(file.file, 'base64'));
+        assert.ok(file.rgba);
+        const target = new Uint8Array(file.rgba.length);
+        const image = readImage10(bytes, { target });
+        assert.equal(image.levels[0].data, target);
+        assert.deepEqual([...target], file.rgba);
+    }
 });

@@ -19,7 +19,7 @@
  */
 
 import { FORMAT_WAVE_FORMAT_EX, MEDIATYPE_AUDIO } from './filter.js';
-import { audioType } from './splitters.js';
+import { ownedAudioType } from './splitters.js';
 import { describe } from './describe.js';
 
 const S_OK = 0x00000000;
@@ -99,16 +99,34 @@ export function createAcmWrapper(base, host, acm, passThru){
      */
     const suggest = async type=>{
         const source = lend(type.format);
-        const into = host.allocate(SUGGESTED_BYTES);
-        guest.fill(into, 0, SUGGESTED_BYTES);
-        guest.set16(into, WAVE_FORMAT_PCM);
-        const answer = await acm.call('acmFormatSuggest',
-            [0, source, into, SUGGESTED_BYTES, ACM_FORMATSUGGESTF_WFORMATTAG]) >>> 0;
-        // The media type takes its own copy of the format block.
-        const suggested = answer === MMSYSERR_NOERROR ? audioType(guest.view(into, 18)) : null;
-        host.free(source);
-        host.free(into);
-        return suggested;
+        let into = 0;
+        try
+        {
+            into = host.allocate(SUGGESTED_BYTES);
+            if (!into)
+            {
+                return null;
+            }
+            guest.fill(into, 0, SUGGESTED_BYTES);
+            guest.set16(into, WAVE_FORMAT_PCM);
+            const answer = await acm.call('acmFormatSuggest',
+                [0, source, into, SUGGESTED_BYTES, ACM_FORMATSUGGESTF_WFORMATTAG]) >>> 0;
+            if (answer !== MMSYSERR_NOERROR)
+            {
+                return null;
+            }
+            const format = new Uint8Array(18);
+            guest.snapshot(into, format.length, format);
+            return ownedAudioType(format);
+        }
+        finally
+        {
+            host.free(source);
+            if (into)
+            {
+                host.free(into);
+            }
+        }
     };
 
     /**

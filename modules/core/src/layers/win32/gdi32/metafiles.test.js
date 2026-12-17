@@ -14,6 +14,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EMR, META, emfRecords, readEmfHeader, viewOf, wmfRecords } from './emf.js';
 import { painted } from './fixtures.test.js';
+import { createGdiFunctions } from './functions.js';
+import { guestOver } from '../common/guest.fixture.js';
+import { NoRoom } from '../../cache/scratch.js';
+import { testHold } from '../../cache/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const RECT = 0x1000;
@@ -149,6 +153,75 @@ test('SetEnhMetaFileBits takes what XP takes, and GetEnhMetaFileBits gives it ba
     assert.equal(fns.GetEnhMetaFilePaletteEntries.handler([0x9999, 0, 0]), 0xffffffff);
     assert.deepEqual([fns.SetEnhMetaFileBits, fns.GetEnhMetaFileBits, fns.GetEnhMetaFileHeader,
         fns.GetEnhMetaFilePaletteEntries].map(fn=>argBytesOf(fn)), [8, 12, 12, 12]);
+});
+
+test('a guest EMF belongs to its handles and releases failed loads immediately', ()=>{
+    const memory = new Uint8Array(0x8000);
+    const guest = guestOver(memory);
+    const live = new Set();
+    let next = 0;
+    let full = false;
+    let refused = false;
+    let fault = false;
+    const gdi = createGdiFunctions({
+        guest,
+        hold(name, length){
+            if (full)
+            {
+                throw new NoRoom(name, length);
+            }
+            const held = testHold(name, length);
+            live.add(held.bytes);
+            return { bytes: held.bytes, release: ()=>{
+                assert.ok(live.delete(held.bytes));
+                held.release();
+            } };
+        },
+        handles: { open: ()=>(refused ? 0 : next += 4), close: ()=>{} },
+        surfaces: { allocate: ()=>0, free: ()=>{} },
+    });
+    const fns = /** @type {any} */ (gdi.table);
+    const snapshot = guest.snapshot;
+    guest.snapshot = (address, length, into)=>{
+        assert.ok(live.has(into), 'the guest writes into the final hold');
+        if (fault)
+        {
+            throw new Error('inaccessible EMF');
+        }
+        return snapshot(address, length, into);
+    };
+    const source = 4093;
+    const view = new DataView(memory.buffer, source, 108);
+    view.setUint32(0, EMR.HEADER, true);
+    view.setUint32(4, 108, true);
+    view.setUint32(40, 0x464d4520, true);
+    view.setUint32(48, 108, true);
+    view.setUint16(56, 1, true);
+    const load = ()=>fns.SetEnhMetaFileBits.handler([108, source]);
+    full = true;
+    assert.equal(load(), 0);
+    full = false;
+    fault = true;
+    assert.throws(load, /inaccessible EMF/);
+    fault = false;
+    refused = true;
+    assert.equal(load(), 0);
+    assert.equal(live.size, 0);
+    refused = false;
+    const handle = load();
+    assert.ok(handle);
+    memory.fill(0);
+    refused = true;
+    assert.equal(fns.CopyEnhMetaFileA.handler([handle, 0]), 0);
+    refused = false;
+    const copy = fns.CopyEnhMetaFileW.handler([handle, 0]);
+    assert.ok(copy);
+    assert.equal(fns.DeleteEnhMetaFile.handler([handle]), 1);
+    assert.equal(live.size, 1);
+    assert.equal(fns.GetEnhMetaFileBits.handler([copy, 108, OUT]), 108);
+    assert.equal(new DataView(memory.buffer).getUint32(OUT + 40, true), 0x464d4520);
+    assert.equal(fns.DeleteEnhMetaFile.handler([copy]), 1);
+    assert.equal(live.size, 0);
 });
 
 test('CopyEnhMetaFile copies in memory and refuses a file', ()=>{

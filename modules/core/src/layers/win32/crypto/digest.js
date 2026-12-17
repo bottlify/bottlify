@@ -63,6 +63,17 @@ const rotr = (x, s)=>(((x >>> s) | (x << (32 - s))) >>> 0);
  */
 
 /**
+ * A foldBytes consumer. Each update consumes its span now and keeps only
+ * the unfinished digest block.
+ *
+ * @param {Digest} digest @param {number} offset @param {Uint8Array} bytes
+ */
+export function feedDigest(digest, offset, bytes){
+    digest.update(bytes);
+    return digest;
+}
+
+/**
  * @typedef {Object} BlockHashConfig
  * @property {number} blockSize
  * @property {number[]} initial

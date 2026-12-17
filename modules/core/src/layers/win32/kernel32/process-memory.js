@@ -22,6 +22,7 @@
  * ERROR_NOACCESS and the count left as it was.
  */
 
+import { verifyGuestRange } from '../../../system/port.js';
 import { PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE }
     from './process-target.js';
 import { VIRTUAL_READ, VIRTUAL_WRITE, askChild } from './cross-process.js';
@@ -98,7 +99,7 @@ export function accessibleSpan(pageState, address, length, write){
 /**
  * @typedef {Object} ProcessMemoryHost
  * @property {import('../common/guest.js').Guest} guest
- * @property {(address: number, bytes: Uint8Array) => boolean} [patchMemory]  A write
+ * @property {(address: number, source: number, length: number) => boolean} [patchMemory]  A write
  *           through the memory layer's own protection (`writeThroughProtection`).
  * @property {number} [pointerSize]  8 in a 64-bit process, whose counts are eight bytes
  * @property {PageState} pageState  VirtualQuery's answer for a page (heap.js PAGE_STATE).
@@ -145,21 +146,18 @@ export function createProcessMemory(host){
     };
 
     /**
-     * A write within this process: a move in its memory (memmove); a patch of
-     * code takes the bytes where they lie, or - only where the two ranges
-     * overlap and the patch would read what it has written - a copy of them.
-     *
+     * Check the source before the destination's permissions can change. One
+     * checked guest move then handles overlaps in either direction.
      * @param {number} to @param {number} from @param {number} length
      */
     const moveHere = (to, from, length)=>{
         if (!host.patchMemory)
         {
-            guest.copy(to, from, length);
+            guest.copy(to, from, length, true);
             return true;
         }
-        const apart = to + length <= from || from + length <= to;
-        return host.patchMemory(to, apart ? guest.view(from, length)
-            : guest.snapshot(from, length));
+        verifyGuestRange(guest, from, length);
+        return host.patchMemory(to, from, length);
     };
 
     /**

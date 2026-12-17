@@ -20,7 +20,9 @@
  * point for the decimal and nothing else.
  */
 
-import { encodeAnsi } from '../kernel32/locale.js';
+import { compareGuestBytes, verifyGuestRange } from '../../../system/port.js';
+import { LOWER, UPPER } from './inguest.js';
+import { compareMapped, transformBytes } from './byte-ranges.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 
 const MAX_STRING = 1 << 20;
@@ -54,11 +56,6 @@ const CATEGORIES = 6;
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
-/** ASCII lowered, as the C locale folds. @param {number} byte */
-const lower = byte=>(byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte);
-/** @param {number} byte */
-const upper = byte=>(byte >= 0x61 && byte <= 0x7a ? byte - 0x20 : byte);
-
 /**
  * @param {LocaleHost} host
  */
@@ -74,17 +71,16 @@ export function createLocaleFunctions(host){
      * compare; any other count stops at a terminator inside it, as the
      * runtime trims before it calls the system.
      *
-     * @param {number} pointer @param {number} count @param {boolean} terminated
+     * @param {number} pointer @param {number} count
      */
-    const bytesOf = (pointer, count, terminated)=>{
-        if ((count | 0) < 0)
+    const lengthOf = (pointer, count)=>{
+        const limit = count | 0;
+        if (limit > 0)
         {
-            const text = guest.cstr(pointer, MAX_STRING);
-            return encodeAnsi(terminated ? `${text}\0` : text);
+            verifyGuestRange(guest, pointer, limit);
         }
-        const bytes = guest.view(pointer, count | 0);
-        const end = bytes.indexOf(0);
-        return end < 0 ? bytes : bytes.subarray(0, end);
+        return limit === 0 ? 0
+            : guest.stringByteLength(pointer, false, limit < 0 ? MAX_STRING : limit);
     };
 
     /** The lconv, built once: its strings are the runtime's to keep. */
@@ -194,22 +190,14 @@ export function createLocaleFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([, flags, left, leftCount, right, rightCount])=>{
-                const fold = ((flags >>> 0) & NORM_IGNORECASE) !== 0
-                    ? lower
-                    : (/** @type {number} */ byte)=>byte;
-                const a = bytesOf(left, leftCount, false);
-                const b = bytesOf(right, rightCount, false);
-                const length = Math.min(a.length, b.length);
-                for (let at = 0; at < length; at++)
-                {
-                    const difference = fold(a[at]) - fold(b[at]);
-                    if (difference !== 0)
-                    {
-                        return difference < 0 ? CSTR_LESS_THAN : CSTR_GREATER_THAN;
-                    }
-                }
-                return a.length === b.length ? CSTR_EQUAL
-                    : (a.length < b.length ? CSTR_LESS_THAN : CSTR_GREATER_THAN);
+                const a = lengthOf(left, leftCount);
+                const b = lengthOf(right, rightCount);
+                const length = Math.min(a, b);
+                const difference = length === 0 ? 0 : (flags & NORM_IGNORECASE) !== 0
+                    ? compareMapped(guest, left, right, length, LOWER)
+                    : compareGuestBytes(guest.foldBytes, left, right, length);
+                const order = difference || a - b;
+                return order === 0 ? CSTR_EQUAL : order < 0 ? CSTR_LESS_THAN : CSTR_GREATER_THAN;
             },
         },
 
@@ -228,38 +216,43 @@ export function createLocaleFunctions(host){
             /** @param {number[]} args */
             handler: ([, flags, source, sourceCount, destination, destinationCount])=>{
                 const asked = flags >>> 0;
-                let bytes = bytesOf(source, sourceCount, true);
-                if ((asked & LCMAP_SORTKEY) !== 0)
-                {
-                    const text = bytes[bytes.length - 1] === 0 ? bytes.subarray(0, -1) : bytes;
-                    const key = new Uint8Array(text.length + 1);
-                    key.set(text);
-                    bytes = key;
-                }
-                else if ((asked & LCMAP_LOWERCASE) !== 0)
-                {
-                    bytes = bytes.map(lower);
-                }
-                else if ((asked & LCMAP_UPPERCASE) !== 0)
-                {
-                    bytes = bytes.map(upper);
-                }
-                else if (asked !== 0)
+                const length = lengthOf(source, sourceCount);
+                const key = (asked & LCMAP_SORTKEY) !== 0;
+                const map = key ? null : (asked & LCMAP_LOWERCASE) !== 0 ? LOWER
+                    : (asked & LCMAP_UPPERCASE) !== 0 ? UPPER : null;
+                if (!map && !key && asked !== 0)
                 {
                     host.divergence?.('__crtLCMapStringA',
                         `mapping 0x${asked.toString(16)} is not carried; the text is copied`);
                 }
                 const room = destinationCount | 0;
+                const count = length + Number(key || (sourceCount | 0) < 0);
                 if (room === 0)
                 {
-                    return bytes.length;
+                    return count;
                 }
-                if (bytes.length > room)
+                if (count > room)
                 {
                     return 0;
                 }
-                guest.setBytes(destination, bytes);
-                return bytes.length;
+                if (count)
+                {
+                    verifyGuestRange(guest, destination, count, 'write');
+                }
+                if (map)
+                {
+                    transformBytes(guest, wholeAddress(destination), wholeAddress(source),
+                        length, map);
+                }
+                else if (length)
+                {
+                    guest.copy(destination, source, length, true);
+                }
+                if (count > length)
+                {
+                    guest.set8(wholeAddress(destination) + length, 0);
+                }
+                return count;
             },
         },
 

@@ -52,7 +52,7 @@ function setup(){
     /** @param {number} at @param {string} text */
     const putWide = (at, text)=>[...text, '\0'].forEach((c, i)=>view.setUint16(at + i * 2,
         c.charCodeAt(0), true));
-    return { memory, call, u32, put32, putText, putWide, text: (/** @type {number} */ at)=>
+    return { memory, host, call, u32, put32, putText, putWide, text: (/** @type {number} */ at)=>
         host.guest.cstr(at, 256), errors };
 }
 
@@ -161,11 +161,17 @@ test('a performance counter set takes values of its own size, in place', ()=>{
     env.put32(template + 72, 2);
     assert.equal(env.call('PerfSetCounterSetInfo', provider, template, 104), 0);
     assert.equal(env.call('PerfSetCounterSetInfo', provider, template, 104), ERROR_ALREADY_EXISTS);
-    env.putWide(0xa00, '11');
+    // A surrogate pair occupies two code units in the instance too.
+    env.put32(0xa00, 0xde00d83d);
+    env.memory.fill(0xcc, 0x10000, 0x10100);
     const instance = env.call('PerfCreateInstance', provider, template, 0xa00, 1);
     assert.notEqual(instance, 0);
     assert.equal(env.u32(instance + 24), 32 + 16, 'the name after two counters');
     assert.equal(env.u32(instance + 16), 32 + 16 + 8);
+    assert.equal(env.u32(instance + 28), 6);
+    assert.equal(env.u32(instance + 48), 0xde00d83d);
+    assert.equal(env.u32(instance + 52), 0, 'terminator and padding');
+    assert.equal(env.u32(instance + 32), 0, 'uninitialised counter storage was cleared');
     assert.equal(env.call('PerfSetULongCounterValue', provider, instance, 2, 900000), 0);
     assert.equal(env.u32(instance + 40), 900000);
     assert.equal(env.call('PerfSetULongLongCounterValue', provider, instance, 2, 1, 0),
@@ -174,5 +180,10 @@ test('a performance counter set takes values of its own size, in place', ()=>{
     assert.equal(env.call('PerfSetCounterRefValue', provider, instance, 1, 0x1234),
         ERROR_INVALID_PARAMETER, 'held by value');
     assert.equal(env.call('PerfDeleteInstance', provider, instance), 0);
+    env.host.allocate = ()=>0;
+    env.memory[0] = 123;
+    assert.equal(env.call('PerfCreateInstance', provider, template, 0xa00, 1), 0);
+    assert.equal(env.errors.at(-1), 8);
+    assert.equal(env.memory[0], 123);
     assert.equal(env.call('PerfStopProvider', provider), 0);
 });

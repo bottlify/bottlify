@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { compareGuestBytes, verifyGuestRange } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -50,89 +51,74 @@ export function createIdListFunctions(host){
         return guest.u16(at);
     };
 
-    /**
-     * Where each item of a list starts, first to last, and where its
-     * terminator is.
-     *
-     * @param {number} list
-     */
+    /** @param {number} list */
     const walk = list=>{
-        /** @type {number[]} */
-        const items = [];
-        let at = wholeAddress(list);
-        for (let n = 0; at !== 0 && n < MOST_ITEMS; n++)
+        const start = wholeAddress(list);
+        let end = start;
+        let count = 0;
+        let last;
+        while (end && count < MOST_ITEMS)
         {
-            const cb = cbAt(at);
-            if (cb === 0)
+            const cb = cbAt(end);
+            if (!cb)
             {
                 break;
             }
-            items.push(at);
-            at += cb;
+            last = end;
+            end += cb;
+            count++;
         }
-        return { items, end: at };
-    };
-
-    /** @param {number} list  The bytes of a list, its terminator with them. */
-    const bytesOf = list=>{
-        const { end } = walk(list);
-        // Read in place: every caller copies or compares it before the guest runs.
-        return guest.view(list, end - (list >>> 0) + 2);
-    };
-
-    /** @param {Uint8Array} bytes @returns {number} a list holding them, 0 for no memory */
-    const allocated = bytes=>{
-        const at = host.allocate?.(bytes.length) ?? 0;
-        if (at !== 0)
-        {
-            guest.setBytes(at, bytes);
-        }
-        return at;
-    };
-
-    /** @param {number} at  One item's bytes, `cb` and all. */
-    const itemBytes = at=>guest.view(at, cbAt(at));
-
-    /** @param {...Uint8Array} parts @returns {Uint8Array} the items, then a terminator */
-    const joined = (...parts)=>{
-        const total = parts.reduce((sum, part)=>sum + part.length, 0);
-        const bytes = new Uint8Array(total + 2);
-        let at = 0;
-        for (const part of parts)
-        {
-            bytes.set(part, at);
-            at += part.length;
-        }
-        return bytes;
-    };
-
-    /** @param {number} list @returns {Uint8Array} its items without the terminator */
-    const itemsBytes = list=>{
-        const bytes = bytesOf(list);
-        return bytes.subarray(0, bytes.length - 2);
-    };
-
-    /** @param {number} first @param {number} second */
-    const sameItem = (first, second)=>{
-        const a = itemBytes(first);
-        const b = itemBytes(second);
-        return a.length === b.length && a.every((byte, i)=>byte === b[i]);
+        return { last, end, count, size: end - start };
     };
 
     /**
-     * Whether `parent`'s items lead `child`'s, and where in `child` the rest
-     * starts; null when they do not.
-     *
+     * A new list with at most two ranges of items, followed by its terminator.
+     * Allocate only its final guest storage. Append frees the old list later.
+     * @param {number} first @param {number} count
+     * @param {number} [second] @param {number} [more]
+     */
+    const joined = (first, count, second = 0, more = 0)=>{
+        const size = count + more + 2;
+        const out = host.allocate?.(size) ?? 0;
+        if (!out)
+        {
+            return 0;
+        }
+        try
+        {
+            verifyGuestRange(guest, out, size, 'write');
+            if (count)
+            {
+                guest.copy(out, wholeAddress(first), count, true);
+            }
+            if (more)
+            {
+                guest.copy(out + count, wholeAddress(second), more, true);
+            }
+            guest.set16(out + count + more, 0);
+            return out;
+        }
+        catch (e){
+            host.free?.(out);
+            throw e;
+        }
+    };
+
+    /**
+     * The common prefix includes each item's size word. Compare it directly,
+     * then locate the first unmatched item without keeping an address list.
      * @param {number} parent @param {number} child
      */
     const childPart = (parent, child)=>{
-        const above = walk(parent).items;
-        const below = walk(child).items;
-        if (above.length > below.length || !above.every((item, i)=>sameItem(item, below[i])))
+        const above = walk(parent);
+        const below = walk(child);
+        if (above.count > below.count || above.size > below.size
+            || compareGuestBytes(guest.foldBytes, wholeAddress(parent), wholeAddress(child),
+                above.size))
         {
             return null;
         }
-        return { rest: below.slice(above.length), end: walk(child).end };
+        return { at: wholeAddress(child) + above.size, count: below.count - above.count };
     };
 
     return {
@@ -162,7 +148,7 @@ export function createIdListFunctions(host){
         ILFindLastID: {
             sig: 'PUITEMID_CHILD ILFindLastID(PCUIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
-            handler: ([list])=>(wholeAddress(list) === 0 ? 0 : walk(list).items.at(-1)
+            handler: ([list])=>(wholeAddress(list) === 0 ? 0 : walk(list).last
                 ?? wholeAddress(list)),
         },
 
@@ -171,12 +157,12 @@ export function createIdListFunctions(host){
             sig: 'BOOL ILRemoveLastID(PUIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
             handler: ([list])=>{
-                const last = wholeAddress(list) === 0 ? undefined : walk(list).items.at(-1);
+                const last = wholeAddress(list) === 0 ? undefined : walk(list).last;
                 if (last === undefined)
                 {
                     return 0;
                 }
-                guest.setBytes(last, Uint8Array.of(0, 0));
+                guest.set16(last, 0);
                 return 1;
             },
         },
@@ -184,7 +170,7 @@ export function createIdListFunctions(host){
         ILClone: {
             sig: 'PIDLIST_RELATIVE ILClone(PCUIDLIST_RELATIVE pidl)',
             /** @param {number[]} args */
-            handler: ([list])=>(wholeAddress(list) === 0 ? 0 : allocated(bytesOf(list))),
+            handler: ([list])=>(wholeAddress(list) === 0 ? 0 : joined(list, walk(list).size)),
         },
 
         /** The first item, ended. */
@@ -196,7 +182,7 @@ export function createIdListFunctions(host){
                 {
                     return 0;
                 }
-                return allocated(cbAt(list) === 0 ? Uint8Array.of(0, 0) : joined(itemBytes(list)));
+                return joined(list, cbAt(list));
             },
         },
 
@@ -209,9 +195,7 @@ export function createIdListFunctions(host){
                 {
                     return 0;
                 }
-                const a = walk(first).items;
-                const b = walk(second).items;
-                return a.length === b.length && a.every((item, i)=>sameItem(item, b[i])) ? 1 : 0;
+                return childPart(first, second)?.count === 0 ? 1 : 0;
             },
         },
 
@@ -229,11 +213,11 @@ export function createIdListFunctions(host){
                     return 0;
                 }
                 const part = childPart(parent, child);
-                if (part === null || part.rest.length === 0)
+                if (part === null || part.count === 0)
                 {
                     return 0;
                 }
-                return (immediate | 0) === 0 || part.rest.length === 1 ? 1 : 0;
+                return (immediate | 0) === 0 || part.count === 1 ? 1 : 0;
             },
         },
 
@@ -251,7 +235,7 @@ export function createIdListFunctions(host){
                     return 0;
                 }
                 const part = childPart(parent, child);
-                return part === null ? 0 : part.rest[0] ?? part.end;
+                return part?.at ?? 0;
             },
         },
 
@@ -267,8 +251,7 @@ export function createIdListFunctions(host){
                 {
                     return 0;
                 }
-                return allocated(joined(...[first, second].filter(list=>(list >>> 0) !== 0)
-                    .map(itemsBytes)));
+                return joined(first, walk(first).size, second, walk(second).size);
             },
         },
 
@@ -281,10 +264,10 @@ export function createIdListFunctions(host){
                 + 'BOOL fAppend)',
             /** @param {number[]} args */
             handler: ([list, item, append])=>{
-                const old = wholeAddress(list) === 0 ? new Uint8Array(0) : itemsBytes(list);
-                const added = wholeAddress(item) === 0 ? new Uint8Array(0) : itemBytes(item);
-                const made = allocated((append | 0) !== 0 ? joined(old, added)
-                    : joined(added, old));
+                const old = walk(list).size;
+                const added = wholeAddress(item) === 0 ? 0 : cbAt(item);
+                const made = (append | 0) !== 0 ? joined(list, old, item, added)
+                    : joined(item, added, list, old);
                 if (made !== 0 && wholeAddress(list) !== 0)
                 {
                     host.free?.(wholeAddress(list));

@@ -51,7 +51,9 @@ export function bitsFromPicture({ width, height, bgra }){
                 mask[y * stride + (x >>> 3)] |= 0x80 >>> (x & 7);
                 continue;
             }
-            colour.set([bgra[at], bgra[at + 1], bgra[at + 2], 0], at);
+            colour[at] = bgra[at];
+            colour[at + 1] = bgra[at + 1];
+            colour[at + 2] = bgra[at + 2];
         }
     }
     return { width, height, mask, colour };
@@ -119,13 +121,16 @@ export function pictureFromBits(bits, hotSpot){
             const at = (y * width + x) * 4;
             if (colour)
             {
-                bgra.set([colour[at], colour[at + 1], colour[at + 2], 0xff], at);
+                bgra[at] = colour[at];
+                bgra[at + 1] = colour[at + 1];
+                bgra[at + 2] = colour[at + 2];
             }
             else
             {
                 const white = bit(y + height, x) ? 0xff : 0;
-                bgra.set([white, white, white, 0xff], at);
+                bgra.fill(white, at, at + 3);
             }
+            bgra[at + 3] = 0xff;
         }
     }
     return { width, height, hotSpot, bgra };

@@ -16,8 +16,8 @@ import {
     unmarshalReply,
     unmarshalRequest, unsupportedAt,
 } from './marshal.js';
-import { guestOver, heapOver, piecesVolume } from '../common/guest.fixture.js';
-import { withFile } from '../kernel32/vfs.js';
+import { guestOver, heapOver, piecesVolume, splitGuestOver } from '../common/guest.fixture.js';
+import { readLibrary } from './library-file.js';
 
 const LIBRARY = parseTypeLib(new Uint8Array(
     readFileSync(new URL('./msft-typelib.bin', import.meta.url))));
@@ -73,6 +73,10 @@ function side(name, width = 4){
         exportInterface: async(pointer, iid, transfer)=>{
             said.push(`export ${pointer.toString(16)} ${transfer ? 'transfer' : 'hold'}`);
             return { from: name, pointer };
+        },
+        /** @param {{ pointer: number }} reference */
+        releaseReference: async reference=>{
+            said.push(`return ${reference.pointer.toString(16)}`);
         },
         /** @param {any} reference @param {string} iid */
         importInterface: async(reference, iid)=>{
@@ -188,7 +192,7 @@ test('[in, out] strings and variants, and an Invoke whose by-reference argument 
         assert.equal(text(caller.readMemory(now, caller.u32(now - 4))), 'after');
         assert.ok(!caller.live.has(old - 4), 'the caller\'s old string was freed');
 
-        const invoke = /** @type {any} */ ((await createInterfaceCatalog({ withFile: ()=>null })
+        const invoke = /** @type {any} */ ((await createInterfaceCatalog({ readLibrary: ()=>null })
             .describe(IID_IDISPATCH))?.methods[6]);
         const counter = caller.allocate(4);
         caller.put(counter, 41);
@@ -243,9 +247,9 @@ test('the catalog finds an interface through the registry and the library a file
         const heap = heapOver(1 << 20, 4 << 20);
         /** @type {string[]} */
         const read = [];
-        const catalog = createInterfaceCatalog({ hive, withFile: (path, use)=>{
+        const catalog = createInterfaceCatalog({ hive, readLibrary: (path, index)=>{
             read.push(path);
-            return withFile(volume, { heap, guest: guestOver(memory) }, path, use);
+            return readLibrary(volume, { heap, guest: guestOver(memory) }, path, index);
         } });
         const media = await catalog.describe(IID_ISETUPMEDIA);
         assert.equal(media?.name, 'ISetupMedia');
@@ -259,7 +263,7 @@ test('the catalog finds an interface through the registry and the library a file
 
 test('GetIDsOfNames: the names cross whole though their count comes after them, and the ids'
     + ' come back', async()=>{
-    const method = /** @type {any} */ ((await createInterfaceCatalog({ withFile: ()=>null })
+    const method = /** @type {any} */ ((await createInterfaceCatalog({ readLibrary: ()=>null })
         .describe(IID_IDISPATCH))?.methods[5]);
     const caller = side('caller');
     const callee = side('callee');
@@ -303,7 +307,7 @@ test('GetIDsOfNames: a name ending just short of the end of its memory is not re
     async()=>{
         // Past the end lies another allocation, or nothing: memory refuses a read
         // that runs into it, as the memory layer refuses one past a region's end.
-        const method = /** @type {any} */ ((await createInterfaceCatalog({ withFile: ()=>null })
+        const method = /** @type {any} */ ((await createInterfaceCatalog({ readLibrary: ()=>null })
             .describe(IID_IDISPATCH))?.methods[5]);
         const caller = side('caller');
         const callee = side('callee');
@@ -334,7 +338,7 @@ test('a by-reference variant at a NULL string crosses as a cell holding NULL, an
         // Invoke, the argument a BSTR* whose string is still NULL. Crossed as
         // no referent, the callee's ITypeInfo::Invoke could not read it and
         // the property put failed with DISP_E_TYPEMISMATCH.
-        const invoke = /** @type {any} */ ((await createInterfaceCatalog({ withFile: ()=>null })
+        const invoke = /** @type {any} */ ((await createInterfaceCatalog({ readLibrary: ()=>null })
             .describe(IID_IDISPATCH))?.methods[6]);
         /** @param {number} reference @returns {Promise<number[]>} the callee's referent, and what it holds */
         const crossed = async reference=>{
@@ -369,7 +373,7 @@ test('a by-reference variant at a NULL string crosses as a cell holding NULL, an
 
 test('IOleWindow and IOleClientSite cross apartments with no library, as ole32 marshals them',
     async()=>{
-        const catalog = createInterfaceCatalog({ withFile: ()=>null });
+        const catalog = createInterfaceCatalog({ readLibrary: ()=>null });
         const window = await catalog.describe('{00000114-0000-0000-C000-000000000046}');
         assert.deepEqual(window?.methods.slice(3).map(method=>method?.name),
             ['GetWindow', 'ContextSensitiveHelp']);
@@ -475,7 +479,7 @@ test('a 64-bit call crosses in quadword slots: a VARIANT by value is passed by r
     assert.equal(text(caller.readMemory(now, caller.u32(now - 4))), 'after');
     assert.ok(!caller.live.has(old - 4), 'the caller\'s old string was freed');
 
-    const invoke = /** @type {any} */ ((await createInterfaceCatalog({ withFile: ()=>null })
+    const invoke = /** @type {any} */ ((await createInterfaceCatalog({ readLibrary: ()=>null })
         .describe(IID_IDISPATCH))?.methods[6]);
     const counter = caller.allocate(4);
     caller.put(counter, 41);
@@ -579,14 +583,131 @@ test('a 64-bit process loads the library registered for 64-bit Windows, a 32-bit
     const readBy = async pointerSize=>{
         /** @type {string[]} */
         const read = [];
-        await createInterfaceCatalog({ hive, pointerSize, withFile: (path, use)=>{
+        await createInterfaceCatalog({ hive, pointerSize, readLibrary: (path, index)=>{
             read.push(path);
-            return Promise.resolve(use(new Uint8Array(bytes)));
+            return readLibrary(piecesVolume({ [path]: bytes }), {
+                heap: heapOver(0x1000, 0x20000), guest: guestOver(new Uint8Array(0x20000)),
+            }, path, index);
         } }).describe(IID_ISETUPMEDIA);
         return read;
     };
     assert.deepEqual(await readBy(8), ['C:\\x64.tlb']);
     assert.deepEqual(await readBy(4), ['C:\\x86.tlb']);
+});
+
+test('a record spanning guest frames is kept directly in its outgoing packet', async()=>{
+    const caller = side('caller', 8);
+    const guest = splitGuestOver(caller.bytes, 8, [0x1000, 0x1003]);
+    caller.guest = guest;
+    guest.view = ()=>assert.fail('no joined record');
+    const { snapshot } = guest;
+    guest.snapshot = (at, length, into)=>{
+        assert.ok(into, 'the wire field owns the bytes');
+        return snapshot(at, length, into);
+    };
+    /** @type {any} */
+    const method = { name: 'Value', slot: 3, unsupported: null, parameters: [
+        { name: 'record', flags: PARAMFLAG_FIN, type: { kind: 'pointer',
+            to: { kind: 'record', bytes: 16, fields: [] } } },
+    ] };
+    const source = Uint8Array.from({ length: 16 }, (_, index)=>index + 1);
+    guest.setBytes(0xff9, source);
+    const request = await marshalRequest(caller, method, longFrame([0xff9]));
+    guest.fill(0xff9, 0, source.length);
+    assert.deepEqual(request[0].value.raw, source);
+});
+
+test('a failed SAFEARRAY reply returns the stub slots, array and prior interface', async()=>{
+    /** @type {any} */
+    const method = { name: 'Values', slot: 3, unsupported: null, parameters: [
+        { name: 'object', flags: PARAMFLAG_FOUT, type: { kind: 'pointer',
+            to: { kind: 'interface', iid: IID_ISETUPCABFILE } } },
+        { name: 'values', flags: PARAMFLAG_FOUT, type: { kind: 'pointer',
+            to: { kind: 'safearray' } } },
+    ] };
+    const caller = longSide('caller');
+    const callee = longSide('callee');
+    let references = 0;
+    const { exportInterface, releaseReference } = callee;
+    callee.exportInterface = async(...args)=>{
+        const reference = await exportInterface(...args);
+        references++;
+        return reference;
+    };
+    callee.releaseReference = async reference=>{
+        await releaseReference(reference);
+        references--;
+    };
+    const request = await marshalRequest(caller, method,
+        longFrame([caller.allocate(8), caller.allocate(8)]));
+    const call = await unmarshalRequest(callee, method, request);
+    const array = callee.createSafeArray(3, [{ elements: 1, lower: 0 }]);
+    // The test heap made a four-byte cell, too small for a wide BSTR.
+    const view = new DataView(callee.bytes.buffer);
+    view.setUint16(array + 2, 0x100, true);
+    view.setBigUint64(Number(call.words[0]), 0x5000n, true);
+    view.setBigUint64(Number(call.words[1]), BigInt(array), true);
+    await assert.rejects(marshalReply(callee, method, request, call), /SAFEARRAY element is shorter/);
+    assert.equal(callee.live.size, 0);
+    assert.equal(references, 0);
+    assert.deepEqual(callee.said, ['export 5000 transfer', 'return 5000']);
+});
+
+test('a partial record releases local and exported interfaces exactly once', async()=>{
+    const fields = [0, 8, 16].map(offset=>({ offset, type: { kind: 'interface' } }));
+    /** @type {any} */
+    const method = { name: 'Values', slot: 3, unsupported: null, parameters: [
+        { name: 'values', flags: PARAMFLAG_FOUT, type: { kind: 'pointer',
+            to: { kind: 'record', bytes: 24, fields } } },
+    ] };
+    const callee = longSide('callee');
+    const call = await unmarshalRequest(callee, method, [true]);
+    const record = Number(call.words[0]);
+    callee.putPointer(record, 0x5000);
+    callee.putPointer(record + 8, 0x6000);
+    callee.putPointer(record + 16, 0x7000);
+    const { exportInterface } = callee;
+    callee.exportInterface = async(pointer, iid, transfer)=>{
+        if (pointer === 0x6000)
+        {
+            throw new Error('export failed');
+        }
+        return exportInterface(pointer, iid, transfer);
+    };
+    await assert.rejects(marshalReply(callee, method, [true], call), /export failed/);
+    assert.deepEqual(callee.said, [
+        'export 5000 transfer', 'release 6000', 'release 7000', 'return 5000',
+    ]);
+    assert.equal(callee.live.size, 0);
+
+    // From the caller's side the record's references were all borrowed.
+    const request = { ...method, parameters: [{ ...method.parameters[0], flags: PARAMFLAG_FIN }] };
+    callee.said.length = 0;
+    const source = callee.allocate(24);
+    callee.putPointer(source, 0x5000);
+    callee.putPointer(source + 8, 0x6000);
+    await assert.rejects(marshalRequest(callee, request, longFrame([source])), /export failed/);
+    assert.deepEqual(callee.said, ['export 5000 hold', 'return 5000']);
+    callee.free(source);
+});
+
+test('a BYREF output variant borrows its interface from the owner of the cell', async()=>{
+    /** @type {any} */
+    const method = { name: 'Value', slot: 3, unsupported: null, parameters: [
+        { name: 'value', flags: PARAMFLAG_FOUT, type: { kind: 'pointer',
+            to: { kind: 'variant' } } },
+    ] };
+    const callee = longSide('callee');
+    const call = await unmarshalRequest(callee, method, [true]);
+    const variant = Number(call.words[0]);
+    const cell = callee.allocate(8);
+    callee.putPointer(cell, 0x5000);
+    callee.put(variant, 0x400d); // VT_BYREF | VT_UNKNOWN
+    callee.putPointer(variant + 8, cell);
+    await marshalReply(callee, method, [true], call);
+    assert.deepEqual(callee.said, ['export 5000 hold']);
+    callee.free(cell);
+    assert.equal(callee.live.size, 0);
 });
 
 test('a SAFEARRAY crosses between 64-bit processes in its 64-bit layout', async()=>{
@@ -710,6 +831,8 @@ test('a record passed by value crosses between 64-bit processes by the reference
     const caller = automatedSide('caller');
     const callee = automatedSide('callee');
     callee.free(callee.allocate(0x800));
+    caller.guest.view = ()=>assert.fail('joined a guest record before copying it to the wire');
+    callee.guest.view = ()=>assert.fail('joined a guest record to dispose its fields');
     const record = caller.allocate(16);
     caller.put(record, 0x11);
     caller.put(record + 4, 0x22);

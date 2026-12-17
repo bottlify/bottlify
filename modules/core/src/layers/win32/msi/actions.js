@@ -20,6 +20,7 @@
  * which is what a machine without the installer's rollback would show.
  */
 
+import { writeAt } from '../kernel32/vfs.js';
 import { MSICONDITION } from './condition.js';
 import { INSTALLSTATE, normalize } from './session.js';
 import { extractCabinet } from '../cabinet/stream.js';
@@ -318,9 +319,12 @@ async function copyFiles(engine){
             const source = `${session.sourcePath(component.directory)}`
                 + `${shortSourceNames ? file.shortName : file.name}`;
             await begun(file);
-            if (await copyFile(files, source, /** @type {string} */ (file.target)) === null)
+            const target = /** @type {string} */ (file.target);
+            const copied = await copyFile(files, source, target);
+            if (!copied)
             {
-                await errorMessage(engine, 1308, [source]);
+                await errorMessage(engine, copied === null ? 1308 : 1304,
+                    [copied === null ? source : target]);
                 return ERROR_INSTALL_FAILURE;
             }
             setAttributes(file);
@@ -371,25 +375,44 @@ async function copyFiles(engine){
         const byKey = new Map(compressed.map(file=>[file.key, file]));
         /** @type {Set<string>} */
         const done = new Set();
+        /** @type {string | null} */
+        let refused = null;
         const extracting = extractCabinet(source, async entry=>{
             const file = byKey.get(entry.name);
             if (!file || !file.target || done.has(file.key))
             {
                 return null;
             }
-            done.add(file.key);
-            const node = create(files, file.target);
+            const target = file.target;
+            const node = create(files, target);
             if (!node)
             {
+                refused = target;
                 return null;
             }
+            done.add(file.key);
             await begun(file);
+            let written = 0;
             return {
                 write: (offset, bytes)=>{
-                    files.write(node, offset, bytes);
+                    if (!refused)
+                    {
+                        const count = writeAt(files, node, offset, bytes);
+                        written += count;
+                        if (count !== bytes.length)
+                        {
+                            refused = target;
+                        }
+                    }
                 },
                 close: async()=>{
                     files.close(node);
+                    if (written !== entry.size)
+                    {
+                        files.remove(target);
+                        refused ??= target;
+                        return;
+                    }
                     setAttributes(file);
                     await progressed(engine, file.size);
                 },
@@ -405,6 +428,11 @@ async function copyFiles(engine){
             {
                 files.close(opened);
             }
+        }
+        if (refused !== null)
+        {
+            await errorMessage(engine, 1304, [refused]);
+            return ERROR_INSTALL_FAILURE;
         }
         const missing = compressed.filter(file=>!done.has(file.key));
         if (missing.length > 0)
@@ -473,10 +501,15 @@ async function writeIniValues(engine){
         const key = session.formatText(String(row[4] ?? ''));
         const value = session.formatText(String(row[5] ?? ''));
         const action = Number(row[6] ?? 0);
-        await schedule(engine, 'WriteIniValues', async()=>{
+        const code = await schedule(engine, 'WriteIniValues', async()=>{
             const text = await readText(host.files, path) ?? '';
-            writeFile(host.files, path, encodeAnsi(editIni(text, section, key, value, action)));
+            const bytes = encodeAnsi(editIni(text, section, key, value, action));
+            return writeFile(host.files, path, bytes) ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;
         });
+        if (code !== ERROR_SUCCESS)
+        {
+            return code;
+        }
     }
     return ERROR_SUCCESS;
 }
@@ -519,9 +552,14 @@ async function duplicateFiles(engine){
             : session.folders.get(String(row[4]))?.target ?? session.getProperty(String(row[4]));
         const name = row[3] === null ? file.name : String(row[3]).split('|').pop() ?? file.name;
         const from = file.target;
-        await schedule(engine, 'DuplicateFiles', async()=>{
-            await copyFile(host.files, from, `${normalize(directory)}${name}`);
+        const code = await schedule(engine, 'DuplicateFiles', async()=>{
+            const copied = await copyFile(host.files, from, `${normalize(directory)}${name}`);
+            return copied === false ? ERROR_INSTALL_FAILURE : ERROR_SUCCESS;
         });
+        if (code !== ERROR_SUCCESS)
+        {
+            return code;
+        }
     }
     return ERROR_SUCCESS;
 }
@@ -574,10 +612,15 @@ async function createShortcuts(engine){
                 session.getProperty('ProductCode'), feature.key, component.id,
                 feature.components.length === 1)))] : [],
         };
-        await schedule(engine, 'CreateShortcuts', async()=>{
-            writeFile(host.files, `${directory}${name}`,
-                encodeShellLink(fields, path=>host.files.stat(path)));
+        const code = await schedule(engine, 'CreateShortcuts', async()=>{
+            const bytes = encodeShellLink(fields, path=>host.files.stat(path));
+            return writeFile(host.files, `${directory}${name}`, bytes) ? ERROR_SUCCESS
+                : ERROR_INSTALL_FAILURE;
         });
+        if (code !== ERROR_SUCCESS)
+        {
+            return code;
+        }
     }
     return ERROR_SUCCESS;
 }
@@ -674,7 +717,11 @@ async function registerProduct(engine){
  */
 async function publishProduct(engine){
     const { session, host } = engine;
-    await publishIcons(engine);
+    const icons = await publishIcons(engine);
+    if (icons !== ERROR_SUCCESS)
+    {
+        return icons;
+    }
     if (session.getProperty('ACTION') !== 'ADVERTISE')
     {
         return ERROR_SUCCESS;

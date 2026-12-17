@@ -22,6 +22,7 @@
  * than one that flatters the host.
  */
 
+import { guestFields, verifyGuestRange } from '../../../system/port.js';
 import { lstrcpyCode, lstrcpyLongCode, lstrlenCode, lstrlenLongCode } from './lstr.js';
 import { assemble } from '../msvcrt/guest-code.js';
 import { createWin9xFunctions } from './win9x.js';
@@ -426,7 +427,7 @@ export function createSystemFunctions(host){
      */
     const copyString = (to, from, wide, count = MAX_STRING)=>{
         const size = wide ? 2 : 1;
-        const length = Math.min(guest.stringBytes(from, wide, MAX_STRING * size).length,
+        const length = Math.min(guest.stringByteLength(from, wide, MAX_STRING * size),
             count * size);
         guest.copy(to, from, length);
         if (wide)
@@ -653,7 +654,7 @@ export function createSystemFunctions(host){
     const readable = (address, length)=>{
         try
         {
-            guest.view(address, Math.max(length, 1));
+            verifyGuestRange(guest, address, Math.max(length, 1));
             return true;
         }
         catch (e){
@@ -715,7 +716,7 @@ export function createSystemFunctions(host){
         }
         try
         {
-            guest.stringBytes(address, width === 2, count * width);
+            guest.stringByteLength(address, width === 2, count * width);
             return true;
         }
         catch (e){
@@ -781,7 +782,7 @@ export function createSystemFunctions(host){
      * @param {number} address
      */
     const filetimeFrom = address=>{
-        const milliseconds = systemTimeToMs(guest.view(address, SYSTEMTIME_SIZE));
+        const milliseconds = systemTimeToMs(guestFields(guest, address, SYSTEMTIME_SIZE));
         return milliseconds === null ? null
             : BigInt(milliseconds) * 10_000n + FILETIME_AT_UNIX_EPOCH;
     };
@@ -1863,9 +1864,9 @@ export function createSystemFunctions(host){
                 {
                     return 0;
                 }
-                const head = guest.stringBytes(wholeAddress(first), false, MAX_STRING).length;
+                const head = guest.stringByteLength(wholeAddress(first), false, MAX_STRING);
                 copyString(wholeAddress(first) + head, wholeAddress(second), false);
-                return first >>> 0;
+                return wholeAddress(first);
             }),
         },
 
@@ -1878,9 +1879,9 @@ export function createSystemFunctions(host){
                 {
                     return 0;
                 }
-                const head = guest.stringBytes(wholeAddress(first), true, MAX_STRING * 2).length;
+                const head = guest.stringByteLength(wholeAddress(first), true, MAX_STRING * 2);
                 copyString(wholeAddress(first) + head, wholeAddress(second), true);
-                return first >>> 0;
+                return wholeAddress(first);
             }),
         },
 
@@ -1930,9 +1931,9 @@ export function createSystemFunctions(host){
         lstrlenA: {
             sig: 'int lstrlenA(LPCSTR lpString)',
             /** @param {number[]} args */
-            handler: survivesFault(([text])=>((text >>> 0) === 0
+            handler: survivesFault(([text])=>(text === 0
                 ? 0
-                : guest.stringBytes(wholeAddress(text), false, MAX_STRING).length)),
+                : guest.stringByteLength(wholeAddress(text), false, MAX_STRING))),
             ...lstrCode((at, trap, top)=>lstrlenCode(1, at, trap, top),
                 top=>lstrlenLongCode(1, top)),
         },
@@ -1940,9 +1941,9 @@ export function createSystemFunctions(host){
         lstrlenW: {
             sig: 'int lstrlenW(LPCWSTR lpString)',
             /** @param {number[]} args */
-            handler: survivesFault(([text])=>((text >>> 0) === 0
+            handler: survivesFault(([text])=>(text === 0
                 ? 0
-                : guest.stringBytes(wholeAddress(text), true, MAX_STRING * 2).length / 2)),
+                : guest.stringByteLength(wholeAddress(text), true, MAX_STRING * 2) / 2)),
             ...lstrCode((at, trap, top)=>lstrlenCode(2, at, trap, top),
                 top=>lstrlenLongCode(2, top)),
         },

@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 /**
  * The streaming half of a filter graph: a source that feeds a filter the
  * program wrote itself.
@@ -110,7 +111,6 @@ const FRAMES_PER_TICK = 4;
  * @property {number} stride
  * @property {number} size
  * @property {number} buffer       Guest memory a sample's bytes are in.
- * @property {Uint8Array} pixels   The same, staged on this side.
  * @property {number} actual
  * @property {boolean} discontinuity
  * @property {number} peer         The renderer's input pin, one reference held; 0 unconnected.
@@ -124,21 +124,28 @@ const FRAMES_PER_TICK = 4;
  */
 
 /**
- * Converts a BGRA frame into the bottom-up rows of a 24-bit DIB.
+ * Converts a row-aligned part of a BGRA frame into bottom-up RGB24.
  *
  * @param {Uint8Array} bgra @param {Uint8Array} out
  * @param {number} width @param {number} height @param {number} stride
+ * @param {number} [first]  The first output row in this part.
  */
-export function packBottomUpRgb24(bgra, out, width, height, stride){
-    for (let y = 0; y < height; y++)
+export function packBottomUpRgb24(bgra, out, width, height, stride, first = 0){
+    const rows = Math.min(height - first, Math.floor(out.length / stride));
+    for (let row = 0; row < rows; row++)
     {
-        let to = (height - 1 - y) * stride;
-        let from = y * width * 4;
+        let to = row * stride;
+        let from = (height - 1 - first - row) * width * 4;
         for (let x = 0; x < width; x++, from += 4, to += 3)
         {
             out[to] = bgra[from];
             out[to + 1] = bgra[from + 1];
             out[to + 2] = bgra[from + 2];
+        }
+        const end = (row + 1) * stride;
+        while (to < end)
+        {
+            out[to++] = 0;
         }
     }
 }
@@ -327,8 +334,11 @@ export function createStreaming(host){
             const frame = clip.frame();
             if (frame)
             {
-                packBottomUpRgb24(frame, source.pixels, source.width, source.height,
-                    source.stride);
+                // The decoder owns the frame until its next call. Finish all
+                // rows in the guest sample while the frame is still valid.
+                const { width, height, stride } = source;
+                writeRecords(guest, source.buffer, source.size, (chunk, at)=>
+                    packBottomUpRgb24(frame, chunk, width, height, stride, at / stride), stride);
                 packed = true;
             }
         }
@@ -339,7 +349,6 @@ export function createStreaming(host){
         }
         if (packed)
         {
-            guest.setBytes(source.buffer, source.pixels);
             source.actual = source.size;
             source.busy = true;
             /** @type {() => void} */
@@ -407,7 +416,7 @@ export function createStreaming(host){
         /** @type {Source} */
         const source = /** @type {any} */ ({
             path, clip, filterState: STATE_STOPPED, width, height, stride, size,
-            buffer: host.allocate(size), pixels: new Uint8Array(size), actual: 0,
+            buffer: host.allocate(size), actual: 0,
             discontinuity: true, peer: 0, memInput: 0, busy: false, receiving: null, ended: false,
             shown: 0, startedAt: null,
         });

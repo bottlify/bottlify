@@ -11,8 +11,10 @@
  */
 
 import { test } from 'node:test';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
+import { processBytes } from '../../../system/byte-range.js';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
 import { createWinsockFunctions } from './functions.js';
 import { createSocketRegistry } from './sockets.js';
 import { createLoopbackAdapter } from './loopback.js';
@@ -50,8 +52,9 @@ function fixture(/** @type {Record<string, any>} */ extra = {}){
     const bytes = new Uint8Array(0x40000);
     // A 64-bit process's memory may begin past 4 GiB (`at`), where an address
     // cut to its low dword reaches nothing.
-    const { pointerSize = 4, at: base = 0, ...rest } = extra;
-    const guest = guestOver(bytes, pointerSize, [], 0, base);
+    const { pointerSize = 4, at: base = 0, frames, ...rest } = extra;
+    const guest = frames ? splitGuestOver(bytes, pointerSize, frames, 0, base)
+        : guestOver(bytes, pointerSize, [], 0, base);
     let nextHeap = base + 0x800;
     let thread = { name: 'main' };
     /** @type {{ hwnd: number, message: number, wParam: number, lParam: number }[]} */
@@ -88,7 +91,7 @@ function fixture(/** @type {Record<string, any>} */ extra = {}){
                 return at;
             },
         },
-        registry: createSocketRegistry({ adapter: createLoopbackAdapter() }),
+        registry: createSocketRegistry({ adapter: createLoopbackAdapter(), run: guest.run }),
         /** @param {{ hwnd: number, message: number, wParam: number, lParam: number }} message */
         post: message=>posted.push(message),
         /** @param {number} handle */
@@ -344,8 +347,9 @@ test('an overlapped operation keeps the arguments it was given, not the ones it 
         'and the overlapped pointer it was handed at call time');
 });
 
-test('WSASend gathers the buffers it is given', async()=>{
-    const fx = fixture();
+test('WSASend delivers the frame pieces directly into the queue', async()=>{
+    const fx = fixture({ frames: [BUFFER + 1, BUFFER + 9] });
+    fx.host.guest.snapshot = ()=>assert.fail('no gathered WSABUF');
     const { client, accepted } = connected(fx);
 
     fx.put(BUFFER, 'ab');
@@ -357,6 +361,7 @@ test('WSASend gathers the buffers it is given', async()=>{
 
     assert.equal(fx.call('WSASend', [client, WSABUF, 2, OUT, 0, 0, 0]), 0);
     assert.equal(fx.dword(OUT), 5, 'the count is written on the immediate path');
+    fx.bytes.fill(0, BUFFER, BUFFER + 11);
     assert.equal(await fx.call('recv', [accepted, OUT2 + 4, 16, 0]), 5);
     assert.equal(fx.read(OUT2 + 4, 5), 'abcde');
 });
@@ -1229,6 +1234,7 @@ test('an operation on a socket tells its completion port, also one finished at o
 
 test('ConnectEx connects, sends its first bytes and completes on the socket\'s port', async()=>{
     const { fx, packets } = withPort();
+    fx.host.guest.snapshot = ()=>assert.fail('an immediate connection borrows input');
     const server = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
     writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
     fx.call('bind', [server, NAME, SOCKADDR_IN_SIZE]);
@@ -1248,6 +1254,62 @@ test('ConnectEx connects, sends its first bytes and completes on the socket\'s p
     assert.equal(fx.extension('ConnectEx', [fx.call('socket', [AF_INET, SOCK_STREAM, 0]), NAME2,
         SOCKADDR_IN_SIZE, 0, 0, 0, overlapped(fx)]), 0, 'nobody listening');
     assert.equal(packets.length, 1, 'a call that fails in itself posts nothing');
+});
+
+test('ConnectEx holds its payload in Cellar through the connection and any send wait', async()=>{
+    const fx = fixture({ frames: [TEXT + 2, TEXT + 5] });
+    const run = await trackedRun();
+    fx.host.guest.run = run;
+    const server = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
+    writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
+    fx.call('bind', [server, NAME, SOCKADDR_IN_SIZE]);
+    fx.call('listen', [server, 5]);
+    const client = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
+    const { connect } = fx.registry;
+    fx.registry.connect = (/** @type {any} */ socket, /** @type {any} */ address,
+        /** @type {() => void} */ beforeDial)=>
+    {
+        beforeDial();
+        return Promise.resolve(connect(socket, address));
+    };
+    fx.put(TEXT, 'abcdefgh');
+    const ov = overlapped(fx);
+    assert.equal(fx.extension('ConnectEx', [client, NAME, SOCKADDR_IN_SIZE, TEXT, 8, OUT, ov]), 0);
+    assert.equal(fx.call('WSAGetLastError'), WSA_IO_PENDING);
+    assert.equal(run.count(), 1);
+    fx.put(TEXT, 'xxxxxxxx');
+    const accepted = fx.call('accept', [server, 0, 0]);
+    fx.setDword(OUT2, 0);
+    fx.call('setsockopt', [client, SOL_SOCKET, SO_SNDBUF, OUT2, 4]);
+    fx.setDword(OUT2, 4);
+    fx.call('setsockopt', [accepted, SOL_SOCKET, SO_RCVBUF, OUT2, 4]);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(run.count(), 1, 'a blocked send reuses the pending connection payload');
+    assert.equal(await fx.call('recv', [accepted, BUFFER, 8, 0]), 4);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(fx.dword(ov + 4), 8);
+    assert.equal(await fx.call('recv', [accepted, BUFFER + 4, 4, 0]), 4);
+    assert.equal(fx.read(BUFFER, 8), 'abcdefgh');
+    run.close();
+});
+
+test('a refused asynchronous ConnectEx returns its pending range', async()=>{
+    const fx = fixture();
+    const run = await trackedRun();
+    fx.host.guest.run = run;
+    const client = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
+    writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
+    const { connect } = fx.registry;
+    fx.registry.connect = (/** @type {any} */ socket, /** @type {any} */ address,
+        /** @type {() => void} */ beforeDial)=>
+    {
+        beforeDial();
+        return Promise.resolve(connect(socket, address));
+    };
+    const result = fx.extension('ConnectEx', [client, NAME, SOCKADDR_IN_SIZE, TEXT, 3, 0, 0]);
+    assert.equal(run.count(), 1);
+    assert.equal(await result, 0);
+    run.close();
 });
 
 test('AcceptEx with no connection waiting completes on the listener\'s port when one comes',
@@ -1300,7 +1362,8 @@ test('a socket closed under a pending receive aborts it', async()=>{
 });
 
 test('WSASendTo and WSARecvFrom carry a datagram and who sent it', async()=>{
-    const fx = fixture();
+    const fx = fixture({ frames: [TEXT + 2] });
+    fx.host.guest.snapshot = ()=>assert.fail('no gathered datagram');
     const receiver = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
     writeSockaddr(fx.host.guest, NAME, { host: 0x7f000001, port: PORT });
     assert.equal(fx.call('bind', [receiver, NAME, SOCKADDR_IN_SIZE]), 0);
@@ -1315,6 +1378,7 @@ test('WSASendTo and WSARecvFrom carry a datagram and who sent it', async()=>{
     assert.equal(fx.call('WSASendTo', [sender, WSABUF, 1, OUT, 0, NAME, SOCKADDR_IN_SIZE, 0, 0]),
         0);
     assert.equal(fx.dword(OUT), 4);
+    fx.put(TEXT, 'xxxx');
 
     fx.setDword(WSABUF + 8, 16);
     fx.setDword(WSABUF + 12, BUFFER);
@@ -1544,7 +1608,8 @@ test('getprotobyname and getprotobynumber read the protocol file, and wsock32 #5
 test('TransmitFile sends the head, the file through ReadFile, and the tail as one', async()=>{
     const body = new TextEncoder().encode('-file-');
     const kernel = fakeKernel(body);
-    const fx = fixture({ kernel32: kernel.kernel32 });
+    const fx = fixture({ kernel32: kernel.kernel32,
+        frames: [0x805, 0x806, 0x808, 0x10805, 0x10807] });
     kernel.attach(fx.host);
     const { client, accepted } = connected(fx);
     fx.put(TEXT, '<');
@@ -1590,6 +1655,59 @@ test('TransmitFile sends the head, the file through ReadFile, and the tail as on
     assert.equal(fx.call('send', [client, TEXT, 1, 0]), SOCKET_ERROR, 'shut down after');
 });
 
+test('TransmitFile delivers split head and tail as one datagram', async()=>{
+    const kernel = fakeKernel(new Uint8Array(0));
+    const fx = fixture({ kernel32: kernel.kernel32, frames: [TEXT + 2, TEXT2 + 1] });
+    kernel.attach(fx.host);
+    const receiver = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+    const sender = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+    writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
+    assert.equal(fx.call('bind', [receiver, NAME, SOCKADDR_IN_SIZE]), 0);
+    assert.equal(fx.call('connect', [sender, NAME, SOCKADDR_IN_SIZE]), 0);
+    fx.setDword(INFO, TEXT);
+    fx.setDword(INFO + 4, fx.put(TEXT, 'start'));
+    fx.setDword(INFO + 8, TEXT2);
+    fx.setDword(INFO + 12, fx.put(TEXT2, '-end'));
+    assert.equal(fx.call('TransmitFile', [sender, 0, 0, 0, 0, INFO, 0]), 1);
+    fx.put(TEXT, 'xxxxx');
+    assert.equal(await fx.call('recv', [receiver, BUFFER, 64, 0]), 9);
+    assert.equal(fx.read(BUFFER, 9), 'start-end');
+});
+
+test('TransmitFile reads both quadword pointers above 4 GiB', async()=>{
+    const base = 2 ** 32 + 0x100000;
+    const kernel = fakeKernel();
+    const fx = fixture({ kernel32: kernel.kernel32, pointerSize: 8, at: base,
+        frames: [base + TEXT + 1, base + TEXT2 + 1] });
+    kernel.attach(fx.host);
+    const { client, accepted } = connected(fx, base);
+    fx.host.guest.setPtr(base + INFO, base + TEXT);
+    fx.setDword(INFO + 8, fx.put(TEXT, 'ab'));
+    fx.host.guest.setPtr(base + INFO + 16, base + TEXT2);
+    fx.setDword(INFO + 24, fx.put(TEXT2, 'cd'));
+    assert.equal(fx.call('TransmitFile', [client, 0, 0, 0, 0, base + INFO, 0]), 1);
+    assert.equal(await fx.call('recv', [accepted, base + BUFFER, 8, 0]), 4);
+    assert.equal(fx.read(BUFFER, 4), 'abcd');
+});
+
+test('TransmitFile retains the guest file only until the last stream write', async()=>{
+    const kernel = fakeKernel(new TextEncoder().encode('abcdefgh'));
+    const fx = fixture({ kernel32: kernel.kernel32, frames: [0x805, 0x808, 0x809] });
+    kernel.attach(fx.host);
+    const { client, accepted } = narrow(fx, 4);
+    /** @type {number[]} */
+    const freed = [];
+    Object.assign(fx.host.heap, { free: (/** @type {number} */ at)=>freed.push(at) });
+    const sending = fx.call('TransmitFile', [client, 0x77, 8, 0, 0, 0, 0]);
+    assert.ok(sending instanceof Promise);
+    assert.deepEqual(freed, [0x800], 'only the read count has been returned');
+    assert.equal(await fx.call('recv', [accepted, BUFFER, 4, 0]), 4);
+    assert.equal(await sending, 1);
+    assert.deepEqual(freed, [0x800, 0x804]);
+    assert.equal(await fx.call('recv', [accepted, BUFFER + 4, 4, 0]), 4);
+    assert.equal(fx.read(BUFFER, 8), 'abcdefgh');
+});
+
 test('WSASendMsg sends its WSABUFs to the address its WSAMSG names', async()=>{
     const fx = fixture();
     const receiver = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
@@ -1618,7 +1736,7 @@ test('WSASendMsg sends its WSABUFs to the address its WSAMSG names', async()=>{
 });
 
 test('inet_pton and inet_ntop read and write both families\' text', ()=>{
-    const fx = fixture();
+    const fx = fixture({ frames: [OUT + 1, OUT + 5, OUT + 13] });
     fx.put(BUFFER, '192.168.0.7\0');
     assert.equal(fx.call('inet_pton', [AF_INET, BUFFER, OUT]), 1);
     assert.deepEqual([...fx.bytes.subarray(OUT, OUT + 4)], [192, 168, 0, 7]);
@@ -1626,6 +1744,10 @@ test('inet_pton and inet_ntop read and write both families\' text', ()=>{
     assert.equal(fx.call('inet_pton', [23, BUFFER, OUT]), 1);
     assert.equal(fx.call('inet_ntop', [23, OUT, OUT2, 46]), OUT2);
     assert.equal(fx.read(OUT2, 12), '2001:db8::1\0');
+    fx.put(BUFFER, '::ffff:192.0.2.1\0');
+    assert.equal(fx.call('inet_pton', [23, BUFFER, OUT]), 1);
+    assert.equal(fx.call('inet_ntop', [23, OUT, OUT, 46]), OUT);
+    assert.equal(fx.read(OUT, 17), '::ffff:192.0.2.1\0');
     fx.put(BUFFER, '1.2.3\0');
     assert.equal(fx.call('inet_pton', [AF_INET, BUFFER, OUT]), 0, 'not an address');
     assert.equal(fx.call('inet_pton', [99, BUFFER, OUT]), SOCKET_ERROR);
@@ -1770,12 +1892,21 @@ test('a sender that never stops is told it would block, and FD_WRITE comes again
 });
 
 test('a blocking send waits until the connection has taken all of it', async()=>{
-    const fx = fixture();
+    const fx = fixture({ frames: [BUFFER + 2, BUFFER + 5, BUFFER + 7] });
+    const run = await trackedRun();
+    /** @type {number[]} */
+    const sizes = [];
+    fx.host.guest.run = { ...run, place: size=>{
+        sizes.push(size);
+        return run.place(size);
+    } };
     const { client, accepted } = narrow(fx, 4);
 
     fx.put(BUFFER, 'abcdefghij');
     const sending = fx.call('send', [client, BUFFER, 10, 0]);
     assert.ok(sending instanceof Promise, 'ten bytes do not fit in four');
+    assert.deepEqual(sizes, [6], 'only the unsent tail is retained');
+    fx.put(BUFFER, 'xxxxxxxxxx');
     let answered = false;
     sending.then(()=>{
         answered = true;
@@ -1788,6 +1919,75 @@ test('a blocking send waits until the connection has taken all of it', async()=>
     assert.equal(await fx.call('recv', [accepted, OUT + 8, 16, 0]), 2);
     assert.equal(await sending, 10, 'a blocking send answers with every byte');
     assert.equal(fx.read(OUT, 10), 'abcdefghij');
+    run.close();
+});
+
+test('a pending WSASend keeps split data and descriptors only until completion', async()=>{
+    const fx = fixture({ frames: [TEXT + 2, TEXT2 + 1, TEXT2 + 3] });
+    const run = await trackedRun();
+    fx.host.guest.run = run;
+    const { client, accepted } = narrow(fx, 4);
+    fx.setDword(WSABUF, fx.put(TEXT, 'abc'));
+    fx.setDword(WSABUF + 4, TEXT);
+    fx.setDword(WSABUF + 8, fx.put(TEXT2, 'defgh'));
+    fx.setDword(WSABUF + 12, TEXT2);
+    const ov = overlapped(fx);
+    assert.equal(fx.call('WSASend', [client, WSABUF, 2, OUT, 0, ov, 0]), SOCKET_ERROR);
+    assert.equal(fx.call('WSAGetLastError'), WSA_IO_PENDING);
+    assert.equal(run.count(), 1);
+    fx.bytes.fill(0, WSABUF, WSABUF + 16);
+    fx.put(TEXT, 'xxx');
+    fx.put(TEXT2, 'xxxxx');
+    assert.equal(await fx.call('recv', [accepted, OUT, 4, 0]), 4);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(fx.signalled, [EVENT]);
+    assert.equal(fx.dword(ov + 4), 8);
+    assert.equal(await fx.call('recv', [accepted, OUT + 4, 4, 0]), 4);
+    assert.equal(fx.read(OUT, 8), 'abcdefgh');
+    run.close();
+});
+
+test('a pending send releases its tail on close and never uses a returned range', async()=>{
+    for (const endProcess of [false, true])
+    {
+        const fx = fixture();
+        const run = await trackedRun();
+        const process = processBytes(run);
+        fx.host.guest.run = process;
+        const { client, accepted } = narrow(fx, 2);
+        fx.put(BUFFER, 'abcd');
+        const sending = fx.call('send', [client, BUFFER, 4, 0]);
+        assert.equal(run.count(), 1);
+        if (endProcess)
+        {
+            process.scope.close();
+            assert.equal(run.count(), 0);
+            assert.equal(await fx.call('recv', [accepted, OUT, 2, 0]), 2);
+        }
+        else
+        {
+            assert.equal(fx.call('closesocket', [client]), 0);
+        }
+        assert.equal(await sending, SOCKET_ERROR);
+        assert.equal(fx.call('WSAGetLastError'), endProcess ? WSA_OPERATION_ABORTED : WSAENOTSOCK);
+        run.close();
+    }
+});
+
+test('when tail placement is refused a stream reports only bytes already accepted', async()=>{
+    const fx = fixture();
+    const run = await trackedRun();
+    const process = processBytes(run);
+    fx.host.guest.run = process;
+    const { client, accepted } = narrow(fx, 2);
+    process.scope.close();
+    fx.put(BUFFER, 'abc');
+    assert.equal(await fx.call('send', [client, BUFFER, 3, 0]), 2);
+    assert.equal(await fx.call('send', [client, BUFFER + 2, 1, 0]), SOCKET_ERROR);
+    assert.equal(fx.call('WSAGetLastError'), 10055, 'WSAENOBUFS');
+    assert.equal(await fx.call('recv', [accepted, OUT, 3, 0]), 2);
+    assert.equal(fx.read(OUT, 2), 'ab');
+    run.close();
 });
 
 test('select lists a full socket as not writable, and waits for room', async()=>{
@@ -1937,3 +2137,153 @@ test('past 4 GiB getaddrinfo\'s list and GetAcceptExSockaddrs\' addresses are an
             0, 0, 0]), 0);
         assert.equal(guest.ptr(base + OUT), base + BUFFER, 'LPSOCKADDR, eight bytes');
     });
+
+test('ConnectEx checks available room before starting a transport connection', async()=>{
+    const run = await trackedRun();
+    const process = processBytes(run);
+    let attempts = 0;
+    const registry = createSocketRegistry({ adapter: { connect: async()=>{
+        attempts++;
+        return {};
+    } } });
+    const fx = fixture({ registry });
+    fx.host.guest.run = process;
+    process.scope.close();
+    const client = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
+    writeSockaddr(fx.host.guest, NAME, { host: 0xc0000201, port: PORT });
+    const result = fx.extension('ConnectEx', [client, NAME, SOCKADDR_IN_SIZE, TEXT, 3, 0, 0]);
+    assert.equal(await result, 0);
+    assert.equal(fx.call('WSAGetLastError'), 10055, 'WSAENOBUFS');
+    assert.equal(attempts, 0);
+    assert.equal(registry.get(client).connected, false);
+    assert.equal(registry.get(client).bound, false);
+    run.close();
+});
+
+test('WSARecv scatters several stream packets over a different set of buffers', ()=>{
+    const fx = fixture();
+    const { client, accepted } = connected(fx);
+    for (const text of ['abc', 'd', 'efgh'])
+    {
+        assert.equal(fx.call('send', [client, TEXT, fx.put(TEXT, text), 0]), text.length);
+    }
+    const sizes = [1, 0, 4, 3];
+    for (const [index, size] of sizes.entries())
+    {
+        fx.setDword(WSABUF + index * 8, size);
+        fx.setDword(WSABUF + index * 8 + 4, BUFFER + index * 8);
+    }
+    assert.equal(fx.call('WSARecv', [accepted, WSABUF, 4, OUT, OUT2, 0, 0]), 0);
+    assert.equal(fx.dword(OUT), 8);
+    assert.equal(fx.read(BUFFER, 1), 'a');
+    assert.equal(fx.read(BUFFER + 16, 4), 'bcde');
+    assert.equal(fx.read(BUFFER + 24, 3), 'fgh');
+});
+
+test('AcceptEx moves an already populated queue and its byte count', async()=>{
+    const run = await trackedRun();
+    const registry = createSocketRegistry({ adapter: createLoopbackAdapter(), run });
+    const fx = fixture({ registry });
+    const server = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
+    writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
+    assert.equal(fx.call('bind', [server, NAME, SOCKADDR_IN_SIZE]), 0);
+    assert.equal(fx.call('listen', [server, 5]), 0);
+    const client = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
+    assert.equal(fx.call('connect', [client, NAME, SOCKADDR_IN_SIZE]), 0);
+    assert.equal(fx.call('send', [client, TEXT, fx.put(TEXT, 'before'), 0]), 6);
+    assert.equal(run.count(), 1);
+    assert.equal(fx.call('closesocket', [client]), 0);
+    const target = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
+    assert.equal(fx.extension('AcceptEx', [server, target, 0, 0, 32, 32, OUT, overlapped(fx)]), 1);
+    assert.equal(fx.call('ioctlsocket', [target, FIONREAD, OUT]), 0);
+    assert.equal(fx.dword(OUT), 6);
+    assert.equal(await fx.call('recv', [target, BUFFER, 8, 0]), 6);
+    assert.equal(fx.read(BUFFER, 6), 'before');
+    assert.equal(run.count(), 0);
+    assert.equal(await fx.call('recv', [target, BUFFER, 8, 0]), 0, 'the earlier close moved too');
+    registry.dispose();
+    run.close();
+});
+
+test('closing the AcceptEx target cancels the waiter before another connection arrives',
+    async()=>{
+        const run = await trackedRun();
+        const registry = createSocketRegistry({ adapter: createLoopbackAdapter(), run });
+        const fx = fixture({ registry });
+        const server = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
+        writeSockaddr(fx.host.guest, NAME, { host: 0, port: PORT });
+        assert.equal(fx.call('bind', [server, NAME, SOCKADDR_IN_SIZE]), 0);
+        assert.equal(fx.call('listen', [server, 5]), 0);
+        const target = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
+        const ov = overlapped(fx);
+        assert.equal(fx.extension('AcceptEx', [server, target, 0, 0, 32, 32, OUT, ov]), 0);
+        assert.equal(fx.call('WSAGetLastError'), WSA_IO_PENDING);
+        assert.equal(fx.call('closesocket', [target]), 0);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.deepEqual(fx.signalled, [EVENT]);
+        assert.equal(fx.call('WSAGetOverlappedResult', [server, ov, OUT, 0, 0]), 0);
+        assert.equal(fx.call('WSAGetLastError'), WSA_OPERATION_ABORTED);
+
+        const client = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
+        assert.equal(fx.call('connect', [client, NAME, SOCKADDR_IN_SIZE]), 0);
+        assert.equal(fx.call('send', [client, TEXT, fx.put(TEXT, 'next'), 0]), 4);
+        const accepted = fx.call('accept', [server, 0, 0]);
+        assert.ok(accepted !== INVALID_SOCKET);
+        assert.equal(await fx.call('recv', [accepted, BUFFER, 8, 0]), 4);
+        assert.equal(fx.read(BUFFER, 4), 'next');
+        registry.dispose();
+        run.close();
+    });
+
+test('disposing Winsock drains waiters without signalling events or posting packets', async()=>{
+    const { fx, packets } = withPort();
+    const { server, accepted } = connected(fx);
+    const target = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
+    const accept = overlapped(fx);
+    const receive = accept + 32;
+    fx.setDword(receive + 16, EVENT + 2);
+    assert.equal(fx.extension('AcceptEx', [server, target, 0, 0, 32, 32, OUT, accept]), 0);
+    assert.equal(fx.call('WSAGetLastError'), WSA_IO_PENDING);
+    fx.setDword(WSABUF, 8);
+    fx.setDword(WSABUF + 4, BUFFER);
+    assert.equal(fx.call('WSARecv', [accepted, WSABUF, 1, OUT, OUT2, receive, 0]), SOCKET_ERROR);
+    assert.equal(fx.call('WSAGetLastError'), WSA_IO_PENDING);
+    fx.setDword(OUT, 0xabcdef);
+    const result = fx.call('WSAGetOverlappedResult', [accepted, receive, OUT, 1, OUT2]);
+    assert.ok(result instanceof Promise);
+    const socket = fx.registry.get(accepted);
+    // Closing the client first also wakes FD_CLOSE on the accepted socket.
+    assert.equal(fx.call('WSAEventSelect', [accepted, EVENT + 4, FD_CLOSE]), 0);
+    fx.registry.dispose();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(await result, 0);
+    assert.deepEqual(socket.pending, []);
+    assert.deepEqual(fx.signalled, []);
+    assert.deepEqual(packets, []);
+    assert.equal(fx.dword(OUT), 0xabcdef);
+    assert.equal(fx.dword(accept), STATUS_PENDING);
+    assert.equal(fx.dword(receive), STATUS_PENDING);
+});
+
+test('disposal between a receive and its completion suppresses the sender address', async()=>{
+    const { fx, packets } = withPort();
+    const receiver = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+    const sender = fx.call('socket', [AF_INET, SOCK_DGRAM, 0]);
+    writeSockaddr(fx.host.guest, NAME, { host: 0x7f000001, port: PORT });
+    assert.equal(fx.call('bind', [receiver, NAME, SOCKADDR_IN_SIZE]), 0);
+    fx.setDword(WSABUF, 8);
+    fx.setDword(WSABUF + 4, BUFFER);
+    fx.setDword(OUT2, SOCKADDR_IN_SIZE);
+    assert.equal(fx.call('WSARecvFrom',
+        [receiver, WSABUF, 1, OUT, TIMEVAL, NAME2, OUT2, overlapped(fx), 0]), SOCKET_ERROR);
+    assert.equal(fx.call('WSAGetLastError'), WSA_IO_PENDING);
+    assert.equal(fx.call('sendto', [sender, TEXT, fx.put(TEXT, 'ping'), 0, NAME, 16]), 4);
+    await Promise.resolve();
+    assert.equal(fx.read(BUFFER, 4), 'ping');
+    assert.equal(fx.dword(OVERLAPPED), STATUS_PENDING);
+    fx.registry.dispose();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(fx.bytes[NAME2], 0);
+    assert.deepEqual(fx.signalled, []);
+    assert.deepEqual(packets, []);
+});

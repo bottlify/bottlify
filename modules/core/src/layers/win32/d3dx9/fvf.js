@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -243,22 +244,38 @@ export function readDeclaration(guest, at){
     return null;
 }
 
+/** @param {VertexElement[]} elements */
+export const declarationSize = elements=>(elements.length + 1) * 8;
+
 /**
- * A declaration's bytes, its end after it.
- *
- * @param {VertexElement[]} elements
- * @returns {Uint8Array}
+ * @param {VertexElement[]} elements @param {Uint8Array} [bytes]
  */
-export function declarationBytes(elements){
-    const bytes = new Uint8Array((elements.length + 1) * 8);
-    const view = new DataView(bytes.buffer);
-    [...elements, { stream: 0xff, offset: 0, type: DECLTYPE.UNUSED, method: 0, usage: 0,
-        usageIndex: 0 }].forEach((element, i)=>{
-        view.setUint16(i * 8, element.stream, true);
-        view.setUint16(i * 8 + 2, element.offset, true);
-        bytes.set([element.type, element.method, element.usage, element.usageIndex], i * 8 + 4);
-    });
+export function declarationBytes(elements, bytes = new Uint8Array(declarationSize(elements))){
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let at = 0;
+    for (const element of elements)
+    {
+        view.setUint16(at, element.stream, true);
+        view.setUint16(at + 2, element.offset, true);
+        bytes[at + 4] = element.type;
+        bytes[at + 5] = element.method;
+        bytes[at + 6] = element.usage;
+        bytes[at + 7] = element.usageIndex;
+        at += 8;
+    }
+    // D3DDECL_END must clear unused fields even on reused scratch.
+    view.setUint32(at, 0xff, true);
+    view.setUint32(at + 4, DECLTYPE.UNUSED, true);
     return bytes;
+}
+
+/**
+ * @param {import('../common/guest.js').Guest} guest @param {number} at
+ * @param {VertexElement[]} elements
+ */
+export function writeDeclaration(guest, at, elements){
+    const size = declarationSize(elements);
+    writeRecords(guest, at, size, bytes=>declarationBytes(elements, bytes), size);
 }
 
 const D3D_OK = 0;
@@ -280,7 +297,7 @@ export function createDeclarationFunctions(host){
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                guest.setBytes(out, declarationBytes(elements));
+                writeDeclaration(guest, out, elements);
                 return D3D_OK;
             },
         },

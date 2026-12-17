@@ -786,6 +786,12 @@ test('VerLanguageName names the language a translation is in, as kernel32\'s cal
     assert.equal(readString(0x100), 'English (United States)');
     assert.equal(version.VerLanguageNameA.handler([0x0411, 0x100, 4]), 8, 'Japanese, cut');
     assert.equal(readString(0x100), 'Jap');
+    assert.equal(memory[0x104], 'i'.charCodeAt(0));
+    memory.fill(0xcc, 0x200, 0x210);
+    assert.equal(version.VerLanguageNameW.handler([0x0411, 0x200, 1]), 8);
+    assert.deepEqual([...memory.subarray(0x200, 0x204)], [0, 0, 0xcc, 0xcc]);
+    assert.equal(version.VerLanguageNameW.handler([0x0411, 0x200, 3]), 8);
+    assert.deepEqual([...memory.subarray(0x200, 0x208)], [74, 0, 97, 0, 0, 0, 0xcc, 0xcc]);
     assert.equal(version.VerLanguageNameW.handler([0x0000, 0x200, 64]), 16);
     assert.equal(String.fromCharCode(...new Uint16Array(memory.slice(0x200, 0x222).buffer)),
         'Language Neutral\0');
@@ -814,6 +820,38 @@ test('a wide path is read whole, not cut at half of MAX_PATH', ()=>{
     const version = /** @type {any} */ (createVersionFunctions(host));
     assert.equal(version.GetFileVersionInfoSizeW.handler([0x100, 0]), 0);
     assert.deepEqual(asked, [path]);
+});
+
+test('a text node with a byte count still answers both spellings of VerQueryValue', ()=>{
+    const child = node('Label', { text: 'ABC' });
+    child[2] = 8; // Some writers count the four UTF-16 units in bytes.
+    const tree = node('VS_VERSION_INFO', { value: fixedInfo(), children: [child] });
+    const m = machine(tree);
+    m.host.guest.contiguous = ()=>null;
+    m.memory.set(tree, 0x400);
+    m.putWide(0x100, '\\Label');
+    m.putString(0x200, '\\Label');
+    assert.equal(m.version.VerQueryValueW.handler([0x400, 0x100, 0x30, 0x34]), 1);
+    assert.equal(m.get32(0x34), 8);
+    assert.equal(m.host.guest.wstr(m.get32(0x30), 8), 'ABC');
+    assert.equal(m.version.VerQueryValueA.handler([0x400, 0x200, 0x30, 0x34]), 1);
+    assert.equal(m.get32(0x34), 8);
+    assert.equal(m.readString(m.get32(0x30)), 'ABC');
+});
+
+test('a short version node cannot take a partial unit or text from its sibling', ()=>{
+    const child = node('Label', { text: 'ABC' });
+    child[2] = 8;
+    child[0] -= 3; // Only two complete units and the low byte of C remain.
+    const tree = node('VS_VERSION_INFO', { value: fixedInfo(), children: [
+        child, node('Second', { text: 'DEF' }),
+    ] });
+    const m = machine(tree);
+    m.memory.set(tree, 0x400);
+    m.putString(0x200, '\\Label');
+    assert.equal(m.version.VerQueryValueA.handler([0x400, 0x200, 0x30, 0x34]), 1);
+    assert.equal(m.get32(0x34), 8);
+    assert.equal(m.readString(m.get32(0x30)), 'AB');
 });
 
 test('a name with no value is found: a length of zero, pointing where its value would be', ()=>{

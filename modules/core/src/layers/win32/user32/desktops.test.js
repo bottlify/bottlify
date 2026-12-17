@@ -29,7 +29,10 @@ function setup(){
     /** @type {number[]} */
     const errors = [];
     const caller = { current: /** @type {unknown} */ ({ id: 1 }) };
+    /** @type {(thread: unknown) => void} */
+    let ended = ()=>assert.fail('no listener');
     const host = {
+        onThreadEnd: (/** @type {(thread: unknown) => void} */ listener)=>{ ended = listener; },
         guest: guestOver(bytes),
         handles: {
             open: (/** @type {string} */ type, /** @type {any} */ object)=>{
@@ -59,7 +62,7 @@ function setup(){
         }
         return String.fromCharCode(...bytes.subarray(at, end));
     };
-    return { fns, errors, caller, put, u32, text, table, bytes };
+    return { fns, errors, caller, put, u32, text, table, bytes, ended };
 }
 
 test('a desktop made and switched to takes the input, and the input desktop can be reopened',
@@ -104,6 +107,25 @@ test('GetThreadDesktop hands out one handle per thread, which the thread cannot 
     assert.equal(fns.SetThreadDesktop.handler([other]), 1);
     assert.equal(fns.GetThreadDesktop.handler([2]), other);
     assert.equal(fns.CloseDesktop.handler([other]), 0, 'in use by the thread');
+});
+
+test('desktop enumeration returns its one guest name even when the callback fails', async()=>{
+    const guest = guestOver(new Uint8Array(0x1000));
+    const released = /** @type {number[]} */ ([]);
+    const fns = createDesktopFunctions({ topLevel: ()=>[], host: {
+        guest, handles: { open: ()=>0x80, close: ()=>{} },
+        allocate: size=>{
+            assert.equal(size, 16);
+            return 0x100;
+        },
+        release: at=>released.push(at),
+        call: async(entry, [at])=>{
+            assert.equal(guest.wstr(at, 16), 'Default');
+            throw new Error('callback failed');
+        },
+    } });
+    await assert.rejects(async()=>fns.EnumDesktopsW.handler([0, 0x401000, 0]), /callback failed/);
+    assert.deepEqual(released, [0x100]);
 });
 
 test('GetUserObjectInformation says the kind, the flags, and when the buffer is short', ()=>{
@@ -230,3 +252,17 @@ test('an enumeration answers its callback\'s last answer, and the flags and secu
         assert.equal(bytes[OUT], 1, 'revision 1');
         assert.equal(u32(OUT + 16), 20, 'the DACL just past the header');
     });
+
+test('a desktop stops being busy when its last attached thread ends', ()=>{
+    const { fns, caller, put, ended } = setup();
+    const desk = fns.CreateDesktopA.handler([put('Shared'), 0, 0, 0, 0x1ff, 0]);
+    assert.equal(fns.SetThreadDesktop.handler([desk]), 1);
+    caller.current = { id: 2 };
+    assert.equal(fns.SetThreadDesktop.handler([desk]), 1);
+    ended({ id: 1 });
+    assert.equal(fns.CloseDesktop.handler([desk]), 0);
+    ended({ id: 2 });
+    assert.equal(fns.CloseDesktop.handler([desk]), 1);
+    caller.current = { id: 1 };
+    assert.notEqual(fns.GetThreadDesktop.handler([1]), desk);
+});

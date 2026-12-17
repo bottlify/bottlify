@@ -19,7 +19,8 @@
  * Everything here is values: a state crosses a link as it is.
  */
 
-import { placeWords, wordsAt } from '../../../system/placed-words.js';
+import { openWords } from '@bottlify/cellar';
+import { placeWords } from '../../../system/placed-words.js';
 
 /**
  * @typedef {{ left: number, top: number, right: number, bottom: number }} Rect
@@ -90,34 +91,45 @@ const frozen = state=>Object.freeze({
  */
 export const WINDOW_CELLS = Object.freeze({ foreground: 0, focus: 1, capture: 2, length: 3 });
 
+/** @typedef {import('../../../system/placed-words.js').PlacedWords} WindowCells */
+
 /**
- * The words of `WINDOW_CELLS`: the run's in its memory, placed for the run's life, which a
- * process in a worker of its own reads; with no run, a thread's own.
+ * Shared for the lifetime of a run. With no run a manager keeps its own three
+ * values and any remote reader asks it for the current value.
  *
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
  *     place: (bytes: number) => number }} [run]
- * @returns {Int32Array}
+ * @returns {WindowCells | null}
  */
 export function windowCells(run){
-    return run ? wordsAt(placeWords(run, WINDOW_CELLS.length))
-        : new Int32Array(WINDOW_CELLS.length);
+    return run ? placeWords(run, WINDOW_CELLS.length) : null;
 }
 
 /**
  * @param {Object} [options]
- * @param {Int32Array} [options.cells]  where the foreground window, the focus
+ * @param {WindowCells | null} [options.cells]  where the foreground window, the focus
  *     and the captured window are kept (`windowCells`)
  */
-export function createWindowManager({ cells = windowCells() } = {}){
+export function createWindowManager({ cells = null } = {}){
     /** @type {Map<number, WindowState>} */
     const windows = new Map();
     /** The top-level windows, bottom to top. @type {number[]} */
     let order = [];
+    const shared = cells && openWords(cells);
+    /** @type {Record<number, number> | null} */
+    const local = shared ? null : {};
     /** @param {number} at @returns {number} */
-    const cell = at=>Atomics.load(cells, at) >>> 0;
+    const cell = at=>(shared ? shared.load(at) : local?.[at] ?? 0) >>> 0;
     /** @param {number} at @param {number} hwnd */
     const put = (at, hwnd)=>{
-        Atomics.store(cells, at, hwnd | 0);
+        if (shared)
+        {
+            shared.store(at, hwnd | 0);
+        }
+        else if (local)
+        {
+            local[at] = hwnd >>> 0;
+        }
     };
     // The window the keyboard goes to -- the foreground window or one inside
     // it, or none -- is one for the run, as Windows has one: a window that

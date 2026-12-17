@@ -36,6 +36,7 @@
  * mathematics does not differ.
  */
 
+import { latin1, latinPart, sourceAt } from './source.js';
 import { createFonts } from './font.js';
 import { createSprites } from './sprite.js';
 import { createLines } from './line.js';
@@ -194,8 +195,7 @@ withLongCode(QUATERNION, QUATERNION_LONG);
  *           for every process of the run.
  * @property {(path: string, bytes: Uint8Array) => Promise<boolean> | boolean} [writeFile]
  *           A file written whole, for D3DXSaveTextureToFile: false when it could not be.
- * @property {(module: number, name: string | number, type: number) =>
- *     Promise<Uint8Array | null> | Uint8Array | null} [resource]
+ * @property {import('../common/image-work.js').ResourceReader} [resource]
  *           A module's resource, for D3DXCreateEffectFromResource and its kin.
  */
 
@@ -222,52 +222,74 @@ export function createD3dxFunctions(host, options = {}){
         ],
     };
 
-    /** @param {Uint8Array} bytes */
-    const latin1 = bytes=>{
-        let text = '';
-        for (let at = 0; at < bytes.length; at += 8192)
-        {
-            text += String.fromCharCode(...bytes.subarray(at, at + 8192));
-        }
-        return text;
-    };
     /**
      * A string D3DX reads byte for byte, a character each.
      *
      * @param {number} at @returns {string}
      */
-    const latinAt = at=>latin1(guest.stringBytes(at, false, 4096));
+    const latinAt = at=>guest.foldBytes(at, guest.stringByteLength(at, false, 4096),
+        latinPart, '');
     /** A pointer's bytes in the calling process. */
     const POINTER = guest.pointerSize;
     /** Text as the bytes D3DX hands back: one a character, then a NUL. @param {string} text */
     const encode = text=>Uint8Array.from([...text, '\0'], c=>c.charCodeAt(0) & 0xff);
 
     /**
+     * Publish guest storage, taking ownership even when publication fails.
+     * @param {number} out @param {number} data @param {number} size
+     */
+    const publishBuffer = (out, data, size)=>{
+        const heap = /** @type {NonNullable<D3dxHost['heap']>} */ (host.heap);
+        const vtables = /** @type {NonNullable<D3dxHost['vtables']>} */ (host.vtables);
+        const object = createComObject(IID_ID3DXBUFFER, { interfaces: [buffer],
+            state: { data, size }, destroy: ()=>heap.free(data) });
+        try
+        {
+            const pointer = vtables.publish(object, IID_ID3DXBUFFER);
+            if (pointer === 0)
+            {
+                object.release();
+                return E_OUTOFMEMORY;
+            }
+            guest.setPtr(out, pointer);
+            return 0;
+        }
+        catch (e){
+            object.release();
+            throw e;
+        }
+    };
+
+    /**
      * An ID3DXBuffer holding these bytes, its pointer written to `out`.
      *
-     * @param {number} out @param {Uint8Array} bytes
+     * @param {number} out @param {Uint8Array | number} bytes  Initial contents or a zeroed size.
      * @returns {number}  An HRESULT.
      */
     const giveBuffer = (out, bytes)=>{
         const heap = /** @type {NonNullable<D3dxHost['heap']>} */ (host.heap);
-        const vtables = /** @type {NonNullable<D3dxHost['vtables']>} */ (host.vtables);
-        const size = bytes.length;
+        const size = typeof bytes === 'number' ? bytes : bytes.length;
         const data = heap.allocate(Math.max(size, 1));
         if (data === 0)
         {
             return E_OUTOFMEMORY;
         }
-        guest.setBytes(data, bytes);
-        const object = createComObject(IID_ID3DXBUFFER, { interfaces: [buffer],
-            state: { data, size }, destroy: ()=>heap.free(data) });
-        const pointer = vtables.publish(object, IID_ID3DXBUFFER);
-        if (pointer === 0)
+        try
         {
-            object.release();
-            return E_OUTOFMEMORY;
+            if (typeof bytes === 'number')
+            {
+                guest.fill(data, 0, size);
+            }
+            else
+            {
+                guest.setBytes(data, bytes);
+            }
         }
-        guest.setPtr(out, pointer);
-        return 0;
+        catch (e){
+            heap.free(data);
+            throw e;
+        }
+        return publishBuffer(out, data, size);
     };
 
     /**
@@ -385,7 +407,7 @@ export function createD3dxFunctions(host, options = {}){
             {
                 return null;
             }
-            const text = latin1(guest.view(data, guest.u32(bytesOut)));
+            const text = guest.foldBytes(data, guest.u32(bytesOut), latinPart, '');
             await callGuest({ entry: guest.method(include, 1), args: [include, data], thread });
             return text;
         }
@@ -465,21 +487,10 @@ export function createD3dxFunctions(host, options = {}){
      * @typedef {{ text: string | null | typeof NO_ROOM
      *     | Promise<string | null | typeof NO_ROOM>, include: Include | undefined }} ShaderSource
      */
-    /**
-     * A source's text, ended at a NUL inside the size given: a program that
-     * passes strlen + 1 hands the terminator over with the text, and the
-     * compiler reads a C string.
-     *
-     * @param {Uint8Array} bytes
-     */
-    const untilNul = bytes=>{
-        const end = bytes.indexOf(0);
-        return latin1(end < 0 ? bytes : bytes.subarray(0, end));
-    };
     const shaderSources = {
         /** @param {number} data @param {number} size @param {number} include */
         memory: (data, size, include)=>/** @type {ShaderSource} */ ({
-            text: untilNul(guest.view(data, size >>> 0)),
+            text: sourceAt(guest, data, size >>> 0),
             include: (include >>> 0) === 0 ? undefined : includer(include >>> 0) }),
         /**
          * @param {string} api @param {number} file @param {boolean} wide @param {number} include
@@ -506,7 +517,12 @@ export function createD3dxFunctions(host, options = {}){
                     host.divergence?.(api, `no resource reader is given to this layer: ${key}`);
                     return null;
                 }
-                const bytes = await host.resource(module >>> 0, key, 10);
+                const found = host.resource(wholeAddress(module), key, 10);
+                if (found && 'address' in found)
+                {
+                    return guest.foldBytes(found.address, found.size, latinPart, '');
+                }
+                const bytes = await found;
                 return bytes ? latin1(bytes) : null;
             };
             return { text: read(),
@@ -787,7 +803,7 @@ export function createD3dxFunctions(host, options = {}){
         ...createTextureTools(host),
 
         /** See save-texture.js. */
-        ...createTextureSaver(host, { giveBuffer }),
+        ...createTextureSaver(host, { giveBuffer, publishBuffer }),
 
         /** See effect.js. */
         ...effects.exports,
@@ -887,12 +903,12 @@ export function createD3dxFunctions(host, options = {}){
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                guest.fill(out, 0, 4);
+                guest.setPtr(out, 0);
                 if (!host.heap || !host.vtables)
                 {
                     return E_NOTIMPL;
                 }
-                return giveBuffer(out, new Uint8Array(bytes >>> 0));
+                return giveBuffer(out, bytes >>> 0);
             },
         },
 

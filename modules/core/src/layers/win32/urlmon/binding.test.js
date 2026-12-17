@@ -79,8 +79,9 @@ function machine(pointerSize = 4){
 /**
  * @param {{ files?: Record<string, number>, asynchronous?: boolean, pointerSize?: 4 | 8 }}
  *     [options]
+ * @param {number} [posts]
  */
-function harness({ files = {}, asynchronous = false, pointerSize = 4 } = {}){
+function harness({ files = {}, asynchronous = false, pointerSize = 4 } = {}, posts = Infinity){
     const m = machine(pointerSize);
     const P = pointerSize;
     /** @type {any[]} */
@@ -109,6 +110,7 @@ function harness({ files = {}, asynchronous = false, pointerSize = 4 } = {}){
     /** @type {[string, string][]} */
     const copies = [];
 
+    let windows = 0;
     const host = {
         guest: m.guest,
         heap: { allocate: m.allocate, free: ()=>0 },
@@ -154,10 +156,14 @@ function harness({ files = {}, asynchronous = false, pointerSize = 4 } = {}){
         },
         window: {
             create: (/** @type {(message: number) => any} */ handler)=>{
+                windows++;
                 procedure = handler;
                 return 0x99;
             },
-            post: ()=>posted.push(()=>procedure?.(0x400)),
+            post: ()=>{
+                const send = procedure;
+                return posts-- > 0 ? posted.push(()=>send?.(0x400)) : 0;
+            },
         },
         divergence: ()=>{},
     };
@@ -215,8 +221,42 @@ function harness({ files = {}, asynchronous = false, pointerSize = 4 } = {}){
             await /** @type {() => any} */ (posted.shift())();
         }
     };
-    return { m, urlmon, context, callback, told, bind, pump, opened, params, copies };
+    return { m, urlmon, context, callback, told, bind, pump, opened, params, copies,
+        destroy: ()=>procedure?.(0x82), windows: ()=>windows };
 }
+
+test('a refused post completes once and leaves no pending stream reference', async()=>{
+    const h = harness({ files: { 'C:\\b.dat': 7 }, asynchronous: true }, 0);
+    await h.urlmon.RegisterBindStatusCallback.handler([h.context, h.callback, 0, 0]);
+    const { hr, stream } = await h.bind('file:///C:/b.dat');
+    assert.equal(hr, 0);
+    assert.equal(stream, h.opened[0].pointer);
+    assert.equal(h.opened[0].references(), 1);
+    await h.pump();
+    assert.deepEqual(h.told.filter(([event])=>event === 'stop'), [['stop', 0]]);
+});
+
+test('a failed second post settles earlier work even if its message arrives late', async()=>{
+    const h = harness({ files: { 'C:\\a': 31, 'C:\\b': 32 }, asynchronous: true }, 1);
+    await h.urlmon.RegisterBindStatusCallback.handler([h.context, h.callback, 0, 0]);
+    assert.equal((await h.bind('file:///C:/a')).hr, MK_S_ASYNCHRONOUS);
+    assert.equal((await h.bind('file:///C:/b')).hr, 0);
+    assert.deepEqual(h.opened.map(stream=>stream.references()), [0, 1]);
+    await h.pump();
+    assert.deepEqual(h.told.filter(([event])=>event === 'data').map(item=>item[2]), [31, 32]);
+});
+
+test('one window drains two pending binds once, in order, and accepts a later bind', async()=>{
+    const h = harness({ files: { 'C:\\a': 31, 'C:\\b': 32 }, asynchronous: true });
+    await h.urlmon.RegisterBindStatusCallback.handler([h.context, h.callback, 0, 0]);
+    await h.bind('file:///C:/a');
+    await h.bind('file:///C:/b');
+    await h.pump();
+    await h.bind('file:///C:/a');
+    await h.pump();
+    assert.deepEqual(h.told.filter(([event])=>event === 'data').map(item=>item[2]), [31, 32, 31]);
+    assert.ok(h.opened.every(stream=>stream.references() === 0));
+});
 
 test('an asynchronous bind starts in the call and delivers the file from the message loop',
     async()=>{
@@ -329,3 +369,21 @@ test('CreateAsyncBindCtx makes a bind context with the callback registered; IsAs
     assert.equal(await urlmon.IsAsyncMoniker.handler([plain]), 1, 'S_FALSE');
     assert.equal(await urlmon.IsAsyncMoniker.handler([0]), 0x80070057 | 0);
 });
+
+test('destroying a delivery window cancels pending binds and a late message cannot resume them',
+    async()=>{
+        const h = harness({ files: { 'C:\\a': 31, 'C:\\b': 32 }, asynchronous: true });
+        await h.urlmon.RegisterBindStatusCallback.handler([h.context, h.callback, 0, 0]);
+        await h.bind('file:///C:/a');
+        await h.bind('file:///C:/b');
+        await h.destroy();
+        const aborted = 0x80004004 | 0;
+        assert.deepEqual(h.told.filter(([event])=>event === 'stop'),
+            [['stop', aborted], ['stop', aborted]]);
+        assert.ok(h.opened.every(stream=>stream.references() === 0));
+        await h.bind('file:///C:/a');
+        assert.equal(h.windows(), 2);
+        await h.pump();
+        assert.deepEqual(h.told.filter(([event])=>event === 'data').map(item=>item[2]), [31]);
+        assert.equal(h.told.filter(([event])=>event === 'stop').length, 3);
+    });

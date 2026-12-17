@@ -5,8 +5,8 @@
  */
 
 import { struct } from '../../../system/layout.js';
-import { utf16 } from '../common/utf16.js';
-import { utf8 as UTF8 } from '../../../system/text.js';
+import { compareGuestBytes } from '../../../system/port.js';
+import { streamDecoder, utf8 as UTF8 } from '../../../system/text.js';
 
 /**
  * The framework's strings, lists and maps.
@@ -51,7 +51,7 @@ export function createCefStrings(host, { utf8 = false } = {}){
     /** The destructor every string this library fills carries: it frees the buffer. */
     let ownDtor = 0;
     const dtor = ()=>{
-        ownDtor ||= host.register('cef_string.dtor', { convention: 'cdecl', argBytes: 4,
+        ownDtor ||= host.register('cef_string.dtor', { convention: 'cdecl', sig: 'void dtor(void*)',
             handler: ([str])=>{
                 if (str)
                 {
@@ -76,13 +76,80 @@ export function createCefStrings(host, { utf8 = false } = {}){
         guest.fill(at, 0, STRING.SIZE);
     };
 
-    /** @param {number} at @param {Uint8Array} bytes @param {number} length  In units. */
-    const fill = (at, bytes, length)=>{
-        clear(at);
-        const str = host.allocate(bytes.length + 2);
-        guest.setBytes(str, bytes);
-        guest.set16(str + bytes.length, 0);
-        setString(at, [str, length, dtor()]);
+    /**
+     * Finish the new string before freeing the old one. A UTF-8 set may
+     * name bytes inside the string it is replacing.
+     * @param {number} at @param {Uint8Array | number | string} source @param {number} length
+     */
+    const fill = (at, source, length)=>{
+        if (!at)
+        {
+            return false;
+        }
+        // An invalid destination must not consume a heap block or call the destructor.
+        guest.assertRange?.(at, STRING.SIZE, 'read');
+        guest.assertRange?.(at, STRING.SIZE, 'write');
+        const size = typeof source === 'number' ? length
+            : typeof source === 'string' ? source.length * 2 : source.length;
+        if (typeof source === 'number' && size)
+        {
+            guest.assertRange?.(source, size, 'read');
+        }
+        const str = host.allocate(size + 2);
+        if (!str)
+        {
+            return false;
+        }
+        try
+        {
+            if (typeof source === 'number')
+            {
+                if (size)
+                {
+                    guest.copy(str, source, size, true);
+                }
+            }
+            else if (typeof source === 'string')
+            {
+                guest.setText(str, source, true, source.length, false);
+            }
+            else
+            {
+                guest.setBytes(str, source);
+            }
+            guest.set16(str + size, 0);
+            const own = dtor();
+            clear(at);
+            setString(at, [str, length, own]);
+            return true;
+        }
+        catch (e){
+            host.free(str);
+            throw e;
+        }
+    };
+
+    /** @type {ReturnType<typeof streamDecoder> | undefined} */
+    let codec;
+    /** @param {string} text @param {number} offset @param {Uint8Array} bytes */
+    const append = (text, offset, bytes)=>
+        text + (codec ??= streamDecoder()).decode(bytes);
+    /** @param {number} address @param {number} count */
+    const utf8At = (address, count)=>{
+        if (!address || !count)
+        {
+            return '';
+        }
+        const size = count < 0 ? guest.stringByteLength(address, false) : count;
+        try
+        {
+            const text = guest.foldBytes(address, size, append, '');
+            return text + (codec?.end() ?? '');
+        }
+        catch (e){
+            codec = undefined;
+            throw e;
+        }
     };
 
     /**
@@ -102,18 +169,17 @@ export function createCefStrings(host, { utf8 = false } = {}){
             return '';
         }
         return wide ? guest.text(str, true, length * 2, true)
-            : UTF8.decode(guest.view(str, length));
+            : utf8At(str, length);
     };
 
     /** @param {number} at @param {string} text @param {boolean} wide */
     const writeAs = (at, text, wide)=>{
         if (wide)
         {
-            fill(at, utf16(text), text.length);
-            return;
+            return fill(at, text, text.length);
         }
         const bytes = UTF8.encode(text);
-        fill(at, bytes, bytes.length);
+        return fill(at, bytes, bytes.length);
     };
 
     /** A cef_string_t in the framework's own form. @param {number} at */
@@ -124,20 +190,24 @@ export function createCefStrings(host, { utf8 = false } = {}){
     /** @param {string} text @returns {number} a userfree string the program frees */
     const userfree = text=>{
         const at = host.allocate(STRING.SIZE);
-        guest.fill(at, 0, STRING.SIZE);
-        write(at, text);
-        return at;
-    };
-
-    // A copy: TextDecoder refuses shared memory, and a set may free its own source first.
-    /** @param {number} address @param {number} count  Bytes, or up to the NUL when -1. */
-    const bytesAt = (address, count)=>{
-        if (!address)
+        if (!at)
         {
-            return new Uint8Array(0);
+            return 0;
         }
-        return count >= 0 ? guest.snapshot(address, count)
-            : guest.stringBytes(address, false).slice();
+        let ready = false;
+        try
+        {
+            guest.fill(at, 0, STRING.SIZE);
+            ready = write(at, text);
+            return ready ? at : 0;
+        }
+        finally
+        {
+            if (!ready)
+            {
+                host.free(at);
+            }
+        }
     };
 
     /** Lists, maps and multimaps by handle: a handle is a word of guest memory, whole. */
@@ -146,7 +216,10 @@ export function createCefStrings(host, { utf8 = false } = {}){
     /** @param {string[] | [string, string][]} items */
     const collection = items=>{
         const at = host.allocate(4);
-        collections.set(at, items);
+        if (at)
+        {
+            collections.set(at, items);
+        }
         return at;
     };
     /** @param {number} handle */
@@ -162,115 +235,131 @@ export function createCefStrings(host, { utf8 = false } = {}){
     };
 
     /**
-     * @param {number} argBytes
+     * @param {string} sig
      * @param {(args: number[]) => number | void} handler
      */
-    const cdecl = (argBytes, handler)=>({ convention: /** @type {'cdecl'} */ ('cdecl'),
-        argBytes, handler: (/** @type {number[]} */ args)=>handler(args) ?? 0 });
+    const cdecl = (sig, handler)=>({ convention: /** @type {'cdecl'} */ ('cdecl'),
+        sig, handler: (/** @type {number[]} */ args)=>handler(args) ?? 0 });
 
     const exports = {
         // The UTF-8 and UTF-16 forms a program's own code uses.
-        cef_string_utf8_set: cdecl(16, ([src, length, output, copy])=>{
-            if (!output)
-            {
-                return 0;
-            }
-            if (copy === 0)
-            {
-                clear(output);
-                setString(output, [src, length, 0]);
-                return 1;
-            }
-            fill(output, bytesAt(src, length), length);
-            return 1;
-        }),
-        cef_string_utf8_clear: cdecl(4, ([at])=>void clear(at)),
-        cef_string_utf16_clear: cdecl(4, ([at])=>void clear(at)),
+        cef_string_utf8_set: cdecl(
+            'int cef_string_utf8_set(const char*, size_t, cef_string_utf8_t*, int)',
+            ([src, length, output, copy])=>{
+                if (!output)
+                {
+                    return 0;
+                }
+                if (copy === 0)
+                {
+                    clear(output);
+                    setString(output, [src, length, 0]);
+                    return 1;
+                }
+                const size = !src ? 0 : length < 0 ? guest.stringByteLength(src, false) : length;
+                return fill(output, src, size) ? 1 : 0;
+            }),
+        cef_string_utf8_clear: cdecl('void cef_string_utf8_clear(cef_string_utf8_t*)',
+            ([at])=>void clear(at)),
+        cef_string_utf16_clear: cdecl('void cef_string_utf16_clear(cef_string_utf16_t*)',
+            ([at])=>void clear(at)),
         // wchar_t is UTF-16 on Windows: the wide form is the UTF-16 one (an older
         // framework's program names it so).
-        cef_string_wide_clear: cdecl(4, ([at])=>void clear(at)),
-        cef_string_utf8_cmp: cdecl(8, ([a, b])=>{
-            /** @param {number} at */
-            const bytesOf = at=>bytesAt(guest.ptr(at + STRING.str), guest.ptr(at + STRING.length));
-            const left = bytesOf(a);
-            const right = bytesOf(b);
-            for (let i = 0; i < Math.min(left.length, right.length); i++)
-            {
-                if (left[i] !== right[i])
+        cef_string_wide_clear: cdecl('void cef_string_wide_clear(cef_string_wide_t*)',
+            ([at])=>void clear(at)),
+        cef_string_utf8_cmp: cdecl(
+            'int cef_string_utf8_cmp(const cef_string_utf8_t*, const cef_string_utf8_t*)',
+            ([a, b])=>{
+                const left = guest.ptr(a + STRING.str);
+                const right = guest.ptr(b + STRING.str);
+                const m = left ? guest.ptr(a + STRING.length) : 0;
+                const n = right ? guest.ptr(b + STRING.length) : 0;
+                return compareGuestBytes(guest.foldBytes, left, right, Math.min(m, n))
+                    || Math.sign(m - n);
+            }),
+        cef_string_wide_to_utf8: cdecl(
+            'int cef_string_wide_to_utf8(const wchar_t*, size_t, cef_string_utf8_t*)',
+            ([src, length, output])=>{
+                const bytes = UTF8.encode(guest.text(src, true, length * 2, true));
+                return fill(output, bytes, bytes.length) ? 1 : 0;
+            }),
+        cef_string_utf8_to_utf16: cdecl(
+            'int cef_string_utf8_to_utf16(const char*, size_t, cef_string_utf16_t*)',
+            ([src, length, output])=>{
+                return writeAs(output, utf8At(src, length), true) ? 1 : 0;
+            }),
+        cef_string_utf8_to_wide: cdecl(
+            'int cef_string_utf8_to_wide(const char*, size_t, cef_string_wide_t*)',
+            ([src, length, output])=>{
+                return writeAs(output, utf8At(src, length), true) ? 1 : 0;
+            }),
+        cef_string_userfree_utf8_free: cdecl(
+            'void cef_string_userfree_utf8_free(cef_string_utf8_t*)',
+            ([at])=>{
+                if (at)
                 {
-                    return left[i] < right[i] ? -1 : 1;
+                    clear(at);
+                    host.free(at);
                 }
-            }
-            return Math.sign(left.length - right.length);
-        }),
-        cef_string_wide_to_utf8: cdecl(12, ([src, length, output])=>{
-            const bytes = UTF8.encode(guest.text(src, true, length * 2, true));
-            fill(output, bytes, bytes.length);
-            return 1;
-        }),
-        cef_string_utf8_to_utf16: cdecl(12, ([src, length, output])=>{
-            writeAs(output, UTF8.decode(bytesAt(src, length)), true);
-            return 1;
-        }),
-        cef_string_utf8_to_wide: cdecl(12, ([src, length, output])=>{
-            writeAs(output, UTF8.decode(bytesAt(src, length)), true);
-            return 1;
-        }),
-        cef_string_userfree_utf8_free: cdecl(4, ([at])=>{
-            if (at)
-            {
-                clear(at);
-                host.free(at);
-            }
-        }),
-        cef_string_userfree_utf16_free: cdecl(4, ([at])=>{
-            if (at)
-            {
-                clear(at);
-                host.free(at);
-            }
-        }),
+            }),
+        cef_string_userfree_utf16_free: cdecl(
+            'void cef_string_userfree_utf16_free(cef_string_utf16_t*)',
+            ([at])=>{
+                if (at)
+                {
+                    clear(at);
+                    host.free(at);
+                }
+            }),
 
-        cef_string_list_alloc: cdecl(0, ()=>collection([])),
-        cef_string_list_free: cdecl(4, ([handle])=>void drop(handle)),
-        cef_string_list_size: cdecl(4, ([handle])=>list(handle).length),
-        cef_string_list_value: cdecl(12, ([handle, index, value])=>{
-            const item = list(handle)[index >>> 0];
-            if (item === undefined)
-            {
-                return 0;
-            }
-            write(value, item);
-            return 1;
-        }),
-        cef_string_list_append: cdecl(8, ([handle, value])=>void list(handle).push(read(value))),
-        cef_string_list_copy: cdecl(4, ([handle])=>collection([...list(handle)])),
+        cef_string_list_alloc: cdecl('void* cef_string_list_alloc(void)', ()=>collection([])),
+        cef_string_list_free: cdecl('void cef_string_list_free(void*)',
+            ([handle])=>void drop(handle)),
+        cef_string_list_size: cdecl('size_t cef_string_list_size(void*)',
+            ([handle])=>list(handle).length),
+        cef_string_list_value: cdecl('int cef_string_list_value(void*, size_t, cef_string_t*)',
+            ([handle, index, value])=>{
+                const item = list(handle)[index >>> 0];
+                if (item === undefined)
+                {
+                    return 0;
+                }
+                return write(value, item) ? 1 : 0;
+            }),
+        cef_string_list_append: cdecl('void cef_string_list_append(void*, const cef_string_t*)',
+            ([handle, value])=>void list(handle).push(read(value))),
+        cef_string_list_copy: cdecl('void* cef_string_list_copy(void*)',
+            ([handle])=>collection([...list(handle)])),
 
-        cef_string_map_alloc: cdecl(0, ()=>collection([])),
-        cef_string_map_free: cdecl(4, ([handle])=>void drop(handle)),
-        cef_string_map_size: cdecl(4, ([handle])=>map(handle).length),
-        cef_string_map_key: cdecl(12, ([handle, index, out])=>{
-            const pair = map(handle)[index >>> 0];
-            if (!pair)
-            {
-                return 0;
-            }
-            write(out, pair[0]);
-            return 1;
-        }),
-        cef_string_map_value: cdecl(12, ([handle, index, out])=>{
-            const pair = map(handle)[index >>> 0];
-            if (!pair)
-            {
-                return 0;
-            }
-            write(out, pair[1]);
-            return 1;
-        }),
-        cef_string_map_append: cdecl(12, ([handle, key, value])=>{
-            map(handle).push([read(key), read(value)]);
-            return 1;
-        }),
+        cef_string_map_alloc: cdecl('void* cef_string_map_alloc(void)', ()=>collection([])),
+        cef_string_map_free: cdecl('void cef_string_map_free(void*)',
+            ([handle])=>void drop(handle)),
+        cef_string_map_size: cdecl('size_t cef_string_map_size(void*)',
+            ([handle])=>map(handle).length),
+        cef_string_map_key: cdecl('int cef_string_map_key(void*, size_t, cef_string_t*)',
+            ([handle, index, out])=>{
+                const pair = map(handle)[index >>> 0];
+                if (!pair)
+                {
+                    return 0;
+                }
+                return write(out, pair[0]) ? 1 : 0;
+            }),
+        cef_string_map_value: cdecl('int cef_string_map_value(void*, size_t, cef_string_t*)',
+            ([handle, index, out])=>{
+                const pair = map(handle)[index >>> 0];
+                if (!pair)
+                {
+                    return 0;
+                }
+                return write(out, pair[1]) ? 1 : 0;
+            }),
+        cef_string_map_append: cdecl(
+            'int cef_string_map_append(void*, const cef_string_t*, const cef_string_t*)',
+            ([handle, key, value])=>{
+                map(handle).push([read(key), read(value)]);
+                return 1;
+            }),
     };
     // A multimap is the same list of pairs, keys allowed twice.
     const multimap = Object.fromEntries(['alloc', 'free', 'size', 'key', 'value', 'append']
@@ -291,6 +380,6 @@ export function createCefStrings(host, { utf8 = false } = {}){
             map(handle).push(...pairs);
         },
         /** @param {number} address @param {number} count */
-        bytesAt,
+        utf8At,
     };
 }

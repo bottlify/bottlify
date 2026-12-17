@@ -55,9 +55,14 @@
  * takes its CRC.
  */
 
+import { roomDenied } from '../../../system/byte-range.js';
+import { byteAt } from '../kernel32/byte-input.js';
 import { LZXD_WINDOW, LzxError, decodeLzxd } from '../cabinet/lzx.js';
 import { crc32 } from '../../../system/hash.js';
 import { parsePe } from '../../loader/internal/pe.js';
+
+const EMPTY = new Uint8Array(0);
+export const ERROR_INSUFFICIENT_BUFFER = 122;
 
 /** The Patch API's own errors, as GetLastError reports them. */
 export const PATCH_ERROR = Object.freeze({
@@ -94,7 +99,7 @@ const VALID_OPTIONS = 0xc0ff0007;
  * The normalisations of a 32-bit PE old file an option turns off; a patch
  * with all of them off took its old file's CRC over the bytes as they are.
  */
-const PE_FIXES = PATCH_OPTION.NO_BINDFIX | PATCH_OPTION.NO_LOCKFIX | PATCH_OPTION.NO_REBASE
+export const PE_FIXES = PATCH_OPTION.NO_BINDFIX | PATCH_OPTION.NO_LOCKFIX | PATCH_OPTION.NO_REBASE
     | PATCH_OPTION.NO_CHECKSUM | PATCH_OPTION.NO_RESTIMEFIX;
 
 /** APPLY_OPTION_*: what the caller asks of applying. */
@@ -155,10 +160,12 @@ const corrupt = message=>new PatchError(PATCH_ERROR.CORRUPT, message);
  * @property {number} end  Where the patch's own CRC stops.
  */
 
+/** @typedef {Uint8Array | import('./region.js').PatchRegion} PatchInput */
+
 /**
  * A cursor over the patch's header fields, failing as corrupt at its end.
  *
- * @param {Uint8Array} bytes
+ * @param {PatchInput} bytes
  */
 function fieldReader(bytes){
     let at = 0;
@@ -169,17 +176,17 @@ function fieldReader(bytes){
         u8(){
             if (at >= bytes.length)
             {
-                throw corrupt('the header ends early');
+                throw new IncompleteHeader();
             }
-            return bytes[at++];
+            return byteAt(bytes, at++);
         },
         u32(){
             if (at + 4 > bytes.length)
             {
-                throw corrupt('the header ends early');
+                throw new IncompleteHeader();
             }
-            const value = (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16)
-                | (bytes[at + 3] << 24)) >>> 0;
+            const value = (byteAt(bytes, at) | (byteAt(bytes, at + 1) << 8)
+                | (byteAt(bytes, at + 2) << 16) | (byteAt(bytes, at + 3) << 24)) >>> 0;
             at += 4;
             return value;
         },
@@ -226,30 +233,58 @@ const fits = (value, what)=>{
  * Reads and checks a PA19 header: its fields, the ranges against the sizes
  * they lie in, and the CRC-32 over the whole patch.
  *
- * @param {Uint8Array} bytes
+ * @param {PatchInput} bytes
  * @returns {PatchHeader}
  * @throws {PatchError}
  */
 export function readPatchHeader(bytes){
-    /**
-     * A header that cannot be read on past this point, for a reason that is
-     * not damage -- unless the patch fails the CRC its last four bytes
-     * normally close, and then it is.
-     *
-     * @param {number} code @param {string} message
-     */
-    const refuse = (code, message)=>(crc32(bytes) === 0xffffffff
-        ? new PatchError(code, message) : corrupt('the patch fails its CRC-32'));
+    let header;
+    try
+    {
+        header = readPatchFields(bytes, bytes.length);
+    }
+    catch (e){
+        // Unsupported fields are reported only after the checksum passes.
+        if (e instanceof PatchError && e.code !== PATCH_ERROR.CORRUPT)
+        {
+            checkPatchCrc(crcExcept(bytes, []));
+        }
+        throw e;
+    }
+    checkPatchCrc(crcExcept(bytes.subarray(0, header.end), []));
+    return header;
+}
 
+/** @param {number} crc */
+export function checkPatchCrc(crc){
+    if (crc !== 0xffffffff)
+    {
+        throw corrupt('the patch fails its CRC-32');
+    }
+}
+
+export class IncompleteHeader extends PatchError {
+    constructor(){
+        super(PATCH_ERROR.CORRUPT, 'the header ends early');
+    }
+}
+
+/**
+ * Parse a prefix. A volume can retry an incomplete prefix without retaining
+ * any streams. Its checksum ends at the declared end or the actual EOF.
+ * @param {PatchInput} bytes @param {number} fileSize
+ * @returns {PatchHeader}
+ */
+export function readPatchFields(bytes, fileSize){
     const read = fieldReader(bytes);
-    if (bytes.length < 4 || read.u32() !== MAGIC)
+    if (fileSize < 4 || read.u32() !== MAGIC)
     {
         throw corrupt('no PA19 signature');
     }
     const flags = read.u32();
     if ((flags & ~VALID_OPTIONS) !== 0)
     {
-        throw refuse(PATCH_ERROR.NEWER_FORMAT,
+        throw new PatchError(PATCH_ERROR.NEWER_FORMAT,
             `options 0x${((flags & ~VALID_OPTIONS) >>> 0).toString(16)} are not known here`);
     }
     const extendedFlags = (flags & PATCH_OPTION.RESERVED1) !== 0 ? read.u32() : 0;
@@ -309,7 +344,7 @@ export function readPatchHeader(bytes){
         {
             // The table's entries follow, in a layout not known here, so not
             // even the rest of the header can be read past them.
-            throw refuse(PATCH_ERROR.DECODE_FAILURE,
+            throw new PatchError(PATCH_ERROR.DECODE_FAILURE,
                 'the patch reverses a transform of a 32-bit executable, which is not implemented');
         }
         /** @type {number[]} */
@@ -334,27 +369,138 @@ export function readPatchHeader(bytes){
     }
     // A patch may stop after its header -- one made only to be tested
     // against -- and then the CRC covers what there is.
-    const end = Math.min(at + 4, bytes.length);
-    if (crc32(bytes.subarray(0, end)) !== 0xffffffff)
-    {
-        throw corrupt('the patch fails its CRC-32');
-    }
+    const end = Math.min(at + 4, fileSize);
     return { flags, extendedFlags, timestamp, imageBase, newSize, newCrc, oldFiles, end };
 }
 
+/** @type {Uint8Array | undefined} */
+let zeros;
+
 /**
- * A copy of a file with ranges of it read as zeros.
- *
- * @param {Uint8Array} bytes @param {{ offset: number, length: number }[]} ranges
+ * Read ignored ranges as zeros, even where ranges overlap or span pieces.
+ * The ranges array is private to the walk. No input bytes are kept or edited.
  */
-const zeroed = (bytes, ranges)=>{
-    const out = bytes.slice();
-    for (const { offset, length } of ranges)
-    {
-        out.fill(0, offset, offset + length);
+export class PatchDigest {
+    /**
+     * @param {IgnoreRange[]} ranges
+     * @param {{ update(bytes: Uint8Array): void, digest(): Uint8Array }} [md5]
+     */
+    constructor(ranges, md5){
+        this.ranges = ranges.sort(byOffset);
+        this.next = 0;
+        this.position = 0;
+        this.md5 = md5;
+        this.crc = 0;
     }
-    return out;
+
+    /** @param {Uint8Array} bytes */
+    add(bytes){
+        if (this.md5)
+        {
+            this.md5.update(bytes);
+        }
+        else
+        {
+            this.crc = crc32(bytes, this.crc);
+        }
+    }
+
+    /** @param {Uint8Array} bytes */
+    update(bytes){
+        const start = this.position;
+        const end = start + bytes.length;
+        let at = start;
+        while (at < end && this.next < this.ranges.length)
+        {
+            const { offset, length } = this.ranges[this.next];
+            if (offset >= end)
+            {
+                break;
+            }
+            if (offset > at)
+            {
+                this.add(bytes.subarray(at - start, offset - start));
+                at = offset;
+            }
+            const until = Math.min(end, offset + length);
+            while (at < until)
+            {
+                const block = zeros ??= new Uint8Array(4096);
+                const count = Math.min(until - at, block.length);
+                this.add(count === block.length ? block : block.subarray(0, count));
+                at += count;
+            }
+            if (offset + length <= end)
+            {
+                this.next++;
+            }
+        }
+        if (at < end)
+        {
+            this.add(at === start ? bytes : bytes.subarray(at - start));
+        }
+        this.position = end;
+    }
+
+    finish(){
+        if (!this.md5)
+        {
+            return this.crc.toString(16).padStart(8, '0');
+        }
+        let text = '';
+        for (const byte of this.md5.digest())
+        {
+            text += byte.toString(16).padStart(2, '0');
+        }
+        return text;
+    }
+}
+
+/** @param {IgnoreRange} a @param {IgnoreRange} b */
+const byOffset = (a, b)=>a.offset - b.offset;
+
+/** @param {PatchInput} bytes @param {IgnoreRange[]} ranges */
+const crcExcept = (bytes, ranges)=>{
+    if (!ranges.length && bytes instanceof Uint8Array)
+    {
+        return crc32(bytes);
+    }
+    const digest = new PatchDigest(ranges);
+    if (bytes instanceof Uint8Array)
+    {
+        digest.update(bytes);
+    }
+    else
+    {
+        bytes.update(digest);
+    }
+    return digest.crc;
 };
+
+/** @param {PatchInput} a @param {Uint8Array} b @param {IgnoreRange[]} ranges */
+function sameExcept(a, b, ranges){
+    let at = 0;
+    for (const range of ranges.sort(byOffset))
+    {
+        while (at < range.offset)
+        {
+            if (byteAt(a, at) !== b[at])
+            {
+                return false;
+            }
+            at++;
+        }
+        at = Math.max(at, range.offset + range.length);
+    }
+    for (; at < a.length; at++)
+    {
+        if (byteAt(a, at) !== b[at])
+        {
+            return false;
+        }
+    }
+    return true;
+}
 
 /** @param {RetainRange[]} retain */
 const retainedInOld = retain=>retain.map(r=>({ offset: r.oldOffset, length: r.length }));
@@ -366,24 +512,30 @@ const retainedInNew = retain=>retain.map(r=>({ offset: r.newOffset, length: r.le
  * The old file's CRC as the header records it. A patch with no stream -- the
  * old file already is the new one -- does not zero its ignored ranges for it.
  *
- * @param {Uint8Array} old @param {OldFile} file
+ * @param {PatchInput} old @param {OldFile} file
  */
-const oldCrc = (old, file)=>crc32(zeroed(old, [
-    ...file.streamSize !== 0 ? file.ignore : [], ...retainedInOld(file.retain)]));
+const oldCrc = (old, file)=>crcExcept(old, oldRanges(file));
+
+/** @param {OldFile} file */
+export const oldRanges = file=>[
+    ...file.streamSize !== 0 ? file.ignore : [], ...retainedInOld(file.retain)];
 
 /**
  * Whether a file is a 32-bit PE image, which the compressor normalises.
  *
- * @param {Uint8Array} bytes
+ * @param {Uint8Array | import('../../loader/internal/pe.js').FileBytes} bytes
  */
-const isPe32 = bytes=>{
+export const isPe32 = bytes=>{
     try
     {
         parsePe(bytes);
         return true;
     }
     catch (e){
-        void e;
+        if (roomDenied(e))
+        {
+            throw e;
+        }
         return false;
     }
 };
@@ -397,17 +549,45 @@ const isPe32 = bytes=>{
  * @property {string} [reason]  Why, when the answer is a failure.
  */
 
+/** @param {PatchInput} source @param {number} at @param {Uint8Array} into */
+function copySource(source, at, into){
+    if (source instanceof Uint8Array)
+    {
+        into.set(source.subarray(at, at + into.length));
+    }
+    else
+    {
+        source.copyInto(at, into);
+    }
+}
+
 /**
- * Applies a PA19 patch.
- *
- * @param {Uint8Array | null} old  The old file; null or empty for a patch that needs none.
- * @param {Uint8Array} patch
+ * Check capacity before matching the old file. A header test stops after the match.
+ * @param {PatchInput | null} old  Null or empty when no old file is needed.
+ * @param {PatchInput} patch
  * @param {number} [flags]  APPLY_OPTION_*.
- * @param {{ headerOnly?: boolean }} [options]  `headerOnly`: only find the old
- *        file in the header, as TestApplyPatchToFile does.
+ * @param {{ headerOnly?: boolean, capacity?: number }} [options]
  * @returns {PatchResult}
  */
-export function applyPatch(old, patch, flags = 0, { headerOnly = false } = {}){
+export function applyPatch(old, patch, flags = 0, { headerOnly = false, capacity } = {}){
+    const match = matchPatch(old, patch, flags, capacity);
+    if (!('file' in match))
+    {
+        return match;
+    }
+    const { size, timestamp } = match;
+    return headerOnly ? { code: 0, size, timestamp } : finishPatch(match, flags);
+}
+
+/**
+ * @typedef {{header: PatchHeader, file: OldFile, size: number, timestamp: number | null,
+ *     source: PatchInput, stream: PatchInput | null}} Match
+ *
+ * @param {PatchInput | null} old @param {PatchInput} patch @param {number} flags
+ * @param {number} [capacity]
+ * @returns {Match | PatchResult}
+ */
+export function matchPatch(old, patch, flags, capacity){
     /** @type {PatchHeader} */
     let header;
     try
@@ -421,22 +601,61 @@ export function applyPatch(old, patch, flags = 0, { headerOnly = false } = {}){
         }
         throw e;
     }
-    const source = old ?? new Uint8Array(0);
+    const source = old ?? EMPTY;
     const { newSize: size, timestamp } = header;
     /** @param {number} code @param {string} reason */
     const fail = (code, reason)=>({ code, size, timestamp, reason });
 
-    const candidates = header.oldFiles.filter(file=>file.size === source.length);
-    const file = candidates.find(candidate=>oldCrc(source, candidate) === candidate.crc);
+    if (capacity !== undefined && capacity < size)
+    {
+        return fail(ERROR_INSUFFICIENT_BUFFER, 'the destination is too small');
+    }
+    let sameSize = false;
+    let file;
+    for (const candidate of header.oldFiles)
+    {
+        if (candidate.size === source.length)
+        {
+            sameSize = true;
+            if (oldCrc(source, candidate) === candidate.crc)
+            {
+                file = candidate;
+                break;
+            }
+        }
+    }
+    const pe = !file && sameSize && (header.flags & PE_FIXES) !== PE_FIXES && isPe32(source);
     if (!file)
     {
-        if (candidates.length > 0 && (header.flags & PE_FIXES) !== PE_FIXES && isPe32(source))
-        {
-            return fail(PATCH_ERROR.DECODE_FAILURE, 'the old file is a 32-bit PE image the patch'
-                + ' may have been made against normalised, which is not implemented');
-        }
-        return fail(PATCH_ERROR.WRONG_FILE, 'no old file of the patch has this size and CRC');
+        return unmatched(header, pe);
     }
+    const error = checkSelection(header, file, flags);
+    if (error)
+    {
+        return error;
+    }
+    const end = file.streamStart + file.streamSize;
+    const stream = end <= patch.length ? patch.subarray(file.streamStart, end) : null;
+    return { header, file, size, timestamp, source, stream };
+}
+
+/** @param {PatchHeader} header @param {boolean} pe @returns {PatchResult} */
+export function unmatched(header, pe){
+    return { size: header.newSize, timestamp: header.timestamp,
+        code: pe ? PATCH_ERROR.DECODE_FAILURE : PATCH_ERROR.WRONG_FILE,
+        reason: pe ? 'the old file is a 32-bit PE image the patch may have been made against'
+            + ' normalised, which is not implemented'
+            : 'no old file of the patch has this size and CRC' };
+}
+
+/**
+ * @param {PatchHeader} header @param {OldFile} file @param {number} flags
+ * @returns {PatchResult | null}
+ */
+export function checkSelection(header, file, flags){
+    const { newSize: size, timestamp } = header;
+    /** @param {number} code @param {string} reason */
+    const fail = (code, reason)=>({ code, size, timestamp, reason });
     if (file.streamSize === 0 && (flags & (APPLY_OPTION.FAIL_IF_EXACT
         | APPLY_OPTION.FAIL_IF_CLOSE)) !== 0)
     {
@@ -456,24 +675,39 @@ export function applyPatch(old, patch, flags = 0, { headerOnly = false } = {}){
             return fail(PATCH_ERROR.DECODE_FAILURE, 'interleaved streams are not implemented');
         }
     }
-    if (headerOnly)
-    {
-        return { code: 0, size, timestamp };
-    }
-    if (file.streamStart + file.streamSize > patch.length)
+    return null;
+}
+
+/**
+ * A progress callback needs only the matching stream and its reference.
+ * @param {Match} match @param {number} flags
+ * @param {import('../../../system/byte-range.js').ByteRange} [output]
+ * @returns {PatchResult}
+ */
+export function finishPatch(match, flags, output){
+    const { header, file, source, stream, size, timestamp } = match;
+    /** @param {number} code @param {string} reason */
+    const fail = (code, reason)=>({ code, size, timestamp, reason });
+    if (!stream)
     {
         return fail(PATCH_ERROR.NOT_AVAILABLE, 'the patch carries its header and not its data');
     }
-
+    if (file.streamSize === 0 && file.size !== size)
+    {
+        return fail(PATCH_ERROR.CORRUPT, 'a streamless patch changes the size');
+    }
+    output?.reserve(size);
+    const into = output?.bytes.subarray(0, size);
     /** @type {Uint8Array} */
     let bytes;
     if (file.streamSize !== 0)
     {
-        const reference = zeroed(source, [...file.ignore, ...retainedInOld(file.retain)]);
+        const clear = [...file.ignore, ...retainedInOld(file.retain)];
         try
         {
-            bytes = decodeLzxd(patch.subarray(file.streamStart, file.streamStart + file.streamSize),
-                reference, size, { large: (header.flags & PATCH_OPTION.USE_LZX_LARGE) !== 0 });
+            bytes = decodeLzxd(stream, source, size, {
+                large: (header.flags & PATCH_OPTION.USE_LZX_LARGE) !== 0, clear, into,
+            });
         }
         catch (e){
             if (e instanceof LzxError)
@@ -483,21 +717,30 @@ export function applyPatch(old, patch, flags = 0, { headerOnly = false } = {}){
             throw e;
         }
     }
-    else if (file.size === size)
-    {
-        bytes = source.slice();
-    }
     else
     {
-        return fail(PATCH_ERROR.CORRUPT, 'no stream, and the old file is not the new one\'s size');
+        bytes = into ?? new Uint8Array(size);
+        copySource(source, 0, bytes);
     }
 
+    return finishDecoded(header, file, source, flags, bytes);
+}
+
+/**
+ * @param {PatchHeader} header @param {OldFile} file @param {PatchInput} source
+ * @param {number} flags @param {Uint8Array} bytes
+ * @returns {PatchResult}
+ */
+export function finishDecoded(header, file, source, flags, bytes){
+    const { newSize: size, timestamp } = header;
+    /** @param {number} code @param {string} reason */
+    const fail = (code, reason)=>({ code, size, timestamp, reason });
     for (const range of file.retain)
     {
-        const kept = source.subarray(range.oldOffset, range.oldOffset + range.length);
-        bytes.set(kept, range.newOffset);
+        copySource(source, range.oldOffset,
+            bytes.subarray(range.newOffset, range.newOffset + range.length));
     }
-    if (crc32(zeroed(bytes, retainedInNew(file.retain))) !== header.newCrc)
+    if (crcExcept(bytes, retainedInNew(file.retain)) !== header.newCrc)
     {
         return fail(PATCH_ERROR.CORRUPT, 'the new file fails its CRC-32');
     }
@@ -508,9 +751,7 @@ export function applyPatch(old, patch, flags = 0, { headerOnly = false } = {}){
         // Close is the same file but for the ranges the patch sets aside.
         const aside = (flags & APPLY_OPTION.FAIL_IF_CLOSE) !== 0
             ? [...file.ignore, ...retainedInOld(file.retain), ...retainedInNew(file.retain)] : [];
-        const same = zeroed(source, aside);
-        const made = zeroed(bytes, aside);
-        if (same.every((value, i)=>value === made[i]))
+        if (sameExcept(source, bytes, aside))
         {
             return fail(PATCH_ERROR.NOT_NECESSARY, 'the old file already is the new one');
         }
@@ -539,14 +780,8 @@ export function patchSignature(bytes, flags, ignore, retain, md5){
     {
         return null;
     }
-    const plain = zeroed(bytes, [...ignore, ...retain].filter(range=>
-        range.offset < bytes.length).map(range=>({ offset: range.offset,
-        length: Math.min(range.length, bytes.length - range.offset) })));
-    if ((flags & PATCH_OPTION.SIGNATURE_MD5) !== 0)
-    {
-        const digest = md5();
-        digest.update(plain);
-        return [...digest.digest()].map(value=>value.toString(16).padStart(2, '0')).join('');
-    }
-    return crc32(plain).toString(16).padStart(8, '0');
+    const digest = new PatchDigest([...ignore, ...retain],
+        (flags & PATCH_OPTION.SIGNATURE_MD5) !== 0 ? md5() : undefined);
+    digest.update(bytes);
+    return digest.finish();
 }

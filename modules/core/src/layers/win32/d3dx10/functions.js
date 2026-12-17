@@ -18,18 +18,21 @@
 
 import { createDeviceCalls } from '../d3dx9/device.js';
 import { ImageError } from '../d3dx9/images.js';
-import { NotRead, readImage10 } from './image10.js';
-import { D3DX10_DEFAULT, planTexture } from './load.js';
-import { DIMENSION } from './dds10.js';
+import { NotRead, readDds, readImage10 } from './image10.js';
+import { D3DX10_DEFAULT, guestDdsPlan, planTexture } from './load.js';
+import { DIMENSION, halveInto } from './dds10.js';
 import { createComObject } from '../ole32/objects.js';
 import { createDataLoaders, publishBare } from './loaders.js';
 import { createThreadPumps } from './pump.js';
+import { roomDenied } from '../../../system/byte-range.js';
 import { struct } from '../../../system/layout.js';
 import { wholeAddress } from '../common/pointers.js';
-import { keepBlock } from '../common/kept.js';
+import { guestFields, verifyGuestRange } from '../../../system/port.js';
+import { asyncImageWork, imageInput, imageWork } from '../common/image-work.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
 import { signedAll } from '../../../system/signature.js';
 
+/** @typedef {import('../common/image-work.js').Work} Work */
 const S_OK = 0;
 const E_FAIL = 0x80004005;
 const E_INVALIDARG = 0x80070057;
@@ -99,6 +102,9 @@ const MISC_TEXTURECUBE = 0x4;
 const DDS_MAGIC = 0x20534444;
 const DDS_HEADERS = 148;
 /**
+ * @typedef {import('./load.js').Plan<Uint8Array | number | import('./load.js').Halve>} DevicePlan
+ * @typedef {{at: number, plan: DevicePlan, users: number}} HeldPlan
+ *
  * @typedef {Object} D3dx10Host
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {(api: string, detail: string) => void} [divergence]
@@ -114,9 +120,7 @@ const DDS_HEADERS = 148;
  *     Where this process's D3DCompile is (d3dcompiler_43's), or 0 for none.
  * @property {(name: string) => { run: (job: (thread: any) => Promise<void>) => void }}
  *     [serviceThread]  a thread of the program's a thread pump's stage runs on
- * @property {(module: number, name: string | number, type: number)
- *     => Uint8Array | null | Promise<Uint8Array | null>}
- *     [resource]  a module's resource, by name or number, and type
+ * @property {import('../common/image-work.js').ResourceReader} [resource]  a module's resource, by name or number, and type
  */
 
 /**
@@ -230,15 +234,31 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
      * The file's image as D3DX 10 reads it, or the HRESULT a program gets for
      * one it cannot read: E_FAIL, said where Windows would have read it.
      *
-     * @param {string} api @param {Uint8Array} bytes @param {boolean} headerOnly
+     * @param {string} api @param {FileData} file @param {boolean} headerOnly
+     * @param {Work} target
      * @returns {import('./dds10.js').DxgiImage | number}
      */
-    const imageOf = (api, bytes, headerOnly)=>{
+    const imageOf = (api, file, headerOnly, target)=>{
         try
         {
-            return readImage10(bytes, { bc6and7: profile.prefix === 'D3DX11', headerOnly });
+            const options = { bc6and7: profile.prefix === 'D3DX11', headerOnly, target };
+            if ('bytes' in file)
+            {
+                return readImage10(file.bytes, options);
+            }
+            if (headerOnly && file.size >= 4 && guest.u32(file.at) === DDS_MAGIC)
+            {
+                return readDds(guestFields(guest, file.at, Math.min(file.size, DDS_HEADERS)),
+                    options);
+            }
+            const input = imageInput(guest, file.at, file.size, target);
+            return input ? readImage10(input.bytes, options) : E_OUTOFMEMORY;
         }
         catch (e){
+            if (roomDenied(e))
+            {
+                return E_OUTOFMEMORY;
+            }
             if (e instanceof NotRead)
             {
                 host.divergence?.(api, `answered E_FAIL: ${e.message}`);
@@ -252,18 +272,56 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
     };
 
     /**
+     * A queued plan must keep every level. An immediate call needs room
+     * only for the levels that are not already in the caller's memory.
+     * @param {DevicePlan} plan @param {boolean} queued
+     */
+    const levelBytes = (plan, queued)=>{
+        let total = 0;
+        for (const part of plan.subresources)
+        {
+            if (queued || typeof part.data !== 'number')
+            {
+                total += part.length;
+            }
+        }
+        return total;
+    };
+
+    /** @param {DevicePlan['subresources'][number]} part
+     * @param {number} at @param {number} previous */
+    const placeLevel = (part, at, previous)=>{
+        if (typeof part.data === 'number')
+        {
+            guest.copy(at, part.data, part.length);
+        }
+        else if (part.data instanceof Uint8Array)
+        {
+            guest.setBytes(at, part.data);
+        }
+        else
+        {
+            const { width, height, bytes } = part.data;
+            const source = guestFields(guest, previous, width * height * bytes);
+            guest.writeInto(at, part.length, (piece, offset)=>
+                halveInto(source, width, height, bytes, true, piece, offset));
+        }
+        return at + part.length;
+    };
+
+    /**
      * A planned texture made on the device: its description and its levels'
      * bytes as initial data, given to the device's own create.
      *
-     * @param {number} device @param {import('./load.js').Plan} plan
+     * @param {number} device @param {DevicePlan} plan
      * @param {number} out  where the resource's pointer goes
-     * @param {any} thread
+     * @param {any} thread @param {Work} [work]
      * @returns {Promise<number>}
      */
-    const create = async(device, plan, out, thread)=>{
+    const create = async(device, plan, out, thread, work)=>{
         const heap = /** @type {NonNullable<D3dx10Host['heap']>} */ (host.heap);
         const { subresources } = plan;
-        const total = subresources.reduce((sum, { data })=>sum + data.length, 0);
+        const total = levelBytes(plan, false);
         const D = SUBRESOURCE_DATA.at(guest.pointerSize);
         // The records after the description, at a pointer's alignment.
         const descBytes = Math.ceil(DESC_BYTES / guest.pointerSize) * guest.pointerSize;
@@ -282,15 +340,23 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                     : [width, height, mips, arraySize, format, 1, 0, usage, bind, cpu, misc]);
             let record = block + descBytes;
             let at = record + subresources.length * D.SIZE;
-            for (const { data, pitch, slice } of subresources)
+            let previous = 0;
+            for (const part of subresources)
             {
-                guest.setBytes(at, data);
-                guest.setPtr(record + D.pSysMem, at);
+                const { data, pitch, slice } = part;
+                const start = typeof data === 'number' ? data : at;
+                guest.setPtr(record + D.pSysMem, start);
+                if (typeof data !== 'number')
+                {
+                    at = placeLevel(part, at, previous);
+                }
+                previous = start;
                 guest.set32(record + D.SysMemPitch, pitch);
                 guest.set32(record + D.SysMemSlicePitch, slice);
                 record += D.SIZE;
-                at += data.length;
             }
+            // The device sees only guest addresses from here on.
+            work?.rewind(-1);
             return await method(thread, device,
                 plan.dimension === DIMENSION.TEXTURE3D ? profile.device.CreateTexture3D
                     : plan.dimension === DIMENSION.TEXTURE1D ? profile.device.CreateTexture1D
@@ -322,60 +388,13 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
      * left as it is), a file the loader then fails to read is answered as
      * the load's result (`hr`, pHResult written too).
      *
-     * @typedef {{ bytes: Uint8Array, release?: () => void } | { early: number }
-     *     | { hr: number }} Found
+     * @typedef {{ at: number, size: number, borrowed?: true } | { bytes: Uint8Array }} FileData
+     * @typedef {FileData | { early: number } | { hr: number }} Found
      */
 
-    /**
-     * The program's bytes; with `headerOnly`, a DDS file's headers alone, as
-     * D3DX reads no further for its information (the size a program gives is
-     * not checked against the texels).
-     *
-     * @param {number} data @param {number} size @param {boolean} [headerOnly]
-     * @returns {Found}
-     */
-    const fromMemory = (data, size, headerOnly = false)=>{
-        if (data === 0)
-        {
-            return { early: E_FAIL };
-        }
-        // What a load reads is read after its first wait: kept in the heap, as
-        // D3DX's own memory, until the load is done (`release`).
-        /** @param {number} length @returns {Found} */
-        const kept = length=>{
-            const at = host.heap ? keepBlock(guest, host.heap.allocate, data, length) : 0;
-            if (at === 0)
-            {
-                return { early: E_OUTOFMEMORY };
-            }
-            const heap = /** @type {NonNullable<D3dx10Host['heap']>} */ (host.heap);
-            return { bytes: guest.view(at, length), release: ()=>heap.free(at) };
-        };
-        if (size < 4 || guest.u32(data) !== DDS_MAGIC)
-        {
-            return kept(size);
-        }
-        const headers = guest.view(data, Math.min(size, DDS_HEADERS));
-        if (headerOnly)
-        {
-            return kept(headers.length);
-        }
-        // A DDS file is read to where its texels end, as D3DX reads it: a program
-        // may say it is longer than it is.
-        let extent = size;
-        try
-        {
-            extent = Math.min(size, readImage10(headers, { headerOnly: true,
-                bc6and7: true }).extent ?? size);
-        }
-        catch (e){
-            if (!(e instanceof ImageError))
-            {
-                throw e;
-            }
-        }
-        return kept(extent);
-    };
+    /** @param {number} data @param {number} size @returns {Found} */
+    const fromMemory = (data, size)=>data === 0 ? { early: E_FAIL }
+        : { at: data, size, borrowed: true };
 
     /** @param {number} at @param {boolean} wide @returns {Promise<Found>} */
     const fromFile = async(at, wide)=>{
@@ -390,21 +409,25 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         {
             return { early: E_OUTOFMEMORY };
         }
-        const heap = /** @type {NonNullable<D3dx10Host['heap']>} */ (host.heap);
-        return block ? { bytes: guest.view(block.at, block.size), release: ()=>heap.free(block.at) }
-            : { hr: profile.fileNotFound };
+        return block ?? { hr: profile.fileNotFound };
     };
     /**
      * A module's resource, as D3DX finds one: RT_RCDATA by name or number.
      *
      * @param {number} module @param {number} at @param {boolean} wide
-     * @returns {Promise<Found>}
+     * @returns {Found | Promise<Found>}
      */
-    const fromResource = async(module, at, wide)=>{
+    const fromResource = (module, at, wide)=>{
         const name = at === 0 ? null : at < 0x10000 ? at : guest.text(at, wide,
             wide ? 256 * 2 : 256);
-        const bytes = name === null ? null : await host.resource?.(module, name, RT_RCDATA) ?? null;
-        return bytes ? { bytes } : { early: D3DX10_ERR_INVALID_DATA };
+        const data = name === null ? null : host.resource?.(module, name, RT_RCDATA) ?? null;
+        if (data && 'address' in data)
+        {
+            return fromMemory(data.address, data.size);
+        }
+        /** @param {Uint8Array | null} bytes @returns {Found} */
+        const file = bytes=>bytes ? { bytes } : { early: D3DX10_ERR_INVALID_DATA };
+        return data && 'then' in data ? data.then(file) : file(data);
     };
 
     /**
@@ -419,11 +442,18 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
     const loaders = createDataLoaders(host, { prefix, fileNotFound: profile.fileNotFound,
         string: (at, wide, max)=>guest.text(at, wide, wide ? max * 2 : max) });
 
-    /** @param {Source} source @param {boolean} [headerOnly] @returns {Promise<Found>} */
-    const found = (source, headerOnly)=>(source.kind === 'Memory' ? Promise.resolve(fromMemory(
-        source.args[0], source.args[1], headerOnly))
+    /** @param {FileData} file */
+    const releaseFile = file=>{
+        if ('at' in file && !file.borrowed)
+        {
+            host.heap?.free(file.at);
+        }
+    };
+    /** @param {Source} source @returns {Found | Promise<Found>} */
+    const found = source=>source.kind === 'Memory'
+        ? fromMemory(source.args[0], source.args[1])
         : source.kind === 'File' ? fromFile(source.args[0], source.wide)
-            : fromResource(source.args[0], source.args[1], source.wide));
+            : fromResource(source.args[0], source.args[1], source.wide);
 
     /**
      * The work handed to a thread pump, as D3DX hands it: a loader of the
@@ -471,36 +501,92 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
      * A data processor published (ID3DX10DataProcessor, not COM): Process
      * reads the file's bytes, CreateDeviceObject makes its object of them.
      *
-     * @param {(bytes: Uint8Array) => number} process
-     * @param {(object: number, thread: any) => number | Promise<number>} makeObject
+     * @param {(file: FileData, work: Work) => DevicePlan | number} process
+     * @param {((plan: DevicePlan, object: number, thread: any) =>
+     *     Promise<number>) | null} makeObject
      * @param {number} out
      */
     const publishProcessor = (process, makeObject, out)=>{
-        // The image is kept until CreateDeviceObject: in the heap, D3DX's own
-        // memory, given back with the processor.
-        let kept = 0;
-        const letGo = ()=>{
-            if (kept !== 0)
+        /** @type {HeldPlan | null} */
+        let kept = null;
+        /** @param {HeldPlan} file */
+        const drop = file=>{
+            if (--file.users === 0)
             {
-                host.heap?.free(kept);
-                kept = 0;
+                host.heap?.free(file.at);
+            }
+        };
+        const letGo = ()=>{
+            if (kept)
+            {
+                const before = kept;
+                kept = null;
+                drop(before);
             }
         };
         const pointer = publishBare(host, PROCESSOR_ID, [
             { sig: 'HRESULT Process(void *pData, SIZE_T cBytes)',
-                name: 'Process', invoke: (_self, [data, size])=>{
+                name: 'Process', invoke: (_self, [data, size])=>imageWork(guest.run, work=>{
+                    letGo();
                     if (data === 0 || size === 0)
                     {
                         return E_FAIL;
                     }
-                    letGo();
-                    kept = host.heap
-                        ? keepBlock(guest, host.heap.allocate, wholeAddress(data), size >>> 0) : 0;
-                    return kept === 0 ? E_OUTOFMEMORY : process(guest.view(kept, size >>> 0));
-                } },
+                    const address = wholeAddress(data);
+                    const plan = process({ at: address, size: size >>> 0, borrowed: true }, work);
+                    if (typeof plan === 'number')
+                    {
+                        return plan;
+                    }
+                    // Process ends the loan of the loader's bytes. Keep just
+                    // the final levels in one guest block until the last use.
+                    const total = levelBytes(plan, true);
+                    const at = host.heap?.allocate(total) ?? 0;
+                    if (!at)
+                    {
+                        return E_OUTOFMEMORY;
+                    }
+                    try
+                    {
+                        let next = at;
+                        let previous = 0;
+                        for (const part of plan.subresources)
+                        {
+                            const start = next;
+                            next = placeLevel(part, start, previous);
+                            previous = start;
+                            part.data = start;
+                        }
+                    }
+                    catch (e){
+                        host.heap?.free(at);
+                        throw e;
+                    }
+                    kept = { at, plan, users: 1 };
+                    return S_OK;
+                }) },
             { sig: 'HRESULT CreateDeviceObject(void **ppDataObject)',
-                name: 'CreateDeviceObject', invoke: (_self, [object])=>
-                    makeObject(wholeAddress(object), host.currentThread?.()) },
+                name: 'CreateDeviceObject', invoke: async(_self, [object])=>{
+                    if (!makeObject)
+                    {
+                        return S_OK;
+                    }
+                    const file = kept;
+                    if (!file || !object)
+                    {
+                        return E_FAIL;
+                    }
+                    file.users++;
+                    try
+                    {
+                        return await makeObject(file.plan, wholeAddress(object),
+                            host.currentThread?.());
+                    }
+                    finally
+                    {
+                        drop(file);
+                    }
+                } },
         ], letGo);
         if (pointer === 0)
         {
@@ -511,27 +597,99 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
     };
 
     /**
-     * The texture (or with `view`, a shader-resource view of it) made of an
-     * image, its pointer written to `out`.
-     *
-     * @param {string} api @param {number} device @param {boolean} view
-     * @param {import('./dds10.js').DxgiImage} image
+     * Match only levels which still borrow the exact input range. Converted
+     * and generated levels have their own storage and need a device block.
+     * @param {string} api @param {FileData} file
      * @param {{ info: import('./load.js').LoadInfo, srcInfo: number }} load
-     * @param {number} out @param {any} thread
+     * @param {Work} work
+     * @returns {DevicePlan | number}
      */
-    const deviceObject = async(api, device, view, image, load, out, thread)=>{
+    const prepare = (api, file, load, work)=>{
+        let bytes;
+        let at = 0;
+        if ('at' in file)
+        {
+            at = file.at;
+            let size = file.size;
+            if (size >= 4 && guest.u32(at) === DDS_MAGIC)
+            {
+                const header = imageOf(api, file, true, work);
+                if (typeof header === 'number')
+                {
+                    return header;
+                }
+                // The caller can overstate the file's length. Read only
+                // the declared levels, and never an absent last level.
+                if (header.extent === undefined || header.extent > size)
+                {
+                    return E_FAIL;
+                }
+                size = header.extent;
+                verifyGuestRange(guest, at, size);
+                const direct = guestDdsPlan(header, load.info, at,
+                    detail=>host.divergence?.(api, detail));
+                if (direct)
+                {
+                    if (load.srcInfo !== 0)
+                    {
+                        writeInfo(load.srcInfo, header);
+                    }
+                    return direct;
+                }
+            }
+            const input = imageInput(guest, at, size, work);
+            if (!input)
+            {
+                return E_OUTOFMEMORY;
+            }
+            bytes = input.bytes;
+        }
+        else
+        {
+            bytes = file.bytes;
+        }
+        const image = imageOf(api, { bytes }, false, work);
+        if (typeof image === 'number')
+        {
+            return image;
+        }
+        if (load.srcInfo !== 0)
+        {
+            writeInfo(load.srcInfo, image);
+        }
         const plan = planTexture(image, load.info, detail=>host.divergence?.(api, detail));
-        return 'hr' in plan ? plan.hr : planned(device, view, plan, out, thread);
+        if ('hr' in plan)
+        {
+            return plan.hr;
+        }
+        /** @type {DevicePlan} */
+        const ready = plan;
+        if (at)
+        {
+            for (const part of ready.subresources)
+            {
+                const data = part.data;
+                if (data instanceof Uint8Array && data.buffer === bytes.buffer)
+                {
+                    const offset = data.byteOffset - bytes.byteOffset;
+                    if (offset >= 0 && offset + data.length <= bytes.length)
+                    {
+                        part.data = at + offset;
+                    }
+                }
+            }
+        }
+        return ready;
     };
 
     /**
      * The texture (or with `view`, a shader-resource view of it) made of a
      * plan, its pointer written to `out`.
      *
-     * @param {number} device @param {boolean} view @param {import('./load.js').Plan} plan
-     * @param {number} out @param {any} thread
+     * @param {number} device @param {boolean} view @param {DevicePlan} plan
+     * @param {number} out @param {any} thread @param {Work} [work]
      */
-    const planned = async(device, view, plan, out, thread)=>{
+    const planned = async(device, view, plan, out, thread, work)=>{
         const heap = /** @type {NonNullable<D3dx10Host['heap']>} */ (host.heap);
         const held = view ? heap.allocate(guest.pointerSize) : out;
         if (held === 0)
@@ -540,13 +698,19 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         }
         try
         {
-            let result = await create(device, plan, held, thread);
+            let result = await create(device, plan, held, thread, work);
             if (view && result === S_OK)
             {
                 const texture = guest.ptr(held);
-                result = await method(thread, device, profile.device.CreateShaderResourceView,
-                    [texture, 0, out]);
-                await method(thread, texture, UNKNOWN_RELEASE, []);
+                try
+                {
+                    result = await method(thread, device, profile.device.CreateShaderResourceView,
+                        [texture, 0, out]);
+                }
+                finally
+                {
+                    await method(thread, texture, UNKNOWN_RELEASE, []);
+                }
             }
             return result;
         }
@@ -567,31 +731,9 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
      * @param {{ info: import('./load.js').LoadInfo, srcInfo: number }} load
      * @param {number} out
      */
-    const textureProcessor = (api, device, view, load, out)=>{
-        /** @type {import('./load.js').Plan | null} */
-        let plan = null;
-        return publishProcessor(bytes=>{
-            const image = imageOf(api, bytes, false);
-            if (typeof image === 'number')
-            {
-                return image;
-            }
-            if (load.srcInfo !== 0)
-            {
-                writeInfo(load.srcInfo, image);
-            }
-            // The load information is checked as the file is processed; the
-            // device checks the rest when the texture is made.
-            const made = planTexture(image, load.info, detail=>host.divergence?.(api, detail));
-            if ('hr' in made)
-            {
-                return made.hr;
-            }
-            plan = made;
-            return S_OK;
-        }, (object, thread)=>(!plan || object === 0 ? E_FAIL
-            : planned(device, view, plan, object, thread)), out);
-    };
+    const textureProcessor = (api, device, view, load, out)=>publishProcessor(
+        (file, work)=>prepare(api, file, load, work),
+        (plan, object, thread)=>planned(device, view, plan, object, thread), out);
 
     /**
      * A texture-creating call: the device and out-pointer checked, the source
@@ -615,7 +757,8 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             return pumped(thread, pump, source,
                 at=>textureProcessor(api, device, view, load, at), hr, out);
         }
-        const file = await found(source);
+        const input = found(source);
+        const file = 'then' in input ? await input : input;
         if ('early' in file)
         {
             return file.early;
@@ -626,20 +769,16 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         }
         try
         {
-            const image = imageOf(api, file.bytes, false);
-            if (typeof image === 'number')
-            {
-                return answer(hr, image);
-            }
-            if (load.srcInfo !== 0)
-            {
-                writeInfo(load.srcInfo, image);
-            }
-            return answer(hr, await deviceObject(api, device, view, image, load, out, thread));
+            const result = await asyncImageWork(guest.run, async work=>{
+                const plan = prepare(api, file, load, work);
+                return typeof plan === 'number' ? plan
+                    : planned(device, view, plan, out, thread, work);
+            });
+            return answer(hr, result);
         }
         finally
         {
-            file.release?.();
+            releaseFile(file);
         }
     };
 
@@ -656,7 +795,8 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             return pumped(host.currentThread?.(), pump, source, at=>infoProcessor(api, infoAt, at),
                 hr, 0);
         }
-        const file = await found(source, true);
+        const input = found(source);
+        const file = 'then' in input ? await input : input;
         if ('early' in file)
         {
             return file.early;
@@ -665,27 +805,20 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         {
             return answer(hr, file.hr);
         }
-        const image = imageOf(api, file.bytes, true);
-        file.release?.();
-        if (typeof image === 'number')
+        try
         {
-            return answer(hr, image);
+            return answer(hr, imageWork(guest.run, work=>
+                describe(api, file, infoAt, work)));
         }
-        if (infoAt !== 0)
+        finally
         {
-            writeInfo(infoAt, image);
+            releaseFile(file);
         }
-        return answer(hr, S_OK);
     };
 
-    /**
-     * A processor writing the information of the bytes it is given; it makes
-     * no device object.
-     *
-     * @param {string} api @param {number} infoAt @param {number} out
-     */
-    const infoProcessor = (api, infoAt, out)=>publishProcessor(bytes=>{
-        const image = imageOf(api, bytes, true);
+    /** @param {string} api @param {FileData} file @param {number} infoAt @param {Work} work */
+    const describe = (api, file, infoAt, work)=>{
+        const image = imageOf(api, file, true, work);
         if (typeof image === 'number')
         {
             return image;
@@ -695,7 +828,16 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             writeInfo(infoAt, image);
         }
         return S_OK;
-    }, ()=>S_OK, out);
+    };
+
+    /**
+     * A processor writing the information of the bytes it is given; it makes
+     * no device object.
+     *
+     * @param {string} api @param {number} infoAt @param {number} out
+     */
+    const infoProcessor = (api, infoAt, out)=>publishProcessor(
+        (file, work)=>describe(api, file, infoAt, work), null, out);
 
     /**
      * The include a compile from a file is given when the program gives none:

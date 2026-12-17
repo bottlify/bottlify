@@ -54,6 +54,21 @@ function setup({ pointerSize = 4, size = 0x1000, ...more } = {}){
     return { bytes, errors, fns, table };
 }
 
+test('activity ids stay with each thread when another reuses its number', ()=>{
+    const first = { id: 1 };
+    let thread = first;
+    const { bytes, fns } = setup({ currentThread: ()=>thread });
+    const control = fns.EventActivityIdControl.handler;
+    bytes.fill(7, 0x600, 0x610);
+    assert.equal(control([2, 0x600]), 0);
+    thread = { id: 1 };
+    assert.equal(control([1, 0x600]), 0);
+    assert.deepEqual(bytes.slice(0x600, 0x610), new Uint8Array(16));
+    thread = first;
+    assert.equal(control([1, 0x600]), 0);
+    assert.deepEqual(bytes.slice(0x600, 0x610), new Uint8Array(16).fill(7));
+});
+
 test('a source is registered, reported to and let go', ()=>{
     const { bytes, errors, fns, table } = setup();
     bytes.set([...'IDriver\0'].map(character=>character.charCodeAt(0)), 0x100);
@@ -308,3 +323,50 @@ test('a backup the volume holds in pieces is parsed as it is read, in no program
             0x5a, 'and its data');
         fns.CloseEventLog.handler([backup]);
     });
+
+test('a numeric thread activity ends with its owner, leaving the unthreaded id intact', ()=>{
+    /** @type {(thread: any) => void} */
+    let end = ()=>assert.fail('no listener');
+    /** @type {number | null} */
+    let current = null;
+    const { bytes, fns } = setup({ currentThread: ()=>current,
+        onThreadEnd: (/** @type {any} */ listener)=>{ end = listener; } });
+    const control = fns.EventActivityIdControl.handler;
+    bytes.fill(7, 0x600, 0x610);
+    control([2, 0x600]);
+    current = 4;
+    control([2, 0x600]);
+    end(4);
+    control([1, 0x600]);
+    assert.deepEqual(bytes.slice(0x600, 0x610), new Uint8Array(16));
+    current = null;
+    control([1, 0x600]);
+    assert.deepEqual(bytes.slice(0x600, 0x610), new Uint8Array(16).fill(7));
+});
+
+test('a failed backup preserves the live event log and closes the partial file', ()=>{
+    let closed = 0;
+    let removed = 0;
+    const files = {
+        stat: ()=>null, open: ()=>({}), close: ()=>{ closed++; },
+        remove: ()=>{ removed++; return true; }, write: ()=>0,
+    };
+    const { bytes, fns, errors } = setup({ files: /** @type {any} */ (files) });
+    bytes.set([...'System\0'].map(c=>c.charCodeAt(0)), 0x100);
+    bytes.set([...'C:\\system.evt\0'].map(c=>c.charCodeAt(0)), 0x200);
+    const log = fns.OpenEventLogA.handler([0, 0x100]);
+    const count = ()=>{
+        assert.equal(fns.GetNumberOfEventLogRecords.handler([log, 0x400]), 1);
+        return new DataView(bytes.buffer).getUint32(0x400, true);
+    };
+    const before = count();
+    assert.ok(before > 0);
+    assert.equal(fns.ClearEventLogA.handler([log, 0x200]), 0);
+    assert.equal(errors.at(-1), 112);
+    assert.equal(count(), before);
+    files.write = ()=>{ throw Object.assign(new Error('full'), { code: 'DISK_FULL' }); };
+    assert.equal(fns.BackupEventLogA.handler([log, 0x200]), 0);
+    assert.equal(errors.at(-1), 112);
+    assert.equal(closed, 2);
+    assert.equal(removed, 2);
+});

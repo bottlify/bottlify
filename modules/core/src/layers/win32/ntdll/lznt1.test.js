@@ -4,10 +4,17 @@
  * See LICENSE for details
  */
 
+import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
-import { compress, createCompressionFunctions, decompress } from './lznt1.js';
+import { guestOver, testRange } from '../common/guest.fixture.js';
+import { compress as encode, createCompressionFunctions, decompress as decode } from './lznt1.js';
+
+const compress = (/** @type {Uint8Array} */ data)=>encode(data, testRange());
+/** @param {Uint8Array} data @param {number} room @param {number} [offset]
+ * @param {boolean} [fragment] */
+const decompress = (data, room, offset, fragment)=>
+    decode(data, room, testRange(), offset, fragment);
 
 const text = (/** @type {string} */ value)=>Uint8Array.from([...value].map(ch=>ch.charCodeAt(0)));
 
@@ -102,4 +109,29 @@ test('a stream needs a whole first chunk, and a fragment reads chunks as 4096 by
     assert.deepEqual(decompress(packed, 100, 4096, true), { bytes: new Uint8Array(0) });
     assert.deepEqual(decompress(Uint8Array.of(...packed, 0x08, 0xb0), 100, 4096, true), BAD,
         'a chunk passed over must still be whole');
+});
+
+test('split input and overlapping output use one temporary Cellar result', async()=>{
+    const memory = new Uint8Array(0x6000);
+    const guest = guestOver(memory);
+    const run = await trackedRun();
+    guest.run = run;
+    guest.view = ()=>assert.fail('joined a compression input');
+    const direct = guest.contiguous;
+    guest.contiguous = (at, size)=>size <= 4096 - at % 4096 ? direct(at, size) : null;
+    const fns = createCompressionFunctions({ guest });
+    const data = new Uint8Array(9000).fill(0x53);
+    memory.set(data, 0xfff);
+    assert.equal(fns.RtlCompressBuffer.handler([2, 0xfff, data.length, 0xfff, 256, 4096,
+        0x100, 0]), 0);
+    const size = guest.u32(0x100);
+    assert.equal(run.count(), 0);
+    assert.equal(fns.RtlDecompressBuffer.handler([2, 0xfff, 0xffffffff, 0xfff, size, 0x100]), 0);
+    assert.equal(guest.u32(0x100), data.length);
+    assert.deepEqual(memory.subarray(0xfff, 0xfff + data.length), data);
+    assert.equal(run.count(), 0);
+    memory.set([0, 0x30, 0x70, 5, 0xb0], 0xfff);
+    assert.equal(fns.RtlDecompressBuffer.handler([2, 0x4000, 100, 0xfff, 5, 0x100]), 0xc0000242);
+    assert.equal(memory[0x4000], 0, 'bad later chunk leaves the output untouched');
+    run.close();
 });

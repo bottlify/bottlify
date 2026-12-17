@@ -279,8 +279,14 @@ test("a handler's context carries the thread's x87 and SSE state, and continuing
         };
         const m = machine({ answer: ()=>Disposition.CONTINUE_EXECUTION });
         // The processor's images, the running thread's with no context given.
+        /** @type {Uint8Array | undefined} */
+        let extended;
         /** @type {any} */ (m.host).float = {
-            images: (/** @type {any} */ context)=>floatImages(context ?? { block, layout }),
+            images: (/** @type {any} */ context)=>{
+                const images = floatImages(context ?? { block, layout });
+                extended = images?.extended;
+                return images;
+            },
             restore: (/** @type {any} */ context, /** @type {any} */ images)=>
                 restoreFloatImages(context ?? { block, layout }, images),
         };
@@ -304,6 +310,7 @@ test("a handler's context carries the thread's x87 and SSE state, and continuing
             'CONTEXT_FULL with the debug, floating-point and extended groups (CONTEXT_ALL)');
         assert.equal(block[layout.x87Top], 3, 'not written where the handler returned:'
             + ' another thread may be on the processor by then');
+        assert.equal(/** @type {any} */ (first.registers).float.extended, extended);
         resume(first);
         assert.deepEqual([block[layout.x87Top], block[layout.x87Empty],
             state.getFloat64(layout.x87 + 7 * 16, true), block[layout.xmm]],

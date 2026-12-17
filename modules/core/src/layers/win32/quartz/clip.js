@@ -27,9 +27,13 @@
  * @property {() => Uint8Array | null} frame
  *           The current frame as BGRA. A view into the decoder's own memory,
  *           valid until the next call into it.
- * @property {() => Int16Array | null} readAudio
- *           Whatever PCM the decoder is holding, and null when it holds none.
+ * @property {(consume?: (samples: Int16Array) => void) => Int16Array | null} readAudio
+ *           Lend PCM to a synchronous sink or return an owned block. Older
+ *           readers may always return a block. Null when nothing is left.
  * @property {() => void} close
  */
+
+/** @typedef {(samples: Int16Array, film: number, rate: number, channels: number)
+ *     => void} FilmAudio */
 
 export {};

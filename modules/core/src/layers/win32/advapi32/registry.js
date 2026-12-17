@@ -25,6 +25,8 @@
  */
 
 import { inView } from './wow64-registry.js';
+import { takeBytes } from '../../../system/owned-bytes.js';
+import { ownedBytes } from '../../../system/port.js';
 import { foldName } from '../../../system/text.js';
 import {
     PROCESSOR, PROCESSOR_IDENTIFIER, PROCESSOR_NAME, processorCount,
@@ -1335,12 +1337,17 @@ export function createHive(
          * @param {boolean} [exact]  The bytes as they are, as a program's
          *     RegSetValueEx stores them; without it a string the engine sets
          *     is kept terminated (`terminate`).
+         * @param {'take'} [ownership]  The caller gives up its private array.
          * @returns {RegistryValue}
          */
-        setValue(key, name, type, data, exact = false){
-            // The hive's own bytes: a caller's (a link's lent view) may be written over after.
-            const value = { ...machineWrites > 0 ? { furnished: true } : {}, name, type: type >>> 0,
-                data: exact ? data.slice() : terminate(type >>> 0, data.slice()) };
+        setValue(key, name, type, data, exact = false, ownership){
+            // A padded string already has its own array. Otherwise keep a private
+            // transfer or make a snapshot of bytes the caller can still change.
+            const normalized = exact ? data : terminate(type >>> 0, data);
+            const bytes = normalized !== data ? normalized
+                : ownership === 'take' ? takeBytes(data) : ownedBytes(data);
+            const value = { ...machineWrites > 0 ? { furnished: true } : {}, name,
+                type: type >>> 0, data: bytes };
             const node = writable(key);
             // A classes key both sides have since deleted takes the value nowhere.
             if (node)

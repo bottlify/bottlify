@@ -22,25 +22,29 @@
  * there is a fault, as the processor's would be.
  */
 
-import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
-import { GUID_SIZE, formatGuid, parseGuid } from '../../../system/guid.js';
-import { createPort } from '../../../system/port.js';
+import { readGuestText } from '../../../system/text.js';
+import { encodeAnsiInto } from '../kernel32/locale.js';
+import { readGuid, parseGuid } from '../../../system/guid.js';
+import { encodeUtf16Into } from './utf16.js';
+import { createPort, verifyGuestRange } from '../../../system/port.js';
+import { ByteRange } from '../../../system/byte-range.js';
 
 /**
  * What the view is made over: the memory layer's api, or its accessors.
  *
  * @typedef {import('../../../system/port.js').PortMemory & {
+ *     assert?: (address: number, length: number, mode: 'read' | 'write') => void,
  *     scanCString: (address: number, limit?: number) => { index: number },
  *     scanWideString: (address: number, limit?: number) => number }} GuestMemory
  */
 
 /**
  * @typedef {Object} GuestText
- * @property {(address: number, wide: boolean, limit?: number) => Uint8Array} stringBytes
- *     A string's bytes before its terminator, or its first `limit` bytes (a
- *     whole number of units) where none comes first, in place: read before
- *     anything else runs, as `view` is. What `text` decodes, for a caller
- *     that decodes in a page of its own.
+ * @property {import('../../../system/byte-range.js').ByteRun} [run]  The owning process run.
+ * @property {GuestMemory['assert']} [assertRange]  The main memory port checks a whole span
+ *     before a split write. Raw read/write adapters cannot preflight access.
+ * @property {(address: number, wide: boolean, limit?: number) => number} stringByteLength
+ *     Bytes before the terminator or up to the field limit, without reopening the range.
  * @property {(address: number, wide: boolean, limit?: number, counted?: boolean) => string} text
  *     A string in the ANSI page or, `wide`, in UTF-16: up to its terminator
  *     or `limit` bytes (not units), whichever comes first; `counted`, the
@@ -79,71 +83,8 @@ import { createPort } from '../../../system/port.js';
  */
 export const WHOLE = 0x7ffffffe;
 
-/** Units of a wide string put together before they are written: grown when one is longer. */
-let units = new Uint8Array(512);
-
-/**
- * The first `count` units of `text` and, `terminated`, a terminator,
- * little-endian, in the one scratch buffer: written in one write, as the
- * string was made.
- *
- * @param {string} text @param {number} count @param {boolean} terminated
- */
-function unitBytes(text, count, terminated){
-    if (units.length < (count + 1) * 2)
-    {
-        units = new Uint8Array((count + 1) * 4);
-    }
-    for (let at = 0; at < count; at++)
-    {
-        const unit = text.charCodeAt(at);
-        units[at * 2] = unit & 0xff;
-        units[at * 2 + 1] = unit >>> 8;
-    }
-    if (!terminated)
-    {
-        return units.subarray(0, count * 2);
-    }
-    units[count * 2] = 0;
-    units[count * 2 + 1] = 0;
-    return units.subarray(0, (count + 1) * 2);
-}
-
-/** Units decoded at once: few enough for `String.fromCharCode`'s arguments. */
-const TEXT_CHUNK = 4096;
-/** Units put together where the bytes are not on a unit's boundary. */
-const unitScratch = new Uint16Array(TEXT_CHUNK);
-
-/**
- * Bytes as text of a width: the ANSI page's, or UTF-16 unit for unit (half a
- * surrogate pair is a unit of a Windows string, which a decoder would replace).
- *
- * @param {Uint8Array} bytes @param {boolean} wide
- */
-function decode(bytes, wide){
-    if (!wide)
-    {
-        return decodeAnsi(bytes);
-    }
-    const count = bytes.length >> 1;
-    const aligned = (bytes.byteOffset & 1) === 0
-        ? new Uint16Array(bytes.buffer, bytes.byteOffset, count) : null;
-    let text = '';
-    for (let at = 0; at < count; at += TEXT_CHUNK)
-    {
-        const end = Math.min(count, at + TEXT_CHUNK);
-        if (!aligned)
-        {
-            for (let i = at; i < end; i++)
-            {
-                unitScratch[i - at] = bytes[i * 2] | bytes[i * 2 + 1] << 8;
-            }
-        }
-        text += String.fromCharCode.apply(null, /** @type {any} */ (aligned
-            ? aligned.subarray(at, end) : unitScratch.subarray(0, end - at)));
-    }
-    return text;
-}
+/** The shared conversion block never grows with the caller's string. */
+const textScratch = new Uint8Array(8192);
 
 /** @param {unknown} e */
 const unterminated = e=>/** @type {{ code?: unknown }} */ (e)?.code === 'UNTERMINATED';
@@ -155,10 +96,10 @@ const unterminated = e=>/** @type {{ code?: unknown }} */ (e)?.code === 'UNTERMI
  */
 export function createGuest(memory, pointerSize = 4){
     const { writeU8, writeBytes } = memory;
-    /** @type {GuestText['stringBytes']} */
-    const stringBytes = (address, wide, limit = wide ? 8192 : 4096)=>{
+    /** @type {GuestText['stringByteLength']} */
+    const stringByteLength = (address, wide, limit = wide ? 8192 : 4096)=>{
         // A whole number of units: a wide string's odd last byte is no unit.
-        const most = wide ? /** @type {number} */ (limit) & ~1 : /** @type {number} */ (limit);
+        const most = wide ? Math.floor((limit ?? 0) / 2) * 2 : (limit ?? 0);
         let length = most;
         try
         {
@@ -171,16 +112,13 @@ export function createGuest(memory, pointerSize = 4){
                 throw e;
             }
         }
-        return memory.window(address, length);
+        return length;
     };
     /** @type {GuestText['text']} */
     const text = (address, wide, limit, counted = false)=>{
-        if (!counted)
-        {
-            return decode(stringBytes(address, wide, limit), wide);
-        }
-        const span = wide ? /** @type {number} */ (limit) & ~1 : /** @type {number} */ (limit);
-        return span > 0 ? decode(memory.window(address, span), wide) : '';
+        const span = counted ? (wide ? Math.floor((limit ?? 0) / 2) * 2 : (limit ?? 0))
+            : stringByteLength(address, wide, limit);
+        return counted && span <= 0 ? '' : readGuestText(port.foldBytes, address, span, wide);
     };
     /** @type {GuestText['setText']} */
     const setText = (address, value, wide, room = Infinity, terminated = true)=>{
@@ -189,16 +127,31 @@ export function createGuest(memory, pointerSize = 4){
             return 0;
         }
         const end = terminated ? 1 : 0;
-        if (wide)
+        const count = Math.min(value.length, room - end);
+        const length = wide ? (count + end) * 2 : count;
+        if (length > textScratch.length)
         {
-            const count = Math.min(value.length, room - end);
-            writeBytes(address, unitBytes(value, count, terminated));
-            return count;
+            // Validate the same span a single write covered before splitting it.
+            memory.assert?.(address, length, 'write');
         }
-        const encoded = encodeAnsi(value);
-        const count = Math.min(encoded.length, room - end);
-        writeBytes(address, encoded.subarray(0, count));
-        if (terminated)
+        let at = 0;
+        do {
+            const size = Math.min(length - at, textScratch.length);
+            const bytes = textScratch.subarray(0, size);
+            if (wide)
+            {
+                const last = terminated && at + size === length;
+                encodeUtf16Into(bytes, 0, value, last, size / 2 - (last ? 1 : 0), at / 2);
+            }
+            else
+            {
+                encodeAnsiInto(value, bytes, 0, at, size);
+            }
+            writeBytes(address + at, bytes);
+            at += size;
+        }
+        while (at < length);
+        if (!wide && terminated)
         {
             writeU8(address + count, 0);
         }
@@ -208,7 +161,8 @@ export function createGuest(memory, pointerSize = 4){
     /** @type {Guest} */
     const guest = {
         ...port,
-        stringBytes,
+        assertRange: memory.assert,
+        stringByteLength,
         text,
         optionalText: (address, wide, limit)=>(address === 0 ? null : text(address, wide, limit)),
         setText,
@@ -217,7 +171,7 @@ export function createGuest(memory, pointerSize = 4){
         writeAnsi: (address, value, room)=>setText(address, value, false, room),
         writeWide: (address, value, room)=>setText(address, value, true, room),
         // Formatted where it lies: nothing runs between the read and the text.
-        guid: address=>formatGuid(memory.window(address, GUID_SIZE)),
+        guid: address=>readGuid(port, address),
         method: (object, slot)=>port.ptr(port.ptr(object) + slot * pointerSize),
         setGuid: (address, guid)=>{
             const bytes = parseGuid(guid);
@@ -229,4 +183,33 @@ export function createGuest(memory, pointerSize = 4){
         },
     };
     return guest;
+}
+
+/**
+ * A synchronous codec requiring one Uint8Array. Its result must not retain
+ * any input or cross a guest call. Only a disjoint input needs a temporary
+ * Cellar placement. Use foldBytes instead for sequential consumers.
+ * @template T
+ * @param {Guest} guest @param {number} address @param {number} length
+ * @param {(bytes: Uint8Array) => T} read
+ * @returns {T}
+ */
+export function withGuestBytes(guest, address, length, read){
+    const direct = guest.contiguous(address, length);
+    if (direct)
+    {
+        return read(direct);
+    }
+    verifyGuestRange(guest, address, length);
+    const block = new ByteRange(guest.run);
+    try
+    {
+        block.reserve(length);
+        guest.snapshot(address, length, block.bytes);
+        return read(block.bytes);
+    }
+    finally
+    {
+        block.dispose();
+    }
 }

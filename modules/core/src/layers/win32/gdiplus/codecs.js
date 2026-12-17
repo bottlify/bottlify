@@ -16,8 +16,8 @@
  * than Windows' compressed one (decision A263).
  */
 
+import { putRow, rowByte } from '../windowscodecs/formats.js';
 import { crc32 } from '../../../system/hash.js';
-import { bufferPort } from '../../../system/port.js';
 
 /** ImageFormat* GUIDs (gdiplusimaging.h), by name. */
 export const IMAGE_FORMAT = Object.freeze({
@@ -102,202 +102,324 @@ export const formatOfContainer = name=>
  */
 const codecInfoSize = pointer=>32 + 7 * pointer + 16;
 
-/**
- * The codecs as ImageCodecInfo records, then their strings and signatures,
- * laid out from `base` as GDI+ lays them in the caller's buffer.
- *
- * @param {Codec[]} codecs @param {number} base @param {4 | 8} pointer
- * @param {(text: string) => Uint8Array} guid  a GUID's bytes
- * @returns {Uint8Array}
- */
-export function codecInfos(codecs, base, pointer, guid){
-    const record = codecInfoSize(pointer);
-    /** @type {number[]} */
-    const tail = [];
-    const head = new Uint8Array(record * codecs.length);
-    const fields = bufferPort(head, pointer);
-    const tailStart = base + head.length;
-    /** @param {number[]} bytes */
-    const place = bytes=>{
-        const at = tailStart + tail.length;
-        tail.push(...bytes);
-        return at;
-    };
-    /** @param {string} text */
-    const wide = text=>place([...Array.from(text, c=>[c.charCodeAt(0) & 0xff,
-        c.charCodeAt(0) >> 8]).flat(), 0, 0]);
-    codecs.forEach((codec, i)=>{
-        const at = i * record;
-        head.set(guid(codec.clsid), at);
-        head.set(guid(codec.format), at + 16);
-        let field = at + 32;
-        for (const text of [codec.codecName, '', codec.description, codec.extensions,
-            codec.mime])
-        {
-            fields.setPtr(field, text === '' ? 0 : wide(text));
-            field += pointer;
-        }
-        const size = Math.max(...codec.patterns.map(p=>p.length));
-        fields.set32s(field, [codec.flags, 1, codec.patterns.length, size]);
-        const padded = codec.patterns.flatMap(p=>[...p, ...new Array(size - p.length).fill(0)]);
-        fields.setPtr(field + 16, place(padded));
-        fields.setPtr(field + 16 + pointer, place(codec.patterns.flatMap(p=>[
-            ...new Array(p.length).fill(0xff), ...new Array(size - p.length).fill(0)])));
-    });
-    const out = new Uint8Array(head.length + tail.length);
-    out.set(head);
-    out.set(tail, head.length);
-    return out;
+const codecNames = /** @type {const} */ (['codecName', null, 'description', 'extensions', 'mime']);
+
+/** @param {Codec} codec */
+function signatureSize(codec){
+    let size = 0;
+    for (const pattern of codec.patterns)
+    {
+        size = Math.max(size, pattern.length);
+    }
+    return size;
 }
 
 /**
- * An image to encode: its rows as stored, top-down, and how to read them.
- *
+ * The Size queries need only string lengths and signature widths.
+ * @param {Codec[]} codecs @param {4 | 8} pointer
+ */
+export function codecInfoBytes(codecs, pointer){
+    let bytes = codecInfoSize(pointer) * codecs.length;
+    for (const codec of codecs)
+    {
+        for (const name of codecNames)
+        {
+            if (name)
+            {
+                bytes += 2 * (codec[name].length + 1);
+            }
+        }
+        bytes += 2 * signatureSize(codec) * codec.patterns.length;
+    }
+    return bytes;
+}
+
+/**
+ * The records point to strings, signatures and masks in the caller's own tail.
+ * @param {Codec[]} codecs @param {number} base
+ * @param {import('../common/guest.js').Guest} guest
+ */
+export function writeCodecInfos(codecs, base, guest){
+    const pointer = guest.pointerSize;
+    const record = codecInfoSize(pointer);
+    let tail = base + record * codecs.length;
+    let at = base;
+    for (const codec of codecs)
+    {
+        guest.setGuid(at, codec.clsid);
+        guest.setGuid(at + 16, codec.format);
+        let field = at + 32;
+        for (const name of codecNames)
+        {
+            guest.setPtr(field, name ? tail : 0);
+            if (name)
+            {
+                const text = codec[name];
+                guest.writeWide(tail, text);
+                tail += 2 * (text.length + 1);
+            }
+            field += pointer;
+        }
+        const size = signatureSize(codec);
+        const length = size * codec.patterns.length;
+        guest.set32(field, codec.flags);
+        guest.set32(field + 4, 1);
+        guest.set32(field + 8, codec.patterns.length);
+        guest.set32(field + 12, size);
+        guest.setPtr(field + 16, tail);
+        guest.setPtr(field + 16 + pointer, tail + length);
+        for (const pattern of codec.patterns)
+        {
+            for (let i = 0; i < size; i++)
+            {
+                guest.set8(tail + i, pattern[i] ?? 0);
+                guest.set8(tail + length + i, i < pattern.length ? 0xff : 0);
+            }
+            tail += size;
+        }
+        tail += length;
+        at += record;
+    }
+}
+
+/**
+ * Rows are in top-down order, borrowed until the next row or guest write.
  * @typedef {Object} Encodable
  * @property {number} width @property {number} height
  * @property {number} bpp  1, 4, 8 (indexed), 24 or 32
- * @property {Uint8Array[]} rows  each packed, BGR(A) for 24 and 32
+ * @property {Uint8Array[] | ((y: number) => import('../windowscodecs/formats.js').PixelRow)}
+ *     rows
  * @property {number[]} palette  ARGB, for an indexed image
  * @property {boolean} alpha  whether a 32-bit row's fourth byte is alpha
  */
 
 /**
- * A BMP file of the image: BITMAPFILEHEADER, BITMAPINFOHEADER, its palette,
- * rows bottom-up padded to four bytes.
- *
- * @param {Encodable} image
+ * Each piece is filled synchronously in its final file or in port scratch
+ * for one guest write. The writer never keeps a view of the destination.
+ * @typedef {(length: number, fill: (part: Uint8Array) => void, unit?: number) => void} Put
+ * @typedef {{size: number, write: (put: Put) => void}} Encoding
  */
-export function encodeBmp({ width, height, bpp, rows, palette }){
+
+/** @param {Encoding} encoding */
+export function encodedFile(encoding){
+    const file = new Uint8Array(encoding.size);
+    let at = 0;
+    encoding.write((length, fill)=>{
+        fill(file.subarray(at, at + length));
+        at += length;
+    });
+    return file;
+}
+
+/** @param {Encodable} image */
+export const encodeBmp = image=>encodedFile(bmpEncoding(image));
+
+/**
+ * A BMP file with bottom-up rows padded to four bytes.
+ * @param {Encodable} image @returns {Encoding}
+ */
+export function bmpEncoding({ width, height, bpp, rows, palette }){
     const stride = Math.ceil(width * bpp / 32) * 4;
     const colours = bpp <= 8 ? 1 << bpp : 0;
     const offset = 14 + 40 + colours * 4;
-    const out = new Uint8Array(offset + stride * height);
-    const view = new DataView(out.buffer);
-    out.set(ascii('BM'));
-    view.setUint32(2, out.length, true);
-    view.setUint32(10, offset, true);
-    view.setUint32(14, 40, true);
-    view.setInt32(18, width, true);
-    view.setInt32(22, height, true);
-    view.setUint16(26, 1, true);
-    view.setUint16(28, bpp, true);
-    view.setUint32(34, stride * height, true);
-    // 96 DPI in pixels a metre.
-    view.setInt32(38, 3780, true);
-    view.setInt32(42, 3780, true);
-    view.setUint32(46, colours, true);
-    for (let i = 0; i < colours; i++)
-    {
-        view.setUint32(54 + i * 4, (palette[i] ?? 0) & 0xffffff, true);
-    }
-    rows.forEach((row, y)=>out.set(row.subarray(0, stride), offset + (height - 1 - y) * stride));
-    return out;
+    const size = offset + stride * height;
+    return { size, write(put){
+        put(offset, out=>{
+            out.fill(0);
+            const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+            view.setUint16(0, 0x424d);
+            view.setUint32(2, size, true);
+            view.setUint32(10, offset, true);
+            view.setUint32(14, 40, true);
+            view.setInt32(18, width, true);
+            view.setInt32(22, height, true);
+            view.setUint16(26, 1, true);
+            view.setUint16(28, bpp, true);
+            view.setUint32(34, stride * height, true);
+            view.setInt32(38, 3780, true);
+            view.setInt32(42, 3780, true);
+            view.setUint32(46, colours, true);
+            for (let i = 0; i < colours; i++)
+            {
+                view.setUint32(54 + i * 4, (palette[i] ?? 0) & 0xffffff, true);
+            }
+        });
+        let y = height;
+        put(stride * height, out=>{
+            for (let at = 0; at < out.length; at += stride)
+            {
+                y--;
+                const row = typeof rows === 'function' ? rows(y) : rows[y];
+                putRow(out, at, row, Math.min(stride, row.byteLength));
+                if (row.byteLength < stride)
+                {
+                    out.fill(0, at + row.byteLength, at + stride);
+                }
+            }
+        }, stride);
+    } };
 }
 
 /**
- * A zlib stream of `data` in stored deflate blocks.
- *
- * @param {Uint8Array} data
+ * Each deflate block consumes up to 65535 bytes of filtered rows. A block
+ * can end inside a pixel, so keep the position in the current row in bytes.
+ * @param {Encodable} image @param {Put} put @param {number} rowLength
  */
-const storedZlib = data=>{
-    const blocks = Math.max(1, Math.ceil(data.length / 0xffff));
-    const out = new Uint8Array(2 + blocks * 5 + data.length + 4);
-    out[0] = 0x78;
-    out[1] = 0x01;
-    let at = 2;
-    for (let b = 0; b < blocks; b++)
-    {
-        const part = data.subarray(b * 0xffff, (b + 1) * 0xffff);
-        out[at] = b === blocks - 1 ? 1 : 0;
-        out[at + 1] = part.length & 0xff;
-        out[at + 2] = part.length >> 8;
-        out[at + 3] = ~part.length & 0xff;
-        out[at + 4] = ~part.length >> 8 & 0xff;
-        out.set(part, at + 5);
-        at += 5 + part.length;
-    }
+function writeZlib({ height, bpp, rows, alpha }, put, rowLength){
+    const channels = alpha ? 4 : 3;
+    const step = bpp / 8;
     let a = 1;
     let s = 0;
-    for (const byte of data)
-    {
-        a = (a + byte) % 65521;
-        s = (s + a) % 65521;
-    }
-    new DataView(out.buffer).setUint32(at, (s << 16 | a) >>> 0);
-    return out;
-};
-
-/**
- * A PNG file of the image: indexed images with their palette (PLTE, tRNS
- * where an entry is not opaque), the rest 8-bit RGB or RGBA.
- *
- * @param {Encodable} image
- */
-export function encodePng({ width, height, bpp, rows, palette, alpha }){
-    const indexed = bpp <= 8;
-    const channels = indexed ? 1 : alpha ? 4 : 3;
-    const rowLength = indexed ? Math.ceil(width * bpp / 8) : width * channels;
-    const raw = new Uint8Array((rowLength + 1) * height);
-    rows.forEach((row, y)=>{
-        const at = y * (rowLength + 1) + 1;
-        if (indexed)
+    let remaining = (rowLength + 1) * height;
+    let y = 0;
+    let column = -1;
+    let channel = 0;
+    let pixel = 0;
+    /** @param {Uint8Array} out */
+    const body = out=>{
+        // A guest write between chunks can invalidate the previous row.
+        // Reacquire by row number without retaining a borrowed view.
+        const first = column < 0 ? y : y - 1;
+        let row = typeof rows === 'function' ? rows(first) : rows[first];
+        for (let at = 0; at < out.length; at++)
         {
-            raw.set(row.subarray(0, rowLength), at);
-            return;
-        }
-        const step = bpp / 8;
-        for (let x = 0; x < width; x++)
-        {
-            raw[at + x * channels] = row[x * step + 2];
-            raw[at + x * channels + 1] = row[x * step + 1];
-            raw[at + x * channels + 2] = row[x * step];
-            if (alpha)
+            let byte = 0;
+            if (column < 0)
             {
-                raw[at + x * channels + 3] = row[x * step + 3];
+                if (y !== first)
+                {
+                    row = typeof rows === 'function' ? rows(y) : rows[y];
+                }
+                y++;
+                channel = pixel = 0;
+            }
+            else if (bpp <= 8)
+            {
+                byte = rowByte(row, column);
+            }
+            else
+            {
+                byte = rowByte(row, pixel + (channel === 3 ? 3 : 2 - channel));
+                if (++channel === channels)
+                {
+                    channel = 0;
+                    pixel += step;
+                }
+            }
+            if (++column === rowLength)
+            {
+                column = -1;
+            }
+            out[at] = byte;
+            a += out[at];
+            if (a >= 65521)
+            {
+                a -= 65521;
+            }
+            s += a;
+            if (s >= 65521)
+            {
+                s -= 65521;
             }
         }
-    });
-    /** @type {Uint8Array[]} */
-    const chunks = [];
-    /** @param {string} type @param {Uint8Array} data */
-    const chunk = (type, data)=>{
-        const out = new Uint8Array(12 + data.length);
-        const view = new DataView(out.buffer);
-        view.setUint32(0, data.length);
-        out.set(ascii(type), 4);
-        out.set(data, 8);
-        view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
-        chunks.push(out);
     };
-    const header = new Uint8Array(13);
-    const view = new DataView(header.buffer);
-    view.setUint32(0, width);
-    view.setUint32(4, height);
-    header[8] = indexed ? bpp : 8;
-    header[9] = indexed ? 3 : alpha ? 6 : 2;
-    chunk('IHDR', header);
-    if (indexed)
+    put(2, out=>{
+        out[0] = 0x78;
+        out[1] = 0x01;
+    });
+    do {
+        const length = Math.min(remaining, 0xffff);
+        remaining -= length;
+        put(5, out=>{
+            const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+            out[0] = remaining === 0 ? 1 : 0;
+            view.setUint16(1, length, true);
+            view.setUint16(3, ~length, true);
+        });
+        put(length, body);
+    } while (remaining > 0);
+    put(4, out=>new DataView(out.buffer, out.byteOffset, 4).setUint32(0, s << 16 | a));
+}
+
+/** @param {Encodable} image */
+export const encodePng = image=>encodedFile(pngEncoding(image));
+
+/**
+ * Emit PNG chunks in order, updating the checksum before each piece is
+ * handed to the stream. The stored blocks determine the exact IDAT length.
+ * @param {Encodable} image @returns {Encoding}
+ */
+export function pngEncoding(image){
+    const { width, height, bpp, palette, alpha } = image;
+    const indexed = bpp <= 8;
+    const colours = indexed ? Math.min(palette.length, 1 << bpp) : 0;
+    let transparency = false;
+    for (let i = 0; i < colours; i++)
     {
-        const colours = palette.slice(0, 1 << bpp);
-        chunk('PLTE', Uint8Array.from(colours.flatMap(c=>[c >>> 16 & 0xff, c >>> 8 & 0xff,
-            c & 0xff])));
-        if (colours.some(c=>c >>> 24 !== 0xff))
+        transparency ||= palette[i] >>> 24 !== 0xff;
+    }
+    const rowLength = indexed ? Math.ceil(width * bpp / 8) : width * (alpha ? 4 : 3);
+    const raw = (rowLength + 1) * height;
+    const zlib = 6 + raw + 5 * Math.max(1, Math.ceil(raw / 0xffff));
+    const tables = (indexed ? 12 + colours * 3 : 0) + (transparency ? 12 + colours : 0);
+    const size = 8 + 25 + tables + 12 + zlib + 12;
+    return { size, write(put){
+        /** @param {string} type @param {number} length @param {(data: Put) => void} [write] */
+        const chunk = (type, length, write)=>{
+            let crc = 0;
+            /** @type {Put} */
+            const data = (count, fill)=>put(count, out=>{
+                fill(out);
+                crc = crc32(out, crc);
+            });
+            put(8, out=>{
+                new DataView(out.buffer, out.byteOffset, 4).setUint32(0, length);
+                for (let i = 0; i < 4; i++)
+                {
+                    out[4 + i] = type.charCodeAt(i);
+                }
+                crc = crc32(out.subarray(4));
+            });
+            write?.(data);
+            put(4, out=>new DataView(out.buffer, out.byteOffset, 4).setUint32(0, crc));
+        };
+        put(8, out=>{
+            const view = new DataView(out.buffer, out.byteOffset, 8);
+            view.setUint32(0, 0x89504e47);
+            view.setUint32(4, 0x0d0a1a0a);
+        });
+        chunk('IHDR', 13, data=>data(13, out=>{
+            const view = new DataView(out.buffer, out.byteOffset, 13);
+            view.setUint32(0, width);
+            view.setUint32(4, height);
+            out[8] = indexed ? bpp : 8;
+            out[9] = indexed ? 3 : alpha ? 6 : 2;
+            out.fill(0, 10);
+        }));
+        if (indexed)
         {
-            chunk('tRNS', Uint8Array.from(colours.map(c=>c >>> 24)));
+            chunk('PLTE', colours * 3, data=>data(colours * 3, out=>{
+                for (let i = 0; i < colours; i++)
+                {
+                    const c = palette[i];
+                    out[3 * i] = c >>> 16;
+                    out[3 * i + 1] = c >>> 8;
+                    out[3 * i + 2] = c;
+                }
+            }));
+            if (transparency)
+            {
+                chunk('tRNS', colours, data=>data(colours, out=>{
+                    for (let i = 0; i < colours; i++)
+                    {
+                        out[i] = palette[i] >>> 24;
+                    }
+                }));
+            }
         }
-    }
-    chunk('IDAT', storedZlib(raw));
-    chunk('IEND', new Uint8Array(0));
-    const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-    const out = new Uint8Array(8 + chunks.reduce((n, c)=>n + c.length, 0));
-    out.set(signature);
-    let at = 8;
-    for (const c of chunks)
-    {
-        out.set(c, at);
-        at += c.length;
-    }
-    return out;
+        chunk('IDAT', zlib, data=>writeZlib(image, data, rowLength));
+        chunk('IEND', 0);
+    } };
 }
 
 /**
@@ -305,12 +427,12 @@ export function encodePng({ width, height, bpp, rows, palette, alpha }){
  * Graphic Control and NETSCAPE2.0 extensions: what GDI+ reports as the
  * PropertyTagFrameDelay and PropertyTagLoopCount of an animation.
  *
- * @param {Uint8Array} bytes
- * @returns {{ delays: number[], loop: number }}
+ * @param {Uint8Array} bytes @param {number} frameCount
+ * @returns {{ delays: Uint32Array, loop: number }}
  */
-export function gifTiming(bytes){
-    /** @type {number[]} */
-    const delays = [];
+export function gifTiming(bytes, frameCount){
+    const delays = new Uint32Array(frameCount);
+    let frame = 0;
     let loop = 1;
     let at = 13;
     if (bytes[10] & 0x80)
@@ -347,7 +469,7 @@ export function gifTiming(bytes){
         }
         else if (kind === 0x2c)
         {
-            delays.push(pending);
+            delays[frame++] = pending;
             pending = 0;
             const flags = bytes[at + 9];
             at += 10;

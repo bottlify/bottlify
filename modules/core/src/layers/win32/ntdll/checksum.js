@@ -16,6 +16,9 @@ import { crc32 } from '../../../system/hash.js';
  * to the second.
  */
 
+/** @param {number} value @param {number} _offset @param {Uint8Array} bytes */
+const continueCrc = (value, _offset, bytes)=>crc32(bytes, value);
+
 /**
  * @param {{ guest: import('../common/guest.js').Guest }} host
  */
@@ -24,8 +27,8 @@ export function createChecksumFunctions(host){
         RtlComputeCrc32: {
             sig: 'DWORD RtlComputeCrc32(DWORD dwInitial, const BYTE *pData, INT iLen)',
             /** @param {number[]} args */
-            handler: ([initial, data, length])=>crc32((length | 0) <= 0 ? new Uint8Array(0)
-                : host.guest.view(wholeAddress(data), length | 0), initial >>> 0),
+            handler: ([initial, data, length])=>(length | 0) <= 0 ? initial >>> 0
+                : host.guest.foldBytes(wholeAddress(data), length | 0, continueCrc, initial >>> 0),
         },
     };
 }

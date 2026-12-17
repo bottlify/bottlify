@@ -14,9 +14,13 @@
  */
 
 import { test } from 'node:test';
+import { testRun as run } from '../../../system/byte-run.fixture.js';
+import { ByteRange } from '../../../system/byte-range.js';
 import { createAccessors } from '../../memory/internal/accessors.js';
 import { Access, RegionKind, createRegionMap } from '../../memory/internal/regions.js';
 import { createGuest } from './guest.js';
+
+export const testRange = ()=>new ByteRange(run);
 
 /**
  * @param {Uint8Array} bytes  the guest's memory, byte 0 at address `at`
@@ -26,8 +30,38 @@ import { createGuest } from './guest.js';
  * @param {number} [at]  the address of the first byte, past 4 GiB for a 64-bit
  *     process's image there
  */
-export function guestOver(bytes, pointerSize = 4, ends = [], from = 0, at = 0){
+export function heapGuest(bytes, pointerSize = 4, ends = [], from = 0, at = 0){
     return createGuest(accessorsOver(bytes, ends, from, at), pointerSize);
+}
+
+/** A guest with Cellar storage. Use heapGuest for a standalone heap and its refusal paths.
+ * @type {typeof heapGuest} */
+export const guestOver = (bytes, pointerSize, ends, from, at)=>{
+    const guest = heapGuest(bytes, pointerSize, ends, from, at);
+    guest.run = run;
+    return guest;
+};
+
+/**
+ * A single virtual region split into physical frames. Folds see borrowed
+ * pieces, contiguous reads cannot cross a frame and a joined view is a test
+ * failure. Scalar operations retain the normal memory layer's semantics.
+ * @param {Uint8Array} bytes @param {4 | 8} [pointerSize]
+ * @param {number[]} [frames] absolute addresses starting another frame
+ * @param {number} [from] @param {number} [at]
+ */
+export function splitGuestOver(bytes, pointerSize = 4, frames = [], from = 0, at = 0){
+    const guest = createGuest(accessorsOver(bytes, [], from, at, frames), pointerSize);
+    guest.run = run;
+    guest.view = (address, length)=>{
+        const piece = guest.contiguous(address, length);
+        if (!piece)
+        {
+            throw new Error('unexpected joined view across physical frames');
+        }
+        return piece;
+    };
+    return guest;
 }
 
 /**
@@ -49,8 +83,9 @@ export function testAtWidths(name, body){
  * guest is made over them.
  *
  * @param {Uint8Array} bytes @param {number[]} [ends] @param {number} [from] @param {number} [at]
+ * @param {number[]} [frames] physical frame boundaries, independent of virtual regions
  */
-export function accessorsOver(bytes, ends = [], from = 0, at = 0){
+export function accessorsOver(bytes, ends = [], from = 0, at = 0, frames = []){
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const regions = createRegionMap();
     const top = at + bytes.length;
@@ -59,8 +94,39 @@ export function accessorsOver(bytes, ends = [], from = 0, at = 0){
     starts.forEach((base, index)=>regions.register({ name: `test ${index}`, base,
         size: (starts[index + 1] ?? top) - base, kind: RegionKind.STACK,
         access: Access.READ_WRITE }));
+    const cuts = [...frames].sort((a, b)=>a - b);
     return createAccessors({ regions, raw: {
         readPhysical: (address, length)=>bytes.subarray(address - at, address - at + length),
+        contiguousPhysical: (address, length)=>
+            cuts.some(cut=>cut > address && cut < address + length)
+                ? null : bytes.subarray(address - at, address - at + length),
+        foldPhysical: (address, length, take, seed)=>{
+            let start = address;
+            const end = address + length;
+            for (const cut of cuts)
+            {
+                if (cut > start && cut < end)
+                {
+                    seed = take(seed, start - address, bytes.subarray(start - at, cut - at));
+                    start = cut;
+                }
+            }
+            return take(seed, start - address, bytes.subarray(start - at, end - at));
+        },
+        snapshotPhysical: (address, length)=>bytes.slice(address - at, address - at + length),
+        writePhysicalInto: (address, length, make)=>{
+            let start = address;
+            const end = address + length;
+            for (const cut of cuts)
+            {
+                if (cut > start && cut < end)
+                {
+                    make(bytes.subarray(start - at, cut - at), start - address);
+                    start = cut;
+                }
+            }
+            make(bytes.subarray(start - at, end - at), start - address);
+        },
         writePhysical: (address, data)=>bytes.set(data, address - at),
         readU32: address=>view.getUint32(address - at, true),
         writeU32Data: (address, value)=>view.setUint32(address - at, value >>> 0, true),

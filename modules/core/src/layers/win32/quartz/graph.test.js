@@ -1028,3 +1028,42 @@ test('a graph seeks in REFERENCE_TIME alone, and converts a time to itself in it
     assert.equal(host.i64(OUT), 0x123456789an);
     assert.equal(seeking('ConvertTimeFormat', [0, 0, 1, 0, 0]), E_POINTER);
 });
+
+test('a graph can play borrowed PCM before the next decode without retaining an audio array', ()=>{
+    const fake = fakeClip();
+    let played = 0;
+    const clip = {
+        ...fake,
+        /** @param {(samples: Int16Array) => void} [consume] */
+        readAudio(consume){
+            const samples = fake.readAudio();
+            if (samples)
+            {
+                assert.ok(consume);
+                samples.fill(17);
+                consume(samples);
+                samples.fill(0);
+            }
+            return null;
+        },
+    };
+    const { object, host, tick } = createObject(CLSID_FILTER_GRAPH, { clip });
+    host.putWide(PATH, MOVIE);
+    call(object, IID_IGRAPH_BUILDER, 'RenderFile', [PATH, 0]);
+    call(object, IID_IMEDIA_CONTROL, 'Run');
+    /** @type {import('./clip.js').FilmAudio} */
+    const sink = (samples, film, rate, channels)=>{
+        assert.ok(film > 0);
+        assert.equal(samples[0], 17);
+        assert.equal(rate, CLIP_RATE);
+        assert.equal(channels, CLIP_CHANNELS);
+        played += samples.length;
+    };
+    const first = tick(1000, null, sink);
+    assert.ok(first);
+    assert.deepEqual(first.audio, []);
+    assert.ok(played > 0);
+    const heard = played;
+    tick(1000, null, sink);
+    assert.equal(played, heard, 'the graph credited what the sink already took');
+});

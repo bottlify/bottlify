@@ -12,9 +12,13 @@
  */
 
 import { test } from 'node:test';
+import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
+import { NoRoom, createMemory } from '@bottlify/cellar';
 import { guestOver } from '../common/guest.fixture.js';
 import { PIPE_CLIENT, createNamedPipes, dropUnclaimed, isPipeName, pipeDeviceOf } from './pipes.js';
+
+const run = await createMemory({ memory: { hot: 16 << 20 } });
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_ACCESS_DENIED = 5;
@@ -61,9 +65,9 @@ const STATE = 0x700;
  *
  * @param {Map<string, any>} table @param {number} [id]
  * @param {Partial<import('./pipes.js').PipeHost>} [extra]  more of the host
+ * @param {Uint8Array} [bytes]
  */
-function processOn(table, id = 1, extra = {}){
-    const bytes = new Uint8Array(0x10000);
+function processOn(table, id = 1, extra = {}, bytes = new Uint8Array(0x10000)){
     const view = new DataView(bytes.buffer);
     /** @type {Map<number, { type: string, object: any, access?: number | null, flags?: number }>} */
     const handles = new Map();
@@ -92,7 +96,9 @@ function processOn(table, id = 1, extra = {}){
     /** @type {{ thread: any, routine: number, args: number[] }[]} */
     const apcs = [];
     let current = `p${id}:main`;
+    const guest = guestOver(bytes, extra.pointerSize === 8 ? 8 : 4);
     const pipes = createNamedPipes({
+        run,
         kernel: {
             block: (/** @type {any} */ thread, /** @type {string} */ reason,
                 /** @type {any} */ timed)=>blocked.push({ thread, reason, timed }),
@@ -134,7 +140,12 @@ function processOn(table, id = 1, extra = {}){
                 handles.set(next, { type, object, access, flags });
                 return next;
             },
-            list: ()=>[...handles].map(([handle, entry])=>({ handle, ...entry })),
+            close: handle=>{
+                const object = handles.get(handle)?.object;
+                handles.delete(handle);
+                return object;
+            },
+            visit: each=>handles.forEach((entry, handle)=>each(handle, entry.type)),
             access: handle=>handles.get(handle)?.access ?? null,
             resolve: (handle, type)=>{
                 const entry = handles.get(handle);
@@ -146,7 +157,7 @@ function processOn(table, id = 1, extra = {}){
             },
             typeOf: handle=>handles.get(handle)?.type ?? null,
         },
-        guest: guestOver(bytes),
+        guest,
         setLastError: code=>lastError.set(current, code),
         setLastErrorFor: (thread, code)=>lastError.set(thread, code),
         currentThread: ()=>current,
@@ -195,7 +206,8 @@ function processOn(table, id = 1, extra = {}){
     };
     const u32 = (/** @type {number} */ at)=>view.getUint32(at, true);
     return {
-        pipes, fns, bytes, view, u32, putString, putWide, blocked, woken, timeouts, timers, events,
+        pipes, fns, guest, bytes, view, u32, putString, putWide, blocked, woken, timeouts, timers,
+        events,
         resets, packets, bound, handles, apcs,
         /**
          * CloseHandle's order: the table lets the handle go, then the pipes
@@ -283,6 +295,220 @@ test('a byte pipe carries bytes both ways, reads coalescing writes', ()=>{
     assert.equal(p.u32(COUNT), 1);
     assert.equal(p.text(1), 'z');
 });
+
+test('a byte read writes the queued spans directly into the guest, including partial ends', ()=>{
+    const p = processOn(new Map());
+    const server = p.server();
+    const client = p.client();
+    p.write(client, 'abc');
+    p.write(client, 'def');
+    p.read(server, 1);
+    const { guest } = p;
+    const set = guest.setBytes;
+    /** @type {number[][]} */
+    const spans = [];
+    guest.setBytes = (address, data)=>{
+        spans.push([address, data.length]);
+        set(address, data);
+    };
+    assert.equal(p.read(server, 4), 1);
+    assert.deepEqual(spans, [[BUFFER, 2], [BUFFER + 2, 2]]);
+    assert.equal(p.text(4), 'bcde');
+    assert.equal(p.read(server, 1), 1);
+    assert.equal(p.text(1), 'f');
+});
+
+test('a byte peek spans writes from a partial front without consuming or lending the queue', ()=>{
+    const p = processOn(new Map());
+    const server = p.server();
+    const client = p.client();
+    p.write(client, 'abc');
+    p.write(client, 'def');
+    p.read(server, 1);
+    p.bytes.fill(42, BUFFER, BUFFER + 8);
+    assert.equal(p.pipes.peek([server, BUFFER, 4, COUNT, STATE, 0]), 1);
+    assert.equal(p.u32(COUNT), 4);
+    assert.equal(p.u32(STATE), 5);
+    assert.equal(p.text(5), 'bcde*');
+    assert.deepEqual(p.pipes.control(server, 0x11400c, BUFFER, 20),
+        { status: 0, information: 20 });
+    assert.equal(String.fromCharCode(...p.bytes.subarray(BUFFER + 16, BUFFER + 20)), 'bcde');
+    const remote = p.handles.get(server)?.object.across();
+    const seen = remote.peek(5);
+    assert.equal(String.fromCharCode(...seen.bytes), 'bcdef');
+    seen.bytes.fill(0);
+    assert.equal(p.read(server, 5), 1);
+    assert.equal(p.text(5), 'bcdef');
+    remote.release();
+});
+
+test('remote handles cancel only their own reads and report a partial write on cancellation',
+    async()=>{
+        const p = processOn(new Map());
+        const end = p.handles.get(p.server())?.object;
+        const client = p.handles.get(p.client())?.object.across();
+        end.retain();
+        const a = end.across();
+        const b = end.across();
+        const first = a.read(2);
+        const second = b.read(2);
+        assert.equal(a.cancel(), 1);
+        assert.equal(a.cancel(), 0);
+        assert.equal((await first).status, STATUS_CANCELLED);
+        client.write(Uint8Array.of(4, 5));
+        assert.deepEqual([...(await second).bytes], [4, 5]);
+        const pending = client.write(new Uint8Array(2048));
+        assert.equal((await b.read(10)).count, 10);
+        assert.equal(client.cancel(), 1);
+        const result = await pending;
+        assert.equal(result.status, STATUS_CANCELLED);
+        assert.equal(result.count, 10);
+        assert.equal(b.peek(10).total, 0);
+        a.release();
+        b.release();
+        client.release();
+    });
+
+test('queued writes live in the run until the last byte is consumed or discarded', ()=>{
+    const used = ()=>run.figures().places.small.used;
+    const before = used();
+    const p = processOn(new Map());
+    const server = p.server();
+    const client = p.client();
+    const inbox = p.handles.get(server)?.object.inbox;
+    const writer = p.handles.get(client)?.object.across();
+    p.write(client, 'abcd');
+    assert.ok(inbox[0].bytes.buffer === run.memory.buffer);
+    const one = used();
+    assert.ok(one > before);
+    writer.write(Buffer.from('efgh'));
+    assert.ok(inbox[1].bytes.buffer === run.memory.buffer);
+    const two = used();
+    assert.ok(two > one);
+    p.read(server, 2);
+    assert.equal(p.text(2), 'ab');
+    assert.equal(used(), two);
+    p.read(server, 4);
+    assert.equal(p.text(4), 'cdef');
+    assert.equal(used(), one);
+    p.read(server, 2);
+    assert.equal(p.text(2), 'gh');
+    assert.equal(used(), before);
+    p.write(client, 'xyz');
+    writer.release();
+    p.close(client);
+    assert.equal(used(), one);
+    p.close(server);
+    assert.equal(used(), before);
+});
+
+test('pipe memory refusal skips direct local and linked deliveries', async()=>{
+    /** @type {string[]} */
+    const said = [];
+    const p = processOn(new Map(), 1, { run: { memory: run.memory, give: run.give,
+        place: ()=>{ throw new NoRoom('pipe', 4, 'nothing'); } },
+    divergence: (api, detail, kind)=>said.push(`${api} ${kind}`) });
+    const server = p.server();
+    const client = p.client();
+    assert.equal(p.write(client, 'abcd'), 0);
+    assert.equal(p.error(), 8);
+    assert.deepEqual(said, ['WriteFile loss']);
+    const writer = p.handles.get(client)?.object.across();
+    assert.equal(writer.write(Buffer.from('abcd')).status, 0xc0000017);
+    assert.equal(p.read(server, 4), 'parked');
+    assert.equal(p.write(client, 'abcd'), 1);
+    assert.equal(p.text(4), 'abcd');
+    const reader = p.handles.get(server)?.object.across();
+    const pending = reader.read(4);
+    assert.equal(p.write(client, 'efgh'), 1);
+    assert.deepEqual([...(await pending).bytes], [...Buffer.from('efgh')]);
+    reader.release();
+    writer.release();
+    p.end();
+});
+
+test('a queued prefix survives closing the pipe during delivery', ()=>{
+    const before = run.figures().places.small.used;
+    const p = processOn(new Map());
+    const server = p.server();
+    const client = p.client();
+    p.write(client, 'ab');
+    p.write(client, 'cdef');
+    const setBytes = p.guest.setBytes;
+    p.guest.setBytes = (address, bytes)=>{
+        if (p.handles.has(server))
+        {
+            p.close(server);
+            assert.ok(run.figures().places.small.used > before);
+        }
+        setBytes(address, bytes);
+    };
+    assert.equal(p.read(server, 4), 1);
+    assert.equal(p.text(4), 'abcd');
+    assert.equal(run.figures().places.small.used, before);
+    p.end();
+});
+
+test('queued pipe storage is returned on cancellation, disconnect and guest errors', ()=>{
+    const used = ()=>run.figures().places.small.used;
+    const before = used();
+    const p = processOn(new Map());
+    const server = p.server();
+    const client = p.client();
+    const writer = p.handles.get(client)?.object.across();
+    writer.write(new Uint8Array(2048));
+    assert.ok(used() > before);
+    assert.equal(writer.cancel(), 1);
+    assert.equal(used(), before);
+    const snapshot = p.guest.snapshot;
+    p.guest.snapshot = ()=>{ throw new Error('source fault'); };
+    assert.throws(()=>p.write(client, 'abcd'), /source fault/);
+    p.guest.snapshot = snapshot;
+    assert.equal(used(), before);
+    p.write(client, 'abcd');
+    const setBytes = p.guest.setBytes;
+    p.guest.setBytes = ()=>{ throw new Error('target fault'); };
+    assert.throws(()=>p.read(server, 4), /target fault/);
+    p.guest.setBytes = setBytes;
+    assert.equal(used(), before);
+    p.write(client, 'abcd');
+    assert.equal(p.fns.DisconnectNamedPipe.handler([server]), 1);
+    assert.equal(used(), before);
+    writer.release();
+    p.end();
+});
+
+test('a remote pipe owns its queued bytes and hands the pending reader an independent result',
+    async()=>{
+        const p = processOn(new Map());
+        const a = p.handles.get(p.server())?.object.across();
+        const b = p.handles.get(p.client())?.object.across();
+        const source = Buffer.from([1, 2, 3, 4]);
+        assert.equal(b.write(source).count, 4);
+        source.fill(0);
+        const first = await a.read(2);
+        assert.deepEqual([...first.bytes], [1, 2]);
+        assert.equal(first.bytes.buffer.byteLength, 2);
+        first.bytes.fill(9);
+        assert.deepEqual([...(await a.read(2)).bytes], [3, 4]);
+
+        const pending = a.read(4);
+        source.fill(5);
+        assert.equal(b.write(source).count, 4);
+        source.fill(6);
+        const result = await pending;
+        assert.equal(result.count, 4);
+        assert.deepEqual([...result.bytes], [5, 5, 5, 5]);
+        const partial = a.read(2);
+        b.write(source);
+        const part = await partial;
+        assert.equal(part.bytes.buffer.byteLength, 2);
+        part.bytes.fill(0);
+        b.write(new Uint8Array([7, 8]));
+        assert.deepEqual([...(await a.read(4)).bytes], [6, 6, 7, 8]);
+        a.release();
+        b.release();
+    });
 
 test('a write or a read that goes through leaves the last error as it was', ()=>{
     // A program reads it after an overlapped read that pends and a write
@@ -383,6 +609,28 @@ test('creation refuses a bad name, a busy pipe and a second first instance', ()=
     r.server(PIPE_ACCESS_INBOUND);
     assert.equal(r.client(GENERIC_READ), -ERROR_ACCESS_DENIED, 'an inbound pipe is not read');
     assert.ok(r.client(GENERIC_WRITE) > 0);
+});
+
+test('a waiting reader takes a whole write without a host snapshot, including overlap', ()=>{
+    const p = processOn(new Map());
+    const server = p.server();
+    const client = p.client();
+    const original = p.guest.snapshot;
+    let snapshots = 0;
+    p.guest.snapshot = (address, length, into)=>{
+        snapshots++;
+        return original(address, length, into);
+    };
+    p.bytes.set([1, 2, 3, 4], BUFFER);
+    assert.equal(p.pipes.read(server, BUFFER + 1, 4, COUNT, false, 0), 'parked');
+    assert.equal(p.pipes.write(client, BUFFER, 4, COUNT + 4, false, 0), 1);
+    assert.deepEqual([...p.bytes.subarray(BUFFER + 1, BUFFER + 5)], [1, 2, 3, 4]);
+    assert.equal(snapshots, 0);
+    assert.equal(p.read(server, 2), 'parked');
+    assert.equal(p.write(client, 'abcd'), 1);
+    p.bytes.fill(0, BUFFER + 0x800, BUFFER + 0x804);
+    assert.equal(p.read(server, 2), 1);
+    assert.equal(p.text(2), 'cd', 'a queued tail outlives the source');
 });
 
 test('a waiting connect and a waiting read are finished by the other side', ()=>{
@@ -538,6 +786,22 @@ test('WaitNamedPipe finds a listening instance, waits for one, and times out', (
     assert.equal(p.errorOf(waiter), ERROR_SEM_TIMEOUT, 'with what a wait that runs out answers');
 });
 
+test('a linked pipe wait uses the full DWORD and drops an expired waiter', async t=>{
+    const p = processOn(new Map());
+    const server = p.server();
+    p.client();
+    const ns = p.pipes.namespace;
+    assert.equal((await ns.wait(NAME, 1)).status, 0xc00000b5);
+    const timers = t.mock.method(globalThis, 'setTimeout');
+    const long = ns.wait(NAME, 0xfffffffe);
+    const forever = ns.wait(NAME, 0xffffffff);
+    p.fns.DisconnectNamedPipe.handler([server]);
+    p.fns.ConnectNamedPipe.handler([server, OVERLAPPED]);
+    assert.equal((await long).status, 0);
+    assert.equal((await forever).status, 0);
+    assert.deepEqual(timers.mock.calls.map(call=>call.arguments[1]), [0x7fffffff]);
+});
+
 test('two processes talk through one namespace, each answered in its own memory', ()=>{
     const table = new Map();
     const parent = processOn(table, 1);
@@ -550,7 +814,10 @@ test('two processes talk through one namespace, each answered in its own memory'
     assert.ok(client > 0);
     assert.equal(parent.read(server, 20, OVERLAPPED), 0);
     assert.equal(parent.error(), ERROR_IO_PENDING);
+    const snapshot = child.guest.snapshot;
+    child.guest.snapshot = ()=>assert.fail('the waiting parent can receive the whole write');
     child.write(client, 'from the child');
+    child.guest.snapshot = snapshot;
     assert.equal(parent.text(14), 'from the child', 'in the parent\'s memory');
     assert.equal(parent.packets.length, 1, 'on the parent\'s port');
     assert.equal(child.packets.length, 0);
@@ -703,6 +970,7 @@ test('a wait on an end\'s handle is a wait on its pending operations, as on a fi
     const p = processOn(new Map());
     const server = p.server(PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED);
     const signal = p.pipes.waitable(server);
+    assert.equal(signal.runOwned, true, 'the pipe owns the signal');
     assert.equal(signal.signalled, true, 'nothing pending yet');
     assert.equal(p.fns.ConnectNamedPipe.handler([server, OVERLAPPED]), 0);
     assert.equal(signal.signalled, false, 'a connect is pending');
@@ -1383,6 +1651,7 @@ function bounded(pipeMode = 0){
 const W1 = 0x2a00;
 const W2 = 0x2a40;
 const R1 = 0x2a80;
+const R2 = 0x2ac0;
 const STATUS_PIPE_BROKEN = 0xc000014b;
 const STATUS_PIPE_DISCONNECTED = 0xc00000b0;
 
@@ -1540,17 +1809,64 @@ test('a handle that does not wait never waits to write: whole, what a reader tak
                 assert.equal(p.pipes.write(server, 0x3000, count, COUNT + 4, false, 0), 1);
                 return p.u32(COUNT + 4);
             };
+            const snapshot = p.guest.snapshot;
+            /** @type {number[]} */
+            const copies = [];
+            p.guest.snapshot = (address, length, into)=>{
+                copies.push(length);
+                return snapshot(address, length, into);
+            };
             assert.equal(write(513), 0, 'one byte past the buffer: nothing');
+            assert.deepEqual(copies, [], 'refused bytes never enter the queue');
             assert.equal(write(512), 512, 'the buffer whole');
             assert.equal(p.pipes.read(client, 0x8000, 1000, COUNT, false, 0), 1);
             assert.equal(p.pipes.read(client, 0x8000, 1, COUNT, false, R1), 0, 'a reader waits');
             assert.equal(write(513), 513, 'the reader takes one, the rest fits');
             assert.equal(p.pipes.read(client, 0x8000, 1000, COUNT, false, 0), 1);
             assert.equal(p.pipes.read(client, 0x8000, 1, COUNT, false, R1), 0);
+            copies.length = 0;
+            p.bytes[0x3000] = 123;
             assert.equal(write(514), messages ? 0 : 1,
                 'a byte pipe writes what the reader took; a message goes whole or not at all');
+            assert.deepEqual(copies, [], 'no queued bytes and at most one waiting reader');
+            if (!messages)
+            {
+                assert.equal(p.bytes[0x8000], 123);
+                assert.equal(p.pipes.read(client, 0x3001, 2, COUNT, false, R1), 0);
+                assert.equal(p.pipes.read(client, 0x8000, 1, COUNT, false, R2), 0);
+                p.bytes.set([7, 8, 9], 0x3000);
+                assert.equal(write(516), 3);
+                assert.deepEqual(copies, [3], 'only the prefix survives overlapping reads');
+                assert.deepEqual([...p.bytes.subarray(0x3001, 0x3003)], [7, 8]);
+                assert.equal(p.bytes[0x8000], 9);
+                assert.equal(p.pipes.read(client, 0x8000, 1, COUNT, false, R1), 0);
+                assert.equal(p.pipes.read(client, 0x8000, 0, COUNT, false, R2), 0);
+                assert.equal(write(514), 1);
+                assert.deepEqual([p.u32(R2), p.u32(R2 + 4)], [0, 0]);
+                assert.equal(p.pipes.read(client, 0x8000, 0, COUNT, false, R1), 0);
+                assert.equal(write(514), 0);
+                assert.deepEqual([p.u32(R1), p.u32(R1 + 4)], [0, 0]);
+                assert.deepEqual(copies, [3]);
+            }
         }
     });
+
+test('a linked nowait write touches only accepted bytes and owns the queued tail', ()=>{
+    const p = processOn(new Map());
+    const server = p.server(PIPE_ACCESS_DUPLEX, PIPE_NOWAIT);
+    const client = p.client(GENERIC_READ, FILE_FLAG_OVERLAPPED);
+    const remote = p.handles.get(server)?.object.across();
+    const bytes = Buffer.alloc(65536, 7);
+    assert.equal(remote.write(bytes).count, 0);
+    assert.equal(p.pipes.read(client, 0x8000, 1, COUNT, false, R1), 0);
+    assert.equal(remote.write(bytes).count, 1);
+    assert.deepEqual([...p.bytes.subarray(0x8000, 0x8002)], [7, 0]);
+    assert.equal(remote.write(bytes.subarray(0, 2)).count, 2);
+    bytes.fill(0);
+    assert.equal(p.pipes.read(client, 0x8000, 2, COUNT, false, 0), 1);
+    assert.deepEqual([...p.bytes.subarray(0x8000, 0x8002)], [7, 7]);
+    remote.release();
+});
 
 test('a transaction with an answer already waiting is refused before it writes', ()=>{
     const { p, server, client, write } = bounded(PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE);
@@ -1719,4 +2035,123 @@ test('CreatePipe\'s ends are inheritable as SECURITY_ATTRIBUTES asks, at either 
         assert.deepEqual(made(0x2000, 0).inherited, [],
             `${pointerSize * 8}-bit: a descriptor is not the flag`);
     }
+});
+
+test('a linked read drains many writes and never lends the unread suffix across a link', ()=>{
+    const p = processOn(new Map());
+    const server = p.server();
+    const client = p.client();
+    const remote = p.handles.get(server)?.object.across();
+    for (let i = 0; i < 32; i++)
+    {
+        p.write(client, 'abcd');
+    }
+    assert.equal(p.read(server, 2), 1);
+    const got = remote.read(123);
+    assert.equal(got.count, 123);
+    assert.equal(String.fromCharCode(...got.bytes), 'abcd'.repeat(32).slice(2, 125));
+    got.bytes.fill(0);
+    assert.equal(p.read(server, 3), 1);
+    assert.equal(p.text(3), 'bcd');
+    remote.release();
+});
+
+test('a write-only pipe end cannot peek locally or over the link', ()=>{
+    const p = processOn(new Map());
+    const ends = p.pipes.anonymous(0, 1024);
+    assert.ok(ends);
+    const writer = p.handles.get(ends.write)?.object.across();
+    assert.equal(p.pipes.peek([ends.write, BUFFER, 8, COUNT, STATE, 0]), 0);
+    assert.equal(p.error(), ERROR_ACCESS_DENIED);
+    assert.equal(writer.peek(8).status, 0xc0000022);
+    writer.release();
+    p.end();
+});
+
+test('CreatePipe returns full handles and a peek leaves the queued bytes in place', ()=>{
+    for (const width of /** @type {const} */ ([4, 8]))
+    {
+        const p = processOn(new Map(), 1, { pointerSize: width });
+        p.bytes.fill(0xcc, 0x200, 0x218);
+        assert.equal(p.fns.CreatePipe.handler([0x200, 0x208, 0, 0]), 1);
+        const read = p.guest.ptr(0x200);
+        const write = p.guest.ptr(0x208);
+        assert.notEqual(read, write);
+        assert.equal(p.bytes[0x208 + width], 0xcc);
+        assert.equal(p.fns.PeekNamedPipe.handler([read, BUFFER, 16, COUNT, STATE, 0]), 1);
+        assert.equal(p.u32(COUNT), 0);
+        assert.equal(p.u32(STATE), 0);
+        assert.equal(p.write(write, 'abc'), 1);
+        assert.equal(p.fns.PeekNamedPipe.handler([read, BUFFER, 2, COUNT, STATE, 0]), 1);
+        assert.equal(p.u32(COUNT), 2);
+        assert.equal(p.u32(STATE), 3);
+        assert.equal(p.text(2), 'ab');
+        assert.equal(p.fns.PeekNamedPipe.handler([write, BUFFER, 16, COUNT, STATE, 0]), 0);
+        assert.equal(p.read(read, 3), 1);
+        assert.equal(p.text(3), 'abc');
+        p.end();
+    }
+});
+
+test('CreatePipe returns both handles to the table if the second output faults', ()=>{
+    const table = new Map();
+    const p = processOn(table);
+    const before = table.size;
+    assert.throws(()=>p.fns.CreatePipe.handler([0x200, p.bytes.length, 0, 0]));
+    assert.equal(p.handles.size, 0);
+    assert.equal(table.size, before);
+});
+
+test('a page refusal from Cellar leaves the pipe usable with the same queued bytes', async t=>{
+    const size = 4 << 20;
+    const small = await createMemory({ memory: { hot: size } });
+    t.after(()=>small.close());
+    const memory = new Uint8Array(size + BUFFER);
+    const p = processOn(new Map(), 1, { run: small }, memory);
+    const server = p.server();
+    const client = p.client();
+    const writer = p.handles.get(client)?.object.across();
+    memory[BUFFER] = 65;
+    assert.equal(p.pipes.write(client, BUFFER, 1, COUNT), 1);
+    assert.equal(p.pipes.write(client, BUFFER, size, COUNT), 0);
+    assert.equal(p.error(), 8);
+    assert.equal(p.pipes.write(client, BUFFER, size, COUNT, true), 0xc0000017);
+    assert.equal(writer.write(memory.subarray(BUFFER)).status, 0xc0000017);
+    memory[BUFFER] = 0;
+    assert.equal(p.read(server, 2), 1);
+    assert.equal(memory[BUFFER], 65);
+    assert.equal(memory[COUNT], 1);
+    writer.release();
+    p.end();
+});
+
+test('finding a listener stops at the first available pipe instance', async()=>{
+    const table = new Map();
+    const p = processOn(table);
+    for (let i = 0; i < 4; i++)
+    {
+        assert.notEqual(p.server(PIPE_ACCESS_DUPLEX, 0, 4), 0xffffffff);
+    }
+    const instances = table.values().next().value.object.instances;
+    const iterate = instances[Symbol.iterator].bind(instances);
+    let visited = 0;
+    instances[Symbol.iterator] = function*(){
+        for (const instance of iterate())
+        {
+            visited++;
+            yield instance;
+        }
+    };
+    assert.equal(p.fns.WaitNamedPipeA.handler([NAME_AT, 0]), 1);
+    assert.equal(visited, 1);
+    visited = 0;
+    assert.equal((await p.pipes.namespace.wait(NAME, 0)).status, 0);
+    assert.equal(visited, 1);
+    visited = 0;
+    assert.ok(p.client() > 0);
+    assert.equal(visited, 1);
+    visited = 0;
+    assert.equal(p.query(NAME), 0);
+    assert.equal(visited, 2);
+    p.end();
 });

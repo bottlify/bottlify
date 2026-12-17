@@ -10,6 +10,7 @@
  * disagreement this file exists to catch.
  */
 
+import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testPageFile } from '../../../process/page-file.fixture.js';
@@ -19,9 +20,9 @@ import { PIECE_SIZE } from '../../filesystem/internal/memory-store.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
 import {
     createVolume, FETCHED_PIECE_BYTES, MISS_FETCHES, NO_ROOM, readInOrder, readIntoHeap,
-    streamFile, withBytes, withFile, withHeldFile,
+    streamFile, truncateTo, withBytes, withFile, withHeldFile, writeAndClose, writeAt,
 } from './vfs.js';
-import { guestOver, heapOver, piecesVolume, readIntoPieces } from '../common/guest.fixture.js';
+import { heapGuest, heapOver, piecesVolume, readIntoPieces } from '../common/guest.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
 
 async function volume(){
@@ -756,7 +757,7 @@ test('a file read for parsing goes into the program heap where the volume holds 
         // Windows reads a file it parses into the process: our counterpart is
         // a heap block in guest memory, parsed in place and freed after.
         const memory = new Uint8Array(8 << 20);
-        const guest = guestOver(memory);
+        const guest = heapGuest(memory);
         const heap = heapOver(1 << 20, 8 << 20);
         const file = new Uint8Array((1 << 20) + 4097).map((unused, at)=>at * 7 & 0xff);
         const files = { readInto: readIntoPieces(()=>file) };
@@ -800,7 +801,7 @@ test('a file read by name is closed whether it was there to read or not', async(
         close: (/** @type {{ path: string }} */ node)=>events.push(`close ${node.path}`),
         readInto: readIntoPieces(()=>file),
     };
-    const memoryOf = { heap, guest: guestOver(memory) };
+    const memoryOf = { heap, guest: heapGuest(memory) };
     assert.equal(withFile(files, memoryOf, 'C:\\none', bytes=>bytes.length), null);
     assert.equal(withFile(files, memoryOf, 'C:\\dir', bytes=>bytes.length), null);
     assert.equal(withFile(files, memoryOf, 'C:\\file', bytes=>bytes[0] + bytes.length), 3
@@ -817,7 +818,7 @@ test('a use that answers later is refused: its bytes are the volume\'s only whil
     // of the volume after it was handed back, when another thread may have
     // put something else there.
     const memory = new Uint8Array(4 << 20);
-    const guest = guestOver(memory);
+    const guest = heapGuest(memory);
     const heap = heapOver(1 << 20, 4 << 20);
     const small = new Uint8Array(100).fill(1);
     const large = new Uint8Array((1 << 20) + 1).fill(2);
@@ -865,7 +866,7 @@ test('a file held for a use that waits lies in a heap block until the use is don
         close: ()=>events.push('close'),
         readInto: readIntoPieces(()=>file),
     };
-    const memoryOf = { heap, guest: guestOver(memory) };
+    const memoryOf = { heap, guest: heapGuest(memory) };
     assert.equal(await withHeldFile(files, memoryOf, 'C:\\none', ()=>1), null);
     const answer = await withHeldFile(files, memoryOf, 'C:\\file', async bytes=>{
         await new Promise(settled=>setTimeout(settled, 1));
@@ -876,7 +877,7 @@ test('a file held for a use that waits lies in a heap block until the use is don
     assert.equal(answer, file.length);
     assert.equal(heap.live.size, 0, 'freed once the use is done');
     assert.equal(await withHeldFile(files, { heap: { allocate: ()=>0, free(){} },
-        guest: guestOver(memory) }, 'C:\\file', ()=>1), NO_ROOM);
+        guest: heapGuest(memory) }, 'C:\\file', ()=>1), NO_ROOM);
     assert.deepEqual(events, ['close', 'close']);
 });
 
@@ -886,7 +887,7 @@ test('a file kept by an object lies in a heap block its owner frees', async()=>{
     const heap = heapOver(1 << 20, 4 << 20);
     const file = Uint8Array.from({ length: (1 << 20) + 5 }, (_, at)=>at * 3 & 0xff);
     const files = piecesVolume({ 'C:\\file': file });
-    const memoryOf = { heap, guest: guestOver(memory) };
+    const memoryOf = { heap, guest: heapGuest(memory) };
     assert.equal(await readIntoHeap(files, memoryOf, 'C:\\none'), null);
     const block = await readIntoHeap(files, memoryOf, 'C:\\file');
     assert.ok(block && block !== NO_ROOM);
@@ -895,7 +896,7 @@ test('a file kept by an object lies in a heap block its owner frees', async()=>{
     assert.deepEqual([...heap.live], [block.at], 'the block is the caller\'s until it frees it');
     assert.equal(files.opened.size, 0, 'the file closed once read');
     assert.equal(await readIntoHeap(files, { heap: { allocate: ()=>0, free(){} },
-        guest: guestOver(memory) }, 'C:\\file'), NO_ROOM);
+        guest: heapGuest(memory) }, 'C:\\file'), NO_ROOM);
     assert.equal(files.opened.size, 0);
 });
 
@@ -916,4 +917,64 @@ test('a file streamed by name is handed in order, each byte once, and closed', (
     assert.ok(largest <= 0x10000, 'in the volume\'s pieces, never the file whole');
     assert.equal(streamFile(files, 'C:\\none', ()=>{}), null);
     assert.equal(files.opened.size, 0);
+});
+
+test('a split file occupies one Cellar range through the last consumer, even on failure',
+    async()=>{
+        const run = await trackedRun();
+        const guest = heapGuest(new Uint8Array(0x1000));
+        guest.run = run;
+        guest.contiguous = ()=>assert.fail('borrowed guest storage for an owned file');
+        guest.view = ()=>assert.fail('joined a file in guest memory');
+        const memory = { guest, heap: heapOver(0x100, 0x1000) };
+        const file = Uint8Array.of(1, 2, 3, 4);
+        const files = {
+            stat: ()=>({ size: 4, isDirectory: false }),
+            open: ()=>({}),
+            close(){},
+            /** @type {import('./vfs.js').ReadsInto['readInto']} */
+            readInto: async(node, offset, length, put)=>{
+                put(file.subarray(0, 2), 0);
+                assert.equal(run.count(), 1);
+                await Promise.resolve();
+                put(file.subarray(2), 2);
+                return 4;
+            },
+        };
+        assert.equal(await withBytes(files, memory, null, 0, 4, bytes=>{
+            assert.deepEqual(bytes, file);
+            assert.equal(run.count(), 1);
+            return 7;
+        }), 7);
+        assert.equal(run.count(), 0);
+        await assert.rejects(withHeldFile(files, memory, 'file', async bytes=>{
+            await Promise.resolve();
+            assert.deepEqual(bytes, file);
+            assert.equal(run.count(), 1);
+            throw new Error('consumer failed');
+        }), /consumer failed/);
+        assert.equal(run.count(), 0);
+        files.close = ()=>{ throw new Error('close failed'); };
+        await assert.rejects(withHeldFile(files, memory, 'file', ()=>0), /close failed/);
+        run.close();
+    });
+
+test('volume refusals report a short transfer and close owned outputs even on a fault', ()=>{
+    const node = {};
+    let closed = 0;
+    let code = 'DISK_FULL';
+    const refuse = ()=>{ throw Object.assign(new Error(code), { code }); };
+    const files = { write: refuse, truncate: refuse,
+        close: (/** @type {any} */ held)=>{ assert.equal(held, node); closed++; } };
+    const bytes = Uint8Array.of(1, 2, 3);
+    assert.equal(writeAt(files, node, 2, bytes), 0);
+    assert.equal(truncateTo(files, node, 7), false);
+    assert.equal(writeAndClose(files, node, bytes), false);
+    assert.equal(writeAndClose({ ...files, write: ()=>2 }, node, bytes), false);
+    assert.equal(writeAndClose({ ...files, write: ()=>3 }, node, bytes), true);
+    assert.equal(closed, 3);
+    code = 'BLOCK_MISS';
+    assert.throws(()=>writeAndClose(files, node, bytes), /BLOCK_MISS/);
+    assert.throws(()=>truncateTo(files, node, 7), /BLOCK_MISS/);
+    assert.equal(closed, 4);
 });

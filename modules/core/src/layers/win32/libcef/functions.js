@@ -127,8 +127,8 @@ export function createLibcefFunctions(host){
         fillMap: strings.fillMap,
         copy: newLine,
         // argv as main received it: char* each, the system's code page.
-        argv: (count, at)=>Array.from({ length: count }, (_, i)=>utf8
-            .decode(strings.bytesAt(guest.ptr(at + i * guest.pointerSize), -1))),
+        argv: (count, at)=>Array.from({ length: count },
+            (_, i)=>strings.utf8At(guest.ptr(at + i * guest.pointerSize), -1)),
     }));
 
     /** The hash strings, written once where the program may keep pointing at them. */
@@ -264,8 +264,7 @@ export function createLibcefFunctions(host){
         cef_log: { sig: 'void cef_log(const char* file, int line, int severity, '
                        + 'const char* message)',
         convention: 'cdecl', handler: (/** @type {number[]} */ [file, line, severity, message])=>{
-            const text = (/** @type {number} */ at)=>utf8
-                .decode(strings.bytesAt(at, -1));
+            const text = (/** @type {number} */ at)=>strings.utf8At(at, -1);
             host.log?.(`[${severity | 0}] ${text(file)}(${line | 0}): ${text(message)}`);
             return 0;
         } },

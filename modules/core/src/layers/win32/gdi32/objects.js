@@ -58,7 +58,10 @@ export function createGdiObjects(handles){
         /** @type {GdiObject} */
         const record = { handle: 0, type, attributes, selectCount: 0, stock };
         record.handle = handles.open('gdi', record);
-        objects.set(record.handle, record);
+        if (record.handle)
+        {
+            objects.set(record.handle, record);
+        }
         return record.handle;
     };
 

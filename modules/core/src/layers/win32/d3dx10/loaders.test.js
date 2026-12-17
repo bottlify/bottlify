@@ -20,7 +20,8 @@ const E_FAIL = 0x80004005 | 0;
 const NOT_FOUND = 0x887c0002 | 0;
 const INVALID_DATA = 0x88760b59 | 0;
 
-function machine(){
+/** @param {import('../common/image-work.js').ResourceReader} [resource] */
+function machine(resource){
     const bytes = new Uint8Array(4 << 20);
     const view = new DataView(bytes.buffer);
     // Above 0xffff: a lower address is a resource's number, not its name.
@@ -53,7 +54,7 @@ function machine(){
         }, unpublish: ()=>true },
         readIntoHeap: path=>readIntoHeap(piecesVolume(Object.fromEntries(files)), { heap, guest },
             path),
-        resource: (module, name)=>(name === 'present' ? Uint8Array.of(1, 2, 3) : null),
+        resource: resource ?? ((module, name)=>name === 'present' ? Uint8Array.of(1, 2, 3) : null),
     }, { prefix: 'D3DX11', fileNotFound: NOT_FOUND,
         string: (at, wide)=>{
             let text = '';
@@ -79,7 +80,7 @@ function machine(){
     /** @param {number} loader @param {string} name @param {...number} args */
     const call = (loader, name, ...args)=>pointers.get(loader).methods
         .find((/** @type {any} */ m)=>m.name === name).invoke(null, args);
-    return { fns, out, ansi, u32, call, files, bytes, freed, room };
+    return { fns, out, ansi, u32, call, files, bytes, freed, room, guest };
 }
 
 test('a memory loader hands the program\'s own bytes back; Load does nothing', ()=>{
@@ -177,4 +178,35 @@ test('a 64-bit loader writes its pointer, the data\'s and the SIZE_T whole', ()=
     assert.equal(decompress.invoke(null, [where, size]), S_OK);
     assert.equal(guest.ptr(where), base + 0x500);
     assert.equal(guest.ptr(size), 4, 'all eight bytes of the SIZE_T');
+});
+
+test('a deferred resource owns one guest copy before the module goes away', async()=>{
+    const m = machine(()=>({ address: 0xfffe, size: 2 }));
+    m.bytes.set([7, 9], 0xfffe);
+    const out = m.out();
+    const make = m.fns.D3DX11CreateAsyncResourceLoaderA.handler;
+    const copy = m.guest.copy;
+    let copies = 0;
+    m.guest.snapshot = ()=>assert.fail('staged the resource');
+    m.guest.copy = (to, from, size)=>{
+        copies++;
+        copy(to, from, size);
+    };
+    const made = make([0, 7, out]);
+    m.bytes.fill(0, 0xfffe, 0x10000);
+    assert.equal(await made, S_OK);
+    assert.equal(copies, 1);
+    const loader = m.u32(out);
+    const where = m.out();
+    const size = m.out();
+    assert.equal(m.call(loader, 'Decompress', where, size), S_OK);
+    assert.equal(m.u32(size), 2);
+    assert.deepEqual([...m.bytes.subarray(m.u32(where), m.u32(where) + 2)], [7, 9]);
+    assert.equal(m.call(loader, 'Destroy'), S_OK);
+    assert.ok(m.freed.has(m.u32(where)));
+    m.guest.copy = ()=>{ throw new Error('module gone'); };
+    await assert.rejects(async()=>make([0, 7, out]), /module gone/);
+    assert.equal(m.freed.size, 2, 'also returned the failed destination');
+    m.room.left = false;
+    assert.equal(await make([0, 7, out]), E_FAIL);
 });

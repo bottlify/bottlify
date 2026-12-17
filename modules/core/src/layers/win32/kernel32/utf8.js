@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { byteAt } from './byte-input.js';
+
 /**
  * UTF-8, read and written as Windows does: one codec for MultiByteToWideChar,
  * WideCharToMultiByte and ntdll's RtlUTF8ToUnicodeN and RtlUnicodeToUTF8N, so
@@ -65,26 +67,24 @@ export function utf8FromUnits(units){
  * one U+FFFD; a sequence cut short is one U+FFFD for what it had; any other
  * byte that cannot start a character is a U+FFFD of its own.
  *
- * @param {Uint8Array} bytes
- * @returns {{ units: number[][], unmapped: boolean }}  one array a character
+ * @param {import('./byte-input.js').ByteInput} bytes
+ * @param {(code: number) => void} emit
  */
-export function unitsFromUtf8(bytes){
-    /** @type {number[][]} */
-    const units = [];
+function decode(bytes, emit){
     let unmapped = false;
     const bad = ()=>{
-        units.push([REPLACEMENT]);
+        emit(REPLACEMENT);
         unmapped = true;
     };
     /** @param {number} at */
-    const continuation = at=>at < bytes.length && (bytes[at] & 0xc0) === 0x80;
+    const continuation = at=>at < bytes.length && (byteAt(bytes, at) & 0xc0) === 0x80;
     let at = 0;
     while (at < bytes.length)
     {
-        const lead = bytes[at];
+        const lead = byteAt(bytes, at);
         if (lead < 0x80)
         {
-            units.push([lead]);
+            emit(lead);
             at++;
             continue;
         }
@@ -104,7 +104,7 @@ export function unitsFromUtf8(bytes){
             at++;
             continue;
         }
-        if (bytes[at + 1] < low || bytes[at + 1] > high)
+        if (byteAt(bytes, at + 1) < low || byteAt(bytes, at + 1) > high)
         {
             bad();
             at += 2;
@@ -124,11 +124,28 @@ export function unitsFromUtf8(bytes){
         let code = lead & (length === 2 ? 0x1f : length === 3 ? 0x0f : 0x07);
         for (let next = 1; next < length; next++)
         {
-            code = code << 6 | bytes[at + next] & 0x3f;
+            code = code << 6 | byteAt(bytes, at + next) & 0x3f;
         }
-        units.push(code >= 0x10000
-            ? [0xd800 + (code - 0x10000 >> 10), 0xdc00 + (code - 0x10000 & 0x3ff)] : [code]);
+        emit(code);
         at += length;
     }
+    return unmapped;
+}
+
+/** @param {import('./byte-input.js').ByteInput} bytes */
+export function textFromUtf8(bytes){
+    let text = '';
+    const unmapped = decode(bytes, code=>{
+        text += String.fromCodePoint(code);
+    });
+    return { text, unmapped };
+}
+
+/** @param {Uint8Array} bytes */
+export function unitsFromUtf8(bytes){
+    /** @type {number[][]} */
+    const units = [];
+    const unmapped = decode(bytes, code=>units.push(code >= 0x10000
+        ? [0xd800 + (code - 0x10000 >> 10), 0xdc00 + (code - 0x10000 & 0x3ff)] : [code]));
     return { units, unmapped };
 }

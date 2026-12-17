@@ -46,13 +46,13 @@ import { createMonikerFunctions } from './monikers.js';
 import { createOle2Functions } from './ole2.js';
 import { createAdviseFunctions } from './advise.js';
 import { createClipboardFunctions } from './clipboard.js';
-import { withFile } from '../kernel32/vfs.js';
+import { readLibrary } from '../oleaut32/library-file.js';
 import { withSubjectFile } from '../wintrust/subject.js';
 import { CompoundError, openCompound } from '../msi/compound.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import {
     OBJREF_BYTES, OBJREF_CUSTOM, OBJREF_CUSTOM_BYTES, OBJREF_HEADER_BYTES, OBJREF_STANDARD,
-    SIGNATURE as OBJREF_SIGNATURE, decodeObjref, encodeCustomHeader, encodeObjref,
+    SIGNATURE as OBJREF_SIGNATURE, beginCustomHeader, decodeObjref, encodeObjref,
 } from './objref.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
@@ -374,6 +374,7 @@ const MAX_PROGID = 255;
  *     post: (window: number, message: number) => unknown }} [apartmentWindow]
  *           A hidden window on the apartment's thread, for the calls another
  *           process or apartment makes on this apartment's objects.
+ * @property {(thread: unknown, wake: () => void) => () => void} [whenModal]
  * @property {(thread: unknown) => number | Promise<number>} [modalPump]
  *           What a thread waiting on a call into another apartment runs
  *           meanwhile: the messages other threads sent it, and its paints.
@@ -870,13 +871,14 @@ export function createOleFunctions(host){
                 destroy: array=>host.safeArray?.destroy(array),
             },
             apartmentWindow: host.apartmentWindow,
+            whenModal: host.whenModal,
             modalPump: host.modalPump,
             // A single-threaded apartment is its thread; every other thread
             // of the process is in the one multithreaded apartment.
             apartmentOf: (/** @type {any} */ thread)=>(
                 thread?.ole32?.model === COINIT_APARTMENTTHREADED ? thread : MTA),
-            catalog: { hive: host.hive, withFile: (path, use)=>(host.files
-                ? withFile(host.files, { heap: host.heap, guest }, path, use) : null) },
+            catalog: { hive: host.hive, readLibrary: (path, index)=>(host.files
+                ? readLibrary(host.files, { heap: host.heap, guest }, path, index) : null) },
             proxyStub: { factory: (iid, thread)=>proxyStubs.factory(iid, thread) },
             divergence: host.divergence,
             errors: host.errors,
@@ -1825,8 +1827,14 @@ export function createOleFunctions(host){
         return block;
     };
 
-    /** @param {Uint8Array} bytes */
-    const hexOf = bytes=>Array.from(bytes, byte=>byte.toString(16).padStart(2, '0')).join('');
+    /** @param {string} text @param {number} offset @param {Uint8Array} bytes */
+    const appendHex = (text, offset, bytes)=>{
+        for (const byte of bytes)
+        {
+            text += byte.toString(16).padStart(2, '0');
+        }
+        return text;
+    };
 
     /**
      * `fn` run as `thread`'s call, where one is known and the host can say so.
@@ -1883,7 +1891,7 @@ export function createOleFunctions(host){
                 [block, ROT_COMPARE_MAX, block + ROT_COMPARE_MAX], thread)) | 0;
             await callMethod(data, SLOT_RELEASE, [], thread);
             const size = Math.min(guest.u32(block + ROT_COMPARE_MAX), ROT_COMPARE_MAX);
-            const key = hr === S_OK ? hexOf(guest.view(block, size)) : null;
+            const key = hr === S_OK ? guest.foldBytes(block, size, appendHex, '') : null;
             host.heap.free(block);
             return key;
         }
@@ -1905,7 +1913,7 @@ export function createOleFunctions(host){
         const classed = (await callMethod(moniker, SLOT_PERSIST_GET_CLASS_ID, [work + OUT_SLOT],
             thread)) | 0;
         const name = guest.ptr(work);
-        const clsid = hexOf(guest.view(work + OUT_SLOT, GUID_SIZE));
+        const clsid = guest.foldBytes(work + OUT_SLOT, GUID_SIZE, appendHex, '');
         host.heap.free(work);
         if (named < 0 || name === 0)
         {
@@ -1918,7 +1926,7 @@ export function createOleFunctions(host){
             return null;
         }
         const units = utf16z(text);
-        return clsid + hexOf(units);
+        return appendHex(clsid, 0, units);
     };
 
     /**
@@ -2264,6 +2272,14 @@ export function createOleFunctions(host){
     };
 
     /**
+     * @param {number} stream @param {number} block @param {number} length @param {unknown} thread
+     */
+    const writePacket = async(stream, block, length, thread)=>{
+        const hr = (await callMethod(stream, SLOT_STREAM_WRITE, [block, length, 0], thread)) | 0;
+        return hr < 0 ? hr : S_OK;
+    };
+
+    /**
      * Bytes written into a stream through its own IStream::Write.
      *
      * @param {number} stream @param {Uint8Array} bytes @param {unknown} thread
@@ -2275,11 +2291,15 @@ export function createOleFunctions(host){
         {
             return E_OUTOFMEMORY;
         }
-        guest.setBytes(block, bytes);
-        const hr = (await callMethod(stream, SLOT_STREAM_WRITE, [block, bytes.length, 0],
-            thread)) | 0;
-        host.heap.free(block);
-        return hr < 0 ? hr : S_OK;
+        try
+        {
+            guest.setBytes(block, bytes);
+            return await writePacket(stream, block, bytes.length, thread);
+        }
+        finally
+        {
+            host.heap.free(block);
+        }
     };
 
     /** @param {Uint8Array} bytes @param {number} at */
@@ -2613,39 +2633,43 @@ export function createOleFunctions(host){
             : await queryPointer(unknown, IID_IMARSHAL, thread);
         if (own !== 0)
         {
-            const block = host.heap.allocate(GUID_SIZE + 4);
-            if (block === 0)
+            let block = 0;
+            try
             {
-                await callMethod(own, SLOT_RELEASE, [], thread);
-                return E_OUTOFMEMORY;
-            }
-            const args = [riid, unknown, context, contextData, flags];
-            let hr = (await callMethod(own, SLOT_MARSHAL_GET_UNMARSHAL_CLASS,
-                [...args, block], thread)) | 0;
-            const clsid = guest.guid(block);
-            if (hr >= 0 && canonicalGuid(clsid) !== canonicalGuid(CLSID_STD_MARSHAL))
-            {
-                guest.set32(block + GUID_SIZE, 0);
-                await callMethod(own, SLOT_MARSHAL_GET_SIZE_MAX,
-                    [...args, block + GUID_SIZE], thread);
-                hr = await writeStream(stream, encodeCustomHeader(
-                    /** @type {Uint8Array} */ (parseGuid(iid)),
-                    guest.view(block, GUID_SIZE),
-                    guest.u32(block + GUID_SIZE)), thread);
-                if (hr >= 0)
+                block = host.heap.allocate(OBJREF_CUSTOM_BYTES);
+                if (block === 0)
                 {
-                    hr = (await callMethod(own, SLOT_MARSHAL_MARSHAL,
+                    return E_OUTOFMEMORY;
+                }
+                beginCustomHeader(guest, block, iid);
+                const args = [riid, unknown, context, contextData, flags];
+                const at = block + OBJREF_HEADER_BYTES;
+                const hr = (await callMethod(own, SLOT_MARSHAL_GET_UNMARSHAL_CLASS,
+                    [...args, at], thread)) | 0;
+                if (hr < 0)
+                {
+                    return hr;
+                }
+                if (canonicalGuid(guest.guid(at)) !== canonicalGuid(CLSID_STD_MARSHAL))
+                {
+                    await callMethod(own, SLOT_MARSHAL_GET_SIZE_MAX,
+                        [...args, block + OBJREF_CUSTOM_BYTES - 4], thread);
+                    const written = await writePacket(stream, block, OBJREF_CUSTOM_BYTES, thread);
+                    if (written < 0)
+                    {
+                        return written;
+                    }
+                    return (await callMethod(own, SLOT_MARSHAL_MARSHAL,
                         [stream, ...args], thread)) | 0;
                 }
-                host.heap.free(block);
-                await callMethod(own, SLOT_RELEASE, [], thread);
-                return hr;
             }
-            host.heap.free(block);
-            await callMethod(own, SLOT_RELEASE, [], thread);
-            if (hr < 0)
+            finally
             {
-                return hr;
+                if (block)
+                {
+                    host.heap.free(block);
+                }
+                await callMethod(own, SLOT_RELEASE, [], thread);
             }
         }
         return standardMarshal(stream, iid, unknown, flags, thread);

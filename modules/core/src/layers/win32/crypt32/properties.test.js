@@ -302,10 +302,12 @@ test('CryptQueryObject reads a file past a mebibyte into the heap as far as base
             btoa(String.fromCharCode(...LEAF))}\n-----END CERTIFICATE-----\n`);
         const large = new Uint8Array(3 << 20).fill(0x20);
         large.set(pem);
-        const { call, put, u32, errors, wide, live, room } = pokeable([],
+        const { call, put, u32, errors, wide, live, room, guest } = pokeable([],
             { files: { 'C:\\large.pem': large } });
         const outs = put(new Uint8Array(24));
         const name = wide('C:\\large.pem');
+        // Exercise the standalone program heap, including its refusal.
+        delete guest.run;
         const query = ()=>call('CryptQueryObject', 1, name, 0x2, 0x4, 0, outs, outs + 4, outs + 8,
             0, 0, 0);
         room.left = false;

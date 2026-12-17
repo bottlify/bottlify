@@ -26,6 +26,7 @@
  * every offset counted from the start of that block.
  */
 
+import { guestFields } from '../../../system/port.js';
 import { createComObject } from '../ole32/objects.js';
 import { BLOCK_BYTES, BLOCK_DEFAULTS, BLOCK_PIXEL, DEFAULT_BYTES,
     DEFAULT_TWIN, HANDLE_BYTES, HANDLE_DESC, HANDLE_ELEMENTS, HANDLE_TAG,
@@ -106,7 +107,7 @@ export function findConstantTable(u32, code){
 /**
  * The constants of a CTAB block, as its records describe them.
  *
- * @param {DataView} view   The block.
+ * @param {import('../../../system/port.js').GuestFields} view   The block.
  * @param {number} base     Where the table's copy of it is in guest memory.
  * @returns {{ creatorAt: number, version: number, constants: Constant[] }}
  */
@@ -114,12 +115,17 @@ export function parseConstantTable(view, base){
     const at16 = (/** @type {number} */ at)=>view.getUint16(at, true);
     const at32 = (/** @type {number} */ at)=>view.getUint32(at, true);
     const nameAt = (/** @type {number} */ at)=>{
-        let end = at;
-        while (end < view.byteLength && view.getUint8(end) !== 0)
+        let name = '';
+        for (let i = at; i < view.byteLength; i++)
         {
-            end++;
+            const byte = view.getUint8(i);
+            if (!byte)
+            {
+                break;
+            }
+            name += String.fromCharCode(byte);
         }
-        return String.fromCharCode(...new Uint8Array(view.buffer, view.byteOffset + at, end - at));
+        return name;
     };
     /**
      * A type and what it is laid out over: its registers counted from `index`.
@@ -257,9 +263,15 @@ export function createConstantTableObjects(host){
     let scratch = new DataView(new ArrayBuffer(256));
     /** A scratch of at least this many bytes. @param {number} length */
     const scratchOf = length=>{
+        // Keep at most one page between calls. Larger tables still get their full span.
+        if (length > 4096)
+        {
+            return new DataView(new ArrayBuffer(length));
+        }
         if (scratch.byteLength < length)
         {
-            scratch = new DataView(new ArrayBuffer(Math.max(length, scratch.byteLength * 2)));
+            scratch = new DataView(new ArrayBuffer(Math.min(4096,
+                Math.max(length, scratch.byteLength * 2))));
         }
         return scratch;
     };
@@ -495,7 +507,8 @@ export function createConstantTableObjects(host){
         {
             return D3D_OK;
         }
-        const count = registerBytes(constant, values);
+        const bytes = registerBytes(constant, values);
+        const count = bytes.length / 16;
         if (count === 0)
         {
             return D3D_OK;
@@ -505,7 +518,7 @@ export function createConstantTableObjects(host){
         {
             return E_OUTOFMEMORY;
         }
-        guest.setBytes(data, new Uint8Array(scratch.buffer, 0, count * 16));
+        guest.setBytes(data, bytes);
         const slot = SETTERS[constant.set][table.pixel ? 1 : 0];
         return { call: { entry: guest.u32(guest.u32(device) + slot * POINTER),
             args: [device >>> 0, constant.index, data, count] }, data };
@@ -517,7 +530,7 @@ export function createConstantTableObjects(host){
      * integer ones, one BOOL a register for the boolean ones.
      *
      * @param {Constant} constant @param {number[]} values
-     * @returns {number}  How many registers.
+     * @returns {Uint8Array}  Sixteen bytes per register, consumed before the next setter.
      */
     const registerBytes = (constant, values)=>{
         const { registers, count } = registerValues(constant, values);
@@ -536,7 +549,7 @@ export function createConstantTableObjects(host){
                     : Math.trunc(value), true);
             }
         }
-        return count;
+        return new Uint8Array(bytes.buffer, 0, count * 16);
     };
 
     /** The constants SetDefaults sets. @param {TableState} table */
@@ -554,39 +567,51 @@ export function createConstantTableObjects(host){
      */
     const writeDefaults = table=>{
         const heap = /** @type {NonNullable<ConstantTableHost['heap']>} */ (host.heap);
-        /** @type {number[]} */
-        const entries = [];
-        let room = true;
-        for (const constant of defaultsOf(table))
+        const defaults = defaultsOf(table);
+        let length = 0;
+        for (const constant of defaults)
         {
-            [constant, ...twinsFor(table, constant)].forEach((one, i)=>{
+            length += 1 + twinsFor(table, constant).length;
+        }
+        const list = length === 0 ? 0 : heap.allocate(length * DEFAULT_BYTES);
+        if (list === 0)
+        {
+            guest.set32s(table.block + BLOCK_DEFAULTS, [0, 0]);
+            return length === 0;
+        }
+        table.owned.push(list);
+        let at = list;
+        let room = true;
+        for (const constant of defaults)
+        {
+            const twins = twinsFor(table, constant);
+            for (let i = 0; i <= twins.length; i++)
+            {
+                const one = i === 0 ? constant : twins[i - 1];
                 const plain = one.set === SET.SAMPLER || one.cls === CLASS.STRUCT;
-                const count = plain ? 0 : registerBytes(one, defaultValues(constant));
+                const bytes = plain ? null : registerBytes(one, defaultValues(constant));
+                const count = bytes ? bytes.length / 16 : 0;
                 let data = 0;
-                if (count !== 0)
+                if (bytes && count !== 0)
                 {
                     data = heap.allocate(count * 16);
                     room &&= data !== 0;
                     if (data !== 0)
                     {
                         table.owned.push(data);
-                        guest.setBytes(data, new Uint8Array(scratch.buffer, 0, count * 16));
+                        guest.setBytes(data, bytes);
                     }
                 }
-                entries.push(plain ? 0 : SETTERS[one.set][table.pixel ? 1 : 0]
-                    | (i > 0 ? DEFAULT_TWIN : 0), one.index, data, count);
-            });
+                guest.set32(at, plain ? 0 : SETTERS[one.set][table.pixel ? 1 : 0]
+                    | (i > 0 ? DEFAULT_TWIN : 0));
+                guest.set32(at + 4, one.index);
+                guest.set32(at + 8, data);
+                guest.set32(at + 12, count);
+                at += DEFAULT_BYTES;
+            }
         }
-        const list = entries.length === 0 ? 0 : heap.allocate(entries.length * 4);
-        if (list !== 0)
-        {
-            table.owned.push(list);
-            guest.setBytes(list, Uint8Array.from(new Uint8Array(Uint32Array.from(entries
-                .map(value=>value >>> 0)).buffer)));
-        }
-        guest.set32s(table.block + BLOCK_DEFAULTS, [list,
-            list === 0 ? 0 : entries.length * 4 / DEFAULT_BYTES]);
-        return room && (entries.length === 0 || list !== 0);
+        guest.set32s(table.block + BLOCK_DEFAULTS, [list, length]);
+        return room;
     };
 
     /**
@@ -637,34 +662,18 @@ export function createConstantTableObjects(host){
         {
             return D3D_OK;
         }
-        const { registers, count } = registerValues(constant, values);
+        const bytes = registerBytes(constant, values);
+        const count = bytes.length / 16;
         if (count === 0)
         {
             return D3D_OK;
-        }
-        // Floats for the float registers; integers four to a register for the
-        // integer ones; one BOOL a register for the boolean ones.
-        const bytes = scratchOf(count * 16);
-        const units = constant.set === SET.BOOL ? count : count * 4;
-        for (let i = 0; i < units; i++)
-        {
-            const value = registers[constant.set === SET.BOOL ? i * 4 : i];
-            if (constant.set === SET.FLOAT4)
-            {
-                bytes.setFloat32(i * 4, value, true);
-            }
-            else
-            {
-                bytes.setInt32(i * 4, constant.set === SET.BOOL ? (value !== 0 ? 1 : 0)
-                    : Math.trunc(value), true);
-            }
         }
         const data = host.heap.allocate(count * 16);
         if (data === 0)
         {
             return E_OUTOFMEMORY;
         }
-        guest.setBytes(data, new Uint8Array(bytes.buffer, 0, count * 16));
+        guest.setBytes(data, bytes);
         const slot = SETTERS[constant.set][table.pixel ? 1 : 0];
         const entry = guest.u32(guest.u32(device) + slot * POINTER);
         const free = ()=>host.heap?.free(data);
@@ -951,9 +960,7 @@ export function createConstantTableObjects(host){
         {
             guest.copy(base, block.at, size);
         }
-        const copied = guest.view(base, size);
-        const parsed = parseConstantTable(new DataView(copied.buffer, copied.byteOffset, size),
-            base);
+        const parsed = parseConstantTable(guestFields(guest, base, size), base);
         const pixel = ((version & 0xffff0000) >>> 0) === 0xffff0000;
         const state = heap.allocate(BLOCK_BYTES);
         if (state === 0)

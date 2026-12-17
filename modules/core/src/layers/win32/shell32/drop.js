@@ -88,10 +88,23 @@ export function createDropFunctions(host, decode, encode){
             const size = await kernel32('GlobalSize', [drop]);
             const start = guest.u32(at + DROPFILES.pFiles);
             const length = Math.max(0, Math.min(size || MOST_LIST, MOST_LIST) - start);
-            const raw = dropPaths(guest.view(at + start, length), wide);
+            const unit = wide ? 2 : 1;
+            const paths = [];
+            for (let offset = 0; offset + unit <= length;)
+            {
+                const from = at + start + offset;
+                const count = guest.stringByteLength(from, wide, length - offset);
+                if (!count || offset + count + unit > length)
+                {
+                    break;
+                }
+                paths.push(wide ? guest.text(from, true, count, true)
+                    : guest.foldBytes(from, count, (value, relative, part)=>value + decode(part),
+                        ''));
+                offset += count + unit;
+            }
             return {
-                paths: wide ? raw
-                    : raw.map(path=>decode(Uint8Array.from(path, c=>c.charCodeAt(0)))),
+                paths,
                 x: guest.i32(at + DROPFILES.x),
                 y: guest.i32(at + DROPFILES.y),
                 client: guest.u32(at + DROPFILES.fNC) === 0,

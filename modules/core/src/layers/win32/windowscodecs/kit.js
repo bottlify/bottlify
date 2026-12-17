@@ -13,10 +13,19 @@
  */
 
 import { createComObject } from '../ole32/objects.js';
+import { roomDenied } from '../../../system/byte-range.js';
 import { CodecError } from './frames.js';
 import { INTERFACES } from './layout.js';
 import { wholeAddress } from '../common/pointers.js';
-import { utf16z } from '../common/utf16.js';
+
+const double = new DataView(new ArrayBuffer(8));
+
+/** @param {number} lo @param {number} hi */
+function doubleOf(lo, hi){
+    double.setUint32(0, lo, true);
+    double.setUint32(4, hi, true);
+    return double.getFloat64(0, true);
+}
 
 export const S_OK = 0;
 export const S_FALSE = 1;
@@ -31,8 +40,11 @@ export const E_INVALIDARG = 0x80070057 | 0;
  * Pixels GDI handed over, top-down BGRA in a block of the process's heap: the
  * taker reads them there and gives the block back (`free`).
  *
+ * An explicit transfer allows the bitmap to modify this block and keep it
+ * until its last Release. Otherwise the taker must return it before publishing.
+ *
  * @typedef {{ width: number, height: number, at: number, alpha: boolean,
- *     free: () => void }} HeldPixels
+ *     transfer?: boolean, free: () => void }} HeldPixels
  */
 
 /**
@@ -48,17 +60,16 @@ export const E_INVALIDARG = 0x80070057 | 0;
  * @property {(call: { entry: number, args: number[], thread?: unknown }) => Promise<number>}
  *     callGuest
  * @property {() => unknown} currentThread
- * @property {import('../kernel32/vfs.js').NamedFiles & {
- *     read: (node: any, offset: number, length: number)
- *         => Uint8Array | Promise<Uint8Array> }} files
+ * @property {import('../kernel32/vfs.js').NamedFiles} files
  *     the volume, whose files the codecs read into the process or as a stream
  * @property {(handle: number) => { path: string, node: any } | null} [fileOf]
  *     the open file a handle names, or null for none
  * @property {(handle: number) => HeldPixels | null} [bitmapOf]  an HBITMAP's pixels, top-down
  * @property {(handle: number) => HeldPixels | null} [iconOf]  an HICON's pixels, its mask
  *     made alpha
- * @property {(section: number, offset: number, bytes: number) => number} [mapSection]
- *     a view of a section, 0 when it cannot be had
+ * @property {(section: number, offset: number, bytes: number) => number | Promise<number>}
+ *     [mapSection] a view of a section, 0 when it cannot be had
+ * @property {(address: number) => number} [unmapSection] release the bitmap's view
  * @property {(api: string, detail: string, kind?: string) => void} [divergence]
  */
 
@@ -111,6 +122,11 @@ export function createKit(host){
 
     /** @param {unknown} e @returns {number} */
     const answer = e=>{
+        if (roomDenied(e))
+        {
+            host.divergence?.('WIC', 'No room for image data', 'loss');
+            return E_OUTOFMEMORY;
+        }
         if (e instanceof CodecError)
         {
             return e.hr;
@@ -164,13 +180,6 @@ export function createKit(host){
     };
 
     const { guest } = host;
-    /** A double passed by value: its two halves among the arguments. @param {number} lo @param {number} hi */
-    const doubleOf = (lo, hi)=>{
-        const view = new DataView(new ArrayBuffer(8));
-        view.setUint32(0, lo >>> 0, true);
-        view.setUint32(4, hi >>> 0, true);
-        return view.getFloat64(0, true);
-    };
     /** A WICRect, or null for a null pointer. @param {number} at */
     const rect = at=>(at === 0 ? null : { x: guest.i32(at), y: guest.i32(at + 4),
         width: guest.i32(at + 8), height: guest.i32(at + 12) });
@@ -197,7 +206,7 @@ export function createKit(host){
         {
             return 0x88982f8c | 0;
         }
-        guest.setBytes(buffer, utf16z(text));
+        guest.writeWide(buffer, text, cch);
         return S_OK;
     };
 
@@ -226,28 +235,64 @@ export function createKit(host){
         return object;
     };
 
+    /** @param {import('../ole32/objects.js').ComObject} object */
+    const finish = async object=>{
+        try
+        {
+            await object.lastRelease?.();
+        }
+        finally
+        {
+            object.release();
+        }
+    };
+
+    /** @param {import('../ole32/objects.js').ComObject} object */
+    const drop = object=>{
+        if (object.refCount === 1 && object.lastRelease)
+        {
+            return finish(object);
+        }
+        object.release();
+    };
+
     /**
-     * Publishes `object` as `name` into `out`; with no `out` releases it.
-     *
+     * Takes one reference. Only a successful pointer write transfers it to the caller.
+     * Rollback can owe a guest Release, just as a normal last Release can.
      * @param {import('../ole32/objects.js').ComObject} object @param {string} name
      * @param {number} out
      */
     const hand = (object, name, out)=>{
-        if (out === 0)
+        try
         {
-            object.release();
-            return E_INVALIDARG;
+            if (out !== 0)
+            {
+                const pointer = host.vtables.publish(object, INTERFACES[name].iid);
+                guest.setPtr(out, pointer);
+                if (pointer)
+                {
+                    return S_OK;
+                }
+            }
         }
-        const pointer = host.vtables.publish(object, INTERFACES[name].iid);
-        guest.setPtr(out, pointer);
-        return pointer === 0 ? E_OUTOFMEMORY : S_OK;
+        catch (e){
+            const cleanup = drop(object);
+            if (cleanup)
+            {
+                return cleanup.then(()=>{ throw e; });
+            }
+            throw e;
+        }
+        const hr = out === 0 ? E_INVALIDARG : E_OUTOFMEMORY;
+        return drop(object)?.then(()=>hr) ?? hr;
     };
 
     /** @param {import('../ole32/objects.js').ComObject} object */
     const definitionOf = object=>/** @type {import('../ole32/objects.js').ComClassDefinition} */ (
         definitions.get(object));
 
-    return { diverge, descriptors, make, definitionOf, hand, method, doubleOf, rect, giveString };
+    return { diverge, descriptors, make, definitionOf, hand, drop, method,
+        doubleOf, rect, giveString };
 }
 
 /** @typedef {ReturnType<typeof createKit>} Kit */

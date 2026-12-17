@@ -24,11 +24,11 @@ export const MSI_NULL_INTEGER = 0x80000000 | 0;
 export const MAX_FIELDS = 0xffff;
 
 /**
- * Where a stream field's bytes come from.
- *
  * @typedef {Object} StreamSource
  * @property {number} size
- * @property {(offset: number, length: number) => Uint8Array | Promise<Uint8Array>} read
+ * @property {string} [name]  Stream in the active database for a remote fetch.
+ * @property {(offset: number, length: number, use: (bytes: Uint8Array) => void)
+ *     => void | Promise<void>} read  Lend the bytes to the caller until use returns.
  * @property {() => void} [release]  Gives back what holds it (a heap block) when its
  *     field is given another value or its record is closed.
  */

@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 /**
  * WASAPI's render stream, IAudioClient as IMMDevice::Activate hands it out:
  * the way a program plays to an endpoint itself, and the way the sound
@@ -33,6 +34,7 @@
 
 import { createComObject } from './objects.js';
 import { wholeAddress } from '../common/pointers.js';
+import { verifyGuestRange } from '../../../system/port.js';
 import { formatGuid } from '../../../system/guid.js';
 
 export const IID_IAUDIO_CLIENT = '{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}';
@@ -226,7 +228,7 @@ export function validateFormat(format, compatible){
 /**
  * @typedef {Object} AudioClientHost
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
- * @property {{ allocate: (bytes: number) => number }} heap  The task allocator's memory.
+ * @property {{ allocate: (bytes: number) => number, free: (address: number) => void }} heap
  * @property {{ publish: (object: import('./objects.js').ComObject, id: string) => number }} vtables
  * @property {() => number} now  The guest's clock, in milliseconds.
  * @property {() => any} [output]  The machine's mixer, when anything is listening.
@@ -301,16 +303,14 @@ export function createAudioClients(host, endpoint){
         if (!session)
         {
             // A grouping is never GUID_NULL, as on Windows: one made per session.
-            const grouping = new Uint8Array(16);
-            new DataView(grouping.buffer).setUint32(0, nextGrouping++, true);
-            grouping[15] = 0x5e;
+            const grouping = new ByteRange(guest.run);
             session = {
                 id, volume: 1, muted: false,
                 /** @type {number[]} */
                 channels: new Array(endpoint.channels).fill(1),
                 /** @type {Set<any>} */
                 streams: new Set(),
-                name: '', icon: '', grouping,
+                name: '', icon: '', grouping, defaultGroup: nextGrouping++,
                 /** @type {Set<number>} */
                 listeners: new Set(),
             };
@@ -336,43 +336,60 @@ export function createAudioClients(host, endpoint){
     };
 
     /**
-     * Hands the track as much of what the program released as it takes now,
-     * or up to `most` bytes of it: a track holds a fifth of a second, and a
-     * stream's buffer may be longer.
-     *
-     * @param {any} stream @param {number} [most]
-     * @returns {number} the bytes handed over
+     * Released frames stay in the guest buffer, in [head, end) and optionally
+     * a second span at offset zero. GetBuffer promises one contiguous span.
+     * Only move pending frames when free space is split across both ends.
+     * @param {any} stream @param {number} bytes
      */
-    const feed = (stream, most = Infinity)=>{
-        const track = stream.track;
-        if (!track)
+    const reserve = (stream, bytes)=>{
+        const wrapped = stream.queued - (stream.end - stream.head);
+        if (wrapped > 0)
+        {
+            return wrapped;
+        }
+        if (stream.end + bytes <= stream.bufferFrames * stream.format.blockAlign)
+        {
+            return stream.end;
+        }
+        if (bytes <= stream.head)
         {
             return 0;
         }
+        guest.copy(stream.scratch, stream.scratch + stream.head, stream.queued);
+        stream.head = 0;
+        stream.end = stream.queued;
+        return stream.end;
+    };
+
+    /** The PCM ring accepts partial frames and consumes each piece before returning.
+     * @param {{ write: (bytes: Uint8Array) => number }} track @param {number} offset
+     * @param {Uint8Array} bytes */
+    const writePcm = (track, offset, bytes)=>{
+        track.write(bytes);
+        return track;
+    };
+    /** @param {any} stream */
+    const feed = stream=>{
+        const track = stream.track;
         const room = track.capacityFrames ?? Math.round(stream.format.rate / 5);
         const block = stream.format.blockAlign;
-        let given = 0;
-        while (stream.queue.length > 0 && given < most)
+        while (stream.queued > 0)
         {
-            const free = Math.min(Math.floor(room - track.pending()) * block, most - given);
+            const free = Math.floor(room - track.pending()) * block;
             if (free <= 0)
             {
                 break;
             }
-            const head = stream.queue[0];
-            if (head.length <= free)
+            const take = Math.min(free, stream.end - stream.head);
+            guest.foldBytes(stream.scratch + stream.head, take, writePcm, track);
+            stream.head += take;
+            stream.queued -= take;
+            if (stream.head === stream.end)
             {
-                track.write(stream.queue.shift());
-                given += head.length;
-            }
-            else
-            {
-                track.write(head.subarray(0, free));
-                stream.queue[0] = head.subarray(free);
-                given += free;
+                stream.head = 0;
+                stream.end = stream.queued;
             }
         }
-        return given;
     };
 
     /** A period of the engine's, in the stream's frames. @param {any} stream */
@@ -443,6 +460,12 @@ export function createAudioClients(host, endpoint){
         stream.track?.close?.();
         stream.track = null;
         stream.session?.streams.delete(stream);
+        streams.delete(stream);
+        if (stream.scratch)
+        {
+            host.heap.free(stream.scratch);
+            stream.scratch = 0;
+        }
     };
 
     /**
@@ -498,9 +521,11 @@ export function createAudioClients(host, endpoint){
                         return AUDCLNT_E_BUFFER_TOO_LARGE;
                     }
                     const bytes = (frames >>> 0) * stream.format.blockAlign;
-                    guest.setBytes(stream.scratch, new Uint8Array(bytes).fill(stream.silence));
+                    const at = reserve(stream, bytes);
+                    guest.fill(stream.scratch + at, stream.silence, bytes);
                     stream.held = frames >>> 0;
-                    guest.setPtr(out, stream.scratch);
+                    stream.heldAt = at;
+                    guest.setPtr(out, stream.scratch + at);
                     return S_OK;
                 } },
             { sig: 'HRESULT ReleaseBuffer(UINT32 NumFramesWritten, DWORD dwFlags)',
@@ -521,14 +546,31 @@ export function createAudioClients(host, endpoint){
                     const bytes = (frames >>> 0) * stream.format.blockAlign;
                     if (bytes > 0)
                     {
-                        const data = ((flags >>> 0) & BUFFERFLAGS_SILENT) !== 0
-                            ? new Uint8Array(bytes).fill(stream.silence)
-                            // A copy: the queue plays it after the scratch is written again.
-                            : guest.snapshot(stream.scratch, bytes);
+                        const silent = ((flags >>> 0) & BUFFERFLAGS_SILENT) !== 0;
+                        if (stream.track)
+                        {
+                            if (silent)
+                            {
+                                guest.fill(stream.scratch + stream.heldAt, stream.silence, bytes);
+                            }
+                            // The engine may have drained the queue during this loan.
+                            if (stream.queued === 0)
+                            {
+                                stream.head = stream.end = stream.heldAt;
+                            }
+                            if (stream.heldAt === stream.end)
+                            {
+                                stream.end += bytes;
+                            }
+                            stream.queued += bytes;
+                        }
+                        else if (!silent)
+                        {
+                            verifyGuestRange(guest, stream.scratch + stream.heldAt, bytes);
+                        }
                         stream.written += frames >>> 0;
                         if (stream.track)
                         {
-                            stream.queue.push(data);
                             feed(stream);
                         }
                     }
@@ -764,7 +806,14 @@ export function createAudioClients(host, endpoint){
                 {
                     return E_NULL_REFERENCE;
                 }
-                guest.setBytes(out, session.grouping);
+                if (session.grouping.bytes.length)
+                {
+                    guest.setBytes(out, session.grouping.bytes);
+                }
+                else
+                {
+                    guest.set32s(out, [session.defaultGroup, 0, 0, 0x5e000000]);
+                }
                 return S_OK;
             } },
         { sig: 'HRESULT SetGroupingParam(LPCGUID Override, LPCGUID EventContext)',
@@ -773,7 +822,19 @@ export function createAudioClients(host, endpoint){
                 {
                     return E_NULL_REFERENCE;
                 }
-                session.grouping.set(guest.view(guid, 16));
+                guest.assertRange?.(guid, 16, 'read');
+                try
+                {
+                    session.grouping.reserve(16);
+                }
+                catch (e){
+                    if (roomDenied(e))
+                    {
+                        return E_OUTOFMEMORY;
+                    }
+                    throw e;
+                }
+                guest.snapshot(guid, 16, session.grouping.bytes);
                 return S_OK;
             } },
         /**
@@ -1120,7 +1181,7 @@ export function createAudioClients(host, endpoint){
                     {
                         return AUDCLNT_E_BUFFER_OPERATION_PENDING;
                     }
-                    stream.queue = [];
+                    stream.head = stream.end = stream.queued = 0;
                     stream.track?.reset?.();
                     stream.written = 0;
                     stream.clockFrames = 0;
@@ -1350,8 +1411,7 @@ export function createAudioClients(host, endpoint){
                 clockFrames: 0, since: 0, event: 0, timer: 0, track: null,
                 /** GetBuffer asked and refused for room, GetCurrentPadding asked and what it summed. */
                 counts: { gets: 0, refused: 0, paddings: 0, paddingSum: 0 },
-                /** @type {Uint8Array[]} */
-                queue: [],
+                head: 0, end: 0, queued: 0, heldAt: 0,
                 /** @type {number[]} */
                 volumes: [],
                 /** @type {any} */
@@ -1375,8 +1435,7 @@ export function createAudioClients(host, endpoint){
             played: stream.track ? Math.floor(stream.track.playedBytes()
                 / stream.format.blockAlign) : Math.floor(stream.clockFrames),
             trackPending: stream.track?.pending() ?? null,
-            queuedBytes: stream.queue.reduce((/** @type {number} */ sum,
-                /** @type {Uint8Array} */ chunk)=>sum + chunk.length, 0),
+            queuedBytes: stream.queued,
             ...stream.counts,
         })),
     };

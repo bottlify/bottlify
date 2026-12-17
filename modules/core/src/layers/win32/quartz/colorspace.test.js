@@ -6,8 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { convertFrame, layoutOf, rgbType } from './colorspace.js';
+import { convertFrame, layoutOf, rgbType, writeConverted } from './colorspace.js';
 import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO } from './filter.js';
+import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
 
 const RGB8 = '{E436EB7A-524F-11CE-9F53-0020AF0BA770}';
 const RGB565 = '{E436EB7B-524F-11CE-9F53-0020AF0BA770}';
@@ -80,3 +81,81 @@ test('an output type keeps the input\'s size and order, and RGB565 carries its m
     assert.equal(type.format.length, 0x30 + 40 + 12);
     assert.equal(type.sampleSize, 12 * 3, 'rows of ten bytes padded to twelve');
 });
+
+test('the colour converter writes into a guest sample across split pixels and inverted rows', ()=>{
+    const memory = new Uint8Array(0x60000).fill(0xdd);
+    const source = 0xfff;
+    const guest = splitGuestOver(memory, 4, [source + 1, source + 2, source + 5, 0x10000]);
+    const destination = 0x30004;
+    const width = 1031;
+    const height = 22;
+    const from = /** @type {any} */ (layoutOf(video(RGB24, width, height, 24)));
+    const to = /** @type {any} */ (layoutOf(video(ARGB32, width, -height, 32)));
+    const bytes = from.stride * height;
+    const input = Uint8Array.from({ length: bytes }, (_, i)=>i * 13 + 19);
+    const expected = convertFrame(input, from, to);
+    let freed = 0;
+    const host = { guest, allocate: ()=>0x48000, free: ()=>freed++ };
+    memory.set(input, source);
+    const put = guest.setBytes;
+    let published = 0;
+    guest.setBytes = (at, data)=>{
+        assert.equal(data.buffer, guest.run?.memory.buffer);
+        assert.ok(data.length <= 65536 && data.length % to.stride === 0);
+        published += data.length;
+        put(at, data);
+    };
+    assert.equal(writeConverted(host, source, bytes, destination, from, to), 0);
+    assert.deepEqual(memory.subarray(destination, destination + expected.length), expected);
+    assert.equal(published, expected.length);
+    assert.equal(freed, 0, 'disjoint buffers need no temporary guest storage');
+    assert.equal(writeConverted(host, source, bytes, source, from, to), 0);
+    assert.deepEqual(memory.subarray(source, source + expected.length), expected);
+    assert.equal(freed, 1, 'overlap preserves the unread rows and returns the temporary');
+    assert.equal(writeConverted({ ...host, allocate: ()=>0 }, source, bytes, source, from, to),
+        0x8007000e | 0);
+    assert.deepEqual(memory.subarray(source, source + expected.length), expected);
+});
+
+test('RGB555 becomes RGB565 at the same address without a temporary', ()=>{
+    const memory = new Uint8Array(64).fill(0xdd);
+    const guest = guestOver(memory);
+    const from = layoutOf(video(RGB555, 3, 1, 16));
+    const to = layoutOf(video(RGB565, 3, 1, 16));
+    assert.ok(from && to);
+    guest.setBytes = ()=>assert.fail('staged sample');
+    memory.set([0, 0x7c, 0xe0, 3, 31, 0], 1);
+    const host = { guest, allocate: ()=>assert.fail('temporary'), free: ()=>{} };
+    assert.equal(writeConverted(host, 1, 6, 1, from, to), 0);
+    assert.deepEqual([...memory.subarray(0, 10)], [0xdd, 0, 0xf8, 0xe0, 7, 31, 0, 0, 0, 0xdd]);
+});
+
+test('streamed colour transforms match contiguous input for short samples in every RGB layout',
+    ()=>{
+        const memory = new Uint8Array(0x4000);
+        const guest = guestOver(memory);
+        const host = { guest, allocate: ()=>0, free: ()=>{} };
+        const source = 0xfff;
+        const destination = 0x2100;
+        const layouts = [video(RGB8, 3, 2, 8, { extra: [0x00ff22cc, 0x0000ff00] }),
+            video(RGB555, 3, 2, 16), video(RGB565, 3, 2, 16),
+            video(RGB24, 3, 2, 24), video(ARGB32, 3, 2, 32)].map(layoutOf);
+        for (const from of layouts)
+        {
+            assert.ok(from);
+            for (const to of layouts.slice(1))
+            {
+                assert.ok(to);
+                for (let length = 0; length <= from.stride * from.height; length++)
+                {
+                    const bytes = Uint8Array.from({ length }, (_, i)=>i * 73 + 1);
+                    memory.set(bytes, source);
+                    const expected = convertFrame(bytes, from, to);
+                    memory.fill(0xdd, destination, destination + expected.length);
+                    assert.equal(writeConverted(host, source, length, destination, from, to), 0);
+                    assert.deepEqual(memory.subarray(destination, destination + expected.length),
+                        expected);
+                }
+            }
+        }
+    });

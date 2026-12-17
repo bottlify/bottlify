@@ -14,6 +14,13 @@
  * and the refusal is the caller's to report.
  */
 
+import { guestFields } from '../../../system/port.js';
+import { adpcmState, decodeMsBlock } from '../msacm32/codecs.js';
+import { keepBlock } from '../common/kept.js';
+
+/** @typedef {import('../../../system/port.js').GuestFields} Fields */
+/** @typedef {import('../common/guest.js').Guest} Guest */
+
 const WAVE_FORMAT_PCM = 1;
 const WAVE_FORMAT_ADPCM = 2;
 const WAVE_FORMAT_EXTENSIBLE = 0xfffe;
@@ -40,173 +47,177 @@ const FORMAT = Object.freeze({
     extensibleSize: 40,
 });
 
-/** How the step size adapts after each nibble, indexed by the nibble. */
-const ADAPTATION = [230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230];
-
-/** The step never shrinks below this, or a quiet passage could never get loud again. */
-const MIN_DELTA = 16;
-
-/** @param {Uint8Array} bytes @param {number} at */
-const field32 = (bytes, at)=>(bytes[at] | bytes[at + 1] << 8
-    | bytes[at + 2] << 16 | bytes[at + 3] << 24) >>> 0;
-
-/** @param {Uint8Array} bytes @param {number} at */
-const field16 = (bytes, at)=>bytes[at] | bytes[at + 1] << 8;
-
-/** @param {Uint8Array} bytes @param {number} at */
-const fieldS16 = (bytes, at)=>(field16(bytes, at) << 16) >> 16;
+/** @param {Uint8Array} bytes */
+const fields = bytes=>new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
 /**
- * @typedef {Object} WaveFormat
- * @property {number} sampleRate
- * @property {number} channels
- * @property {number} bitsPerSample
+ * Only the header and the offsets survive this pass. A guest heap allocation
+ * may change the backing store before the samples are read.
+ * @param {Fields} image
  */
-
-/**
- * The format tag a format chunk stands for. An extensible format names its
- * encoding by a GUID after the header rather than by the tag, and the PCM
- * sub-format is PCM however many channels or bits it carries. Only PCM is
- * read through it: another encoding's own extension would sit where the
- * extensible fields are.
- *
- * @param {Uint8Array} fmt
- * @returns {number}
- */
-function formatTag(fmt){
-    const tag = field16(fmt, FORMAT.wFormatTag);
-    const pcm = tag === WAVE_FORMAT_EXTENSIBLE && fmt.length >= FORMAT.extensibleSize
-        && field32(fmt, FORMAT.SubFormat) === WAVE_FORMAT_PCM
-        && SUBTYPE_TAIL.every((byte, at)=>fmt[FORMAT.SubFormat + 4 + at] === byte);
-    return pcm ? WAVE_FORMAT_PCM : tag;
-}
-
-/**
- * The PCM inside a RIFF WAVE image, or null when it is not one this can play.
- *
- * @param {Uint8Array} bytes
- * @returns {{ format: WaveFormat, pcm: Uint8Array } | null}
- */
-export function parseWave(bytes){
-    const tag = (/** @type {number} */ at)=>String.fromCharCode(...bytes.subarray(at, at + 4));
-    if (bytes.length < 12 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE')
+function describe(image){
+    const tag = (/** @type {number} */ at)=>image.getUint32(at, true);
+    if (image.byteLength < 12 || tag(0) !== 0x46464952 || tag(8) !== 0x45564157)
     {
         return null;
     }
-    let fmt = null;
-    let data = null;
-    for (let at = 12; at + 8 <= bytes.length;)
+    let fmt = 0;
+    let size = 0;
+    let data = 0;
+    let length = 0;
+    for (let at = 12; at + 8 <= image.byteLength;)
     {
-        const size = field32(bytes, at + 4);
-        const body = bytes.subarray(at + 8, Math.min(bytes.length, at + 8 + size));
-        if (tag(at) === 'fmt ' && body.length >= FORMAT.size)
+        const requested = tag(at + 4);
+        const available = Math.min(requested, image.byteLength - at - 8);
+        if (tag(at) === 0x20746d66 && available >= FORMAT.size) // fmt
         {
-            fmt = body;
+            fmt = at + 8;
+            size = available;
         }
-        else if (tag(at) === 'data')
+        else if (tag(at) === 0x61746164) // data
         {
-            data = body;
+            data = at + 8;
+            length = available;
         }
-        // Chunks are word-aligned; an odd-sized one is followed by a pad byte.
-        at += 8 + size + (size & 1);
+        at += 8 + requested + (requested & 1);
     }
     if (!fmt || !data)
     {
         return null;
     }
     const format = {
-        sampleRate: field32(fmt, FORMAT.nSamplesPerSec),
-        channels: field16(fmt, FORMAT.nChannels),
-        bitsPerSample: field16(fmt, FORMAT.wBitsPerSample),
+        sampleRate: tag(fmt + FORMAT.nSamplesPerSec),
+        channels: image.getUint16(fmt + FORMAT.nChannels, true),
+        bitsPerSample: image.getUint16(fmt + FORMAT.wBitsPerSample, true),
     };
-    if (!(format.sampleRate > 0) || !(format.channels > 0))
+    if (!format.sampleRate || !format.channels)
     {
         return null;
     }
-    switch (formatTag(fmt)){
-        case WAVE_FORMAT_PCM:
-            return { format, pcm: data };
-        case WAVE_FORMAT_ADPCM:
-            return fmt.length >= FORMAT.aCoef
-                ? { format: { ...format, bitsPerSample: 16 }, pcm: decodeAdpcm(fmt, data) }
-                : null;
-        default:
-            return null;
+    const code = image.getUint16(fmt + FORMAT.wFormatTag, true);
+    if (code === WAVE_FORMAT_PCM || (code === WAVE_FORMAT_EXTENSIBLE
+        && size >= FORMAT.extensibleSize && tag(fmt + FORMAT.SubFormat) === WAVE_FORMAT_PCM
+        && SUBTYPE_TAIL.every((byte, i)=>image.getUint8(fmt + FORMAT.SubFormat + 4 + i) === byte)))
+    {
+        return { format, data, length, decoder: null };
+    }
+    if (code !== WAVE_FORMAT_ADPCM || size < FORMAT.aCoef)
+    {
+        return null;
+    }
+    format.bitsPerSample = 16;
+    const decoder = adpcm(image, fmt, size, length);
+    return { format, data, length: decoder?.length ?? 0, decoder };
+}
+
+/**
+ * The selector is one byte. Never expand unreachable predictor pairs or
+ * reserve output for nibbles missing from the end of a block.
+ * @param {Fields} view @param {number} at @param {number} size @param {number} length
+ */
+function adpcm(view, at, size, length){
+    if (size < FORMAT.aCoef)
+    {
+        return null;
+    }
+    const channels = view.getUint16(at + FORMAT.nChannels, true);
+    const block = view.getUint16(at + FORMAT.nBlockAlign, true);
+    const samples = view.getUint16(at + FORMAT.wSamplesPerBlock, true);
+    const count = Math.min(256, view.getUint16(at + FORMAT.wNumCoef, true),
+        Math.floor((size - FORMAT.aCoef) / 4));
+    if (channels < 1 || channels > 2 || block <= 7 * channels || samples < 2 || !count)
+    {
+        return null;
+    }
+    const pairs = [];
+    for (let i = 0; i < count; i++)
+    {
+        const pos = at + FORMAT.aCoef + i * 4;
+        pairs.push([view.getInt16(pos, true), view.getInt16(pos + 2, true)]);
+    }
+    const total = Math.min(samples * channels, 2 * channels + (block - 7 * channels) * 2);
+    const blocks = Math.floor(length / block);
+    return { channels, block, samples, pairs, blocks, total, length: total * blocks * 2 };
+}
+
+/**
+ * @typedef {NonNullable<ReturnType<typeof adpcm>>} Decoder
+ * @param {Decoder} decoder @param {(offset: number, size: number) => Fields} read
+ * @param {(index: number, sample: number) => void} put
+ */
+function decode(decoder, read, put){
+    const { channels, samples, pairs, blocks, total, block } = decoder;
+    const state = adpcmState(channels);
+    let base = 0;
+    /** @param {number} index @param {number} value */
+    const emit = (index, value)=>put(base + index, value);
+    for (let i = 0; i < blocks; i++)
+    {
+        decodeMsBlock(read(i * block, block), channels, samples, pairs, emit, state);
+        base += total;
     }
 }
 
 /**
- * Microsoft ADPCM to 16-bit PCM.
- *
- * A block opens with each channel's state -- which predictor it uses, its
- * step, and its last two samples -- and the two samples are emitted as they
- * are, oldest first. Every nibble after that is a correction to a prediction
- * made from the two before it, with the step scaled by the size of the nibble
- * so a loud passage takes larger steps. Stereo interleaves the channels a
- * nibble at a time, left in the high half of each byte.
- *
- * @param {Uint8Array} fmt   The format chunk, coefficient table included.
- * @param {Uint8Array} data
- * @returns {Uint8Array}
+ * Retain a sound for asynchronous playback. PCM moves guest to guest once.
+ * ADPCM is expanded directly into the retained block, with no decoded mirror.
+ * @param {Guest} guest
+ * @param {{allocate: (size: number) => number, free: (at: number) => void}} heap
+ * @param {number} address @param {number} size
  */
-export function decodeAdpcm(fmt, data){
-    const channels = field16(fmt, FORMAT.nChannels);
-    const blockAlign = field16(fmt, FORMAT.nBlockAlign);
-    const samplesPerBlock = field16(fmt, FORMAT.wSamplesPerBlock);
-    const coefficientCount = field16(fmt, FORMAT.wNumCoef);
-    const coefficients = [];
-    for (let i = 0; i < coefficientCount && FORMAT.aCoef + i * 4 + 4 <= fmt.length; i++)
+export function keepWave(guest, heap, address, size){
+    const wave = describe(guestFields(guest, address, size));
+    if (!wave)
     {
-        const at = FORMAT.aCoef + i * 4;
-        coefficients.push([fieldS16(fmt, at), fieldS16(fmt, at + 2)]);
+        return null;
     }
-    const headerSize = 7 * channels;
-    if (channels < 1 || channels > 2 || blockAlign <= headerSize || samplesPerBlock < 2
-        || coefficients.length === 0)
+    const { format, length, data, decoder } = wave;
+    const from = address + data;
+    const at = decoder ? heap.allocate(Math.max(1, length)) : keepBlock(guest, heap, from, length);
+    if (!at)
     {
-        return new Uint8Array(0);
+        return null;
     }
+    try
+    {
+        if (decoder)
+        {
+            decode(decoder, (offset, n)=>guestFields(guest, from + offset, n),
+                (i, sample)=>guest.set16(at + i * 2, sample & 0xffff));
+        }
+        return { at, format, length };
+    }
+    catch (e){
+        heap.free(at);
+        throw e;
+    }
+}
 
-    const blocks = Math.floor(data.length / blockAlign);
-    const out = new Int16Array(blocks * samplesPerBlock * channels);
-    let written = 0;
-    for (let block = 0; block < blocks; block++)
+/** @param {Decoder | null} decoder @param {Uint8Array} data */
+function decoded(decoder, data){
+    const out = new Int16Array((decoder?.length ?? 0) / 2);
+    if (decoder)
     {
-        const base = block * blockAlign;
-        const state = [];
-        for (let channel = 0; channel < channels; channel++)
-        {
-            const chosen = coefficients[Math.min(data[base + channel], coefficients.length - 1)];
-            state.push({
-                coef1: chosen[0],
-                coef2: chosen[1],
-                delta: fieldS16(data, base + channels + channel * 2),
-                sample1: fieldS16(data, base + channels * 3 + channel * 2),
-                sample2: fieldS16(data, base + channels * 5 + channel * 2),
-            });
-        }
-        for (const one of state)
-        {
-            out[written++] = one.sample2;
-        }
-        for (const one of state)
-        {
-            out[written++] = one.sample1;
-        }
-        const nibbles = (samplesPerBlock - 2) * channels;
-        for (let n = 0, at = base + headerSize; n < nibbles && at < base + blockAlign; n++)
-        {
-            const nibble = (n & 1) === 0 ? data[at] >> 4 : data[at++] & 0x0f;
-            const one = state[n % channels];
-            const signed = nibble >= 8 ? nibble - 16 : nibble;
-            let predicted = ((one.sample1 * one.coef1 + one.sample2 * one.coef2) >> 8)
-                + signed * one.delta;
-            predicted = Math.max(-32768, Math.min(32767, predicted));
-            one.sample2 = one.sample1;
-            one.sample1 = predicted;
-            one.delta = Math.max(MIN_DELTA, (ADAPTATION[nibble] * one.delta) >> 8);
-            out[written++] = predicted;
-        }
+        decode(decoder, (at, n)=>new DataView(data.buffer, data.byteOffset + at, n),
+            (i, sample)=>{ out[i] = sample; });
     }
-    return new Uint8Array(out.buffer, 0, written * 2);
+    return new Uint8Array(out.buffer);
+}
+
+/** @param {Uint8Array} bytes */
+export function parseWave(bytes){
+    const wave = describe(fields(bytes));
+    if (!wave)
+    {
+        return null;
+    }
+    const { format, data, decoder, length } = wave;
+    const pcm = decoder ? decoded(decoder, bytes.subarray(data))
+        : bytes.subarray(data, data + length);
+    return { format, pcm };
+}
+
+/** @param {Uint8Array} fmt @param {Uint8Array} data */
+export function decodeAdpcm(fmt, data){
+    return decoded(adpcm(fields(fmt), 0, fmt.length, data.length), data);
 }

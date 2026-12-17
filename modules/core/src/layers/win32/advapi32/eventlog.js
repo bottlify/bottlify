@@ -26,12 +26,13 @@
  * registrations by name and handle; nothing here consumes what is traced.
  */
 
+import { ThreadValues } from '../common/thread-values.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { HKEY_LOCAL_MACHINE } from './registry.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
-import { readInOrder } from '../kernel32/vfs.js';
+import { ERROR_DISK_FULL, readInOrder, writeAndClose } from '../kernel32/vfs.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -127,6 +128,7 @@ const MAX_NAME = 0x8000;
  *           Where a backup is written and read. Without it a backup is refused.
  * @property {() => number} [now]  The wall clock, in seconds since 1970.
  * @property {string} [computerName]
+ * @property {(listener: (thread: any) => void) => void} [onThreadEnd]
  * @property {() => any} [currentThread]  The calling thread, whose activity id
  *           EventActivityIdControl keeps.
  * @property {(values: { edx: number }) => void} [setRegisters]  The high half of a
@@ -618,8 +620,11 @@ export function createEventLogFunctions(host){
         {
             return ERROR_ACCESS_DENIED;
         }
-        files.write(node, 0, fileBytes(records));
-        files.close(node);
+        if (!writeAndClose(files, node, fileBytes(records)))
+        {
+            files.remove(path);
+            return ERROR_DISK_FULL;
+        }
         return ERROR_SUCCESS;
     };
 
@@ -877,9 +882,9 @@ export function createEventLogFunctions(host){
     const registered = (low, high)=>(high >>> 0) === 0 && providers.has(low >>> 0);
 
     /** Each thread's activity id, 16 bytes; a thread with none has GUID_NULL. */
-    const activities = new Map();
-    const ACTIVITY_CALLER = Symbol('caller');
-    const activityThread = ()=>host.currentThread?.() ?? ACTIVITY_CALLER;
+    /** @type {ThreadValues<Uint8Array>} */
+    const activities = new ThreadValues(host.onThreadEnd);
+    const noActivity = new Uint8Array(16);
 
     /** The MOF names are not read: no consumer would read the events they describe. */
     const registerTraceGuids = {
@@ -1076,8 +1081,8 @@ export function createEventLogFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const thread = activityThread();
-                const current = activities.get(thread) ?? new Uint8Array(16);
+                const thread = host.currentThread?.() ?? null;
+                const current = activities.get(thread) ?? noActivity;
                 const fresh = ()=>{
                     const id = new Uint8Array(16);
                     crypto.getRandomValues(id);

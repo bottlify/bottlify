@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+import { byteAt, guestInput } from '../kernel32/byte-input.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -22,6 +24,8 @@ import { wholeAddress } from '../common/pointers.js';
 
 /** COMPRESSION_FORMAT_LZNT1. */
 const COMPRESSION_FORMAT_LZNT1 = 2;
+/** @typedef {import('../kernel32/byte-input.js').ByteInput} Input */
+
 /** The bytes a chunk holds once it is decompressed. */
 const CHUNK = 4096;
 const SIGNATURE = 0x3000;
@@ -50,28 +54,28 @@ function split(position){
  * Compresses one chunk of at most 4096 bytes: its tokens, or null when they
  * would take more room than the bytes themselves.
  *
- * @param {Uint8Array} data
- * @returns {Uint8Array | null}
+ * @param {Input} data @param {number} base @param {number} size
+ * @param {Uint8Array} out
  */
-function compressChunk(data){
-    const out = new Uint8Array(data.length + Math.ceil(data.length / 8) + 2);
+function compressChunk(data, base, size, out){
     let written = 0;
     let at = 0;
-    while (at < data.length)
+    while (at < size)
     {
         const flagAt = written++;
         let flags = 0;
-        for (let bit = 0; bit < 8 && at < data.length; bit++)
+        for (let bit = 0; bit < 8 && at < size; bit++)
         {
             const { lengthMask, shift } = split(Math.max(at, 1));
-            const longest = Math.min(lengthMask + MIN_MATCH, data.length - at);
+            const longest = Math.min(lengthMask + MIN_MATCH, size - at);
             const farthest = Math.min(at, (0xffff >>> shift) + 1);
             let bestLength = 0;
             let bestDistance = 0;
             for (let distance = 1; distance <= farthest; distance++)
             {
                 let length = 0;
-                while (length < longest && data[at + length] === data[at - distance + length])
+                while (length < longest && byteAt(data, base + at + length)
+                    === byteAt(data, base + at - distance + length))
                 {
                     length++;
                 }
@@ -95,76 +99,93 @@ function compressChunk(data){
             }
             else
             {
-                out[written++] = data[at++];
+                out[written++] = byteAt(data, base + at++);
             }
-            if (written >= data.length)
+            if (written >= size)
             {
                 return null;
             }
         }
         out[flagAt] = flags;
     }
-    return out.subarray(0, written);
+    return written;
 }
 
 /**
  * Compresses a buffer whole, chunk after chunk.
  *
- * @param {Uint8Array} data
- * @returns {Uint8Array}
+ * @param {Input} data @param {ByteRange} output @param {number} [room]
  */
-export function compress(data){
-    /** @type {Uint8Array[]} */
-    const parts = [];
+export function compress(data, output, room = Infinity){
     for (let at = 0; at < data.length; at += CHUNK)
     {
-        const chunk = data.subarray(at, Math.min(at + CHUNK, data.length));
-        const tokens = compressChunk(chunk);
-        const body = tokens ?? chunk;
-        const header = (tokens ? COMPRESSED : 0) | SIGNATURE | (body.length + 2 - MIN_MATCH);
-        parts.push(Uint8Array.of(header & 0xff, header >>> 8), body);
+        const size = Math.min(CHUNK, data.length - at);
+        const start = output.used;
+        growFor(output, start + size + 2);
+        const out = output.bytes.subarray(start + 2, start + 2 + size);
+        const tokens = compressChunk(data, at, size, out);
+        if (tokens === null)
+        {
+            for (let i = 0; i < size; i++)
+            {
+                out[i] = byteAt(data, at + i);
+            }
+        }
+        const length = tokens ?? size;
+        const header = (tokens ? COMPRESSED : 0) | SIGNATURE | (length + 2 - MIN_MATCH);
+        output.bytes[start] = header;
+        output.bytes[start + 1] = header >>> 8;
+        output.used += length + 2;
+        if (output.used > room)
+        {
+            break;
+        }
     }
-    const total = parts.reduce((sum, part)=>sum + part.length, 0);
-    const out = new Uint8Array(total);
-    let cursor = 0;
-    for (const part of parts)
+    return output.result();
+}
+
+/** Grow for actual chunks, independent of the caller's possibly huge capacity.
+ * @param {ByteRange} output @param {number} need
+ */
+function growFor(output, need){
+    if (output.bytes.length < need)
     {
-        out.set(part, cursor);
-        cursor += part.length;
+        output.reserve(Math.max(need, output.bytes.length * 2));
     }
-    return out;
 }
 
 /**
- * One chunk decoded, at most `room` bytes of it, or null for a chunk that
- * cannot be read.
- *
- * @param {Uint8Array} input @param {number} from @param {number} end  the chunk's body
- * @param {boolean} compressed @param {number} room
+ * Decode into the final range, keeping a chunk's history for its back-references.
+ * @param {Input} input @param {number} from @param {number} end
+ * @param {boolean} compressed @param {Uint8Array} out
  */
-function decodeChunk(input, from, end, compressed, room){
+function decodeChunk(input, from, end, compressed, out){
     if (!compressed)
     {
-        return input.slice(from, Math.min(end, from + room));
+        const count = Math.min(out.length, end - from);
+        for (let i = 0; i < count; i++)
+        {
+            out[i] = byteAt(input, from + i);
+        }
+        return count;
     }
-    const out = new Uint8Array(Math.min(room, CHUNK));
     let written = 0;
     let at = from;
     while (at < end && written < out.length)
     {
-        const flags = input[at++];
+        const flags = byteAt(input, at++);
         for (let bit = 0; bit < 8 && at < end && written < out.length; bit++)
         {
             if ((flags & (1 << bit)) === 0)
             {
-                out[written++] = input[at++];
+                out[written++] = byteAt(input, at++);
                 continue;
             }
             if (at + 2 > end)
             {
                 return null;
             }
-            const token = input[at] | input[at + 1] << 8;
+            const token = byteAt(input, at) | byteAt(input, at + 1) << 8;
             at += 2;
             if (written === 0)
             {
@@ -184,7 +205,7 @@ function decodeChunk(input, from, end, compressed, room){
             }
         }
     }
-    return out.subarray(0, written);
+    return written;
 }
 
 /**
@@ -199,14 +220,14 @@ function decodeChunk(input, from, end, compressed, room){
  * stored chunk read must be a whole one, 4096 bytes, as [MS-XCA] has every
  * chunk but the last.
  *
- * @param {Uint8Array} input
+ * @param {Input} input
  * @param {number} room
+ * @param {ByteRange} output
  * @param {number} [offset]
  * @param {boolean} [fragment]
  * @returns {{ bytes: Uint8Array } | { bad: true }}  bad: a chunk that cannot be read
  */
-export function decompress(input, room, offset = 0, fragment = offset > 0){
-    const out = new Uint8Array(room);
+export function decompress(input, room, output, offset = 0, fragment = offset > 0){
     let written = 0;
     let at = 0;
     let chunk = 0;
@@ -217,7 +238,7 @@ export function decompress(input, room, offset = 0, fragment = offset > 0){
     }
     while (at + 2 <= input.length)
     {
-        const header = input[at] | input[at + 1] << 8;
+        const header = byteAt(input, at) | byteAt(input, at + 1) << 8;
         if (header === 0)
         {
             break;
@@ -245,23 +266,36 @@ export function decompress(input, room, offset = 0, fragment = offset > 0){
             return { bad: true };
         }
         const within = chunk === first ? offset % CHUNK : 0;
-        const decoded = decodeChunk(input, at, end, compressed, within + room - written);
+        const size = Math.min(CHUNK, within + room - written);
+        growFor(output, written + size);
+        const out = output.bytes.subarray(written, written + size);
+        const decoded = decodeChunk(input, at, end, compressed, out);
         if (decoded === null)
         {
             return { bad: true };
         }
-        const piece = within > decoded.length
-            ? new Uint8Array(CHUNK - within) : decoded.subarray(within);
-        const take = Math.min(piece.length, room - written);
-        out.set(piece.subarray(0, take), written);
-        written += take;
+        if (within > decoded)
+        {
+            out.fill(0, 0, size - within);
+            written += size - within;
+        }
+        else
+        {
+            if (within)
+            {
+                out.copyWithin(0, within, decoded);
+            }
+            written += decoded - within;
+        }
+        output.used = written;
         at = end;
         chunk++;
     }
-    return { bytes: out.subarray(0, written) };
+    return { bytes: output.result() };
 }
 
 const STATUS_SUCCESS = 0;
+const STATUS_NO_MEMORY = 0xc0000017;
 const STATUS_BUFFER_TOO_SMALL = 0xc0000023;
 const STATUS_INVALID_PARAMETER = 0xc000000d;
 const STATUS_UNSUPPORTED_COMPRESSION = 0xc000025f;
@@ -299,7 +333,7 @@ export function createCompressionFunctions(host){
     const { guest } = host;
     /** @param {number} address @param {number} length */
     const read = (address, length)=>((length >>> 0) === 0 ? new Uint8Array(0)
-        : guest.view(wholeAddress(address), length >>> 0));
+        : guestInput(guest, wholeAddress(address), length >>> 0));
 
     /**
      * Decompresses into the caller's buffer: RtlDecompressBuffer's body, and
@@ -314,18 +348,33 @@ export function createCompressionFunctions(host){
         {
             return refusal;
         }
-        const result = decompress(read(input, length), room >>> 0, offset, fragment);
-        if ('bad' in result)
+        const output = new ByteRange(guest.run);
+        try
         {
-            return STATUS_BAD_COMPRESSION_BUFFER;
+            const result = decompress(read(input, length), room >>> 0, output, offset, fragment);
+            if ('bad' in result)
+            {
+                return STATUS_BAD_COMPRESSION_BUFFER;
+            }
+            const { bytes } = result;
+            if (bytes.length > 0)
+            {
+                guest.setBytes(wholeAddress(out), bytes);
+            }
+            guest.set32(wholeAddress(final), bytes.length);
+            return STATUS_SUCCESS;
         }
-        const { bytes } = result;
-        if (bytes.length > 0)
+        catch (e){
+            if (roomDenied(e))
+            {
+                return STATUS_NO_MEMORY;
+            }
+            throw e;
+        }
+        finally
         {
-            guest.setBytes(wholeAddress(out), bytes);
+            output.dispose();
         }
-        guest.set32(final >>> 0, bytes.length);
-        return STATUS_SUCCESS;
     };
 
     return {
@@ -358,17 +407,32 @@ export function createCompressionFunctions(host){
                 {
                     return refusal;
                 }
-                const packed = compress(read(input, length));
-                if (packed.length > (room >>> 0))
+                const output = new ByteRange(guest.run);
+                try
                 {
-                    return STATUS_BUFFER_TOO_SMALL;
+                    const packed = compress(read(input, length), output, room >>> 0);
+                    if (packed.length > (room >>> 0))
+                    {
+                        return STATUS_BUFFER_TOO_SMALL;
+                    }
+                    if (packed.length > 0)
+                    {
+                        guest.setBytes(wholeAddress(out), packed);
+                    }
+                    guest.set32(wholeAddress(final), packed.length);
+                    return STATUS_SUCCESS;
                 }
-                if (packed.length > 0)
+                catch (e){
+                    if (roomDenied(e))
+                    {
+                        return STATUS_NO_MEMORY;
+                    }
+                    throw e;
+                }
+                finally
                 {
-                    guest.setBytes(wholeAddress(out), packed);
+                    output.dispose();
                 }
-                guest.set32(wholeAddress(final), packed.length);
-                return STATUS_SUCCESS;
             },
         },
 

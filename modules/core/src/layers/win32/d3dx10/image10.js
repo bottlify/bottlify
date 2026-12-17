@@ -21,6 +21,7 @@
  * B5G5R5A1 and B4G4R4A4 are not read; BC6H and BC7 only by D3DX 11.
  */
 
+import { pixelBytes } from '../../media/internal/encoded-image.js';
 import { IFF, ImageError, readImage } from '../d3dx9/images.js';
 import { FMT } from '../d3dx9/pixels.js';
 import { GifError, decodeGif, isGif } from '../../media/internal/gif.js';
@@ -84,6 +85,10 @@ const FOURCC_FORMATS = new Map([[fourCC('DXT1'), DXGI.BC1_UNORM],
     [111, DXGI.R16_FLOAT], [112, DXGI.R16G16_FLOAT], [113, DXGI.R16G16B16A16_FLOAT],
     [114, DXGI.R32_FLOAT], [115, DXGI.R32G32_FLOAT], [116, DXGI.R32G32B32A32_FLOAT]]);
 
+/** @typedef {import('../../media/internal/encoded-image.js').ImageSink} ImageSink */
+/** @typedef {(data: Uint8Array, texels: number, palette: Uint8Array | null,
+ *     work?: ImageSink) => Uint8Array} Convert */
+
 /**
  * How a classic file's texels are read: the DXGI format they become, the
  * bytes each takes in the file (0 for one laid out in blocks or pairs, read
@@ -92,8 +97,7 @@ const FOURCC_FORMATS = new Map([[fourCC('DXT1'), DXGI.BC1_UNORM],
  * @typedef {Object} Source
  * @property {number} dxgi
  * @property {number} bytes  a texel's bytes in the file, or 0
- * @property {((data: Uint8Array, texels: number, palette: Uint8Array | null)
- *     => Uint8Array) | null} convert  null when the file's bytes are the format's
+ * @property {Convert | null} convert  null when the file's bytes are the format's
  * @property {boolean} [palette]  whose texels index the 256 colours after the header
  */
 
@@ -113,11 +117,11 @@ const channel8 = (value, mask)=>{
  * alpha 0 for none, read as opaque) into R8G8B8A8.
  *
  * @param {number} bytes @param {number[]} masks
- * @returns {(data: Uint8Array, texels: number) => Uint8Array}
+ * @returns {Convert}
  */
 function masked(bytes, [r, g, b, a]){
-    return (data, texels)=>{
-        const out = new Uint8Array(texels * 4);
+    return (data, texels, palette, work)=>{
+        const out = pixelBytes(texels * 4, work);
         for (let t = 0; t < texels; t++)
         {
             let value = 0;
@@ -141,11 +145,11 @@ function masked(bytes, [r, g, b, a]){
  * peFlags where the texels hold none of their own.
  *
  * @param {boolean} withAlpha  a texel's second byte is its alpha (A8P8)
- * @returns {(data: Uint8Array, texels: number, palette: Uint8Array | null) => Uint8Array}
+ * @returns {Convert}
  */
 function indexed(withAlpha){
-    return (data, texels, palette)=>{
-        const out = new Uint8Array(texels * 4);
+    return (data, texels, palette, work)=>{
+        const out = pixelBytes(texels * 4, work);
         const colours = /** @type {Uint8Array} */ (palette);
         for (let t = 0; t < texels; t++)
         {
@@ -161,8 +165,9 @@ function indexed(withAlpha){
 }
 
 /** L16 into R16G16B16A16: the grey in red, green and blue, alpha opaque. */
-const luminance16 = (/** @type {Uint8Array} */ data, /** @type {number} */ texels)=>{
-    const out = new Uint8Array(texels * 8);
+/** @type {Convert} */
+const luminance16 = (data, texels, palette, work)=>{
+    const out = pixelBytes(texels * 8, work);
     for (let t = 0; t < texels; t++)
     {
         for (let c = 0; c < 3; c++)
@@ -177,10 +182,11 @@ const luminance16 = (/** @type {Uint8Array} */ data, /** @type {number} */ texel
 };
 
 /** A2R10G10B10 into R10G10B10A2: red and blue change places. */
-const swap1010 = (/** @type {Uint8Array} */ data, /** @type {number} */ texels)=>{
-    const out = new Uint8Array(texels * 4);
+/** @type {Convert} */
+const swap1010 = (data, texels, palette, work)=>{
+    const out = pixelBytes(texels * 4, work);
     const from = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    const to = new DataView(out.buffer);
+    const to = new DataView(out.buffer, out.byteOffset, out.byteLength);
     for (let t = 0; t < texels; t++)
     {
         const v = from.getUint32(t * 4, true);
@@ -250,14 +256,14 @@ const MASKED_FORMATS = [
  * A classic DDS pixel format's source, or why it is not read: the fields a
  * flag does not make meaningful are not looked at.
  *
- * @param {DataView} pf  the 32-byte DDS_PIXELFORMAT
+ * @param {import('../../../system/port.js').GuestFields} header
  * @returns {Source}
  */
-function classicSource(pf){
-    const flags = pf.getUint32(4, true);
-    const code = pf.getUint32(8, true);
-    const bits = pf.getUint32(12, true);
-    const masks = [16, 20, 24, 28].map(at=>pf.getUint32(at, true));
+function classicSource(header){
+    const flags = header.getUint32(80, true);
+    const code = header.getUint32(84, true);
+    const bits = header.getUint32(88, true);
+    const masks = [92, 96, 100, 104].map(at=>header.getUint32(at, true));
     const hex = (/** @type {number} */ v)=>`0x${(v >>> 0).toString(16)}`;
     if (flags & PF.FOURCC)
     {
@@ -310,7 +316,8 @@ function classicSource(pf){
 /**
  * Whether D3DX 11 reads it (BC6H and BC7 in a DX10 header).
  *
- * @typedef {{ bc6and7?: boolean, headerOnly?: boolean }} ReadOptions
+ * @typedef {{ bc6and7?: boolean, headerOnly?: boolean,
+ *     target?: import('../../media/internal/encoded-image.js').PixelTarget }} ReadOptions
  *   `headerOnly`: only what the header says, the texels not read (and their
  *   size not checked), for an image's information.
  */
@@ -318,15 +325,15 @@ function classicSource(pf){
 /**
  * A DDS file's image.
  *
- * @param {Uint8Array} bytes @param {ReadOptions} options
+ * @param {import('../../../system/port.js').GuestFields} view
+ * @param {ReadOptions} options @param {Uint8Array} [bytes]  omitted for a header probe
  * @returns {DxgiImage}
  */
-function readDds(bytes, options){
-    if (bytes.length < HEADER_BYTES)
+export function readDds(view, options, bytes){
+    if (view.byteLength < HEADER_BYTES)
     {
         throw new ImageError('a DDS file shorter than its header');
     }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const flags = view.getUint32(8, true);
     const extended = (view.getUint32(80, true) & PF.FOURCC) !== 0
         && view.getUint32(84, true) === FOURCC_DX10;
@@ -342,7 +349,7 @@ function readDds(bytes, options){
     let at = HEADER_BYTES;
     if (extended)
     {
-        if (bytes.length < DX10_BYTES)
+        if (view.byteLength < DX10_BYTES)
         {
             throw new ImageError('a DDS file shorter than its DX10 header');
         }
@@ -365,7 +372,7 @@ function readDds(bytes, options){
     }
     else
     {
-        source = classicSource(new DataView(bytes.buffer, bytes.byteOffset + 76, 32));
+        source = classicSource(view);
         const caps2 = view.getUint32(112, true);
         dimension = (flags & DDS_DEPTH) ? DIMENSION.TEXTURE3D : DIMENSION.TEXTURE2D;
         if (dimension === DIMENSION.TEXTURE2D && (caps2 & DDSCAPS2_CUBEMAP))
@@ -391,7 +398,7 @@ function readDds(bytes, options){
             dxgiLayout(source.dxgi, w, h));
         return layout.rowBytes * layout.rows;
     };
-    if (options.headerOnly)
+    if (!bytes || options.headerOnly)
     {
         // Where the file's texels end: what a reader of it reads, whatever size
         // it is said to be.
@@ -401,7 +408,7 @@ function readDds(bytes, options){
             extent += levelBytes(Math.max(1, width >> level), Math.max(1, height >> level))
                 * (dimension === DIMENSION.TEXTURE3D ? Math.max(1, depth >> level) : arraySize);
         }
-        return { ...image, levels: [], extent };
+        return { ...image, levels: [], extent, dataOffset: at };
     }
     /** @type {Uint8Array | null} */
     let palette = null;
@@ -414,6 +421,7 @@ function readDds(bytes, options){
         palette = bytes.subarray(at, at + PALETTE_BYTES);
         at += PALETTE_BYTES;
     }
+    const work = options.target instanceof Uint8Array ? undefined : options.target;
     /** One level of `w` by `h` texels from the file. @param {number} w @param {number} h */
     const take = (w, h)=>{
         const size = levelBytes(w, h);
@@ -424,7 +432,7 @@ function readDds(bytes, options){
         const data = bytes.subarray(at, at + size);
         at += size;
         return { width: w, height: h, format: 0, dxgi: source.dxgi,
-            data: source.convert ? source.convert(data, w * h, palette) : data };
+            data: source.convert ? source.convert(data, w * h, palette, work) : data };
     };
     if (dimension === DIMENSION.TEXTURE3D)
     {
@@ -460,17 +468,15 @@ const picture = (fileFormat, width, height, rgba)=>({ fileFormat, width, height,
     cube: false, arraySize: 1, converted: true,
     levels: [{ width, height, format: 0, dxgi: DXGI.R8G8B8A8_UNORM, data: rgba }] });
 
-/** BGRA texels as RGBA. @param {Uint8Array} bgra */
+/** Only for a decoded plane owned by this load. @param {Uint8Array} bgra */
 const rgbaOf = bgra=>{
-    const out = new Uint8Array(bgra.length);
     for (let i = 0; i < bgra.length; i += 4)
     {
-        out[i] = bgra[i + 2];
-        out[i + 1] = bgra[i + 1];
-        out[i + 2] = bgra[i];
-        out[i + 3] = bgra[i + 3];
+        const blue = bgra[i];
+        bgra[i] = bgra[i + 2];
+        bgra[i + 2] = blue;
     }
-    return out;
+    return bgra;
 };
 
 /** @param {Uint8Array} bytes */
@@ -487,13 +493,14 @@ export function readImage10(bytes, options = {}){
     if (bytes.length >= 4 && new DataView(bytes.buffer, bytes.byteOffset, 4)
         .getUint32(0, true) === DDS_MAGIC)
     {
-        return readDds(bytes, options);
+        return readDds(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), options,
+            bytes);
     }
     if (isGif(bytes))
     {
         try
         {
-            const { width, height, rgba } = decodeGif(bytes);
+            const { width, height, rgba } = decodeGif(bytes, options.target);
             return picture(IFF10.GIF, width, height, rgba);
         }
         catch (e){
@@ -508,7 +515,7 @@ export function readImage10(bytes, options = {}){
     {
         try
         {
-            const { width, height, rgba } = decodeTiff(bytes);
+            const { width, height, rgba } = decodeTiff(bytes, options.target);
             return picture(IFF10.TIFF, width, height, rgba);
         }
         catch (e){
@@ -523,7 +530,7 @@ export function readImage10(bytes, options = {}){
             throw new ImageError(`a bitmap of ${size} bytes in ${bytes.length}`);
         }
     }
-    const image = readImage(bytes);
+    const image = readImage(bytes, options.target);
     if (image.fileFormat === IFF.TGA || image.fileFormat === IFF.DDS)
     {
         throw new ImageError('not an image file D3DX 10 reads');

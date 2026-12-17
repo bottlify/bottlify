@@ -10,6 +10,7 @@
  * file with everything there.
  */
 
+import { writeFile } from './steps.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testPageFile } from '../../../process/page-file.fixture.js';
@@ -202,3 +203,35 @@ test('MsiRecordSetStream reads a file into a heap block the record holds until i
         assert.equal(await tight.call('MsiRecordSetStreamA', [await tight.call('MsiCreateRecord',
             [1]), 1, tight.put('C:\\work\\big.bin')]), 14, 'ERROR_OUTOFMEMORY');
     });
+
+test('a short database write never replaces the package or loses the ability to retry', async()=>{
+    const { files, call, put, view } = await setup();
+    const name = 'C:\\work\\short.msi';
+    assert.equal(await call('MsiOpenDatabaseA', [put(name), MSIDBOPEN_CREATE, 0x40]), 0);
+    const database = view.getUint32(0x40, true);
+    const write = files.write;
+    files.write = ()=>0;
+    assert.equal(await call('MsiDatabaseCommit', [database]), 1627);
+    assert.equal(files.stat(name), null);
+    assert.equal(files.stat(`${name}.tmp`), null);
+    files.write = write;
+    assert.equal(await call('MsiDatabaseCommit', [database]), 0);
+    assert.ok(files.stat(name)?.size > 0);
+});
+
+test('an MSI file replacement keeps the old contents on refusal and can shrink on retry', async()=>{
+    const { files } = await setup();
+    const name = 'C:\\work\\config.ini';
+    assert.ok(writeFile(files, name, Uint8Array.of(1, 2, 3)));
+    const write = files.write;
+    files.write = ()=>{
+        throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+    };
+    assert.equal(writeFile(files, name, Uint8Array.of(9, 8, 7, 6)), false);
+    const node = files.open(name, { read: true });
+    assert.deepEqual(await files.read(node, 0, 3), Uint8Array.of(1, 2, 3));
+    files.close(node);
+    files.write = write;
+    assert.ok(writeFile(files, name, Uint8Array.of(9)));
+    assert.equal(files.stat(name).size, 1);
+});

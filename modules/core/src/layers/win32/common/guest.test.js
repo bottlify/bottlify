@@ -4,12 +4,15 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { memoryModule } from '../../memory/module.js';
-import { createGuest } from './guest.js';
-import { IN_PLACE, externalGrowth, guestOver } from './guest.fixture.js';
+import { createGuest, withGuestBytes } from './guest.js';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
+import { decodeAnsi } from '../kernel32/locale.js';
+import { IN_PLACE, accessorsOver, externalGrowth, guestOver } from './guest.fixture.js';
 import { cpuForMemory } from '../../memory/cpu.fixture.js';
 import { testLog } from '../../log/testing.fixture.js';
 
@@ -169,6 +172,22 @@ test('a dword read and written makes nothing; the old accessor made a copy of a 
     await memoryModule.dispose();
 });
 
+test('length scans never ask for a second window, including at the region end', ()=>{
+    const ram = new Uint8Array(0x4000).fill(65);
+    const memory = accessorsOver(ram, [0x1000, 0x2000, 0x3000]);
+    const guest = createGuest({ ...memory,
+        window: ()=>assert.fail('the scan already measured the bytes') });
+    ram[0xfff] = 0;
+    ram[0x1ffe] = ram[0x1fff] = 0;
+    assert.equal(guest.stringByteLength(0x100, false, 0x1000), 0xeff);
+    assert.equal(guest.stringByteLength(0x1000, true), 0xffe);
+    assert.equal(guest.stringByteLength(0x2000, false, 5), 5);
+    assert.equal(guest.stringByteLength(0x2000, true, 6), 6);
+    assert.equal(guest.stringByteLength(0x2ffe, false, 4), 4, 'both regions are readable');
+    assert.throws(()=>guest.stringByteLength(0x3ffe, false, 4), { code: 'GUEST_ACCESS' });
+    assert.throws(()=>guest.stringByteLength(0x3ffc, true, 6), { code: 'GUEST_ACCESS' });
+});
+
 test('a string stops at its terminator or at its limit, and is written cut to its room', ()=>{
     const ram = new Uint8Array(0x4000);
     const guest = guestOver(ram);
@@ -221,6 +240,43 @@ test('text is one reader and one writer with the width a modifier, a counted str
     assert.equal(guest.text(0x200, true, 5, true), 'ab', 'a wide length in whole units');
 });
 
+test('Win32 text decodes guest pieces without a joined window for either width', ()=>{
+    const bytes = new Uint8Array(0x2200);
+    const memory = accessorsOver(bytes);
+    memory.window = ()=>assert.fail('joined a string');
+    const guest = createGuest(memory);
+    const all = Uint8Array.from({ length: 256 }, (value, i)=>i);
+    bytes.set(all, 1);
+    assert.equal(guest.text(1, false, 256, true), decodeAnsi(all));
+    guest.writeWide(0xffd, 'A\ud800\u0100');
+    assert.equal(guest.wstr(0xffd), 'A\ud800\u0100');
+    assert.equal(guest.text(0xffd, true, 8, true), 'A\ud800\u0100\0');
+});
+
+test('ANSI writes use only the room before the terminator, even after a wide write', ()=>{
+    const memory = new Uint8Array(0x4000).fill(0xcc);
+    const guest = guestOver(memory);
+    guest.writeWide(0x100, 'abcdef');
+    const text = '€🙂' + 'x'.repeat(8192);
+    assert.equal(guest.writeAnsi(4, text, 4), 3);
+    assert.deepEqual([...memory.subarray(4, 9)], [0x80, 63, 63, 0, 0xcc]);
+    assert.equal(guest.writeAnsi(4, text), text.length);
+    assert.equal(memory[4 + text.length - 1], 120);
+    assert.equal(memory[4 + text.length], 0);
+    assert.equal(memory[5 + text.length], 0xcc);
+});
+
+test('long wide writes keep their last unit and respect the terminator flag', ()=>{
+    const memory = new Uint8Array(0x4000).fill(0xcc);
+    const guest = guestOver(memory);
+    const text = 'x'.repeat(4095) + '\ud800';
+    assert.equal(guest.setText(1, text, true, Infinity, false), text.length);
+    assert.equal(memory[8193], 0xcc);
+    assert.equal(guest.setText(1, text, true), text.length);
+    assert.equal(guest.wstr(1, 8194), text);
+    assert.equal(memory[8195], 0xcc);
+});
+
 test('bytes are one copy, or none into a buffer given; a copy moves as memmove', ()=>{
     const ram = new Uint8Array(0x100);
     ram.set([1, 2, 3, 4, 5, 6, 7, 8], 0x10);
@@ -247,12 +303,38 @@ test('bytes are one copy, or none into a buffer given; a copy moves as memmove',
     assert.throws(()=>guest.u32(0xfe), /./, 'memory that is not there is a fault');
 });
 
+test('whole rows use the destination across uneven bands and oversized rows', ()=>{
+    const ram = new Uint8Array(0x30000);
+    const guest = guestOver(ram);
+    for (const stride of [3000, 65540])
+    {
+        const rows = stride === 3000 ? 45 : 2;
+        let done = 0;
+        /** @type {ArrayBufferLike | undefined} */
+        let buffer;
+        writeRecords(guest, 0, rows * stride, (chunk, offset)=>{
+            assert.equal(chunk.buffer, ram.buffer);
+            buffer ??= chunk.buffer;
+            assert.equal(chunk.buffer, buffer);
+            assert.equal(offset, done);
+            assert.equal(chunk.length % stride, 0);
+            assert.ok(chunk.length <= Math.max(65536, stride));
+            chunk.fill(offset / stride + 1);
+            done += chunk.length;
+        }, stride);
+        assert.equal(done, rows * stride);
+        assert.equal(ram[done - 1], stride === 3000 ? 43 : 2);
+    }
+    assert.throws(()=>writeRecords(guest, 0, 5, ()=>{}, 2), RangeError);
+    assert.throws(()=>writeRecords(guest, 0, 5, ()=>{}, 0), RangeError);
+});
+
 test('bytes made to a length are written a chunk at a time, a fault before the rest is made', ()=>{
     const ram = new Uint8Array(0x30000);
     const guest = guestOver(ram);
     /** @type {number[]} */
     const offsets = [];
-    guest.setMade(0x10, 0x20004, (chunk, offset)=>{
+    writeRecords(guest, 0x10, 0x20004, (chunk, offset)=>{
         offsets.push(offset);
         for (let at = 0; at < chunk.length; at++)
         {
@@ -263,16 +345,16 @@ test('bytes made to a length are written a chunk at a time, a fault before the r
     assert.equal(ram[0x10 + 0x1fffe], 0x1fffe % 251);
     assert.equal(ram[0x10 + 0x20003], 0x20003 % 251);
     assert.equal(ram[0x10 + 0x20004], 0, 'nothing past the length');
-    guest.setMade(0x10, 0, ()=>assert.fail('nothing made for no length'));
+    writeRecords(guest, 0x10, 0, ()=>assert.fail('nothing made for no length'));
 
     offsets.length = 0;
-    const { grown, error } = externalGrowth(()=>guest.setMade(0x2fff0, 0xdeadbeef,
+    const { grown, error } = externalGrowth(()=>writeRecords(guest, 0x2fff0, 0xdeadbeef,
         (chunk, offset)=>{
             offsets.push(offset);
             chunk.fill(1);
         }));
     assert.equal(error?.code, 'GUEST_ACCESS', 'past the memory is a fault');
-    assert.deepEqual(offsets, [0], 'at the first chunk, the rest never made');
+    assert.deepEqual(offsets, [], 'the first invalid window faults before production');
     assert.ok(grown < IN_PLACE, `${grown} bytes grown`);
 });
 
@@ -325,4 +407,60 @@ test('a COM object\'s method is its vtable\'s entry at the slot, at either width
     wide.setPtr(0x10, 0x80);
     wide.setPtr(0x80 + 3 * 8, 0x1_2345_6789);
     assert.equal(wide.method(0x10, 3), 0x1_2345_6789, 'a slot of eight, the entry whole');
+});
+
+test('long text writes use one bounded block and check the whole destination first', ()=>{
+    const ram = new Uint8Array(0x10000).fill(0xcc);
+    const memory = accessorsOver(ram);
+    const send = memory.writeBytes;
+    const blocks = new Set();
+    memory.writeBytes = (address, bytes)=>{
+        assert.ok(bytes.length <= 8192);
+        blocks.add(bytes.buffer);
+        send(address, bytes);
+    };
+    const guest = createGuest(memory);
+    const text = 'x'.repeat(4095) + '😀' + 'y'.repeat(4094) + '€' + 'z'.repeat(2200);
+    guest.writeWide(1, text);
+    assert.equal(guest.wstr(1, 0xffff), text);
+    guest.writeAnsi(1, text);
+    assert.equal(guest.cstr(1, 0xffff), text.replace('😀', '??'));
+    assert.equal(blocks.size, 1);
+    const start = ram.length - 9500;
+    for (const wide of [false, true])
+    {
+        assert.throws(()=>guest.setText(start, text, wide));
+        assert.ok(ram.subarray(start).every(byte=>byte === 0xcc));
+    }
+});
+
+test('a codec borrows direct bytes and returns a split placement on every exit', async()=>{
+    const run = await trackedRun();
+    const source = Uint8Array.from({ length: 64 }, (_, i)=>i);
+    const guest = guestOver(source);
+    guest.run = run;
+    guest.view = ()=>assert.fail('joined a codec input on the host');
+    withGuestBytes(guest, 3, 32, input=>{
+        assert.equal(input.buffer, source.buffer);
+        assert.equal(run.count(), 0);
+    });
+    const fold = guest.foldBytes;
+    const memory = accessorsOver(source);
+    memory.foldBytes = (at, length, take, seed)=>fold(at, length, (state, offset, part)=>
+        take(take(state, 0, part.subarray(0, 3)), 3, part.subarray(3)), seed);
+    const split = createGuest({ ...memory, contiguous: ()=>null,
+        window: ()=>assert.fail('joined a codec input on the host') });
+    split.run = run;
+    assert.equal(withGuestBytes(split, 3, 32, input=>{
+        assert.equal(run.count(), 1);
+        assert.deepEqual(input, source.subarray(3, 35));
+        return input[31];
+    }), 34);
+    assert.equal(run.count(), 0);
+    assert.throws(()=>withGuestBytes(split, 3, 32, ()=>{ throw Error('codec'); }), /codec/);
+    assert.equal(run.count(), 0);
+    split.snapshot = ()=>assert.fail('read failed');
+    assert.throws(()=>withGuestBytes(split, 3, 32, ()=>0), /read failed/);
+    assert.equal(run.count(), 0);
+    run.close();
 });

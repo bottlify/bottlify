@@ -139,9 +139,12 @@ function setup(options = {}){
         records.set(nextPointer, record);
         return nextPointer;
     };
+    /** @type {number[]} */
+    const freed = [];
+    const guest = guestOver(bytes);
     const clients = createAudioClients({
-        guest: guestOver(bytes),
-        heap: { allocate: size=>(nextBlock += size + 16) - size - 16 },
+        guest,
+        heap: { allocate: size=>(nextBlock += size + 16) - size - 16, free: at=>freed.push(at) },
         vtables: { publish },
         now: ()=>time,
         output: options.output ? ()=>({
@@ -181,7 +184,7 @@ function setup(options = {}){
         return out;
     };
     const s = {
-        view, timers, whens, tracks, table,
+        view, timers, whens, tracks, table, freed, clients, guest,
         /** The same object's other interface. @param {number} pointer @param {string} id */
         as: (pointer, id)=>publish(records.get(pointer).object, `{${id}}`),
         /** @param {number} ms */
@@ -542,6 +545,26 @@ test('a service holds its client: the stream goes with the last of them', ()=>{
     assert.equal(s.tracks[0].closed, 1);
 });
 
+test('the grouping GUID is retained in the session run across clients', ()=>{
+    const s = setup({ output: true });
+    const first = s.service(s.initialized(format()), 'IAudioSessionControl');
+    const second = s.service(s.initialized(format()), 'IAudioSessionControl');
+    const guid = s.guid('11111111-2222-3333-4444-555555555555');
+    s.bytes.set(guid, GUID);
+    const snapshot = s.guest.snapshot;
+    let writes = 0;
+    s.guest.snapshot = (address, length, into)=>{
+        assert.equal(into?.buffer, s.guest.run?.memory.buffer);
+        writes++;
+        return snapshot(address, length, into);
+    };
+    assert.equal(s.call(first, 'SetGroupingParam', [GUID, 0]), S_OK);
+    assert.equal(writes, 1);
+    s.bytes.fill(0, GUID, GUID + 16);
+    assert.equal(s.call(second, 'GetGroupingParam', [GUID]), S_OK);
+    assert.deepEqual(s.bytes.subarray(GUID, GUID + 16), guid);
+});
+
 test('streams in one session share its state, its volume and its control', ()=>{
     const s = setup({ output: true });
     s.bytes.set(s.guid('11111111-2222-3333-4444-555555555555'), GUID);
@@ -567,4 +590,61 @@ test('streams in one session share its state, its volume and its control', ()=>{
     }
     assert.equal(text, '{0.0.0.00000000}.{speakers}|\\Device\\HarddiskVolume1\\game.exe'
         + '%b{11111111-2222-3333-4444-555555555555}');
+});
+
+test('render borrows the guest queue through wrap, partial silence and the last service', ()=>{
+    const s = setup({ output: true });
+    const client = s.initialized();
+    const render = s.service(client, 'IAudioRenderClient');
+    const [track] = s.tracks;
+    track.capacityFrames = 6000;
+    s.write(render, 24000);
+    const first = track.written[0];
+    assert.equal(first.buffer === s.bytes.buffer, true, 'the mixer read a guest view');
+    const at = first.byteOffset;
+    track.heard = 3000 * BLOCK;
+    assert.equal(s.call(render, 'GetBuffer', [3000, OUT]), S_OK);
+    assert.equal(s.view.getUint32(OUT, true), at);
+    s.bytes.fill(99, at, at + 3000 * BLOCK);
+    assert.equal(s.call(render, 'ReleaseBuffer', [2000, 2]), S_OK);
+    for (const frames of [9000, 15000, 21000])
+    {
+        track.heard = frames * BLOCK;
+        assert.equal(s.padding(client), 26000 - frames);
+    }
+    const last = track.written.at(-1);
+    assert.equal(last.byteLength, 2000 * BLOCK);
+    assert.equal(last.byteOffset, at);
+    assert.ok(last.every((/** @type {number} */ b)=>b === 0));
+    assert.ok(track.written.at(-2).every((/** @type {number} */ b)=>b === 0x11));
+    assert.equal(s.clients.diagnostics()[0].queuedBytes, 0);
+    assert.notEqual(s.call(client, 'Release'), 0);
+    assert.deepEqual(s.freed, []);
+    assert.equal(s.call(render, 'Release'), 0);
+    assert.deepEqual(s.freed, [at]);
+    assert.deepEqual(s.clients.diagnostics(), []);
+});
+
+test('render compacts only a split loan and can drain during GetBuffer', ()=>{
+    const s = setup({ output: true });
+    const client = s.initialized();
+    const render = s.service(client, 'IAudioRenderClient');
+    const [track] = s.tracks;
+    track.capacityFrames = 6000;
+    s.write(render, 14000);
+    const at = track.written[0].byteOffset;
+    s.bytes.fill(7, at + 10000 * BLOCK, at + 14000 * BLOCK);
+    track.heard = 4000 * BLOCK;
+    assert.equal(s.call(render, 'GetBuffer', [14000, OUT]), S_OK);
+    assert.equal(s.view.getUint32(OUT, true), at + 4000 * BLOCK);
+    track.heard = 10000 * BLOCK;
+    assert.equal(s.padding(client), 4000);
+    assert.ok(track.written.at(-1).every((/** @type {number} */ b)=>b === 7));
+    assert.equal(s.call(render, 'ReleaseBuffer', [14000, 0]), S_OK);
+    assert.equal(track.written.at(-1).byteOffset, at + 4000 * BLOCK);
+    assert.equal(s.clients.diagnostics()[0].queuedBytes, 12000 * BLOCK);
+    assert.equal(s.call(client, 'Reset'), S_OK);
+    assert.equal(s.clients.diagnostics()[0].queuedBytes, 0);
+    s.write(render, 1);
+    assert.equal(track.written.at(-1).byteOffset, at);
 });

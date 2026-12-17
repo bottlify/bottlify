@@ -240,7 +240,11 @@ export async function patchFiles(engine){
                 await errorMessage(engine, 1328, [target, String(code)]);
                 return ERROR_INSTALL_FAILURE;
             }
-            writeFile(host.files, target, result.bytes);
+            if (!writeFile(host.files, target, result.bytes))
+            {
+                await errorMessage(engine, 1304, [target]);
+                return ERROR_INSTALL_FAILURE;
+            }
         }
         return ERROR_SUCCESS;
     });

@@ -322,18 +322,37 @@ test('the native debug object: made, set, connected to, attached through and clo
 });
 
 test('a debugger\'s SetThreadContext replaces only the groups the record names', ()=>{
-    const into = new Uint8Array(0x2cc).fill(0x11);
-    const given = new Uint8Array(0x2cc).fill(0x22);
-    new DataView(given.buffer).setUint32(0, 0x10001, true); // CONTEXT_CONTROL
-    mergeContextGroups(into, given);
+    const memory = new Uint8Array(0x2000).fill(0x22);
+    const guest = guestOver(memory);
+    const into = memory.subarray(0x100, 0x3cc).fill(0x11);
+    guest.view = guest.snapshot = ()=>assert.fail('copied the entire context');
+    guest.set32(0xff0, 0x10001); // CONTEXT_CONTROL
+    mergeContextGroups(guest, 0x100, 0xff0);
     assert.equal(into[0xb8], 0x22, 'Eip');
     assert.equal(into[0xc4], 0x22, 'Esp');
     assert.equal(into[0xb0], 0x11, 'Eax kept');
     assert.equal(into[0x04], 0x11, 'Dr0 kept');
     assert.equal(into[0], 0x11, 'the flags word is not a group');
-    new DataView(given.buffer).setUint32(0, 0x10017, true); // INTEGER|CONTROL|SEGMENTS|DEBUG
-    mergeContextGroups(into, given);
+    guest.set32(0xff0, 0x10017); // INTEGER|CONTROL|SEGMENTS|DEBUG
+    mergeContextGroups(guest, 0x100, 0xff0);
     assert.deepEqual([into[0xb0], into[0x04], into[0x8c], into[0x1c]], [0x22, 0x22, 0x22, 0x11]);
+});
+
+test('moving an overlapping context preserves the next group in either direction', ()=>{
+    const memory = new Uint8Array(0x2000);
+    const guest = guestOver(memory);
+    for (const delta of [16, -16])
+    {
+        const at = 0xf80;
+        guest.set32(at, 0x1003f);
+        for (let offset = 4; offset < 0x2cc; offset++)
+        {
+            memory[at + offset] = offset;
+        }
+        const original = memory.slice(at + 4, at + 0x2cc);
+        mergeContextGroups(guest, at + delta, at);
+        assert.deepEqual(memory.subarray(at + delta + 4, at + delta + 0x2cc), original);
+    }
 });
 
 test('a process attached to tells what it already is: itself, ntdll, its threads, its libraries',

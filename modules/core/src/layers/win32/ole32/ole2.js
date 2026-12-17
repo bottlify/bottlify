@@ -23,7 +23,7 @@
 
 import { GUID_NULL, GUID_SIZE, formatGuid, parseGuid } from '../../../system/guid.js';
 import { HKEY_CLASSES_ROOT, REG_SZ } from '../advapi32/registry.js';
-import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { ansiUnit, decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { createRefusals } from '../common/refusal.js';
 import { publishEnumerator } from './enumerator.js';
 import {
@@ -251,15 +251,27 @@ export function encodeCompObj(record){
  * @returns {CompObj | null}
  */
 export function decodeCompObj(bytes){
-    if (bytes.length < COMPOBJ_HEADER)
+    const fields = compObjFields(bytes);
+    return fields && { clsid: bytes.slice(12, 12 + GUID_SIZE), ...fields };
+}
+
+/**
+ * The storage provides the class separately. Only the format and names
+ * need to survive disposal of the stream read by the OLE methods.
+ * @param {Uint8Array | import('../common/guest-stream.js').GuestStream} bytes
+ * @returns {Omit<CompObj, 'clsid'> | null}
+ */
+function compObjFields(bytes){
+    const view = bytes instanceof Uint8Array
+        ? new DataView(bytes.buffer, bytes.byteOffset, bytes.length) : bytes.fields();
+    if (view.byteLength < COMPOBJ_HEADER)
     {
         return null;
     }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let at = COMPOBJ_HEADER;
     let broken = false;
     const nextDword = ()=>{
-        if (at + 4 > bytes.length)
+        if (at + 4 > view.byteLength)
         {
             broken = true;
             return 0;
@@ -274,22 +286,17 @@ export function decodeCompObj(bytes){
         {
             return null;
         }
-        if (at + length * unit > bytes.length)
+        if (at + length * unit > view.byteLength)
         {
             broken = true;
             return null;
         }
         let text = '';
-        if (unit === 1)
+        for (let index = 0; index < length; index++)
         {
-            text = decodeAnsi(bytes.subarray(at, at + length));
-        }
-        else
-        {
-            for (let index = 0; index < length; index++)
-            {
-                text += String.fromCharCode(view.getUint16(at + index * 2, true));
-            }
+            const code = unit === 1 ? ansiUnit(view.getUint8(at + index))
+                : view.getUint16(at + index * 2, true);
+            text += String.fromCharCode(code);
         }
         at += length * unit;
         return text.replace(/\0+$/, '');
@@ -310,7 +317,6 @@ export function decodeCompObj(bytes){
         return name === null ? null : { name };
     };
     const record = {
-        clsid: bytes.slice(12, 12 + GUID_SIZE),
         userType: nextText(1),
         format: format(1),
         progId: nextText(1),
@@ -326,7 +332,7 @@ export function decodeCompObj(bytes){
         const progId = nextText(2);
         if (!broken)
         {
-            return { clsid: record.clsid, userType, format: wideFormat, progId };
+            return { userType, format: wideFormat, progId };
         }
     }
     return record;
@@ -471,7 +477,7 @@ export function createOle2Functions(env){
      * \1CompObj read through the storage.
      *
      * @param {number} storage @param {unknown} thread
-     * @returns {Promise<{ hr: number, record: CompObj | null }>}
+     * @returns {Promise<{ hr: number, record: Omit<CompObj, 'clsid'> | null }>}
      */
     const readCompObj = async(storage, thread)=>{
         const opened = await util.openStream(storage, COMP_OBJ_STREAM,
@@ -480,63 +486,94 @@ export function createOle2Functions(env){
         {
             return { hr: opened.hr, record: null };
         }
-        const read = await util.readStream(opened.stream, thread);
-        await release(opened.stream, thread);
-        if (read.hr < 0)
+        try
         {
-            return { hr: read.hr, record: null };
+            const read = await util.readStream(opened.stream, thread);
+            try
+            {
+                if (read.hr < 0)
+                {
+                    return { hr: read.hr, record: null };
+                }
+                const record = compObjFields(read.file);
+                return { hr: record ? S_OK : STG_E_READFAULT, record };
+            }
+            finally
+            {
+                read.file.dispose();
+            }
         }
-        const record = decodeCompObj(read.bytes);
-        return { hr: record ? S_OK : STG_E_READFAULT, record };
+        finally
+        {
+            await release(opened.stream, thread);
+        }
     };
 
     /**
-     * The \1Ole stream's flags word; the stream made with only the header
-     * when it is not there, as SetConvertStg makes it.
+     * Only the version and flags matter, even when \1Ole has a large moniker.
+     * Keep the word in the same guest block from Read through Seek and Write.
      *
-     * @param {number} storage @param {boolean} convert @param {unknown} thread
+     * @param {number} storage @param {unknown} thread @param {boolean} [convert]
      */
-    const setConvert = async(storage, convert, thread)=>{
-        const opened = await util.openStream(storage, OLE_STREAM,
-            STGM_SHARE_EXCLUSIVE | STGM_READWRITE, false, thread);
-        if (opened.hr === STG_E_FILENOTFOUND)
+    const convertFlag = async(storage, thread, convert)=>{
+        const mode = STGM_SHARE_EXCLUSIVE | (convert === undefined ? STGM_READ : STGM_READWRITE);
+        let opened = await util.openStream(storage, OLE_STREAM, mode, false, thread);
+        const create = opened.hr === STG_E_FILENOTFOUND && convert !== undefined;
+        if (create)
         {
-            const made = await util.openStream(storage, OLE_STREAM,
-                STGM_CREATE | STGM_SHARE_EXCLUSIVE | STGM_READWRITE, true, thread);
-            if (made.hr < 0)
-            {
-                return made.hr;
-            }
-            const header = new Uint8Array(OLE_STREAM_HEADER);
-            new DataView(header.buffer).setUint32(0, OLE_STREAM_VERSION, true);
-            new DataView(header.buffer).setUint32(4, convert ? OLESTREAM_CONVERT : 0, true);
-            const hr = await util.writeStream(made.stream, header, thread);
-            await release(made.stream, thread);
-            return hr < 0 ? hr : S_OK;
+            opened = await util.openStream(storage, OLE_STREAM, STGM_CREATE | mode, true, thread);
         }
-        if (opened.hr < 0)
+        const { hr, stream } = opened;
+        if (hr < 0)
         {
-            return opened.hr;
+            return hr;
         }
-        const read = await util.readStream(opened.stream, thread);
-        let hr = read.hr;
-        if (hr >= 0)
+        try
         {
-            const flags = read.bytes.length >= 8
-                ? new DataView(read.bytes.buffer).getUint32(4, true) : 0;
-            const wanted = convert ? (flags | OLESTREAM_CONVERT) >>> 0
-                : (flags & ~OLESTREAM_CONVERT) >>> 0;
-            if (wanted !== flags || read.bytes.length < 8)
-            {
-                await env.callMethod(opened.stream, SLOT.STREAM_SEEK,
-                    [...pointerWidth(env.pointerSize ?? 4).quadword(4), 0, 0], thread);
-                const word = new Uint8Array(4);
-                new DataView(word.buffer).setUint32(0, wanted, true);
-                hr = await util.writeStream(opened.stream, word, thread);
-            }
+            return await withScratch(create ? OLE_STREAM_HEADER : 12, async block=>{
+                if (create)
+                {
+                    guest.set32(block, OLE_STREAM_VERSION);
+                    guest.set32(block + 4, convert ? OLESTREAM_CONVERT : 0);
+                    const write = (await env.callMethod(stream, SLOT.STREAM_WRITE,
+                        [block, OLE_STREAM_HEADER, 0], thread)) | 0;
+                    return write < 0 ? write : S_OK;
+                }
+                const read = (await env.callMethod(stream, SLOT.STREAM_READ,
+                    [block, 8, block + 8], thread)) | 0;
+                if (read < 0)
+                {
+                    return read;
+                }
+                const complete = guest.u32(block + 8) >= 8;
+                const flags = complete ? guest.u32(block + 4) : 0;
+                if (convert === undefined)
+                {
+                    return !complete ? STG_E_READFAULT
+                        : (flags & OLESTREAM_CONVERT) !== 0 ? S_OK : S_FALSE;
+                }
+                const wanted = convert ? (flags | OLESTREAM_CONVERT) >>> 0
+                    : (flags & ~OLESTREAM_CONVERT) >>> 0;
+                if (complete && wanted === flags)
+                {
+                    return S_OK;
+                }
+                const seek = (await env.callMethod(stream, SLOT.STREAM_SEEK,
+                    [...pointerWidth(env.pointerSize ?? 4).quadword(4), 0, 0], thread)) | 0;
+                if (seek < 0)
+                {
+                    return seek;
+                }
+                guest.set32(block + 4, wanted);
+                const write = (await env.callMethod(stream, SLOT.STREAM_WRITE,
+                    [block + 4, 4, 0], thread)) | 0;
+                return write < 0 ? write : S_OK;
+            }) ?? E_OUTOFMEMORY;
         }
-        await release(opened.stream, thread);
-        return hr < 0 ? hr : S_OK;
+        finally
+        {
+            await release(stream, thread);
+        }
     };
 
     /**
@@ -619,11 +656,18 @@ export function createOle2Functions(env){
      */
     const handOut = async(unknown, riid, out, hr, thread)=>{
         let answer = hr;
-        if (hr >= 0)
+        try
         {
-            answer = (await env.callMethod(unknown, SLOT.QUERY_INTERFACE, [riid, out], thread)) | 0;
+            if (hr >= 0)
+            {
+                answer = (await env.callMethod(unknown, SLOT.QUERY_INTERFACE,
+                    [riid, out], thread)) | 0;
+            }
         }
-        await release(unknown, thread);
+        finally
+        {
+            await release(unknown, thread);
+        }
         if (answer < 0)
         {
             guest.setPtr(out, 0);
@@ -659,63 +703,56 @@ export function createOle2Functions(env){
         [CF.METAFILEPICT, CLSID_PICTURE_METAFILE], [CF.ENHMETAFILE, CLSID_PICTURE_ENHMETAFILE]]);
 
     /**
-     * A static picture's CONTENTS: a DIB behind a file header, a metafile
-     * behind its placeable header, an enhanced metafile behind the size of
-     * its header and a copy of it (ole2.c get_stgdef).
-     *
-     * @param {number} cf @param {Uint8Array} bytes @param {{ x: number, y: number }} extent
+     * Write the static picture's header in the scratch space that held
+     * its class and pointer. The cache keeps the actual picture live.
+     * @param {number} stream @param {number} cf @param {number} head
+     * @param {import('../common/guest-stream.js').GuestStream} file
+     * @param {{x:number,y:number}} extent @param {unknown} thread
      */
-    const contentsOf = (cf, bytes, extent)=>{
+    const writePicture = async(stream, cf, head, file, extent, thread)=>{
+        const at = file.start;
+        const size = file.used;
+        let length = 22;
+        guest.fill(head, 0, length);
         if (cf === CF.DIB || cf === CF.BITMAP)
         {
-            const view = new DataView(bytes.buffer, bytes.byteOffset);
-            const headerSize = bytes.length >= 40 ? view.getUint32(0, true) : 40;
-            const bits = bytes.length >= 40 ? view.getUint16(14, true) : 0;
-            const used = bytes.length >= 40 ? view.getUint32(32, true) : 0;
+            const headerSize = size >= 40 ? guest.u32(at) : 40;
+            const bits = size >= 40 ? guest.u16(at + 14) : 0;
+            const used = size >= 40 ? guest.u32(at + 32) : 0;
             const colours = used || (bits <= 8 && bits > 0 ? 1 << bits : 0);
-            const header = new Uint8Array(14);
-            const head = new DataView(header.buffer);
-            head.setUint16(0, 0x4d42, true);
-            head.setUint32(2, 14 + bytes.length, true);
-            head.setUint32(10, 14 + headerSize + colours * 4, true);
-            return concatBytes(header, bytes);
+            length = 14;
+            guest.set16(head, 0x4d42);
+            guest.set32(head + 2, length + size);
+            guest.set32(head + 10, length + headerSize + colours * 4);
         }
-        if (cf === CF.ENHMETAFILE)
+        else if (cf === CF.ENHMETAFILE)
         {
-            const headerSize = bytes.length >= 8 ? new DataView(bytes.buffer, bytes.byteOffset)
-                .getUint32(4, true) : 0;
-            const size = new Uint8Array(4);
-            new DataView(size.buffer).setUint32(0, headerSize, true);
-            return concatBytes(size, bytes.slice(0, headerSize), bytes);
+            const headerSize = size >= 8 ? guest.u32(at + 4) : 0;
+            guest.set32(head, headerSize);
+            const first = await util.writeAt(stream, head, 4, thread);
+            if (first < 0)
+            {
+                return first;
+            }
+            // CONTENTS repeats the header before the complete metafile.
+            head = at;
+            length = Math.min(headerSize, size);
         }
-        // The placeable header: its key, no handle, the picture's box in
-        // 576ths of an inch from its HIMETRIC extent, the units, and the
-        // checksum of the words before it.
-        const placeable = new Uint8Array(22);
-        const view = new DataView(placeable.buffer);
-        view.setUint32(0, 0x9ac6cdd7, true);
-        view.setInt16(10, Math.round(extent.x * 576 / 2540), true);
-        view.setInt16(12, Math.round(extent.y * 576 / 2540), true);
-        view.setUint16(14, 576, true);
-        let sum = 0;
-        for (let at = 0; at < 20; at += 2)
+        else
         {
-            sum ^= view.getUint16(at, true);
+            guest.set32(head, 0x9ac6cdd7);
+            guest.set16(head + 10, Math.round(extent.x * 576 / 2540));
+            guest.set16(head + 12, Math.round(extent.y * 576 / 2540));
+            guest.set16(head + 14, 576);
+            let sum = 0;
+            for (let offset = 0; offset < 20; offset += 2)
+            {
+                sum ^= guest.u16(head + offset);
+            }
+            guest.set16(head + 20, sum);
         }
-        view.setUint16(20, sum, true);
-        return concatBytes(placeable, bytes);
-    };
-
-    /** @param {...Uint8Array} parts */
-    const concatBytes = (...parts)=>{
-        const whole = new Uint8Array(parts.reduce((sum, part)=>sum + part.length, 0));
-        let at = 0;
-        for (const part of parts)
-        {
-            whole.set(part, at);
-            at += part.length;
-        }
-        return whole;
+        const hr = length ? await util.writeAt(stream, head, length, thread) : S_OK;
+        return hr < 0 || !size ? hr : util.writeAt(stream, at, size, thread);
     };
 
     /**
@@ -739,63 +776,118 @@ export function createOle2Functions(env){
             {
                 return got < 0 ? got : DV_E_FORMATETC;
             }
-            const classAt = block + M.SIZE + 8;
-            guest.setGuid(classAt, clsid);
-            await env.callMethod(storage, SLOT.STORAGE_SET_CLASS, [classAt], thread);
-            const slot = block + M.SIZE;
-            let hr = await handlers.create(clsid, 0, 0, 0, IID_IUNKNOWN, slot, thread);
-            const unknown = hr < 0 ? 0 : guest.ptr(slot);
-            if (unknown !== 0)
+            let transferred = false;
+            let unknown = 0;
+            try
             {
-                const persist = await env.queryPointer(unknown, IID_IPERSISTSTORAGE, thread);
-                hr = persist === 0 ? E_NOINTERFACE
-                    : (await env.callMethod(persist, PERSIST.INIT_NEW, [storage], thread)) | 0;
-                if (persist !== 0)
+                const classAt = block + M.SIZE + 8;
+                guest.setGuid(classAt, clsid);
+                await env.callMethod(storage, SLOT.STORAGE_SET_CLASS, [classAt], thread);
+                const slot = block + M.SIZE;
+                /** @type {{ picture?: import('./datacache.js').CacheEntry }} */
+                const created = {};
+                let hr = await handlers.create(clsid, 0, 0, 0, IID_IUNKNOWN, slot, thread, created);
+                unknown = hr < 0 ? 0 : guest.ptr(slot);
+                if (unknown !== 0)
                 {
-                    await release(persist, thread);
+                    const persist = await env.queryPointer(unknown, IID_IPERSISTSTORAGE, thread);
+                    if (!persist)
+                    {
+                        return E_NOINTERFACE;
+                    }
+                    try
+                    {
+                        hr = (await env.callMethod(persist, PERSIST.INIT_NEW,
+                            [storage], thread)) | 0;
+                    }
+                    finally
+                    {
+                        await release(persist, thread);
+                    }
+                }
+                if (hr >= 0)
+                {
+                    hr = (await table.WriteFmtUserTypeStg.handler([storage, cf, 0])) | 0;
+                }
+                if (hr >= 0)
+                {
+                    const cache = await env.queryPointer(unknown, IID_IOLECACHE, thread);
+                    hr = E_NOINTERFACE;
+                    if (cache !== 0)
+                    {
+                        try
+                        {
+                            hr = (await env.callMethod(cache, OLECACHE_SET_DATA,
+                                [formatEtc, medium, 1], thread)) | 0;
+                            transferred = hr === S_OK;
+                        }
+                        finally
+                        {
+                            await release(cache, thread);
+                        }
+                    }
+                    if (transferred)
+                    {
+                        hr = await writeContents(cf, created.picture, slot, storage, thread);
+                    }
+                }
+                const made = unknown;
+                unknown = 0;
+                return made ? await handOut(made, riid, out, hr, thread) : hr;
+            }
+            finally
+            {
+                try
+                {
+                    if (!transferred)
+                    {
+                        await env.releaseMedium(medium);
+                    }
+                }
+                finally
+                {
+                    if (unknown)
+                    {
+                        await release(unknown, thread);
+                    }
                 }
             }
-            if (hr >= 0)
-            {
-                hr = (await table.WriteFmtUserTypeStg.handler([storage, cf, 0])) | 0;
-            }
-            if (hr >= 0)
-            {
-                const cache = await env.queryPointer(unknown, IID_IOLECACHE, thread);
-                if (cache !== 0)
-                {
-                    await env.callMethod(cache, OLECACHE_SET_DATA, [formatEtc, medium, 0], thread);
-                    await release(cache, thread);
-                }
-                hr = await writeContents(cf, medium, storage, thread);
-            }
-            await env.releaseMedium(medium);
-            return unknown === 0 ? hr : handOut(unknown, riid, out, hr, thread);
         }) ?? E_OUTOFMEMORY;
     };
 
     /**
-     * The CONTENTS stream of a static object, from the picture it was made of.
-     *
-     * @param {number} cf @param {number} medium @param {number} storage @param {unknown} thread
+     * @param {number} cf @param {import('./datacache.js').CacheEntry | undefined} picture
+     * @param {number} head @param {number} storage @param {unknown} thread
      */
-    const writeContents = async(cf, medium, storage, thread)=>{
-        const caches = env.dataCaches;
-        const picture = caches ? await caches.pictureIn(cf, medium, thread) : null;
-        if (!picture)
+    const writeContents = async(cf, picture, head, storage, thread)=>{
+        if (!picture?.file)
         {
             return E_OUTOFMEMORY;
         }
-        const opened = await util.openStream(storage, 'CONTENTS',
-            STGM_CREATE | STGM_SHARE_EXCLUSIVE | STGM_READWRITE, true, thread);
-        if (opened.hr < 0)
+        const { file, extent } = picture;
+        file.refs++;
+        try
         {
-            return opened.hr;
+            const opened = await util.openStream(storage, 'CONTENTS',
+                STGM_CREATE | STGM_SHARE_EXCLUSIVE | STGM_READWRITE, true, thread);
+            if (opened.hr < 0)
+            {
+                return opened.hr;
+            }
+            try
+            {
+                const hr = await writePicture(opened.stream, cf, head, file, extent, thread);
+                return hr < 0 ? hr : S_OK;
+            }
+            finally
+            {
+                await release(opened.stream, thread);
+            }
         }
-        const hr = await util.writeStream(opened.stream, contentsOf(cf, picture.data,
-            picture.extent), thread);
-        await release(opened.stream, thread);
-        return hr < 0 ? hr : S_OK;
+        finally
+        {
+            file.dispose();
+        }
     };
 
     /**
@@ -1008,7 +1100,7 @@ export function createOle2Functions(env){
                     }
                     return { hr: going, effect: DROPEFFECT_NONE };
                 }
-                guest.setBytes(point, new Uint8Array(8));
+                guest.fill(point, 0, 8);
                 await user32('GetCursorPos', [point]);
                 const x = guest.u32(point) | 0;
                 const y = guest.u32(point + 4) | 0;
@@ -1565,7 +1657,7 @@ export function createOle2Functions(env){
                 {
                     return written;
                 }
-                const converted = await setConvert(wholeAddress(storage), true, thread);
+                const converted = await convertFlag(wholeAddress(storage), thread, true);
                 if (converted < 0)
                 {
                     return converted;
@@ -1655,7 +1747,7 @@ export function createOle2Functions(env){
             sig: 'HRESULT SetConvertStg(LPSTORAGE pStg, BOOL fConvert)',
             /** @param {number[]} args */
             handler: ([storage, convert])=>(wholeAddress(storage) === 0 ? E_INVALIDARG
-                : setConvert(wholeAddress(storage), convert !== 0, env.callerThread())),
+                : convertFlag(wholeAddress(storage), env.callerThread(), convert !== 0)),
         },
 
         /**
@@ -1670,21 +1762,7 @@ export function createOle2Functions(env){
                 {
                     return E_INVALIDARG;
                 }
-                const thread = env.callerThread();
-                const opened = await util.openStream(wholeAddress(storage), OLE_STREAM,
-                    STGM_SHARE_EXCLUSIVE | STGM_READ, false, thread);
-                if (opened.hr < 0)
-                {
-                    return opened.hr;
-                }
-                const read = await util.readStream(opened.stream, thread);
-                await release(opened.stream, thread);
-                if (read.hr < 0 || read.bytes.length < 8)
-                {
-                    return read.hr < 0 ? read.hr : STG_E_READFAULT;
-                }
-                const flags = new DataView(read.bytes.buffer).getUint32(4, true);
-                return (flags & OLESTREAM_CONVERT) !== 0 ? S_OK : S_FALSE;
+                return convertFlag(wholeAddress(storage), env.callerThread());
             },
         },
 
@@ -1750,13 +1828,28 @@ export function createOle2Functions(env){
                 {
                     return 0;
                 }
-                const bytes = new Uint8Array(4 + MENU_WIDTHS_SIZE);
-                new DataView(bytes.buffer).setUint32(0, menu >>> 0, true);
-                if (wholeAddress(widths) !== 0)
+                const block = wholeAddress(env.heap.allocate(4 + MENU_WIDTHS_SIZE));
+                if (!block)
                 {
-                    bytes.set(guest.view(widths, MENU_WIDTHS_SIZE), 4);
+                    return 0;
                 }
-                return util.lend(bytes);
+                try
+                {
+                    if (wholeAddress(widths))
+                    {
+                        guest.copy(block + 4, wholeAddress(widths), MENU_WIDTHS_SIZE);
+                    }
+                    else
+                    {
+                        guest.fill(block + 4, 0, MENU_WIDTHS_SIZE);
+                    }
+                    guest.set32(block, menu);
+                    return block;
+                }
+                catch (e){
+                    env.heap.free(block);
+                    throw e;
+                }
             },
         },
 
@@ -1764,9 +1857,10 @@ export function createOle2Functions(env){
             sig: 'HRESULT OleDestroyMenuDescriptor(HOLEMENU holemenu)',
             /** @param {number[]} args */
             handler: ([descriptor])=>{
-                if ((descriptor >>> 0) !== 0 && env.heap.block(descriptor >>> 0))
+                const block = wholeAddress(descriptor);
+                if (block && env.heap.block(block))
                 {
-                    env.heap.free(descriptor >>> 0);
+                    env.heap.free(block);
                 }
                 return S_OK;
             },
@@ -1892,9 +1986,8 @@ export function createOle2Functions(env){
 
         /**
          * The arguments and the format checked as ole2.c
-         * test_OleCreateStaticFromData checks them; the static picture
-         * objects themselves (a DIB, a metafile) are OLE's data cache, which
-         * this layer does not have.
+         * test_OleCreateStaticFromData checks them. The data cache owns
+         * the static picture once SetData accepts its medium.
          */
         OleCreateStaticFromData: {
             sig: 'HRESULT OleCreateStaticFromData(LPDATAOBJECT pSrcDataObj, REFIID iid, '

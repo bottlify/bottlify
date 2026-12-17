@@ -59,7 +59,8 @@ const NAMES = {
 
 /** Texel bytes of the uncompressed formats a test makes, for the pitch. */
 const BYTES = new Map([[20, 3], [21, 4], [22, 4], [23, 2], [24, 2], [25, 2], [26, 2], [28, 1],
-    [32, 4], [50, 1], [51, 2], [113, 8], [114, 4], [116, 16]]);
+    [32, 4], [41, 1], [50, 1], [51, 2], [111, 2], [112, 4], [113, 8], [114, 4], [115, 8],
+    [116, 16]]);
 
 /**
  * @param {{ caps?: Partial<Record<'textureCaps' | 'maxWidth' | 'maxHeight' | 'maxVolume'
@@ -382,7 +383,8 @@ export function deviceRig(options = {}){
                         return 0x8876086c;
                     }
                     level.locked = true;
-                    putAll(args[2], [level.rowPitch, level.slicePitch, level.data]);
+                    putAll(args[2], [level.rowPitch, level.slicePitch]);
+                    putPointer(args[2] + 8, level.data);
                     return 0;
                 case 20:
                     level.locked = false;

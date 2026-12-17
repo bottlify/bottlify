@@ -107,22 +107,39 @@ test('qsort_s sorts a hundred values and refuses what it cannot sort', async()=>
     assert.deepEqual(errno, [22, 22]);
 });
 
-test('qsort_s makes no buffer a swap: each element is read into the two it holds', async()=>{
+test('qsort_s swaps words and odd-width records without a snapshot', async()=>{
     const { memory, table, put, read } = build();
-    const { snapshot } = memory.guest;
-    let made = 0;
-    let reads = 0;
-    memory.guest.snapshot = (address, length, into)=>{
-        reads++;
-        made += into ? 0 : 1;
-        return snapshot(address, length, into);
-    };
+    memory.guest.snapshot = ()=>assert.fail('record snapshot');
     const values = Array.from({ length: 100 }, (_, i)=>(i * 7919) % 1000);
     put(values);
     await table.qsort_s.handler([BASE, 100, 4, COMPARE, 0]);
     assert.deepEqual(read(100), values.slice().sort((a, b)=>a - b));
-    assert.ok(reads > 0);
-    assert.equal(made, 0);
+    const width = 8193;
+    memory.setU32(BASE, 2);
+    memory.setU32(BASE + width, 1);
+    memory.bytes[BASE + width - 1] = 77;
+    memory.bytes[BASE + width * 2 - 1] = 22;
+    await table.qsort_s.handler([BASE, 2, width, COMPARE, 0]);
+    assert.equal(memory.u32(BASE), 1);
+    assert.equal(memory.u32(BASE + width), 2);
+    assert.equal(memory.bytes[BASE + width - 1], 22);
+    assert.equal(memory.bytes[BASE + width * 2 - 1], 77);
+    put([2, 1]);
+    await table.qsort_s.handler([BASE, 2, 4, COMPARE, 0]);
+    assert.equal(memory.u32(BASE), 1);
+});
+
+test('qsort_s checks both output ranges before swapping', async()=>{
+    const { memory, table, put, read } = build();
+    put([2, 1]);
+    memory.guest.assertRange = (address, length, mode)=>{
+        if (address === BASE + 4 && length === 4 && mode === 'write')
+        {
+            throw new RangeError('second record');
+        }
+    };
+    await assert.rejects(table.qsort_s.handler([BASE, 2, 4, COMPARE, 0]), /second record/);
+    assert.deepEqual(read(2), [2, 1]);
 });
 
 test('_lfind_s finds the first element its comparator calls equal, or null', async()=>{

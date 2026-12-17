@@ -28,6 +28,8 @@ const multiply = (a, b)=>{
     return product;
 };
 
+const FORWARD = [2, 3, 1, 1];
+const INVERSE = [14, 11, 13, 9];
 const SBOX = new Uint8Array(256);
 const INVERSE_SBOX = new Uint8Array(256);
 for (let x = 0; x < 256; x++)
@@ -50,88 +52,127 @@ for (let x = 0; x < 256; x++)
     INVERSE_SBOX[SBOX[x]] = x;
 }
 
+/** @param {number} length  The AES key in bytes. */
+export function aesScheduleBytes(length){
+    if (length !== 16 && length !== 24 && length !== 32)
+    {
+        throw new RangeError(`an AES key is 16, 24 or 32 bytes, not ${length}`);
+    }
+    return (length / 4 + 7) * 16;
+}
+
 /**
- * The round keys of a 16-, 24- or 32-byte key (5.2), as 4 * (rounds + 1) bytes per row.
- *
- * @param {Uint8Array} key
- * @returns {Uint8Array}
+ * Expand in place. The first words of the schedule are the original key.
+ * @param {Uint8Array} w @param {number} words  The input length in words.
  */
-function expandKey(key){
-    const words = key.length / 4;
-    const rounds = words + 6;
-    const total = 4 * (rounds + 1);
-    const w = new Uint8Array(total * 4);
-    w.set(key);
+function expandKey(w, words){
+    const total = w.length / 4;
     let rcon = 1;
     for (let i = words; i < total; i++)
     {
-        let t = w.slice((i - 1) * 4, i * 4);
-        if (i % words === 0)
-        {
-            t = Uint8Array.of(SBOX[t[1]] ^ rcon, SBOX[t[2]], SBOX[t[3]], SBOX[t[0]]);
-            rcon = xtime(rcon);
-        }
-        else if (words > 6 && i % words === 4)
-        {
-            t = t.map(byte=>SBOX[byte]);
-        }
+        const rotate = i % words === 0;
+        const substitute = rotate || (words > 6 && i % words === 4);
+        const previous = (i - 1) * 4;
         for (let j = 0; j < 4; j++)
         {
-            w[i * 4 + j] = w[(i - words) * 4 + j] ^ t[j];
+            const byte = w[previous + (rotate ? (j + 1) & 3 : j)];
+            const value = substitute ? SBOX[byte] : byte;
+            w[i * 4 + j] = w[(i - words) * 4 + j] ^ value ^ (rotate && j === 0 ? rcon : 0);
+        }
+        if (rotate)
+        {
+            rcon = xtime(rcon);
         }
     }
-    return w;
 }
 
 /**
  * A cipher of one key: each call takes and gives one 16-byte block.
  *
  * @param {Uint8Array} key  16, 24 or 32 bytes
- * @returns {{ encrypt: (block: Uint8Array) => Uint8Array,
- *     decrypt: (block: Uint8Array) => Uint8Array }}
+ * @param {Uint8Array} [storage]  Owned until the last use of the cipher.
+ * @returns {{ encrypt: (block: Uint8Array, into?: Uint8Array) => Uint8Array,
+ *     decrypt: (block: Uint8Array, into?: Uint8Array) => Uint8Array }}
  */
-export function createAes(key){
-    if (key.length !== 16 && key.length !== 24 && key.length !== 32)
+export function createAes(key, storage){
+    const size = aesScheduleBytes(key.length);
+    const w = storage ?? new Uint8Array(size);
+    if (w.length !== size)
     {
-        throw new RangeError(`an AES key is 16, 24 or 32 bytes, not ${key.length}`);
+        throw new RangeError('Wrong AES schedule length');
     }
-    const w = expandKey(key);
+    if (key.buffer !== w.buffer || key.byteOffset !== w.byteOffset)
+    {
+        w.set(key);
+    }
+    expandKey(w, key.length / 4);
     const rounds = key.length / 4 + 6;
-    /** @param {Uint8Array} s @param {number} round */
-    const addRoundKey = (s, round)=>{
-        for (let i = 0; i < 16; i++)
+    /** @param {Uint8Array} s @param {number} round @param {Uint8Array} [block] */
+    const addRoundKey = (s, round, block = s)=>{
+        const offset = round * 16;
+        if (block === s)
         {
-            s[i] ^= w[round * 16 + i];
+            for (let i = 0; i < 16; i++)
+            {
+                s[i] ^= w[offset + i];
+            }
+            return;
+        }
+        // Fuse the first round with reading the input. Walk backwards
+        // when the output begins inside it, including shared buffers.
+        const count = Math.min(16, block.length);
+        if (count > s.length)
+        {
+            throw new RangeError('AES output is too short');
+        }
+        const backward = s.byteOffset > block.byteOffset
+            && s.byteOffset < block.byteOffset + count;
+        for (let step = 0; step < 16; step++)
+        {
+            const i = backward ? 15 - step : step;
+            s[i] = (i < count ? block[i] : s[i]) ^ w[offset + i];
         }
     };
     // The state is column-major, as the input is laid into it (3.4): byte r + 4c.
     /** @param {Uint8Array} s @param {1 | -1} direction */
     const shiftRows = (s, direction)=>{
-        const copy = s.slice();
+        // Read a row before rotating it, without a second state array.
         for (let r = 1; r < 4; r++)
         {
-            for (let c = 0; c < 4; c++)
-            {
-                s[r + 4 * c] = copy[r + 4 * ((c + direction * r + 4) % 4)];
-            }
+            const step = direction * r;
+            const a = s[r + 4 * (step & 3)];
+            const b = s[r + 4 * ((step + 1) & 3)];
+            const c = s[r + 4 * ((step + 2) & 3)];
+            const d = s[r + 4 * ((step + 3) & 3)];
+            s[r] = a;
+            s[r + 4] = b;
+            s[r + 8] = c;
+            s[r + 12] = d;
         }
     };
     /** @param {Uint8Array} s @param {number[]} m */
     const mixColumns = (s, m)=>{
-        for (let c = 0; c < 4; c++)
+        for (let at = 0; at < 16; at += 4)
         {
-            const a = s.slice(4 * c, 4 * c + 4);
+            let a = s[at];
+            let b = s[at + 1];
+            let d = s[at + 2];
+            let e = s[at + 3];
             for (let r = 0; r < 4; r++)
             {
-                s[4 * c + r] = multiply(m[0], a[r]) ^ multiply(m[1], a[(r + 1) % 4])
-                    ^ multiply(m[2], a[(r + 2) % 4]) ^ multiply(m[3], a[(r + 3) % 4]);
+                s[at + r] = multiply(m[0], a) ^ multiply(m[1], b)
+                    ^ multiply(m[2], d) ^ multiply(m[3], e);
+                const first = a;
+                a = b;
+                b = d;
+                d = e;
+                e = first;
             }
         }
     };
     return {
-        encrypt: block=>{
-            const s = block.slice(0, 16);
-            addRoundKey(s, 0);
+        encrypt: (block, s = new Uint8Array(16))=>{
+            addRoundKey(s, 0, block);
             for (let round = 1; round <= rounds; round++)
             {
                 for (let i = 0; i < 16; i++)
@@ -141,15 +182,14 @@ export function createAes(key){
                 shiftRows(s, 1);
                 if (round !== rounds)
                 {
-                    mixColumns(s, [2, 3, 1, 1]);
+                    mixColumns(s, FORWARD);
                 }
                 addRoundKey(s, round);
             }
             return s;
         },
-        decrypt: block=>{
-            const s = block.slice(0, 16);
-            addRoundKey(s, rounds);
+        decrypt: (block, s = new Uint8Array(16))=>{
+            addRoundKey(s, rounds, block);
             for (let round = rounds - 1; round >= 0; round--)
             {
                 shiftRows(s, -1);
@@ -160,7 +200,7 @@ export function createAes(key){
                 addRoundKey(s, round);
                 if (round !== 0)
                 {
-                    mixColumns(s, [14, 11, 13, 9]);
+                    mixColumns(s, INVERSE);
                 }
             }
             return s;

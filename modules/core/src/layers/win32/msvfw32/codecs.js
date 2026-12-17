@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { writeRecords } from '../../../system/records.js';
 /**
  * The video codecs Windows installs with itself, as installable compressors
  * the manager (`icm.js`) opens: msrle32 (FOURCC mrle: BI_RLE8 and BI_RLE4 in,
@@ -17,7 +18,10 @@
  * ICERR_UNSUPPORTED, as a driver's default answer is.
  */
 
-import { decodeRle, encodeRle8 } from './rle.js';
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+import { checkedSpan, sourceFields } from '../../../system/byte-source.js';
+import { verifyGuestRange } from '../../../system/port.js';
+import { createRle8Encoder, decodeRle, worstRle8 } from './rle.js';
 import { decodeVideo1 } from './video1.js';
 import { decodeCinepak, newCinepakState } from './cinepak.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -27,7 +31,9 @@ import { ICCOMPRESS, ICDECOMPRESS, ICDECOMPRESSEX } from './structs.js';
 export const ICERR_OK = 0;
 export const ICERR_UNSUPPORTED = -1;
 const ICERR_BADFORMAT = -2;
+const ICERR_MEMORY = -3;
 const ICERR_BADPARAM = -6;
+export const DRV_CLOSE = 4;
 export const ICERR_BADHANDLE = -8;
 
 export const ICM_GETINFO = 0x5002;
@@ -86,6 +92,7 @@ export const fourcc = text=>(text.charCodeAt(0) | text.charCodeAt(1) << 8
 
 /** The guest's memory, at the process's width, as a codec reads and writes it. */
 /** @typedef {import('../common/guest.js').Guest} CodecMemory */
+/** @typedef {import('../../../system/byte-source.js').GuestSpan} GuestSpan */
 
 /** The bytes a row of `width` pixels takes at `depth`, a whole number of DWORDs. */
 export const strideOf = (/** @type {number} */ width, /** @type {number} */ depth)=>
@@ -118,15 +125,16 @@ export function readHeader(memory, at){
 export const coloursOf = (/** @type {Header} */ header)=>(header.bitCount <= 8
     ? header.clrUsed || 1 << header.bitCount : header.clrUsed);
 
-/**
- * The colour table after a header, as RGBQUADs.
- *
- * @param {CodecMemory} memory @param {Header} header
- */
-function paletteOf(memory, header){
-    const count = Math.min(coloursOf(header), 256);
-    // Read in place: every caller writes or decodes with it before the guest runs again.
-    return memory.view(header.at + (header.size || HEADER_SIZE), count * 4);
+const paletteBytes = (/** @type {Header} */ header)=>Math.min(coloursOf(header), 256) * 4;
+const paletteAddress = (/** @type {Header} */ header)=>header.at + (header.size || HEADER_SIZE);
+
+/** @param {CodecMemory} memory @param {Header} header @param {number} to */
+function copyPalette(memory, header, to){
+    const size = paletteBytes(header);
+    if (size)
+    {
+        memory.copy(wholeAddress(to) + HEADER_SIZE, paletteAddress(header), size, true);
+    }
 }
 
 /**
@@ -136,12 +144,16 @@ function paletteOf(memory, header){
  * @param {CodecMemory} memory @param {number} at @param {Header} like
  * @param {{ width?: number, height?: number, bitCount?: number, compression?: number,
  *     sizeImage?: number }} change
- * @param {Uint8Array} [palette]
+ * @param {boolean} palette
  */
 function writeHeader(memory, at, like, change, palette){
     const width = change.width ?? like.width;
     const height = change.height ?? like.height;
     const bitCount = change.bitCount ?? like.bitCount;
+    if (palette)
+    {
+        copyPalette(memory, like, at);
+    }
     memory.fill(at, 0, HEADER_SIZE);
     memory.set32(at + B.biSize, HEADER_SIZE);
     memory.set32(at + B.biWidth, width);
@@ -151,61 +163,144 @@ function writeHeader(memory, at, like, change, palette){
     memory.set32(at + B.biCompression, change.compression ?? BI_RGB);
     memory.set32(at + B.biSizeImage,
         change.sizeImage ?? strideOf(width, bitCount) * Math.abs(height));
-    memory.set32(at + B.biClrUsed, palette ? palette.length / 4 : 0);
-    if (palette)
-    {
-        memory.setBytes(wholeAddress(at) + HEADER_SIZE, palette);
-    }
+    memory.set32(at + B.biClrUsed, palette ? paletteBytes(like) / 4 : 0);
+}
+
+/** @typedef {{ byteLength: number, colour: (index: number) => number } | null} Palette */
+
+/** A 4-bit rectangle may share either end byte with an untouched pixel.
+ * @param {CodecMemory} memory @param {number} at @param {number} left
+ * @param {number} width @param {number} stride @param {number} fullWidth
+ * @param {number} base @param {(i: number, table: Palette) => number} index
+ */
+function writeNibbles(memory, at, left, width, stride, fullWidth, base, index){
+    const first = left >>> 1;
+    const full = width === fullWidth;
+    const bytes = full ? stride : ((left + width + 1) >>> 1) - first;
+    memory.writeInto(at + first, bytes, (chunk, offset)=>{
+        for (let i = 0; i < chunk.length; i++)
+        {
+            const x = (first + offset + i) * 2 - left;
+            if (x >= width)
+            {
+                chunk[i] = 0;
+                continue;
+            }
+            const high = x < 0 ? chunk[i] & 0xf0 : index(base + x, null) << 4;
+            const low = x + 1 < width ? index(base + x + 1, null)
+                : full ? 0 : chunk[i] & 15;
+            chunk[i] = high | low;
+        }
+    }, true);
 }
 
 /**
- * Writes decoded pixels into a BI_RGB (or 5-6-5 BI_BITFIELDS) output at its
- * depth: `colour(i)` gives pixel i (bottom row first) as 0xRRGGBB, `index(i)`
- * its palette index for an 8-bit output. A negative output height is a
- * top-down picture. `left` and `bottom` place the frame inside a larger
- * output, as ICDecompressEx does; only the frame's own rectangle is written.
- *
+ * Write a bottom-up frame into the output rectangle, one whole pixel at
+ * a time. Preserve a palette only if output can replace its entries.
  * @param {CodecMemory} memory @param {Header} out @param {number} bits
  * @param {number} width @param {number} height
- * @param {(i: number) => number} colour @param {(i: number) => number} index
- * @param {number} [left] @param {number} [bottom]
+ * @param {(i: number, table: Palette) => number} colour
+ * @param {(i: number, table: Palette) => number} index
+ * @param {number} left @param {number} bottom @param {Header} [palette]
  */
-function writePixels(memory, out, bits, width, height, colour, index, left = 0, bottom = 0){
+function writePixels(memory, out, bits, width, height, colour, index, left, bottom, palette){
     const depth = out.bitCount;
     const bytes = depth >> 3;
     const stride = strideOf(Math.abs(out.width), depth);
     const rows = Math.min(height, Math.abs(out.height) - bottom);
     const columns = Math.min(width, Math.abs(out.width) - left);
     const fiveSix = out.compression === BI_BITFIELDS;
-    const row = new Uint8Array(columns * bytes);
-    for (let y = 0; y < rows; y++)
-    {
-        const line = bottom + y;
-        const at = (out.height < 0 ? Math.abs(out.height) - 1 - line : line) * stride +
-            left * bytes;
-        for (let x = 0; x < columns; x++)
+    const start = wholeAddress(bits);
+    const tableAt = palette ? paletteAddress(palette) : 0;
+    const length = palette ? paletteBytes(palette) : 0;
+    let base = 0;
+    /** @type {Palette} */
+    let table = null;
+    /** @param {number} i */
+    const valueOfPixel = i=>{
+        if (depth === 8)
         {
-            const i = y * width + x;
-            if (depth === 8)
-            {
-                row[x] = index(i);
-                continue;
-            }
-            const rgb = colour(i);
-            if (depth === 16)
-            {
-                const word = fiveSix
-                    ? (rgb >> 19 & 31) << 11 | (rgb >> 10 & 63) << 5 | (rgb >> 3 & 31)
-                    : (rgb >> 19 & 31) << 10 | (rgb >> 11 & 31) << 5 | (rgb >> 3 & 31);
-                row[x * 2] = word & 255;
-                row[x * 2 + 1] = word >> 8;
-                continue;
-            }
-            row[x * bytes] = rgb & 255;
-            row[x * bytes + 1] = rgb >> 8 & 255;
-            row[x * bytes + 2] = rgb >> 16 & 255;
+            return index(i, table);
         }
-        memory.setBytes(wholeAddress(bits) + at, row);
+        const rgb = colour(i, table);
+        return depth !== 16 ? rgb & 0xffffff : fiveSix
+            ? (rgb >> 19 & 31) << 11 | (rgb >> 10 & 63) << 5 | (rgb >> 3 & 31)
+            : (rgb >> 19 & 31) << 10 | (rgb >> 11 & 31) << 5 | (rgb >> 3 & 31);
+    };
+    /** @param {Uint8Array} chunk @param {number} offset */
+    const pixels = (chunk, offset)=>{
+        for (let x = 0; x < chunk.length;)
+        {
+            const value = valueOfPixel(base + Math.floor((offset + x) / bytes));
+            for (let channel = (offset + x) % bytes; channel < bytes && x < chunk.length; channel++)
+            {
+                chunk[x++] = value >>> (channel * 8);
+            }
+        }
+    };
+    /** @type {ByteRange | undefined} */
+    let saved;
+    try
+    {
+        if (length && depth !== 4)
+        {
+            if (start < tableAt + length && tableAt < start + stride * Math.abs(out.height))
+            {
+                saved = new ByteRange(memory.run);
+                saved.reserve(length);
+                memory.snapshot(tableAt, length, saved.bytes);
+                const view = new DataView(saved.bytes.buffer, saved.bytes.byteOffset, length);
+                table = { byteLength: length, colour: i=>view.getUint32(i * 4, true) };
+            }
+            else
+            {
+                verifyGuestRange(memory, tableAt, length);
+                table = { byteLength: length, colour: i=>memory.u32(tableAt + i * 4) };
+            }
+        }
+        for (let y = 0; y < rows; y++)
+        {
+            base = y * width;
+            const line = bottom + y;
+            const row = out.height < 0 ? Math.abs(out.height) - 1 - line : line;
+            const at = start + row * stride;
+            if (depth === 4)
+            {
+                writeNibbles(memory, at, left, columns, stride, Math.abs(out.width), base, index);
+            }
+            else if (!table || saved)
+            {
+                writeRecords(memory, at + left * bytes, columns * bytes, pixels);
+            }
+            else
+            {
+                for (let x = 0; x < columns; x++)
+                {
+                    const value = valueOfPixel(base + x);
+                    const dest = at + (left + x) * bytes;
+                    if (bytes === 4)
+                    {
+                        memory.set32(dest, value);
+                    }
+                    else if (bytes === 1)
+                    {
+                        memory.set8(dest, value);
+                    }
+                    else
+                    {
+                        memory.set16(dest, value & 0xffff);
+                        if (bytes === 3)
+                        {
+                            memory.set8(dest + 2, value >>> 16);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    finally
+    {
+        saved?.dispose();
     }
 }
 
@@ -218,8 +313,8 @@ const fromRgb555 = (/** @type {number} */ word)=>{
 };
 
 /** An RGBQUAD table's entry i as 0xRRGGBB. */
-const fromPalette = (/** @type {Uint8Array} */ palette, /** @type {number} */ i)=>
-    (palette[i * 4 + 2] ?? 0) << 16 | (palette[i * 4 + 1] ?? 0) << 8 | (palette[i * 4] ?? 0);
+const fromPalette = (/** @type {Palette} */ palette, /** @type {number} */ i)=>
+    palette && i * 4 < palette.byteLength ? palette.colour(i) & 0xffffff : 0;
 
 /**
  * @typedef {Object} Codec
@@ -287,11 +382,54 @@ const readDecompressEx = (/** @type {CodecMemory} */ memory, /** @type {number} 
  * @param {{ accepts: (input: Header) => boolean, formatPalette?: boolean,
  *     outputs: (input: Header, output: Header) => boolean,
  *     formatOf: (input: Header) => { width: number, height: number, bitCount: number } | null,
- *     decode: (input: Header, data: Uint8Array, palette: Uint8Array, output: Header,
- *         bits: number, left: number, bottom: number) => void }} codec
- * @param {(message: number, first: number, second: number) => number} [rest]  other messages
+ *     decode: (input: Header, data: GuestSpan, output: Header, bits: number, left: number,
+ *         bottom: number, pixels: (width: number, height: number, unit: number) => Uint8Array)
+ *         => void, clear?: () => void }} codec
  */
-function decompressor(memory, codec, rest = ()=>ICERR_UNSUPPORTED){
+function decompressor(memory, codec){
+    const history = new ByteRange(memory.run);
+    let previousWidth = 0;
+    let previousUnit = 0;
+    const clear = ()=>{
+        history.dispose();
+        codec.clear?.();
+    };
+    /** @param {number} width @param {number} height @param {number} unit */
+    const pixels = (width, height, unit)=>{
+        const bytes = width * height * unit;
+        if (previousWidth !== width || previousUnit !== unit || history.bytes.length !== bytes)
+        {
+            clear();
+            history.reserve(bytes);
+            history.bytes.fill(0);
+            previousWidth = width;
+            previousUnit = unit;
+        }
+        return history.bytes;
+    };
+    /**
+     * @param {Header} from @param {number} source @param {Header} to @param {number} bits
+     * @param {number} left @param {number} bottom
+     */
+    const decode = (from, source, to, bits, left, bottom)=>{
+        const length = from.sizeImage || strideOf(from.width, from.bitCount)
+            * Math.abs(from.height);
+        // A bad frame must not replace the previous picture or its codebooks.
+        const data = checkedSpan(memory, source, length);
+        try
+        {
+            codec.decode(from, data, to, bits, left, bottom, pixels);
+            return ICERR_OK;
+        }
+        catch (e){
+            if (!roomDenied(e))
+            {
+                throw e;
+            }
+            clear();
+            return ICERR_MEMORY;
+        }
+    };
     /** @param {number} message @param {number} first @param {number} second */
     return (message, first, second)=>{
         const input = [ICM_DECOMPRESS, ICM_DECOMPRESSEX_QUERY, ICM_DECOMPRESSEX_BEGIN,
@@ -322,11 +460,10 @@ function decompressor(memory, codec, rest = ()=>ICERR_UNSUPPORTED){
                 }
                 // A colour table only where the codec gives one with its format: a
                 // program may hand a header alone, as for Video 1's 8-bit output.
-                const palette = codec.formatPalette && format.bitCount <= 8
-                    ? paletteOf(memory, input) : undefined;
+                const palette = codec.formatPalette === true && format.bitCount <= 8;
                 if (second === 0)
                 {
-                    return HEADER_SIZE + (palette?.length ?? 0);
+                    return HEADER_SIZE + (palette ? paletteBytes(input) : 0);
                 }
                 writeHeader(memory, second, input, format, palette);
                 return ICERR_OK;
@@ -337,12 +474,11 @@ function decompressor(memory, codec, rest = ()=>ICERR_UNSUPPORTED){
                 {
                     return ICERR_BADFORMAT;
                 }
-                const palette = paletteOf(memory, input);
                 if (second === 0)
                 {
-                    return HEADER_SIZE + palette.length;
+                    return HEADER_SIZE + paletteBytes(input);
                 }
-                memory.setBytes(wholeAddress(second) + HEADER_SIZE, palette);
+                copyPalette(memory, input, second);
                 return ICERR_OK;
             }
             case ICM_DECOMPRESS:
@@ -354,11 +490,7 @@ function decompressor(memory, codec, rest = ()=>ICERR_UNSUPPORTED){
                 {
                     return ICERR_BADFORMAT;
                 }
-                const length = from.sizeImage || strideOf(from.width,
-                    from.bitCount) * Math.abs(from.height);
-                codec.decode(from, memory.view(call.input, length),
-                    paletteOf(memory, from), to, call.output, 0, 0);
-                return ICERR_OK;
+                return decode(from, call.input, to, call.output, 0, 0);
             }
             case ICM_DECOMPRESSEX_QUERY:
             case ICM_DECOMPRESSEX_BEGIN:
@@ -394,21 +526,19 @@ function decompressor(memory, codec, rest = ()=>ICERR_UNSUPPORTED){
                 }
                 if (message === ICM_DECOMPRESSEX)
                 {
-                    const length = from.sizeImage || strideOf(from.width,
-                        from.bitCount) * Math.abs(from.height);
                     // The rectangle's top-left corner, in rows from the picture's bottom.
-                    codec.decode(from, memory.view(call.input, length),
-                        paletteOf(memory, from), to, call.output, call.xDst,
+                    return decode(from, call.input, to, call.output, call.xDst,
                         Math.abs(to.height) - call.yDst - call.dyDst);
                 }
                 return ICERR_OK;
             }
+            case DRV_CLOSE:
             case ICM_DECOMPRESSEX_END:
-                return ICERR_OK;
             case ICM_DECOMPRESS_END:
+                clear();
                 return ICERR_OK;
             default:
-                return rest(message, first, second);
+                return ICERR_UNSUPPORTED;
         }
     };
 }
@@ -426,10 +556,7 @@ const msrle = /** @type {Codec} */ ({
     description: 'Microsoft RLE',
     flags: VIDCF_TEMPORAL | VIDCF_QUALITY,
     open: memory=>{
-        /** @type {Uint8Array | null} */
-        let indices = null;
-        /** @type {Uint8Array | null} */
-        let previous = null;
+        const compressor = createRle8Encoder(memory);
         /** @param {Header} header */
         const rgbIn = header=>header.compression === BI_RGB
             && (header.bitCount === 4 || header.bitCount === 8);
@@ -442,18 +569,19 @@ const msrle = /** @type {Codec} */ ({
                 && [input.bitCount, 8, 16, 24, 32].includes(output.bitCount),
             formatOf: input=>({ width: input.width, height: input.height,
                 bitCount: input.bitCount }),
-            decode: (input, data, palette, output, bits, left, bottom)=>{
+            decode: (input, data, output, bits, left, bottom, pixels)=>{
                 const { width, height } = input;
+                const indices = pixels(width, height, 1);
                 if (rgbIn(input))
                 {
                     const stride = strideOf(width, input.bitCount);
-                    indices = new Uint8Array(width * height);
+                    const src = sourceFields(data);
                     for (let y = 0; y < height; y++)
                     {
                         for (let x = 0; x < width; x++)
                         {
-                            const byte = data[y * stride + (input.bitCount === 8 ? x
-                                : x >> 1)] ?? 0;
+                            const at = y * stride + (input.bitCount === 8 ? x : x >> 1);
+                            const byte = at < data.length ? src.getUint8(at) : 0;
                             indices[y * width + x] = input.bitCount === 8 ? byte
                                 : (x & 1) === 0 ? byte >> 4 : byte & 15;
                         }
@@ -461,26 +589,12 @@ const msrle = /** @type {Codec} */ ({
                 }
                 else
                 {
-                    if (!indices || indices.length !== width * height)
-                    {
-                        indices = new Uint8Array(width * height);
-                    }
                     decodeRle(data, width, height, input.compression === BI_RLE8 ? 8 : 4, indices);
                 }
                 const frame = indices;
-                if (output.bitCount === 4)
-                {
-                    const stride = strideOf(width, 4);
-                    const image = new Uint8Array(stride * height);
-                    frame.forEach((index, i)=>{
-                        const at = Math.floor(i / width) * stride + ((i % width) >> 1);
-                        image[at] |= (i % width) % 2 === 0 ? index << 4 : index;
-                    });
-                    memory.setBytes(bits, image);
-                    return;
-                }
                 writePixels(memory, output, bits, width, height,
-                    i=>fromPalette(palette, frame[i]), i=>frame[i], left, bottom);
+                    (i, table)=>fromPalette(table, frame[i]), i=>frame[i], left, bottom,
+                    output.bitCount > 8 ? input : undefined);
             },
         });
         return (message, first, second)=>{
@@ -505,13 +619,12 @@ const msrle = /** @type {Codec} */ ({
                     {
                         return ICERR_BADFORMAT;
                     }
-                    const palette = paletteOf(memory, input);
                     if (second === 0)
                     {
-                        return HEADER_SIZE + palette.length;
+                        return HEADER_SIZE + paletteBytes(input);
                     }
                     writeHeader(memory, second, input, { compression: BI_RLE8,
-                        sizeImage: worstRle8(input.width, input.height) }, palette);
+                        sizeImage: worstRle8(input.width, input.height) }, true);
                     return ICERR_OK;
                 }
                 case ICM_COMPRESS_GET_SIZE:
@@ -519,11 +632,14 @@ const msrle = /** @type {Codec} */ ({
                     const input = readHeader(memory, first);
                     return input ? worstRle8(input.width, Math.abs(input.height)) : ICERR_BADFORMAT;
                 }
+                case DRV_CLOSE:
+                    compressor.clear();
+                    return decompress(message, first, second);
                 case ICM_COMPRESS_BEGIN:
-                    previous = null;
+                    compressor.clear();
                     return msrleCompressQuery(memory, first, second);
                 case ICM_COMPRESS_END:
-                    previous = null;
+                    compressor.clear();
                     return ICERR_OK;
                 case ICM_COMPRESS:
                 {
@@ -538,18 +654,27 @@ const msrle = /** @type {Codec} */ ({
                         return ICERR_BADFORMAT;
                     }
                     const stride = strideOf(input.width, 8);
-                    // A copy: the frame is the next key's reference, kept past the call.
-                    const bits = memory.snapshot(memory.ptr(first + C.lpInput),
-                        stride * Math.abs(input.height));
-                    const key = (flags & ICCOMPRESS_KEYFRAME) !== 0 || previous === null;
-                    const encoded = encodeRle8(bits, input.width, Math.abs(input.height), stride,
-                        key ? null : previous);
-                    previous = bits;
-                    memory.setBytes(output, encoded);
+                    const source = memory.ptr(first + C.lpInput);
+                    const previous = memory.ptr(first + C.lpPrev);
+                    const force = (flags & ICCOMPRESS_KEYFRAME) !== 0;
+                    let encoded;
+                    try
+                    {
+                        encoded = compressor.write(source, output, previous, input.width,
+                            Math.abs(input.height), stride, force);
+                    }
+                    catch (e){
+                        if (!roomDenied(e))
+                        {
+                            throw e;
+                        }
+                        compressor.clear();
+                        return ICERR_MEMORY;
+                    }
                     memory.set32(outHeader + B.biSizeImage, encoded.length);
                     if (flagsOut !== 0)
                     {
-                        memory.set32(flagsOut, key ? AVIIF_KEYFRAME : 0);
+                        memory.set32(flagsOut, encoded.key ? AVIIF_KEYFRAME : 0);
                     }
                     return ICERR_OK;
                 }
@@ -559,10 +684,6 @@ const msrle = /** @type {Codec} */ ({
         };
     },
 });
-
-/** The most an 8-bit run-length frame can take: every pixel a run of one, and the escapes. */
-const worstRle8 = (/** @type {number} */ width, /** @type {number} */ height)=>
-    (width * 2 + 2) * height + 2;
 
 /** @param {CodecMemory} memory @param {number} first @param {number} second */
 function msrleCompressQuery(memory, first, second){
@@ -583,8 +704,6 @@ const msvidc = /** @type {Codec} */ ({
     description: 'Microsoft Video 1',
     flags: VIDCF_TEMPORAL | VIDCF_QUALITY,
     open: memory=>{
-        /** @type {Uint8Array | Uint16Array | null} */
-        let pixels = null;
         // The FOURCC exactly as a stream writes it: msvc in lower case is not this codec's.
         const names = [fourcc('MSVC'), fourcc('CRAM')];
         return decompressor(memory, {
@@ -597,21 +716,15 @@ const msvidc = /** @type {Codec} */ ({
                     32].includes(output.bitCount)),
             formatOf: input=>({ width: input.width & ~3, height: input.height & ~3,
                 bitCount: input.bitCount }),
-            decode: (input, data, palette, output, bits, left, bottom)=>{
+            decode: (input, data, output, bits, left, bottom, pixels)=>{
                 const width = input.width & ~3;
                 const height = Math.abs(input.height) & ~3;
-                if (!pixels || pixels.length !== width * height
-                    || (input.bitCount === 16) !== (pixels instanceof Uint16Array))
-                {
-                    pixels = input.bitCount === 16 ? new Uint16Array(width * height)
-                        : new Uint8Array(width * height);
-                }
-                decodeVideo1(data, width, height, input.bitCount === 16 ? 16 : 8, pixels);
-                const frame = pixels;
+                const raw = pixels(width, height, input.bitCount / 8);
+                const frame = input.bitCount === 16
+                    ? new Uint16Array(raw.buffer, raw.byteOffset, width * height) : raw;
+                decodeVideo1(data, width, height, input.bitCount === 16 ? 16 : 8, frame);
                 writePixels(memory, output, bits, width, height,
-                    i=>(input.bitCount === 16 ? fromRgb555(frame[i]) : fromPalette(palette,
-                        frame[i])),
-                    i=>frame[i], left, bottom);
+                    i=>fromRgb555(frame[i]), i=>frame[i], left, bottom);
             },
         });
     },
@@ -627,10 +740,9 @@ const iccvid = /** @type {Codec} */ ({
         | VIDCF_FASTTEMPORALC,
     version: 0x10000,
     open: memory=>{
-        /** @type {Uint8Array | null} */
-        let rgb = null;
-        const state = newCinepakState();
+        const state = newCinepakState(memory.run);
         return decompressor(memory, {
+            clear: state.clear,
             accepts: input=>input.compression === fourcc('cvid'),
             outputs: (input, output)=>output.planes === 1
                 && output.width === input.width
@@ -639,22 +751,18 @@ const iccvid = /** @type {Codec} */ ({
                     || (output.compression === BI_BITFIELDS && output.bitCount === 16
                         && isFiveSixFive(memory, output))),
             formatOf: input=>({ width: input.width, height: input.height, bitCount: 24 }),
-            decode: (input, data, palette, output, bits, left, bottom)=>{
+            decode: (input, data, output, bits, left, bottom, pixels)=>{
                 const width = input.width;
                 const height = Math.abs(input.height);
-                if (!rgb || rgb.length !== width * height * 3)
-                {
-                    rgb = new Uint8Array(width * height * 3);
-                }
-                decodeCinepak(data, width, height, rgb, state);
-                const frame = rgb;
+                const frame = pixels(width, height, 3);
+                decodeCinepak(data, width, height, frame, state);
                 // Cinepak's rows run top down; the DIB's from the bottom.
                 const at = (/** @type {number} */ i)=>
                     ((height - 1 - Math.floor(i / width)) * width + i % width) * 3;
                 writePixels(memory, output, bits, width, height,
                     i=>frame[at(i)] << 16 | frame[at(i) + 1] << 8 | frame[at(i) + 2],
-                    i=>nearest(palette, frame[at(i)], frame[at(i) + 1], frame[at(i) + 2]),
-                    left, bottom);
+                    (i, table)=>nearest(table, frame[at(i)], frame[at(i) + 1], frame[at(i) + 2]),
+                    left, bottom, output.bitCount === 8 ? input : undefined);
             },
         });
     },
@@ -668,14 +776,19 @@ function isFiveSixFive(/** @type {CodecMemory} */ memory, /** @type {Header} */ 
 }
 
 /** The palette entry nearest a colour, for a decoder that gives colour to an 8-bit output. */
-/** @param {Uint8Array} palette @param {number} r @param {number} g @param {number} b */
+/** @param {Palette} palette @param {number} r @param {number} g @param {number} b */
 function nearest(palette, r, g, b){
+    if (!palette)
+    {
+        return 0;
+    }
     let best = 0;
     let distance = Infinity;
-    for (let i = 0; i < palette.length / 4; i++)
+    for (let i = 0; i < palette.byteLength / 4; i++)
     {
-        const d = (palette[i * 4 + 2] - r) ** 2 + (palette[i * 4 + 1] - g) ** 2 +
-            (palette[i * 4] - b) ** 2;
+        const rgb = palette.colour(i);
+        const d = ((rgb >> 16 & 255) - r) ** 2 + ((rgb >> 8 & 255) - g) ** 2 +
+            ((rgb & 255) - b) ** 2;
         if (d < distance)
         {
             distance = d;

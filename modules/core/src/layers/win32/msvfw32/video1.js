@@ -22,6 +22,8 @@
  * RGB555 in 16.
  */
 
+import { sourceFields } from '../../../system/byte-source.js';
+
 /** A pixel's bit in a block's flags: rows from the bottom, four bits a row. */
 const bitOf = (/** @type {number} */ flags, /** @type {number} */ x, /** @type {number} */ y)=>
     flags >> (y * 4 + x) & 1;
@@ -39,24 +41,21 @@ const eightColours = (colours, flags)=>(/** @type {number} */ x, /** @type {numb
  * (an index, or an RGB555 word), bottom row first, `width` a row, and keeps
  * what a skipped block or a picture that ends early does not reach.
  *
- * @param {Uint8Array} data
+ * @param {import('../../../system/byte-source.js').ByteSource} source
  * @param {number} width @param {number} height  in pixels; the blocks cover
  *     the multiple of four below each
  * @param {8 | 16} depth
  * @param {Uint8Array | Uint16Array} pixels
  */
-export function decodeVideo1(data, width, height, depth, pixels){
+export function decodeVideo1(source, width, height, depth, pixels){
+    const data = sourceFields(source);
     const blocksWide = width >> 2;
     const blocksHigh = height >> 2;
     const total = blocksWide * blocksHigh;
     let at = 0;
     let skip = 0;
-    const byte = ()=>data[at++] ?? 0;
-    const word = ()=>{
-        const value = (data[at] ?? 0) | (data[at + 1] ?? 0) << 8;
-        at += 2;
-        return value;
-    };
+    const byte = ()=>at < data.byteLength ? data.getUint8(at++) : 0;
+    const word = ()=>byte() | byte() << 8;
     /** @param {number} block @param {(x: number, y: number) => number} colour */
     const fill = (block, colour)=>{
         const left = (block % blocksWide) * 4;
@@ -76,7 +75,7 @@ export function decodeVideo1(data, width, height, depth, pixels){
             skip--;
             continue;
         }
-        if (at + 1 >= data.length)
+        if (at + 1 >= data.byteLength)
         {
             break;
         }

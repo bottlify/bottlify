@@ -20,9 +20,10 @@ import assert from 'node:assert/strict';
 import { D3DX_DEFAULT, D3DX_FROM_FILE, createTextureLoader } from './texture.js';
 import { FMT, layoutOf } from './pixels.js';
 import { deviceRig } from './device.fixture.js';
-import { writeDds } from './save-texture.js';
+import { writeDds } from './save-texture.fixture.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { cacheSpace } from '../../cache/module.js';
+import { createImageCache, decodedFrom, D3DRTYPE_TEXTURE } from './image-cache.js';
 import { testCache } from '../../cache/testing.fixture.js';
 
 /** @param {number} seed @returns {() => number} 0 up to 2^32 */
@@ -166,9 +167,9 @@ async function run(seed, cached, { mutate = false } = {}){
                 wrong[wrong.length - 1] ^= 0xff;
                 return read(wrong);
             }, options),
-            put: (key, bytes)=>{
+            fill: (key, length, write)=>{
                 counts.kept++;
-                return space.put(key, bytes);
+                return space.fill(key, length, write);
             },
         };
     }
@@ -262,10 +263,11 @@ test('a DDS in the format asked is not kept: its levels are the file\'s own byte
     const runCache = await openRunCache({ budget: 16 << 20 });
     const space = cacheSpace(runCache.reader, 'd3dx-images');
     let puts = 0;
-    const loader = createTextureLoader({ ...r.host, images: { ...space, put: (key, bytes)=>{
-        puts++;
-        return space.put(key, bytes);
-    } } });
+    const loader = createTextureLoader({ ...r.host, images: { ...space,
+        fill: (key, length, write)=>{
+            puts++;
+            return space.fill(key, length, write);
+        } } });
     const file = files()[2].file;
     const at = r.heap.allocate(file.length);
     r.memory.set(file, at);
@@ -282,3 +284,129 @@ test('a DDS in the format asked is not kept: its levels are the file\'s own byte
     assert.equal(puts, 1, 'converted, the levels are kept');
     runCache.close();
 });
+
+const ask = { width: 1, height: 1, mips: 1, format: FMT.A8R8G8B8, colorKey: 0 };
+const information = [1, 1, 1, 1, FMT.A8R8G8B8, D3DRTYPE_TEXTURE, 0];
+
+test('cache levels can share the run buffer with a file without belonging to it', async()=>{
+    const bytes = new Uint8Array(512).fill(0xa6);
+    const file = bytes.subarray(8, 24);
+    const parsed = { info: information, w: 1, h: 1, depth: 0, count: 1,
+        target: FMT.A8R8G8B8, cube: false, faces: [[file.subarray(12)]] };
+    assert.equal(decodedFrom(parsed, file), false);
+    const level = bytes.subarray(24, 28);
+    level.set([1, 2, 3, 4]);
+    parsed.faces = [[level]];
+    assert.equal(decodedFrom(parsed, file), true);
+    let held = bytes.subarray(64, 64);
+    const space = (await testCache({ budget: 0 })).space('d3dx-images');
+    const cache = createImageCache({ ...space,
+        put: ()=>assert.fail('staged the whole body'),
+        fill: (name, count, write)=>{
+            held = bytes.subarray(64, 64 + count);
+            write(held);
+            return true;
+        },
+        with: (name, read)=>read(held),
+    });
+    assert.ok(cache.keep(D3DRTYPE_TEXTURE, ask, file, parsed));
+    assert.ok(bytes.subarray(0, 8).every(b=>b === 0xa6));
+    assert.equal(bytes[64 + held.length], 0xa6);
+    assert.equal(await cache.use(D3DRTYPE_TEXTURE, ask, file, async plan=>{
+        await null;
+        assert.deepEqual([...plan.level(0, 0)], [1, 2, 3, 4]);
+        return 0;
+    }), 0);
+    /** @type {import('../../../system/port.js').FoldBytes} */
+    const fold = (address, length, take, state)=>{
+        state = take(state, 0, bytes.subarray(address, address + 5));
+        return take(state, 5, bytes.subarray(address + 5, address + length));
+    };
+    const pieces = { fold, address: 8, length: file.length };
+    assert.equal(await cache.use(D3DRTYPE_TEXTURE, ask, pieces, async()=>17), 17);
+    file[file.length - 1]++;
+    // This fake cache deliberately returns the same body for every key.
+    const invalid = ()=>assert.fail('accepted different bytes');
+    assert.equal(cache.use(D3DRTYPE_TEXTURE, ask, pieces, invalid), undefined);
+});
+
+test('a pending or failed device upload owns exactly one live cache loan', async()=>{
+    const active = await openRunCache({ budget: 16 << 20 });
+    try
+    {
+        const cache = createImageCache(cacheSpace(active.reader, 'd3dx-images'));
+        const file = Uint8Array.of(10, 11);
+        const plan = { info: information, w: 1, h: 1, depth: 0, count: 1,
+            target: FMT.A8R8G8B8, cube: false, faces: [[Uint8Array.of(1, 2, 3, 4)]] };
+        assert.ok(cache.keep(D3DRTYPE_TEXTURE, ask, file, plan));
+        for (const fail of [false, true])
+        {
+            const answer = cache.use(D3DRTYPE_TEXTURE, ask, file, async decoded=>{
+                await null;
+                assert.deepEqual([...decoded.level(0, 0)], [1, 2, 3, 4]);
+                if (fail)
+                {
+                    throw new Error('device lost');
+                }
+                return 0;
+            });
+            assert.ok(answer);
+            assert.equal(active.reader.figures().holding, 1);
+            if (fail)
+            {
+                await assert.rejects(answer, /device lost/);
+            }
+            else
+            {
+                assert.equal(await answer, 0);
+            }
+            assert.equal(active.reader.figures().holding, 0);
+        }
+    }
+    finally
+    {
+        active.close();
+    }
+});
+
+test('a mixed cache entry keeps native mip bytes only in the file and checks each word',
+    async()=>{
+        const file = new Uint8Array(4096).fill(0xa6);
+        const first = file.subarray(8, 2056);
+        const generated = new Uint8Array(512).fill(0x43);
+        const request = { ...ask, mips: 2, colorKey: 0xff334455 };
+        const plan = { info: information, w: 32, h: 16, depth: 0, count: 2,
+            target: FMT.A8R8G8B8, cube: false, faces: [[first, generated]] };
+        let held = new Uint8Array(0);
+        const space = (await testCache({ budget: 0 })).space('d3dx-images');
+        const cache = createImageCache({ ...space,
+            fill: (name, count, write)=>{
+                assert.match(name, /\/\d+$/);
+                assert.ok(count <= file.length + generated.length + 128);
+                held = new Uint8Array(count + 1).subarray(1);
+                write(held);
+                return true;
+            },
+            // Deliberately return the same entry for a mismatching request.
+            with: (name, read)=>read(held),
+        });
+        assert.ok(cache.keep(D3DRTYPE_TEXTURE, request, file, plan));
+        assert.equal(await cache.use(D3DRTYPE_TEXTURE, request, file, async decoded=>{
+            const level = decoded.level(0, 0);
+            assert.equal(level.buffer, held.buffer);
+            assert.equal(level.byteOffset, held.byteOffset + held.length
+                - generated.length - file.length + 8);
+            assert.deepEqual(level, first);
+            assert.deepEqual(decoded.level(0, 1), generated);
+            return 5;
+        }), 5);
+        const invalid = ()=>assert.fail('used a mismatched or truncated entry');
+        for (const field of ['width', 'height', 'depth', 'mips', 'format', 'colorKey'])
+        {
+            assert.equal(cache.use(D3DRTYPE_TEXTURE, { ...request, [field]: 99 },
+                file, invalid), undefined);
+        }
+        assert.equal(cache.use(5, request, file, invalid), undefined);
+        held = held.subarray(0, held.length - 1);
+        assert.equal(cache.use(D3DRTYPE_TEXTURE, request, file, invalid), undefined);
+    });

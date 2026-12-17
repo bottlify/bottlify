@@ -23,6 +23,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { accessorsOver } from './common/guest.fixture.js';
+import { trackedRun } from '../../system/byte-range.fixture.js';
+import { createLoopbackAdapter } from './wsock32/loopback.js';
+import { addressKey } from './wsock32/sockaddr.js';
 import { win32Module } from './module.js';
 import { roomy } from '../cache/testing.fixture.js';
 import { memoryLayerAnswers } from './memory.fixture.js';
@@ -675,3 +678,88 @@ for (const [refusal, backs, charges] of /** @type {[string, boolean, boolean][]}
             await win32Module.dispose();
         });
 }
+
+test('a configured name provider preserves a probe that will not open a handle', async t=>{
+    const { host, put } = hostWithMemory();
+    const seen = /** @type {string[]} */ ([]);
+    const objects = {
+        /** @param {string} kind @param {string} name @param {boolean} [probe] */
+        peek(kind, name, probe){
+            assert.equal(probe, true);
+            assert.equal(name, 'Ready');
+            seen.push(kind);
+            return true;
+        },
+    };
+    const api = await win32Module.create({ steam: { apps: [] },
+        system: { objects, namedObjects: new Map(), registry: null } }, host);
+    t.after(()=>win32Module.dispose());
+    const library = api.libraries()['KERNEL32.dll'];
+    const ptr = put(0x100, 'Ready');
+    for (const call of ['OpenEventA', 'OpenMutexA', 'OpenSemaphoreA'])
+    {
+        assert.equal(library[call].handler([0, 0, ptr]), 0);
+    }
+    assert.deepEqual(seen, ['event', 'mutex', 'semaphore']);
+});
+
+test('Win32 owns unread loopback data until the process leaves its network', async()=>{
+    const run = await trackedRun();
+    const network = createLoopbackAdapter();
+    const { host, view, put } = hostWithMemory();
+    const api = await win32Module.create({ run, network }, host);
+    const key = addressKey(false, { host: 0x7f000001, port: 6112 });
+    try
+    {
+        const ws = api.libraries()['WS2_32.dll'];
+        assert.equal(ws.WSAStartup.handler([0x0202, 0]), 0);
+        const receiver = ws.socket.handler([2, 2, 0]);
+        const sender = ws.socket.handler([2, 2, 0]);
+        view.setUint16(0x100, 2, true);
+        view.setUint16(0x102, 6112, false);
+        view.setUint32(0x104, 0x7f000001, false);
+        assert.equal(ws.bind.handler([receiver, 0x100, 16]), 0);
+        const before = run.count();
+        assert.equal(ws.sendto.handler([sender, put(0x200, 'data'), 4, 0, 0x100, 16]), 4);
+        assert.equal(run.count(), before + 1);
+        assert.ok(network.find(key));
+    }
+    finally
+    {
+        await win32Module.dispose();
+    }
+    assert.equal(network.find(key), null);
+    run.close();
+});
+
+test('Win32 disposal leaves pending AcceptEx and WSARecv memory untouched', async()=>{
+    const { host, view, bytes } = hostWithMemory();
+    const api = await win32Module.create({ network: createLoopbackAdapter() }, host);
+    const ws = api.libraries()['WS2_32.dll'];
+    const ms = api.libraries()['MSWSOCK.dll'];
+    const accept = 0x300;
+    const receive = 0x400;
+    let pending;
+    try
+    {
+        assert.equal(ws.WSAStartup.handler([0x0202, 0]), 0);
+        const listener = ws.socket.handler([2, 1, 0]);
+        const target = ws.socket.handler([2, 1, 0]);
+        const receiver = ws.socket.handler([2, 2, 0]);
+        assert.equal(ws.listen.handler([listener, 1]), 0);
+        assert.equal(ms.AcceptEx.handler([listener, target, 0x500, 0, 32, 32, 0, accept]), 0);
+        view.setUint32(0x100, 8, true);
+        view.setUint32(0x104, 0x200, true);
+        assert.equal(ws.WSARecv.handler([receiver, 0x100, 1, 0, 0x120, receive, 0]),
+            0xffffffff);
+        assert.equal(view.getUint32(accept, true), 0x103);
+        assert.equal(view.getUint32(receive, true), 0x103);
+        pending = bytes.slice();
+    }
+    finally
+    {
+        await win32Module.dispose();
+    }
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(bytes, pending);
+});

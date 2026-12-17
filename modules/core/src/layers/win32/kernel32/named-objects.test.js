@@ -210,3 +210,104 @@ test('across a link, the run is asked by the key, not the spelling', ()=>{
     names.remember('Local\\One', 'mutex', { kind: 'mutex' }, false, ()=>{});
     assert.deepEqual(asked, [['peek', 'One'], ['create', 'One']]);
 });
+
+test('native case folding visits keys once and reference operations keep alias order', ()=>{
+    let scans = 0;
+    class Names extends Map {
+        keys(){
+            scans++;
+            return super.keys();
+        }
+        [Symbol.iterator](){
+            assert.fail('no temporary key/value pairs');
+            return super[Symbol.iterator]();
+        }
+    }
+    const names = createNamedObjects({ table: new Names() });
+    const object = { name: 'Second' };
+    names.remember('First', 'event', object, false, ()=>{});
+    names.remember('Second', 'event', object, false, ()=>{});
+    assert.equal(names.keyOf({ root: 0, name: '\\BaseNamedObjects\\FIRST',
+        attributes: 0x40, invalid: 0, security: 0 }, 'event'), 'First');
+    assert.equal(scans, 1);
+    names.reference(object);
+    names.forget(object);
+    assert.equal(names.nameOf(object), 'First');
+    names.forget(object);
+    assert.equal(names.nameOf(object), 'Second');
+    names.forget(object);
+    assert.equal(names.nameOf(object), null);
+});
+
+test('a link normalizes only its target and preserves errors in the remaining path', ()=>{
+    const names = createNamedObjects();
+    names.remember('Alias', 'symlink', { target: '\\\\BaseNamedObjects\\\\' }, false, ()=>{});
+    const key = (/** @type {string} */ name)=>names.keyOf({
+        root: 0, name, attributes: 0, invalid: 0, security: 0,
+    }, 'event');
+    assert.equal(key('\\BaseNamedObjects\\Alias\\Local\\Ready'), 'Ready');
+    assert.equal(key('\\BaseNamedObjects\\Alias\\\\Ready'), 0xc0000033);
+    assert.equal(key('\\??\\GLOBALROOT\\'), 0xc0000033);
+    assert.equal(key('\\??\\GLOBALROOT\\\\Ready'), 0xc0000033);
+    names.remember('Loop', 'symlink', { target: '\\BaseNamedObjects\\Loop' }, false, ()=>{});
+    assert.equal(key('\\BaseNamedObjects\\Loop\\Ready'), 0xc0000034);
+});
+
+test('a remote probe and an unnamed close build no private maps', ()=>{
+    const Original = Map;
+    let maps = 0;
+    class Counted extends Original {
+        constructor(){
+            super();
+            maps++;
+        }
+    }
+    const objects = { peek: ()=>true };
+    let afterProbe;
+    let afterMapping;
+    try
+    {
+        globalThis.Map = /** @type {MapConstructor} */ (Counted);
+        const names = createRemoteNamedObjects({ objects, kernel: {} });
+        names.existing('Ready', 'event', true);
+        names.forget({});
+        names.ended();
+        afterProbe = maps;
+        const section = {};
+        names.remember('Data', 'mapping', section, false, ()=>{});
+        names.reference(section);
+        names.forget(section);
+        afterMapping = maps;
+        names.ended();
+    }
+    finally
+    {
+        globalThis.Map = Original;
+    }
+    assert.equal(afterProbe, 0);
+    assert.equal(afterMapping, 1, 'private references need no second table');
+});
+
+test('ending private and shared namespaces retires only their own references', ()=>{
+    const table = new Map();
+    const local = createNamedObjects();
+    const owner = createNamedObjects({ table });
+    const child = createNamedObjects({ table });
+    const file = {};
+    for (const names of [owner, local])
+    {
+        names.remember('Data', 'mapping', file, false, ()=>{});
+        names.reference(file);
+    }
+    child.reference(file);
+    local.ended();
+    assert.equal(local.nameOf(file), null);
+    assert.equal(local.existing('Local\\Data', 'mapping'), null);
+    local.remember('Global\\Data', 'mapping', {}, false, ()=>{});
+    assert.ok(local.existing('Data', 'mapping'));
+    owner.ended();
+    owner.ended();
+    assert.equal(child.existing('Data', 'mapping'), file);
+    child.forget(file);
+    assert.equal(table.has('Data'), false);
+});

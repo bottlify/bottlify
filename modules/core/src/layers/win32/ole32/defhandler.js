@@ -718,16 +718,17 @@ export function createDefaultHandlers(context){
          *
          * @param {string} clsid @param {number} outer @param {number} flags
          * @param {number} factory @param {string} iid @param {number} out @param {unknown} thread
+         * @param {{ picture?: import('./datacache.js').CacheEntry }} [created]
          * @returns {Promise<number>}
          */
-        async create(clsid, outer, flags, factory, iid, out, thread){
+        async create(clsid, outer, flags, factory, iid, out, thread, created){
             guest.setPtr(out, 0);
             if (outer !== 0)
             {
                 util.sayOnce('OleCreateDefaultHandler', 'an aggregated default handler is refused');
                 return CLASS_E_NOAGGREGATION;
             }
-            const cacheObject = caches.create(0, clsid);
+            const cacheObject = caches.create(0, clsid, created);
             const cache = cacheObject ? env.publish(cacheObject, caches.IID_IUNKNOWN) : 0;
             if (cache === 0)
             {

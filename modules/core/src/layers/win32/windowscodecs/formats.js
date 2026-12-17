@@ -19,8 +19,61 @@
  * move unchanged.
  */
 
+import { writeRange } from '../../../system/port.js';
 import { GUID } from './layout.js';
 import { fromHalf, toHalf } from '../../../system/floats.js';
+
+/** @typedef {Uint8Array | import('../../../system/port.js').GuestFields} PixelRow */
+
+/** @param {PixelRow} row */
+export function rowFields(row){
+    return row instanceof Uint8Array
+        ? new DataView(row.buffer, row.byteOffset, row.byteLength) : row;
+}
+
+/** @param {PixelRow} row @param {number} at */
+export function rowByte(row, at){
+    return row instanceof Uint8Array ? row[at] : row.getUint8(at);
+}
+
+/**
+ * Copy directly into already reserved output. A packed row spanning frames
+ * can be consumed without borrowing any contiguous input.
+ * @param {Uint8Array} out @param {number} offset @param {PixelRow} row @param {number} [length]
+ */
+export function putRow(out, offset, row, length = row.byteLength){
+    length = Math.min(length, row.byteLength);
+    if (row instanceof Uint8Array)
+    {
+        writeRange(out, offset, length === row.length ? row : row.subarray(0, length));
+    }
+    else if (row instanceof DataView)
+    {
+        writeRange(out, offset, new Uint8Array(row.buffer, row.byteOffset, length));
+    }
+    else
+    {
+        for (let i = 0; i < length; i++)
+        {
+            out[offset + i] = row.getUint8(i);
+        }
+    }
+}
+
+/** @param {boolean} found @param {number} offset @param {Uint8Array} bytes */
+export function alphaPresent(found, offset, bytes){
+    if (!found)
+    {
+        for (let i = 3 - (offset & 3); i < bytes.length; i += 4)
+        {
+            if (bytes[i])
+            {
+                return true;
+            }
+        }
+    }
+    return found;
+}
 
 /**
  * @typedef {Object} PixelFormat
@@ -31,11 +84,11 @@ import { fromHalf, toHalf } from '../../../system/floats.js';
  * @property {boolean} indexed
  * @property {boolean} alpha
  * @property {boolean} linear  its colours are linear, not sRGB
- * @property {((data: Uint8Array, width: number, palette: number[] | null)
+ * @property {((data: PixelRow, width: number, palette: number[] | null, into?: Float64Array)
  *     => Float64Array) | null} read
  *     a row into RGBA values; null where this file reads no such row
- * @property {((rgba: Float64Array, width: number, linear: boolean, palette: number[] | null)
- *     => Uint8Array) | null} write
+ * @property {((rgba: Float64Array, width: number, linear: boolean, palette: number[] | null,
+ *     into?: Uint8Array) => Uint8Array) | null} write
  *     RGBA values (linear or sRGB as `linear` says) into a row
  */
 
@@ -96,7 +149,9 @@ const curved = (rgba, i, c, have, want)=>{
 function nearest(palette, r, g, b, a){
     let best = 0;
     let bestDistance = Infinity;
-    palette.forEach((colour, index)=>{
+    for (let index = 0; index < palette.length; index++)
+    {
+        const colour = palette[index];
         const dr = (colour >>> 16 & 0xff) - r;
         const dg = (colour >>> 8 & 0xff) - g;
         const db = (colour & 0xff) - b;
@@ -106,8 +161,12 @@ function nearest(palette, r, g, b, a){
         {
             bestDistance = distance;
             best = index;
+            if (distance === 0)
+            {
+                break;
+            }
         }
-    });
+    }
     return best;
 }
 
@@ -118,13 +177,13 @@ function nearest(palette, r, g, b, a){
  * @returns {Pick<PixelFormat, 'read' | 'write'>}
  */
 const indexedCodec = bits=>({
-    read: (data, width, palette)=>{
-        const out = new Float64Array(width * 4);
+    read: (data, width, palette, into)=>{
+        const out = into ?? new Float64Array(width * 4);
         const colours = palette ?? [];
         for (let x = 0; x < width; x++)
         {
             const bit = x * bits;
-            const index = data[bit >> 3] >> (8 - bits - (bit & 7)) & ((1 << bits) - 1);
+            const index = rowByte(data, bit >> 3) >> (8 - bits - (bit & 7)) & ((1 << bits) - 1);
             const colour = colours[index] ?? 0xff000000;
             out[x * 4] = (colour >>> 16 & 0xff) / 255;
             out[x * 4 + 1] = (colour >>> 8 & 0xff) / 255;
@@ -133,8 +192,8 @@ const indexedCodec = bits=>({
         }
         return out;
     },
-    write: (rgba, width, linear, palette)=>{
-        const out = new Uint8Array(Math.ceil(width * bits / 8));
+    write: (rgba, width, linear, palette, into)=>{
+        const out = into?.fill(0) ?? new Uint8Array(Math.ceil(width * bits / 8));
         const colours = palette ?? [];
         for (let x = 0; x < width; x++)
         {
@@ -157,10 +216,10 @@ const indexedCodec = bits=>({
  * @returns {Pick<PixelFormat, 'read' | 'write'>}
  */
 const greyCodec = bits=>({
-    read: (data, width)=>{
-        const out = new Float64Array(width * 4);
+    read: (data, width, _, into)=>{
+        const out = into ?? new Float64Array(width * 4);
         const max = 2 ** bits - 1;
-        const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+        const view = rowFields(data);
         for (let x = 0; x < width; x++)
         {
             let value;
@@ -171,16 +230,16 @@ const greyCodec = bits=>({
             else
             {
                 const bit = x * bits;
-                value = data[bit >> 3] >> (8 - bits - (bit & 7)) & max;
+                value = view.getUint8(bit >> 3) >> (8 - bits - (bit & 7)) & max;
             }
             out.fill(value / max, x * 4, x * 4 + 3);
             out[x * 4 + 3] = 1;
         }
         return out;
     },
-    write: (rgba, width, linear)=>{
-        const out = new Uint8Array(Math.ceil(width * bits / 8));
-        const view = new DataView(out.buffer);
+    write: (rgba, width, linear, _, into)=>{
+        const out = into?.fill(0) ?? new Uint8Array(Math.ceil(width * bits / 8));
+        const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
         const max = 2 ** bits - 1;
         for (let x = 0; x < width; x++)
         {
@@ -213,23 +272,30 @@ const channelCodec = (kind, size, order, premultiplied = false)=>{
     const hasAlpha = order.includes(3);
     const linear = kind !== 'u';
     return {
-        read: (data, width)=>{
-            const out = new Float64Array(width * 4);
-            const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+        read: (data, width, _, into)=>{
+            const out = into ?? new Float64Array(width * 4);
+            const view = rowFields(data);
+            if (into && order.length === 1)
+            {
+                // 8bppAlpha carries no RGB, even on a reused row.
+                out.fill(0);
+            }
             for (let x = 0; x < width; x++)
             {
                 const o = x * 4;
                 out[o + 3] = 1;
-                order.forEach((c, k)=>{
+                for (let k = 0; k < order.length; k++)
+                {
+                    const c = order[k];
                     if (c < 0)
                     {
-                        return;
+                        continue;
                     }
                     const at = (x * order.length + k) * size;
                     out[o + c] = kind === 'f' ? view.getFloat32(at, true)
                         : kind === 'h' ? fromHalf(view.getUint16(at, true))
-                            : (size === 1 ? data[at] : view.getUint16(at, true)) / max;
-                });
+                            : (size === 1 ? view.getUint8(at) : view.getUint16(at, true)) / max;
+                }
                 if (premultiplied && out[o + 3] > 0)
                 {
                     for (let c = 0; c < 3; c++)
@@ -240,14 +306,16 @@ const channelCodec = (kind, size, order, premultiplied = false)=>{
             }
             return out;
         },
-        write: (rgba, width, from)=>{
-            const out = new Uint8Array(width * order.length * size);
-            const view = new DataView(out.buffer);
+        write: (rgba, width, from, _, into)=>{
+            const out = into ?? new Uint8Array(width * order.length * size);
+            const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
             for (let x = 0; x < width; x++)
             {
                 const i = x * 4;
                 const alpha = hasAlpha ? rgba[i + 3] : 1;
-                order.forEach((c, k)=>{
+                for (let k = 0; k < order.length; k++)
+                {
+                    const c = order[k];
                     const at = (x * order.length + k) * size;
                     let value = c < 0 ? 1 : curved(rgba, i, c, from, linear);
                     if (premultiplied && c >= 0 && c < 3)
@@ -270,7 +338,7 @@ const channelCodec = (kind, size, order, premultiplied = false)=>{
                     {
                         view.setUint16(at, quantise(value, max), true);
                     }
-                });
+                }
             }
             return out;
         },
@@ -287,9 +355,9 @@ const channelCodec = (kind, size, order, premultiplied = false)=>{
 const packedCodec = fields=>{
     const size = fields.reduce((sum, [, bits])=>sum + bits, 0) > 16 ? 4 : 2;
     return {
-        read: (data, width)=>{
-            const out = new Float64Array(width * 4);
-            const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+        read: (data, width, _, into)=>{
+            const out = into ?? new Float64Array(width * 4);
+            const view = rowFields(data);
             for (let x = 0; x < width; x++)
             {
                 const word = size === 2 ? view.getUint16(x * 2, true) : view.getUint32(x * 4, true);
@@ -303,9 +371,9 @@ const packedCodec = fields=>{
             }
             return out;
         },
-        write: (rgba, width, linear)=>{
-            const out = new Uint8Array(width * size);
-            const view = new DataView(out.buffer);
+        write: (rgba, width, linear, _, into)=>{
+            const out = into ?? new Uint8Array(width * size);
+            const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
             for (let x = 0; x < width; x++)
             {
                 let word = 0;
@@ -341,21 +409,21 @@ const packedCodec = fields=>{
  * @type {Pick<PixelFormat, 'read' | 'write'>}
  */
 const CMYK_CODEC = {
-    read: (data, width)=>{
-        const out = new Float64Array(width * 4);
+    read: (data, width, _, into)=>{
+        const out = into ?? new Float64Array(width * 4);
         for (let x = 0; x < width; x++)
         {
-            const k = 1 - data[x * 4 + 3] / 255;
+            const k = 1 - rowByte(data, x * 4 + 3) / 255;
             for (let c = 0; c < 3; c++)
             {
-                out[x * 4 + c] = (1 - data[x * 4 + c] / 255) * k;
+                out[x * 4 + c] = (1 - rowByte(data, x * 4 + c) / 255) * k;
             }
             out[x * 4 + 3] = 1;
         }
         return out;
     },
-    write: (rgba, width, linear)=>{
-        const out = new Uint8Array(width * 4);
+    write: (rgba, width, linear, _, into)=>{
+        const out = into ?? new Uint8Array(width * 4);
         for (let x = 0; x < width; x++)
         {
             const rgb = [0, 1, 2].map(c=>clamp(curved(rgba, x * 4, c, linear, false)));
@@ -377,9 +445,9 @@ const CMYK_CODEC = {
  * @returns {Pick<PixelFormat, 'read' | 'write'>}
  */
 const floatGreyCodec = kind=>({
-    read: (data, width)=>{
-        const out = new Float64Array(width * 4);
-        const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    read: (data, width, _, into)=>{
+        const out = into ?? new Float64Array(width * 4);
+        const view = rowFields(data);
         for (let x = 0; x < width; x++)
         {
             const value = kind === 'f' ? view.getFloat32(x * 4, true)
@@ -389,9 +457,9 @@ const floatGreyCodec = kind=>({
         }
         return out;
     },
-    write: (rgba, width, linear)=>{
-        const out = new Uint8Array(width * (kind === 'f' ? 4 : 2));
-        const view = new DataView(out.buffer);
+    write: (rgba, width, linear, _, into)=>{
+        const out = into ?? new Uint8Array(width * (kind === 'f' ? 4 : 2));
+        const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
         for (let x = 0; x < width; x++)
         {
             const value = greyOf(rgba, x * 4, linear, true);
@@ -517,16 +585,31 @@ export const defaultConverts = (from, to)=>from !== null && to !== null
 /**
  * A row of one format in another.
  *
- * @param {PixelFormat} from @param {PixelFormat} to @param {Uint8Array} row
+ * @param {PixelFormat} from @param {PixelFormat} to @param {PixelRow} row
  * @param {number} width @param {number[] | null} fromPalette @param {number[] | null} toPalette
+ * @param {Float64Array} [scratch] @param {Uint8Array} [into]
  * @returns {Uint8Array}
  */
-export function convertRow(from, to, row, width, fromPalette, toPalette){
+export function convertRow(from, to, row, width, fromPalette, toPalette, scratch, into){
     if (from === to)
     {
-        return row.slice(0, rowBytes(to, width));
+        const length = rowBytes(to, width);
+        // The guest paths supply their destination. Standalone conversions
+        // without one promise an independent result to their caller.
+        const out = into ?? new Uint8Array(length);
+        putRow(out, 0, row, length);
+        return out;
     }
-    const rgba = /** @type {NonNullable<PixelFormat['read']>} */ (from.read)(row, width, fromPalette);
-    return /** @type {NonNullable<PixelFormat['write']>} */ (to.write)(rgba, width, from.linear,
-        toPalette);
+    const read = /** @type {NonNullable<PixelFormat['read']>} */ (from.read);
+    const write = /** @type {NonNullable<PixelFormat['write']>} */ (to.write);
+    const rgba = read(row, width, fromPalette, scratch);
+    return write(rgba, width, from.linear, toPalette, into);
+}
+
+/** BGRA stored little-endian, rounded once per channel. @param {number} pixel */
+export function premultiplyBgra(pixel){
+    const alpha = pixel >>> 24;
+    return (alpha << 24 | Math.round((pixel >>> 16 & 255) * alpha / 255) << 16
+        | Math.round((pixel >>> 8 & 255) * alpha / 255) << 8
+        | Math.round((pixel & 255) * alpha / 255)) >>> 0;
 }

@@ -336,7 +336,7 @@ export function threadEnd(host, thread){
     {
         return thread.exited;
     }
-    const event = host.kernel.createEvent({ manualReset: true, signalled: false });
+    const event = host.kernel.createEvent({ runOwned: true, manualReset: true, signalled: false });
     thread.exited = event;
     /** @param {number} code */
     const end = code=>{

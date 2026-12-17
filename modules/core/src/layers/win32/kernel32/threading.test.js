@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { createThreadingFunctions, listProcesses } from './threading.js';
 import { COMPILED as SEMAPHORE_I386 } from './semaphore-guest.x86.js';
 import { COMPILED as SEMAPHORE_LONG } from './semaphore-guest.x64.js';
-import { createNamedObjects } from './named-objects.js';
+import { createNamedObjects, createRemoteNamedObjects } from './named-objects.js';
+import { createSyncObjects } from '../../kernel/internal/sync.js';
 import { CLOSE_HANDLE, createFileFunctions } from './files.js';
 import { createHandleTable, FIRST_HANDLE } from '../../kernel/internal/handles.js';
 import { kernelLayerAnswers } from '../kernel.fixture.js';
@@ -1938,4 +1939,117 @@ test('an object made with SECURITY_ATTRIBUTES is inheritable as it asks, at eith
         assert.equal(flagOf(0, 1), 1, `${pointerSize * 8}-bit: HANDLE_FLAG_INHERIT`);
         assert.equal(flagOf(0x2000, 0), 0, `${pointerSize * 8}-bit: a descriptor is not the flag`);
     }
+});
+
+test('remote names take no process words and leave no stand-in after the last close', ()=>{
+    const words = { made(){ assert.fail('remote object claimed a process word'); }, settle(){} };
+    const sync = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} }, words });
+    let next = 0;
+    const closed = /** @type {number[]} */ ([]);
+    const objects = {
+        create: ()=>({ id: ++next, reused: false }),
+        close: (/** @type {number} */ id)=>closed.push(id),
+        peek: (/** @type {string} */ kind, /** @type {string} */ name)=>
+            name === 'Existing' ? { id: 8 } : null,
+        reference(){},
+    };
+    const names = createRemoteNamedObjects({ objects, kernel: sync });
+    const { fns, kernel } = setup({ 8192: 'event', 8200: 'mutex',
+        8208: 'semaphore' }, { namedObjects: names });
+    Object.assign(kernel, { createEvent: sync.createEvent, createMutex: sync.createMutex,
+        createSemaphore: sync.createSemaphore });
+    for (const [kind, handle] of /** @type {const} */ ([
+        ['event', fns.CreateEventA.handler([0, 0, 0, 8192])],
+        ['mutex', fns.CreateMutexA.handler([0, 0, 8200])],
+        ['semaphore', fns.CreateSemaphoreA.handler([0, 1, 2, 8208])],
+    ]))
+    {
+        const object = kernel.handles.resolve(handle, kind);
+        assert.equal(names.nameOf(object), kind);
+        assert.equal(fns.CloseHandle.handler([handle]), 1);
+        assert.equal(names.nameOf(object), null);
+    }
+    const first = names.existing('Existing', 'event');
+    names.reference(first);
+    names.reference(first);
+    names.forget(first);
+    assert.equal(names.existing('Existing', 'event'), first);
+    names.forget(first);
+    assert.equal(names.nameOf(first), null);
+    const second = names.existing('Existing', 'event');
+    assert.notEqual(second, first);
+    names.reference(second);
+    names.ended();
+    names.ended();
+    assert.deepEqual(closed, [1, 2, 3, 8, 8, 8]);
+    assert.equal(names.nameOf(second), null);
+    assert.equal(sync.summary().objects, 0);
+});
+
+test('a refused open checks the name without making a stand-in', ()=>{
+    const objects = {
+        /** @param {string} kind @param {string} name @param {boolean} [probe] */
+        peek(kind, name, probe){
+            assert.equal(probe, true);
+            return name === 'Missing' ? null : name === 'Mutex' ? { taken: true } : true;
+        },
+    };
+    const names = createRemoteNamedObjects({ objects, kernel: {
+        createEvent: ()=>assert.fail('an open without a handle made a stand-in'),
+    } });
+    const { fns, errors } = setup({ 8192: 'Found', 8200: 'Mutex', 8208: 'Missing' },
+        { namedObjects: names });
+    for (const at of [8192, 8200, 8208])
+    {
+        assert.equal(fns.OpenEventA.handler([0, 0, at]), 0);
+    }
+    assert.deepEqual(errors, [ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, ERROR_FILE_NOT_FOUND]);
+});
+
+test('K32EnumProcesses stops reading children at the last full DWORD in guest memory', ()=>{
+    const { fns, host, use } = setup();
+    host.processId = 1;
+    const kernel = /** @type {any} */ (host.kernel);
+    kernel.processes = { STILL_ACTIVE: 259,
+        *all(/** @type {string} */ mode){
+            assert.equal(mode, 'walk');
+            yield { id: 2, completed: true, exitCode: 259 };
+            yield { id: 3, exitCode: 7 };
+            yield { id: 4, exitCode: 259 };
+            assert.fail('walked beyond the guest buffer');
+        } };
+    const bytes = new Uint8Array(0x300).fill(0xcc);
+    const view = new DataView(bytes.buffer);
+    use(bytes);
+    assert.equal(fns.K32EnumProcesses.handler([0x100, 11, 0x200]), 1);
+    assert.equal(view.getUint32(0x100, true), 1);
+    assert.equal(view.getUint32(0x104, true), 4);
+    assert.equal(view.getUint32(0x108, true), 0xcccccccc);
+    assert.equal(view.getUint32(0x200, true), 8);
+    assert.equal(fns.K32EnumProcesses.handler([0, 20, 0x200]), 1);
+    assert.equal(view.getUint32(0x200, true), 0);
+});
+
+test('Win32 closes reclaim local objects after the final open or duplicate', ()=>{
+    const sync = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
+    const { fns, kernel, written } = setup({ 8192: 'local' });
+    Object.assign(kernel, { createEvent: sync.createEvent, createMutex: sync.createMutex,
+        createSemaphore: sync.createSemaphore });
+    const named = fns.CreateEventA.handler([0, 0, 1, 8192]);
+    const opened = fns.CreateEventA.handler([0, 0, 0, 8192]);
+    const mutex = fns.CreateMutexA.handler([0, 0, 0]);
+    const semaphore = fns.CreateSemaphoreA.handler([0, 1, 2, 0]);
+    assert.equal(sync.summary().objects, 3);
+    assert.equal(fns.DuplicateHandle.handler([
+        0xffffffff, mutex, 0xffffffff, 0x300, 0, 0, 3,
+    ]), 1);
+    assert.equal(writtenU32(written, 0x300), mutex);
+    assert.equal(fns.CloseHandle.handler([named]), 1);
+    assert.equal(sync.summary().objects, 3);
+    for (const handle of [opened, mutex, semaphore])
+    {
+        assert.equal(fns.CloseHandle.handler([handle]), 1);
+    }
+    assert.equal(sync.summary().objects, 0);
+    assert.deepEqual(sync.diagnostics(), []);
 });
