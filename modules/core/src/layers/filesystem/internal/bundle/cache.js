@@ -26,8 +26,9 @@
  * A run whose cache keeps nothing for the next (no store, or one another run
  * holds) keeps its blocks the same way, cold in the run's own folder where it
  * has one, and the next run fetches them again. A bundle asked to keep none
- * (`store: null`) holds them in memory alone (`disk: 'never'`), let go for
- * room, never for idling.
+ * (`store: null`) keeps none for the next run: pushed out for room, never for
+ * idling, a block goes to the run's own disk (`disk: 'run'`) and is fetched
+ * again only where the run's cache has no disk.
  */
 
 import { reserveFlags } from '@bottlify/cellar';
@@ -47,7 +48,7 @@ import { BLOCK_DIRECTORY, blockPrefixOf } from './saved.js';
 
 /**
  * Checks what a caller asked blocks be kept in: the run's cache's store
- * (`'local'`, the default) or nothing past memory (`null`, `false`). A
+ * (`'local'`, the default) or nothing for the next run (`null`, `false`). A
  * directory of the caller's is the run cache's (`pageFile: { root }`), not a
  * bundle's: a bundle that names one is refused, not quietly kept elsewhere.
  *
@@ -77,9 +78,13 @@ const ORDER = 'order';
  */
 const ORDER_LIMIT = 4096;
 
-/** A block kept for later runs; one kept in memory alone, never let go for idling. */
+/**
+ * A block kept for later runs; one kept for this run alone, never let go for
+ * idling. Let go of for room with nothing kept, a start fetched its bundle
+ * three times over in a cache a third its size.
+ */
 const KEPT = reserveFlags({ disk: 'kept' });
-const MEMORY = reserveFlags({ disk: 'never', idle: 'stay' });
+const THIS_RUN = reserveFlags({ disk: 'run', idle: 'stay' });
 
 /** A read's options, made once: a cold block is brought back for it. */
 const WAIT = Object.freeze({ wait: true });
@@ -96,7 +101,7 @@ const WAIT = Object.freeze({ wait: true });
 export function createBlockCache(options){
     const { cache, name, blockCount, kept } = options;
     const { reader: blocks } = cache;
-    const flags = kept ? KEPT : MEMORY;
+    const flags = kept ? KEPT : THIS_RUN;
     const backed = kept && cache.persistent;
     const reason = backed ? null : kept ? 'the run\'s cache keeps nothing for the next run'
         : 'no store';

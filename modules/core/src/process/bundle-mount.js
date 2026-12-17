@@ -943,10 +943,13 @@ async function mountOneBundle(deps){
      * in the cache for its packed bytes (`packed`), a deflated one's an array
      * of its own, which the platform's inflate takes as it is; a compressed
      * block is decoded into its room once its bytes are in. A block a read
-     * waits on asks room that must be had (`roomOf`), and one refused even so
-     * fails the request, a loss; one fetched ahead with no room is passed
-     * over: it is fetched again when wanted. So no array of the range is made,
-     * and a stored block is written once, by its source.
+     * waits on is given room first,
+     * room that must be had (`roomOf`), and one refused even so fails the
+     * request, a loss: a room given ahead of it first would be this request's
+     * own, which no wait lets go of. One fetched ahead with no room is passed
+     * over, and not asked for at either end of the request: it is fetched
+     * when wanted. So no array of the range is made, and a stored block is
+     * written once, by its source.
      *
      * The checksums are per block and checked where the bytes landed, before
      * anything is committed; a group with one bad block is asked for again
@@ -974,7 +977,8 @@ async function mountOneBundle(deps){
         });
         try
         {
-            for (const one of landings)
+            for (const one of [...landings].sort((left, right)=>Number(right.wanted)
+                - Number(left.wanted)))
             {
                 const { block } = one;
                 one.room = roomOf(one, false);
@@ -1000,14 +1004,23 @@ async function mountOneBundle(deps){
                     one.room = null;
                 }
             }
-            if (landings.every(one=>one.into === null))
+            const first = landings.findIndex(one=>one.into !== null);
+            if (first < 0)
             {
                 return;
             }
+            let end = landings.length;
+            while (landings[end - 1].into === null)
+            {
+                end--;
+            }
+            const asked = landings.slice(first, end);
+            const start = asked[0].block.offset;
+            const last = asked[asked.length - 1].block;
             /** @type {import('../bundle-fetch.js').Places} */
             const places = [];
-            let at = group.start;
-            for (const { block, into } of landings)
+            let at = start;
+            for (const { block, into } of asked)
             {
                 if (block.offset > at)
                 {
@@ -1016,18 +1029,18 @@ async function mountOneBundle(deps){
                 places.push(into ?? block.packed);
                 at = block.offset + block.packed;
             }
-            const twice = refetchedIn(group, bundle, has);
+            const twice = refetchedIn({ blocks: asked.map(one=>one.block) }, bundle, has);
             refetched.blocks += twice.blocks;
             refetched.bytes += twice.bytes;
             ranges.requests++;
-            ranges.bytes += group.end - group.start;
+            ranges.bytes += last.offset + last.packed - start;
             // A file on this device is the only copy of the bottle: read again, a
             // block is the same bytes, and nothing could bring a good one, so its
             // blocks are taken as they are. Checked, a game whose files outgrew the
             // block cache had the engine's thread computing the same blocks'
             // checksums over and over while its reads waited.
-            await fetchInto(group.start, places, spec.local === true ? undefined : ()=>{
-                for (const { block, crc, into } of landings)
+            await fetchInto(start, places, spec.local === true ? undefined : ()=>{
+                for (const { block, crc, into } of asked)
                 {
                     const found = into === null || crc === null ? crc : crc32(into);
                     if (found !== crc)

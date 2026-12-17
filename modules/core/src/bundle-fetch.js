@@ -11,9 +11,10 @@ import { openSync } from './system/opfs-file.js';
  * container is asked for with the places its bytes land in, in order - a view
  * for each block the run's cache has a room for, a count of bytes to pass over
  * for one it already holds - so no array of the range is made on our side. A
- * stream's chunks are the platform's; each is copied into the places it
- * covers (`pour`). A source with random access reads each view where it is
- * (`fileFetcher` in `bundle-node.js`).
+ * byte stream (a fetch's body, a Blob's) is read into one buffer of the pour's
+ * own and copied into the places it covers (`pour`); a stream of another kind
+ * hands chunks of its own. A source with random access reads each view where
+ * it is (`fileFetcher` in `bundle-node.js`).
  */
 
 /**
@@ -34,15 +35,42 @@ import { openSync } from './system/opfs-file.js';
 export const placesLength = places=>places.reduce(
     (/** @type {number} */ sum, place)=>sum + (typeof place === 'number' ? place : place.length), 0);
 
+/** What a byte stream is read into at a time: one buffer for a whole pour. */
+const POUR_BYTES = 64 << 10;
+
 /**
- * A stream's bytes into `places`, chunk by chunk as it answers: each chunk
- * copied into the views it covers, a count passed over. More or fewer bytes
- * than the places cover is a failure, the stream cancelled.
+ * A stream's bytes into `places` as it answers: each read copied into the
+ * views it covers, a count passed over. More or fewer bytes than the places
+ * cover is a failure, the stream cancelled.
+ *
+ * A byte stream is read into one buffer, handed back by each read: read
+ * without one, it makes an array per read, the range made again on the heap
+ * before it is copied. Not into the places themselves: a read takes its
+ * view's buffer away, which a view of shared memory cannot give.
  *
  * @param {ReadableStream<Uint8Array>} stream @param {Places} places
  */
 export async function pour(stream, places){
-    const reader = stream.getReader();
+    /** @type {ReadableStreamBYOBReader | null} */
+    let byob = null;
+    try
+    {
+        byob = stream.getReader({ mode: 'byob' });
+    }
+    catch {
+        // Not a byte stream: its chunks are its own.
+    }
+    const reader = byob ?? stream.getReader();
+    let buffer = byob && new ArrayBuffer(Math.min(POUR_BYTES, Math.max(1, placesLength(places))));
+    const next = async()=>{
+        if (!byob || !buffer)
+        {
+            return /** @type {ReadableStreamDefaultReader<Uint8Array>} */ (reader).read();
+        }
+        const read = await byob.read(new Uint8Array(buffer));
+        buffer = /** @type {ArrayBuffer} */ (read.value?.buffer ?? buffer);
+        return read;
+    };
     let at = 0;
     let filled = 0;
     const sizeOf = (/** @type {Uint8Array | number} */ place)=>(
@@ -56,9 +84,9 @@ export async function pour(stream, places){
     try
     {
         skipEmpty();
-        for (let read = await reader.read(); !read.done; read = await reader.read())
+        for (let read = await next(); !read.done; read = await next())
         {
-            const chunk = read.value;
+            const chunk = /** @type {Uint8Array} */ (read.value);
             for (let from = 0; from < chunk.length;)
             {
                 if (at === places.length)

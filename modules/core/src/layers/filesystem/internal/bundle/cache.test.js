@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createBlockCache, resolveBlockStore } from './cache.js';
-import { blockCacheName, blockPrefixOf } from './saved.js';
+import { BLOCK_DIRECTORY, blockCacheName, blockPrefixOf } from './saved.js';
 import { bundleResidency, savedBlocks } from '../../../../bundle-saved.js';
 import { fakeOpfs } from '../opfs.fixture.js';
 import { openRunCache } from '../../../../process/run-cache.js';
@@ -110,30 +110,57 @@ test('a block idle 30 s goes to the disk, its memory let go', async()=>{
     cache.close();
 });
 
-test('with no store a block leaves only for room, never for idling, and is fetched again',
-    async()=>{
-        const clock = { ms: 0 };
-        const cache = await open(fakeOpfs().root, { kept: false, budget: 4 * BLOCK,
-            now: ()=>clock.ms });
+// Let go of for room with nothing kept, a block was fetched again each time it was read
+// again: three times its bundle, a start read in a cache a third its size.
+test('with no store a block leaves only for room, never for idling, to the run\'s own disk,'
+    + ' kept for no later run; fetched again only where the run has no disk', async()=>{
+    const clock = { ms: 0 };
+    const origin = fakeOpfs();
+    const cache = await open(origin.root, { kept: false, budget: 4 * BLOCK,
+        now: ()=>clock.ms });
+    try
+    {
         assert.equal(cache.backed, false);
         assert.equal(cache.reason, 'no store');
         await putBlock(cache, 0, blockOf(0));
         await putBlock(cache, 1, blockOf(1));
         clock.ms = 3_600_000;
         await sleep(1200);
-        assert.equal(cache.has(0), true, 'an hour idle and still here');
+        const first = `${BLOCK_DIRECTORY}/${cache.prefix}0`;
+        assert.equal(cache.run.reader.look(first), 'hot', 'an hour idle and still in memory');
         for (let index = 2; index < 6; index++)
         {
             await putBlock(cache, index, blockOf(index));
         }
-        assert.equal(cache.has(0), false, 'let go for room, the least recently read first');
-        assert.equal(readOf(cache, 0), undefined, 'a read misses it');
-        assert.equal(await putBlock(cache, 0, blockOf(0)), true, 'fetched again');
-        assert.deepEqual(readOf(cache, 0), blockOf(0));
-        assert.deepEqual(cache.order(), [], 'and nothing remembered for a next run');
-        assert.equal(cache.run.figures().written, 0, 'nothing written to the disk');
+        assert.equal(cache.run.reader.look(first), 'cold',
+            'pushed out for room, the least recently read first, to the disk');
+        assert.deepEqual(readOf(cache, 0), blockOf(0), 'read back from there, nothing fetched');
+        assert.deepEqual(cache.order(), [], 'nothing remembered for a next run');
+    }
+    finally
+    {
         cache.close();
-    });
+    }
+    const next = await open(origin.root, { kept: false });
+    const alone = await open(null, { kept: false, budget: 4 * BLOCK });
+    try
+    {
+        assert.equal(next.has(0), false, 'and nothing of it there for the next');
+        for (let index = 0; index < 6; index++)
+        {
+            await putBlock(alone, index, blockOf(index));
+        }
+        assert.equal(alone.has(0), false, 'with no disk, let go of');
+        assert.equal(readOf(alone, 0), undefined, 'a read misses it');
+        assert.equal(await putBlock(alone, 0, blockOf(0)), true, 'fetched again');
+        assert.deepEqual(readOf(alone, 0), blockOf(0));
+    }
+    finally
+    {
+        next.close();
+        alone.close();
+    }
+});
 
 test('a store out of room says so once; what it could not take is fetched again', async()=>{
     // The origin holds four blocks and the index; the cache's memory four

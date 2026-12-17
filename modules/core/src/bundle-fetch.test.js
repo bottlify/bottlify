@@ -36,6 +36,59 @@ test('a stream short or long of its places is a failure that says which', async(
     await assert.rejects(pour(streamOf([[1]]), [2, new Uint8Array(1)]), /short read: 1 of 3/);
 });
 
+/**
+ * A byte stream as a platform's body is one (a fetch's, a Blob's): a read with a view of
+ * its own is written into that view, any other read is handed a chunk the stream makes.
+ *
+ * @param {Uint8Array} bytes @param {number} most  the most a chunk carries
+ */
+const byteStreamOf = (bytes, most)=>{
+    const made = { chunks: 0, bytes: 0 };
+    let at = 0;
+    const stream = new ReadableStream({ type: 'bytes', pull(controller){
+        const request = controller.byobRequest;
+        const count = Math.min(most, bytes.length - at, request?.view?.byteLength ?? most);
+        if (count === 0)
+        {
+            controller.close();
+            request?.respond(0);
+            return;
+        }
+        if (request?.view)
+        {
+            new Uint8Array(request.view.buffer, request.view.byteOffset, count)
+                .set(bytes.subarray(at, at + count));
+            request.respond(count);
+        }
+        else
+        {
+            controller.enqueue(bytes.slice(at, at + count));
+            made.chunks++;
+            made.bytes += count;
+        }
+        at += count;
+    } });
+    return { stream, made };
+};
+
+// A range of 4 MiB answered in chunks of 16 KiB was 256 arrays of the stream's own, the
+// whole range made again on the heap before each was copied where it goes: read with a
+// view of the pour's own, the stream makes none.
+test('a byte stream is read into one buffer of the pour\'s own, the stream making no chunk',
+    async()=>{
+        const bytes = new Uint8Array(4 << 20).map((_, at)=>at * 7);
+        const { stream, made } = byteStreamOf(bytes, 16 << 10);
+        const memory = new Uint8Array(new SharedArrayBuffer(bytes.length + 2));
+        await pour(stream, [memory.subarray(0, 3), 2, memory.subarray(5, bytes.length)]);
+        assert.deepEqual(made, { chunks: 0, bytes: 0 }, 'no chunk made by the stream');
+        assert.deepEqual(memory.subarray(0, 3), bytes.subarray(0, 3));
+        assert.deepEqual(memory.subarray(5, bytes.length), bytes.subarray(5));
+        await assert.rejects(pour(byteStreamOf(bytes.subarray(0, 5), 2).stream,
+            [new Uint8Array(6)]), /short read: 5 of 6/);
+        await assert.rejects(pour(byteStreamOf(bytes.subarray(0, 5), 2).stream,
+            [new Uint8Array(4)]), /long read: more than the 4 bytes/);
+    });
+
 test('a range by HTTP is poured as its body arrives, and only a 206 is taken', async t=>{
     const original = globalThis.fetch;
     t.after(()=>{

@@ -23,6 +23,7 @@ import { writeBundle } from '../bundle-node.js';
 import { Codec, HEADER_SIZE } from '../layers/filesystem/internal/bundle/format.js';
 import { BLOCK_MISS } from '../layers/filesystem/internal/bundle/source.js';
 import { fromBytes, fromRead } from '../bundle-fetch.fixture.js';
+import { placesLength } from '../bundle-fetch.js';
 
 const BLOCK = 4096;
 
@@ -289,6 +290,72 @@ async function fullOfFrames(){
         run.close();
     } };
 }
+
+// Doom 3 at 512 MB with no store: its 485 MB bundle fetched again and again, every block
+// the cache let go of for room gone though the run had a disk to keep it on.
+test('a block the run\'s cache pushed out for room is not fetched again where the run has a'
+    + ' disk: a bundle read three times over in a cache smaller than it, fetched once', async()=>{
+    const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
+    const { openRunFolder } = await import('../layers/filesystem/internal/run-folder.js');
+    const size = 1 << 16;
+    const { file, container } = await containerOf('S'.repeat(400), size);
+    const { asked, fetch } = recording(container);
+    const runFolder = await openRunFolder({ root: fakeOpfs().root });
+    const run = await mounted(fetch, { home: await openRunCache({ budget: 16 << 20, runFolder }) });
+    try
+    {
+        for (let round = 0; round < 3; round++)
+        {
+            for (let at = 0; at < file.length; at += size)
+            {
+                assert.deepEqual(await readOf(run.bundle, at, 16), file.subarray(at, at + 16));
+            }
+        }
+        const fetched = asked.filter(({ offset })=>inBlocks(offset, container))
+            .reduce((sum, { places })=>sum + placesLength(places), 0);
+        assert.equal(fetched, file.length, `the bundle's ${file.length} bytes fetched once`);
+        assert.ok(run.run.figures().cooled > 0, 'what was pushed out went to the disk');
+    }
+    finally
+    {
+        run.close();
+    }
+});
+
+// A block fetched ahead with no room was still asked for, its bytes dropped as they came,
+// and asked for again when a read wanted it.
+test('a block a read waits on is given room before those fetched ahead of it, and one fetched'
+    + ' ahead with no room at either end of a request is not asked for', async t=>{
+    const { file, container } = await containerOf('SSSS');
+    const { asked, fetch } = recording(container);
+    const home = await openRunCache({ budget: 4 << 20 });
+    /** @type {string[]} */
+    const reserved = [];
+    const reserve = home.reader.reserve.bind(home.reader);
+    /** @type {typeof reserve} */
+    const roomForTwo = (name, length, flags, options)=>{
+        const index = name.slice(name.lastIndexOf('/') + 1);
+        reserved.push(index);
+        // Room for the first two blocks alone, but where it must be had.
+        return Number(index) >= 2 && !options?.urgent ? null
+            : reserve(name, length, flags, options);
+    };
+    t.mock.method(home.reader, 'reserve', roomForTwo);
+    const run = await mounted(fetch, { home });
+    try
+    {
+        assert.deepEqual(await readOf(run.bundle, BLOCK, BLOCK), file.subarray(BLOCK, 2 * BLOCK));
+        assert.equal(reserved[0], '1', 'the block read waits on first');
+        const blocks = asked.filter(({ offset })=>inBlocks(offset, container));
+        assert.equal(blocks.length, 1);
+        assert.equal(placesLength(blocks[0].places), 2 * BLOCK,
+            'blocks 0 and 1, not the two with no room after them');
+    }
+    finally
+    {
+        run.close();
+    }
+});
 
 test('a block a read waits on is room that must be had: the run\'s memory full of cold frames,'
     + ' they go to the page file for it', async()=>{

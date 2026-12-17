@@ -428,8 +428,9 @@
  * @property {any} [bundle.store]  Where fetched blocks are kept. `'local'` is
  *           the default and means this machine's OPFS; a directory handle of
  *           your own shaped as OPFS's (synchronous handles on its files) is used
- *           as given; anything falsy keeps them in memory alone, and a block let
- *           go there is fetched again.
+ *           as given; anything falsy keeps none for a later run: a block pushed
+ *           out for room goes to the run's own disk, and is fetched again only
+ *           where the run has none.
  * @property {string} [bundle.id]  Names this bundle's cache. Two bundles sharing
  *           a name would read each other's blocks, so it has to be the bundle's.
  * @property {number} [bundle.revision]  The bottle's revision, raised each time it is
