@@ -115,7 +115,7 @@ matrix, a shader's constants: their span checked once) and `i32s` as many dwords
 record's words, none made a heap number on the way), `set8` to `setPtr` and `set32s` write
 one (a quadword in one store, so one that faults on its second half writes nothing of its
 first), `snapshot` copies a block into a
-buffer it is given or one it makes, `view` is the block in place until anything else runs,
+buffer it is given (at an offset in it, no view made on the way) or one it makes, `view` is the block in place until anything else runs,
 `setBytes`, `fill` and `copy` (as memmove) write one, and `load32` and `compareExchange32` are
 the memory's ordered read and indivisible swap of a dword, against the guest's threads on other
 executors (a device's lock, a ring record's length). An address not there, or not for this, is

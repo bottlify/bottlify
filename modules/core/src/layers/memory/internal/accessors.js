@@ -20,6 +20,12 @@ import { readGuestText } from '../../../system/text.js';
 import { wholeAddress } from '../../../system/address.js';
 import { writeByParts, writeMade } from '../../../system/port.js';
 
+/** @param {Uint8Array} into @param {number} offset @param {Uint8Array} part */
+const copyAt = (into, offset, part)=>{
+    into.set(part, offset);
+    return into;
+};
+
 /**
  * @typedef {Object} RawMemory
  * @property {(address: number, bytes: Uint8Array) => void} [writeData]
@@ -35,6 +41,9 @@ import { writeByParts, writeMade } from '../../../system/port.js';
  * @property {(address: number, length: number) => Uint8Array} snapshotPhysical
  *     Owned bytes, even when the range fits in one frame.
  * @property {import('../../../system/port.js').FoldBytes} [foldPhysical]
+ * @property {(address: number, length: number, into: Uint8Array, at: number) => void}
+ *     [readInto]  Bytes copied into `into` at `at`, no view of them made. Absent in a
+ *     build whose memory has no such path.
  * @property {(address: number, length: number) => Uint8Array | null} [contiguousPhysical]
  * @property {(address: number, length: number) =>
  *     { bytes: Uint8Array, close: () => void } | null} [writablePhysical]
@@ -244,6 +253,27 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         }
         return raw.foldPhysical ? raw.foldPhysical(address, length, take, seed)
             : take(seed, 0, raw.readPhysical(address, length));
+    };
+
+    /**
+     * Bytes copied into `into` at `at`: the span checked once, and no view
+     * made of a piece where the memory can copy without one.
+     *
+     * @param {number} address @param {number} length
+     * @param {Uint8Array} into @param {number} [at]
+     */
+    const readInto = (address, length, into, at = 0)=>{
+        if (!raw.readInto)
+        {
+            foldBytes(address, length, copyAt, into.subarray(at, at + length));
+            return;
+        }
+        address = wholeAddress(address);
+        readableSpan(address, length);
+        if (length)
+        {
+            raw.readInto(address, length, into, at);
+        }
     };
 
     /**
@@ -717,6 +747,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
 
         readU32sInto,
         readF32sInto,
+        readInto,
 
         /** @param {number} address @param {number} value */
         writeU8: (address, value)=>writeInteger(address, value, 1),

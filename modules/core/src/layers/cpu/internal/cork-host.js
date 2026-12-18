@@ -85,6 +85,8 @@ const TSC_LOOK_EVERY = 8;
 
 /** The translator's page flag that closes a page (`PageFlag.INACCESSIBLE`). */
 const PAGE_INACCESSIBLE = 1;
+/** The longest piece `readInto` copies a byte at a time rather than through a view of it. */
+const BYTEWISE_COPY = 256;
 /** Both states of a watch (cork's WATCH and WRITTEN). */
 const PAGE_WATCHED = 4 | 64;
 /** cork's NO_EXECUTE: a page that reads and runs nothing. */
@@ -1707,6 +1709,39 @@ export function createCorkHost(config){
             offset += size;
         }
         return seed;
+    };
+    /**
+     * The bytes copied into `into` at `at`, frame by frame as `foldPhysical`
+     * reads them. A short piece is copied a byte at a time: a view of it
+     * cost more than the copy, and was made for every piece.
+     *
+     * @param {number} address @param {number} length @param {Uint8Array} into @param {number} at
+     */
+    const readInto = (address, length, into, at)=>{
+        const start = hostAt(address);
+        for (let offset = 0; offset < length;)
+        {
+            const where = long ? start + offset : (start + offset) >>> 0;
+            const size = mmuWord < 0 ? length
+                : Math.min(length - offset, 0x10000 - where % 0x10000);
+            const from = placed(where);
+            if (!holds(from, size))
+            {
+                into.set(padded(from, size), at + offset);
+            }
+            else if (size <= BYTEWISE_COPY)
+            {
+                for (let i = 0; i < size; i++)
+                {
+                    into[at + offset + i] = ram[from + i];
+                }
+            }
+            else
+            {
+                into.set(ram.subarray(from, from + size), at + offset);
+            }
+            offset += size;
+        }
     };
     /**
      * An owned result, including any zero tail beyond the RAM held.
@@ -3701,6 +3736,7 @@ export function createCorkHost(config){
             return padded(address, length);
         },
         foldPhysical,
+        readInto,
         /** @param {number} at */
         readU32: at=>{
             const start = hostAt(at);
@@ -4560,8 +4596,8 @@ export function createCorkHost(config){
     {
         const inside = section;
         for (const name of /** @type {const} */ (['readPhysical', 'contiguousPhysical',
-            'foldPhysical', 'readU32', 'readU32sInto', 'readF32', 'writePhysical', 'writeData',
-            'writePhysicalInto', 'writeU32Data', 'fillData']))
+            'foldPhysical', 'readInto', 'readU32', 'readU32sInto', 'readF32', 'writePhysical',
+            'writeData', 'writePhysicalInto', 'writeU32Data', 'fillData']))
         {
             const access = /** @type {(...args: any[]) => any} */ (host[name]);
             /** @type {any} */ (host)[name] = (/** @type {any[]} */ ...args)=>{

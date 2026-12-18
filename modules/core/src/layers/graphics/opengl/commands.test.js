@@ -130,6 +130,13 @@ test('every call the ring carries is made as its entry point makes it', ()=>{
                 ()=>{}), 1);
             assert.deepEqual(log.splice(0), direct, `${name}${choice ? ` (${choice})` : ''}`);
             assert.ok(direct.length > 0, `${name} reached the context`);
+            // The same record past the start of a larger buffer, as a batch carries it.
+            const batch = new Uint8Array(record.byteLength + 24);
+            batch.set(new Uint8Array(record.buffer), 16);
+            assert.equal(GL_COMMANDS.runCommands(context(),
+                batch.subarray(16, 16 + record.byteLength), [], ()=>{}), 1);
+            assert.deepEqual(log.splice(0), direct,
+                `${name}${choice ? ` (${choice})` : ''} within a batch`);
             // The same record where a ring leaves it, in guest memory: the same calls.
             bytes.set(new Uint8Array(record.buffer), RING);
             assert.equal(GL_COMMANDS.runCommands(context(),

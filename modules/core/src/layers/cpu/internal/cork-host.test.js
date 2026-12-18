@@ -338,6 +338,31 @@ test('a fold borrows disjoint frames in order and leaves the section on failure'
     assert.equal(fold(at, 4, (n, offset, bytes)=>n + bytes.length, 0), 4);
 });
 
+test('bytes read into a buffer at an offset are the fold\'s, across disjoint frames, short'
+    + ' pieces and long', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    assert.equal(h.back(0x40010000, 0x40020000), true);
+    assert.equal(h.back(0x40000000, 0x40010000), true);
+    const data = Uint8Array.from({ length: 0x900 }, (_, i)=>i * 7 + 3);
+    for (const [at, length] of [[0x4000fffe, 4], [0x4000f800, 0x900], [0x40010010, 3]])
+    {
+        h.writePhysical(at, data.subarray(0, length));
+        /** @type {Uint8Array} */
+        const folded = h.foldPhysical(at, length, (/** @type {Uint8Array} */ out,
+            /** @type {number} */ offset, /** @type {Uint8Array} */ part)=>
+        {
+            out.set(part, offset);
+            return out;
+        }, new Uint8Array(length));
+        const into = new Uint8Array(length + 10).fill(0xee);
+        h.readInto(at, length, into, 5);
+        assert.deepEqual([...into.subarray(5, 5 + length)], [...folded]);
+        assert.deepEqual([...folded], [...data.subarray(0, length)]);
+        assert.deepEqual([...into.subarray(0, 5), ...into.subarray(5 + length)],
+            new Array(10).fill(0xee), 'nothing written beside them');
+    }
+});
+
 test('physical snapshots stay independent within and across frames', async()=>{
     const h = spaceHost({ run: await spaceRun() });
     assert.equal(h.back(0x40010000, 0x40020000), true);

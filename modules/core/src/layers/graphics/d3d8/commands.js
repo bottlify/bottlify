@@ -183,6 +183,31 @@ export function commandWord(all, index){
     return index >= 0 && index < (all.length >>> 2) ? all.guest.u32(all.address + index * 4) : 0;
 }
 
+/**
+ * Each buffer's words, as a played run reads them: kept no longer than the buffer.
+ * @type {WeakMap<ArrayBufferLike, Uint32Array>}
+ */
+const bufferWords = new WeakMap();
+
+/**
+ * A buffer's one view of whole words, made the first time it is asked for:
+ * a growable buffer's tracks its length.
+ *
+ * @param {ArrayBufferLike} buffer
+ */
+function wordsOf(buffer){
+    let view = bufferWords.get(buffer);
+    if (view === undefined)
+    {
+        const growing = /** @type {any} */ (buffer).resizable
+            || /** @type {any} */ (buffer).growable;
+        view = growing ? new Uint32Array(buffer)
+            : new Uint32Array(buffer, 0, buffer.byteLength >>> 2);
+        bufferWords.set(buffer, view);
+    }
+    return view;
+}
+
 /** What a record that names no objects has of them. @type {readonly any[]} */
 const NO_OBJECTS = Object.freeze([]);
 /** What a run reads between runs: nothing. @type {Uint32Array<ArrayBufferLike>} */
@@ -368,7 +393,12 @@ export function commandSet(slots, table){
      * @param {(name: string, hr: number) => void} refused
      */
     const playRun = (run, device, records, objects, refused)=>{
-        const all = commandWords(records);
+        // Bytes are read through their buffer's one view of words, from the
+        // record's word in it: a view made per run was most of what a played
+        // run allocated of its own.
+        const aligned = !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0;
+        const base = aligned ? records.byteOffset >>> 2 : 0;
+        const all = aligned ? wordsOf(records.buffer) : commandWords(records);
         run.all = all;
         run.records = records;
         run.objects = objects;
@@ -376,13 +406,13 @@ export function commandSet(slots, table){
         run.argsRead = 0;
         const call = run.call;
         let made = 0;
-        let at = 0;
-        while (at < (records.length >>> 2))
+        let at = base;
+        const last = base + (records.length >>> 2);
+        while (at < last)
         {
             const entry = bySlot[commandWord(all, at)];
             const length = commandWord(all, at + 1) >>> 2;
-            if (entry === undefined || length < ARGS + entry.args
-                || at + length > (records.length >>> 2))
+            if (entry === undefined || length < ARGS + entry.args || at + length > last)
             {
                 refused('commands', 0);
                 break;
@@ -416,7 +446,7 @@ export function commandSet(slots, table){
                 }
             }
             run.at = at;
-            run.data = data;
+            run.data = data - base;
             call.bytes = copied * 4;
             const hr = entry.make(device, call);
             made++;

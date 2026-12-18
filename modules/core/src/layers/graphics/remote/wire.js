@@ -243,16 +243,6 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             /** @type {Site} */ (shaped.pop()).keys = null;
         }
     };
-    /**
-     * A part of guest memory folded into the batch at `to`, no view of the
-     * batch made for it.
-     *
-     * @param {number} to @param {number} offset @param {Uint8Array} part
-     */
-    const copyIn = (to, offset, part)=>{
-        bytes.set(part, to + offset);
-        return to;
-    };
     /** @param {ArrayBufferView | GuestSpan} array */
     const typed = array=>{
         const kind = array instanceof GuestSpan ? BYTE_KIND : KINDS.get(array.constructor) ?? -1;
@@ -280,7 +270,7 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             {
                 room(1);
                 const size = Math.min(end - at, byteLength - offset);
-                array.guest.foldBytes(array.address + offset, size, copyIn, at);
+                array.guest.snapshot(array.address + offset, size, bytes, at);
                 at += size;
                 offset += size;
             }

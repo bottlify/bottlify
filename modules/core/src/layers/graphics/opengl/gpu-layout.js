@@ -872,9 +872,25 @@ export function instanceElements(slot, instances, baseInstance){
  */
 export function clientReads(slots, min, max){
     // A per-instance slot is read by instance (`instanceElements`), not here.
-    const from = slots.every(slot=>slot.buffer === 0 || slot.divisor > 0) ? min : 0;
-    return { from, reads: slots.map(slot=>(slot.buffer !== 0 || slot.divisor > 0 ? null
-        : { at: slot.base + from * slot.stride, length: (max + 1 - from) * slot.stride })) };
+    // Loops, not callbacks: this is asked for every draw, on both sides.
+    let from = min;
+    for (let index = 0; index < slots.length; index++)
+    {
+        if (slots[index].buffer !== 0 && !(slots[index].divisor > 0))
+        {
+            from = 0;
+            break;
+        }
+    }
+    /** @type {({ at: number, length: number } | null)[]} */
+    const reads = [];
+    for (let index = 0; index < slots.length; index++)
+    {
+        const slot = slots[index];
+        reads.push(slot.buffer !== 0 || slot.divisor > 0 ? null
+            : { at: slot.base + from * slot.stride, length: (max + 1 - from) * slot.stride });
+    }
+    return { from, reads };
 }
 
 /**

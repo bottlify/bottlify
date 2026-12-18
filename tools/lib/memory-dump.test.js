@@ -96,11 +96,14 @@ test('the footprint is split by owner: code by protection, a wasm memory by its 
         [0x500000000, 512 * MB, 100 * MB, 1, 'rw-'],
         [0x600000000, 1 * MB, 1 * MB, 2, 'rw-'],
     ];
-    const allocators = [['v8', 60], ['v8/workers/heap/code_space', 20], ['blink_gc', 5],
-        ['malloc', 70], ['malloc/allocated_objects', 50], ['partition_alloc', 20],
+    // V8's isolates claim 30 MB of malloc they made: malloc's effective size drops by
+    // it, its own size does not, and none of it lies on V8's tag.
+    const allocators = [['v8', 90], ['v8/workers/heap', 60], ['v8/workers/heap/code_space', 20],
+        ['v8/workers/malloc', 30], ['blink_gc', 5], ['malloc', 70, 40],
+        ['malloc/allocated_objects', 50, 20], ['partition_alloc', 20],
         ['partition_alloc/allocated_objects', 15]]
-        .map(([name, mb])=>({ name: String(name), size: Number(mb) * MB,
-            effective: Number(mb) * MB }));
+        .map(([name, mb, effective = mb])=>({ name: String(name), size: Number(mb) * MB,
+            effective: Number(effective) * MB }));
     const accounted = account({ footprint: 241 * MB, names, rows }, allocators,
         [{ label: '/a/worker.js', before: { usedSize: 30 * MB, totalSize: 40 * MB,
             backingStorageSize: 2 * MB }, after: { usedSize: 10 * MB, totalSize: 12 * MB } }],
@@ -135,6 +138,14 @@ test('the footprint is split by owner: code by protection, a wasm memory by its 
     assert.ok(both.includes('      241 MB     236 MB  footprint'), both.join('\n'));
     assert.ok(both.includes('        5 MB       0 MB  V8 pages made inaccessible, still held'
         + ' (measured)'), both.join('\n'));
+    // After a pressure signal, a third column: malloc's free slots given back.
+    const purged = account({ footprint: 226 * MB, names, rows: rows.filter(r=>r[2] !== 5 * MB
+        || r[4] !== '---') }, allocators.map(a=>(a.name === 'malloc'
+        ? { ...a, size: 60 * MB } : a)), [], null);
+    const three = accountedLines({ ...accounted, collected: after, purged });
+    assert.ok(three.includes('      241 MB     236 MB     226 MB  footprint'), three.join('\n'));
+    assert.ok(three.includes('       20 MB      20 MB      10 MB  malloc, allocator overhead'
+        + ' (free slots, metadata) (from the dump)'), three.join('\n'));
 });
 
 test('vmmap\'s regions are read by start, end and protection', ()=>{

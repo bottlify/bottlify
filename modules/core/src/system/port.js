@@ -68,6 +68,8 @@
  *     memmove in place, optionally checking both spans first.
  * @property {(address: number, count: number, into: Float32Array | number[]) => void}
  *     [readF32sInto]  the memory layer's floats read with one check of their span
+ * @property {(address: number, length: number, into: Uint8Array, at: number) => void}
+ *     [readInto]  the memory layer's bytes copied into `into` at `at`, no view made of them
  * @property {(address: number, count: number, into: number[]) => void} [readU32sInto]
  *     the memory layer's dwords, signed, read with one check of their span (into an
  *     Int32Array as well)
@@ -119,9 +121,10 @@
  * @property {(address: number, values: ArrayLike<number>) => number} set32s
  *     Consecutive dwords; answers the address after the last, where a
  *     marshaler writes on.
- * @property {(address: number, length: number, into?: Uint8Array) => Uint8Array} snapshot
- *     The bytes copied, the caller's to keep: into `into` from its start
- *     where it is given, which is answered, or into one new buffer.
+ * @property {(address: number, length: number, into?: Uint8Array, at?: number) => Uint8Array}
+ *     snapshot  The bytes copied, the caller's to keep: into `into` from `at`
+ *     (its start by default) where it is given, which is answered, or into
+ *     one new buffer.
  * @property {(address: number, length: number) => Uint8Array} view
  *     One contiguous result, possibly joined from several frames. Never kept.
  * @property {FoldBytes} foldBytes
@@ -251,7 +254,7 @@ function inPlaceMover(fold, put){
  */
 export function createPort(memory, pointerSize = 4){
     const { readU8, readU16, readU32, writeU8, writeU16, writeU32, writeBytes, readF32sInto,
-        readU32sInto } = memory;
+        readU32sInto, readInto } = memory;
     const wide = pointerSize === 8;
     // The graphics mirror is lent by 4 KiB page. Keep each fallback window
     // inside one page even for an unaligned first byte.
@@ -363,16 +366,27 @@ export function createPort(memory, pointerSize = 4){
             }
             return address + values.length * 4;
         },
-        snapshot: (address, length, into)=>{
+        snapshot: (address, length, into, at = 0)=>{
             if (!into)
             {
                 return memory.readBytes(address, length);
             }
-            if (length > into.length)
+            if (at + length > into.length)
             {
                 throw new RangeError('snapshot destination too small');
             }
-            return length > 0 ? foldBytes(address, length, copyPart, into) : into;
+            if (length > 0)
+            {
+                if (readInto)
+                {
+                    readInto(address, length, into, at);
+                }
+                else
+                {
+                    foldBytes(address, length, copyPart, at ? into.subarray(at) : into);
+                }
+            }
+            return into;
         },
         foldBytes,
         assertRange: memory.assert,
@@ -508,6 +522,10 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
         readU32sInto: (address, count, into)=>{
             read(address, count * 4);
             port.i32s(address, count, into);
+        },
+        readInto: (address, length, into, at)=>{
+            read(address, length);
+            port.snapshot(address, length, into, at);
         },
         loadU32: address=>{
             read(address, 4);

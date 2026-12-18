@@ -18,7 +18,10 @@
  * tag's adjacent regions (one wasm memory is several regions of 128 MB side by side),
  * and the regions' protections (`vmmap`) let `account` give every byte an owner. Given the
  * page's session, each of its isolates is measured too, in play and once collected, and a
- * second dump then says what each owner held of garbage.
+ * second dump then says what each owner held of garbage. With `pressure`, a third dump
+ * follows a critical memory-pressure signal to every process (what the browser does when
+ * the system runs short: allocators purge their free pages, V8 shrinks its heaps): what an
+ * owner gave back then was the allocator's to keep or give, not anything a heap reached.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -36,7 +39,7 @@ import { join } from 'node:path';
  * @typedef {{ owner: string, bytes: number,
  *     how: 'measured' | 'from the dump' | 'derived' | 'not accounted' }} Owner
  * @typedef {{ footprint: number, owners: Owner[], isolates: Isolate[],
- *     collected: Accounting | null }} Accounting
+ *     collected: Accounting | null, purged?: Accounting | null }} Accounting
  * @typedef {{ pid: number, name: string, footprint: number | null,
  *     allocators: AllocatorMemory[], system: SystemView | string,
  *     accounted: Accounting | null }} ProcessMemory
@@ -47,7 +50,7 @@ import { join } from 'node:path';
  * @typedef {{ name: string, bytes: number }} WasmMemory
  * @typedef {{ traceEvents: any[], footprint?: Record<string, SystemView | string>,
  *     regions?: Record<string, Regions>, isolates?: Isolate[],
- *     memories?: WasmMemory[], collected?: MemoryTrace }} MemoryTrace
+ *     memories?: WasmMemory[], collected?: MemoryTrace, purged?: MemoryTrace }} MemoryTrace
  */
 
 /** Processes this large get the system's view beside the allocators'. */
@@ -62,9 +65,10 @@ const SPAN_FROM = 8 << 20;
  *
  * @param {import('./cdp.mjs').CdpEndpoint} cdp  the browser's connection
  * @param {string} path
- * @param {{ session: string, workers: Map<string, string>, memories?: WasmMemory[] } | null}
- *     [page]  the page's session, its workers (`followWorkers`) and the wasm memories the
- *     caller knows it makes, named in its renderer's regions by their size
+ * @param {{ session: string, workers: Map<string, string>, memories?: WasmMemory[],
+ *     pressure?: boolean } | null} [page]  the page's session, its workers (`followWorkers`)
+ *     and the wasm memories the caller knows it makes, named in its renderer's regions by
+ *     their size; `pressure` for the third dump
  * @returns {Promise<ProcessMemory[]>}
  */
 export async function dumpMemory(cdp, path, page = null){
@@ -77,6 +81,14 @@ export async function dumpMemory(cdp, path, page = null){
         // V8 hands freed pages back to the system from a thread of its own, a moment later.
         await new Promise(done=>setTimeout(done, 2000));
         trace.collected = await takeDump(cdp);
+        if (page?.pressure)
+        {
+            await cdp.send('Memory.simulatePressureNotification', { level: 'critical' },
+                page.session);
+            // The purges run as tasks of each process, after the signal reaches it.
+            await new Promise(done=>setTimeout(done, 3000));
+            trace.purged = await takeDump(cdp);
+        }
     }
     writeFileSync(path, JSON.stringify(trace));
     return summariseMemory(trace);
@@ -471,6 +483,9 @@ export function summariseMemory(trace){
     const collected = trace.collected?.traceEvents
         ? summariseMemory({ ...trace.collected, isolates: trace.isolates,
             memories: trace.memories }) : [];
+    const purged = trace.purged?.traceEvents
+        ? summariseMemory({ ...trace.purged, isolates: trace.isolates,
+            memories: trace.memories }) : [];
     for (const one of processes)
     {
         const regions = trace.regions?.[one.pid];
@@ -480,6 +495,7 @@ export function summariseMemory(trace){
                 one === page ? trace.isolates ?? [] : [],
                 collected.find(after=>after.pid === one.pid)?.accounted ?? null,
                 one === page ? trace.memories ?? [] : []);
+            one.accounted.purged = purged.find(after=>after.pid === one.pid)?.accounted ?? null;
         }
     }
     return processes;
@@ -507,6 +523,10 @@ const PA_TAG = 'app-specific tag 14';
 export function account(regions, allocators, isolates, collected, memories = []){
     const effective = (/** @type {RegExp} */ name)=>allocators.filter(a=>name.test(a.name))
         .reduce((sum, a)=>sum + a.effective, 0);
+    // An allocator's own size: its effective one moves to whichever dump claims its bytes
+    // (V8's isolates claim malloc they made), so live and overhead are taken by size.
+    const size = (/** @type {RegExp} */ name)=>allocators.filter(a=>name.test(a.name))
+        .reduce((sum, a)=>sum + a.size, 0);
     const sum = (/** @type {Regions['rows']} */ rows)=>rows.reduce((total, r)=>total + r[2], 0);
     /** @type {Owner[]} */
     const owners = [];
@@ -550,7 +570,8 @@ export function account(regions, allocators, isolates, collected, memories = [])
                     bytes: 0, how: 'measured' });
             }
         }
-        const heaps = effective(/^v8$/) - jsCode;
+        // Only V8's heaps lie on its tag: its malloc and handles are malloc's pages.
+        const heaps = effective(/^v8\/[^/]+\/heap$|^v8\/shared$/) - jsCode;
         const oilpan = effective(/^blink_gc$/);
         add('V8 heaps but code (old, new, large, trusted)', heaps, 'from the dump');
         add('Oilpan (Blink GC)', oilpan, 'from the dump');
@@ -564,16 +585,16 @@ export function account(regions, allocators, isolates, collected, memories = [])
     const pa = byTag.get(PA_TAG);
     if (pa)
     {
-        const mallocLive = effective(/^malloc\/allocated_objects$/);
-        const paLive = effective(/^partition_alloc\/allocated_objects$/);
+        const mallocLive = size(/^malloc\/allocated_objects$/);
+        const paLive = size(/^partition_alloc\/allocated_objects$/);
         add('malloc, live', mallocLive, 'from the dump');
         add('malloc, allocator overhead (free slots, metadata)',
-            effective(/^malloc$/) - mallocLive, 'from the dump');
+            size(/^malloc$/) - mallocLive, 'from the dump');
         add('Blink partitions (buffers, array buffers, strings), live', paLive, 'from the dump');
-        add('Blink partitions, allocator overhead', effective(/^partition_alloc$/) - paLive,
+        add('Blink partitions, allocator overhead', size(/^partition_alloc$/) - paLive,
             'from the dump');
-        add('PartitionAlloc tag, rest (no allocator counts it)', sum(pa) - effective(/^malloc$/)
-            - effective(/^partition_alloc$/), 'not accounted');
+        add('PartitionAlloc tag, rest (no allocator counts it)', sum(pa) - size(/^malloc$/)
+            - size(/^partition_alloc$/), 'not accounted');
         byTag.delete(PA_TAG);
     }
     let small = 0;
@@ -726,32 +747,38 @@ export function memoryLines(processes){
 export function accountedLines(accounted){
     const mb = (/** @type {number} */ n)=>(n / 1048576).toFixed(0).padStart(7);
     const after = accounted.collected;
-    const bytesAfter = (/** @type {string} */ owner)=>after?.owners
-        .find(o=>o.owner === owner)?.bytes ?? 0;
-    const owners = [...accounted.owners, ...(after?.owners ?? [])
+    const purged = accounted.purged ?? null;
+    const bytesIn = (/** @type {Accounting | null} */ stage, /** @type {string} */ owner)=>
+        stage?.owners.find(o=>o.owner === owner)?.bytes ?? 0;
+    const bytesAfter = (/** @type {string} */ owner)=>bytesIn(after, owner);
+    const owners = [...accounted.owners, ...[...after?.owners ?? [], ...purged?.owners ?? []]
         .filter(o=>!accounted.owners.some(own=>own.owner === o.owner))
+        .filter((o, at, all)=>all.findIndex(one=>one.owner === o.owner) === at)
         .map(o=>({ ...o, bytes: 0 }))].sort((a, b)=>b.bytes - a.bytes);
     // A negative rest is an allocator counting more than its tag holds: nothing left over.
     const left = (/** @type {Owner[]} */ list)=>list.filter(o=>o.how === 'not accounted'
         && o.bytes > 0).reduce((sum, o)=>sum + o.bytes, 0);
     const row = (/** @type {number} */ play, /** @type {number | null} */ done,
-        /** @type {string} */ text)=>`  ${mb(play)} MB${done === null ? ''
-        : ` ${mb(done)} MB`}  ${text}`;
+        /** @type {string} */ text, /** @type {number | null} */ last = null)=>`  ${mb(play)} MB${
+        done === null ? '' : ` ${mb(done)} MB`}${last === null ? '' : ` ${mb(last)} MB`}  ${text}`;
     const lines = [`  accounted, by owner (MB in play${after ? ', then once every isolate'
-        + ' collected' : ''}; "from the dump" is the allocator's own figure, "derived" the`
-        + ' region total less it):'];
-    lines.push(row(accounted.footprint, after?.footprint ?? null, 'footprint'));
+        + ' collected' : ''}${purged ? ', then after a critical memory-pressure signal' : ''};`
+        + ' "from the dump" is the allocator\'s own figure, "derived" the region total less it):'];
+    lines.push(row(accounted.footprint, after?.footprint ?? null, 'footprint',
+        purged?.footprint ?? null));
     for (const one of owners.filter(o=>o.how !== 'not accounted'))
     {
         lines.push(row(one.bytes, after ? bytesAfter(one.owner) : null,
-            `${one.owner} (${one.how})`));
+            `${one.owner} (${one.how})`, purged ? bytesIn(purged, one.owner) : null));
     }
     for (const one of owners.filter(o=>o.how === 'not accounted'))
     {
         lines.push(row(one.bytes, after ? bytesAfter(one.owner) : null, `${one.owner}${
-            one.bytes < 0 ? ': the dumps count more than the pages hold' : ''}`));
+            one.bytes < 0 ? ': the dumps count more than the pages hold' : ''}`,
+        purged ? bytesIn(purged, one.owner) : null));
     }
-    lines.push(row(left(accounted.owners), after ? left(after.owners) : null, 'not accounted'));
+    lines.push(row(left(accounted.owners), after ? left(after.owners) : null, 'not accounted',
+        purged ? left(purged.owners) : null));
     if (accounted.isolates.length > 0)
     {
         const heap = (/** @type {HeapUsage | null} */ u)=>(u === null ? '  not measured'

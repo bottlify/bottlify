@@ -1411,6 +1411,15 @@ export function createCpuModule(){
                 /** @type {import('../../system/port.js').FoldBytes} */
                 foldPhysical: (address, length, take, seed)=>
                     started().foldPhysical(address, length, take, seed),
+                /**
+                 * Bytes copied into `into` at `at`, with no region check (the
+                 * memory layer's checks the span first) and no view made of them.
+                 *
+                 * @param {number} address @param {number} length
+                 * @param {Uint8Array} into @param {number} at
+                 */
+                readInto: (address, length, into, at)=>
+                    started().readInto(address, length, into, at),
                 /** @param {number} address @param {Uint8Array} bytes */
                 writePhysical: (address, bytes)=>started().writePhysical(address, bytes),
                 /** @type {import('../../system/port.js').WriteInto} */

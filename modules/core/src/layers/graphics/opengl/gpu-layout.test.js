@@ -10,7 +10,7 @@ import { GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { GL } from './constants.js';
 import {
-    ATTRIBUTE_NAMES, CANONICAL_LAYOUT, CANONICAL_STRIDE, expandIndices, expandMode,
+    ATTRIBUTE_NAMES, CANONICAL_LAYOUT, CANONICAL_STRIDE, clientReads, expandIndices, expandMode,
     indexBounds, instanceElements, packVertices, planLayout, scanIndices, topologyOf,
     vertexFormatOf, vertexRange,
 } from './gpu-layout.js';
@@ -73,6 +73,18 @@ test('a plan of the slots alone has the slots of the whole plan, and refuses wha
     assert.equal(planLayout(unplaceable), null);
     assert.equal(planLayout(unplaceable, false), null);
 });
+
+test('a draw reads client slots from its first vertex, or from zero beside a buffer object',
+    ()=>{
+        const client = { buffer: 0, base: 0x1000, stride: 16, divisor: 0 };
+        const instanced = { buffer: 0, base: 0x5000, stride: 8, divisor: 1 };
+        const buffered = { buffer: 3, base: 0, stride: 12, divisor: 0 };
+        assert.deepEqual(clientReads([client, instanced], 4, 9), { from: 4,
+            reads: [{ at: 0x1000 + 4 * 16, length: 6 * 16 }, null] });
+        assert.deepEqual(clientReads([client, buffered], 4, 9), { from: 0,
+            reads: [{ at: 0x1000, length: 10 * 16 }, null] });
+        assert.deepEqual(clientReads([], 4, 9), { from: 4, reads: [] });
+    });
 
 test('a generic attribute array a program reads is laid out like a named one', ()=>{
     // vertex.attrib[6] aliases no conventional array, so it arrives under its

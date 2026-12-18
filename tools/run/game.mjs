@@ -32,7 +32,7 @@
  *                                  [--cpu-profile SECONDS] [--heap-profile [old]] [--copies]
  *                                  [--heap-walk [SECONDS]]
  *                                  [--allocations]
- *                                  [--memory-dump SECONDS]
+ *                                  [--memory-dump SECONDS] [--memory-pressure]
  *                                  [--export-translations FILE]
  *                                  [--watch SECONDS] [--press LABEL|LABEL... [--press-settle MS]]
  *                                  [--route] [--shots-every SECONDS] [--dump-at SECONDS]
@@ -412,6 +412,7 @@ function parse(argv){
         // (`memory-dump.mjs`): the tab's figure in Task Manager, taken apart by owner, and
         // each of the page's isolates collected after it to tell its garbage from the live.
         memoryDump: number('--memory-dump', 0),
+        memoryPressure: argv.includes('--memory-pressure'),
         // At SECONDS into the run, the renderer's live malloc and PartitionAlloc by the
         // native code that holds it, sampled from the page's load (`native-heap.mjs`); its
         // frames have names in the Electron build of tools/run/electron-sym.mjs.
@@ -2421,7 +2422,8 @@ export async function game(options){
         // Every isolate of the page, for a memory dump to measure each, and the guest's
         // memory, a wasm memory of the bottle's size, for it to find among the regions.
         const page = { session: sessionId, workers: followWorkers(cdp),
-            memories: [{ name: 'the guest\'s memory', bytes: options.memory * 1048576 }] };
+            memories: [{ name: 'the guest\'s memory', bytes: options.memory * 1048576 }],
+            pressure: options.memoryPressure };
         /** @type {Awaited<ReturnType<typeof profileWorkers>> | null} */
         const profiler = options.cpuProfile > 0 && options.worker
             ? await profileWorkers(cdp, sessionId, { heap: options.heapProfile }) : null;

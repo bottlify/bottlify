@@ -145,6 +145,34 @@ test('a fold checks every region before the first borrowed byte', ()=>{
     assert.equal(visits, 1);
 });
 
+test('bytes read into a buffer check their span first, through the machine\'s copy or a fold',
+    ()=>{
+        const machine = machineMemory();
+        machine.bytes.set([3, 4], 0x1fff);
+        /** @type {[number, number, number][]} */
+        const copies = [];
+        const copying = { ...machine,
+            readInto: (/** @type {number} */ address, /** @type {number} */ length,
+                /** @type {Uint8Array} */ into, /** @type {number} */ at)=>
+            {
+                copies.push([address, length, at]);
+                into.set(machine.readPhysical(address, length), at);
+            } };
+        /** @type {import('../../../system/port.js').FoldBytes} */
+        const foldPhysical = (address, length, take, seed)=>
+            take(seed, 0, machine.readPhysical(address, length));
+        for (const raw of [copying, { ...machine, foldPhysical }])
+        {
+            const memory = createAccessors({ raw, regions: mapWithCode() });
+            const into = new Uint8Array(5);
+            assert.throws(()=>memory.readInto(0x2fff, 2, into, 1), /Unmapped/);
+            assert.deepEqual([...into], [0, 0, 0, 0, 0], 'nothing copied of a span not all there');
+            memory.readInto(0x1fff, 2, into, 2);
+            assert.deepEqual([...into], [0, 0, 3, 4, 0]);
+        }
+        assert.deepEqual(copies, [[0x1fff, 2, 2]]);
+    });
+
 test('a layout that overlaps is refused when it is registered', ()=>{
     const regions = mapWithCode();
     assert.throws(
