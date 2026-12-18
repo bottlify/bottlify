@@ -2982,12 +2982,13 @@ past that the oldest are given back, neighbours in one call, and all on `HeapCom
 `HeapDestroy`, or a backing the memory has no room for. A program that frees and allocates the
 same sizes had each frame unmapped and mapped again, the space's layout moved each time (Doom 3:
 37360 maps by the heap in 330 s; a mixed-size node scenario maps 81559 frames with no keeping,
-42038 keeping 4 MiB and 2879 keeping 16 MiB). The kept frames lie in the bottle's RAM, not past it. A block placed on a kept frame reads what was there, as NT's
-heap leaves freed pages committed below its decommit thresholds; `HEAP_ZERO_MEMORY` zeroes as
-before. A block of frames of its own (past the virtual-memory threshold) has the kept frames it
-takes zeroed, as a VirtualAlloc's read; a reservation or a view takes none. Commit,
-`GetProcessMemoryInfo` and `VirtualQuery` answer by blocks and do not change; the tab holds the
-kept frames. *2026-12-18.*
+42038 keeping 4 MiB and 2879 keeping 16 MiB). The kept frames lie in the bottle's RAM, not
+past it. Every kept frame a heap's block takes is zeroed first, as the frame committed again
+read: NT's heap decommits a freed block's whole pages once more than 64 KiB is free, so a
+block on them reads zero, and Doom 3 read a pointer from such a block and faulted when it read
+the old bytes instead. A frame that cannot be zeroed is mapped again; a reservation or a view
+takes none. `HEAP_ZERO_MEMORY` zeroes as before. Commit, `GetProcessMemoryInfo` and
+`VirtualQuery` answer by blocks and do not change. *2026-12-18.*
 
 ## Graphics replies under pressure (2026-12-15)
 

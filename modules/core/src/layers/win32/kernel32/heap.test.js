@@ -909,7 +909,13 @@ function framesMachine(options = {}){
 // A load frees and allocates the same sizes over and over: a heap's frames a freed block
 // left whole stay backed for its next blocks, not unmapped to be mapped again at once.
 test('a heap\'s block freed and allocated again keeps its frames backed', ()=>{
-    const { allocator, by, frames } = framesMachine();
+    /** @type {number[]} */
+    const zeroed = [];
+    const clean = (/** @type {number} */ at, /** @type {number} */ length)=>{
+        zeroed.push(at, length);
+        return true;
+    };
+    const { allocator, by, frames } = framesMachine({ clean });
     const heap = 0x10000;
     allocator.allocate(0x100, { owner: heap });
     for (let round = 0; round < 100; round++)
@@ -921,6 +927,10 @@ test('a heap\'s block freed and allocated again keeps its frames backed', ()=>{
     }
     assert.deepEqual(by, { heap: [5, 0] }, 'mapped once, never given back');
     assert.equal(allocator.diagnostics().keptFrames, 4);
+    // Each kept frame a block takes reads zero, as a frame committed again does: a program
+    // that found zeros in memory its heap had just committed finds them still.
+    assert.ok(zeroed.length > 0 && zeroed.every((n, at)=>at % 2 === 0
+        ? n % GRANULARITY === 0 : n === GRANULARITY), 'whole kept frames zeroed');
     // A kept frame a block takes is the block's: giving back what is kept leaves it.
     const block = allocator.allocate(3 * GRANULARITY, { owner: heap });
     allocator.giveBackKept();
@@ -3528,11 +3538,11 @@ test('a heap\'s block of frames of its own zeroes the kept frames it takes, and 
     assert.deepEqual(by['heap large'], [8, 0], 'nothing mapped again');
     assert.equal(cleaned.length, 8);
     assert.ok(memory.subarray(second, second + 0x7f000).every(byte=>byte === 0), 'reads zero');
-    // A small block's frames are taken as they are.
+    // A small block zeroes the kept frame it takes too.
     allocator.free(second);
     cleaned.length = 0;
-    allocator.allocate(0x100, { owner: heap });
-    assert.deepEqual(cleaned, []);
+    const small = allocator.allocate(0x100, { owner: heap });
+    assert.deepEqual(cleaned, [[small - small % GRANULARITY, GRANULARITY]]);
     order.length = 0;
     allocator.giveBackKept();
     assert.deepEqual(order, new Array(7).fill('unmap heap'), 'seven frames');

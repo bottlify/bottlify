@@ -129,8 +129,8 @@ const FRAME = 64 * 1024;
  * Whole frames a heap's freed blocks leave that stay backed for its next blocks, at the
  * least, and the share of what the arena has handed out they may grow to: a program freeing
  * and allocating the same sizes through a level load otherwise had their frames unmapped and
- * mapped again, the space's layout moved each time. NT's heap keeps freed pages committed up
- * to its decommit thresholds alike (`roadmap/decisions.md` A301).
+ * mapped again, the space's layout moved each time. A kept frame is zeroed when a block takes
+ * it, as a frame committed again reads (`roadmap/decisions.md` A301).
  */
 const KEPT_FRAMES_LEAST = 256;
 const KEPT_SHARE = 64;
@@ -928,15 +928,15 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
     };
     /**
      * The kept frames [start, end) meets, taken out: given back before any other block is
-     * backed (`reuse` false); a heap's block uses them as they are, but one of frames of its
-     * own (`own`) zeroes them, as a VirtualAlloc's reads, or has one it cannot zero mapped
-     * again.
+     * backed (`reuse` false); a heap's block zeroes them, as frames committed again read,
+     * or has one it cannot zero mapped again. Doom 3 read a pointer from a block on a kept
+     * frame it had found zero when the frame was committed afresh, and faulted.
      * @param {number} start @param {number} end @param {boolean} reuse @param {boolean} own
      */
     const takeKept = (start, end, reuse, own)=>{
         for (let frame = start - start % FRAME; frame < end; frame += FRAME)
         {
-            if (!kept.delete(frame) || (reuse && (!own || clean?.(frame, FRAME))))
+            if (!kept.delete(frame) || (reuse && clean?.(frame, FRAME)))
             {
                 continue;
             }
@@ -944,7 +944,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             if (reuse)
             {
                 giveRun();
-                back?.(frame, frame + FRAME, 'heap large');
+                back?.(frame, frame + FRAME, own ? 'heap large' : 'heap');
             }
         }
         giveRun();
