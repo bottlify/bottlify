@@ -976,6 +976,132 @@ test('a clear is a triangle under the scissor with the masks in its pipeline', a
     assert.equal(pipeline.descriptor.depthStencil.stencilWriteMask, 0);
 });
 
+test('a clear in a later frame takes the place of an indexed draw and is a clear, with none of '
+    + 'its indices, vertices or bindings', async()=>{
+    const r = rig();
+    const { context } = r;
+    triangle(r, 0x1000);
+    context.glGenBuffersARB(1);
+    context.glBindBufferARB(GL.ARRAY_BUFFER, 1);
+    context.glBufferDataARB(GL.ARRAY_BUFFER, 3 * STRIDE, 0x1000, GL.STATIC_DRAW);
+    context.glEnableClientState(GL.VERTEX_ARRAY);
+    context.glVertexPointer(3, GL.FLOAT, STRIDE, 0);
+    r.words(0x2000, [0, 1, 2]);
+    context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    await r.swap();
+    const from = r.gpu.calls.length;
+    context.glClear(GL.COLOR_BUFFER_BIT);
+    await r.swap();
+
+    const frame = r.gpu.calls.slice(from);
+    assert.equal(frame.filter(call=>call.op === 'drawIndexed').length, 0);
+    assert.equal(frame.filter(call=>call.op === 'setVertexBuffer').length, 0);
+    assert.deepEqual(frame.filter(call=>call.op === 'draw').map(call=>call.args),
+        [[3, 1, 0], [3, 1, 0]], 'the clear, then the shown copy');
+});
+
+test('a draw in a later frame that samples fewer textures than the one before it in its place '
+    + 'binds only its own', async()=>{
+    /** @param {ReturnType<typeof rig>} r @param {number} units */
+    const draw = (r, units)=>{
+        const { context } = r;
+        for (let unit = 0; unit < 2; unit++)
+        {
+            context.glActiveTextureARB(GL.TEXTURE0 + unit);
+            if (unit < units)
+            {
+                context.glEnable(GL.TEXTURE_2D);
+            }
+            else
+            {
+                context.glDisable(GL.TEXTURE_2D);
+            }
+        }
+        context.glBegin(GL.TRIANGLES);
+        context.glVertex2f(0, 0);
+        context.glVertex2f(8, 0);
+        context.glVertex2f(8, 8);
+        context.glEnd();
+    };
+    /** @param {ReturnType<typeof rig>} r */
+    const textures = r=>{
+        r.context.glGenTextures(2);
+        for (let unit = 0; unit < 2; unit++)
+        {
+            r.context.glActiveTextureARB(GL.TEXTURE0 + unit);
+            r.context.glBindTexture(GL.TEXTURE_2D, unit + 1);
+            r.context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+            r.context.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA,
+                GL.UNSIGNED_BYTE, new Uint8Array(4 * 4 * 4).fill(0x80));
+        }
+    };
+    /** The entries of the first group the frame from `from` on binds. @param {any} r @param {number} from */
+    const bound = (r, from)=>r.gpu.calls.slice(from).find((/** @type {any} */ call)=>
+        call.op === 'setBindGroup' && call.index === 0).group.descriptor.entries.length;
+    const reused = rig();
+    textures(reused);
+    draw(reused, 2);
+    await reused.swap();
+    const from = reused.gpu.calls.length;
+    draw(reused, 1);
+    await reused.swap();
+    const alone = rig();
+    textures(alone);
+    await alone.swap();
+    const fresh = alone.gpu.calls.length;
+    draw(alone, 1);
+    await alone.swap();
+    assert.equal(bound(reused, from), bound(alone, fresh));
+});
+
+test('a draw in a later frame from fewer arrays than the one before it in its place binds only '
+    + 'its own', async()=>{
+    /** @param {ReturnType<typeof rig>} r @param {boolean} coloured */
+    const draw = (r, coloured)=>{
+        const { context } = r;
+        context.glEnableClientState(GL.VERTEX_ARRAY);
+        context.glBindBufferARB(GL.ARRAY_BUFFER, 1);
+        context.glVertexPointer(3, GL.FLOAT, STRIDE, 0);
+        if (coloured)
+        {
+            context.glEnableClientState(GL.COLOR_ARRAY);
+            context.glBindBufferARB(GL.ARRAY_BUFFER, 2);
+            context.glColorPointer(4, GL.UNSIGNED_BYTE, 4, 0);
+        }
+        else
+        {
+            context.glDisableClientState(GL.COLOR_ARRAY);
+        }
+        context.glDrawArrays(GL.TRIANGLES, 0, 3);
+    };
+    /** @param {ReturnType<typeof rig>} r */
+    const buffers = r=>{
+        triangle(r, 0x1000);
+        r.context.glGenBuffersARB(2);
+        r.context.glBindBufferARB(GL.ARRAY_BUFFER, 1);
+        r.context.glBufferDataARB(GL.ARRAY_BUFFER, 3 * STRIDE, 0x1000, GL.STATIC_DRAW);
+        r.context.glBindBufferARB(GL.ARRAY_BUFFER, 2);
+        r.context.glBufferDataARB(GL.ARRAY_BUFFER, 12, 0x1000, GL.STATIC_DRAW);
+    };
+    /** @param {any} r @param {number} from */
+    const slots = (r, from)=>r.gpu.calls.slice(from).filter((/** @type {any} */ call)=>
+        call.op === 'setVertexBuffer').map((/** @type {any} */ call)=>call.slot);
+    const reused = rig();
+    buffers(reused);
+    draw(reused, true);
+    await reused.swap();
+    const from = reused.gpu.calls.length;
+    draw(reused, false);
+    await reused.swap();
+    const alone = rig();
+    buffers(alone);
+    await alone.swap();
+    const fresh = alone.gpu.calls.length;
+    draw(alone, false);
+    await alone.swap();
+    assert.deepEqual(slots(reused, from), slots(alone, fresh));
+});
+
 test('a pipeline is built once per state, across frames', async()=>{
     const r = rig();
     const { context } = r;

@@ -277,6 +277,57 @@ test('dirty buffers are uploaded once, before the frame is submitted', ()=>{
         'the draw was recorded against the buffer generation it will read');
 });
 
+test('seeded writes over frames, with buffers released between them, each reach the queue in '
+    + 'the frame they were written in', ()=>{
+    const { gpu, backend } = harness();
+    let seed = 0x5eed;
+    const next = (/** @type {number} */ n)=>{
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        return (seed >>> 8) % n;
+    };
+    /** @type {any[]} */
+    const live = [];
+    for (let frameIndex = 0; frameIndex < 40; frameIndex++)
+    {
+        while (live.length < 4)
+        {
+            live.push(backend.createDynamicBuffer({ size: 64, usage: 0, label: 'seeded' }));
+        }
+        if (next(3) === 0)
+        {
+            backend.releaseDynamicBuffer(live.splice(next(live.length), 1)[0]);
+        }
+        const frame = backend.beginFrame();
+        const pass = frame.beginPass({ target: target(backend, 16) });
+        const before = gpu.count('writeBuffer');
+        /** @type {Set<any>} */
+        const written = new Set();
+        for (let k = next(4); k > 0; k--)
+        {
+            const buffer = live[next(live.length)];
+            const lock = buffer.lock(0, 16, 0);
+            lock.data.fill(frameIndex);
+            buffer.unlock(lock);
+            written.add(buffer);
+        }
+        if (next(4) === 0 && written.size > 0)
+        {
+            const gone = [...written][0];
+            live.splice(live.indexOf(gone), 1);
+            backend.releaseDynamicBuffer(gone);
+            written.delete(gone);
+        }
+        pass.draw(3);
+        frame.end();
+        const sent = gpu.calls.filter(call=>call.op === 'writeBuffer').slice(before);
+        for (const buffer of written)
+        {
+            assert.ok(sent.some(call=>call.buffer === buffer.gpu && call.bytes[0] === frameIndex),
+                `frame ${frameIndex}: a written buffer's bytes reached the queue`);
+        }
+    }
+});
+
 test('a finished frame leaves only through the presentation path', ()=>{
     const { backend, presented } = harness();
     const chain = backend.createSwapChain({ width: 320, height: 240, format: 'rgba8unorm' });

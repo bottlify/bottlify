@@ -504,6 +504,21 @@ export function createGlContext(options = {}){
         values[3] = d;
     };
 
+    /**
+     * The current colour: a list of its own where it changed, since a reader keeps the
+     * one it was handed (`currentAttributes`); the same colour keeps the list it has.
+     *
+     * @param {number} red @param {number} green @param {number} blue @param {number} alpha
+     */
+    const setColour = (red, green, blue, alpha)=>{
+        const values = record(GL.CURRENT_COLOR).values;
+        if (!Object.is(values[0], red) || !Object.is(values[1], green)
+            || !Object.is(values[2], blue) || !Object.is(values[3], alpha))
+        {
+            setState(GL.CURRENT_COLOR, [red, green, blue, alpha]);
+        }
+    };
+
     /** @param {string} detail */
     const diverge = detail=>{
         if (!diverged.has(detail))
@@ -1904,7 +1919,7 @@ export function createGlContext(options = {}){
         glColor4f(red, green, blue, alpha){
             if (enter('glColor4f', red, green, blue, alpha))
             {
-                setState(GL.CURRENT_COLOR, [red, green, blue, alpha]);
+                setColour(red, green, blue, alpha);
             }
         },
 
@@ -1912,7 +1927,7 @@ export function createGlContext(options = {}){
         glColor3f(red, green, blue){
             if (enter('glColor3f', red, green, blue))
             {
-                setState(GL.CURRENT_COLOR, [red, green, blue, 1]);
+                setColour(red, green, blue, 1);
             }
         },
 
@@ -1936,7 +1951,7 @@ export function createGlContext(options = {}){
         glColor4ub(red, green, blue, alpha){
             if (enter('glColor4ub', red, green, blue, alpha))
             {
-                setState(GL.CURRENT_COLOR, [red / 255, green / 255, blue / 255, alpha / 255]);
+                setColour(red / 255, green / 255, blue / 255, alpha / 255);
             }
         },
 

@@ -440,6 +440,8 @@ export function createDynamicBuffer(options){
     };
 
     self = {
+        /** Whether its backend's list of buffers touched this frame holds it (`touched`). */
+        touched: false,
         get gpu(){
             return gpu;
         },
@@ -651,10 +653,16 @@ export function createDynamicBuffer(options){
             const submits = frames.submits;
             // Its carry was copied with the frame; later writes go in place.
             carryInto = null;
-            if (reads.length > 0)
+            // Kept in place: a list made again at each buffer's every frame was garbage.
+            let kept = 0;
+            for (let index = 0; index < reads.length; index++)
             {
-                reads = reads.filter(range=>range.frame >= submits);
+                if (reads[index].frame >= submits)
+                {
+                    reads[kept++] = reads[index];
+                }
             }
+            reads.length = kept;
             for (let index = retired.length - 1; index >= 0; index--)
             {
                 if (retired[index].at < submits)

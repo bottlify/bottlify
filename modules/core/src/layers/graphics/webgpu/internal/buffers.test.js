@@ -386,6 +386,25 @@ test('a NOOVERWRITE lock over bytes a draw not yet submitted reads renames, and 
     assert.equal(dynamic.diagnostics().overwrites, 1);
 });
 
+test('a submit forgets the ranges its frame read and keeps those of a frame recorded after it, '
+    + 'so a NOOVERWRITE lock renames over these alone', ()=>{
+    const { dynamic, endFrame } = carrying(4096);
+    fill(dynamic, 0, 4096, LockFlags.DISCARD, 0x22);
+    endFrame();
+    dynamic.markRead(0, 512);
+    dynamic.markPresent();
+    // The next frame is recorded while the one before is still to be submitted.
+    dynamic.markRead(1024, 1536);
+    dynamic.markPresent();
+    dynamic.markRead(2048, 2560);
+    endFrame();
+    const read = dynamic.gpu;
+    fill(dynamic, 0, 256, LockFlags.NOOVERWRITE, 0x33);
+    assert.equal(dynamic.gpu, read, 'a range the submitted frame read: in place');
+    fill(dynamic, 1024, 256, LockFlags.NOOVERWRITE, 0x44);
+    assert.notEqual(dynamic.gpu, read, 'a range a frame still to submit reads: renamed');
+});
+
 test('a buffer that keeps nothing renames on DISCARD with no carry and sends only what follows',
     ()=>{
         // A renderer's scratch ring: each draw reads what it wrote since the wrap.

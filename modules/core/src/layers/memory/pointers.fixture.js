@@ -79,6 +79,7 @@ export function withPointers(memory, pointerSize = 4){
         fillBytes: memory.fillMemory ?? memory.fillBytes
             ?? ((address, value, length)=>write(address, new Uint8Array(length).fill(value))),
         ...memory.readF32sInto ? { readF32sInto: memory.readF32sInto } : {},
+        ...memory.readInto ? { readInto: memory.readInto } : {},
         ...memory.loadU32 ? { loadU32: memory.loadU32 } : {},
         ...memory.compareExchangeU32 ? { compareExchangeU32: memory.compareExchangeU32 } : {},
     };
@@ -128,6 +129,13 @@ export function portOver(bytes, overrides = {}, pointerSize = 4, base = 0){
             bytes.subarray(address - base, address - base + length),
         writeBytes: (/** @type {number} */ address, /** @type {Uint8Array} */ data)=>
             bytes.set(data, address - base),
+        // As the engine's memory copies (`cork-host.js` readInto), not a page at a time;
+        // a test that watches the windows read has its own.
+        ...overrides.window ? {} : {
+            readInto: (/** @type {number} */ address, /** @type {number} */ length,
+                /** @type {Uint8Array} */ into, /** @type {number} */ at = 0)=>
+                into.set(bytes.subarray(address - base, address - base + length), at),
+        },
         fillBytes: (/** @type {number} */ address, /** @type {number} */ value,
             /** @type {number} */ length)=>void bytes.fill(value, address - base,
             address - base + length),

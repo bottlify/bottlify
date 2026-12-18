@@ -225,7 +225,7 @@ export function createBackend(options){
      * answered by comparing objects, with no key worked out for the cache.
      * What the cache keys a group by, and so the same group.
      *
-     * @type {{ group: any, asked: any[] }[]}
+     * @type {{ group: any, asked: any[], count: number }[]}
      */
     const lastGroups = [];
     /**
@@ -241,7 +241,7 @@ export function createBackend(options){
             return null;
         }
         const asked = last.asked;
-        if (asked.length !== 1 + entries.length * 4 || asked[0] !== layout)
+        if (last.count !== 1 + entries.length * 4 || asked[0] !== layout)
         {
             return null;
         }
@@ -275,9 +275,10 @@ export function createBackend(options){
      * @param {number} index @param {any} layout @param {any[]} entries @param {any} group
      */
     const keepGroup = (index, layout, entries, group)=>{
-        const last = lastGroups[index] ??= { group: null, asked: [] };
+        const last = lastGroups[index] ??= { group: null, asked: [], count: 0 };
         const asked = last.asked;
-        asked.length = 1 + entries.length * 4;
+        // Counted, not cut: a list cut and grown again is made again.
+        last.count = 1 + entries.length * 4;
         asked[0] = layout;
         for (let i = 0, at = 1; i < entries.length; i++, at += 4)
         {
@@ -426,8 +427,15 @@ export function createBackend(options){
      * @type {Set<number>}
      */
     const unsubmitted = new Set();
-    /** @type {Set<any>} */
-    const touchedBuffers = new Set();
+    /**
+     * The buffers touched since the last frame's end, each once (its `touched`), and those
+     * still retiring after it: a list kept, where a set emptied and filled every frame
+     * made its table again.
+     *
+     * @type {any[]}
+     */
+    const touchedBuffers = [];
+    let touchedCount = 0;
     const dynamicHeld = ()=>{
         const held = { buffers: 0, bytes: 0, shadowBytes: 0, spares: 0, spareBytes: 0,
             sparesFreed: 0 };
@@ -444,7 +452,11 @@ export function createBackend(options){
         return held;
     };
     const touched = (/** @type {any} */ buffer)=>{
-        touchedBuffers.add(buffer);
+        if (!buffer.touched)
+        {
+            buffer.touched = true;
+            touchedBuffers[touchedCount++] = buffer;
+        }
     };
     /** Renames' carries waiting for the frame's end. @type {import('./internal/buffers.js').Carry[]} */
     const carries = [];
@@ -866,21 +878,30 @@ export function createBackend(options){
             },
 
             /**
-             * The arguments as they were given, as many as there were: the
-             * API's own defaults stand for any left out. Without a rest
-             * parameter, which is an array for every draw.
+             * The arguments given, up to the last one given: the API's own defaults stand
+             * for any left out. Told by what is undefined, not by `arguments`, which is an
+             * object made at every draw.
              *
              * @param {number} count @param {number} [instances] @param {number} [first]
              * @param {number} [firstInstance]
              */
             draw(count, instances, first, firstInstance){
                 profiler.countDraw();
-                switch (arguments.length)
+                if (firstInstance !== undefined)
                 {
-                    case 1: raw.draw(count); break;
-                    case 2: raw.draw(count, instances); break;
-                    case 3: raw.draw(count, instances, first); break;
-                    default: raw.draw(count, instances, first, firstInstance);
+                    raw.draw(count, instances, first, firstInstance);
+                }
+                else if (first !== undefined)
+                {
+                    raw.draw(count, instances, first);
+                }
+                else if (instances !== undefined)
+                {
+                    raw.draw(count, instances);
+                }
+                else
+                {
+                    raw.draw(count);
                 }
             },
 
@@ -892,13 +913,25 @@ export function createBackend(options){
              */
             drawIndexed(count, instances, first, baseVertex, firstInstance){
                 profiler.countDraw();
-                switch (arguments.length)
+                if (firstInstance !== undefined)
                 {
-                    case 1: raw.drawIndexed(count); break;
-                    case 2: raw.drawIndexed(count, instances); break;
-                    case 3: raw.drawIndexed(count, instances, first); break;
-                    case 4: raw.drawIndexed(count, instances, first, baseVertex); break;
-                    default: raw.drawIndexed(count, instances, first, baseVertex, firstInstance);
+                    raw.drawIndexed(count, instances, first, baseVertex, firstInstance);
+                }
+                else if (baseVertex !== undefined)
+                {
+                    raw.drawIndexed(count, instances, first, baseVertex);
+                }
+                else if (first !== undefined)
+                {
+                    raw.drawIndexed(count, instances, first);
+                }
+                else if (instances !== undefined)
+                {
+                    raw.drawIndexed(count, instances);
+                }
+                else
+                {
+                    raw.drawIndexed(count);
                 }
             },
 
@@ -1056,7 +1089,13 @@ export function createBackend(options){
             {
                 return;
             }
-            touchedBuffers.delete(buffer);
+            if (buffer.touched)
+            {
+                buffer.touched = false;
+                const at = touchedBuffers.indexOf(buffer);
+                touchedBuffers.copyWithin(at, at + 1, touchedCount);
+                touchedBuffers[--touchedCount] = null;
+            }
             dying.push(...buffer.release());
             profiler.count('buffersReleased');
         },
@@ -1655,9 +1694,9 @@ export function createBackend(options){
 
                     timing?.resolve(encoder);
                     const endUpload = profiler.phase('uploads');
-                    for (const buffer of touchedBuffers)
+                    for (let at = 0; at < touchedCount; at++)
                     {
-                        buffer.flush();
+                        touchedBuffers[at].flush();
                     }
                     uniforms.flush();
                     // The contents renames kept, copied old backing to new on
@@ -1725,14 +1764,22 @@ export function createBackend(options){
                             dying.splice(i, 1);
                         }
                     }
-                    for (const buffer of touchedBuffers)
+                    let retiring = 0;
+                    for (let at = 0; at < touchedCount; at++)
                     {
+                        const buffer = touchedBuffers[at];
                         buffer.endFrame();
-                        if (!buffer.retiring)
+                        if (buffer.retiring)
                         {
-                            touchedBuffers.delete(buffer);
+                            touchedBuffers[retiring++] = buffer;
+                        }
+                        else
+                        {
+                            buffer.touched = false;
                         }
                     }
+                    touchedBuffers.fill(null, retiring, touchedCount);
+                    touchedCount = retiring;
                     uniforms.endFrame();
 
                     if (presenting)
@@ -1840,7 +1887,8 @@ export function createBackend(options){
             depthReads?.clear();
             uniforms.release();
             dynamicBuffers.clear();
-            touchedBuffers.clear();
+            touchedBuffers.fill(null, 0, touchedCount);
+            touchedCount = 0;
             // Staged between frames but never encoded: their buffers are not on
             // any frame's list, so dropping the queue without destroying them
             // first would leak one per queued copy.

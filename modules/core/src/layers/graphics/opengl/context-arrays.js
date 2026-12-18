@@ -224,6 +224,15 @@ const INDEX_TYPES = new Set([GL.UNSIGNED_BYTE, GL.UNSIGNED_SHORT, GL.UNSIGNED_IN
  */
 const isRingIndices = given=>typeof given?.at === 'number';
 
+/**
+ * Indices moved by a base vertex. Apart from the draw, whose every call made a context
+ * for a closure over its base vertex.
+ *
+ * @template {{ map: (each: (index: number) => number) => any }} T
+ * @param {T} list @param {number} base @returns {T}
+ */
+const movedBy = (list, base)=>list.map(index=>index + base);
+
 /** @type {Set<number>} */
 const USAGES = new Set([
     GL.STREAM_DRAW, GL.STREAM_READ, GL.STREAM_COPY, GL.STATIC_DRAW, GL.STATIC_READ,
@@ -1556,7 +1565,7 @@ export function installArrayCalls(context, kernel){
             lose(`${name} was called with no way to read its indices, and drew nothing`);
             return;
         }
-        drawIndexed(name, mode, baseVertex === 0 ? list : list.map(index=>index + baseVertex),
+        drawIndexed(name, mode, baseVertex === 0 ? list : movedBy(list, baseVertex),
             refusal, instancing);
     }
 

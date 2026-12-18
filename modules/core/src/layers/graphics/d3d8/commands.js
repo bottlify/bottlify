@@ -164,6 +164,27 @@ export function ringTrace(count){
 }
 
 /**
+ * Keeps a call made in `traced`: its arguments, then the first words of what its record
+ * carries besides them (a viewport's rectangle, a matrix). Apart from the run, whose
+ * every call would otherwise make a context for what this reads.
+ *
+ * @param {string | undefined} name @param {CommandWords} all @param {number} at
+ * @param {number} data @param {number} copied @param {number | void} hr
+ */
+function trace(name, all, at, data, copied, hr){
+    /** @param {number} from @param {number} to */
+    const hex = (from, to)=>Array.from({ length: to - from }, (_, i)=>
+        commandWord(all, from + i).toString(16)).join(',');
+    traced.lines.push(`${name}(${hex(at + ARGS, data)})${
+        copied > 0 ? ` [${hex(data, data + Math.min(copied, 8))}]` : ''} = ${
+        ((hr ?? 0) >>> 0).toString(16)}`);
+    if (traced.lines.length > traced.limit)
+    {
+        traced.lines.splice(0, traced.lines.length - traced.limit);
+    }
+}
+
+/**
  * @typedef {import('../internal/guest-span.js').ByteSource} ByteSource
  * @typedef {Uint32Array | GuestSpan} CommandWords
  */
@@ -466,18 +487,7 @@ export function commandSet(slots, table){
             made++;
             if (traced.limit > 0)
             {
-                // The arguments, then the first words of what the record
-                // carries besides them: a viewport's rectangle, a matrix.
-                const hex = (/** @type {number} */ from, /** @type {number} */ to)=>
-                    Array.from({ length: to - from }, (_, i)=>
-                        commandWord(all, from + i).toString(16)).join(',');
-                traced.lines.push(`${names.get(entry)}(${hex(at + ARGS, data)})${
-                    copied > 0 ? ` [${hex(data, data + Math.min(copied, 8))}]` : ''} = ${
-                    ((hr ?? 0) >>> 0).toString(16)}`);
-                if (traced.lines.length > traced.limit)
-                {
-                    traced.lines.splice(0, traced.lines.length - traced.limit);
-                }
+                trace(names.get(entry), all, at, data, copied, hr);
             }
             if ((hr ?? 0) !== 0)
             {

@@ -188,11 +188,12 @@ const vectored = (count, method, defaults)=>{
 const parameter = (leading, type, method, colours)=>({
     args: leading + 1,
     make: (context, c)=>{
-        const head = leading === 1 ? [c.arg(0) >>> 0] : [c.arg(0) >>> 0, c.arg(1) >>> 0];
+        const name = c.arg(leading - 1) >>> 0;
         const word = c.arg(leading);
         const value = type === 'f' ? asFloat(word)
-            : colours.has(head[leading - 1]) ? normaliseInt(word) : word | 0;
-        return context[method](...head, [value]);
+            : colours.has(name) ? normaliseInt(word) : word | 0;
+        return leading === 1 ? context[method](name, [value])
+            : context[method](c.arg(0) >>> 0, name, [value]);
     },
 });
 
