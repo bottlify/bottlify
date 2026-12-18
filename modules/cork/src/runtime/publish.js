@@ -46,7 +46,7 @@ export function createPublish(state){
         placedOf,
         precisionFlags, precisionJob, precisionOf, recordAt, recordOf, refused, refusedWhy,
         regions, relaxedFlagReads, roundedKeys, shapeOf, share, sourcesChanged, stackCodeSeen,
-        stackPages, stamp, storeKey, storeModule, storeVersionFor, throughStack, trace,
+        stackPages, stamp, storeKey, storedOf, storeModule, storeVersionFor, throughStack, trace,
         uncoverKeys, unpublish, watched } = rt;
     // The milliseconds emitted on this thread, read on every build: what a
     // host's pool takes as a want for a worker (`translatedHere`). The
@@ -655,19 +655,15 @@ export function createPublish(state){
         joinHeld(record, instance);
         record.linked = true;
         counts.relinked++;
+        // Moved to a module another runtime relinked (`relinkedElsewhere`): nothing to store.
+        if (store === null && key !== undefined)
+        {
+            counts.adopted++;
+        }
         if (store !== null)
         {
-            const stored = { entry: record.entry, hash: record.hash, stops: record.stops,
-                bases: record.bases };
-            const one = { region: stored,
-                entryTop: record.entryTop, wide: record.wide, narrow: record.narrow,
-                floats: record.floats, checked: record.checked, copies: record.copies,
-                frameFallback: record.frameFallback, ownWindows: record.ownWindows,
-                loose: record.loose,
-                wrapped: record.wrapped, flat: record.flat, targets: record.targets,
-                anyTop: record.anyTop, byHash: record.byHash,
-                ...(record.summaryText === undefined ? {}
-                    : { summary: JSON.parse(record.summaryText) }) };
+            const one = { ...storedOf(record), ...(record.summaryText === undefined ? {}
+                : { summary: JSON.parse(record.summaryText) }) };
             store.put(storeKey(one), packRegion({ ...region,
                 module: new Uint8Array(0), moduleKey: key, linked: true, shape: shapeOf(one) },
             cacheVersion), key === undefined ? undefined : { needs: key }).catch(()=>{});
@@ -1008,6 +1004,7 @@ export function createPublish(state){
         get modulePublishedAt(){ return modulePublishedAt; },
         publishBatch,
         applyRelink,
+        publishLater,
         compileOn,
         publishOn,
         finishBatch,

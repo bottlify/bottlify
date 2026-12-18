@@ -13,6 +13,7 @@ import { PAGE, Tables, frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesF
 import { createMemory, mapFrame, markFrameClosed } from '@bottlify/cellar';
 import { createCorkRuntime } from './runtime.js';
 import { PageFlag, readableFrameOffset } from './pages.js';
+import { unpackRegion } from './cache.js';
 
 /** A shared memory with room for the record at its start. */
 const memory = ()=>new WebAssembly.Memory({ initial: Math.ceil(SHARED_CODE_BYTES / PAGE),
@@ -353,3 +354,93 @@ test('a 64-bit high window publishes the last two bytes with their exact exclusi
         b.stored(base + entry, 1);
         assert.equal(b.entryOf(entry), -1);
     });
+
+test('one executor of a process relinks at a time', ()=>{
+    const m = memory();
+    const [a, b] = [0, 1].map(index=>executor(m, index));
+    assert.equal(a.claimRelink(), true);
+    assert.equal(a.claimRelink(), true, 'its own again');
+    assert.equal(b.claimRelink(), false);
+    b.releaseRelink();
+    assert.equal(b.claimRelink(), false, 'only the holder gives it back');
+    a.releaseRelink();
+    assert.equal(b.claimRelink(), true);
+});
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`the executors of a process relink each region once and hold the same modules,`
+    + ` ${bits}-bit`, async()=>{
+        // Each relinked its own copy of the same code: two modules of other bytes, which the
+        // wasm engine compiles and keeps twice in the process.
+        const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16, bits });
+        const at = pagesFor(layout, tablesSize(layout)) * PAGE;
+        const initial = Math.ceil((at + SHARED_CODE_BYTES) / PAGE);
+        const ram = new WebAssembly.Memory({ initial, maximum: initial, shared: true });
+        const bytes = new Uint8Array(ram.buffer, layout.ramBase);
+        const view = new DataView(ram.buffer);
+        /** @type {Map<string, Uint8Array>} */
+        const records = new Map();
+        /** The keys each runtime read. @type {Set<string>[]} */
+        const read = [new Set(), new Set()];
+        /** @param {number} index */
+        const storeOf = index=>({ getNow: (/** @type {string} */ key)=>{
+            read[index].add(key);
+            return records.get(key) ?? null;
+        }, get: async(/** @type {string} */ key)=>{
+            read[index].add(key);
+            return records.get(key) ?? null;
+        }, put: async(/** @type {string} */ key, /** @type {Uint8Array} */ record)=>{
+            records.set(key, record.slice());
+        } });
+        // The second reaches the store as an executor's relay does, sharing no compiled module.
+        const [a, b] = [storeOf(0), { alone: true, ...storeOf(1) }].map((one, index)=>
+            createCorkRuntime({
+                memory: ram, layout,
+                read: address=>bytes[readableFrameOffset(view, layout, address, 1) ?? -1] ?? 0,
+                config: { store: one, bundleId: 'test', relinkAfter: 1, relinkQuiet: 0,
+                    sharedCode: { at, index, identity: run.identities.join() } },
+                imports: { trap: ()=>0, rdtsc: ()=>0 },
+            }));
+        const entries = Array.from({ length: 40 }, (_, i)=>0x100000 + i * 64);
+        for (const [i, entry] of entries.entries())
+        {
+            bytes.set([0x05, i, 0, 0, 0, 0x35, 7, 0, 0, 0, 0xf4], entry);
+        }
+        /** @param {ReturnType<typeof createCorkRuntime>} who */
+        const done = who=>(who.diagnostics().relinked ?? 0) >= entries.length;
+        for (let turn = 0; turn < 50 && !(done(a) && done(b)); turn++)
+        {
+            for (const who of [a, b])
+            {
+                for (const entry of entries)
+                {
+                    if (who.entryOf(entry) < 0)
+                    {
+                        who.noteHot(entry);
+                        who.noteHot(entry);
+                    }
+                }
+                await who.translatePending();
+            }
+            await new Promise(resolve=>setTimeout(resolve, 0));
+        }
+        // One relinks at a time; each takes what the other relinked, and relinks the rest.
+        const [one, other] = [a.diagnostics(), b.diagnostics()];
+        const made = (one.relinkBytes ?? 0) + (other.relinkBytes ?? 0);
+        assert.equal(one.heldBytes, made, 'each holds the modules made once in the process');
+        assert.equal(other.heldBytes, made);
+        for (const who of [one, other])
+        {
+            assert.equal(who.relinked, entries.length);
+        }
+        assert.equal(entries.length * 2 - (one.adopted ?? 0) - (other.adopted ?? 0),
+            entries.length, 'each region relinked once');
+        // Taken from the store, by the keys of their bytes.
+        const linked = new Set([...records.values()].map(record=>unpackRegion(record))
+            .filter(record=>record?.linked === true)
+            .map(record=>/** @type {string} */ (record?.moduleKey)));
+        assert.ok(linked.size > 0);
+        assert.ok([...linked].every(key=>read[0].has(key) || read[1].has(key)));
+    });
+}

@@ -231,6 +231,14 @@ reads, which do not test their page, are not made to test from then on.
     process's own first) and has its code translated there too, rather than leave a processor
     idle. A thread is never started while another executor still runs it: one that waited there is
     made ready by its wake before that slice is taken, and the scheduler refuses the second start.
+  - **One relink at a time.** A thread run on two executors has its code translated on both, and
+    each relinked its regions into modules of its own: the same code twice, of different bytes, so
+    V8 compiled and kept both. One executor of a process relinks at a time (a word in the shared
+    record, `claimRelink`), and each first moves its regions whose records name a module another
+    relinked to that module, read from the store under the key of its bytes
+    (`relinkedElsewhere`), and relinks only the rest. The module is taken as a store hit's is
+    (`takesBatch`). V8 keeps one compiled module for the same bytes alive in another worker of
+    the process: in Chrome 159 a second worker compiled them in 18-24 ms rather than 64-69.
   - **Threads that belong on the process's executor.** Two kinds of thread run there only, where
     they may. One calls into the host more often than once in 30 000 instructions over its last
     million or so instructions, since from another executor every such call is a round trip. The

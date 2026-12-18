@@ -184,6 +184,14 @@ export function createStore(state){
      */
     const shapeOf = one=>({ hash: one.region.hash,
         ...((precisionAt.get(one.region.entry)?.misses ?? 0) > 0 ? { moved: true } : {}),
+        ...codeShapeOf(one),
+        ...summed(one) });
+    /**
+     * What of a region's shape its code is made of, past its bytes' hash: not where its
+     * entry's precision moved, nor its summary.
+     * @param {Parameters<typeof shapeOf>[0]} one
+     */
+    const codeShapeOf = one=>({
         ...formationOf(one.region, one.targets),
         ...(one.wide === true ? { wide: true } : {}),
         ...(one.narrow === true ? { narrow: true } : {}),
@@ -191,8 +199,92 @@ export function createStore(state){
         ...(one.checked === true ? { checked: true } : {}),
         ...(one.frameFallback ? { frameFallback: one.frameFallback } : {}),
         ...(one.ownWindows === true ? { ownWindows: true } : {}),
-        ...(one.copies === true ? { copies: true } : {}),
-        ...summed(one) });
+        ...(one.copies === true ? { copies: true } : {}) });
+    /**
+     * A running region as its record is stored, but for its summary: what `storeKey` and
+     * `codeShapeOf` read of it.
+     * @param {import('./state.js').RegionRecord} record
+     */
+    const storedOf = record=>({
+        region: { entry: record.entry, hash: record.hash, stops: record.stops,
+            bases: record.bases },
+        entryTop: record.entryTop, wide: record.wide, narrow: record.narrow,
+        floats: record.floats, checked: record.checked, copies: record.copies,
+        frameFallback: record.frameFallback, ownWindows: record.ownWindows,
+        loose: record.loose, wrapped: record.wrapped, flat: record.flat,
+        targets: record.targets, anyTop: record.anyTop, byHash: record.byHash });
+    /** @param {unknown} a @param {unknown} b @returns {boolean} */
+    const same = (a, b)=>a === b || Array.isArray(a) && Array.isArray(b)
+        && a.length === b.length && a.every((value, i)=>same(value, b[i]));
+    /**
+     * Whether a record's shape is of the code a running region is: its bytes and what it
+     * was formed and compiled with.
+     * @param {import('./cache.js').RegionShape} shape @param {ReturnType<typeof storedOf>} one
+     */
+    const sameCode = (shape, one)=>{
+        const code = /** @type {Record<string, unknown>} */ (codeShapeOf(one));
+        const theirs = /** @type {Record<string, unknown>} */ ({ ...shape, hash: undefined,
+            moved: undefined, summary: undefined });
+        return shape.hash === one.region.hash
+            && Object.keys(theirs).every(name=>same(theirs[name], code[name]))
+            && Object.keys(code).every(name=>name in theirs);
+    };
+    /**
+     * The running regions whose records name a module another executor relinked of the
+     * same code, to move there as a store hit takes its module (`takesBatch`), and the
+     * rest: the executors then hold one copy of the bytes, one compiled module in V8.
+     *
+     * @param {import('./state.js').RegionRecord[]} records  running, none relinked here
+     * @param {any} store
+     * @returns {Promise<{ waiting: import('./state.js').Waiting[],
+     *     left: import('./state.js').RegionRecord[] }>}
+     */
+    const relinkedElsewhere = async(records, store)=>{
+        const linked = await Promise.all(records.map(record=>{
+            const one = storedOf(record);
+            return Promise.resolve(fetchCandidate(store, storeKey(one))).then(decoded)
+                .then(cached=>(cached?.linked === true && cached.moduleKey !== undefined
+                    && cached.shape !== undefined && sameCode(cached.shape, one)
+                    ? cached : null), ()=>null);
+        }));
+        /** @type {Map<string, { record: import('./state.js').RegionRecord,
+         *     cached: import('./cache.js').CachedRegion }[]>} */
+        const byModule = new Map();
+        const left = [];
+        for (const [i, record] of records.entries())
+        {
+            const cached = linked[i];
+            if (cached === null)
+            {
+                left.push(record);
+                continue;
+            }
+            const key = /** @type {string} */ (cached.moduleKey);
+            const ones = byModule.get(key) ?? [];
+            ones.push({ record, cached });
+            byModule.set(key, ones);
+        }
+        /** @type {import('./state.js').Waiting[]} */
+        const waiting = [];
+        for (const [key, ones] of byModule)
+        {
+            const instance = batchInstances.get(key) ?? null;
+            const bytes = instance !== null ? undefined
+                : await Promise.resolve(storedModule(store, key, ones.length)).catch(()=>null)
+                    ?? null;
+            if (bytes === null || bytes === LEFT)
+            {
+                left.push(...ones.map(({ record })=>record));
+                continue;
+            }
+            for (const { record, cached } of ones)
+            {
+                waiting.push({ one: record, built: cached, instance, source: key, bytes,
+                    relink: { store: null, key } });
+            }
+        }
+        return { waiting, left };
+    };
     /** A region's summary as its record's shape holds it: the formed region's, or
      * the one a running region's record kept (`RegionRecord.summaryText`).
      * @param {{ region: any, entryTop: number,
@@ -1279,6 +1371,8 @@ export function createStore(state){
         storeKey,
         besideKey,
         shapeOf,
+        storedOf,
+        relinkedElsewhere,
         formAt,
         formNew,
         unrunHulls,

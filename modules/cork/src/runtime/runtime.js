@@ -486,6 +486,8 @@ export function createCorkRuntime(env){
             {
                 trimBodyBuffers();
                 closeTranslators();
+                // A relink it had is the others' to take up.
+                codeShared?.releaseRelink();
             }
         },
 
@@ -493,7 +495,16 @@ export function createCorkRuntime(env){
         async translatePending(){
             liftVolatile();
             rt.evictCold();
-            return translateNow();
+            try
+            {
+                return await translateNow();
+            }
+            finally
+            {
+                // As soon as its last chunk is published: an executor idle after it would
+                // hold the process's relink from the others.
+                rt.relinkEnded();
+            }
         },
         invalidatePage,
         stored,

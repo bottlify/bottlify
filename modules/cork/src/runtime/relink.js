@@ -109,8 +109,8 @@ const isShared = buffer=>typeof SharedArrayBuffer !== 'undefined'
  */
 export function createRelink(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codeBase, emitLayout, entries, formHere, formOptions, found, layout, ramOf,
-        read, settings, table, view } = /** @type {import('./state.js').Base} */ (state);
+    const { codeBase, codeShared, emitLayout, entries, formHere, formOptions, found, layout,
+        ramOf, read, settings, table, view } = /** @type {import('./state.js').Base} */ (state);
     const { CALL_SITES_CAP, applyRelink, byPage, copiesWanted, counts, emitCache, emitOptions,
         finishBatch, forgetClosed, formableFrom, freeTranslator, logOf, placedLive,
         precisionFlags, precisionJob, recordAt, regions, stamp, storeVersionFor, translatorReady
@@ -125,6 +125,20 @@ export function createRelink(state){
     /** The chunks of running regions a relink still has to gather, or null between
      * relinks. @type {RegionRecord[][] | null} */
     let relinkQueue = null;
+    /** A relink's lookups of what other executors relinked (`relinkedElsewhere`), while
+     * they are out. @type {Promise<void> | null} */
+    let adopting = null;
+    /** Whether this runtime has the process's relink (`claimRelink`). */
+    let claimed = false;
+    /** The process's relink given back once this runtime's is published whole. */
+    const relinkEnded = ()=>{
+        if (claimed && relinkQueue === null && adopting === null && !rt.batchesOut()
+            && rt.toPublish.length === 0)
+        {
+            claimed = false;
+            codeShared?.releaseRelink();
+        }
+    };
 
     /**
      * A copy of every page the regions span, for the worker to form them
@@ -189,14 +203,18 @@ export function createRelink(state){
     /**
      * One step of a relink, when the translator is otherwise idle: once enough
      * batch modules have gathered and none has come for `relinkQuiet` instructions
-     * of translated code, the running regions go in chunks of
-     * `relinkRegions` to be formed again from a copy of their pages and
-     * emitted into one module each -- on the worker if there is one.
+     * of translated code, the running regions go in chunks of `relinkRegions` to be
+     * formed again and emitted into one module each -- on the worker if there is one.
+     * One executor of a process relinks at a time (`claimRelink`), each first taking
+     * what the others relinked (`relinkedElsewhere`).
      *
-     * @param {any} store
-     * @returns {boolean} whether a chunk was taken this call
+     * @param {any} store @returns {boolean} whether a chunk was taken this call
      */
     const relinkStep = store=>{
+        if (adopting !== null)
+        {
+            return false;
+        }
         if (relinkQueue === null)
         {
             if (mergeStep(store))
@@ -215,6 +233,16 @@ export function createRelink(state){
             {
                 return false;
             }
+            // shortcut: an executor whose thread went while relinking keeps the claim, and
+            // the others relink no more; a claim with an age, if a run shows it.
+            if (codeShared !== null && store !== null)
+            {
+                if (!codeShared.claimRelink())
+                {
+                    return false;
+                }
+                claimed = true;
+            }
             // Only what still lives in a batch's own small module: a region
             // relinked once stays in its big one.
             // The hottest first, so they share the big modules, and those no
@@ -224,10 +252,34 @@ export function createRelink(state){
             const hot = waiting.filter(record=>(record.heat ?? 0) >= 1)
                 .sort((a, b)=>(b.heat ?? 0) - (a.heat ?? 0));
             const cold = waiting.filter(record=>!((record.heat ?? 0) >= 1));
-            relinkQueue = [...chunksOf(hot, settings.relinkRegions),
-                ...chunksOf(cold, Math.min(settings.relinkCold, settings.relinkRegions))];
+            /** @param {(record: RegionRecord) => boolean} left */
+            const queue = left=>[...chunksOf(hot.filter(left), settings.relinkRegions),
+                ...chunksOf(cold.filter(left),
+                    Math.min(settings.relinkCold, settings.relinkRegions))];
             rt.modulesSinceRelink = 0;
             counts.relinks++;
+            if (store === null || codeShared === null)
+            {
+                relinkQueue = queue(()=>true);
+            }
+            else
+            {
+                // Two executors running the same code held two relinked copies of it, of
+                // different bytes: what another relinked is taken as it made it.
+                adopting = rt.relinkedElsewhere(waiting, store).then(({ waiting: moved, left })=>{
+                    if (moved.length > 0)
+                    {
+                        rt.publishLater(moved);
+                    }
+                    const rest = new Set(left);
+                    relinkQueue = queue(record=>rest.has(record));
+                }, ()=>{
+                    relinkQueue = queue(()=>true);
+                }).finally(()=>{
+                    adopting = null;
+                });
+                return false;
+            }
         }
         const chunk = (relinkQueue.shift() ?? []).filter(record=>regions.has(record));
         if (relinkQueue.length === 0)
@@ -841,6 +893,7 @@ export function createRelink(state){
     return {
         pagesFor,
         relinkStep,
+        relinkEnded,
         readModules,
         profileAt,
         sampleCalls,

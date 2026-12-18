@@ -29,7 +29,8 @@
  * process's own executor is told of, and the switches a runtime flips once
  * for good (`SharedSwitch`) -- the process's translations are one, and an
  * executor that went on compiling the other way would keep the hazard the
- * switch was flipped for.
+ * switch was flipped for. And which executor relinks now: one at a time, so the
+ * others take its modules as it made them.
  */
 
 import { createJournalMemory, journalBytes, openJournal } from '@bottlify/cellar';
@@ -131,6 +132,19 @@ export function createSharedCode(memory, at, index, identity){
         },
         /** The switches flipped so far. */
         switches: ()=>Atomics.load(head, 1),
+        /**
+         * The process's one relink, taken for this executor: whether it has it. The others
+         * wait for it and take what it relinked (`relinkedElsewhere`) rather than relink
+         * the same code into modules of other bytes.
+         */
+        claimRelink(){
+            const holder = Atomics.compareExchange(head, 2, 0, index + 1);
+            return holder === 0 || holder === index + 1;
+        },
+        /** The process's relink given back, where this executor has it. */
+        releaseRelink(){
+            Atomics.compareExchange(head, 2, index + 1, 0);
+        },
         /**
          * This executor holds no more code on the page: whether any other still does.
          * @param {number} page

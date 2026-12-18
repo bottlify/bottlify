@@ -242,7 +242,8 @@ export function createDiagnostics(state){
         // The milliseconds of translating, by the part of a batch they are:
         // `translateMs` is their sum, so a frame's own figure and the split
         // always agree.
-        relinks: 0, relinked: 0, relinkBytes: 0, merges: 0, merged: 0, reforms: 0, copied: 0,
+        relinks: 0, relinked: 0, adopted: 0, relinkBytes: 0, merges: 0, merged: 0, reforms: 0,
+        copied: 0,
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
@@ -577,6 +578,9 @@ export function createDiagnostics(state){
                 : {}),
             relinks: counts.relinks,
             relinked: counts.relinked,
+            // Of `relinked`, the regions moved to a module another runtime relinked
+            // (`relinkedElsewhere`).
+            adopted: counts.adopted,
             // Of `moduleBytes`, the modules relinks and merges built again.
             relinkBytes: counts.relinkBytes,
             merges: counts.merges,
