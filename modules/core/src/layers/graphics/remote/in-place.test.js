@@ -386,6 +386,13 @@ test('seeded lends, writes, reads and calls answer as a walk over every lend and
                 memory.readInto(address, length, into, 2);
                 assert.deepEqual(into.subarray(2, 2 + length), want, `round ${round} readInto`);
                 assert.deepEqual([into[0], into[1], into[length + 2]], [0xee, 0xee, 0xee]);
+                // Each width a field is read at, from the same bytes.
+                const word = (/** @type {number} */ k)=>want[k] | want[k + 1] << 8;
+                const width = length >= 4 ? 4 : length >= 2 ? 2 : 1;
+                const scalar = width === 4 ? memory.readU32(address)
+                    : width === 2 ? memory.readU16(address) : memory.readU8(address);
+                assert.equal(scalar, width === 4 ? (word(0) | word(2) << 16) >>> 0
+                    : width === 2 ? word(0) : want[0], `round ${round} a ${width}-byte read`);
             }
             else if (kind < 9)
             {
@@ -502,6 +509,14 @@ async()=>{
                 memory.readInto(address, length, into, 1);
                 assert.deepEqual(into.subarray(1, 1 + length), want, `round ${round} readInto`);
                 assert.deepEqual([into[0], into[length + 1]], [0xee, 0xee]);
+                // Each width a field is read at, from the same bytes.
+                const word = (/** @type {number} */ k)=>want[k] | want[k + 1] << 8;
+                const width = length >= 4 ? 4 : length >= 2 ? 2 : 1;
+                const scalar = width === 4 ? memory.readU32(address)
+                    : width === 2 ? memory.readU16(address) : memory.readU8(address);
+                assert.equal(scalar, width === 4 ? (word(0) | word(2) << 16) >>> 0
+                    : width === 2 ? word(0) : want[0],
+                `round ${round} step ${step} a ${width}-byte read`);
             }
             else if (kind < 10)
             {

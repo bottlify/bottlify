@@ -1828,7 +1828,8 @@ export function createGpuRenderer(services){
                         + rowBytes) });
                 request.height = rows - 1;
             }
-            request.data = data.subarray(from, from + (rows - tail) * stride);
+            request.data = data;
+            request.offset = from;
             if (stride !== rowBytes)
             {
                 request.bytesPerRow = stride;

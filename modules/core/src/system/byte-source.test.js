@@ -17,16 +17,15 @@ const copiesIn = body=>{
     return { within: after.within - before.within, viewed: after.viewed - before.viewed };
 };
 
-test('a run\'s memory opted in copies within one buffer across its growth', async()=>{
+test('views of a run\'s memory made before and after it grew copy within it', async()=>{
     const run = await createMemory({ memory: { hot: 32 << 20, reserve: 64 << 20 } });
-    run.bytes();
     const from = run.place(1 << 16);
     const to = run.place(1 << 16);
     const source = new Uint8Array(run.memory.buffer, from, 1 << 16);
     const length = run.memory.buffer.byteLength;
     run.place(48 << 20, { reaching: true });
     assert.ok(run.memory.buffer.byteLength > length, 'the memory grew');
-    // Made after the grow, as a cache's room is: one buffer with the ring's view before it.
+    // Made after the grow, as a cache's room is: another buffer than the ring's view's.
     const into = new Uint8Array(run.memory.buffer, to, 1 << 16);
     source.set(Uint8Array.from({ length: 4096 }, (_, i)=>i * 7));
     const copies = copiesIn(()=>putBytes(into, 100, source, 3, 4000));

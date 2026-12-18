@@ -14,6 +14,7 @@ import {
     repackRows,
 } from './textures.js';
 import { createFakeDevice } from './fake-device.js';
+import { bytesAllocatedBy } from '../../opengl/allocation.fixture.js';
 
 /** @param {any} [options] */
 function uploader(options = {}){
@@ -232,7 +233,9 @@ test('an unknown format without an explicit pitch is an error, not a guess', ()=
 test('every upload is reported with its size, staged or direct', ()=>{
     /** @type {any[]} */
     const seen = [];
-    const { gpu, upload } = uploader({ onUpload: (/** @type {any} */ record)=>seen.push(record) });
+    // The record is filled again by the next upload: what is kept of it is copied.
+    const { gpu, upload } = uploader({ onUpload: (/** @type {any} */ record)=>
+        seen.push({ ...record }) });
     const texture = gpu.device.createTexture({ label: 'atlas' });
 
     upload({ texture, format: 'rgba8unorm', width: 8, height: 8, data: new Uint8Array(256) });
@@ -263,4 +266,57 @@ test('core WebGPU filters and blends the half floats, and neither the 32-bit flo
     {
         assert.deepEqual(formatTraits(format), { filterable: true, blendable: false }, format);
     }
+});
+
+test('a texture upload makes nothing: its descriptors filled again, its texels from a place in'
+    + ' the caller\'s view', async()=>{
+    const gpu = createFakeDevice({ quiet: true });
+    let told = 0;
+    const upload = createTextureUploader({ device: gpu.device, queue: gpu.queue,
+        encodeCopy: ()=>{}, onUpload: ()=>{
+            told++;
+        } });
+    const texture = gpu.device.createTexture({ size: [16, 16], format: 'rgba8unorm', usage: 0 });
+    const memory = new Uint8Array(1 << 16);
+    const request = { texture, format: 'rgba8unorm', mipLevel: 0, width: 8, height: 8,
+        origin: { x: 4, y: 4, z: 0 }, data: memory, offset: 0 };
+    const calls = 2000;
+    const run = ()=>{
+        for (let n = 0; n < calls; n++)
+        {
+            request.offset = (n & 15) * 256;
+            upload(request);
+        }
+    };
+    run();
+    const bytes = await bytesAllocatedBy(run, { interval: 64, within: '/internal/textures.js' });
+    assert.ok(bytes < calls, `${(bytes / calls).toFixed(1)} bytes an upload`);
+    assert.equal(told, 2 * calls, 'each told');
+});
+
+test('texels from a place in the caller\'s view: direct and staged alike, and short past it'
+    + ' refused', ()=>{
+    const { gpu, copies, upload } = uploader();
+    const texture = gpu.device.createTexture({ label: 'surface' });
+    const data = Uint8Array.from({ length: 4 * 4 * 4 + 10 }, (_, i)=>i);
+    upload({ texture, format: 'rgba8unorm', width: 4, height: 4, data, offset: 10 });
+    const direct = gpu.of('writeTexture')[0];
+    assert.equal(direct.layout.offset, 10);
+    assert.deepEqual([...direct.bytes.subarray(10, 14)], [10, 11, 12, 13]);
+    /** @type {any[]} */
+    const staged = [];
+    const buffer = /** @type {any} */ (gpu.device).createBuffer;
+    /** @type {any} */ (gpu.device).createBuffer = (/** @type {any} */ descriptor)=>{
+        const made = buffer(descriptor);
+        staged.push(made);
+        return made;
+    };
+    upload({ texture, format: 'rgba8unorm', width: 4, height: 4, data, offset: 10,
+        staging: true });
+    assert.equal(copies.length, 1);
+    const rows = new Uint8Array(/** @type {any} */ (staged[0]).getMappedRange?.()
+        ?? /** @type {any} */ (staged[0]).bytes);
+    assert.deepEqual([...rows.subarray(0, 4)], [10, 11, 12, 13], 'the staged rows from it too');
+    assert.throws(()=>upload({ texture, format: 'rgba8unorm', width: 4, height: 4, data,
+        offset: 11 }), /needs 64 bytes, got 63/);
 });

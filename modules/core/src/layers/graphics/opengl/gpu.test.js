@@ -1443,11 +1443,13 @@ function copyUniforms(r){
 const rowsOf = write=>{
     const rowBytes = write.size.width * 4;
     const pitch = write.layout.bytesPerRow ?? rowBytes;
+    // The texels begin where the layout says: a caller hands its view and a place in it.
+    const from = write.layout.offset ?? 0;
     /** @type {number[]} */
     const rows = [];
     for (let row = 0; row < write.size.height; row++)
     {
-        rows.push(...write.bytes.subarray(row * pitch, row * pitch + rowBytes));
+        rows.push(...write.bytes.subarray(from + row * pitch, from + row * pitch + rowBytes));
     }
     return rows;
 };
@@ -2846,7 +2848,7 @@ test('on a device a level\'s texels are let go once uploaded', async()=>{
     const rect = r.gpu.of('writeTexture').slice(uploads);
     assert.equal(rect.length, 1);
     assert.deepEqual(rect[0].destination.origin, { x: 1, y: 2, z: 0 });
-    assert.deepEqual([...rect[0].bytes.subarray(0, 4)], [1, 2, 3, 4]);
+    assert.deepEqual(rowsOf(rect[0]), [1, 2, 3, 4]);
     assert.equal(levelsOf(1).get(0).texels, null);
     assert.deepEqual(r.divergences.filter(d=>/let go/.test(d)), []);
 });
@@ -2909,7 +2911,7 @@ test('on a device a DXT level is decoded for each read and a sub-image on it is 
     drawUnswapped(context);
     await r.swap();
     const sent = r.gpu.of('writeTexture').slice(uploads);
-    assert.deepEqual(sent.map(upload=>[...upload.bytes]), [[1, 2, 3, 4], [5, 6, 7, 8]],
+    assert.deepEqual(sent.map(rowsOf), [[1, 2, 3, 4], [5, 6, 7, 8]],
         'the written texels alone reach the device, over the decoded blocks it holds');
     assert.deepEqual(r.divergences.filter(d=>/let go|lost/.test(d)), []);
 });

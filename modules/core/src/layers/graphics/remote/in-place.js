@@ -253,8 +253,28 @@ export function createInPlace({ borrower, forward }){
         copyOf(wholeAddress(address), length, into, at);
     };
 
+    /** Where a scalar is read: the one list each read fills again. */
+    const readScalar = new Uint8Array(4);
+    /**
+     * A scalar's bytes as `window` reads them, copied into `readScalar` where no lend the call
+     * was given reaches them and they lie as one run: a read of a field makes no view.
+     *
+     * @param {number} signed @param {number} length
+     */
+    const scalarAt = (signed, length)=>{
+        const address = wholeAddress(signed);
+        const place = taken.length > 0 && reachesTaken(address, length) ? -1
+            : placed(address, length);
+        if (place < 0)
+        {
+            return window(signed, length);
+        }
+        lends.readInto(place, length, readScalar, 0);
+        return readScalar;
+    };
+
     /** @param {number} address */
-    const byteAt = address=>window(address, 1)[0];
+    const byteAt = address=>scalarAt(address, 1)[0];
 
     /**
      * The device's own bytes. During a call the recorded device made the same
@@ -401,12 +421,12 @@ export function createInPlace({ borrower, forward }){
         readU8: byteAt,
         /** @param {number} address */
         readU16: address=>{
-            const bytes = window(address, 2);
+            const bytes = scalarAt(address, 2);
             return bytes[0] | bytes[1] << 8;
         },
         /** @param {number} address */
         readU32: address=>{
-            const bytes = window(address, 4);
+            const bytes = scalarAt(address, 4);
             return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
         },
         /** @param {number} address @param {number} length */

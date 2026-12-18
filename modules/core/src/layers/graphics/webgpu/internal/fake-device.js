@@ -1006,11 +1006,14 @@ export function createFakeDevice(options = {}){
                 return;
             }
             noteBuffer(FAKE_WRITE, bytes.buffer);
+            // As a device copies what it is handed: a caller fills its records again.
             calls.push({
                 op: 'writeTexture',
-                destination,
-                layout,
-                size,
+                destination: { ...destination, ...(destination.origin
+                    ? { origin: Array.isArray(destination.origin) ? [...destination.origin]
+                        : { ...destination.origin } } : {}) },
+                layout: { ...layout },
+                size: Array.isArray(size) ? [...size] : { ...size },
                 bytes,
             });
         },

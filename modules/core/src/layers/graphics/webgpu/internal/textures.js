@@ -138,6 +138,20 @@ export function formatTraits(format){
  *             compressed: boolean }}
  */
 export function blockInfo(format){
+    let info = blockInfos.get(format);
+    if (info === undefined)
+    {
+        info = Object.freeze(blockInfoOf(format));
+        blockInfos.set(format, info);
+    }
+    return info;
+}
+
+/** `blockInfo`'s answers by format, each made once: an upload asks for one. */
+const blockInfos = new Map();
+
+/** @param {string} format */
+function blockInfoOf(format){
     const astc = /^astc-(\d+)x(\d+)-/.exec(format);
     if (astc)
     {
@@ -193,10 +207,31 @@ export function repackRows(packed, data, layout){
  * @param {import('../contract.js').GpuQueueLike} options.queue
  * @param {(source: any, destination: any, size: any)=>void} options.encodeCopy
  * @param {number} [options.stagingUsage]
- * @param {(record: any)=>void} [options.onUpload]
+ * @param {(record: any)=>void} [options.onUpload]  told each upload, its record filled again by
+ *     the next
  * @returns {(request: any)=>void}
  */
 export function createTextureUploader(options){
+    // One of each a queue write is given, filled again by every upload: a queue copies
+    // what it is handed before it returns, and a level's load makes thousands.
+    const origin = { x: 0, y: 0, z: 0 };
+    const destination = { texture: /** @type {any} */ (null), mipLevel: 0, origin,
+        aspect: /** @type {const} */ ('all') };
+    const size = { width: 0, height: 0, depthOrArrayLayers: 1 };
+    const layout = { offset: 0, bytesPerRow: 0, rowsPerImage: 0 };
+    /** What `onUpload` is told, filled again by each upload. */
+    const record = { staged: false, bytes: 0, format: '' };
+    /** @param {boolean} staged @param {number} bytes @param {string} format */
+    const said = (staged, bytes, format)=>{
+        if (options.onUpload)
+        {
+            record.staged = staged;
+            record.bytes = bytes;
+            record.format = format;
+            options.onUpload(record);
+        }
+    };
+
     return function upload(request){
         const info = blockInfo(request.format);
         const columns = Math.ceil(request.width / info.blockWidth);
@@ -208,11 +243,14 @@ export function createTextureUploader(options){
         const layers = request.depthOrArrayLayers === undefined ? 1 : request.depthOrArrayLayers;
         const needed = rows * bytesPerRow * layers;
         const data = request.data;
-        if (data.byteLength < needed)
+        // Where in `data` the texels begin: a caller hands its view and a place in it, not
+        // a view of the part made for the upload.
+        const offset = request.offset ?? 0;
+        if (data.byteLength - offset < needed)
         {
             throw new Error(
                 `A ${request.width}x${request.height} ${request.format} upload needs`
-                + ` ${needed} bytes, got ${data.byteLength}`);
+                + ` ${needed} bytes, got ${data.byteLength - offset}`);
         }
         if (request.staging === false && info.compressed)
         {
@@ -220,37 +258,28 @@ export function createTextureUploader(options){
                 `A compressed upload (${request.format}) must go through a staging buffer:`
                 + ' a direct write can be dropped with no error raised');
         }
-        const origin = {
-            x: request.origin ? request.origin.x : 0,
-            y: request.origin ? request.origin.y : 0,
-            z: request.origin && request.origin.z ? request.origin.z : 0,
-        };
-        const destination = {
-            texture: request.texture,
-            mipLevel: request.mipLevel === undefined ? 0 : request.mipLevel,
-            origin,
-            aspect: 'all',
-        };
+        origin.x = request.origin ? request.origin.x : 0;
+        origin.y = request.origin ? request.origin.y : 0;
+        origin.z = request.origin && request.origin.z ? request.origin.z : 0;
+        destination.texture = request.texture;
+        destination.mipLevel = request.mipLevel === undefined ? 0 : request.mipLevel;
         // The copy's extent, not the level's logical size: WebGPU's texture-copy
         // validation compares against the physical size of a compressed
         // subresource, which is the logical size rounded up to a whole block,
         // and a tail mip smaller than one block is refused otherwise
         // ("copySize.width is not a multiple of ... block width").
-        const size = {
-            width: info.compressed ? columns * info.blockWidth : request.width,
-            height: info.compressed ? rows * info.blockHeight : request.height,
-            depthOrArrayLayers: layers,
-        };
+        size.width = info.compressed ? columns * info.blockWidth : request.width;
+        size.height = info.compressed ? rows * info.blockHeight : request.height;
+        size.depthOrArrayLayers = layers;
 
         const staged = request.staging === undefined ? info.compressed : request.staging;
         if (!staged)
         {
-            writeTextureFrom(options.queue, destination, data,
-                { offset: 0, bytesPerRow, rowsPerImage: rows }, size, info);
-            if (options.onUpload)
-            {
-                options.onUpload({ staged: false, bytes: needed, format: request.format });
-            }
+            layout.offset = offset;
+            layout.bytesPerRow = bytesPerRow;
+            layout.rowsPerImage = rows;
+            writeTextureFrom(options.queue, destination, data, layout, size, info);
+            said(false, needed, request.format);
             return;
         }
 
@@ -266,21 +295,20 @@ export function createTextureUploader(options){
         try
         {
             const mapped = new Uint8Array(staging.getMappedRange());
-            repackRows(mapped, data, { rows: rows * layers, bytesPerRow, alignedBytesPerRow });
+            repackRows(mapped, data, { rows: rows * layers, bytesPerRow, alignedBytesPerRow,
+                offset });
             staging.unmap();
+            // An encoder keeps its copy's descriptors until it is submitted: its own.
             options.encodeCopy(
                 { buffer: staging, offset: 0, bytesPerRow: alignedBytesPerRow, rowsPerImage: rows },
-                destination,
-                size);
+                { ...destination, origin: { ...origin } },
+                { ...size });
         }
         catch (e){
             // A frame only owns the staging buffer once the copy is queued.
             staging.destroy();
             throw e;
         }
-        if (options.onUpload)
-        {
-            options.onUpload({ staged: true, bytes, format: request.format });
-        }
+        said(true, bytes, request.format);
     };
 }

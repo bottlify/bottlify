@@ -37,6 +37,8 @@ async function install(){
     {
         device.pushErrorScope('validation');
         const mapped = arm === 'c' || arm === 'd';
+        // Offsets into one view of the memory, made once: nothing made in JS an upload.
+        const offsets = arm === 'e';
         const grows = arm === 'b' || arm === 'd';
         const mix = kind === 'mix';
         const lengths = mix ? [65640, 35008, ...Array(90).fill(1024),
@@ -71,7 +73,8 @@ async function install(){
                 : { texture, origin: { y: (index - lengths.length) * height } };
             // One short row can omit the otherwise aligned pitch.
             const layout = height === 1 ? {} : { bytesPerRow: width * 4 };
-            return { at, data, dest, layout, extent: { width, height } };
+            return { at, data, dest, layout, extent: { width, height },
+                placed: { ...layout, offset: at } };
         });
         const slots = Array.from({ length: depth }, ()=>({
             stage: mapped ? device.createBuffer({ size: total, mappedAtCreation: true,
@@ -109,6 +112,21 @@ async function install(){
                     }
                     queue.submit([encoder.finish()]);
                     slot.ready = stage.mapAsync(GPUMapMode.WRITE);
+                }
+                else if (offsets)
+                {
+                    for (const { at, data, dest, placed, extent } of parts)
+                    {
+                        if (dest)
+                        {
+                            queue.writeTexture(dest, source, placed, extent);
+                        }
+                        else
+                        {
+                            queue.writeBuffer(buffer, at, source, at, data.length);
+                        }
+                    }
+                    slot.ready = queue.onSubmittedWorkDone();
                 }
                 else
                 {
@@ -185,6 +203,10 @@ async function install(){
     return { vendor, architecture, description, isFallbackAdapter, depth };
 }
 
+/** The bytes a sampled heap profile's tree allocated. @param {any} node @returns {number} */
+const allocated = node=>node.selfSize + node.children.reduce(
+    (/** @type {number} */ sum, /** @type {any} */ child)=>sum + allocated(child), 0);
+
 /** @param {number} pid */
 function rss(pid){
     try
@@ -236,6 +258,7 @@ async function main(){
         const pid = processInfo.find((/** @type {any} */ p)=>
             /^gpu(-process)?$/i.test(p.type))?.id;
         await cdp.send('Performance.enable', {}, sessionId);
+        await cdp.send('HeapProfiler.enable', {}, sessionId);
         const cpu = async()=>{
             const { metrics } = await cdp.send('Performance.getMetrics', {}, sessionId);
             const value = metrics.find((/** @type {any} */ m)=>m.name === 'ThreadTime')?.value;
@@ -249,7 +272,7 @@ async function main(){
         const { gpu } = await cdp.send('SystemInfo.getInfo');
         console.log(JSON.stringify({ devices: gpu.devices, arms: {
             a: 'queue fixed', b: 'queue staged growable',
-            c: 'ring fixed', d: 'ring growable',
+            c: 'ring fixed', d: 'ring growable', e: 'queue fixed, offsets over one view',
         } }));
         console.log(JSON.stringify({ product, info, pid, frames, load: loadavg() }));
         const cases = ['buffer', 'texture'].flatMap(kind=>[64, 1024, 16384, 262144, 4194304]
@@ -258,14 +281,21 @@ async function main(){
         for (const { kind, size, count } of cases)
         {
             const rows = [];
-            for (const order of ['abcd', 'bdac', 'cadb', 'dcba'])
+            for (const order of ['abcde', 'ebdac', 'cedba', 'dcbae'])
             {
                 for (const arm of order)
                 {
                     const before = pid ? rss(pid) : null;
                     const setup = await evaluate(`prepare('${kind}',${size},${count},'${arm}')`);
                     const start = await cpu();
+                    // Every allocation of the run sampled, the collected ones too: what V8
+                    // makes an upload, the bench's awaits a frame included.
+                    await cdp.send('HeapProfiler.startSampling', { samplingInterval: 64,
+                        includeObjectsCollectedByMajorGC: true,
+                        includeObjectsCollectedByMinorGC: true }, sessionId);
                     const elapsed = await evaluate(`run(${frames})`);
+                    const { profile } = await cdp.send('HeapProfiler.stopSampling', {},
+                        sessionId);
                     const us = (await cpu() - start) * 1e6;
                     const after = pid ? rss(pid) : null;
                     const checked = await evaluate(`check() /* ${kind} ${size} ${arm} */`);
@@ -276,12 +306,13 @@ async function main(){
                     const row = { kind, size, arm, order, ...setup,
                         usMiB: us * 1048576 / frames / setup.total,
                         usUpload: us / frames / setup.uploads, msFrame: elapsed / frames,
+                        jsBytesUpload: allocated(profile.head) / frames / setup.uploads,
                         rssKiB: before && after ? after - before : null };
                     rows.push(row);
                     console.log(JSON.stringify(row));
                 }
             }
-            for (const arm of 'abcd')
+            for (const arm of 'abcde')
             {
                 const runs = rows.filter(row=>row.arm === arm);
                 const range = (/** @type {number[]} */ values)=>{
@@ -291,6 +322,7 @@ async function main(){
                 console.log(JSON.stringify({ summary: arm, kind, size,
                     usMiB: range(runs.map(row=>row.usMiB)),
                     usUpload: range(runs.map(row=>row.usUpload)),
+                    jsBytesUpload: range(runs.map(row=>row.jsBytesUpload)),
                     msFrame: range(runs.map(row=>row.msFrame)) }));
             }
         }

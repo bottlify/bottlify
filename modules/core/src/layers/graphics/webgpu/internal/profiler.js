@@ -65,6 +65,8 @@ export function createProfiler(options){
     };
     /** @type {Record<string, { count: number, bytes: number }>} */
     const uploadsByLabel = {};
+    /** A texture upload's label by its format, made once. @type {Map<string, string>} */
+    const textureLabels = new Map();
     /** @type {any[]} */
     const recent = [];
     /** @type {any} */
@@ -185,7 +187,12 @@ export function createProfiler(options){
             {
                 count('stagedTextureUploads');
             }
-            const label = `texture:${record.format}`;
+            let label = textureLabels.get(record.format);
+            if (label === undefined)
+            {
+                label = `texture:${record.format}`;
+                textureLabels.set(record.format, label);
+            }
             const row = uploadsByLabel[label] || { count: 0, bytes: 0 };
             row.count++;
             row.bytes += record.bytes;

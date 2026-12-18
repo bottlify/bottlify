@@ -99,13 +99,13 @@ export const SPARE_FRAMES = 30;
  * @param {number} start
  * @param {number} end
  * @param {number} alignment
+ * @param {{ start: number, end: number }} [into]  filled and answered: a flush's own
  * @returns {{ start: number, end: number }}
  */
-export function alignOutward(start, end, alignment){
-    return {
-        start: start - (start % alignment),
-        end: Math.ceil(end / alignment) * alignment,
-    };
+export function alignOutward(start, end, alignment, into = { start: 0, end: 0 }){
+    into.start = start - (start % alignment);
+    into.end = Math.ceil(end / alignment) * alignment;
+    return into;
 }
 
 /**
@@ -366,12 +366,14 @@ export function createDynamicBuffer(options){
 
     let gpu = allocate();
 
+    /** The range a flush writes, filled again by each. */
+    const flushed = { start: 0, end: 0 };
     const flush = ()=>{
         if (dirtyStart < 0)
         {
             return 0;
         }
-        const range = alignOutward(dirtyStart, dirtyEnd, alignment);
+        const range = alignOutward(dirtyStart, dirtyEnd, alignment, flushed);
         let bytes = Math.min(range.end, capacity) - range.start;
         const data = content();
         // Past a source's last whole word: its partial word from the padded
