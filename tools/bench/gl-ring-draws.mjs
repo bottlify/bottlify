@@ -64,7 +64,7 @@ const { createReceiver, createSender } = await import(inGraphics('remote/channel
 const { placeRings } = await import(inGraphics('remote/ring.js'));
 const { playedOpengl, recordedOpengl } = await import(inGraphics('remote/opengl.js'));
 const { sharedGuest } = await import(inGraphics('remote/lending.fixture.js'));
-const { roomy, testScratch } = await import(inGraphics('../cache/testing.fixture.js'));
+const { testCache } = await import(inGraphics('../cache/testing.fixture.js'));
 const { glRun } = await import(inGraphics('opengl/run.fixture.js'));
 const { GuestSpan } = await import(inGraphics('internal/guest-span.js'));
 const { createWriteClock } = await import(inGraphics('../cpu/internal/write-clock.js'));
@@ -84,6 +84,8 @@ const topSites = Number(flag('--sites', '12'));
 const clockWatch = flag('--watch', 'stamps') === 'clock';
 const dynamicGeometry = args.includes('--dynamic');
 const models = Math.max(1, Number(flag('--models', '1')));
+/** The run's cache: the textures, the buffer stores and the backend's scratch rings. */
+const CACHE_BYTES = 192 << 20;
 
 /**
  * A frame's draws in order, by pass (`KINDS` in `run`): the depth fill, each light's shadow
@@ -164,9 +166,14 @@ function engineSide(work, value = undefined){
  * @param {Session | null} [profiler]
  */
 async function run(profiler = null){
-    const shared = await sharedGuest({ ramBytes: 64 << 20, lost: detail=>{
-        throw new Error(detail);
-    } });
+    const shared = await sharedGuest({ ramBytes: 64 << 20, cacheBytes: CACHE_BYTES,
+        lost: detail=>{
+            throw new Error(detail);
+        } });
+    // The run's cache in the run's memory, as a run opens it (`run-cache.js`): a scratch
+    // ring's rooms and the ring of calls lie in one buffer, as in a game.
+    const cache = await testCache({ budget: CACHE_BYTES - (16 << 20), segmentBytes: 16 << 20,
+        memory: shared.run.arena });
     // The pages written since each was last taken, and those ever taken (armed), as the
     // translator keeps its marks (`takeWrites`); the other executor's count of its runs.
     const dirty = new Set();
@@ -205,8 +212,8 @@ async function run(profiler = null){
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let next = 48 << 20;
     const gpu = createFakeDevice({ quiet: true });
-    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
-        presentTo: ()=>{}, now: ()=>0 });
+    const backend = createBackend({ scratches: name=>cache.api.scratch(name),
+        device: gpu.device, queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
     /** @type {any} */
     let sender = null;
     /** @type {PromiseLike<unknown>[]} */
@@ -222,7 +229,7 @@ async function run(profiler = null){
         watchWrites: clockWatch ? clock.watch : shared.watchWrites,
         holds: (/** @type {string} */ name, /** @type {number} */ length)=>{
             holdsAsked++;
-            return roomy.api.hold(name, length);
+            return cache.api.hold(name, length);
         },
         scratch: { allocate: (/** @type {number} */ length)=>{
             const place = next;

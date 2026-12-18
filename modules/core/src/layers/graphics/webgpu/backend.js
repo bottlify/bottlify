@@ -634,6 +634,305 @@ export function createBackend(options){
     };
 
     /**
+     * An open pass: what each slot and group holds now, so that the same set again is no
+     * call into the browser. A class, its methods made once: as an object of closures, a
+     * pass made each of them again, and a frame opens many.
+     */
+    class Pass {
+        /**
+         * @param {any} raw @param {any} target
+         * @param {{ set: any, used: number } | null} occlusion
+         */
+        constructor(raw, target, occlusion){
+            this.raw = raw;
+            this.target = target;
+            this.occlusion = occlusion;
+            /** @type {any} */
+            this.viewportNow = null;
+            /** @type {any} */
+            this.pipeline = null;
+            /** @type {any[]} */
+            this.vertexBound = [];
+            /** @type {number[]} */
+            this.vertexOffsets = [];
+            /** @type {any} */
+            this.indexBound = null;
+            this.indexFormat = '';
+            this.indexOffset = -1;
+            /** @type {any[]} */
+            this.groupsBound = [];
+            /** @type {number[][]} */
+            this.groupOffsets = [];
+        }
+
+        /**
+         * A scissor rectangle kept on the attachment. The viewport may reach
+         * past the target, the scissor may not: one past it invalidates the
+         * encoder, and a negative origin is refused before it gets there --
+         * either way the frame is lost rather than the part off the target.
+         *
+         * @param {{ x: number, y: number, width: number, height: number }} rect
+         */
+        scissor(rect){
+            const target = this.target;
+            const x0 = Math.min(Math.max(Math.floor(rect.x), 0), target.width);
+            const y0 = Math.min(Math.max(Math.floor(rect.y), 0), target.height);
+            const x1 = Math.min(Math.max(Math.ceil(rect.x + rect.width), x0), target.width);
+            const y1 = Math.min(Math.max(Math.ceil(rect.y + rect.height), y0), target.height);
+            this.raw.setScissorRect(x0, y0, x1 - x0, y1 - y0);
+        }
+
+        get viewport(){
+            return this.viewportNow;
+        }
+
+        /** @param {import('./contract.js').ViewportRect} rect */
+        setViewport(rect){
+            const viewport = this.viewportNow = viewportState(rect);
+            const held = viewport.rect;
+            // WebGPU refuses a depth range outside 0..1, and the refusal
+            // takes the frame's whole command buffer with it. Direct3D
+            // takes a MaxZ past one and the depth buffer clamps what it
+            // writes, which the range held to 0..1 writes too.
+            this.raw.setViewport(held.x, held.y, held.width, held.height,
+                Math.min(1, Math.max(0, held.minDepth)), Math.min(1, Math.max(0, held.maxDepth)));
+            this.scissor(held);
+            return viewport;
+        }
+
+        /** @param {{ x: number, y: number, width: number, height: number }} rect */
+        setScissor(rect){
+            this.scissor(rect);
+        }
+
+        /**
+         * The value a stencil test compares against and a replace writes.
+         * Dynamic state rather than part of the pipeline, which is what
+         * lets a shadow pass count up and down without a pipeline each.
+         *
+         * @param {number} reference
+         */
+        setStencilReference(reference){
+            this.raw.setStencilReference(reference);
+        }
+
+        /**
+         * The colour a pipeline's constant blend factor stands for. Dynamic
+         * state like the stencil reference, and black at the start of
+         * every pass until set.
+         *
+         * @param {{ r: number, g: number, b: number, a: number }} color
+         */
+        setBlendConstant(color){
+            this.raw.setBlendConstant(color);
+        }
+
+        /**
+         * Starts counting the samples that pass the depth and stencil
+         * tests, in the next slot of the frame's set. Queries do not nest
+         * and cannot span passes; a frame that has used every slot counts
+         * no more, and says so with null.
+         *
+         * @returns {number | null} the slot, for `frame.occlusionResults`
+         */
+        beginOcclusionQuery(){
+            if (!this.occlusion)
+            {
+                throw new Error('This pass was not opened for occlusion queries');
+            }
+            if (this.occlusion.used >= OCCLUSION_CAPACITY)
+            {
+                return null;
+            }
+            const index = this.occlusion.used++;
+            this.raw.beginOcclusionQuery(index);
+            return index;
+        }
+
+        endOcclusionQuery(){
+            this.raw.endOcclusionQuery();
+        }
+
+        /** @param {any} next */
+        setPipeline(next){
+            if (next === this.pipeline)
+            {
+                return;
+            }
+            this.pipeline = next;
+            this.raw.setPipeline(next);
+        }
+
+        /**
+         * @param {number} index
+         * @param {any} layout an explicit bind-group layout
+         * @param {any[]} entries
+         * @param {string} [label]
+         */
+        setBindings(index, layout, entries, label){
+            const before = cache.created();
+            const group = sameGroup(index, layout, entries)
+                ?? keepGroup(index, layout, entries, cache.get(layout, entries, label));
+            profiler.countBindGroup(cache.created() > before);
+            // setBindGroup copies the offsets it is handed.
+            const offsets = dynamicOffsetsOf(entries, bindOffsets);
+            const held = this.groupOffsets[index] ??= [];
+            if (this.groupsBound[index] === group && sameOffsets(held, offsets))
+            {
+                return group;
+            }
+            this.groupsBound[index] = group;
+            if (offsets)
+            {
+                // Written over where the count is the same, as a group's
+                // always is: emptied and filled, the array was given new
+                // elements at every draw.
+                if (held.length !== offsets.length)
+                {
+                    this.groupOffsets[index] = offsets.slice();
+                }
+                else
+                {
+                    for (let at = 0; at < offsets.length; at++)
+                    {
+                        held[at] = offsets[at];
+                    }
+                }
+                this.raw.setBindGroup(index, group, offsets);
+            }
+            else
+            {
+                held.length = 0;
+                this.raw.setBindGroup(index, group);
+            }
+            return group;
+        }
+
+        /**
+         * A uniform block for one draw, at its own offset in the ring: one
+         * buffer rewritten between draws would show every draw in the pass
+         * the last write, and the draws would render, with the wrong values.
+         *
+         * @param {ArrayBufferView | import('./internal/bindings.js').UniformSlot} block
+         * @param {{ buffer: any, offset: number, size: number, dynamicOffset: number }} [into]
+         *     Where the slot is written, for a caller that binds it at
+         *     once and keeps nothing; an object of its own otherwise.
+         */
+        uniforms(block, into){
+            profiler.countUniformBlock();
+            return uniforms.allocate(block, into);
+        }
+
+        /** @param {number} slot @param {any} buffer @param {number} [offset] */
+        setVertexBuffer(slot, buffer, offset = 0){
+            // A dynamic buffer answers its live backing, so a rename is
+            // another object and binds again.
+            const gpu = buffer.gpu === undefined ? buffer : buffer.gpu;
+            if (this.vertexBound[slot] === gpu && this.vertexOffsets[slot] === offset)
+            {
+                return;
+            }
+            this.vertexBound[slot] = gpu;
+            this.vertexOffsets[slot] = offset;
+            this.raw.setVertexBuffer(slot, gpu, offset);
+        }
+
+        /** @param {any} buffer @param {string} format @param {number} [offset] */
+        setIndexBuffer(buffer, format, offset = 0){
+            const gpu = buffer.gpu === undefined ? buffer : buffer.gpu;
+            if (this.indexBound === gpu && this.indexFormat === format
+                && this.indexOffset === offset)
+            {
+                return;
+            }
+            this.indexBound = gpu;
+            this.indexFormat = format;
+            this.indexOffset = offset;
+            this.raw.setIndexBuffer(gpu, format, offset);
+        }
+
+        /**
+         * The arguments given, up to the last one given: the API's own defaults stand
+         * for any left out. Told by what is undefined, not by `arguments`, which is an
+         * object made at every draw.
+         *
+         * @param {number} count @param {number} [instances] @param {number} [first]
+         * @param {number} [firstInstance]
+         */
+        draw(count, instances, first, firstInstance){
+            profiler.countDraw();
+            if (firstInstance !== undefined)
+            {
+                this.raw.draw(count, instances, first, firstInstance);
+            }
+            else if (first !== undefined)
+            {
+                this.raw.draw(count, instances, first);
+            }
+            else if (instances !== undefined)
+            {
+                this.raw.draw(count, instances);
+            }
+            else
+            {
+                this.raw.draw(count);
+            }
+        }
+
+        /**
+         * As `draw` passes its arguments.
+         *
+         * @param {number} count @param {number} [instances] @param {number} [first]
+         * @param {number} [baseVertex] @param {number} [firstInstance]
+         */
+        drawIndexed(count, instances, first, baseVertex, firstInstance){
+            profiler.countDraw();
+            if (firstInstance !== undefined)
+            {
+                this.raw.drawIndexed(count, instances, first, baseVertex, firstInstance);
+            }
+            else if (baseVertex !== undefined)
+            {
+                this.raw.drawIndexed(count, instances, first, baseVertex);
+            }
+            else if (first !== undefined)
+            {
+                this.raw.drawIndexed(count, instances, first);
+            }
+            else if (instances !== undefined)
+            {
+                this.raw.drawIndexed(count, instances);
+            }
+            else
+            {
+                this.raw.drawIndexed(count);
+            }
+        }
+
+        /**
+         * A draw whose counts the GPU reads from a buffer at an offset:
+         * four words, five for an indexed one.
+         *
+         * @param {any} buffer @param {number} offset @param {boolean} indexed
+         */
+        drawIndirect(buffer, offset, indexed){
+            profiler.countDraw();
+            if (indexed)
+            {
+                this.raw.drawIndexedIndirect(buffer, offset);
+            }
+            else
+            {
+                this.raw.drawIndirect(buffer, offset);
+            }
+        }
+
+        end(){
+            this.raw.end();
+        }
+    }
+
+    /**
      * @param {any} encoder
      * @param {any} descriptor
      * @param {{ set: any, used: number } | null} [occlusion]  The frame's query
@@ -669,294 +968,7 @@ export function createBackend(options){
         });
         profiler.count('passes');
 
-        /** @type {any} */
-        let viewport = null;
-        /** @type {any} */
-        let pipeline = null;
-        // What each slot and group of the pass holds now. The same set again
-        // is a call into the browser for nothing, and draws that share a
-        // buffer or a texture make one a draw; the state lasts the pass, which
-        // is this closure's life.
-        /** @type {any[]} */
-        const vertexBound = [];
-        /** @type {number[]} */
-        const vertexOffsets = [];
-        /** @type {any} */
-        let indexBound = null;
-        let indexFormat = '';
-        let indexOffset = -1;
-        /** @type {any[]} */
-        const groupsBound = [];
-        /** @type {number[][]} */
-        const groupOffsets = [];
-
-        /**
-         * A scissor rectangle kept on the attachment. The viewport may reach
-         * past the target, the scissor may not: one past it invalidates the
-         * encoder, and a negative origin is refused before it gets there --
-         * either way the frame is lost rather than the part off the target.
-         *
-         * @param {{ x: number, y: number, width: number, height: number }} rect
-         */
-        const scissor = rect=>{
-            const x0 = Math.min(Math.max(Math.floor(rect.x), 0), target.width);
-            const y0 = Math.min(Math.max(Math.floor(rect.y), 0), target.height);
-            const x1 = Math.min(Math.max(Math.ceil(rect.x + rect.width), x0), target.width);
-            const y1 = Math.min(Math.max(Math.ceil(rect.y + rect.height), y0), target.height);
-            raw.setScissorRect(x0, y0, x1 - x0, y1 - y0);
-        };
-
-        const pass = {
-            target,
-            get viewport(){
-                return viewport;
-            },
-
-            /** @param {import('./contract.js').ViewportRect} rect */
-            setViewport(rect){
-                viewport = viewportState(rect);
-                // WebGPU refuses a depth range outside 0..1, and the refusal
-                // takes the frame's whole command buffer with it. Direct3D
-                // takes a MaxZ past one and the depth buffer clamps what it
-                // writes, which the range held to 0..1 writes too.
-                const depth = (/** @type {number} */ value)=>Math.min(1, Math.max(0, value));
-                raw.setViewport(viewport.rect.x, viewport.rect.y,
-                    viewport.rect.width, viewport.rect.height,
-                    depth(viewport.rect.minDepth), depth(viewport.rect.maxDepth));
-                scissor(viewport.rect);
-                return viewport;
-            },
-
-            /** @param {{ x: number, y: number, width: number, height: number }} rect */
-            setScissor(rect){
-                scissor(rect);
-            },
-
-            /**
-             * The value a stencil test compares against and a replace writes.
-             * Dynamic state rather than part of the pipeline, which is what
-             * lets a shadow pass count up and down without a pipeline each.
-             *
-             * @param {number} reference
-             */
-            setStencilReference(reference){
-                raw.setStencilReference(reference);
-            },
-
-            /**
-             * The colour a pipeline's constant blend factor stands for. Dynamic
-             * state like the stencil reference, and black at the start of
-             * every pass until set.
-             *
-             * @param {{ r: number, g: number, b: number, a: number }} color
-             */
-            setBlendConstant(color){
-                raw.setBlendConstant(color);
-            },
-
-            /**
-             * Starts counting the samples that pass the depth and stencil
-             * tests, in the next slot of the frame's set. Queries do not nest
-             * and cannot span passes; a frame that has used every slot counts
-             * no more, and says so with null.
-             *
-             * @returns {number | null} the slot, for `frame.occlusionResults`
-             */
-            beginOcclusionQuery(){
-                if (!occlusion)
-                {
-                    throw new Error('This pass was not opened for occlusion queries');
-                }
-                if (occlusion.used >= OCCLUSION_CAPACITY)
-                {
-                    return null;
-                }
-                const index = occlusion.used++;
-                raw.beginOcclusionQuery(index);
-                return index;
-            },
-
-            endOcclusionQuery(){
-                raw.endOcclusionQuery();
-            },
-
-            /** @param {any} next */
-            setPipeline(next){
-                if (next === pipeline)
-                {
-                    return;
-                }
-                pipeline = next;
-                raw.setPipeline(next);
-            },
-
-            /**
-             * @param {number} index
-             * @param {any} layout an explicit bind-group layout
-             * @param {any[]} entries
-             * @param {string} [label]
-             */
-            setBindings(index, layout, entries, label){
-                const before = cache.created();
-                const group = sameGroup(index, layout, entries)
-                    ?? keepGroup(index, layout, entries, cache.get(layout, entries, label));
-                profiler.countBindGroup(cache.created() > before);
-                // setBindGroup copies the offsets it is handed.
-                const offsets = dynamicOffsetsOf(entries, bindOffsets);
-                const held = groupOffsets[index] ??= [];
-                if (groupsBound[index] === group && sameOffsets(held, offsets))
-                {
-                    return group;
-                }
-                groupsBound[index] = group;
-                if (offsets)
-                {
-                    // Written over where the count is the same, as a group's
-                    // always is: emptied and filled, the array was given new
-                    // elements at every draw.
-                    if (held.length !== offsets.length)
-                    {
-                        groupOffsets[index] = offsets.slice();
-                    }
-                    else
-                    {
-                        for (let at = 0; at < offsets.length; at++)
-                        {
-                            held[at] = offsets[at];
-                        }
-                    }
-                    raw.setBindGroup(index, group, offsets);
-                }
-                else
-                {
-                    held.length = 0;
-                    raw.setBindGroup(index, group);
-                }
-                return group;
-            },
-
-            /**
-             * A uniform block for one draw, at its own offset in the ring: one
-             * buffer rewritten between draws would show every draw in the pass
-             * the last write, and the draws would render, with the wrong values.
-             *
-             * @param {ArrayBufferView | import('./internal/bindings.js').UniformSlot} block
-             * @param {{ buffer: any, offset: number, size: number, dynamicOffset: number }} [into]
-             *     Where the slot is written, for a caller that binds it at
-             *     once and keeps nothing; an object of its own otherwise.
-             */
-            uniforms(block, into){
-                profiler.countUniformBlock();
-                return uniforms.allocate(block, into);
-            },
-
-            /** @param {number} slot @param {any} buffer @param {number} [offset] */
-            setVertexBuffer(slot, buffer, offset = 0){
-                // A dynamic buffer answers its live backing, so a rename is
-                // another object and binds again.
-                const gpu = buffer.gpu === undefined ? buffer : buffer.gpu;
-                if (vertexBound[slot] === gpu && vertexOffsets[slot] === offset)
-                {
-                    return;
-                }
-                vertexBound[slot] = gpu;
-                vertexOffsets[slot] = offset;
-                raw.setVertexBuffer(slot, gpu, offset);
-            },
-
-            /** @param {any} buffer @param {string} format @param {number} [offset] */
-            setIndexBuffer(buffer, format, offset = 0){
-                const gpu = buffer.gpu === undefined ? buffer : buffer.gpu;
-                if (indexBound === gpu && indexFormat === format && indexOffset === offset)
-                {
-                    return;
-                }
-                indexBound = gpu;
-                indexFormat = format;
-                indexOffset = offset;
-                raw.setIndexBuffer(gpu, format, offset);
-            },
-
-            /**
-             * The arguments given, up to the last one given: the API's own defaults stand
-             * for any left out. Told by what is undefined, not by `arguments`, which is an
-             * object made at every draw.
-             *
-             * @param {number} count @param {number} [instances] @param {number} [first]
-             * @param {number} [firstInstance]
-             */
-            draw(count, instances, first, firstInstance){
-                profiler.countDraw();
-                if (firstInstance !== undefined)
-                {
-                    raw.draw(count, instances, first, firstInstance);
-                }
-                else if (first !== undefined)
-                {
-                    raw.draw(count, instances, first);
-                }
-                else if (instances !== undefined)
-                {
-                    raw.draw(count, instances);
-                }
-                else
-                {
-                    raw.draw(count);
-                }
-            },
-
-            /**
-             * As `draw` passes its arguments.
-             *
-             * @param {number} count @param {number} [instances] @param {number} [first]
-             * @param {number} [baseVertex] @param {number} [firstInstance]
-             */
-            drawIndexed(count, instances, first, baseVertex, firstInstance){
-                profiler.countDraw();
-                if (firstInstance !== undefined)
-                {
-                    raw.drawIndexed(count, instances, first, baseVertex, firstInstance);
-                }
-                else if (baseVertex !== undefined)
-                {
-                    raw.drawIndexed(count, instances, first, baseVertex);
-                }
-                else if (first !== undefined)
-                {
-                    raw.drawIndexed(count, instances, first);
-                }
-                else if (instances !== undefined)
-                {
-                    raw.drawIndexed(count, instances);
-                }
-                else
-                {
-                    raw.drawIndexed(count);
-                }
-            },
-
-            /**
-             * A draw whose counts the GPU reads from a buffer at an offset:
-             * four words, five for an indexed one.
-             *
-             * @param {any} buffer @param {number} offset @param {boolean} indexed
-             */
-            drawIndirect(buffer, offset, indexed){
-                profiler.countDraw();
-                if (indexed)
-                {
-                    raw.drawIndexedIndirect(buffer, offset);
-                }
-                else
-                {
-                    raw.drawIndirect(buffer, offset);
-                }
-            },
-
-            end(){
-                raw.end();
-            },
-        };
+        const pass = new Pass(raw, target, occlusion);
 
         // A successful target change resets both halves of the viewport to the
         // new target, so a small viewport left over from a downscale pass cannot

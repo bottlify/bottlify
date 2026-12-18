@@ -30,7 +30,7 @@ import {
     BUFFER_ROW, TextureMap, createTextureObject, isTextureComplete, levelKey,
     markDirty as markLevelDirty,
 } from './objects.js';
-import { CONVENTIONAL_UNITS, TEXTURE_UNITS } from './state.js';
+import { CONVENTIONAL_UNITS, TEXTURE_UNITS, holdsValues } from './state.js';
 import {
     baseFormatOf, compressedBytes, conformTexels, copyTextureEnvironment, createTextureEnvironment,
     decodeS3tc, imageBytes, imageRows, unpackImage,
@@ -5076,7 +5076,10 @@ export function installTextureCalls(context, kernel){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            texCoords[unit - GL.TEXTURE0] = [s, t, r, q];
+            if (!holdsValues(texCoords[unit - GL.TEXTURE0], s, t, r, q))
+            {
+                texCoords[unit - GL.TEXTURE0] = [s, t, r, q];
+            }
         },
 
         // --- GL_ARB_texture_compression ---

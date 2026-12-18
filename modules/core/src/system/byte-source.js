@@ -118,6 +118,17 @@ export function putBytes(into, at, source, from = 0, length = source.length - fr
                 into[at + k] = source[from + k];
             }
         }
+        else if (into.buffer === source.buffer && at >= 0 && at + size <= into.length)
+        {
+            // One memory both lie in (a ring's records into a cache's room): copied within
+            // it, where a view of the part was made for each copy.
+            if (whole.buffer !== into.buffer)
+            {
+                whole = new Uint8Array(into.buffer);
+            }
+            const start = source.byteOffset + from;
+            whole.copyWithin(into.byteOffset + at, start, start + size);
+        }
         else
         {
             writeRange(into, at, source.subarray(from, from + size));
@@ -127,6 +138,9 @@ export function putBytes(into, at, source, from = 0, length = source.length - fr
 
 /** The most bytes `putBytes` copies one at a time rather than through a view. */
 const SHORT_COPY = 64;
+
+/** The whole of the buffer `putBytes` last copied within, made again for another. */
+let whole = /** @type {Uint8Array<ArrayBufferLike>} */ (new Uint8Array(0));
 
 /** Read a single byte within a validated source.
  * @param {ByteSource} source @param {number} at

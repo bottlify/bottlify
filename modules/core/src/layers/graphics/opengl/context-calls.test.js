@@ -893,3 +893,35 @@ test('a scalar form refuses a parameter only the vector form takes, and changes 
         ambient: context.glGetFloatv(GL.LIGHT_MODEL_AMBIENT),
     }, before);
 });
+
+test('a current normal, coordinate or colour set again unchanged is the one the vertices kept;'
+    + ' a new one, minus zero too, is what the next vertex and a query read', ()=>{
+    const { context } = drawing({ raster: false });
+    const SECONDARY = 0x8459;
+    /** @param {number} value */
+    const setAll = value=>{
+        context.glNormal3f(value, 0, 1);
+        context.glTexCoord4f(value, 0, 0, 1);
+        context.glMultiTexCoord4fARB(GL.TEXTURE0 + 1, value, 0, 0, 1);
+        context.glSecondaryColor3fEXT(value, 0, 0);
+    };
+    context.glBegin(GL.POINTS);
+    setAll(0);
+    context.glVertex2f(1, 1);
+    setAll(0);
+    context.glVertex2f(2, 2);
+    setAll(-0);
+    context.glVertex2f(3, 3);
+    context.glEnd();
+    const [first, again, other] = context.submittedPrimitives.at(-1).vertices;
+    for (const name of ['normal', 'texCoord', 'secondary'])
+    {
+        assert.equal(again[name], first[name], `${name} set again is the one kept`);
+        assert.ok(Object.is(other[name][0], -0), `${name} is minus zero after`);
+    }
+    assert.equal(again.texCoords[1], first.texCoords[1]);
+    assert.ok(Object.is(other.texCoords[1][0], -0));
+    assert.ok(Object.is(context.glGetFloatv(GL.CURRENT_NORMAL)[0], -0));
+    assert.ok(Object.is(context.glGetFloatv(GL.CURRENT_TEXTURE_COORDS)[0], -0));
+    assert.ok(Object.is(context.glGetFloatv(SECONDARY)[0], -0));
+});

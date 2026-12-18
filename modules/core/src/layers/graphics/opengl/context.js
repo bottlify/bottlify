@@ -40,7 +40,8 @@ import {
     translation,
 } from './matrix.js';
 import { createShareGroup } from './objects.js';
-import { TEXTURE_UNITS, createDefaultState, readState, settleDrawableState } from './state.js';
+import { TEXTURE_UNITS, createDefaultState, holdsValues, readState, settleDrawableState }
+    from './state.js';
 import {
     DEFAULT_VERSION, shadingLanguageVersion, versionState, versionString,
 } from './version.js';
@@ -511,9 +512,7 @@ export function createGlContext(options = {}){
      * @param {number} red @param {number} green @param {number} blue @param {number} alpha
      */
     const setColour = (red, green, blue, alpha)=>{
-        const values = record(GL.CURRENT_COLOR).values;
-        if (!Object.is(values[0], red) || !Object.is(values[1], green)
-            || !Object.is(values[2], blue) || !Object.is(values[3], alpha))
+        if (!holdsValues(record(GL.CURRENT_COLOR).values, red, green, blue, alpha))
         {
             setState(GL.CURRENT_COLOR, [red, green, blue, alpha]);
         }
@@ -1968,7 +1967,8 @@ export function createGlContext(options = {}){
 
         /** @param {number} x @param {number} y @param {number} z */
         glNormal3f(x, y, z){
-            if (enter('glNormal3f', x, y, z))
+            if (enter('glNormal3f', x, y, z)
+                && !holdsValues(record(GL.CURRENT_NORMAL).values, x, y, z))
             {
                 setState(GL.CURRENT_NORMAL, [x, y, z]);
             }
@@ -1991,7 +1991,8 @@ export function createGlContext(options = {}){
          * @param {number} q
          */
         glTexCoord4f(s, t, r, q){
-            if (enter('glTexCoord4f', s, t, r, q))
+            if (enter('glTexCoord4f', s, t, r, q)
+                && !holdsValues(kernel.side.texCoords[0], s, t, r, q))
             {
                 kernel.side.texCoords[0] = [s, t, r, q];
             }

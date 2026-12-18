@@ -36,3 +36,37 @@ test('pitched uploads take split guest rows straight into the final resource', (
         assert.deepEqual(output, reference);
     }
 });
+
+test('a part copied within the one memory both lie in lands where a view of it would, and'
+    + ' never past the destination', ()=>{
+    const memory = new Uint8Array(new SharedArrayBuffer(0x4000));
+    memory.forEach((_, i)=>void (memory[i] = i * 7));
+    const source = memory.subarray(0x100, 0x1100);
+    const into = memory.subarray(0x2000, 0x2800);
+    const apart = new Uint8Array(0x800);
+    for (const [at, from, length] of [[0, 0, 0x400], [3, 0x41, 0x7f0], [0x700, 0x10, 0x100],
+        [0x10, 0x20, 0x41]])
+    {
+        apart.set(into);
+        putBytes(into, at, source, from, length);
+        apart.set(source.subarray(from, from + length), at);
+        assert.deepEqual(into, apart, `${at} ${from} ${length}`);
+    }
+    // A short source copies what it has, as its subarray would.
+    putBytes(into, 0, source, 0xfc0, 0x100);
+    assert.deepEqual(into.subarray(0, 0x40), source.subarray(0xfc0));
+    const after = memory[0x2800];
+    assert.throws(()=>putBytes(into, 0x7c0, source, 0, 0x100), RangeError);
+    assert.equal(memory[0x2800], after, 'nothing written past the destination');
+    // Overlapping, as a move.
+    const ahead = memory.slice(0x100, 0x500);
+    putBytes(memory.subarray(0x180), 0, memory.subarray(0x100), 0, 0x400);
+    assert.deepEqual(memory.subarray(0x180, 0x580), ahead);
+    // Another memory after it: copied within that one, not the first.
+    const other = new Uint8Array(new SharedArrayBuffer(0x1000)).fill(9);
+    other.fill(4, 0x800, 0x900);
+    const was = memory.slice();
+    putBytes(other.subarray(0x100), 0, other.subarray(0x800), 0, 0x100);
+    assert.deepEqual([...other.subarray(0x100, 0x200)], new Array(0x100).fill(4));
+    assert.deepEqual(memory, was, 'the first memory untouched');
+});

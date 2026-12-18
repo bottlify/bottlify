@@ -262,7 +262,8 @@ const UNIFORM_ALIGNMENT = 256;
  */
 
 /**
- * @typedef {{ buffer: any, floats: Float32Array, holders: number, generation: number,
+ * @typedef {{ buffer: any, floats: Float32Array, bytes: Uint8Array, holders: number,
+ *     generation: number,
  *     room: import('../../../cache/scratch.js').Scratch, busy: boolean }} UniformPage
  */
 
@@ -373,13 +374,17 @@ export function createUniformPool(options){
     /** @param {number} size */
     const make = size=>{
         flush();
-        const free = pages.find(p=>!p.holders && !p.busy && p.floats.byteLength >= size);
-        if (free)
+        let free = null;
+        for (let k = 0; k < pages.length && free === null; k++)
+        {
+            const p = pages[k];
+            free = !p.holders && !p.busy && p.bytes.byteLength >= size ? p : null;
+        }
+        if (free !== null)
         {
             page = free;
             page.generation++;
-            staging = new Uint8Array(page.floats.buffer, page.floats.byteOffset,
-                page.floats.byteLength);
+            staging = page.bytes;
         }
         else
         {
@@ -402,7 +407,8 @@ export function createUniformPool(options){
                 label: `uniforms#${created++}`, size, usage: options.usage,
             });
             page = { buffer, room, holders: 0, busy: false, generation: 1,
-                floats: new Float32Array(staging.buffer, staging.byteOffset, size >>> 2) };
+                floats: new Float32Array(staging.buffer, staging.byteOffset, size >>> 2),
+                bytes: staging };
             pages.push(page);
         }
         capacity = staging.byteLength;
