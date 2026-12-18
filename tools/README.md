@@ -40,9 +40,11 @@ errors -- what the engine did not do:
   mscoree.dll!_CorExeMain: not implemented, answered with nothing
 1 imports nothing claimed:
   mscoree.dll  (1)
+
+frames: 4 mapped (1 paged out) in 2 runs of one delta, 1 distinct deltas; the largest 4 at 0xc1710000; frames/runs by kind: own 4/2, lent 0/0, shared 0/0, unknown 0/0, past 0/0, null 65531/3; backed since open: map 3, ZERO 1, fill 1, disk 0, lend 0; placement: alternate 0, single takes 0, spaces 1
 ```
 
-From `tools/cdp_test/reports/game-2026-11-14T03-28-29-645Z.txt (a run of steam-231160 without its .NET runtime; it printed "undefined" for the missing version, which the title line now leaves out)`. The first lines are how the run ended (exit 0xC0000005 here); "errors" and "imports nothing claimed" are what the engine lacked, the first thing to implement. The rest of a report is the address space, the last host calls and, with flags, profiles and frames.
+From `tools/cdp_test/reports/game-2026-11-14T03-28-29-645Z.txt (a run of steam-231160 without its .NET runtime; it printed "undefined" for the missing version, which the title line now leaves out). Separate frames line from Node 26.15.0, image-frames.fixture.js host with 64 MiB RAM, three pages mapped, one discarded and read, one of two source pages read`. The first lines are how the run ended (exit 0xC0000005 here); "errors" and "imports nothing claimed" are what the engine lacked, the first thing to implement. The rest of a report is the address space, the last host calls and, with flags, profiles and frames. The frames line shows frames/runs by kind. Changes of kind split local runs only. Null counts holes and past means physical offsets beyond RAM. Backing and placement count events since open, spaces counts the open spaces now.
 
 ### Where is a Chromium whose native frames have names - the Electron release with public breakpad symbols - and is it fetched?
 

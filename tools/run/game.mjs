@@ -66,7 +66,7 @@ import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
 import { dumpMemory, followWorkers, memoryLines } from '../lib/memory-dump.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
-import { describeBuffers, describeLinks, describeProcesses, describeRunCache }
+import { describeBuffers, describeFrames, describeLinks, describeProcesses, describeRunCache }
     from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -1023,11 +1023,7 @@ function describeCork(cork, say){
     }
     if (cork.frameRuns)
     {
-        // One run of frames with one delta is what a single base would address.
-        const { mapped, away, runs, deltas, largest } = cork.frameRuns;
-        say(`    frames: ${mapped} mapped (${away} paged out) in ${runs} runs of one delta,`
-            + ` ${deltas} distinct deltas; the largest ${largest.map((/** @type {any} */ one)=>
-                `${one.frames} at 0x${one.delta.toString(16)}`).join(', ')}`);
+        say(`    ${describeFrames(cork.frameRuns, cork.frameBacking)}`);
     }
     if (cork.heldGuestBytes !== undefined)
     {

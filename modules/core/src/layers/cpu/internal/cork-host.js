@@ -3482,7 +3482,8 @@ export function createCorkHost(config){
         /** @param {import('../engine.js').WasmInterpreterModule} seed */
         reuseInterpreter: seed=>wasmTier?.reuse?.(seed) === true,
         corkDiagnostics: ()=>({
-            ...runtime.diagnostics(),
+            ...runtime.diagnostics(frames?.kindOf),
+            frameBacking: frames?.figures(),
             translationMemory: translationMemory(),
             // Whether it runs in the run's one memory, its frames from the run's account.
             inRunMemory: spaced,
@@ -4752,7 +4753,8 @@ function twoBlockRuntime(image, low){
             image.releaseModules?.();
             low.releaseModules?.();
         },
-        diagnostics: ()=>({ ...image.diagnostics(), belowBlock: low.diagnostics() }),
+        /** @param {import('@bottlify/cellar').Frames['kindOf']} [kindOf] */
+        diagnostics: kindOf=>({ ...image.diagnostics(kindOf), belowBlock: low.diagnostics() }),
         // Into one record kept, as each runtime's own: asked at every slice.
         counters: ()=>{
             const first = /** @type {Record<string, any>} */ (image.counters());

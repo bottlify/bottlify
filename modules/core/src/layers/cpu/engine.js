@@ -865,7 +865,8 @@ export function engineContractProblem(engineModule, url){
  *     thread wrote into guest memory in place: the armed pages they reach are marked.
  * @property {(base: number, size: number) => void} noteStack  A thread's stack: a store
  *     through esp may go untested while no translated code lies on one.
- * @property {() => EngineDiagnostics} diagnostics  The whole snapshot, for a report: it
+ * @property {(kindOf?: import('@bottlify/cellar').Frames['kindOf']) => EngineDiagnostics}
+ *     diagnostics  The whole snapshot, for a report: it
  *     sorts and explains the exit targets, so it is not for a slice.
  * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations'
  *     | 'translatedShare' | 'retired' | 'translateMs' | 'exits'> & { timed: boolean }} counters

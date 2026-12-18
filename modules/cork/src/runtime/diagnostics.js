@@ -549,7 +549,8 @@ export function createDiagnostics(state){
             + counts.encodeMs + counts.storeMs + counts.instantiateMs + counts.publishMs;
         return sliceCounters;
     };
-    const diagnostics = ()=>{
+    /** @param {import('@bottlify/cellar').Frames['kindOf']} [kindOf] */
+    const diagnostics = kindOf=>{
         fold();
         const blocks = import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling
             ? blockCounts(view(), layout, rt.regions) : null;
@@ -715,7 +716,7 @@ export function createDiagnostics(state){
             // The first frame flat addressing did not find, and the instructions retired then.
             framesMappedAt: rt.mappedAt,
             // How the table lays the guest out: runs of frames with one delta (`frameRuns`).
-            frameRuns: frameRuns(memory, layout),
+            frameRuns: frameRuns(memory, layout, kindOf),
             // Whether stores through esp go untested (`looseStacks`), and how
             // often code on a stack switched that off (once at most).
             looseStacks: rt.loose,

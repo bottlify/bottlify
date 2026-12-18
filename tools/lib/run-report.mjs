@@ -163,3 +163,23 @@ export function describeLinks(result){
     }
     return lines.length ? lines : ['link calls: not measured'];
 }
+
+/**
+ * A run can cross kinds. Backing counts include pages since evicted.
+ * @param {any} runs @param {any} [backing]
+ */
+export function describeFrames(runs, backing){
+    const largest = runs.largest.map((/** @type {any} */ one)=>
+        `${one.frames} at 0x${one.delta.toString(16)}`).join(', ');
+    const kinds = runs.kinds ? Object.entries(runs.kinds)
+        .map(([name, counts])=>`${name} ${counts.join('/')}`).join(', ') : 'not measured';
+    const history = backing?.zeroFaults === undefined ? 'backing not measured'
+        : `backed since open: map ${(backing.mapped - backing.zeroFaults) >>> 0},`
+            + ` ZERO ${backing.zeroFaults}, fill ${backing.filled}, disk ${backing.pagesIn},`
+            + ` lend ${backing.lent}; placement: alternate ${backing.alternatePages},`
+            + ` single takes ${backing.fallbackPages}, spaces ${backing.pages.spaces}`;
+    return `frames: ${runs.mapped} mapped (${runs.away} paged out) in`
+        + ` ${runs.runs} runs of one delta,`
+        + ` ${runs.deltas} distinct deltas; the largest ${largest || 'none'};`
+        + ` frames/runs by kind: ${kinds}; ${history}`;
+}

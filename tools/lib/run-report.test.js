@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeBuffers, describeLinks, describeProcesses, describeRunCache }
+import { describeBuffers, describeFrames, describeLinks, describeProcesses, describeRunCache }
     from './run-report.mjs';
 
 const MIB = 1024 * 1024;
@@ -110,4 +110,16 @@ test('link calls count promises separately on each side and require a frame deno
     assert.match(lines[3], /from executor 2: 23 value calls, 9 with promises, 2.25 per/);
     assert.ok(describeLinks({ ...result, presents: 0 }).every(s=>s.includes('not measured per')));
     assert.deepEqual(describeLinks({}), ['link calls: not measured']);
+});
+
+test('frame lines separate the current runs from backing over time', ()=>{
+    const runs = { mapped: 3, away: 1, runs: 2, deltas: 2, largest: [{ delta: 65536, frames: 2 }],
+        kinds: { own: [2, 1], lent: [1, 1], null: [4, 2] } };
+    const line = describeFrames(runs, { mapped: 6, zeroFaults: 2, filled: 3, pagesIn: 4, lent: 1,
+        fallbackPages: 7, alternatePages: 5, pages: { spaces: 2 } });
+    assert.match(line, /3 mapped .*2 runs .*2 at 0x10000/);
+    assert.match(line, /own 2\/1, lent 1\/1, null 4\/2/);
+    assert.match(line, /map 4, ZERO 2, fill 3, disk 4, lend 1/);
+    assert.match(line, /alternate 5, single takes 7, spaces 2/);
+    assert.match(describeFrames(runs), /backing not measured/);
 });

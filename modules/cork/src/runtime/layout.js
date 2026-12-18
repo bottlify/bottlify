@@ -17,7 +17,7 @@
  */
 
 import { FNV_OFFSET, fnv1aString } from '../hash.js';
-import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, deltaOf, frameBits,
+import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, deltaOf, frameAt, frameBits,
     frameDelta as entryDelta, isUnmapped, markSeams } from '@bottlify/cellar';
 
 /** Bytes the state block takes in cork's own layout. */
@@ -801,20 +801,24 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
 }
 
 /**
- * How the frame table lays the guest out: its frames in memory (`mapped`) and paged out
- * (`away`), how many runs of consecutive frames with one delta the mapped ones make, how
- * many distinct deltas, and the deltas covering the most frames. One run is what a single
- * base would address.
+ * One delta addresses a run. The largest deltas count frames across runs.
+ * Each kind counts [frames, runs]. Only local runs split on a kind change.
+ * Null counts contiguous holes regardless of delta.
  *
  * @param {WebAssembly.Memory} memory
  * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
  *     entryBytes?: number }} layout
+ * @param {import('@bottlify/cellar').Frames['kindOf']} [kindOf]
  */
-export function frameRuns(memory, layout){
+export function frameRuns(memory, layout, kindOf){
     const table = frameTableOf(memory, layout);
     const nullFrame = nullFrameOf(layout);
     /** @type {Map<number, number>} */
     const byDelta = new Map();
+    const kinds = { own: [0, 0], lent: [0, 0], shared: [0, 0], unknown: [0, 0],
+        past: [0, 0], null: [0, 0] };
+    /** @type {number[] | undefined} */
+    let last;
     let mapped = 0;
     let away = 0;
     let runs = 0;
@@ -825,11 +829,22 @@ export function frameRuns(memory, layout){
         const none = isUnmapped(table, frame, nullFrame);
         if (none || (frameBits(table, frame) & FRAME_OUT) !== 0)
         {
+            if (none)
+            {
+                kinds.null[0]++;
+                kinds.null[1] += last === kinds.null ? 0 : 1;
+            }
+            last = none ? kinds.null : undefined;
             away += none ? 0 : 1;
             previous = undefined;
             continue;
         }
         const delta = entryDelta(table, frame);
+        const kind = frameAt(table, frame) >= layout.ramSize ? kinds.past
+            : kinds[kindOf?.(frame) ?? 'unknown'];
+        kind[0]++;
+        kind[1] += delta === previous && kind === last ? 0 : 1;
+        last = kind;
         mapped++;
         byDelta.set(delta, (byDelta.get(delta) ?? 0) + 1);
         runs += delta === previous ? 0 : 1;
@@ -837,7 +852,7 @@ export function frameRuns(memory, layout){
     }
     const largest = [...byDelta].sort((a, b)=>b[1] - a[1]).slice(0, 4)
         .map(([delta, frames])=>({ delta, frames }));
-    return { mapped, away, runs, deltas: byDelta.size, largest };
+    return { mapped, away, runs, deltas: byDelta.size, largest, kinds };
 }
 
 /**

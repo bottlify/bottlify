@@ -135,7 +135,14 @@ test('frameRuns counts the runs of frames with one delta, the frames away and th
     table[5] = delta(0, 0x300000);
     table[6] = delta(0, 0x300000);
     table[7] = delta(0, 0x400000);
+    const mixed = frameRuns(memory, { ...layout, ramSize: 4 << 20 },
+        frame=>frame < 2 ? 'own' : frame < 4 ? 'lent' : 'shared');
+    assert.equal(mixed.runs, 3);
+    assert.deepEqual(mixed.kinds, { own: [2, 1], lent: [2, 1], shared: [2, 1],
+        unknown: [0, 0], past: [1, 1], null: [table.length - 8, 1] });
     const runs = frameRuns(memory, layout);
     assert.deepEqual({ ...runs, largest: runs.largest.map(one=>one.frames) },
-        { mapped: 7, away: 1, runs: 3, deltas: 3, largest: [4, 2, 1] });
+        { mapped: 7, away: 1, runs: 3, deltas: 3, largest: [4, 2, 1],
+            kinds: { own: [0, 0], lent: [0, 0], shared: [0, 0], unknown: [0, 0],
+                past: [7, 3], null: [table.length - 8, 1] } });
 });
