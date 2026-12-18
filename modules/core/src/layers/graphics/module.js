@@ -312,6 +312,7 @@ const bufferTotals = backend=>{
 
 /** What a pool says when nothing here can measure it. */
 const NOT_MEASURED = 'not measured';
+const SCRATCH = Symbol('graphics scratch');
 
 /**
  * The bytes of records a device's command ring holds before it is played
@@ -1245,7 +1246,7 @@ export function createGraphicsModule(){
              * presenter reads it the way it reads a DirectDraw primary.
              */
             const screens = createScreen({
-                allocate: bytes=>win32.heap().allocate(bytes),
+                allocate: bytes=>win32.heap().allocate(bytes, { owner: SCRATCH }),
                 free: address=>config?.free?.(address),
                 bytesAt: (address, length)=>services.windowMemory(address, length),
                 size: ()=>services.screen,
@@ -1579,7 +1580,7 @@ export function createGraphicsModule(){
                 currentThread: ()=>bridge.callerThread(),
                 scratch: {
                     /** @param {number} bytes */
-                    allocate: bytes=>win32.heap().allocate(bytes),
+                    allocate: bytes=>win32.heap().allocate(bytes, { owner: SCRATCH }),
                     /** @param {number} address */
                     free: address=>win32.heap().free(address),
                 },

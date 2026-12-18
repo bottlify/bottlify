@@ -173,13 +173,13 @@ export function createMemoryModule(){
              * `unback`), once every thread reading a page of them in place is done: a
              * frame still lent goes to no one else.
              *
-             * @param {number} from @param {number} to
+             * @param {number} from @param {number} to @param {string} [caller]
              */
-            const unback = (from, to)=>{
+            const unback = (from, to, caller)=>{
                 if (to > from)
                 {
                     holds.writing(from, to - from, `a free of ${to - from} bytes`);
-                    machine.unback(from, to);
+                    machine.unback(from, to, caller);
                 }
             };
             state.accessors = createAccessors({
@@ -354,7 +354,7 @@ export function createMemoryModule(){
                         && !state.regions.occupied(end, Math.ceil(end / FRAME) * FRAME - end)
                         && /** @type {any} */ (cpu).mapFile(region.base, end, region.image) === true;
                     if (framed && !sourced
-                        && /** @type {any} */ (cpu).back(region.base, end) === false)
+                        && /** @type {any} */ (cpu).back(region.base, end, region.kind) === false)
                     {
                         throw Object.assign(new Error(`memory: the guest's memory cannot hold`
                             + ` ${region.name}`), { code: 'MACHINE_MEMORY' });
@@ -390,13 +390,13 @@ export function createMemoryModule(){
                         return;
                     }
                     holds.finishWrite();
-                    const { base, size } = state.regions.unregister(name);
+                    const { base, size, kind } = state.regions.unregister(name);
                     publish();
                     const low = Math.floor(base / FRAME) * FRAME;
                     const high = Math.ceil((base + size) / FRAME) * FRAME;
                     unback(state.regions.occupied(low, base - low) ? low + FRAME : low,
                         state.regions.occupied(base + size, high - base - size) ? high - FRAME
-                            : high);
+                            : high, kind);
                 },
                 /** @param {string} name @param {string} access */
                 protect: (name, access)=>{
@@ -443,10 +443,10 @@ export function createMemoryModule(){
                  * placing a block, a commit, a mapping -- asks for it first. False
                  * where the memory could not hold it.
                  *
-                 * @param {number} from @param {number} to
+                 * @param {number} from @param {number} to @param {string} [caller]
                  * @returns {boolean}
                  */
-                back: (from, to)=>live() && /** @type {any} */ (cpu).back(from, to) === true,
+                back: (from, to, caller)=>live() && machine.back(from, to, caller) === true,
                 /**
                  * Makes the pages of a region backed by a source touching [from, to) the
                  * program's own (the cpu layer's `own`): an image's page made writable,
@@ -465,12 +465,12 @@ export function createMemoryModule(){
                  * guest holds no longer (the cpu layer's `unback`): a block freed, a
                  * decommit. A page of them lent in place is read out first.
                  *
-                 * @param {number} from @param {number} to
+                 * @param {number} from @param {number} to @param {string} [caller]
                  */
-                unback: (from, to)=>{
+                unback: (from, to, caller)=>{
                     if (live())
                     {
-                        unback(from, to);
+                        unback(from, to, caller);
                     }
                 },
                 /**

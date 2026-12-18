@@ -3326,3 +3326,29 @@ test('memory reports saturate narrow sizes and keep full totals in wide fields',
         assert.equal(host.guest.u64(at + 24), 3n * BigInt(total));
     }
 });
+
+test('heap and reservation churn name the caller of each backing change', ()=>{
+    /** @type {Set<string | undefined>} */
+    const mapped = new Set();
+    /** @type {(string | undefined)[]} */
+    const freed = [];
+    /** @param {number} _from @param {number} _to @param {string} [kind] */
+    const back = (_from, _to, kind)=>{
+        mapped.add(kind);
+        return true;
+    };
+    /** @param {number} _from @param {number} _to @param {string} [kind] */
+    const unback = (_from, _to, kind)=>freed.push(kind);
+    const allocator = createHeapAllocator({ ...RESERVING_ARENA, back, unback });
+    const fns = createHeapFunctions({ ...fakeHost(RESERVING_ARENA), allocator, back, unback });
+    const heap = fns.GetProcessHeap.handler();
+    const block = fns.HeapAlloc.handler([heap, 0, GRANULARITY]);
+    assert.equal(fns.HeapFree.handler([heap, 0, block]), 1);
+    const at = fns.VirtualAlloc.handler([0, GRANULARITY * 2, MEM_RESERVE | MEM_COMMIT, 4]);
+    assert.ok(at);
+    assert.equal(fns.VirtualAlloc.handler([at, GRANULARITY, MEM_RESET, 4]), at);
+    assert.equal(fns.VirtualFree.handler([at, GRANULARITY, MEM_DECOMMIT]), 1);
+    assert.equal(fns.VirtualFree.handler([at, 0, MEM_RELEASE]), 1);
+    assert.deepEqual([...mapped], ['heap', 'virtual']);
+    assert.deepEqual(freed, ['heap', 'decommit', 'virtual']);
+});

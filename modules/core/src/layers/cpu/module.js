@@ -485,7 +485,7 @@ export function createCpuModule(){
              *          faultHandler: ((fault: any) => boolean) | null,
              *          heldPageHandler: ((address: number) => boolean) | null,
              *          guestClock: (() => number) | null,
-             *          stacks: [number, number][], backs: [boolean, number, number][],
+             *          stacks: [number, number][], backs: [boolean, number, number, string?][],
              *          lent: import('./engine.js').TranslatorPort[], remotes: any[],
              *          sinceFeed: number,
              *          openExecutor: ((index: number) => Promise<any>) | null,
@@ -1268,13 +1268,13 @@ export function createCpuModule(){
                     {
                         state.host.noteStack(base, size);
                     }
-                    for (const [given, from, to] of state.backs.splice(0))
+                    for (const [given, from, to, caller] of state.backs.splice(0))
                     {
                         if (!given)
                         {
-                            state.host.unback?.(from, to);
+                            state.host.unback?.(from, to, caller);
                         }
-                        else if (state.host.back?.(from, to) === false)
+                        else if (state.host.back?.(from, to, caller) === false)
                         {
                             throw Object.assign(new Error(`cpu: the guest's memory cannot hold`
                                 + ` 0x${from.toString(16)}-0x${to.toString(16)}, given before`
@@ -1558,29 +1558,29 @@ export function createCpuModule(){
                  * Makes the guest's memory hold [from, to), which the guest is given:
                  * grown to where it grows; false where it could not.
                  *
-                 * @param {number} from @param {number} to
+                 * @param {number} from @param {number} to @param {string} [caller]
                  * @returns {boolean}
                  */
-                back: (from, to)=>{
+                back: (from, to, caller)=>{
                     if (state.host)
                     {
-                        return state.host.back?.(from, to) ?? true;
+                        return state.host.back?.(from, to, caller) ?? true;
                     }
                     if (to > (settings.space ?? settings.memorySize))
                     {
                         return false;
                     }
-                    state.backs.push([true, from, to]);
+                    state.backs.push([true, from, to, caller]);
                     return true;
                 },
                 /**
                  * Gives back the frames of the RAM under the whole frames of [from, to),
                  * which nothing of the guest's holds any longer.
                  *
-                 * @param {number} from @param {number} to
+                 * @param {number} from @param {number} to @param {string} [caller]
                  */
-                unback: (from, to)=>(state.host ? state.host.unback?.(from, to)
-                    : state.backs.push([false, from, to])),
+                unback: (from, to, caller)=>(state.host ? state.host.unback?.(from, to, caller)
+                    : state.backs.push([false, from, to, caller])),
                 /**
                  * The program's word about its memory's whole frames of [from, to)
                  * (`CorkHost.hint`): false only where a reclaim found contents gone.

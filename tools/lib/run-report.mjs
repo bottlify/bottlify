@@ -178,8 +178,12 @@ export function describeFrames(runs, backing){
             + ` ZERO ${backing.zeroFaults}, fill ${backing.filled}, disk ${backing.pagesIn},`
             + ` lend ${backing.lent}; placement: alternate ${backing.alternatePages},`
             + ` single takes ${backing.fallbackPages}, spaces ${backing.pages.spaces}`;
+    const callers = backing?.callers
+        ? Object.entries(/** @type {Record<string, number[]>} */ (backing.callers))
+            .map(([name, counts])=>`${name} ${counts.join('/')}`).join(', ') || 'none'
+        : 'not measured';
     return `frames: ${runs.mapped} mapped (${runs.away} paged out) in`
         + ` ${runs.runs} runs of one delta,`
         + ` ${runs.deltas} distinct deltas; the largest ${largest || 'none'};`
-        + ` frames/runs by kind: ${kinds}; ${history}`;
+        + ` frames/runs by kind: ${kinds}; ${history}; host map/unmap by caller: ${callers}`;
 }

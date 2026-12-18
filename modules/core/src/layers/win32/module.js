@@ -2129,9 +2129,9 @@ export function createWin32Module(){
              * where the system's shared page is kept at the top of the RAM held
              * (`sharedPageAt`) and no block may reach.
              *
-             * @param {number} from @param {number} end
+             * @param {number} from @param {number} end @param {string} [caller]
              */
-            const arenaBack = (from, end)=>{
+            const arenaBack = (from, end, caller)=>{
                 // Past 0x7FFE0000 the RAM held is past 2 GiB, and the page with it
                 // at its own address, which the heap keeps out of its hands.
                 const want = memory.growing() && end <= 0x7ffe0000 ? end + SHARED_PAGE_GUARD
@@ -2146,7 +2146,7 @@ export function createWin32Module(){
                 {
                     return false;
                 }
-                if (!memory.back(from, want))
+                if (!memory.back(from, want, caller))
                 {
                     if (past > 0)
                     {
@@ -2157,8 +2157,9 @@ export function createWin32Module(){
                 arenaReached = Math.max(arenaReached, end);
                 return true;
             };
-            /** @param {number} from @param {number} to */
-            const arenaUnback = (from, to)=>memory.unback(from, to);
+            /** @param {number} from @param {number} to @param {string} [caller] */
+            const arenaUnback = (from, to, caller)=>memory.unback(from, to, caller);
+            const viewOwner = Symbol('file view');
             const guestHeap = createGuestHeap({
                 allocator: createHeapAllocator({ ...arena, alignment, back: arenaBack,
                     unback: arenaUnback,
@@ -4233,9 +4234,11 @@ export function createWin32Module(){
                             return ()=>kernel.cancelTimer(timer);
                         },
                         /** @param {number} bytes @param {{ alignment?: number }} [options] */
-                        allocate: (bytes, options)=>allocator.allocate(bytes, options),
+                        allocate: (bytes, options)=>allocator.allocate(bytes,
+                            { ...options, owner: viewOwner }),
                         /** @param {number} address @param {number} bytes */
-                        allocateAt: (address, bytes)=>allocator.allocateAt(address, bytes),
+                        allocateAt: (address, bytes)=>allocator.allocateAt(address, bytes,
+                            { owner: viewOwner }),
                         /**
                          * Zeroes a view's span, but for a block of arena never
                          * handed out, which reads zero already.

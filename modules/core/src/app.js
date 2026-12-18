@@ -1631,7 +1631,7 @@ async function buildApp(options){
             }
             const at = this.next;
             // Leave the cursor in place on failure so the caller can try the heap.
-            if (memory.back?.(at, at + size) === false)
+            if (memory.back?.(at, at + size, 'engine') === false)
             {
                 return null;
             }
@@ -1651,7 +1651,7 @@ async function buildApp(options){
             const wasPart = this.part;
             this.slice = to > from ? { next: from, end: to } : null;
             this.part = ++this.parts;
-            memory.back?.(from, to);
+            memory.back?.(from, to, 'engine');
             try
             {
                 return place();
@@ -2593,7 +2593,7 @@ async function buildApp(options){
             skipTo: to=>{
                 const from = engineCode.next;
                 engineCode.next = Math.max(from, to);
-                memory.back?.(from, engineCode.next);
+                memory.back?.(from, engineCode.next, 'engine');
             },
             within: (from, to, place)=>engineCode.within(from, to, place),
         },
@@ -2927,7 +2927,7 @@ async function buildApp(options){
         {
             throw new Error('process startup needs more room than it was given');
         }
-        if (memory.back?.(at, scratch) === false)
+        if (memory.back?.(at, scratch, 'startup') === false)
         {
             throw Object.assign(new Error('the guest\'s memory cannot hold what the process needs'
                 + ' to start'), { code: 'MACHINE_MEMORY' });
@@ -3189,7 +3189,7 @@ async function buildApp(options){
     const sharedOwn = ownsPlace(sharedAt);
     // Inside the heap's span the page is the heap's held block, which holds no frame of a
     // space until something is given there: the page is.
-    if (!sharedOwn && memory.back?.(sharedAt, sharedAt + KUSER.SIZE) === false)
+    if (!sharedOwn && memory.back?.(sharedAt, sharedAt + KUSER.SIZE, 'system') === false)
     {
         throw Object.assign(new Error('kernel32: the guest\'s memory cannot hold the shared page'),
             { code: 'MACHINE_MEMORY' });

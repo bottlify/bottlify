@@ -24,7 +24,7 @@ const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>
 
 /**
  * @param {string} name @param {Record<string, unknown>} cpu
- * @returns {Promise<{ code: number, guest: any }>}
+ * @returns {Promise<{ code: number, guest: any, callers: any }>}
  */
 async function run(name, cpu){
     const app = await createApp({ cpu,
@@ -35,7 +35,8 @@ async function run(name, cpu){
     {
         const code = await app.run({ timeoutMs: 60000 });
         const found = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
-        return { code, guest: found?.metrics?.guestMemory };
+        return { code, guest: found?.metrics?.guestMemory,
+            callers: found?.metrics?.cork?.frameBacking?.callers };
     }
     finally
     {
@@ -48,6 +49,8 @@ for (const name of ['hello', 'threads', 'crtdata'])
     test(`${name}.exe in a space larger than its RAM holds the frames it is given`, async()=>{
         const spaced = await run(name, {});
         assert.equal(spaced.code, 0);
+        assert.ok(spaced.callers.engine[0] > 0);
+        assert.ok(spaced.callers.startup[0] > 0);
         // The frames given, the process's tables and the run's cache (all pages of the
         // one memory), not the RAM's 512 MiB.
         assert.ok(spaced.guest.held >= spaced.guest.given && spaced.guest.held < 128 * MiB,

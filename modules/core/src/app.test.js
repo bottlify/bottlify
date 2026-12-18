@@ -2139,6 +2139,7 @@ test('a graphics resource starts on a 16-byte boundary where the heap\'s next bl
         // An eight-byte block between them moves the heap's own next one.
         heap.allocate(8);
         const address = allocateCleared(heap, fill, bytes);
+        assert.equal(heap.block(address)?.owner?.description, 'graphics');
         assert.equal(address % RESOURCE_ALIGNMENT, 0,
             `${bytes} bytes at 0x${address.toString(16)}`);
         assert.equal(heap.block(address)?.size, bytes, 'the block is the one handed out');

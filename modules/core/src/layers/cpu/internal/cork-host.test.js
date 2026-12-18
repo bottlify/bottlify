@@ -3066,3 +3066,19 @@ test('feeding an idle translator between slices needs no new promises', ()=>{
     }
     assert.equal(promises, 0);
 });
+
+test('frame callers count only new and released frames on this host', async()=>{
+    const run = await spaceRun();
+    const h = spaceHost({ run });
+    const base = 0x40000000;
+    const end = base + 0x30000;
+    assert.ok(h.back(base, end, 'heap'));
+    assert.ok(h.back(base, end + 1, 'virtual'));
+    h.unback(base + 1, end, 'heap');
+    h.unback(base, end, 'decommit');
+    const callers = h.corkDiagnostics().frameBacking.callers;
+    assert.deepEqual(callers.heap, [3, 2]);
+    assert.deepEqual(callers.virtual, [1, 0]);
+    assert.deepEqual(callers.decommit, [0, 1]);
+    run.close();
+});

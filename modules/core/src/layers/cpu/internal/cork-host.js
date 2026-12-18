@@ -1296,6 +1296,13 @@ export function createCorkHost(config){
         }
         runtime.framesWritten?.(first, end);
     };
+    // A request can cover frames already backed. Count only changes made here.
+    /** @type {Record<string, [number, number]>} */
+    const callers = Object.create(null);
+    /** @param {string} [caller] */
+    const counts = (caller = 'other')=>callers[caller] ??= [0, 0];
+    const callerTotals = ()=>Object.fromEntries(Object.entries(callers)
+        .map(([name, [maps, unmaps]])=>[name, [maps, unmaps]]));
     /**
      * Backs the space's frames of [from, to) with zeroed pages where they have none, a
      * range one run of the RAM where it can be, so a region read across its frames'
@@ -1303,9 +1310,9 @@ export function createCorkHost(config){
      * `later` is asked again through `roomFor`; false where the RAM or the commit limit
      * has no room.
      *
-     * @param {number} from @param {number} to
+     * @param {number} from @param {number} to @param {string} [caller]
      */
-    const backRange = (from, to)=>{
+    const backRange = (from, to, caller)=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         const first = frameOf(from);
         const end = Math.ceil(to / 0x10000);
@@ -1362,6 +1369,7 @@ export function createCorkHost(config){
                 openBacked(earlier[i], earlier[i + 1]);
             }
         }
+        counts(caller)[0] += wanted;
         openBacked(low, high);
         return true;
     };
@@ -1393,6 +1401,7 @@ export function createCorkHost(config){
             giveGuestRam((end - first) * 0x10000);
             return false;
         }
+        counts('source')[0] += end - first;
         sourced.set(first, { end, source });
         fitRam();
         openBacked(first, end);
@@ -1532,9 +1541,9 @@ export function createCorkHost(config){
      * page given back once no thread holds the delta it loaded (Cellar's quiet). A frame
      * pinned stays mapped, and that is said.
      *
-     * @param {number} from @param {number} to
+     * @param {number} from @param {number} to @param {string} [caller]
      */
-    const unbackRange = (from, to)=>{
+    const unbackRange = (from, to, caller)=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         const closed = /** @type {NonNullable<typeof keptClosed>} */ (keptClosed);
         for (const [low, high] of rangePins)
@@ -1568,6 +1577,7 @@ export function createCorkHost(config){
             }
         }
         unmapBacked(Math.ceil(from / 0x10000), Math.floor(to / 0x10000), frame=>{
+            counts(caller)[1]++;
             runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
             // The next owner sets its pages' access itself: none is kept closed.
             closed.and((frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
@@ -3483,7 +3493,8 @@ export function createCorkHost(config){
         reuseInterpreter: seed=>wasmTier?.reuse?.(seed) === true,
         corkDiagnostics: ()=>({
             ...runtime.diagnostics(frames?.kindOf),
-            frameBacking: frames?.figures(),
+            frameBacking: frames ? { ...frames.figures(), callers: callerTotals() }
+                : undefined,
             translationMemory: translationMemory(),
             // Whether it runs in the run's one memory, its frames from the run's account.
             inRunMemory: spaced,
@@ -4279,9 +4290,9 @@ export function createCorkHost(config){
          * Whether the guest's memory holds [from, to), which the guest is given: a space's
          * frames backed, or within a memory of its own.
          *
-         * @param {number} from @param {number} to
+         * @param {number} from @param {number} to @param {string} [caller]
          */
-        back: (from, to)=>(mapped ? backRange(from, to) : to <= held),
+        back: (from, to, caller)=>(mapped ? backRange(from, to, caller) : to <= held),
         /**
          * Backs [from, to), whole frames none backed yet, with `source` (`sourceRange`):
          * each frame filled by it when first touched. False where the memory is no space
@@ -4312,12 +4323,12 @@ export function createCorkHost(config){
          * nothing of the guest's holds any longer (`unbackRange`); nothing where
          * the memory is not a space backed by frames.
          *
-         * @param {number} from @param {number} to
+         * @param {number} from @param {number} to @param {string} [caller]
          */
-        unback: (from, to)=>{
+        unback: (from, to, caller)=>{
             if (mapped)
             {
-                unbackRange(from, to);
+                unbackRange(from, to, caller);
             }
         },
         /** The RAM the memory holds now. */

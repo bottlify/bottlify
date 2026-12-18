@@ -26,6 +26,7 @@ export const FIRST_PROCESS_ID = 0x1000;
  * frame what it would have written there. The heap's own boundary is eight.
  */
 export const RESOURCE_ALIGNMENT = 16;
+const GRAPHICS = Symbol('graphics');
 
 /**
  * Memory for a graphics resource, cleared and on `RESOURCE_ALIGNMENT`. A
@@ -38,7 +39,7 @@ export const RESOURCE_ALIGNMENT = 16;
  * nobody reads before it is written (`cleared` false): a render target drawn
  * by another device.
  *
- * @param {{ allocate: (bytes: number, options?: { alignment?: number }) => number,
+ * @param {{ allocate: (bytes: number, options?: { alignment?: number, owner?: symbol }) => number,
  *     block: (address: number) => { fresh?: boolean } | null | undefined }} heap
  * @param {(address: number, value: number, length: number) => void} fill
  * @param {number} bytes
@@ -46,7 +47,7 @@ export const RESOURCE_ALIGNMENT = 16;
  * @returns {number} the address, or 0
  */
 export function allocateCleared(heap, fill, bytes, cleared = true){
-    const address = heap.allocate(bytes, { alignment: RESOURCE_ALIGNMENT });
+    const address = heap.allocate(bytes, { alignment: RESOURCE_ALIGNMENT, owner: GRAPHICS });
     if (cleared && address !== 0 && heap.block(address)?.fresh !== true)
     {
         fill(address, 0, bytes);

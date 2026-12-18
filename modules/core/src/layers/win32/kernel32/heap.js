@@ -578,8 +578,8 @@ export function createAddressIndex(){
  * which is what makes a heap bug reproducible.
  *
  * @param {{ base: number, size: number, alignment?: number,
- *     back?: (from: number, to: number) => boolean,
- *     unback?: (from: number, to: number) => void, dirtyTo?: number,
+ *     back?: (from: number, to: number, caller?: string) => boolean,
+ *     unback?: (from: number, to: number, caller?: string) => void, dirtyTo?: number,
  *     clean?: (address: number, length: number) => boolean, split?: number }} arena
  *        Memory nothing has
  *        written yet, and where every block starts and how its size is rounded:
@@ -865,9 +865,14 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         return lowest;
     };
 
+    // Heap handles are per process. Keep the report independent of their number.
+    /** @param {any} owner */
+    const callerOf = owner=>typeof owner === 'symbol' ? owner.description
+        : typeof owner === 'number' ? 'heap' : 'arena';
+
     /** Return a whole block or the unused tail of a completed stream.
-     * @param {number} address @param {number} capacity */
-    const returnSpan = (address, capacity)=>{
+     * @param {number} address @param {number} capacity @param {any} owner */
+    const returnSpan = (address, capacity, owner)=>{
         let spanBase = address;
         let spanEnd = address + capacity;
         const before = byEnd.get(spanBase);
@@ -893,7 +898,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             const to = high > spanEnd ? high - FRAME : high;
             if (to > from)
             {
-                unback(from, to);
+                unback(from, to, callerOf(owner));
             }
         }
     };
@@ -942,7 +947,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             }
             const start = roundUp(span.base, alignment);
             const end = start + capacity;
-            if (!reserving && back !== undefined && !back(start, end))
+            if (!reserving && back !== undefined && !back(start, end, callerOf(owner)))
             {
                 return refuse('the memory could not hold it', bytes, start);
             }
@@ -1000,7 +1005,8 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
                     break;
                 }
             }
-            if (span === null || (!reserving && back !== undefined && !back(start, end)))
+            if (span === null
+                || (!reserving && back !== undefined && !back(start, end, callerOf(owner))))
             {
                 return false;
             }
@@ -1039,7 +1045,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             byAddress.remove(address);
             liveBlocks--;
             forget();
-            returnSpan(block.address, block.capacity);
+            returnSpan(block.address, block.capacity, block.owner);
             return true;
         },
 
@@ -1100,7 +1106,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
                 if (spare > 0)
                 {
                     block.capacity = kept;
-                    returnSpan(address + kept, spare);
+                    returnSpan(address + kept, spare, block.owner);
                 }
             }
             return true;
@@ -1278,10 +1284,10 @@ const viewPageProtection = (view, page)=>{
  *     run's limit on what it may be given; the arena's size where not given.
  * @property {number} [pageFile]  The page file's room: the commit limit is the RAM and it
  *     (the run's memory's `limit` past its `hot`); twice the RAM where not given.
- * @property {(from: number, to: number) => boolean} [back]  Makes the guest's memory hold
- *           [from, to) (`createHeapAllocator`'s); false where it cannot.
- * @property {(from: number, to: number) => void} [unback]  Gives back what holds the whole
- *           frames of [from, to), which the guest holds no longer (`createHeapAllocator`'s).
+ * @property {(from: number, to: number, caller?: string) => boolean} [back]
+ *     Backs [from, to) or returns false.
+ * @property {(from: number, to: number, caller?: string) => void} [unback]
+ *     Gives back whole frames the guest no longer holds.
  * @property {(kind: 'discard' | 'offer' | 'reclaim' | 'pageIn', from: number, to: number)
  *     => boolean} [hint]  The program's word about [from, to) said to the memory's frames
  *           (the memory layer's `hint`): false only where a reclaim found contents gone.
@@ -1981,7 +1987,7 @@ export function createHeapFunctions(host){
      *
      * @param {number} from @param {number} to
      */
-    const roomTo = (from, to)=>host.back?.(from, to) !== false;
+    const roomTo = (from, to)=>host.back?.(from, to, 'virtual') !== false;
 
     /**
      * Gives back the frames of a reservation at [base, end) about [from, to) that
@@ -1997,7 +2003,7 @@ export function createHeapFunctions(host){
         {
             if (!ranges.some(range=>range.from < frame + FRAME && range.to > frame))
             {
-                host.unback?.(frame, frame + FRAME);
+                host.unback?.(frame, frame + FRAME, 'decommit');
             }
         }
     };
