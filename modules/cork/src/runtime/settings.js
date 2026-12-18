@@ -340,6 +340,12 @@ export const SETTINGS = {
     // On time the engine thread was free to hear its answer.
     inFlightMs: { kind: 'test', value: 10_000,
         doc: 'How long a batch may be with a worker before it is given up.' },
+    // Two executors running one thread met its new code together and each made a module of
+    // it: in node, two executors with workers made 18 % less with marks held 1000 ms (none less
+    // with 300: a batch's round trip is longer), the run no slower.
+    formingMarkMs: { kind: 'test', value: 1000,
+        doc: 'How long another executor\'s mark that it forms a region holds: a miss at it'
+            + ' waits for that executor\'s record, interpreted (0: each forms what it misses).' },
     // A mixer patching a voice in as a sound starts writes its code a few times
     // a second for as long as the program runs, and a page left for good after
     // its eighth sound ran interpreted from then on. The interpreter runs MMX

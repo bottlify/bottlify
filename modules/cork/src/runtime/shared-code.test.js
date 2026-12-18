@@ -14,6 +14,7 @@ import { createMemory, mapFrame, markFrameClosed } from '@bottlify/cellar';
 import { createCorkRuntime } from './runtime.js';
 import { PageFlag, readableFrameOffset } from './pages.js';
 import { unpackRegion } from './cache.js';
+import { keyOf } from './entries.js';
 
 /** A shared memory with room for the record at its start. */
 const memory = ()=>new WebAssembly.Memory({ initial: Math.ceil(SHARED_CODE_BYTES / PAGE),
@@ -367,64 +368,76 @@ test('one executor of a process relinks at a time', ()=>{
     assert.equal(b.claimRelink(), true);
 });
 
+/**
+ * Two runtimes of a process on one memory and one store, the second reaching it as an
+ * executor's relay does (sharing no compiled module), run over the same 40 small regions
+ * until each has them relinked or `turns` are out.
+ *
+ * @param {32 | 64} bits @param {object[]} configs  each runtime's own settings
+ * @param {number} [turns]
+ */
+const relinkPair = async(bits, configs, turns = 50)=>{
+    const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16, bits });
+    const at = pagesFor(layout, tablesSize(layout)) * PAGE;
+    const initial = Math.ceil((at + SHARED_CODE_BYTES) / PAGE);
+    const ram = new WebAssembly.Memory({ initial, maximum: initial, shared: true });
+    const bytes = new Uint8Array(ram.buffer, layout.ramBase);
+    const view = new DataView(ram.buffer);
+    /** @type {Map<string, Uint8Array>} */
+    const records = new Map();
+    /** The keys each runtime read. @type {Set<string>[]} */
+    const read = [new Set(), new Set()];
+    /** @param {number} index */
+    const storeOf = index=>({ getNow: (/** @type {string} */ key)=>{
+        read[index].add(key);
+        return records.get(key) ?? null;
+    }, get: async(/** @type {string} */ key)=>{
+        read[index].add(key);
+        return records.get(key) ?? null;
+    }, put: async(/** @type {string} */ key, /** @type {Uint8Array} */ record)=>{
+        records.set(key, record.slice());
+    } });
+    const [a, b] = [storeOf(0), { alone: true, ...storeOf(1) }].map((one, index)=>
+        createCorkRuntime({
+            memory: ram, layout,
+            read: address=>bytes[readableFrameOffset(view, layout, address, 1) ?? -1] ?? 0,
+            config: { store: one, bundleId: 'test', relinkAfter: 1, relinkQuiet: 0,
+                sharedCode: { at, index, identity: run.identities.join() }, ...configs[index] },
+            imports: { trap: ()=>0, rdtsc: ()=>0 },
+        }));
+    const entries = Array.from({ length: 40 }, (_, i)=>0x100000 + i * 64);
+    for (const [i, entry] of entries.entries())
+    {
+        bytes.set([0x05, i, 0, 0, 0, 0x35, 7, 0, 0, 0, 0xf4], entry);
+    }
+    /** @param {ReturnType<typeof createCorkRuntime>} who */
+    const done = who=>(who.diagnostics().relinked ?? 0) >= entries.length;
+    for (let turn = 0; turn < turns && !(done(a) && done(b)); turn++)
+    {
+        for (const who of [a, b])
+        {
+            for (const entry of entries)
+            {
+                if (who.entryOf(entry) < 0)
+                {
+                    who.noteHot(entry);
+                    who.noteHot(entry);
+                }
+            }
+            await who.translatePending();
+        }
+        await new Promise(resolve=>setTimeout(resolve, 0));
+    }
+    return { a, b, records, read, entries, at, ram };
+};
+
 for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`the executors of a process relink each region once and hold the same modules,`
     + ` ${bits}-bit`, async()=>{
         // Each relinked its own copy of the same code: two modules of other bytes, which the
         // wasm engine compiles and keeps twice in the process.
-        const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16, bits });
-        const at = pagesFor(layout, tablesSize(layout)) * PAGE;
-        const initial = Math.ceil((at + SHARED_CODE_BYTES) / PAGE);
-        const ram = new WebAssembly.Memory({ initial, maximum: initial, shared: true });
-        const bytes = new Uint8Array(ram.buffer, layout.ramBase);
-        const view = new DataView(ram.buffer);
-        /** @type {Map<string, Uint8Array>} */
-        const records = new Map();
-        /** The keys each runtime read. @type {Set<string>[]} */
-        const read = [new Set(), new Set()];
-        /** @param {number} index */
-        const storeOf = index=>({ getNow: (/** @type {string} */ key)=>{
-            read[index].add(key);
-            return records.get(key) ?? null;
-        }, get: async(/** @type {string} */ key)=>{
-            read[index].add(key);
-            return records.get(key) ?? null;
-        }, put: async(/** @type {string} */ key, /** @type {Uint8Array} */ record)=>{
-            records.set(key, record.slice());
-        } });
-        // The second reaches the store as an executor's relay does, sharing no compiled module.
-        const [a, b] = [storeOf(0), { alone: true, ...storeOf(1) }].map((one, index)=>
-            createCorkRuntime({
-                memory: ram, layout,
-                read: address=>bytes[readableFrameOffset(view, layout, address, 1) ?? -1] ?? 0,
-                config: { store: one, bundleId: 'test', relinkAfter: 1, relinkQuiet: 0,
-                    sharedCode: { at, index, identity: run.identities.join() } },
-                imports: { trap: ()=>0, rdtsc: ()=>0 },
-            }));
-        const entries = Array.from({ length: 40 }, (_, i)=>0x100000 + i * 64);
-        for (const [i, entry] of entries.entries())
-        {
-            bytes.set([0x05, i, 0, 0, 0, 0x35, 7, 0, 0, 0, 0xf4], entry);
-        }
-        /** @param {ReturnType<typeof createCorkRuntime>} who */
-        const done = who=>(who.diagnostics().relinked ?? 0) >= entries.length;
-        for (let turn = 0; turn < 50 && !(done(a) && done(b)); turn++)
-        {
-            for (const who of [a, b])
-            {
-                for (const entry of entries)
-                {
-                    if (who.entryOf(entry) < 0)
-                    {
-                        who.noteHot(entry);
-                        who.noteHot(entry);
-                    }
-                }
-                await who.translatePending();
-            }
-            await new Promise(resolve=>setTimeout(resolve, 0));
-        }
+        const { a, b, records, read, entries } = await relinkPair(bits, [{}, {}]);
         // One relinks at a time; each takes what the other relinked, and relinks the rest.
         const [one, other] = [a.diagnostics(), b.diagnostics()];
         const made = (one.relinkBytes ?? 0) + (other.relinkBytes ?? 0);
@@ -442,5 +455,66 @@ for (const bits of /** @type {const} */ ([32, 64]))
             .map(record=>/** @type {string} */ (record?.moduleKey)));
         assert.ok(linked.size > 0);
         assert.ok([...linked].every(key=>read[0].has(key) || read[1].has(key)));
+    });
+
+    test(`an executor that never relinks takes the modules another relinked, ${bits}-bit`,
+        async()=>{
+            // Doom 3's engine thread never came to a relink of its own, and so never looked
+            // for the worker executor's: both held a copy of the same code.
+            const { a, b, entries } = await relinkPair(bits, [{}, { relinkAfter: 0 }]);
+            const [one, other] = [a.diagnostics(), b.diagnostics()];
+            assert.equal(other.relinks, 0);
+            assert.equal(other.relinked, entries.length);
+            assert.equal(other.adopted, entries.length);
+            assert.ok((other.adoptions ?? 0) >= 1);
+            assert.equal(other.heldBytes, one.relinkBytes, 'the same modules, held once more');
+            assert.equal(other.adoptedBytes, other.heldBytes, 'all of them another\'s');
+        });
+}
+
+test('an executor forming a region marks it for the others, for a while', ()=>{
+    const m = memory();
+    const [a, b] = [0, 1].map(index=>executor(m, index));
+    const key = 0x7fff_f000 * 16 + 3;
+    a.markForming(key);
+    assert.equal(a.formingElsewhere(key, 1000), false, 'its own');
+    assert.equal(b.formingElsewhere(key, 1000), true);
+    assert.equal(b.formingElsewhere(key + 16, 1000), false, 'another key');
+    assert.equal(b.formingElsewhere(key, 0), false, 'too old');
+    // A 64-bit address apart by 2^32 is another key.
+    assert.equal(b.formingElsewhere(key + 2 ** 36, 1000), false);
+});
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a region another executor forms is waited for, not made again, ${bits}-bit`, async()=>{
+        // Two executors meeting one thread's new code together each made a module of it.
+        const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16, bits });
+        const at = pagesFor(layout, tablesSize(layout)) * PAGE;
+        const initial = Math.ceil((at + SHARED_CODE_BYTES) / PAGE);
+        const ram = new WebAssembly.Memory({ initial, maximum: initial, shared: true });
+        const bytes = new Uint8Array(ram.buffer, layout.ramBase);
+        const view = new DataView(ram.buffer);
+        const entry = 0x100000;
+        bytes.set([0x05, 1, 0, 0, 0, 0xf4], entry);
+        /** @param {number} formingMarkMs */
+        const runtime = formingMarkMs=>createCorkRuntime({
+            memory: ram, layout,
+            read: address=>bytes[readableFrameOffset(view, layout, address, 1) ?? -1] ?? 0,
+            config: { store: { getNow: ()=>null, get: async()=>null, put: async()=>{} },
+                bundleId: 'test', formingMarkMs,
+                sharedCode: { at, index: 0, identity: run.identities.join() } },
+            imports: { trap: ()=>0, rdtsc: ()=>0 },
+        });
+        createSharedCode(ram, at, 1, run.identities.join()).markForming(keyOf(entry, 0));
+        for (const [ms, formed] of /** @type {const} */ ([[60_000, false], [0, true]]))
+        {
+            const one = runtime(ms);
+            one.noteHot(entry);
+            one.noteHot(entry);
+            await one.translatePending();
+            assert.equal(one.entryOf(entry) >= 0, formed);
+            assert.equal(one.diagnostics().formingElsewhere, formed ? 0 : 1);
+        }
     });
 }

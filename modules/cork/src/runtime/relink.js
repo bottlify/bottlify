@@ -130,14 +130,57 @@ export function createRelink(state){
     let adopting = null;
     /** Whether this runtime has the process's relink (`claimRelink`). */
     let claimed = false;
-    /** The process's relink given back once this runtime's is published whole. */
+    /** The relinks of the process in the store when this runtime last took them up. */
+    let storedSeen = 0;
+    /**
+     * The process's relink given back once this runtime's chunks are all published, and the
+     * others told once their records are in the store. Not once every batch is in: an
+     * executor that keeps translating has one out at nearly every look, and held it for good.
+     */
     const relinkEnded = ()=>{
-        if (claimed && relinkQueue === null && adopting === null && !rt.batchesOut()
-            && rt.toPublish.length === 0)
+        if (!claimed)
+        {
+            // A merge's records: no relink of the process to tell the others of.
+            rt.relinkPuts.length = 0;
+            return;
+        }
+        const out = rt.translators.some(one=>one.pending?.relink !== undefined)
+            || rt.toPublish.some(batch=>batch.waiting.some(one=>(one.relink?.store ?? null)
+                !== null));
+        if (relinkQueue === null && adopting === null && !out)
         {
             claimed = false;
-            codeShared?.releaseRelink();
+            const shared = /** @type {NonNullable<typeof codeShared>} */ (codeShared);
+            shared.releaseRelink();
+            Promise.all(rt.relinkPuts.splice(0)).then(()=>{
+                // Its own relink is nothing to take up.
+                const now = shared.relinkStored();
+                storedSeen = storedSeen === now - 1 ? now : storedSeen;
+            });
         }
+    };
+    /**
+     * Moves the running regions not relinked here to the modules another executor relinked
+     * of the same code (`relinkedElsewhere`), the rest left for a relink: false where nothing
+     * goes out. What waits for them (`adopting`) goes on once they are back.
+     * @param {RegionRecord[]} waiting @param {any} store
+     * @param {(left: RegionRecord[]) => void} [then]
+     */
+    const adopt = (waiting, store, then)=>{
+        if (store === null || codeShared === null)
+        {
+            return false;
+        }
+        adopting = rt.relinkedElsewhere(waiting, store).then(({ waiting: moved, left })=>{
+            if (moved.length > 0)
+            {
+                rt.publishLater(moved);
+            }
+            then?.(left);
+        }, ()=>then?.(waiting)).finally(()=>{
+            adopting = null;
+        });
+        return true;
     };
 
     /**
@@ -221,6 +264,19 @@ export function createRelink(state){
             {
                 return true;
             }
+            // Another executor's relink is in the store: what it covers here moves to it
+            // now, whether or not this one would relink - else each held its own copy.
+            const stored = codeShared?.relinksStored() ?? storedSeen;
+            if (stored !== storedSeen && store !== null)
+            {
+                storedSeen = stored;
+                const waiting = [...regions].filter(record=>!record.linked);
+                if (waiting.length > 0 && adopt(waiting, store))
+                {
+                    counts.adoptions++;
+                    return false;
+                }
+            }
             if (settings.relinkAfter <= 0 || rt.modulesSinceRelink < settings.relinkAfter)
             {
                 return false;
@@ -231,6 +287,7 @@ export function createRelink(state){
             // it and gets nothing back.
             if (rt.corkRetired - rt.modulePublishedAt < settings.relinkQuiet)
             {
+                counts.relinkNotQuiet++;
                 return false;
             }
             // shortcut: an executor whose thread went while relinking keeps the claim, and
@@ -239,6 +296,7 @@ export function createRelink(state){
             {
                 if (!codeShared.claimRelink())
                 {
+                    counts.relinkElsewhere++;
                     return false;
                 }
                 claimed = true;
@@ -258,28 +316,16 @@ export function createRelink(state){
                     Math.min(settings.relinkCold, settings.relinkRegions))];
             rt.modulesSinceRelink = 0;
             counts.relinks++;
-            if (store === null || codeShared === null)
+            // Two executors running the same code held two relinked copies of it, of
+            // different bytes: what another relinked is taken as it made it.
+            if (adopt(waiting, store, left=>{
+                const rest = new Set(left);
+                relinkQueue = queue(record=>rest.has(record));
+            }))
             {
-                relinkQueue = queue(()=>true);
-            }
-            else
-            {
-                // Two executors running the same code held two relinked copies of it, of
-                // different bytes: what another relinked is taken as it made it.
-                adopting = rt.relinkedElsewhere(waiting, store).then(({ waiting: moved, left })=>{
-                    if (moved.length > 0)
-                    {
-                        rt.publishLater(moved);
-                    }
-                    const rest = new Set(left);
-                    relinkQueue = queue(record=>rest.has(record));
-                }, ()=>{
-                    relinkQueue = queue(()=>true);
-                }).finally(()=>{
-                    adopting = null;
-                });
                 return false;
             }
+            relinkQueue = queue(()=>true);
         }
         const chunk = (relinkQueue.shift() ?? []).filter(record=>regions.has(record));
         if (relinkQueue.length === 0)

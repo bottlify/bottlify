@@ -239,6 +239,19 @@ reads, which do not test their page, are not made to test from then on.
     (`relinkedElsewhere`), and relinks only the rest. The module is taken as a store hit's is
     (`takesBatch`). V8 keeps one compiled module for the same bytes alive in another worker of
     the process: in Chrome 159 a second worker compiled them in 18-24 ms rather than 64-69.
+    An executor that does not come to a relink of its own (one that trails the other through
+    the same code takes the other's batches as new code, and is never quiet for `relinkQuiet`)
+    takes up another's all the same: a relink ended and its records in the store moves a count
+    in the shared record (`relinksStored`), and each executor that sees it move moves its regions
+    to the modules it covers. The claim is given back once the relink's own chunks are
+    published, not once every batch is in: an executor that keeps translating has one out at
+    nearly every look.
+  - **One executor forms a region.** Two executors running one thread meet its new code
+    together, and each formed and emitted a module of it. One that forms a region the store
+    holds no record of marks its key in the shared record (`markForming`); another that misses
+    the same key within `formingMarkMs` leaves it, interpreted, and takes the record once it is
+    put. A mark is a slot of a small table and a time: one overwritten, or never followed by a
+    record, only costs the region made twice, as before.
   - **Threads that belong on the process's executor.** Two kinds of thread run there only, where
     they may. One calls into the host more often than once in 30 000 instructions over its last
     million or so instructions, since from another executor every such call is a round trip. The

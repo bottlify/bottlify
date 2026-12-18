@@ -45,8 +45,13 @@ const STACK_WORDS = Tables.PAGE_FLAGS_SIZE / 32;
 /** Where the journal lies past the holders and the head, on a line of 64 bytes. */
 const JOURNAL_AT = Math.ceil((Tables.PAGE_FLAGS_SIZE * 4 + 16) / 64) * 64;
 const STACKS_AT = JOURNAL_AT + journalBytes(JOURNAL);
-/** Bytes the holders, the journal and the stack pages take, from where the host places them. */
-export const SHARED_CODE_BYTES = STACKS_AT + STACK_WORDS * 4;
+/** The marks of the regions executors are forming (`markForming`), four words each: the
+ * candidate's key, low and high, its executor and when, in milliseconds of the wall clock. */
+const FORMING_SLOTS = 2048;
+const FORMING_AT = STACKS_AT + STACK_WORDS * 4;
+/** Bytes the holders, the journal, the stack pages and the marks take, from where the host
+ * places them. */
+export const SHARED_CODE_BYTES = FORMING_AT + FORMING_SLOTS * 16;
 
 /**
  * What a runtime switches to for good and every executor of the process with it:
@@ -94,6 +99,9 @@ export function createSharedCode(memory, at, index, identity){
     const holders = new Uint32Array(memory.buffer, at, Tables.PAGE_FLAGS_SIZE);
     const head = new Int32Array(memory.buffer, at + Tables.PAGE_FLAGS_SIZE * 4, 4);
     const stacks = new Int32Array(memory.buffer, at + STACKS_AT, STACK_WORDS);
+    const marks = new Int32Array(memory.buffer, at + FORMING_AT, FORMING_SLOTS * 4);
+    /** A key's slot, its first word. @param {number} key */
+    const markAt = key=>(Math.imul((key | 0) ^ Math.floor(key / 2 ** 32), 0x9e3779b1) >>> 21) * 4;
     const journal = openJournal(journalOf(memory, at + JOURNAL_AT), { identity });
     const bit = 1 << index;
     // Entries written before this executor existed are not its to apply: it
@@ -145,6 +153,34 @@ export function createSharedCode(memory, at, index, identity){
         releaseRelink(){
             Atomics.compareExchange(head, 2, index + 1, 0);
         },
+        /** A relink's records are in the store, for the others to take: `relinksStored` now. */
+        relinkStored: ()=>Atomics.add(head, 3, 1) + 1,
+        /**
+         * This executor forms the region at a candidate's key (`keyOf`) and puts its record:
+         * another that misses the same key leaves it to this one (`formingElsewhere`). A
+         * slot taken by another key loses the mark; the region is then formed twice.
+         * @param {number} key
+         */
+        markForming(key){
+            const slot = markAt(key);
+            Atomics.store(marks, slot, key | 0);
+            Atomics.store(marks, slot + 1, Math.floor(key / 2 ** 32));
+            Atomics.store(marks, slot + 2, index + 1);
+            Atomics.store(marks, slot + 3, Date.now() % 2 ** 31);
+        },
+        /**
+         * Whether another executor marked the key within the last `ms` milliseconds.
+         * @param {number} key @param {number} ms
+         */
+        formingElsewhere(key, ms){
+            const slot = markAt(key);
+            const by = Atomics.load(marks, slot + 2);
+            return by !== 0 && by !== index + 1 && Atomics.load(marks, slot) === (key | 0)
+                && Atomics.load(marks, slot + 1) === Math.floor(key / 2 ** 32)
+                && (Date.now() - Atomics.load(marks, slot + 3) + 2 ** 31) % 2 ** 31 < ms;
+        },
+        /** Relinks whose records are in the store, of every executor: a count that moves. */
+        relinksStored: ()=>Atomics.load(head, 3),
         /**
          * This executor holds no more code on the page: whether any other still does.
          * @param {number} page

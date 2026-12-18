@@ -276,6 +276,9 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [inFlightMs]  How long a batch may be with the worker before it is given
  *     up, on time the engine thread was free to hear its answer -- past it by the clock and the
  *     event loop come round twice since. Default 10000; tests shorten it.
+ * @property {number} [formingMarkMs]  How long another executor's mark that it forms a region
+ *     holds: a miss at it is left to that executor's record meanwhile, the code interpreted
+ *     (`markForming`). Default 1000; 0, every executor forms what it misses.
  * @property {TranslationStore | null} [store]  Per-bundle cache. Null disables module reuse.
  * @property {string} [bundleId]         The cache's namespace.
  * @property {boolean} [translate]       Test-only: false keeps the translator off, so a run
@@ -573,6 +576,11 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [relinked]       Regions switched to a relinked module's function.
  * @property {number} [adopted]        Of `relinked`, those switched to a module another executor
  *     of the process relinked, its bytes taken as they are.
+ * @property {number} [adoptions]      Takings up of another executor's relink between relinks of
+ *     its own.
+ * @property {number} [relinkNotQuiet]  Looks at a relink due by its count that waited for a
+ *     stretch of no new code (`relinkQuiet`).
+ * @property {number} [relinkElsewhere]  Those that waited for another executor's relink.
  * @property {number} [relinkBytes]    Of `moduleBytes`, the wasm bytes relinks and merges built.
  * @property {number} [merges]         Two modules gathered into one because one kept
  *     transferring into the other (`mergeAfter`).
@@ -603,6 +611,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [forgotten]      Regions taken from the store and never entered.
  * @property {number} cacheMisses
  * @property {number} [missNoRecord]   Misses the store had nothing for at the region's entry.
+ * @property {number} [formingElsewhere]  Candidates with no record left to another executor
+ *     forming them (`formingMarkMs`).
  * @property {number} [missChanged]    Misses where it had another region: other bytes, or one
  *     compiled for what this run does not give the entry (its precision, its stack's shape).
  * @property {number} [missBytes]      Of those, formed as its record says over other bytes.
@@ -748,6 +758,9 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [batchModulesHeld]  Stored batches' instances still reachable (held weakly).
  * @property {number} [heldBytes]  Wasm bytes of the modules some running region is in now
  *     (what translated code holds; `moduleBytes` is all made in the run).
+ * @property {number} [adoptedBytes]  Of `heldBytes`, the modules read from the store (another
+ *     executor's, an earlier run's, or its own let go): a sum over executors counts them again
+ *     where another holds them too; the rest each made and holds itself.
  * @property {number} [heldModules]  How many such modules.
  * @property {number} [evictions]  Modules let go: past `cacheBytes`, or not entered for `coldMs`.
  * @property {number} [coldMs]  The age a module not entered is let go at (0: never).

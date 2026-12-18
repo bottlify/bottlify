@@ -212,7 +212,8 @@ export function createDiagnostics(state){
         // A changed record by why (`accepted`): formed as it says with other
         // bytes, formed again by it with other bytes, or other modes (x87
         // precision, floats, the stack shape's tests).
-        cacheHits: 0, cacheMisses: 0, missNoRecord: 0, missNoModule: 0, foreignBatchesLeft: 0,
+        cacheHits: 0, cacheMisses: 0, missNoRecord: 0, formingElsewhere: 0, missNoModule: 0,
+        foreignBatchesLeft: 0,
         missChanged: 0,
         missBytes: 0, missFormedOther: 0, missModes: 0, missPrecision: 0, missFloats: 0,
         hitsFormedAgain: 0, formedAsRecorded: 0,
@@ -242,8 +243,8 @@ export function createDiagnostics(state){
         // The milliseconds of translating, by the part of a batch they are:
         // `translateMs` is their sum, so a frame's own figure and the split
         // always agree.
-        relinks: 0, relinked: 0, adopted: 0, relinkBytes: 0, merges: 0, merged: 0, reforms: 0,
-        copied: 0,
+        relinks: 0, relinked: 0, adopted: 0, adoptions: 0, relinkNotQuiet: 0, relinkElsewhere: 0,
+        relinkBytes: 0, merges: 0, merged: 0, reforms: 0, copied: 0,
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
@@ -581,6 +582,12 @@ export function createDiagnostics(state){
             // Of `relinked`, the regions moved to a module another runtime relinked
             // (`relinkedElsewhere`).
             adopted: counts.adopted,
+            // Takings up of another's relink between relinks of its own, and the looks at a
+            // relink due by its count that waited: for a stretch of no new code
+            // (`relinkQuiet`), or for another executor's relink (`claimRelink`).
+            adoptions: counts.adoptions,
+            relinkNotQuiet: counts.relinkNotQuiet,
+            relinkElsewhere: counts.relinkElsewhere,
             // Of `moduleBytes`, the modules relinks and merges built again.
             relinkBytes: counts.relinkBytes,
             merges: counts.merges,
@@ -601,6 +608,10 @@ export function createDiagnostics(state){
             // not entered for `coldMs`; their regions are brought back from the
             // store when asked for again.
             heldBytes: rt.heldBytes,
+            // Of `heldBytes`, the modules read from the store (another executor's, an earlier
+            // run's, or its own let go): a sum over executors counts them again where another
+            // holds them too; the rest it made and holds itself.
+            adoptedBytes: rt.takenBytes,
             heldModules: rt.heldModules.size,
             ...heldWeight(rt.heldModules.values()),
             cacheBytes: settings.cacheBytes,
@@ -656,6 +667,8 @@ export function createDiagnostics(state){
             cacheHits: counts.cacheHits,
             cacheMisses: counts.cacheMisses,
             missNoRecord: counts.missNoRecord,
+            // Candidates with no record left to another executor forming them (`markForming`).
+            formingElsewhere: counts.formingElsewhere,
             missChanged: counts.missChanged,
             missBytes: counts.missBytes,
             missFormedOther: counts.missFormedOther,

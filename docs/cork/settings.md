@@ -100,6 +100,7 @@ default is the product's.
 | `maxBatchRegions` | 256 | The most regions a deep queue's batch takes. |
 | `holdMs` | 4 | The engine thread's time the translator's work may take at a stretch where a worker is wanted (0: a batch formed and published whole in one call). |
 | `inFlightMs` | 10000 | How long a batch may be with a worker before it is given up. |
+| `formingMarkMs` | 1000 | How long another executor's mark that it forms a region holds: a miss at it waits for that executor's record, interpreted (0: each forms what it misses). |
 | `volatileAfter` | 8 | Writes dropping a page's code within `volatileWindowMs` of each other before the page is left to the interpreter. |
 | `volatileWindowMs` | 100 | The window those writes are counted in. |
 | `volatileHoldMs` | 2000 | How long a page is left to the interpreter, twice as long each time it is left again. |

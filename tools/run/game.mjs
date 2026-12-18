@@ -980,11 +980,17 @@ function describeCork(cork, say){
             + ` relinks and ${cork.merges ?? 0} merges (${((cork.relinkBytes ?? 0) / 1048576)
                 .toFixed(1)} MB made)` : '')
         + (cork.adopted ? `, ${cork.adopted} regions moved to modules another executor relinked`
-            : ''));
+            + ` (${cork.adoptions ?? 0} times between its own relinks)` : '')
+        // Why a relink due by its count was not begun: each look that waited.
+        + (cork.relinkNotQuiet || cork.relinkElsewhere ? `; a relink due waited`
+            + ` ${cork.relinkNotQuiet ?? 0} looks for no new code, ${cork.relinkElsewhere ?? 0}`
+            + ' for another executor\'s' : ''));
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).
     const mib = (/** @type {number} */ n)=>(n / 1048576).toFixed(1);
     say(`    held: ${cork.heldModules ?? 0} modules, ${mib(cork.heldBytes ?? 0)} MB of`
-        + ` ${mib(cork.moduleBytes ?? 0)} MB made; not entered for coldMs: ${cork.coldMs > 0
+        + ` ${mib(cork.moduleBytes ?? 0)} MB made (${cork.adoptedBytes === undefined
+            ? 'taken: not measured' : `${mib(cork.adoptedBytes)} MB of it taken from the store`})`
+        + `; not entered for coldMs: ${cork.coldMs > 0
             ? `${cork.evictedCold} let go (${mib(cork.evictedColdBytes ?? 0)} MB)`
             : 'none let go (no coldMs)'}`
         + `; brought back ${cork.broughtBack ?? 0}; kept for other runtimes`
@@ -1058,7 +1064,7 @@ function describeCork(cork, say){
         + ` no module ${cork.missNoModule ?? 0}; ${cork.formedAsRecorded ?? 0} hits formed`
         + ` once as their records say, ${cork.hitsFormedAgain ?? 0} formed again so,`
         + ` ${cork.toStoredRegion ?? 0} blocks taken as the stored region`
-        + ' holding them)'
+        + ` holding them; ${cork.formingElsewhere ?? 0} left to another executor forming them)`
         + `  store batches: ${cork.lookedUpNow ?? 0} at once / ${cork.lookedUpLater ?? 0}`
         + ' a turn later');
     if (cork.store)
@@ -1322,6 +1328,22 @@ function describe(result, context, calls, symbols){
             {
                 say('      answers by wait: not measured');
             }
+        }
+        // Every executor holds the modules it took from the store too: the sum of what each
+        // made and holds counts a module once, what they took may be held by several.
+        const corks = [result.cork, ...(executors.remotes ?? []).map((/** @type {any} */ one)=>
+            one.cork)].filter(Boolean);
+        if (corks.every(cork=>cork.adoptedBytes !== undefined))
+        {
+            const sum = (/** @type {(cork: any) => number} */ of)=>(corks.reduce((total, cork)=>
+                total + of(cork), 0) / 1048576).toFixed(1);
+            say(`    held by the process: ${sum(cork=>cork.heldBytes - cork.adoptedBytes)} MB made`
+                + ` by the executor holding it, and ${sum(cork=>cork.adoptedBytes)} MB taken from`
+                + ' the store, some held by more than one');
+        }
+        else
+        {
+            say('    held by the process: not measured');
         }
     }
     say(`  adapter: ${JSON.stringify(result.adapter)}`);

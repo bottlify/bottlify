@@ -76,6 +76,11 @@ export function createModules(state){
     /** @type {Map<WebAssembly.Instance, Held>} */
     const heldModules = new Map();
     let heldBytes = 0;
+    /** Of `heldBytes`, the modules read from the store or another runtime (`noteTaken`): what
+     * a sum over executors counts again where another holds them too. */
+    let takenBytes = 0;
+    /** Instances of modules this runtime did not make. @type {WeakSet<WebAssembly.Instance>} */
+    const taken = new WeakSet();
     /** Each instance's wasm bytes, and the store key its batch is kept under.
      * @type {WeakMap<WebAssembly.Instance, number>} */
     const instanceBytes = new WeakMap();
@@ -220,9 +225,11 @@ export function createModules(state){
                     .filter(name=>/^r\d+$/.test(name)).length;
                 held = { instance, bytes, functions, records: new Set(), ran: rt.corkRetired,
                     ranAt: workMs(), keepUntil: 0, charged, sharedKey,
+                    taken: taken.has(instance),
                     entered: /** @type {WebAssembly.Global} */ (instance.exports.entered) };
                 heldModules.set(instance, held);
                 heldBytes += bytes;
+                takenBytes += held.taken ? bytes : 0;
             }
             held.records.add(record);
             record.held = held;
@@ -280,6 +287,7 @@ export function createModules(state){
         {
             heldModules.delete(held.instance);
             heldBytes -= held.bytes;
+            takenBytes -= held.taken ? held.bytes : 0;
             unpin(held);
             if (held.charged > 0)
             {
@@ -538,6 +546,10 @@ export function createModules(state){
         recordAt,
         heldModules,
         get heldBytes(){ return heldBytes; },
+        get takenBytes(){ return takenBytes; },
+        /** An instance of a module read from the store or another runtime.
+         * @param {WebAssembly.Instance} instance */
+        noteTaken: instance=>taken.add(instance),
         compiledBytes,
         sharedModules,
         get nextTable(){ return nextTable; },

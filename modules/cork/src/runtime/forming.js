@@ -36,7 +36,7 @@ const HOLD_SHARE = 0.5;
  */
 export function createForming(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { clock, entries, leaveOut, profiling, read, settings
+    const { clock, codeShared, entries, leaveOut, profiling, read, settings
     } = /** @type {import('./state.js').Base} */ (state);
     const { HOT_BUCKET, barrenAdd, batchesOut, buckets, checkedAt, closedIn, compileOn, copiesStep,
         copiesWanted, counts, coverKeys, coveredIn, coveredOut, dropKey, finishBatch, formAt,
@@ -431,6 +431,19 @@ export function createForming(state){
             }
             // One the store holds is formed as its record says (`recordBefore`).
             const record = recordBefore(step, store, eip, entryTop);
+            if (record === null && store !== null && codeShared !== null
+                && settings.formingMarkMs > 0)
+            {
+                // Another executor forms it now: its record is waited for, the code
+                // interpreted meanwhile, rather than a second module of it made here.
+                if (codeShared.formingElsewhere(key, settings.formingMarkMs))
+                {
+                    counts.formingElsewhere++;
+                    inFlight.delete(key);
+                    continue;
+                }
+                codeShared.markForming(key);
+            }
             const region = regionOfRecord(record, eip) ?? (record === null
                 ? formNew(eip, entryTop, shared) : formAt(eip, record.shape, shared));
             const { seen } = rt;

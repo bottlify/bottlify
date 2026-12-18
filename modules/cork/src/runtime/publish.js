@@ -42,8 +42,8 @@ export function createPublish(state){
     const { EVICT_HOLD, GRANULES, WATCH_REGIONS, barrenAdd, batchInstances, byPage, checkedAt,
         closedIn, closedPages, compiledBytes, countExtents, counts, cover, coverKeys, crtFormed,
         dropped, emitCache, emitOptions, evictedKeys, freeTable, freeTranslator, heldStarts,
-        inFlight, instantiate, joinHeld, joinModule, keepBatch, leaveModule, noteWay, ownKeys,
-        placedOf,
+        inFlight, instantiate, joinHeld, noteTaken, joinModule, keepBatch, leaveModule, noteWay,
+        ownKeys, placedOf,
         precisionFlags, precisionJob, precisionOf, recordAt, recordOf, refused, refusedWhy,
         regions, relaxedFlagReads, roundedKeys, shapeOf, share, sourcesChanged, stackCodeSeen,
         stackPages, stamp, storeKey, storedOf, storeModule, storeVersionFor, throughStack, trace,
@@ -80,6 +80,9 @@ export function createPublish(state){
     };
     /** Batch modules instantiated since the last relink began. */
     let modulesSinceRelink = 0;
+    /** The records of this relink's regions on their way to the store, for the other
+     * executors to take once there (`relinksStored`). @type {Promise<void>[]} */
+    const relinkPuts = [];
     // What the translated code had retired when the last of them was published: a
     // relink waits until none has come for a while (`relinkQuiet`).
     let modulePublishedAt = 0;
@@ -664,9 +667,13 @@ export function createPublish(state){
         {
             const one = { ...storedOf(record), ...(record.summaryText === undefined ? {}
                 : { summary: JSON.parse(record.summaryText) }) };
-            store.put(storeKey(one), packRegion({ ...region,
+            const put = store.put(storeKey(one), packRegion({ ...region,
                 module: new Uint8Array(0), moduleKey: key, linked: true, shape: shapeOf(one) },
             cacheVersion), key === undefined ? undefined : { needs: key }).catch(()=>{});
+            if (codeShared !== null)
+            {
+                relinkPuts.push(put);
+            }
         }
     };
     /**
@@ -810,6 +817,10 @@ export function createPublish(state){
             const module = batch.compiled.get(source) ?? null;
             made = module === null ? null : instantiate(module);
             batch.instances.set(source, made);
+            if (made !== null)
+            {
+                noteTaken(made);
+            }
             if (made !== null && typeof source === 'string')
             {
                 moduleLive(made, source, true);
@@ -918,6 +929,10 @@ export function createPublish(state){
             {
                 instance = instantiate(key === undefined ? one.cached.module : one.moduleBytes,
                     undefined, key) ?? undefined;
+                if (instance !== undefined)
+                {
+                    noteTaken(instance);
+                }
                 if (instance !== undefined && key !== undefined)
                 {
                     moduleLive(instance, key, true);
@@ -1005,6 +1020,7 @@ export function createPublish(state){
         publishBatch,
         applyRelink,
         publishLater,
+        relinkPuts,
         compileOn,
         publishOn,
         finishBatch,
