@@ -60,7 +60,7 @@ import {
     FEEDBACK_CALLS_NOT_COMPILED, installTransformFeedbackCalls,
 } from './context-transform-feedback.js';
 import { DSA_CALLS_NOT_COMPILED, installDirectStateCalls } from './context-dsa.js';
-import { createFramebuffer, fillBox, fillDepth, toByte, wholeOf } from './raster.js';
+import { createFramebuffer, fillBox, fillDepth, toByte } from './raster.js';
 import { CLIENT_BITS, SERVER_BITS, queriesSavedBy } from './attributes.js';
 import { compare } from './pipeline.js';
 import { TEXTURE_CALLS_NOT_COMPILED, installTextureCalls } from './context-textures.js';
@@ -444,6 +444,16 @@ export function createGlContext(options = {}){
         record(query).values = values;
     };
 
+    /**
+     * A list for `setValue` and `setFour` to write numbers into, of any values rather than
+     * of doubles: one site makes every such list, and once it made one of doubles (a float
+     * state) it makes them all so, and an integer read from one is a new heap number at
+     * every read, which turns a field it is stored in (a buffer binding) into one too.
+     *
+     * @param {number} length @returns {number[]}
+     */
+    const ownList = length=>/** @type {any[]} */ (new Array(length).fill(null));
+
     /** The one-value lists `setValue` made, which it alone writes again in place. */
     const ownValues = new WeakSet();
 
@@ -461,9 +471,37 @@ export function createGlContext(options = {}){
             entry.values[0] = value;
             return;
         }
-        const values = [value];
+        const values = ownList(1);
+        values[0] = value;
         ownValues.add(values);
         entry.values = values;
+    };
+
+    /**
+     * `setState` of a four-value query (a box, a colour mask), written in place as
+     * `setValue` writes its one value.
+     *
+     * @param {number} query @param {number} a @param {number} b @param {number} c
+     * @param {number} d
+     */
+    const setFour = (query, a, b, c, d)=>{
+        const entry = record(query);
+        const values = entry.values;
+        if (!ownValues.has(values) || values.length !== 4)
+        {
+            const made = ownList(4);
+            made[0] = a;
+            made[1] = b;
+            made[2] = c;
+            made[3] = d;
+            ownValues.add(made);
+            entry.values = made;
+            return;
+        }
+        values[0] = a;
+        values[1] = b;
+        values[2] = c;
+        values[3] = d;
     };
 
     /** @param {string} detail */
@@ -1241,8 +1279,8 @@ export function createGlContext(options = {}){
         glColorMask(red, green, blue, alpha){
             if (enter('glColorMask', red, green, blue, alpha))
             {
-                setState(GL.COLOR_WRITEMASK,
-                    [red ? 1 : 0, green ? 1 : 0, blue ? 1 : 0, alpha ? 1 : 0]);
+                setFour(GL.COLOR_WRITEMASK, red ? 1 : 0, green ? 1 : 0, blue ? 1 : 0,
+                    alpha ? 1 : 0);
                 kernel.side.allBuffers?.(GL.COLOR_WRITEMASK, record(GL.COLOR_WRITEMASK).values);
             }
         },
@@ -1299,9 +1337,9 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            setStencilFace(GL.STENCIL_FUNC, GL.STENCIL_BACK_FUNC, [func]);
-            setStencilFace(GL.STENCIL_REF, GL.STENCIL_BACK_REF, [ref | 0]);
-            setStencilFace(GL.STENCIL_VALUE_MASK, GL.STENCIL_BACK_VALUE_MASK, [mask >>> 0]);
+            setStencilFace(GL.STENCIL_FUNC, GL.STENCIL_BACK_FUNC, func);
+            setStencilFace(GL.STENCIL_REF, GL.STENCIL_BACK_REF, ref | 0);
+            setStencilFace(GL.STENCIL_VALUE_MASK, GL.STENCIL_BACK_VALUE_MASK, mask >>> 0);
         },
 
         /** @param {number} fail @param {number} zfail @param {number} zpass */
@@ -1315,16 +1353,16 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            setStencilFace(GL.STENCIL_FAIL, GL.STENCIL_BACK_FAIL, [fail]);
-            setStencilFace(GL.STENCIL_PASS_DEPTH_FAIL, GL.STENCIL_BACK_PASS_DEPTH_FAIL, [zfail]);
-            setStencilFace(GL.STENCIL_PASS_DEPTH_PASS, GL.STENCIL_BACK_PASS_DEPTH_PASS, [zpass]);
+            setStencilFace(GL.STENCIL_FAIL, GL.STENCIL_BACK_FAIL, fail);
+            setStencilFace(GL.STENCIL_PASS_DEPTH_FAIL, GL.STENCIL_BACK_PASS_DEPTH_FAIL, zfail);
+            setStencilFace(GL.STENCIL_PASS_DEPTH_PASS, GL.STENCIL_BACK_PASS_DEPTH_PASS, zpass);
         },
 
         /** @param {number} mask */
         glStencilMask(mask){
             if (enter('glStencilMask', mask))
             {
-                setStencilFace(GL.STENCIL_WRITEMASK, GL.STENCIL_BACK_WRITEMASK, [mask >>> 0]);
+                setStencilFace(GL.STENCIL_WRITEMASK, GL.STENCIL_BACK_WRITEMASK, mask >>> 0);
             }
         },
 
@@ -2170,7 +2208,7 @@ export function createGlContext(options = {}){
             diverge('the stencil test was enabled and there is no stencil buffer: every'
                 + ' fragment passes it, and a program that masks with stencil draws unmasked');
         }
-        entry.values = [value];
+        setValue(cap, value);
         kernel.side.allBuffers?.(cap, entry.values);
     }
 
@@ -2217,20 +2255,20 @@ export function createGlContext(options = {}){
      *
      * @param {number} frontQuery
      * @param {number} backQuery
-     * @param {number[]} values
+     * @param {number} value
      */
-    function setStencilFace(frontQuery, backQuery, values){
+    function setStencilFace(frontQuery, backQuery, value){
         if (record(GL.ACTIVE_STENCIL_FACE_EXT).values[0] === GL.BACK)
         {
-            extStencilBack.set(backQuery, [...values]);
+            /** @type {number[]} */ (extStencilBack.get(backQuery))[0] = value;
             return;
         }
         // OpenGL 2.0: the one-face calls set both of its faces. The
         // extension's back face is not one of them: a program that set it
         // through the selector and then the front, with two-sided testing
         // still off, keeps the back it set.
-        setState(frontQuery, values);
-        setState(backQuery, [...values]);
+        setValue(frontQuery, value);
+        setValue(backQuery, value);
     }
 
     /** @param {string} name @param {number} query @param {number} value */
@@ -2266,7 +2304,7 @@ export function createGlContext(options = {}){
             setError(GL.INVALID_VALUE);
             return false;
         }
-        setState(query, [x, y, width, height]);
+        setFour(query, x, y, width, height);
         return true;
     }
 
@@ -2351,35 +2389,30 @@ export function createGlContext(options = {}){
     /**
      * @param {number} [test]  the scissor test, the unindexed one's unless given
      * @param {readonly number[]} [box]  the box, likewise
+     * @param {import('./raster.js').Box} [into]  filled and answered: a scene's own box
      * @returns {import('./raster.js').Box} what the scissor test leaves
      */
-    function scissorBox(test = record(GL.SCISSOR_TEST).values[0], box = scissorRecord()){
+    function scissorBox(test = record(GL.SCISSOR_TEST).values[0], box = scissorRecord(),
+        into = { x0: 0, y0: 0, x1: 0, y1: 0 })
+    {
         const target = kernel.side.drawTarget?.();
-        if (target)
-        {
-            // A framebuffer object's rows run up from its first, as GL's
-            // window coordinates do: the box is taken as it stands.
-            if (test === 0)
-            {
-                return { x0: 0, y0: 0, x1: target.width, y1: target.height };
-            }
-            const [x, y, width, height] = box;
-            return { x0: x, y0: y, x1: x + width, y1: y + height };
-        }
         if (test === 0)
         {
-            return wholeOf(framebuffer);
+            into.x0 = 0;
+            into.y0 = 0;
+            into.x1 = target ? target.width : framebuffer.width;
+            into.y1 = target ? target.height : framebuffer.height;
+            return into;
         }
-        // GL measures the box from the bottom-left corner of the drawable and
-        // the framebuffer's row zero is its top one, so the two y bounds swap
-        // as well as move.
-        const [x, y, width, height] = box;
-        return {
-            x0: x,
-            y0: framebuffer.height - (y + height),
-            x1: x + width,
-            y1: framebuffer.height - y,
-        };
+        // A framebuffer object's rows run up from its first, as GL's window coordinates
+        // do: the box is taken as it stands. GL measures the box from the bottom-left
+        // corner of the drawable and the framebuffer's row zero is its top one, so for the
+        // window the two y bounds swap as well as move.
+        into.x0 = box[0];
+        into.x1 = box[0] + box[2];
+        into.y0 = target ? box[1] : framebuffer.height - (box[1] + box[3]);
+        into.y1 = target ? box[1] + box[3] : framebuffer.height - box[1];
+        return into;
     }
 
     /** @returns {any} the current attributes, as a vertex with no position */
@@ -2455,14 +2488,24 @@ export function createGlContext(options = {}){
      *     fogCoord: number }}
      */
     function currentAttributes(){
-        return {
-            color: record(GL.CURRENT_COLOR).values,
-            secondary: record(GL.CURRENT_SECONDARY_COLOR).values,
-            normal: record(GL.CURRENT_NORMAL).values,
-            texCoords: texCoordsNow(),
-            fogCoord: record(GL.CURRENT_FOG_COORDINATE).values[0],
-        };
+        const color = record(GL.CURRENT_COLOR).values;
+        const secondary = record(GL.CURRENT_SECONDARY_COLOR).values;
+        const normal = record(GL.CURRENT_NORMAL).values;
+        const texCoords = texCoordsNow();
+        const fogCoord = record(GL.CURRENT_FOG_COORDINATE).values[0];
+        const last = keptCurrent;
+        // Its parts are never written in place, so the last one handed out stands while they do.
+        if (last === null || last.color !== color || last.secondary !== secondary
+            || last.normal !== normal || last.texCoords !== texCoords
+            || last.fogCoord !== fogCoord)
+        {
+            keptCurrent = { color, secondary, normal, texCoords, fogCoord };
+        }
+        return keptCurrent;
     }
+
+    /** What `currentAttributes` handed out last. @type {any} */
+    let keptCurrent = null;
 
     /**
      * A primitive assembled by a draw call rather than glBegin. Recorded

@@ -166,9 +166,14 @@ export function installAttribBindingCalls(context, kernel){
             {
                 return;
             }
-            places[index] = { binding: index, relative: 0, long: 0, viaBinding: false };
-            points[index] = { buffer: record.buffer, offset: record.pointer, stride,
-                divisor: point.divisor };
+            // Written in place: a pointer call before nearly every draw made two objects.
+            place.binding = index;
+            place.relative = 0;
+            place.long = 0;
+            place.viaBinding = false;
+            point.buffer = record.buffer;
+            point.offset = record.pointer;
+            point.stride = stride;
             resyncPoint(index);
         },
 
@@ -189,14 +194,14 @@ export function installAttribBindingCalls(context, kernel){
         placeOf: index=>places[index],
 
         /** @returns {any} what a vertex array object keeps of the model */
-        // A place is written in place, so each is copied; a point is only
-        // ever replaced whole, so the list of them is enough.
-        save: ()=>({ places: places.map(place=>({ ...place })), points: points.slice() }),
+        // Places and points are written in place, so each is copied, both ways.
+        save: ()=>({ places: places.map(place=>({ ...place })),
+            points: points.map(point=>({ ...point })) }),
 
         /** @param {any} saved */
         restore(saved){
             places = saved.places.map((/** @type {AttribPlace} */ place)=>({ ...place }));
-            points = saved.points.slice();
+            points = saved.points.map((/** @type {BindingPoint} */ point)=>({ ...point }));
             places.forEach((_, index)=>resync(index));
         },
     };

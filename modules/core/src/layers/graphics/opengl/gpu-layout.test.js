@@ -37,7 +37,7 @@ test('an interleaved vertex in one buffer is one slot with an attribute per arra
     ]);
 });
 
-test('a layout planner answers what planLayout makes, and never writes a layout it answered',
+test('a layout planner answers what planLayout makes, and never writes attributes it answered',
     ()=>{
         let seed = 7;
         const random = ()=>{
@@ -74,19 +74,25 @@ test('a layout planner answers what planLayout makes, and never writes a layout 
                 }
             }
             const made = plan(arrays);
-            assert.deepEqual(made, planLayout(arrays), `draw ${draw}`);
-            if (made && answered.length > 0 && answered[answered.length - 1][0] === made)
+            // A slot written in place keeps `constant: false` where a new one leaves it out.
+            const plain = (/** @type {any} */ layout)=>layout && { attributes: layout.attributes,
+                slots: layout.slots.map((/** @type {any} */ slot)=>({ ...slot,
+                    constant: !!slot.constant })) };
+            assert.deepEqual(plain(made), plain(planLayout(arrays)), `draw ${draw}`);
+            if (made && answered.length > 0
+                && answered[answered.length - 1][0] === made.attributes)
             {
                 reused++;
             }
             else if (made)
             {
-                answered.push([made, JSON.stringify(made)]);
+                answered.push([made.attributes, JSON.stringify(made.attributes)]);
             }
         }
-        for (const [layout, then] of answered)
+        for (const [attributes, then] of answered)
         {
-            assert.equal(JSON.stringify(layout), then, 'a layout answered stayed what it was');
+            assert.equal(JSON.stringify(attributes), then,
+                'attributes answered stayed what they were');
         }
         assert.ok(reused > 100 && answered.length > 100,
             `${reused} reused, ${answered.length} made`);

@@ -263,7 +263,7 @@
  "modules/core/src/layers/graphics/opengl/gpu-layout.js": 7,
  "modules/core/src/layers/graphics/opengl/gpu-model.js": 1,
  "modules/core/src/layers/graphics/opengl/gpu-tessellation.js": 4,
- "modules/core/src/layers/graphics/opengl/gpu.js": 38,
+ "modules/core/src/layers/graphics/opengl/gpu.js": 37,
  "modules/core/src/layers/graphics/opengl/kernel.js": 2,
  "modules/core/src/layers/graphics/opengl/level-spill.js": 1,
  "modules/core/src/layers/graphics/opengl/lighting.js": 3,

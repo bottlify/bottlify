@@ -46,6 +46,17 @@ MUL result.color, vertex.color, tint;
 ADD result.texcoord[0], vertex.texcoord[0], vertex.attrib[6];
 END
 `;
+/** A second vertex program, so that a draw changes the program a stage record is filled from. */
+const PLAIN_VERTEX_PROGRAM = `!!ARBvp1.0
+PARAM mvp[4] = { state.matrix.mvp };
+DP4 result.position.x, vertex.position, mvp[0];
+DP4 result.position.y, vertex.position, mvp[1];
+DP4 result.position.z, vertex.position, mvp[2];
+DP4 result.position.w, vertex.position, mvp[3];
+MOV result.color, program.env[2];
+MOV result.texcoord[0], vertex.attrib[6];
+END
+`;
 const FRAGMENT_PROGRAMS = [`!!ARBfp1.0
 TEMP texel;
 PARAM scale = program.local[1];
@@ -99,9 +110,18 @@ async function rig(){
         context.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE,
             new Uint8Array(64).fill(name * 60));
     }
-    context.glGenProgramsARB(3);
-    [[GL.VERTEX_PROGRAM_ARB, 1, VERTEX_PROGRAM], [GL.FRAGMENT_PROGRAM_ARB, 3,
-        FRAGMENT_PROGRAMS[1]], [GL.FRAGMENT_PROGRAM_ARB, 2, FRAGMENT_PROGRAMS[0]]]
+    // A cube map, which a unit samples in place of its 2D texture where it is enabled.
+    context.glGenTextures(1);
+    context.glBindTexture(GL.TEXTURE_CUBE_MAP, 4);
+    for (let face = 0; face < 6; face++)
+    {
+        context.glTexImage2D(GL.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL.RGBA, 4, 4, 0,
+            GL.RGBA, GL.UNSIGNED_BYTE, new Uint8Array(64).fill(30 + face * 30));
+    }
+    context.glGenProgramsARB(4);
+    [[GL.VERTEX_PROGRAM_ARB, 4, PLAIN_VERTEX_PROGRAM], [GL.VERTEX_PROGRAM_ARB, 1,
+        VERTEX_PROGRAM], [GL.FRAGMENT_PROGRAM_ARB, 3, FRAGMENT_PROGRAMS[1]],
+    [GL.FRAGMENT_PROGRAM_ARB, 2, FRAGMENT_PROGRAMS[0]]]
         .forEach(([target, name, text])=>{
             bytes.set(new TextEncoder().encode(/** @type {string} */ (text)), 0x3000);
             context.glBindProgramARB(target, name);
@@ -126,7 +146,8 @@ function program(random, length){
     const small = ()=>Math.round(random() * 4) / 4;
     const caps = [GL.BLEND, GL.DEPTH_TEST, GL.STENCIL_TEST, GL.CULL_FACE, GL.ALPHA_TEST,
         GL.POLYGON_OFFSET_FILL, GL.SCISSOR_TEST, GL.FOG, GL.CLIP_PLANE0, GL.TEXTURE_2D,
-        GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB, GL.STENCIL_TEST_TWO_SIDE_EXT];
+        GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB, GL.STENCIL_TEST_TWO_SIDE_EXT,
+        GL.TEXTURE_CUBE_MAP, GL.TEXTURE_GEN_S, GL.TEXTURE_GEN_T];
     const factors = [GL.ONE, GL.ZERO, GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA, GL.DST_COLOR,
         GL.CONSTANT_COLOR];
     const funcs = [GL.LESS, GL.LEQUAL, GL.EQUAL, GL.ALWAYS, GL.GREATER, GL.NOTEQUAL];
@@ -162,14 +183,20 @@ function program(random, length){
         clip: ()=>['glClipPlane', GL.CLIP_PLANE0, [small(), 1, 0, small()]],
         colour: ()=>['glColor4f', small(), small(), small(), small()],
         coords: ()=>['glTexCoord4f', small(), small(), 0, 1],
-        unit: ()=>['glActiveTextureARB', GL.TEXTURE0 + pick([0, 1])],
-        texture: ()=>['glBindTexture', GL.TEXTURE_2D, pick([1, 2, 3])],
+        unit: ()=>['glActiveTextureARB', GL.TEXTURE0 + pick([0, 1, 2, 3])],
+        texture: ()=>pick([['glBindTexture', GL.TEXTURE_2D, pick([1, 2, 3])],
+            ['glBindTexture', GL.TEXTURE_CUBE_MAP, 4]]),
+        texGen: ()=>['glTexGeni', pick([GL.S, GL.T]), GL.TEXTURE_GEN_MODE,
+            pick([GL.OBJECT_LINEAR, GL.EYE_LINEAR, GL.SPHERE_MAP])],
+        texGenPlane: ()=>['glTexGenfv', pick([GL.S, GL.T]),
+            pick([GL.OBJECT_PLANE, GL.EYE_PLANE]), [small(), 1, 0, small()]],
         env: ()=>['glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE,
             pick([GL.MODULATE, GL.REPLACE, GL.ADD])],
         matrixMode: ()=>['glMatrixMode', pick([GL.MODELVIEW, GL.MODELVIEW, GL.TEXTURE])],
         move: ()=>pick([['glLoadIdentity'], ['glTranslatef', small(), small(), 0],
             ['glRotatef', 90 * small(), 0, 0, 1]]),
         fragment: ()=>['glBindProgramARB', GL.FRAGMENT_PROGRAM_ARB, pick([2, 3])],
+        vertex: ()=>['glBindProgramARB', GL.VERTEX_PROGRAM_ARB, pick([1, 4])],
         envParameter: ()=>['glProgramEnvParameter4fARB',
             pick([GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB]), pick([0, 2]),
             [small(), small(), small(), 1]],
@@ -181,6 +208,13 @@ function program(random, length){
         colours: ()=>['glColorPointer', 4, GL.FLOAT, 48, pick([12, 16])],
         texCoords: ()=>['glTexCoordPointer', 2, GL.FLOAT, 48, pick([28, 32])],
         vertices: ()=>['glVertexPointer', 3, GL.FLOAT, 48, pick([0, 4])],
+        attributes: ()=>[pick(['glEnableVertexAttribArrayARB',
+            'glDisableVertexAttribArrayARB']), 6],
+        attributePointer: ()=>['glVertexAttribPointerARB', 6, 2, GL.FLOAT, 0, 48,
+            pick([28, 36])],
+        // The arrays saved and given back: a pointer the context fills in place is copied.
+        clientAttributes: ()=>pick([['glPushClientAttrib', GL.CLIENT_VERTEX_ARRAY_BIT],
+            ['glPopClientAttrib']]),
         drawArrays: ()=>['glDrawArrays', pick([GL.TRIANGLES, GL.LINES, GL.POINTS]), 0,
             pick([3, 6])],
         drawElements: ()=>['glDrawElements', pick([GL.TRIANGLES, GL.LINES, GL.POINTS]),
@@ -392,33 +426,71 @@ function difference(a, b){
             at - 160), at + 80)}`;
 }
 
+/**
+ * Each draw of `steps`, made in the program as a whole, against the same draw made alone after
+ * the same state calls.
+ *
+ * @param {Step[]} steps @param {string} label
+ * @returns {Promise<{ compared: number, reusedKeys: number }>}
+ */
+async function compareAlone(steps, label){
+    let compared = 0;
+    const whole = await run(steps);
+    assert.equal(whole.given.length, whole.drawnBy.length, `${label}: one draw a call`);
+    for (const [k, step] of steps.entries())
+    {
+        // A draw joined to the one before is one draw of both: neither is made alone.
+        if (!draws(step) || whole.joined.has(k))
+        {
+            continue;
+        }
+        // The same state calls, and this draw alone.
+        const alone = await run(steps.filter((other, at)=>at === k
+            || (at < k && !draws(other))));
+        const made = whole.drawnBy.flatMap((by, at)=>(by === k ? [whole.given[at]] : []));
+        assert.deepEqual(made, alone.given, `${label}, call ${k} (${step[0]}): `
+            + difference(made.join('|'), alone.given.join('|')));
+        compared += made.length;
+    }
+    return { compared, reusedKeys: whole.stats.keysReused ?? 0 };
+}
+
 test('a draw is given what it would be given alone, whatever the draws before it left in the '
     + 'records they share', { timeout: 600000 }, async()=>{
     let compared = 0;
     let reusedKeys = 0;
     for (let seed = 1; seed <= 12; seed++)
     {
-        const steps = program(seeded(seed), 120);
-        const whole = await run(steps);
-        assert.equal(whole.given.length, whole.drawnBy.length, `seed ${seed}: one draw a call`);
-        reusedKeys += whole.stats.keysReused ?? 0;
-        for (const [k, step] of steps.entries())
-        {
-            // A draw joined to the one before is one draw of both: neither is made alone.
-            if (!draws(step) || whole.joined.has(k))
-            {
-                continue;
-            }
-            // The same state calls, and this draw alone.
-            const alone = await run(steps.filter((other, at)=>at === k
-                || (at < k && !draws(other))));
-            const made = whole.drawnBy.flatMap((by, at)=>(by === k ? [whole.given[at]] : []));
-            assert.deepEqual(made, alone.given, `seed ${seed}, call ${k} (${step[0]}): `
-                + difference(made.join('|'), alone.given.join('|')));
-            compared += made.length;
-        }
+        const one = await compareAlone(program(seeded(seed), 120), `seed ${seed}`);
+        compared += one.compared;
+        reusedKeys += one.reusedKeys;
     }
     // Enough draws drawn, and enough of them on a state a draw before had keyed.
     assert.ok(compared > 120, `${compared} draws compared`);
     assert.ok(reusedKeys > 40, `${reusedKeys} keys reused`);
 });
+
+/** @type {Step} */
+const DRAW = ['glDrawArrays', GL.TRIANGLES, 0, 3];
+
+/**
+ * What the seeded programs reach too seldom to be sure of, each in the order that shows a
+ * record kept past its draw: a change of one thing between two draws that are otherwise alike.
+ *
+ * @type {Record<string, Step[]>}
+ */
+const DIRECTED = {
+    // A unit's generation, filled in place, under a key a draw before made.
+    'a texture coordinate generated otherwise': [['glEnable', GL.TEXTURE_2D],
+        ['glEnable', GL.TEXTURE_GEN_S], ['glTexGeni', GL.S, GL.TEXTURE_GEN_MODE,
+            GL.OBJECT_LINEAR], DRAW, ['glTexGeni', GL.S, GL.TEXTURE_GEN_MODE, GL.EYE_LINEAR],
+        DRAW, ['glTexGeni', GL.S, GL.TEXTURE_GEN_MODE, GL.OBJECT_LINEAR], DRAW],
+};
+
+for (const [name, steps] of Object.entries(DIRECTED))
+{
+    test(`a draw is given what it would be given alone: ${name}`, async()=>{
+        const { compared } = await compareAlone(steps, name);
+        assert.ok(compared >= 2, `${compared} draws compared`);
+    });
+}

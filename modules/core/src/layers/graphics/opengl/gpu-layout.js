@@ -226,61 +226,52 @@ export function planLayout(arrays, attributes = true){
 }
 
 /**
- * `planLayout` for a renderer that lays out a draw at a time: the layout it answered last
- * while the arrays lay out the same, otherwise a new one. A layout answered is never written
- * again, so whatever keeps one (a draw state's key) keeps what it was; the arrays are laid
- * out into the planner's own slots and attributes to be compared.
+ * `planLayout` for a renderer that lays out a draw at a time. Its answer is the planner's
+ * own, filled again by the next draw: the slots are read at the draw (a program moves its
+ * arrays' base from draw to draw), while the attributes are the last ones while they lie
+ * the same, never written again, so whatever keeps them (a draw state's key) keeps what
+ * they were.
  *
  * @returns {(arrays: readonly ArrayRequest[]) => DrawLayout | null}
  */
 export function createLayoutPlanner(){
     /** @type {DrawSlot[]} */
     const slots = [];
+    /** The first so many of `slots`, by count: a slot once made is only written in place. */
+    /** @type {DrawSlot[][]} */
+    const slotLists = [];
     /** @type {DrawAttribute[]} */
     const placed = [];
-    /** @type {DrawLayout | null} */
-    let last = null;
+    /** @type {DrawLayout} */
+    const layout = { slots: [], attributes: NO_ATTRIBUTES };
+    /** @type {DrawAttribute[] | null} */
+    let attributes = null;
     return arrays=>{
         const count = layOut(arrays, slots, placed);
         if (count < 0)
         {
             return null;
         }
-        if (last === null || !sameLayout(last, slots, count, placed))
+        if (attributes === null || !sameAttributes(attributes, placed))
         {
-            last = { slots: slots.slice(0, count).map(slot=>(slot.constant
-                ? { buffer: slot.buffer, base: slot.base, stride: slot.stride,
-                    divisor: slot.divisor, constant: true }
-                : { buffer: slot.buffer, base: slot.base, stride: slot.stride,
-                    divisor: slot.divisor })),
-            attributes: placed.map(attribute=>({ ...attribute })) };
+            attributes = placed.map(attribute=>({ ...attribute }));
         }
-        return last;
+        layout.slots = slotLists[count] ??= /** @type {any} */ (Object.freeze(
+            slots.slice(0, count)));
+        layout.attributes = attributes;
+        return layout;
     };
 }
 
-/**
- * @param {DrawLayout} layout @param {readonly DrawSlot[]} slots @param {number} count
- * @param {readonly DrawAttribute[]} placed
- */
-function sameLayout(layout, slots, count, placed){
-    if (layout.slots.length !== count || layout.attributes.length !== placed.length)
+/** @param {readonly DrawAttribute[]} kept @param {readonly DrawAttribute[]} placed */
+function sameAttributes(kept, placed){
+    if (kept.length !== placed.length)
     {
         return false;
     }
-    for (let k = 0; k < count; k++)
-    {
-        const a = layout.slots[k];
-        const b = slots[k];
-        if (a.buffer !== b.buffer || a.base !== b.base || a.stride !== b.stride
-            || a.divisor !== b.divisor || !a.constant !== !b.constant)
-        {
-            return false;
-        }
-    }
     for (let k = 0; k < placed.length; k++)
     {
-        const a = layout.attributes[k];
+        const a = kept[k];
         const b = placed[k];
         if (a.name !== b.name || a.slot !== b.slot || a.offset !== b.offset
             || a.format !== b.format || a.components !== b.components || a.scalar !== b.scalar)

@@ -127,7 +127,10 @@ export function installIndexedCalls(context, kernel){
             {
                 for (const mask of masks)
                 {
-                    mask.splice(0, 4, ...values);
+                    for (let k = 0; k < 4; k++)
+                    {
+                        mask[k] = values[k];
+                    }
                 }
             }
             else if (cap === GL.BLEND_SRC_RGB)

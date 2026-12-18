@@ -8,52 +8,59 @@
 /**
  * What the engine's thread spends a draw on when it plays an OpenGL context's command
  * ring (`opengl/commands.js` playRing) for a graphics worker: the recorded context
- * keeping state and the wire it is sent on. Each draw is preceded in the ring by the
- * state calls an ARB-program renderer sets for it (Doom 3's interaction: its arrays out
- * of a buffer object, fifteen program parameters, five textures), its indices copied by
- * the routine, unwritten since, so the draw names them by address. The played side runs
- * in the same thread, on a fake GPU, when the wire to it is full and at each frame's end;
- * its time is left out of the engine's figure and given apart as the worker's: a game's
- * engine waits for ring room when the worker is the slower of the two.
+ * keeping state and the wire it is sent on. A frame is Doom 3's shape (`--state doom`): for
+ * each light a depth draw, three stencil shadow draws (scissor, two-sided stencil by
+ * glActiveStencilFaceEXT, a shadow vertex program) and twelve interactions (an ARB program
+ * pair, fifteen program parameters, a cube map and up to six 2D textures on seven units,
+ * arrays out of a buffer object), then two GUI draws a light out of client arrays (blend,
+ * texture environment, coordinate generation). Each draw's indices are copied by the
+ * routine, unwritten since, so the draw names them by address. The played side runs in the
+ * same thread, on a fake GPU, when the wire to it is full and at each frame's end; its time
+ * is left out of the engine's figure and given apart as the worker's.
  * Each frame also redefines two dynamic vertex stores as Doom 3's vertex cache does
  * (glBufferDataARB of 65640 and 35008 bytes, the buffers handed out from its free list
  * the other way round each frame), and the run counts the holds a frame asks the run's
  * cache for on both sides: a graphics worker's hold waits for the engine's thread.
  *
- *   node tools/bench/gl-ring-draws.mjs [--draws 1100] [--indices 300] [--frames 24]
+ *   node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24]
  *       [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]
+ *       [--sites 12] [--profile <file>]
  *
- * --batch is how many draws the ring holds when the host reads it (a crossing call reads
- * it). --resident is how many other ranges the level drew before and the kept ranges still
- * hold. Prints µs a draw on the engine's side and on the worker's, the median over the
+ * --lights sets the frame's size (23 draws a light: 690 at 30, Doom 3's frame of a lit
+ * room). --batch is how many draws the ring holds when the host reads it (a crossing call
+ * reads it). --resident is how many other ranges the level drew before and the kept ranges
+ * still hold. Prints µs a draw on the engine's side and on the worker's, the median over the
  * frames after the first three, a line a run; then a run more under V8's sampling heap
  * profiler, garbage included, for the bytes a frame allocates on each side: the worker's
  * is what is made while it plays (and while the played frame ends after the swap), the
  * engine's what is made in the calls into the context, the bench's own writing of the
- * ring left out.
+ * ring left out. --sites lists that many top allocating functions a side (a function's
+ * own bytes; run node with --no-turbo-inlining --no-maglev-inlining for the exact site),
+ * --profile writes the profile for DevTools.
  */
 
+import { writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector/promises';
 
 const graphics = new URL('../../modules/core/src/layers/graphics/', import.meta.url);
-const at = (/** @type {string} */ path)=>new URL(path, graphics).href;
-const { createOpengl } = await import(at('opengl/exports.js'));
-const { GL } = await import(at('opengl/constants.js'));
-const { GL_COMMANDS, playRing } = await import(at('opengl/commands.js'));
-const { keptLooks } = await import(at('opengl/kept-ranges.js'));
-const { createBackend } = await import(at('webgpu/backend.js'));
-const { createFakeDevice } = await import(at('webgpu/internal/fake-device.js'));
-const { createReceiver, createSender } = await import(at('remote/channel.js'));
-const { placeRings } = await import(at('remote/ring.js'));
-const { playedOpengl, recordedOpengl } = await import(at('remote/opengl.js'));
-const { sharedGuest } = await import(at('remote/lending.fixture.js'));
-const { roomy, testScratch } = await import(at('../cache/testing.fixture.js'));
-const { glRun } = await import(at('opengl/run.fixture.js'));
+const inGraphics = (/** @type {string} */ path)=>new URL(path, graphics).href;
+const { createOpengl } = await import(inGraphics('opengl/exports.js'));
+const { GL } = await import(inGraphics('opengl/constants.js'));
+const { GL_COMMANDS, playRing } = await import(inGraphics('opengl/commands.js'));
+const { keptLooks } = await import(inGraphics('opengl/kept-ranges.js'));
+const { createBackend } = await import(inGraphics('webgpu/backend.js'));
+const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.js'));
+const { createReceiver, createSender } = await import(inGraphics('remote/channel.js'));
+const { placeRings } = await import(inGraphics('remote/ring.js'));
+const { playedOpengl, recordedOpengl } = await import(inGraphics('remote/opengl.js'));
+const { sharedGuest } = await import(inGraphics('remote/lending.fixture.js'));
+const { roomy, testScratch } = await import(inGraphics('../cache/testing.fixture.js'));
+const { glRun } = await import(inGraphics('opengl/run.fixture.js'));
 
 const args = process.argv.slice(2);
 /** @param {string} name @param {string} fallback */
 const flag = (name, fallback)=>(args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
-const draws = Number(flag('--draws', '1100'));
+const lights = Number(flag('--lights', '30'));
 const indexCount = Number(flag('--indices', '300'));
 const frames = Number(flag('--frames', '24'));
 const batch = Number(flag('--batch', '64'));
@@ -61,6 +68,33 @@ const doom = flag('--state', 'doom') === 'doom';
 const remote = flag('--mode', 'remote') === 'remote';
 const runs = Number(flag('--runs', '3'));
 const resident = Number(flag('--resident', '3000'));
+const topSites = Number(flag('--sites', '12'));
+
+/**
+ * A frame's draws in order, by pass (`KINDS` in `run`): the depth fill, each light's shadow
+ * volumes and interactions, the shader passes last. Without Doom's state, as many plain draws.
+ * @type {{ kind: 'depth' | 'shadow' | 'interaction' | 'shader' | 'fog', light: number }[]}
+ */
+const plan = [];
+if (doom)
+{
+    for (let k = 0; k < lights * 6; k++)
+    {
+        plan.push({ kind: 'depth', light: 0 });
+    }
+    for (let light = 0; light < lights; light++)
+    {
+        for (let k = 0; k < 15; k++)
+        {
+            plan.push({ kind: k < 3 ? 'shadow' : 'interaction', light });
+        }
+    }
+    for (let k = 0; k < lights * 2; k++)
+    {
+        plan.push({ kind: k < lights * 5 / 3 ? 'shader' : 'fog', light: 0 });
+    }
+}
+const draws = doom ? plan.length : lights * 23;
 
 const bits = new DataView(new ArrayBuffer(4));
 /** @param {number} value */
@@ -213,42 +247,71 @@ async function run(profiler = null){
             view.setUint32(indicesAt + (d * indexCount + i) * 4, (d * 37 + i) % VERTS, true);
         }
     }
-    // Five small textures, and an ARB vertex and fragment program bound.
-    gl('glGenTextures', 5, 0x3000);
-    const textures = [0, 1, 2, 3, 4].map(i=>view.getUint32(0x3000 + i * 4, true));
-    shared.writing(staging, 64);
-    for (const [unit, name] of textures.entries())
+    // The GUI's surfaces: quads of 64 vertices each in the program's memory, drawn from
+    // client arrays by the same indices.
+    const clientAt = 0x2800000;
+    shared.writing(clientAt, 32 * 64 * STRIDE);
+    bytes.copyWithin(clientAt, staging, staging + 32 * 64 * STRIDE);
+    const guiIndicesAt = 0x2900000;
+    shared.writing(guiIndicesAt, indexCount * 4);
+    for (let i = 0; i < indexCount; i++)
     {
-        gl('glActiveTextureARB', GL.TEXTURE0 + unit);
+        view.setUint32(guiIndicesAt + i * 4, i % 64, true);
+    }
+    // Doom 3's textures: the normalisation cube map and seven 2D images (white, bump,
+    // falloff, projection, diffuse, specular, the specular table), a few of each kind.
+    const TEXTURES_2D = 12;
+    gl('glGenTextures', TEXTURES_2D + 1, 0x3000);
+    const cubeMap = view.getUint32(0x3000, true);
+    const textures = Array.from({ length: TEXTURES_2D },
+        (_, i)=>view.getUint32(0x3004 + i * 4, true));
+    shared.writing(staging, 64);
+    gl('glBindTexture', GL.TEXTURE_CUBE_MAP, cubeMap);
+    gl('glTexParameteri', GL.TEXTURE_CUBE_MAP, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+    for (let face = 0; face < 6; face++)
+    {
+        gl('glTexImage2D', GL.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL.RGBA, 4, 4, 0, GL.RGBA,
+            GL.UNSIGNED_BYTE, staging);
+    }
+    for (const name of textures)
+    {
         gl('glBindTexture', GL.TEXTURE_2D, name);
         gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
         gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE, staging);
     }
-    gl('glActiveTextureARB', GL.TEXTURE0);
-    gl('glGenProgramsARB', 2, 0x3100);
+    // The interaction's programs, sampling all seven units, and the shadow's vertex program.
+    gl('glGenProgramsARB', 3, 0x3100);
+    const [interactionVp, interactionFp, shadowVp] = [0, 1, 2].map(k=>
+        view.getUint32(0x3100 + k * 4, true));
     const programs = [
-        [GL.VERTEX_PROGRAM_ARB, '!!ARBvp1.0\nMOV result.position, vertex.position;\n'
+        [GL.VERTEX_PROGRAM_ARB, interactionVp, '!!ARBvp1.0\nMOV result.position, vertex.position;\n'
             + 'MOV result.texcoord[0], vertex.attrib[8];\n'
+            + 'MOV result.texcoord[1], vertex.attrib[9];\n'
             + 'MOV result.color, program.env[17];\nEND\n'],
-        [GL.FRAGMENT_PROGRAM_ARB, '!!ARBfp1.0\nTEMP c;\n'
-            + 'TEX c, fragment.texcoord[0], texture[0], 2D;\n'
-            + 'MUL result.color, c, program.env[0];\nEND\n'],
+        [GL.FRAGMENT_PROGRAM_ARB, interactionFp, '!!ARBfp1.0\nTEMP c, d;\n'
+            + 'TEX c, fragment.texcoord[1], texture[0], CUBE;\n'
+            + 'TEX d, fragment.texcoord[0], texture[1], 2D;\nMUL c, c, d;\n'
+            + 'TEX d, fragment.texcoord[0], texture[2], 2D;\nMUL c, c, d;\n'
+            + 'TEX d, fragment.texcoord[0], texture[3], 2D;\nMUL c, c, d;\n'
+            + 'TEX d, fragment.texcoord[0], texture[4], 2D;\nMUL c, c, d;\n'
+            + 'TEX d, fragment.texcoord[0], texture[5], 2D;\nMUL c, c, d;\n'
+            + 'TEX d, fragment.texcoord[0], texture[6], 2D;\n'
+            + 'MUL result.color, c, d;\nEND\n'],
+        [GL.VERTEX_PROGRAM_ARB, shadowVp, '!!ARBvp1.0\nTEMP p;\n'
+            + 'SUB p, vertex.position, program.env[4];\n'
+            + 'MAD result.position, vertex.position.wwww, vertex.position, p;\nEND\n'],
     ];
-    for (const [k, [target, text]] of programs.entries())
+    for (const [target, name, text] of programs)
     {
-        const name = view.getUint32(0x3100 + k * 4, true);
         shared.writing(0x3200, text.length);
         bytes.set(new TextEncoder().encode(text), 0x3200);
         gl('glBindProgramARB', target, name);
         gl('glProgramStringARB', target, GL.PROGRAM_FORMAT_ASCII_ARB, text.length, 0x3200);
-        gl('glEnable', target);
     }
     gl('glEnableClientState', GL.VERTEX_ARRAY);
-    for (let index = 8; index < 12; index++)
-    {
-        gl('glEnableVertexAttribArrayARB', index);
-    }
-    gl('glVertexPointer', 3, GL.FLOAT, STRIDE, 0);
+    gl('glEnable', GL.DEPTH_TEST);
+    gl('glEnable', GL.SCISSOR_TEST);
+    gl('glEnable', GL.CULL_FACE);
     // Two dynamic stores, their sizes and the buffers they go to as Doom 3's frames give them.
     gl('glGenBuffersARB', 2, 0x3810);
     const dynamic = [view.getUint32(0x3810, true), view.getUint32(0x3814, true)];
@@ -277,39 +340,214 @@ async function run(profiler = null){
         }
         write += 8 + words.length * 4;
     };
-    /** The state an interaction sets before its draw. @param {number} d */
-    const state = d=>{
-        record('glBindBufferARB', GL.ARRAY_BUFFER, vbo);
-        record('glVertexPointer', 3, GL.FLOAT, STRIDE, 0);
-        for (let index = 8; index < 12; index++)
-        {
-            record('glVertexAttribPointerARB', index, index === 8 ? 2 : 3, GL.FLOAT, 0, STRIDE,
-                12 + (index - 8) * 12);
-        }
-        for (let p = 0; p < 15; p++)
-        {
-            const target = p < 13 ? GL.VERTEX_PROGRAM_ARB : GL.FRAGMENT_PROGRAM_ARB;
-            const v = (d * 15 + p) % 97 / 97;
-            record('glProgramEnvParameter4fvARB', target, p < 13 ? 4 + p : p - 13, 0x3300,
-                floatBits(v), floatBits(1 - v), floatBits(v / 2), floatBits(1));
-        }
-        for (let unit = 4; unit >= 0; unit--)
-        {
-            record('glActiveTextureARB', GL.TEXTURE0 + unit);
-            record('glBindTexture', GL.TEXTURE_2D, textures[(unit + d) % 5]);
-        }
+    const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1].map(floatBits);
+    /** @param {number} p @param {number} v */
+    const envParameter = (p, v)=>record('glProgramEnvParameter4fvARB',
+        p < 13 ? GL.VERTEX_PROGRAM_ARB : GL.FRAGMENT_PROGRAM_ARB, p < 13 ? 4 + p : p - 13,
+        0x3300, floatBits(v), floatBits(1 - v), floatBits(v / 2), floatBits(1));
+    /** @param {number} unit @param {number} target @param {number} name */
+    const bind = (unit, target, name)=>{
+        record('glActiveTextureARB', GL.TEXTURE0 + unit);
+        record('glBindTexture', target, name);
     };
+    /** @param {number} unit @param {number} cap @param {boolean} on */
+    const unitCap = (unit, cap, on)=>{
+        record('glActiveTextureARB', GL.TEXTURE0 + unit);
+        record(on ? 'glEnable' : 'glDisable', cap);
+    };
+    /** @param {number} at a vertex's offset @param {boolean} client */
+    const fixedArrays = (at, client)=>{
+        record('glBindBufferARB', GL.ARRAY_BUFFER, client ? 0 : vbo);
+        record('glVertexPointer', 3, GL.FLOAT, STRIDE, at);
+        record('glTexCoordPointer', 2, GL.FLOAT, STRIDE, at + 12);
+    };
+    /**
+     * A frame's passes as Doom 3's ARB2 renderer draws them (draw_arb2.cpp, draw_common.cpp):
+     * the depth fill (fixed function, unit 0's white image, no colour), then for each light
+     * its scissor, a stencil clear, the shadow volumes (a vertex program, both faces' stencil
+     * operations through GL_EXT_stencil_two_side), the interactions (an ARB vertex and
+     * fragment program, five arrays, fifteen parameters, seven units, a cube map on unit 0,
+     * additive blend), and last the shader passes: blended stages from the vertex buffer,
+     * GUI surfaces from client arrays, fog with generated coordinates. Each kind's entry
+     * sets what its pass changes; its draws set the rest.
+     */
+    const KINDS = {
+        depth: {
+            enter: ()=>{
+                record('glColorMask', 0, 0, 0, 0);
+                record('glDepthFunc', GL.LESS);
+                record('glDepthMask', 1);
+                record('glDisable', GL.BLEND);
+                record('glDisable', GL.STENCIL_TEST);
+                unitCap(0, GL.TEXTURE_2D, true);
+                record('glEnableClientState', GL.TEXTURE_COORD_ARRAY);
+            },
+            /** @param {number} d */
+            draw: d=>{
+                if (d % 2 === 0)
+                {
+                    record('glLoadMatrixf', 0x3400, ...IDENTITY);
+                }
+                fixedArrays((d % 1024) * STRIDE, false);
+                record('glColor4f', 0, 0, 0, floatBits(1));
+                record('glBindTexture', GL.TEXTURE_2D, textures[0]);
+            },
+        },
+        shadow: {
+            /** @param {number} light */
+            enter: light=>{
+                record('glScissor', light * 7 % 400, light * 11 % 300, 400, 300);
+                record('glClear', GL.STENCIL_BUFFER_BIT);
+                record('glEnable', GL.VERTEX_PROGRAM_ARB);
+                record('glBindProgramARB', GL.VERTEX_PROGRAM_ARB, shadowVp);
+                unitCap(0, GL.TEXTURE_2D, false);
+                record('glDisableClientState', GL.TEXTURE_COORD_ARRAY);
+                record('glColorMask', 0, 0, 0, 0);
+                record('glDepthMask', 0);
+                record('glDepthFunc', GL.LESS);
+                record('glEnable', GL.STENCIL_TEST);
+                record('glStencilFunc', GL.ALWAYS, 1, 255);
+                record('glDisable', GL.CULL_FACE);
+                record('glEnable', GL.STENCIL_TEST_TWO_SIDE_EXT);
+            },
+            /** @param {number} d */
+            draw: d=>{
+                record('glBindBufferARB', GL.ARRAY_BUFFER, vbo);
+                record('glVertexPointer', 4, GL.FLOAT, 16, (d % 4096) * 16);
+                envParameter(0, d % 97 / 97);
+                record('glActiveStencilFaceEXT', GL.BACK);
+                record('glStencilOp', GL.KEEP, GL.DECR_WRAP, GL.DECR_WRAP);
+                record('glActiveStencilFaceEXT', GL.FRONT);
+                record('glStencilOp', GL.KEEP, GL.INCR_WRAP, GL.INCR_WRAP);
+            },
+        },
+        interaction: {
+            enter: ()=>{
+                record('glDisable', GL.STENCIL_TEST_TWO_SIDE_EXT);
+                record('glEnable', GL.CULL_FACE);
+                record('glStencilFunc', GL.GEQUAL, 128, 255);
+                record('glStencilOp', GL.KEEP, GL.KEEP, GL.KEEP);
+                record('glColorMask', 1, 1, 1, 1);
+                record('glEnable', GL.BLEND);
+                record('glBlendFunc', GL.ONE, GL.ONE);
+                record('glDepthFunc', GL.EQUAL);
+                record('glEnable', GL.VERTEX_PROGRAM_ARB);
+                record('glEnable', GL.FRAGMENT_PROGRAM_ARB);
+                record('glBindProgramARB', GL.VERTEX_PROGRAM_ARB, interactionVp);
+                record('glBindProgramARB', GL.FRAGMENT_PROGRAM_ARB, interactionFp);
+                record('glEnableClientState', GL.COLOR_ARRAY);
+                for (let index = 8; index < 12; index++)
+                {
+                    record('glEnableVertexAttribArrayARB', index);
+                }
+                unitCap(0, GL.TEXTURE_CUBE_MAP, true);
+                for (let unit = 1; unit < 4; unit++)
+                {
+                    unitCap(unit, GL.TEXTURE_2D, true);
+                }
+            },
+            /** @param {number} d */
+            draw: d=>{
+                const at = (d % 1024) * STRIDE;
+                record('glBindBufferARB', GL.ARRAY_BUFFER, vbo);
+                record('glColorPointer', 4, GL.UNSIGNED_BYTE, STRIDE, at + 56);
+                for (let index = 8; index < 12; index++)
+                {
+                    record('glVertexAttribPointerARB', index, index === 8 ? 2 : 3, GL.FLOAT, 0,
+                        STRIDE, at + 12 + (index - 8) * 12);
+                }
+                record('glVertexPointer', 3, GL.FLOAT, STRIDE, at);
+                for (let p = 0; p < 15; p++)
+                {
+                    envParameter(p, (d * 15 + p) % 97 / 97);
+                }
+                bind(0, GL.TEXTURE_CUBE_MAP, cubeMap);
+                for (let unit = 1; unit < 7; unit++)
+                {
+                    bind(unit, GL.TEXTURE_2D, textures[1 + (unit * 3 + d) % (TEXTURES_2D - 1)]);
+                }
+            },
+            exit: ()=>{
+                record('glDisableClientState', GL.COLOR_ARRAY);
+                for (let index = 8; index < 12; index++)
+                {
+                    record('glDisableVertexAttribArrayARB', index);
+                }
+                for (let unit = 3; unit > 0; unit--)
+                {
+                    unitCap(unit, GL.TEXTURE_2D, false);
+                }
+                unitCap(0, GL.TEXTURE_CUBE_MAP, false);
+                record('glDisable', GL.FRAGMENT_PROGRAM_ARB);
+                record('glDisable', GL.VERTEX_PROGRAM_ARB);
+                record('glDisable', GL.BLEND);
+            },
+        },
+        shader: {
+            enter: ()=>{
+                record('glScissor', 0, 0, 800, 600);
+                record('glDisable', GL.STENCIL_TEST);
+                record('glDepthFunc', GL.LEQUAL);
+                record('glEnable', GL.BLEND);
+                record('glBlendFunc', GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA);
+                unitCap(0, GL.TEXTURE_2D, true);
+                record('glEnableClientState', GL.TEXTURE_COORD_ARRAY);
+                record('glEnableClientState', GL.COLOR_ARRAY);
+            },
+            /** @param {number} d */
+            draw: d=>{
+                const client = d % 2 === 1;
+                const at = (client ? clientAt + (d % 32) * 64 * STRIDE : (d % 1024) * STRIDE);
+                fixedArrays(at, client);
+                record('glColorPointer', 4, GL.UNSIGNED_BYTE, STRIDE, at + 56);
+                record('glBindTexture', GL.TEXTURE_2D, textures[d % TEXTURES_2D]);
+                record('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.MODULATE);
+            },
+        },
+        fog: {
+            enter: ()=>{
+                record('glDisableClientState', GL.COLOR_ARRAY);
+                record('glBindBufferARB', GL.ARRAY_BUFFER, vbo);
+                for (const [coordinate, cap] of [[GL.S, GL.TEXTURE_GEN_S],
+                    [GL.T, GL.TEXTURE_GEN_T]])
+                {
+                    record('glTexGeni', coordinate, GL.TEXTURE_GEN_MODE, GL.OBJECT_LINEAR);
+                    record('glEnable', cap);
+                }
+            },
+            /** @param {number} d */
+            draw: d=>{
+                record('glVertexPointer', 3, GL.FLOAT, STRIDE, (d % 1024) * STRIDE);
+                record('glColor4f', floatBits(0.5), floatBits(0.5), floatBits(0.5), floatBits(1));
+            },
+            exit: ()=>{
+                record('glDisable', GL.TEXTURE_GEN_S);
+                record('glDisable', GL.TEXTURE_GEN_T);
+            },
+        },
+    };
+    /** The interaction alone: the frame the bench drew before Doom's passes were added. */
+    const NONE = { enter: ()=>{}, draw: ()=>{} };
+    /** The kind the last draw recorded was of, and its light. */
+    let last = { kind: /** @type {string | null} */ (null), light: -1 };
     /** A run of the ring: `count` draws from the `first`, each after its state. */
     const play = (/** @type {number} */ first, /** @type {number} */ count)=>{
         write = ringAt;
-        shared.writing(ringAt, count * (2048 + indexCount * 4));
+        shared.writing(ringAt, count * (2560 + indexCount * 4));
         for (let d = first; d < first + count; d++)
         {
-            if (doom)
+            const step = plan[d] ?? null;
+            const kind = step ? KINDS[step.kind] : NONE;
+            if (step && (step.kind !== last.kind || step.light !== last.light))
             {
-                state(d);
+                const before = last.kind ? /** @type {any} */ (KINDS)[last.kind] : null;
+                before?.exit?.();
+                kind.enter(step.light);
+                last = { kind: step.kind, light: step.light };
             }
-            const source = indicesAt + d * indexCount * 4;
+            kind.draw(d);
+            const gui = step?.kind === 'shader' && d % 2 === 1;
+            const source = gui ? guiIndicesAt : indicesAt + d * indexCount * 4;
             record('glDrawElements', GL.TRIANGLES, indexCount, GL.UNSIGNED_INT, source);
             bytes.copyWithin(write, source, source + indexCount * 4);
             view.setUint32(write - 20, 24 + indexCount * 4, true);
@@ -391,14 +629,20 @@ async function run(profiler = null){
  * the marks (`MARKS`): the worker's while it is open, else the engine's while that is open,
  * else the bench's own. Each node's samples are scaled to the bytes V8 gives the node.
  * @param {any} profile
- * @returns {{ engine: number, worker: number }}
+ * @returns {{ engine: number, worker: number,
+ *     sites: { engine: Map<string, number>, worker: Map<string, number> } }}
  */
 function allocatedBySide(profile){
     /** @type {Map<number, number>} */
     const selfBytes = new Map();
+    /** @type {Map<number, string>} */
+    const siteOf = new Map();
     /** @param {any} node */
     const walk = node=>{
         selfBytes.set(node.id, node.selfSize);
+        const frame = node.callFrame;
+        siteOf.set(node.id, `${frame.functionName || '(anonymous)'} `
+            + `${frame.url.slice(frame.url.lastIndexOf('/') + 1)}:${frame.lineNumber + 1}`);
         for (const child of node.children)
         {
             walk(child);
@@ -413,6 +657,8 @@ function allocatedBySide(profile){
     }
     const samples = [...profile.samples].sort((a, b)=>a.ordinal - b.ordinal);
     const sides = { engine: 0, worker: 0 };
+    /** Bytes by allocating site (`function file:line`), each side's. */
+    const sites = { engine: new Map(), worker: new Map() };
     let engine = false;
     let worker = false;
     for (const sample of samples)
@@ -427,16 +673,19 @@ function allocatedBySide(profile){
         }
         else if (worker || engine)
         {
-            sides[worker ? 'worker' : 'engine'] += sample.size
-                * /** @type {number} */ (selfBytes.get(sample.nodeId))
+            const side = worker ? 'worker' : 'engine';
+            const size = sample.size * /** @type {number} */ (selfBytes.get(sample.nodeId))
                 / /** @type {number} */ (sampled.get(sample.nodeId));
+            sides[side] += size;
+            const site = siteOf.get(sample.nodeId);
+            sites[side].set(site, (sites[side].get(site) ?? 0) + size);
         }
     }
     if (engine || worker)
     {
         throw new Error('a mark was not sampled: the sides cannot be told apart');
     }
-    return sides;
+    return { ...sides, sites };
 }
 
 /** @param {number[]} values */
@@ -460,8 +709,20 @@ const profiler = new Session();
 profiler.connect();
 await profiler.post('HeapProfiler.enable');
 const { profile } = await run(profiler);
-const { engine, worker } = allocatedBySide(profile);
+if (args.includes('--profile'))
+{
+    writeFileSync(flag('--profile', ''), JSON.stringify(profile));
+}
+const { engine, worker, sites } = allocatedBySide(profile);
 const kb = (/** @type {number} */ bytes)=>`${Math.round(bytes / (frames - 3) / 1024)} KB`;
 console.log(`allocated a frame, sampled: engine ${kb(engine)}`
     + (remote ? `, worker ${kb(worker)}` : ''));
+for (const side of /** @type {const} */ (['engine', 'worker']))
+{
+    const top = [...sites[side]].sort((a, b)=>b[1] - a[1]).slice(0, topSites);
+    for (const [site, bytes] of remote || side === 'engine' ? top : [])
+    {
+        console.log(`  ${side} ${kb(bytes).padStart(7)}  ${site}`);
+    }
+}
 process.exit(0);

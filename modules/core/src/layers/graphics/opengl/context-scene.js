@@ -21,6 +21,7 @@ import { colourMaterialTargets, lightVertex, normalMatrix, normalise } from './l
 import { baseLevelOf, swizzleCode } from './objects.js';
 import { compare, drawPrimitive } from './pipeline.js';
 import { TESS } from './context-tessellation.js';
+import { CONVENTIONAL_UNITS } from './state.js';
 
 /**
  * The blend factor for one channel, as the specification's table gives it.
@@ -220,6 +221,95 @@ class BoundUnit {
     }
 }
 
+/** A face of a scene unit's texture: its base level, whose texels are read only where read. */
+class UnitImage {
+    constructor(){
+        /** @type {import('./objects.js').TextureLevel} */
+        this.level = /** @type {any} */ (null);
+        this.width = 0;
+        this.height = 0;
+    }
+
+    // Read where something reads them: a compressed level is decoded only then, and a
+    // device sampling its blocks never does.
+    get texels(){
+        return this.level.texels ?? blankTexels(this.level);
+    }
+}
+
+/** A scene's unit, filled again by every draw (`fillUnit`). */
+function unitRecord(){
+    const images = Array.from({ length: 6 }, ()=>new UnitImage());
+    return {
+        index: 0,
+        texture: /** @type {any} */ (null),
+        /** @type {UnitImage[]} */
+        images: images.slice(0, 1),
+        one: images.slice(0, 1),
+        six: images,
+        cube: false,
+        rectangle: false,
+        baseFormat: 0,
+        /** @type {import('./texture.js').SamplerParameters} */
+        parameters: { magFilter: 0, minFilter: 0, wrapS: 0, wrapT: 0 },
+        swizzle: '',
+        env: /** @type {any} */ (null),
+        matrix: /** @type {any} */ (null),
+        /** @type {{ modes: (number | null)[], objectPlanes: any, eyePlanes: any } | null} */
+        generation: null,
+        generated: { modes: /** @type {(number | null)[]} */ ([null, null, null, null]),
+            objectPlanes: null, eyePlanes: null },
+    };
+}
+
+/**
+ * @param {ReturnType<typeof unitRecord>} record
+ * @param {{ index: number, texture: any, unit: any }} entry  an active unit
+ * @param {any} matrices  the context's matrix stacks
+ * @param {{ drawn: (level: any) => void } | null | undefined} levels
+ */
+function fillUnit(record, entry, matrices, levels){
+    const { index, texture, unit } = entry;
+    const cube = texture.target === GL.TEXTURE_CUBE_MAP;
+    record.images = cube ? record.six : record.one;
+    for (let face = 0; face < record.images.length; face++)
+    {
+        const level = /** @type {import('./objects.js').TextureLevel} */ (
+            baseLevelOf(texture, face));
+        // Needed by a draw: the processor keeps its bytes where it reads them.
+        levels?.drawn(level);
+        const image = record.images[face];
+        image.level = level;
+        image.width = level.width;
+        image.height = level.height;
+    }
+    record.index = index;
+    record.texture = texture;
+    record.cube = cube;
+    // A rectangle (3.1) is read at texel coordinates.
+    record.rectangle = texture.target === GL.TEXTURE_RECTANGLE;
+    record.baseFormat = /** @type {import('./objects.js').TextureLevel} */ (
+        baseLevelOf(texture)).baseFormat;
+    const parameters = record.parameters;
+    parameters.magFilter = texture.parameters.get(GL.TEXTURE_MAG_FILTER);
+    parameters.minFilter = texture.parameters.get(GL.TEXTURE_MIN_FILTER);
+    parameters.wrapS = texture.parameters.get(GL.TEXTURE_WRAP_S);
+    parameters.wrapT = texture.parameters.get(GL.TEXTURE_WRAP_T);
+    record.swizzle = swizzleCode(texture.parameters);
+    record.env = unit.env;
+    record.matrix = matrices.textureCurrents[index];
+    let generated = false;
+    const modes = record.generated.modes;
+    for (let k = 0; k < 4; k++)
+    {
+        generated ||= unit.genEnabled[k] !== 0;
+        modes[k] = unit.genEnabled[k] ? unit.genModes[k] : null;
+    }
+    record.generated.objectPlanes = unit.objectPlanes;
+    record.generated.eyePlanes = unit.eyePlanes;
+    record.generation = generated ? record.generated : null;
+}
+
 /**
  * @param {import('./kernel.js').ContextKernel} kernel
  */
@@ -227,6 +317,12 @@ export function createSceneBuilder(kernel){
     const { record } = kernel;
     const side = kernel.side;
     const on = (/** @type {number} */ cap)=>record(cap).values[0] !== 0;
+
+    /** @returns {import('./pipeline.js').SceneProgram} */
+    const stageRecord = ()=>/** @type {any} */ ({ name: 0, version: 0, text: '', ir: null,
+        local: null, localVersion: 0, env: null, envVersion: 0 });
+    const vertexStage = stageRecord();
+    const fragmentStage = stageRecord();
 
     // A program stage is what the renderer draws with only when its cap
     // is on, its target has a program bound, and that program loaded: an
@@ -249,17 +345,26 @@ export function createSceneBuilder(kernel){
         {
             return null;
         }
-        return {
-            name: program.name,
-            version: program.version,
-            text: program.text,
-            ir: program.parsed,
-            local: program.local,
-            localVersion: program.localVersion,
-            env: /** @type {Float32Array} */ (programsSide.env.get(target)),
-            envVersion: programsSide.envVersion(target),
-        };
+        // The stage's own record, filled again by the next draw: a draw state's key copies it.
+        const into = kind === 'vertex' ? vertexStage : fragmentStage;
+        into.name = program.name;
+        into.version = program.version;
+        into.text = program.text;
+        into.ir = program.parsed;
+        into.local = program.local;
+        into.localVersion = program.localVersion;
+        into.env = /** @type {Float32Array} */ (programsSide.env.get(target));
+        into.envVersion = programsSide.envVersion(target);
+        return into;
     };
+
+    /**
+     * The scene's units, filled again by every draw, and its lists of the first so many:
+     * what keeps a unit past the draw (the fixed block's cache, a draw state) keeps a copy.
+     */
+    const unitRecords = Array.from({ length: CONVENTIONAL_UNITS }, unitRecord);
+    const unitLists = Array.from({ length: CONVENTIONAL_UNITS + 1 },
+        (_, count)=>Object.freeze(unitRecords.slice(0, count)));
 
     /** The units' bindings as a draw reads them, made once. @type {BoundUnit[] | null} */
     let boundUnits = null;
@@ -316,6 +421,9 @@ export function createSceneBuilder(kernel){
         lit,
     });
 
+    /** The scene's scissor box, filled again by every draw. */
+    const sceneBox = { x0: 0, y0: 0, x1: 0, y1: 0 };
+
     /** @returns {typeof built} */
     function scene(){
         const matrices = kernel.matrices;
@@ -356,57 +464,11 @@ export function createSceneBuilder(kernel){
             : null;
 
         const active = side.activeTextures();
-        /** @type {readonly import('./pipeline.js').SceneUnit[]} */
-        const units = active.length === 0 ? NO_UNITS : active.map((/** @type {any} */ entry)=>{
-            const { index, texture, unit } = entry;
-            const cube = texture.target === GL.TEXTURE_CUBE_MAP;
-            // A rectangle (3.1) is read at texel coordinates.
-            const rectangle = texture.target === GL.TEXTURE_RECTANGLE;
-            const images = [];
-            for (let face = 0; face < (cube ? 6 : 1); face++)
-            {
-                const level = /** @type {import('./objects.js').TextureLevel} */ (
-                    baseLevelOf(texture, face));
-                // Needed by a draw: the processor keeps its bytes where it reads them.
-                kernel.levels?.drawn(level);
-                images.push({
-                    width: level.width,
-                    height: level.height,
-                    // Read where something reads them: a compressed level is
-                    // decoded only then, and a device sampling its blocks never
-                    // does.
-                    get texels(){
-                        return level.texels ?? blankTexels(level);
-                    },
-                });
-            }
-            const generated = unit.genEnabled.some((/** @type {number} */ g)=>g !== 0);
-            return {
-                index,
-                texture,
-                images,
-                cube,
-                rectangle,
-                baseFormat: /** @type {import('./objects.js').TextureLevel} */ (
-                    baseLevelOf(texture)).baseFormat,
-                parameters: {
-                    magFilter: texture.parameters.get(GL.TEXTURE_MAG_FILTER),
-                    minFilter: texture.parameters.get(GL.TEXTURE_MIN_FILTER),
-                    wrapS: texture.parameters.get(GL.TEXTURE_WRAP_S),
-                    wrapT: texture.parameters.get(GL.TEXTURE_WRAP_T),
-                },
-                swizzle: swizzleCode(texture.parameters),
-                env: unit.env,
-                matrix: matrices.textureCurrents[index],
-                generation: generated
-                    ? {
-                        modes: unit.genModes.map((/** @type {number} */ mode, /** @type {number} */ k)=>(unit.genEnabled[k] ? mode : null)),
-                        objectPlanes: unit.objectPlanes,
-                        eyePlanes: unit.eyePlanes,
-                    }
-                    : null,
-            };
-        });
+        for (let k = 0; k < active.length; k++)
+        {
+            fillUnit(unitRecords[k], active[k], matrices, kernel.levels);
+        }
+        const units = unitLists[active.length];
 
         /** @type {(readonly number[])[] | readonly never[]} */
         let clipPlanes = NO_PLANES;
@@ -503,7 +565,7 @@ export function createSceneBuilder(kernel){
         clipControl.upperLeft = record(GL.CLIP_ORIGIN).values[0] === GL.UPPER_LEFT;
         clipControl.zeroToOne = record(GL.CLIP_DEPTH_MODE).values[0] === GL.ZERO_TO_ONE;
         built.framebuffer = kernel.framebuffer();
-        built.scissor = kernel.scissorBox();
+        built.scissor = kernel.scissorBox(undefined, undefined, sceneBox);
         built.viewportAt = kernel.side.viewportAt;
         built.clipPlanes = clipPlanes;
         built.lighting = lighting;

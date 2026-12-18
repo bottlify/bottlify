@@ -244,6 +244,14 @@ test('the bindings are vertex array object state, and saved with the client vert
         assert.deepEqual(gl.glGetIntegeri_v(GL.VERTEX_BINDING_BUFFER, 2), [name]);
         assert.deepEqual(gl.glGetVertexAttribfvARB(1, GL.VERTEX_ATTRIB_BINDING), [2]);
 
+        // A pointer call writes its point in place: what was saved is a copy of it.
+        gl.glBindVertexArray(0);
+        gl.glVertexAttribPointerARB(6, 2, GL.FLOAT, 0, 48, 28);
+        gl.glPushClientAttrib(GL.CLIENT_VERTEX_ARRAY_BIT);
+        gl.glVertexAttribPointerARB(6, 2, GL.FLOAT, 0, 48, 36);
+        gl.glPopClientAttrib();
+        assert.deepEqual(gl.glGetIntegeri_v(GL.VERTEX_BINDING_OFFSET, 6), [28]);
+
         // Not compiled: made as it is reached.
         const list = gl.glGenLists(1);
         gl.glNewList(list, GL.COMPILE);

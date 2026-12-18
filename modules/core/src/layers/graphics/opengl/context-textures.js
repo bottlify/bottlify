@@ -675,6 +675,11 @@ export function installTextureCalls(context, kernel){
     /** @type {TextureUnit[]} */
     const units = Array.from({ length: TEXTURE_UNITS }, ()=>createUnit(defaults));
     let active = 0;
+    /** `activeTextures`' entries, and its lists of the first so many of them. */
+    const activeEntries = Array.from({ length: CONVENTIONAL_UNITS }, ()=>({ index: 0,
+        texture: /** @type {any} */ (null), unit: units[0] }));
+    const activeLists = Array.from({ length: CONVENTIONAL_UNITS + 1 },
+        (_, count)=>Object.freeze(activeEntries.slice(0, count)));
     /** @type {number[][]} the current texture coordinates, per unit */
     const texCoords = Array.from({ length: TEXTURE_UNITS }, ()=>[0, 0, 0, 1]);
     /**
@@ -799,24 +804,19 @@ export function installTextureCalls(context, kernel){
         },
 
         /**
-         * The units a draw samples: each enabled unit whose highest enabled
-         * target has a complete texture bound, of the conventional four --
-         * the fixed pipeline combines no more, and a program samples by unit
-         * number from the bindings instead. An incomplete one is skipped,
-         * which is the specification's "as if disabled".
+         * The units a draw samples: each enabled unit whose highest enabled target has a
+         * complete texture bound, of the conventional four (a program samples by unit from
+         * the bindings). An incomplete one is skipped, the specification's "as if
+         * disabled". The list and its entries are filled again by the next call.
          *
-         * @returns {{ index: number, texture: import('./objects.js').TextureObject,
+         * @returns {readonly { index: number, texture: import('./objects.js').TextureObject,
          *             unit: TextureUnit }[]}
          */
         activeTextures(){
-            /** @type {{ index: number, texture: import('./objects.js').TextureObject,
-             *           unit: TextureUnit }[]} */
-            const out = [];
-            units.forEach((unit, index)=>{
-                if (index >= CONVENTIONAL_UNITS)
-                {
-                    return;
-                }
+            let count = 0;
+            for (let index = 0; index < units.length && index < CONVENTIONAL_UNITS; index++)
+            {
+                const unit = units[index];
                 for (const target of TARGETS_HIGHEST_FIRST)
                 {
                     if (unit.enabled.get(target) !== 1)
@@ -834,12 +834,15 @@ export function installTextureCalls(context, kernel){
                     }
                     else if (texture && isTextureComplete(texture))
                     {
-                        out.push({ index, texture, unit });
+                        const entry = activeEntries[count++];
+                        entry.index = index;
+                        entry.texture = texture;
+                        entry.unit = unit;
                     }
                     break;
                 }
-            });
-            return out;
+            }
+            return activeLists[count];
         },
 
         /**

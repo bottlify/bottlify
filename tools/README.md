@@ -596,17 +596,23 @@ From `node tools/bench/stand.mjs --only vm,vcall,calls512-scatter on cork 94512c
 
 ### What does a draw cost the engine's thread, and the graphics worker, when an OpenGL context's command ring is played for the worker, in time and in bytes allocated, and how many holds of the run's cache does a frame ask for?
 
-[`bench/gl-ring-draws.mjs`](bench/gl-ring-draws.mjs): `node tools/bench/gl-ring-draws.mjs [--draws 1100] [--indices 300] [--frames 24] [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]`
+[`bench/gl-ring-draws.mjs`](bench/gl-ring-draws.mjs): `node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24] [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3] [--sites 12] [--profile <file>]`
 
 ```
-remote, state doom, 1100 draws a frame of 300 indices, 64 a ring run, 3000 other ranges kept, 24 frames (median of the last 21); node 26.15.0
-run 1: 4.83 µs a draw (min 4.59, max 6.52), wire 891 bytes a draw, 0.0 holds a frame; worker 10.14 µs a draw (min 9.38)
-run 2: 4.74 µs a draw (min 4.59, max 4.99), wire 891 bytes a draw, 0.0 holds a frame; worker 9.96 µs a draw (min 9.30)
-run 3: 4.69 µs a draw (min 4.48, max 4.98), wire 891 bytes a draw, 0.0 holds a frame; worker 10.27 µs a draw (min 9.39)
-allocated a frame, sampled: engine 867 KB, worker 8926 KB
+remote, state doom, 690 draws a frame of 300 indices, 64 a ring run, 3000 other ranges kept, 24 frames (median of the last 21); node 26.15.0
+run 1: 5.71 µs a draw (min 5.20, max 6.54), wire 687 bytes a draw, 0.0 holds a frame; worker 12.65 µs a draw (min 11.87)
+run 2: 5.34 µs a draw (min 5.19, max 6.65), wire 687 bytes a draw, 0.0 holds a frame; worker 12.83 µs a draw (min 12.06)
+run 3: 5.17 µs a draw (min 5.06, max 5.56), wire 687 bytes a draw, 0.0 holds a frame; worker 12.26 µs a draw (min 11.75)
+allocated a frame, sampled: engine 629 KB, worker 2228 KB
+  engine  150 KB  subarray :0
+  engine   78 KB  playRing commands.js:667
+  engine   63 KB  commandWords commands.js:172
+  worker  459 KB  (anonymous) fake-device.js:641
+  worker  406 KB  record gpu.js:3960
+  worker  123 KB  typed wire.js:753
 ```
 
-From `node tools/bench/gl-ring-draws.mjs --runs 3 on core a3e54c0e9 with the per-draw allocations cut, an 8 GB M-series Mac at load average 3.5, 2026-12-18`. A line a run: the median over the frames of the engine's time a draw in playRing, its fastest and slowest frame, the wire's bytes a draw, the holds a frame asks the run's cache for on both sides (Doom 3's two vertex stores made anew every frame; a graphics worker's hold waits for the engine's thread, so it should be 0), then the played side's time a draw, measured apart. The last line is one run more under V8's sampling heap profiler: the bytes each side allocates a frame, garbage included, which is what fills a worker's young generation; a side is told by marks in the samples' order, since a profile's stacks lose what V8 inlined. Each draw follows the state an ARB-program renderer sets for it (arrays out of a buffer object, fifteen program parameters, five textures), as Doom 3's interactions do; about 900 bytes a draw is that state, its indices go by address. On a loaded machine the min is the steadier figure. Here the worker, at 10 us a draw against the engine's 4.7, is the slower side: a game's engine then waits for ring room, and its 'playing the ring' (tools/run/game.mjs) holds that wait. The worker's 8.9 MB a frame, about 8 KB a draw, is mostly the scene and draw state rebuilt for every draw; the engine's 0.9 MB was 5.3 MB on a3e54c0e9 itself.
+From `node tools/bench/gl-ring-draws.mjs --runs 3 (the sites from a run more under --no-turbo-inlining --no-maglev-inlining) on core 1bed077d8 with the scene, draw state and layout filled in place, an 8 GB M-series Mac, load average 4.5, 2026-12-18`. A line a run: the median over the frames of the engine's time a draw in playRing, its fastest and slowest frame, the wire's bytes a draw, the holds a frame asks the run's cache for on both sides (Doom 3's two vertex stores made anew every frame; a graphics worker's hold waits for the engine's thread, so it should be 0), then the played side's time a draw, measured apart. Then one run more under V8's sampling heap profiler: the bytes each side allocates a frame, garbage included, which is what fills a worker's young generation, and the functions that allocate most of them on each side (a function's own bytes; a profile's stacks lose what V8 inlined, so run node with --no-turbo-inlining --no-maglev-inlining for the exact site). A side is told by marks in the samples' order. The frame is Doom 3's lit room (30 lights, 690 draws: depth, stencil shadows, interactions, GUI), whose run on 1bed077d8 allocated 5.2 MB a frame in the graphics worker and 1.1 MB in the engine; the bench at 1bed077d8 gives 7.0 MB and 1.07 MB, about 0.45 MB of the worker's being the fake GPU's own (fake-device.js). On a loaded machine the min is the steadier figure. Here the worker's 2.2 MB a frame is mostly the recorded draw itself (record), which lives until the replay, and the wire's typed views; the engine's 0.6 MB is the ring's pieces (subarray, playRing) and their word views.
 
 ### How fast is cork on this device, in its own browser, and is one build of cork faster than another there, over several runs?
 

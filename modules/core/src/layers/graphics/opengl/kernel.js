@@ -47,7 +47,8 @@
  * @property {() => ContextMemory | null} memory
  * @property {() => import('./raster.js').Framebuffer} framebuffer
  * @property {() => boolean} inPrimitive
- * @property {(test?: number, box?: readonly number[]) => import('./raster.js').Box} scissorBox
+ * @property {(test?: number, box?: readonly number[], into?: import('./raster.js').Box) =>
+ *     import('./raster.js').Box} scissorBox
  *     what the scissor test leaves, of the unindexed test and box unless given others
  * @property {import('./matrix.js').Matrices} matrices  the stacks, in the run's memory, and
  *     one version for every stack's current matrix, moved where a value of one changed: what
