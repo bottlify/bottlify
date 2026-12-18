@@ -45,6 +45,16 @@ test('a map sends none of the store it writes into the mapping: the played map w
         }
     });
 
+test('a draw the command ring carried sends the indices its routine copied once', async()=>{
+    const indices = 1024;
+    const traffic = await glTraffic({ textures: 0, frames: FRAMES, ringIndices: indices });
+    const sent = traffic.methods.filter(method=>/^(glDrawElements|ringIndices)$/.test(method.name))
+        .reduce((sum, method)=>sum + method.bytes, 0);
+    assert.ok(sent >= FRAMES * indices * 4, `the draws were sent: ${sent} bytes`);
+    assert.ok(sent < FRAMES * (indices * 4 + 256),
+        `${FRAMES} draws of ${indices * 4} bytes of indices sent ${sent} bytes`);
+});
+
 test('what a GL call reads for is named by its kind', ()=>{
     assert.equal(glReadsAs('glTexSubImage2D'), 'texels');
     assert.equal(glReadsAs('glCompressedTexImage2DARB'), 'texels');

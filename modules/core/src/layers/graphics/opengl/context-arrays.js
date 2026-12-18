@@ -1953,26 +1953,28 @@ export function installArrayCalls(context, kernel){
         },
 
         /**
-         * An elements draw's indices as the command ring carried them: the offset the
-         * program passed into the bound element buffer, or the copy the routine made
-         * when it found none bound. A routine that kept another binding is said, and
-         * the draw takes them as the context's binding says.
+         * Whether an elements draw the command ring carried takes its indices from the
+         * copy the routine made, which it made when it found no element buffer bound;
+         * else from the offset the program passed into the bound one. A routine that kept
+         * another binding is said, and the draw takes them as the context's binding says.
+         * It answers only that, not the bytes: a remote context sends each call it is made,
+         * and the copy goes once, with the draw.
          *
          * @param {string} name @param {number} count @param {number} type
-         * @param {number} indices @param {ByteSource | null} copy
-         * @returns {number | ByteSource}
+         * @param {number} copied  the bytes the record copied, 0 for none
+         * @returns {boolean}
          */
-        ringIndices(name, count, type, indices, copy){
+        ringIndices(name, count, type, copied){
             context.ringArrays(name);
             const bound = record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0] !== 0;
             const bytes = INDEX_TYPES.has(type) && count > 0 ? count * componentBytes(type) : 0;
-            if (bound ? copy === null : copy !== null && copy.length >= bytes)
+            if (bound ? copied <= 0 : copied > 0 && copied >= bytes)
             {
-                return copy ?? indices;
+                return !bound;
             }
             kernel.diverge(`${name} the command ring carried found ${bound ? '' : 'no '}element`
                 + ' buffer bound when it was played: the routines kept another binding');
-            return indices;
+            return false;
         },
 
         /**

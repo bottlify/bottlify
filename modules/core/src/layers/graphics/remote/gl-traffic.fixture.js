@@ -24,6 +24,7 @@ import { playedOpengl, recordedOpengl } from './opengl.js';
 import { sharedGuest } from './lending.fixture.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { glRun } from '../opengl/run.fixture.js';
+import { GL_COMMANDS } from '../opengl/commands.js';
 
 /** @param {number} value */
 const floatBits = value=>{
@@ -59,11 +60,14 @@ const floatBits = value=>{
  *     the device's periodic spill (`SPILL_SWAPS`) finds the whole load undrawn
  * @param {() => void | Promise<void>} [options.drawn]  told when the last frame is played,
  *     both sides still open
+ * @param {number} [options.ringIndices]  each frame also draws the static buffer by this
+ *     many 32-bit indices, as the command ring plays a draw whose routine copied them
  * @returns {Promise<Traffic>}
  */
 export async function glTraffic(options = {}){
     const { textures = 8, frames = 4, stillBytes = 1 << 20, remote = true,
-        loaded = undefined, drawn = undefined, texelCache = null, idleSwaps = 0 } = options;
+        loaded = undefined, drawn = undefined, texelCache = null, idleSwaps = 0,
+        ringIndices = 0 } = options;
     // The RAM lies in a run's memory beside the lending, as a process's in a space.
     const shared = await sharedGuest({ ramBytes: 64 << 20,
         lost: detail=>assert.fail(detail) });
@@ -239,6 +243,16 @@ export async function glTraffic(options = {}){
             gl('glBindBufferARB', GL.ARRAY_BUFFER, still);
             gl('glVertexPointer', 2, GL.FLOAT, 0, 0);
             gl('glDrawArrays', GL.TRIANGLES, 0, 3 * 64);
+            if (ringIndices > 0)
+            {
+                // The record as the routine leaves it: the arguments, the indices copied after.
+                const copy = new Uint8Array(ringIndices * 4)
+                    .map((_, byte)=>(byte & 3 ? 0 : byte >> 2));
+                const args = [GL.TRIANGLES, ringIndices, GL.UNSIGNED_INT, 0x210000];
+                opengl.withContext(context=>GL_COMMANDS.COMMANDS.glDrawElements.make(context,
+                    /** @type {any} */ ({ arg: (/** @type {number} */ index)=>args[index],
+                        bytes: copy.length, view: ()=>copy })));
+            }
             // Every texture drawn, so each level reaches the device.
             gl('glEnable', GL.TEXTURE_2D);
             for (let index = 0; index < textures; index++)

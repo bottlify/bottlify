@@ -264,14 +264,13 @@ const ELEMENT_BYTES = 16 * 1024;
 
 /**
  * An elements draw's indices as the context reads them (`ringIndices`): the
- * copy, when the record holds one.
+ * copy, when the record holds one, else the offset into the bound buffer.
  *
  * @param {any} context @param {import('../d3d8/commands.js').CommandArgs} c
  * @param {string} name @param {number} count @param {number} type @param {number} indices
  */
-const ringed = (context, c, name, count, type, indices)=>context.ringIndices(name,
-    c.arg(count) | 0, c.arg(type) >>> 0, c.arg(indices) >>> 0,
-    c.bytes > 0 ? c.view(c.bytes) : null);
+const ringed = (context, c, name, count, type, indices)=>(context.ringIndices(name,
+    c.arg(count) | 0, c.arg(type) >>> 0, c.bytes) ? c.view(c.bytes) : c.arg(indices) >>> 0);
 
 const NONE = new Set();
 const VERTEX = [0, 0, 0, 1];

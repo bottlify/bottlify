@@ -3041,9 +3041,8 @@ test('split byte indices in a command ring widen before reuse of the ring', asyn
     const guest = portOver(r.bytes);
     guest.view = ()=>assert.fail('an index list must not join ring frames');
     r.bytes.set([2, 0, 1], 4095);
-    const indices = context.ringIndices('glDrawElements', 3, GL.UNSIGNED_BYTE, 0,
-        new GuestSpan(guest, 4095, 3));
-    context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_BYTE, indices);
+    assert.equal(context.ringIndices('glDrawElements', 3, GL.UNSIGNED_BYTE, 3), true);
+    context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_BYTE, new GuestSpan(guest, 4095, 3));
     r.bytes.fill(0);
     await r.swap();
     const bound = r.gpu.of('setIndexBuffer')[0];
