@@ -642,8 +642,7 @@ export function createCorkHost(config){
         ? { from: own.regs, to: own.regs + WASM_INTERPRETER_STATICS_AT + WASM_INTERPRETER_STATICS }
         : { from: 0, to: 0 };
     /** Whether the engine holds a guest address. @param {number} address */
-    const engineHolds = address=>engineRanges.some(range=>address >= range.from
-        && address < range.to);
+    const engineHolds = address=>acrossEngine(address, 1);
     const tables = tablesSize(own);
     // A profiling run (`blockProfile`) has the block profile past the tables,
     // and the interpreter tier in wasm its hot counts past that.
@@ -961,8 +960,17 @@ export function createCorkHost(config){
      *
      * @param {number} address @param {number} length
      */
-    const acrossEngine = (address, length)=>engineRanges.some(range=>address < range.to
-        && address + length > range.from);
+    const acrossEngine = (address, length)=>{
+        for (let i = 0; i < engineRanges.length; i++)
+        {
+            const range = engineRanges[i];
+            if (address < range.to && address + length > range.from)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /**
      * Whether the memory holds `[address, address + length)` of RAM: asked again
      * of the memory where it did not, another executor having grown it.
@@ -1931,12 +1939,12 @@ export function createCorkHost(config){
     /** The instructions met that neither tier carries, as they were answered. */
     /** @type {string[]} */
     const untiered = [];
-    /** The last slices, newest last: where each began and ended, what it
-     * retired, the traps it crossed and whether it halted -- what a run that
-     * makes no progress is read by.
-     * @type {{ at: number, end: number, retired: number, traps: number, halted: boolean }[]} */
-    const recent = [];
+    // A stalled run needs only the last few slices, in order.
     const RECENT = 16;
+    const recent = Array.from({ length: RECENT }, ()=>({
+        at: 0, end: 0, retired: 0, traps: 0, halted: false,
+    }));
+    let slices = 0;
     // The park loop (hlt; jmp at the thunk base) is where a thread waits, not
     // a path: its starts are left out so the ring keeps how the thread got there.
     const parkBase = (config.thunkBase ?? 0x100000) >>> 0;
@@ -3314,8 +3322,12 @@ export function createCorkHost(config){
             }
         }
         fold();
-        recent.push({ at: startedAt, end: eip(), retired: ran, traps: trapCrossings - trapsBefore,
-            halted });
+        const slice = recent[slices++ % RECENT];
+        slice.at = startedAt;
+        slice.end = eip();
+        slice.retired = ran;
+        slice.traps = trapCrossings - trapsBefore;
+        slice.halted = halted;
         // A slice is a few milliseconds; one of twenty holds a timer's thread,
         // and says what it spent them on.
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings)
@@ -3323,10 +3335,6 @@ export function createCorkHost(config){
             runtime.noteStall?.(`slice i${interpreted}/${Math.round(interpretMs)}ms`
                 + ` f${Math.round(formMs)}ms t${ran - interpreted} h${trapCrossings - trapsBefore}`,
             sliceAt, 20);
-        }
-        if (recent.length > RECENT)
-        {
-            recent.shift();
         }
         hotRetired += ran;
         return ran;
@@ -4552,8 +4560,16 @@ export function createCorkHost(config){
             return out;
         },
         /** The last slices as short strings, newest last. */
-        recentSlices: ()=>recent.map(r=>`${hex(r.at)}->${hex(r.end)} r${r.retired} t${r.traps}`
-            + (r.halted ? ' H' : '')),
+        recentSlices: ()=>{
+            const out = [];
+            for (let i = Math.max(0, slices - RECENT); i < slices; i++)
+            {
+                const r = recent[i % RECENT];
+                out.push(`${hex(r.at)}->${hex(r.end)} r${r.retired} t${r.traps}`
+                    + (r.halted ? ' H' : ''));
+            }
+            return out;
+        },
         hostWrites: ()=>hostWrites,
         hostWrittenBytes: ()=>hostWrittenBytes,
         compiledModules: ()=>runtime.counters().modules,

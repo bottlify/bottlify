@@ -8459,3 +8459,25 @@ test('64-bit MDI uses the same creation layouts for a request, a client and its 
         assert.equal(guest.u32(asked + 32), 80);
         assert.equal(guest.u64(asked + 48), 0x200001234n);
     });
+
+test('window lists reuse a snapshot until a field or the layout changes', ()=>{
+    const { fns, hwnd, service, memory } = withWindow();
+    const first = service.list();
+    assert.equal(service.list(), first);
+    fns.SetWindowLongA.handler([hwnd, -12, 73]);
+    assert.equal(service.list()[0].id, 73);
+    memory.putString(TITLE, 'Other');
+    fns.DefWindowProcA.handler([hwnd, 0x000c, 0, TITLE]);
+    assert.equal(service.list()[0].title, 'Other');
+    assert.equal(first[0].title, 'Main');
+    const child = createWindow(fns, memory, { style: 0x40000000, parent: hwnd });
+    const children = service.list();
+    assert.equal(children.length, 2);
+    service.place(hwnd, 60, 20, 300, 200);
+    const moved = service.list();
+    assert.notEqual(moved[1].rect.left, children[1].rect.left);
+    assert.equal(moved[1].rect.left, moved[0].client.left + moved[1].x);
+    fns.DestroyWindow.handler([child]);
+    assert.equal(service.list().length, 1);
+    assert.equal(children.length, 2);
+});

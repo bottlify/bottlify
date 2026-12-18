@@ -352,12 +352,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     });
     // Its host stands, its state block laid out: the process may put a thread on it.
     link.tell('executor', 'built', []);
-    // A turn of the event loop that waits for no timer (the doorbell's `turn`),
-    // and the store's answers it let in taken from the link.
-    const yieldTurn = async()=>{
-        await link.bell.turn();
-        link.pump();
-    };
+    // A turn of the event loop already has a promise. Pump replies as soon as it settles.
     let yieldedAt = performance.now();
     spent.startedAt = yieldedAt;
     /** The slice the process put on it, null while none. @type {Int32Array | null} */
@@ -393,7 +388,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             // Asked again and again without a pause: a turn of the event loop
             // all the same, now and then, or no translation would ever land.
             const yieldFrom = performance.now();
-            await yieldTurn();
+            await link.bell.turn();
+            link.pump();
             yieldedAt = performance.now();
             spent.yieldMs += yieldedAt - yieldFrom;
         }
@@ -436,7 +432,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             }
             if (now - yieldedAt >= YIELD_MS)
             {
-                await yieldTurn();
+                await link.bell.turn();
+                link.pump();
                 yieldedAt = performance.now();
                 spent.inChainYieldMs += yieldedAt - now;
             }

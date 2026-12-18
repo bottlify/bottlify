@@ -1165,3 +1165,22 @@ test('a fill of code goes a chunk at a time, never a buffer the size of the rang
     assert.ok(lengths.length > 0 && lengths.every(length=>length <= 0x10000),
         `through the path that tells the translator, in chunks: ${lengths.join(', ')}`);
 });
+
+test('integer writes reuse one view per width on data and executable pages', ()=>{
+    const raw = fakeMemory();
+    const views = new Set();
+    const memory = createAccessors({ regions: mapWithPages(), raw: { ...raw,
+        writePhysical(at, bytes){
+            views.add(bytes);
+            raw.writePhysical(at, bytes);
+        },
+    } });
+    for (const at of [0x4000, 0x8000])
+    {
+        memory.writeU8(at, 0x101);
+        memory.writeU16(at + 1, 0x10302);
+        memory.writeU32(at + 3, 0x87060504);
+        assert.deepEqual([...raw.bytes.subarray(at, at + 7)], [1, 2, 3, 4, 5, 6, 135]);
+    }
+    assert.equal(views.size, 3);
+});

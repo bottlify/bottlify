@@ -535,7 +535,7 @@ const WS_EX_TOPMOST = 0x00000008;
  * (`stateOf`): a change to any of them is told to the run.
  */
 const TRACKED_FIELDS = ['x', 'y', 'width', 'height', 'style', 'exStyle', 'parent', 'owner',
-    'title', 'frameless', 'regionBox', 'menu'];
+    'title', 'frameless', 'regionBox', 'menu', 'ncFrame', 'id'];
 const WS_POPUP = 0x80000000;
 const WS_EX_MDICHILD = 0x00000040;
 const ERROR_INVALID_MENU_HANDLE = 1401;
@@ -4286,10 +4286,17 @@ export function createWindowFunctions(host){
             const style = geometry.styleFrame(record);
             const inset = { left: left - window.left, top: top - window.top,
                 right: window.right - right, bottom: window.bottom - bottom };
-            record.ncFrame = inset.left === style.left && inset.top === style.top
+            const frame = inset.left === style.left && inset.top === style.top
                 && inset.right === style.right && inset.bottom === style.bottom ? null
                 : { left: Math.max(0, inset.left), top: Math.max(0, inset.top),
                     right: Math.max(0, inset.right), bottom: Math.max(0, inset.bottom) };
+            // The same frame again is no change to the layout.
+            const was = record.ncFrame;
+            if (!(frame && was && frame.left === was.left && frame.top === was.top
+                && frame.right === was.right && frame.bottom === was.bottom))
+            {
+                record.ncFrame = frame;
+            }
             return 0;
         });
     };
@@ -7279,6 +7286,10 @@ export function createWindowFunctions(host){
         });
     };
 
+    // Drawable lookups share a snapshot until a window or its placement changes.
+    let listedRevision = -1;
+    /** @type {ReturnType<WindowService['list']>} */
+    let windowList = [];
     host.windowService?.({
         /**
          * Brings a device context a program holds up to where its window now
@@ -7426,31 +7437,38 @@ export function createWindowFunctions(host){
             const record = live(hwnd);
             return record ? shown(record) : false;
         },
-        list: ()=>[...windows.values()]
-            .filter(record=>!record.destroyed)
-            .map(record=>({
-                hwnd: `0x${record.hwnd.toString(16)}`,
-                x: record.x, y: record.y, width: record.width, height: record.height,
-                // On the screen, frame and client apart: where a click lands.
-                rect: geometry.windowRect(record),
-                client: geometry.clientRect(record),
-                // In window coordinates: the part of it on the screen at all.
-                region: record.regionBox ?? null,
-                visible: (record.style & WS_VISIBLE) !== 0,
-                className: record.className,
-                title: record.title,
-                parent: record.parent || record.owner
-                    ? `0x${(record.parent || record.owner).toString(16)}` : null,
-                // Inside its parent, as against owned by it: a top-level
-                // window with an owner is still over everything below it.
-                child: isChild(record),
-                id: record.id,
-                // The thread that made it: the only one that may destroy it.
-                thread: creatorOf(record),
-                // The styles that decide how it paints beside its siblings.
-                style: `0x${(record.style >>> 0).toString(16)}`,
-                exStyle: `0x${(record.exStyle >>> 0).toString(16)}`,
-            })),
+        list: ()=>{
+            if (listedRevision !== layoutRevision)
+            {
+                windowList = windows.records().filter(record=>!record.destroyed)
+                    .map(record=>Object.freeze({
+                        hwnd: `0x${record.hwnd.toString(16)}`,
+                        x: record.x, y: record.y, width: record.width, height: record.height,
+                        // On the screen, frame and client apart: where a click lands.
+                        rect: Object.freeze(geometry.windowRect(record)),
+                        client: Object.freeze(geometry.clientRect(record)),
+                        // In window coordinates: the part of it on the screen at all.
+                        region: record.regionBox ?? null,
+                        visible: (record.style & WS_VISIBLE) !== 0,
+                        className: record.className,
+                        title: record.title,
+                        parent: record.parent || record.owner
+                            ? `0x${(record.parent || record.owner).toString(16)}` : null,
+                        // Inside its parent, as against owned by it: a top-level
+                        // window with an owner is still over everything below it.
+                        child: isChild(record),
+                        id: record.id,
+                        // The thread that made it: the only one that may destroy it.
+                        thread: creatorOf(record),
+                        // The styles that decide how it paints beside its siblings.
+                        style: `0x${(record.style >>> 0).toString(16)}`,
+                        exStyle: `0x${(record.exStyle >>> 0).toString(16)}`,
+                    }));
+                Object.freeze(windowList);
+                listedRevision = layoutRevision;
+            }
+            return windowList;
+        },
         /**
          * Places a window the way SetWindowPos does, and tells the program the
          * way DefWindowProc would: a move when it moved and a size when its

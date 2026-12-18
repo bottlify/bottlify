@@ -2883,3 +2883,66 @@ test('an engine view and stack sharing a frame keep one pin until that frame goe
     h.unback(base, base + 3 * frame);
     assert.equal(pins(), before);
 });
+
+test('slice history reuses its records and reports the last sixteen in order', ()=>{
+    const h = host();
+    load(h, 0x20000, Array(48).fill(0xf4));
+    const records = new Set();
+    const push = Array.prototype.push;
+    Array.prototype.push = function(/** @type {any[]} */ ...items){
+        const item = items[0];
+        if (item && typeof item === 'object' && 'retired' in item && 'traps' in item)
+        {
+            records.add(item);
+        }
+        return push.apply(this, items);
+    };
+    try
+    {
+        for (let i = 0; i < 48; i++)
+        {
+            h.runSlice(1);
+        }
+    }
+    finally
+    {
+        Array.prototype.push = push;
+    }
+    assert.ok(records.size <= 16, `made ${records.size} slice records`);
+    const address = (/** @type {number} */ i)=>(0x20020 + i).toString(16).padStart(8, '0');
+    assert.deepEqual(h.recentSlices(), Array.from({ length: 16 },
+        (_, i)=>`${address(i)}->${address(i + 1)} r1 t0 H`));
+});
+
+for (const method of ['writeU32Data', 'writeData'])
+{
+    test(`${method} checks engine pages without making a predicate per store`, ()=>{
+        const h = host();
+        const at = h.block().byteOffset;
+        const before = h.readU32(at);
+        const bytes = Uint8Array.of(1, 2, 3, 4);
+        const some = Array.prototype.some;
+        const predicates = new Set();
+        /** @this {any[]} @param {(value: any, i: number, a: any[]) => unknown} predicate
+         * @param {any} [receiver] */
+        const track = function(predicate, receiver){
+            predicates.add(predicate);
+            return some.call(this, predicate, receiver);
+        };
+        Array.prototype.some = track;
+        try
+        {
+            for (const address of [at, 0x20000, 0x20004])
+            {
+                h[method](address, method === 'writeData' ? bytes : 0x04030201);
+            }
+        }
+        finally
+        {
+            Array.prototype.some = some;
+        }
+        assert.equal(h.readU32(at), before);
+        assert.equal(h.readU32(0x20004), 0x04030201);
+        assert.ok(predicates.size <= 1, `made ${predicates.size} predicates`);
+    });
+}
