@@ -15,7 +15,8 @@
  * from `frameTableOf` or `frameTable()`. Each must be followed, in its named function, by a
  * `framesWritten` call in its own block or one around it - not in a branch beside it; a
  * writer's own body is a writer, its callers the sites checked.
- * Tests are left to the gates, which fail where a test that runs code forgets to tell.
+ * Tests and their fixtures are left to the gates, which fail where a test that runs code
+ * forgets to tell.
  *
  *     node tools/checks/check-frame-writes.mjs
  */
@@ -43,7 +44,7 @@ const sources = dir=>readdirSync(dir).flatMap(name=>{
     {
         return name === 'testing' || name === 'node_modules' ? [] : sources(path);
     }
-    return /\.(m?js)$/.test(name) && !/\.(test|itest)\.m?js$/.test(name) ? [path] : [];
+    return /\.(m?js)$/.test(name) && !/\.(test|itest|fixture)\.m?js$/.test(name) ? [path] : [];
 });
 
 /** The name a function is known by, or null for one passed along unnamed. */
