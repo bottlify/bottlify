@@ -5,22 +5,14 @@
  */
 
 /**
- * The client ranges a GL draw reads - its indices, its vertex arrays - kept by the
- * renderer in buffers of its own, taken again only where the engine's write watch
- * finds them written: a static mesh drawn from client memory thousands of times a
- * frame. A remote context's two sides walk one list of keys in the order the draws
- * read them (`gpu-model.js` mirrors `gpu.js`), so both keep the same ranges; the
- * recording lends a range new or written, the played side takes again what the call
- * was lent whole and binds its copy otherwise. A lend is held until its call is
- * played, so a write after a draw never reaches the bytes that draw was given.
- *
- * A copy of a range made earlier - the indices a command ring's record carries - is
- * the bytes where the range lies while the side's write watch finds the range
- * unwritten since before the copy was made (`stillAt`). Then the draw names the range
- * by its address (`RingIndices`): with no bytes where both sides keep it, or with the
- * copy where the drawing side is to take it - never the program's memory, which may
- * have been written since the look. A range no draw keeps yet is watched apart from
- * the list both sides walk, by the side that asks, until a draw keeps it.
+ * The client ranges a GL draw reads (indices, vertex arrays) kept in the renderer's own
+ * buffers, taken again only where the write watch finds them written: a static mesh drawn
+ * from client memory thousands of times a frame. Both sides of a remote context walk one
+ * key list in draw order (`gpu-model.js` mirrors `gpu.js`), so both keep the same ranges:
+ * the recording lends a range new or written, the played side takes what was lent whole,
+ * else binds its copy; a lend is held until its call plays, so a later write never reaches it.
+ * A ring record's copy stands for the range while unwritten since the copy (`stillAt`); a
+ * range no draw keeps yet is watched apart from the list, by the side that asks.
  */
 
 import { GuestSpan } from '../internal/guest-span.js';
@@ -30,6 +22,7 @@ import { GuestSpan } from '../internal/guest-span.js';
 /**
  * Client indices a command ring's draw names by the program's address: `copy`, the
  * record's copy for the drawing side to take; without it, the copy that side keeps.
+ * Never the program's memory itself, which may have been written since the look.
  *
  * @typedef {{ at: number, copy?: ByteSource }} RingIndices
  */
@@ -71,11 +64,7 @@ export const keptLooks = ()=>looks;
  *         => 'kept' | 'handed' | 'written' | null }} Keep
  *     a range a draw reads as `kind`: its bytes where the drawing side is to take them
  *     (always, on the recording), null where it binds its own copy; a ring's draw gives
- *     `ring`, is not looked at, and is answered the copy it hands, if any. `stillAt`:
- *     whether a copy of the range made after `since` (`keptLooks`) is still its bytes -
- *     `kept` where both sides keep them, `handed` where the copy is to be handed over -
- *     or `written` where it may not be; null where the side has no write watch, and for
- *     a range it begins to watch here. It moves nothing both sides keep.
+ *     `ring`, is not looked at, and is answered the copy it hands, if any.
  */
 
 /**
@@ -117,7 +106,14 @@ export function createKeptRanges(take, watchWrites = null){
      */
     const watched = new Map();
     let watchedBytes = 0;
-    /** @type {Keep['stillAt']} */
+    /**
+     * Whether a copy of the range made after `since` (`keptLooks`) is still its bytes:
+     * `kept` where both sides keep them, `handed` where the copy is to be handed over,
+     * `written` where it may not be; null where the side has no write watch, and for a
+     * range it begins to watch here. It moves nothing both sides keep.
+     *
+     * @type {Keep['stillAt']}
+     */
     const stillAt = (kind, address, length, since)=>{
         const key = keyOf(kind, address, length);
         const entry = kept.get(key);

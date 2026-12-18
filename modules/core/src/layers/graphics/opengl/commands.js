@@ -598,16 +598,13 @@ export const RING_HANDED = 2;
 
 /**
  * The elements draws of a ring's run whose copied indices are still the bytes at the
- * program's address, by the side's write watch since `since` (`kept-ranges.js` stillAt):
- * each one's word offset and how it names them, `RING_KEPT` where both sides keep the
- * range and `RING_HANDED` where the copy goes with the address; and how many were found
- * written since their copy. Only a draw whose indices may go to the device as they lie
- * whatever the state is is asked: what the state says is the play's (`ringByAddress`).
- *
+ * program's address, unwritten since `since` (`kept-ranges.js` stillAt), as pairs: word
+ * offset, then `RING_KEPT` (both sides keep the range) or `RING_HANDED` (the copy goes with
+ * the address). Only draws that may go as they lie are asked; the play decides by state.
  * @param {import('../internal/guest-span.js').ByteSource} records  whole records
  * @param {number} since
  * @param {import('./kept-ranges.js').Keep | null | undefined} keep
- * @returns {{ draws: number[], written: number }}
+ * @returns {{ draws: number[], written: number }} `written`: draws written since the copy
  */
 export function markRing(records, since, keep){
     /** @type {number[]} */
@@ -657,20 +654,13 @@ export function markRing(records, since, keep){
 const ONE_PLAIN = new Uint8Array(1);
 
 /**
- * Plays a run of a context's ring. Each elements draw whose copied indices are still the
- * bytes at the program's address (`markRing`) names them by the address, so the renderer
- * takes them as a range it keeps (`kept-ranges.js`). The run goes to the context's
- * `commands` in one call, which a remote context sends whole: as pieces, each such draw
- * a piece of its own, marked, its copy left out where both sides keep the range. A draw
- * the state at its turn keeps from naming its indices so (`ringByAddress`) is made from
- * its record, which `copies` answers where it was left out.
- *
+ * Plays a run of a context's ring as one `commands` call, which a remote context sends whole.
+ * A draw still at the program's address (`markRing`) is a marked piece named by address, its
+ * copy left out where both sides keep it; one `ringByAddress` refuses is made from its record.
  * @param {any} context
  * @param {import('../internal/guest-span.js').ByteSource} records  whole records
- * @param {number} since  the kept ranges' count of looks (`keptLooks`) before the ring
- *     was last read: every record here was written after it
- * @param {{ kept: number, handed: number, written: number }} named  counts the draws
- *     named by address, and those whose indices may have been written since the copy
+ * @param {number} since  `keptLooks` before the ring was last read: every record is newer
+ * @param {{ kept: number, handed: number, written: number }} named  draws counted by mark
  * @returns {number} how many calls were made
  */
 export function playRing(context, records, since, named){
@@ -728,10 +718,7 @@ export function playRing(context, records, since, named){
 }
 
 /**
- * Makes a ring's run as `playRing` gives it, on either side: an unmarked piece's records
- * in order, a marked draw by the program's address where the state lets its indices go as
- * they lie (`ringByAddress`), else from its record.
- *
+ * Makes a ring's run as `playRing` gives it, the same on either side.
  * @param {any} context
  * @param {readonly import('../internal/guest-span.js').ByteSource[]} pieces
  * @param {ArrayLike<number>} marked  each piece's mark: 0, `RING_KEPT` or `RING_HANDED`

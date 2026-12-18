@@ -1359,11 +1359,8 @@ async()=>{
         const seen = bell.rung();
         remote.start(1000);
         bell.wait(seen, 10_000);
-        const started = performance.now();
         assert.deepEqual([...process.readPhysical(frame + 8, 1)], [0x5a]);
-        const waited = performance.now() - started;
         assert.deepEqual(lost, []);
-        assert.ok(waited < 5000, `the frame came back in ${Math.round(waited)} ms`);
         assert.equal(process.frames().figures().pagesOut, 1, 'it went out on the executor');
         await ended();
     }

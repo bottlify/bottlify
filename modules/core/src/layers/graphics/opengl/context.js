@@ -852,10 +852,9 @@ export function createGlContext(options = {}){
         },
 
         /**
-         * The calls a run of the command ring carried, made in order, as `playRing`
-         * gives them: in pieces, its draws by address marked (`playPieces`). None of
-         * them answers anything, so only a record the routines could not have written
-         * is worth saying.
+         * The calls a run of the command ring carried, made in order as `playRing` gives
+         * them (`playPieces`). None answers anything, so only a record the routines could
+         * not have written is worth saying.
          *
          * @param {readonly import('../internal/guest-span.js').ByteSource[]} pieces
          * @param {ArrayLike<number>} marks

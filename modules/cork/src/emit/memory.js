@@ -836,12 +836,10 @@ export function addWindowHitHelper(m, layout, spanHit){
 
 /**
  * Adds the helper an access calls where its frame's entry may make it leave
- * (`takeFrameEntry`): its address (`helperAddress`), the entry's low 32 bits, the
- * access's size and whether the pages are to be tested (a read's). It answers the exit's
- * code, or 0 where the access goes on through the entry's delta: #GP where a page is
- * inaccessible (tested) or the frame is out or trimmed, held to the host where the bytes
- * run past a seam's frame end.
- *
+ * (`takeFrameEntry`), given its address (`helperAddress`), the entry's low 32 bits, the
+ * size and whether to test the pages (a read's). It answers 0 where the access goes on
+ * through the entry's delta, else the exit's code: #GP for an inaccessible page (tested)
+ * or a frame out or trimmed, held to the host where the bytes run past a seam's frame end.
  * @param {import('../wasm/encoder.js').ModuleBuilder} m
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @returns {number} the function index

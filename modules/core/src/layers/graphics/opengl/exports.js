@@ -752,12 +752,10 @@ export function createOpengl(services){
 
     /**
      * Each context's command ring (`commands.js`): a block whose address the
-     * routines read out of the TEB of the thread it is current on, and the
-     * host's reader of what they wrote. Made when the context is first made
-     * current; none where there is no guest memory to make one in.
-     *
-     * `since` is the kept ranges' count of looks (`keptLooks`) when the ring was
-     * last read: what the reader finds next was written after it (`playRing`).
+     * routines read out of the TEB of the thread it is current on, and the host's
+     * reader of what they wrote; made when the context is first made current, none
+     * where there is no guest memory to make one in. `since` is `keptLooks` when the
+     * ring was last read: what the reader finds next was written after it (`playRing`).
      *
      * @type {WeakMap<any, { span: number, block: number, since: number,
      *     reader: ReturnType<typeof createCommandReader> }>}

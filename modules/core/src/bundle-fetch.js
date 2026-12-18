@@ -27,10 +27,9 @@ import { openSync } from './system/opfs-file.js';
 /**
  * Brings the range at `offset` that `places` cover into them; settles once
  * every view is filled, and fails where the bytes came short or long. A file
- * on this device read on this thread at once also answers `now`: the bytes at
- * `offset` read into `into` before it returns, false where it cannot read into
- * that memory (a growable one), so a program's read takes them from the device
- * as Windows does, with nothing kept on the way.
+ * read on this thread at once also answers `now`: the bytes read into `into`
+ * before it returns, false where it cannot read into that (growable) memory,
+ * so a program's read comes from the device as on Windows, nothing kept.
  *
  * @typedef {((offset: number, places: Places) => Promise<void>)
  *     & { now?: (offset: number, into: Uint8Array) => boolean }} BundleFetch

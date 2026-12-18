@@ -1980,12 +1980,10 @@ export function installArrayCalls(context, kernel){
 
         /**
          * Whether an elements draw the command ring carried takes its indices from the
-         * copy the routine made, which it made when it found no element buffer bound;
-         * else from the offset the program passed into the bound one. A routine that kept
-         * another binding is said, and the draw takes them as the context's binding says.
-         * It answers only that, not the bytes: a remote context sends each call it is made,
-         * and the copy goes once, with the draw.
-         *
+         * routine's copy (made when no element buffer was bound), else from the offset into
+         * the bound one; a routine that kept another binding is said, and the draw follows
+         * the context's binding. Only the answer, not the bytes: a remote context sends each
+         * call made, and the copy goes once, with the draw.
          * @param {string} name @param {number} count @param {number} type
          * @param {number} copied  the bytes the record copied, 0 for none
          * @returns {boolean}

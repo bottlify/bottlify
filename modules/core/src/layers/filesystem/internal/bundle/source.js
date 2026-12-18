@@ -51,15 +51,13 @@ export const BLOCK_MISS = 'BLOCK_MISS';
 
 /**
  * Where a bundle's blocks are kept decoded (`cache.js`).
- *
  * @typedef {Object} KeptBlocks
  * @property {<T>(index: number, read: (body: Uint8Array) => T) => T | undefined} with
- *     the block read in place inside `read`, brought back from the disk first
- *     where it went there; undefined where it is not here
+ *     the block read in place inside `read`, back from the disk first; undefined if not here
  * @property {string} [prefix]  its blocks' names in the cache's space of blocks
  * @property {(index: number) => boolean} [has]  whether a block is such a body
- * @property {(index: number) => void} [readThrough]  a read reached the block's
- *     end: nothing keeps it in memory for the program, which has its bytes
+ * @property {(index: number) => void} [readThrough]  a read reached the block's end:
+ *     the program has its bytes, so nothing keeps the block in memory for it
  */
 
 /**

@@ -62,11 +62,9 @@ const URGENT = Object.freeze({ urgent: true });
 /**
  * Memory one object keeps for its life (`hold`): `bytes` until `release`,
  * after which it is not touched again, or until `until`'s object is collected.
- * `again`, where the room is the cache's, is the same room for a new length, zero, where
- * it holds it and no more than twice over, else null: an object that makes its memory
- * anew at about the size it had (a GL buffer's store, every frame) keeps its room rather
- * than asking the cache, whose keeper may be a busy thread another one waits on.
- *
+ * `again` (a cache room only, still held) is the same room zeroed for a new
+ * length it holds at most twice over, else null: memory remade at about its size
+ * (a GL buffer's store, every frame) skips the cache, whose keeper may be busy.
  * @typedef {{ bytes: Uint8Array, release: () => void, until: (owner: object) => void,
  *     again?: (length: number) => Uint8Array | null }} Held
  */
@@ -79,8 +77,7 @@ const URGENT = Object.freeze({ urgent: true });
  * @property {number} heldBytes  their bytes
  * @property {number} grows  rooms made larger
  * @property {number} refused  rooms the cache had no room for (`NoRoom`)
- * @property {Record<string, { held: number, bytes: number }>} byName  rooms held now and
- *     their bytes by the name a scratch or hold was asked under (`gl/level`): who holds what
+ * @property {Record<string, { held: number, bytes: number }>} byName  held now, by name
  */
 
 /**

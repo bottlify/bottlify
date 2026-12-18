@@ -680,7 +680,8 @@ test('device ReadFile writes guest frames directly and falls back at protected p
     t.after(()=>memory.close());
     const cpu = createCorkHost({ engine, memoryBudget: testAccount(), run: memory,
         memorySize: 64 << 20, space: 2 ** 31, trapPort: 0x1234,
-        entryVector: 0x7000, initialStack: 0x300000, cork: { hashSlots: 1 << 16 } });
+        entryVector: 0x7000, initialStack: 0x300000,
+        cork: { hashSlots: 1 << 16, sliceMs: Infinity } });
     const base = 0x10000;
     const out = base + 0x8000;
     assert.ok(cpu.back(base, base + 0x10000));

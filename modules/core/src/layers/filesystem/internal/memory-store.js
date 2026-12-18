@@ -123,10 +123,9 @@ import { grainsOf } from '@bottlify/cellar';
 
 /**
  * Where a read's bytes go, part by part: a view of where they lie and where
- * in the range it goes, valid only inside the call and never written to.
- *
- * A synchronous device may fill the destination itself. Every view returned
- * by `into` ends with `adopted`, length zero if the device declined it.
+ * in the range it goes, valid only inside the call and never written to. A
+ * synchronous device may fill the destination itself: every view returned by
+ * `into` ends with `adopted`, length zero if the device declined it.
  *
  * @typedef {((bytes: Uint8Array, at: number) => void) & {
  *     into?: (at: number, length: number) => Uint8Array | null,
