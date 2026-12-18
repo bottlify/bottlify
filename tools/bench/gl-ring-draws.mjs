@@ -27,7 +27,7 @@
  *
  *   node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24]
  *       [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]
- *       [--sites 12] [--profile <file>]
+ *       [--sites 12] [--profile <file>] [--watch stamps|clock] [--dynamic]
  *
  * --lights sets the frame's size (23 draws a light: 690 at 30, Doom 3's frame of a lit
  * room). --batch is how many draws the ring holds when the host reads it (a crossing call
@@ -40,6 +40,12 @@
  * ring left out. --sites lists that many top allocating functions a side (a function's
  * own bytes; run node with --no-turbo-inlining --no-maglev-inlining for the exact site),
  * --profile writes the profile for DevTools.
+ * --watch clock watches the program's writes as the processor's write clock does
+ * (`cpu/internal/write-clock.js`) over page marks the bench keeps as the translator's are
+ * kept, another executor running guest code at every other ring read; `stamps` is Cellar's
+ * stamps. --dynamic gives the shadow draws Doom 3's frame-temporary geometry: vertices put in
+ * a buffer redefined each frame by glBufferSubDataARB before each draw, at rising offsets,
+ * and indices written again each frame.
  */
 
 import { writeFileSync } from 'node:fs';
@@ -60,6 +66,7 @@ const { sharedGuest } = await import(inGraphics('remote/lending.fixture.js'));
 const { roomy, testScratch } = await import(inGraphics('../cache/testing.fixture.js'));
 const { glRun } = await import(inGraphics('opengl/run.fixture.js'));
 const { GuestSpan } = await import(inGraphics('internal/guest-span.js'));
+const { createWriteClock } = await import(inGraphics('../cpu/internal/write-clock.js'));
 
 const args = process.argv.slice(2);
 /** @param {string} name @param {string} fallback */
@@ -73,6 +80,8 @@ const remote = flag('--mode', 'remote') === 'remote';
 const runs = Number(flag('--runs', '3'));
 const resident = Number(flag('--resident', '3000'));
 const topSites = Number(flag('--sites', '12'));
+const clockWatch = flag('--watch', 'stamps') === 'clock';
+const dynamicGeometry = args.includes('--dynamic');
 
 /**
  * A frame's draws in order, by pass (`KINDS` in `run`): the depth fill, each light's shadow
@@ -156,6 +165,40 @@ async function run(profiler = null){
     const shared = await sharedGuest({ ramBytes: 64 << 20, lost: detail=>{
         throw new Error(detail);
     } });
+    // The pages written since each was last taken, and those ever taken (armed), as the
+    // translator keeps its marks (`takeWrites`); the other executor's count of its runs.
+    const dirty = new Set();
+    const armed = new Set();
+    let epoch = 0;
+    const epochs = [0];
+    /** @param {number} address @param {number} length */
+    const writing = (address, length)=>{
+        shared.writing(address, length);
+        for (let page = address >>> 12; page <= (address + length - 1) >>> 12; page++)
+        {
+            dirty.add(page);
+        }
+    };
+    const clock = createWriteClock({
+        take: (from, length)=>{
+            /** @type {number[]} */
+            const written = [];
+            for (let page = from >>> 12; page <= (from + length - 1) >>> 12; page++)
+            {
+                if (!armed.has(page) || dirty.has(page))
+                {
+                    written.push(page);
+                    armed.add(page);
+                    dirty.delete(page);
+                }
+            }
+            return written;
+        },
+        epochs: ()=>{
+            epochs[0] = epoch;
+            return epochs;
+        },
+    });
     const bytes = shared.ram;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let next = 48 << 20;
@@ -173,7 +216,8 @@ async function run(profiler = null){
     /** The worker's side, played in this thread. @type {(() => void) | null} */
     let take = null;
     const opengl = createOpengl({
-        run: glRun, guest: shared.guest, watchWrites: shared.watchWrites,
+        run: glRun, guest: shared.guest,
+        watchWrites: clockWatch ? clock.watch : shared.watchWrites,
         holds: (/** @type {string} */ name, /** @type {number} */ length)=>{
             holdsAsked++;
             return roomy.api.hold(name, length);
@@ -230,7 +274,7 @@ async function run(profiler = null){
     const VERTS = 65536;
     const STRIDE = 60;
     const staging = 0x100000;
-    shared.writing(staging, VERTS * STRIDE);
+    writing(staging, VERTS * STRIDE);
     for (let i = 0; i < VERTS * STRIDE; i += 4)
     {
         view.setFloat32(staging + i, (i % 977) / 977, true);
@@ -243,7 +287,7 @@ async function run(profiler = null){
     // the level's other meshes, drawn once before, which the kept ranges hold too.
     const indicesAt = 0x1000000;
     const ranges = draws + resident;
-    shared.writing(indicesAt, ranges * indexCount * 4);
+    writing(indicesAt, ranges * indexCount * 4);
     for (let d = 0; d < ranges; d++)
     {
         for (let i = 0; i < indexCount; i++)
@@ -254,10 +298,10 @@ async function run(profiler = null){
     // The GUI's surfaces: quads of 64 vertices each in the program's memory, drawn from
     // client arrays by the same indices.
     const clientAt = 0x2800000;
-    shared.writing(clientAt, 32 * 64 * STRIDE);
+    writing(clientAt, 32 * 64 * STRIDE);
     bytes.copyWithin(clientAt, staging, staging + 32 * 64 * STRIDE);
     const guiIndicesAt = 0x2900000;
-    shared.writing(guiIndicesAt, indexCount * 4);
+    writing(guiIndicesAt, indexCount * 4);
     for (let i = 0; i < indexCount; i++)
     {
         view.setUint32(guiIndicesAt + i * 4, i % 64, true);
@@ -269,7 +313,7 @@ async function run(profiler = null){
     const cubeMap = view.getUint32(0x3000, true);
     const textures = Array.from({ length: TEXTURES_2D },
         (_, i)=>view.getUint32(0x3004 + i * 4, true));
-    shared.writing(staging, 64);
+    writing(staging, 64);
     gl('glBindTexture', GL.TEXTURE_CUBE_MAP, cubeMap);
     gl('glTexParameteri', GL.TEXTURE_CUBE_MAP, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
     for (let face = 0; face < 6; face++)
@@ -307,7 +351,7 @@ async function run(profiler = null){
     ];
     for (const [target, name, text] of programs)
     {
-        shared.writing(0x3200, text.length);
+        writing(0x3200, text.length);
         bytes.set(new TextEncoder().encode(text), 0x3200);
         gl('glBindProgramARB', target, name);
         gl('glProgramStringARB', target, GL.PROGRAM_FORMAT_ASCII_ARB, text.length, 0x3200);
@@ -320,13 +364,41 @@ async function run(profiler = null){
     gl('glGenBuffersARB', 2, 0x3810);
     const dynamic = [view.getUint32(0x3810, true), view.getUint32(0x3814, true)];
     const DYNAMIC_SIZES = [65640, 35008];
-    shared.writing(0x200000, DYNAMIC_SIZES[0]);
+    // The frame's temporary geometry (`--dynamic`): a shadow volume's 64 vertices a draw.
+    gl('glGenBuffersARB', 1, 0x3818);
+    const frameTemp = view.getUint32(0x3818, true);
+    const TEMP_VERTICES = 64;
+    const TEMP_BYTES = 128 * 1024;
+    const shadowVertices = 0x2a00000;
+    writing(shadowVertices, TEMP_VERTICES * 16);
+    bytes.copyWithin(shadowVertices, staging, staging + TEMP_VERTICES * 16);
+    let tempAt = 0;
+    writing(0x200000, DYNAMIC_SIZES[0]);
     /** @param {number} f */
     const redefine = f=>{
         for (const [k, size] of DYNAMIC_SIZES.entries())
         {
             gl('glBindBufferARB', GL.ARRAY_BUFFER, dynamic[(k + f) % 2]);
             gl('glBufferDataARB', GL.ARRAY_BUFFER, size, 0x200000, GL.STATIC_DRAW);
+        }
+        if (dynamicGeometry)
+        {
+            gl('glBindBufferARB', GL.ARRAY_BUFFER, frameTemp);
+            gl('glBufferDataARB', GL.ARRAY_BUFFER, TEMP_BYTES, 0, GL.STREAM_DRAW);
+            tempAt = 0;
+            // The shadow volumes' indices, made again for the frame.
+            for (const [d, step] of plan.entries())
+            {
+                if (step.kind === 'shadow')
+                {
+                    const at = indicesAt + d * indexCount * 4;
+                    writing(at, indexCount * 4);
+                    for (let i = 0; i < indexCount; i++)
+                    {
+                        view.setUint32(at + i * 4, (i * 7 + f) % TEMP_VERTICES, true);
+                    }
+                }
+            }
         }
         gl('glBindBufferARB', GL.ARRAY_BUFFER, vbo);
     };
@@ -427,8 +499,24 @@ async function run(profiler = null){
             },
             /** @param {number} d */
             draw: d=>{
-                record('glBindBufferARB', GL.ARRAY_BUFFER, vbo);
-                record('glVertexPointer', 4, GL.FLOAT, 16, (d % 4096) * 16);
+                if (dynamicGeometry)
+                {
+                    // Put where the frame's temporary buffer has room, as Doom 3's vertex
+                    // cache does, the bytes copied into the record.
+                    const size = TEMP_VERTICES * 16;
+                    tempAt = (tempAt + size) % TEMP_BYTES;
+                    record('glBindBufferARB', GL.ARRAY_BUFFER, frameTemp);
+                    record('glBufferSubDataARB', GL.ARRAY_BUFFER, tempAt, size, shadowVertices);
+                    bytes.copyWithin(write, shadowVertices, shadowVertices + size);
+                    view.setUint32(write - 20, 24 + size, true);
+                    write += size;
+                    record('glVertexPointer', 4, GL.FLOAT, 16, tempAt);
+                }
+                else
+                {
+                    record('glBindBufferARB', GL.ARRAY_BUFFER, vbo);
+                    record('glVertexPointer', 4, GL.FLOAT, 16, (d % 4096) * 16);
+                }
                 envParameter(0, d % 97 / 97);
                 record('glActiveStencilFaceEXT', GL.BACK);
                 record('glStencilOp', GL.KEEP, GL.DECR_WRAP, GL.DECR_WRAP);
@@ -556,7 +644,8 @@ async function run(profiler = null){
     /** A run of the ring: `count` draws from the `first`, each after its state. */
     const play = (/** @type {number} */ first, /** @type {number} */ count)=>{
         write = ringAt;
-        shared.writing(ringAt, count * (2560 + indexCount * 4));
+        epoch++;
+        writing(ringAt, count * (2560 + indexCount * 4));
         for (let d = first; d < first + count; d++)
         {
             const step = plan[d] ?? null;

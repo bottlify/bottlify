@@ -249,6 +249,29 @@ test('arrays in client memory are copied by the range the indices reach', async(
         'the base vertex takes the copy\'s origin off every index');
 });
 
+test('client arrays apart in memory are each bound where their own copy lies', async()=>{
+    const r = rig();
+    const { context } = r;
+    for (let i = 0; i < 3; i++)
+    {
+        r.floats(0x1000 + i * 12, [i * 8, i * 4, 0]);
+    }
+    r.words(0x3000, [0xff0000ff, 0xff00ff00, 0xffff0000]);
+    context.glEnableClientState(GL.VERTEX_ARRAY);
+    context.glEnableClientState(GL.COLOR_ARRAY);
+    context.glVertexPointer(3, GL.FLOAT, 12, 0x1000);
+    context.glColorPointer(4, GL.UNSIGNED_BYTE, 4, 0x3000);
+    context.glDrawArrays(GL.TRIANGLES, 0, 3);
+    await r.swap();
+    const bound = r.gpu.of('setVertexBuffer');
+    assert.equal(bound.length, 2, 'a slot each');
+    // Each slot reads its own bytes where it is bound: the second vertex's x, the first colour.
+    const read = (/** @type {any} */ call, /** @type {number} */ from)=>[
+        ...call.buffer.bytes.subarray(call.offset + from, call.offset + from + 4)];
+    assert.deepEqual(read(bound[0], 12), [0, 0, 0, 0x41], 'x of 8');
+    assert.deepEqual(read(bound[1], 0), [0xff, 0, 0, 0xff]);
+});
+
 test('a repeated draw from an index buffer hits the scan cache; a rewritten buffer misses',
     async()=>{
         const r = rig();

@@ -40,7 +40,8 @@ const PAGE = 4096;
  * @typedef {Object} WriteWatch
  * @property {(address: number, length: number) => number[]} take  the pages of
  *     `[address, address + length)` (clipped to the watched range) written since
- *     this watch last took them, or since it began; looked at from now
+ *     this watch last took them, or since it began; looked at from now. The list is
+ *     the clock's, filled again by the next take of any of its watches: read it first.
  */
 
 /**
@@ -48,7 +49,8 @@ const PAGE = 4096;
  *     epochs: () => ArrayLike<number | undefined> }} engine
  *     take: the engine's marks of a range's pages, each armed again (`takeWrites`): those
  *     written since they were armed, never armed, or never marked by a store; epochs: each
- *     other executor's count of its runs of guest code, by its index
+ *     other executor's count of its runs of guest code, by its index, read at once (it may
+ *     be one list filled again)
  */
 export function createWriteClock({ take, epochs }){
     let tick = 0;
@@ -62,9 +64,11 @@ export function createWriteClock({ take, epochs }){
      */
     const unsettled = new Map();
 
-    /** The counts now, if any executor runs guest code; null if none does. */
-    const running = ()=>{
-        const now = epochs();
+    /**
+     * The counts now, as the pages armed while an executor runs keep them, if any executor
+     * runs guest code; null if none does. @param {ArrayLike<number | undefined>} now
+     */
+    const running = now=>{
         for (let index = 0; index < now.length; index++)
         {
             if (((now[index] ?? 0) & 1) !== 0)
@@ -74,9 +78,11 @@ export function createWriteClock({ take, epochs }){
         }
         return null;
     };
-    /** Whether every executor that ran guest code at `then` has ended that run. @param {number[]} then */
-    const settled = then=>{
-        const now = epochs();
+    /**
+     * Whether every executor that ran guest code at `then` has ended that run.
+     * @param {number[]} then @param {ArrayLike<number | undefined>} now
+     */
+    const settled = (then, now)=>{
         for (let index = 0; index < then.length; index++)
         {
             if ((then[index] & 1) !== 0 && now[index] === then[index])
@@ -99,7 +105,9 @@ export function createWriteClock({ take, epochs }){
         const written = take(first * PAGE, (last - first + 1) * PAGE);
         // After the arming: an executor running then may have tested a page
         // before it.
-        const during = written.length > 0 ? running() : null;
+        // The counts read once a look: a page's are read at once, and running keeps a copy.
+        const now = written.length > 0 || unsettled.size > 0 ? epochs() : null;
+        const during = written.length > 0 ? running(/** @type {any} */ (now)) : null;
         for (const page of written)
         {
             writtenAt.set(page, tick);
@@ -120,7 +128,7 @@ export function createWriteClock({ take, epochs }){
                 if (then !== undefined && writtenAt.get(page) !== tick)
                 {
                     writtenAt.set(page, tick);
-                    if (settled(then))
+                    if (settled(then, /** @type {any} */ (now)))
                     {
                         unsettled.delete(page);
                     }
@@ -130,7 +138,7 @@ export function createWriteClock({ take, epochs }){
         return tick;
     };
 
-    const clock = { look, writtenAt };
+    const clock = { look, writtenAt, pages: /** @type {number[]} */ ([]) };
     return {
         /**
          * Watches `[address, address + length)`: the caller reads the bytes
@@ -155,6 +163,13 @@ export function createWriteClock({ take, epochs }){
 /** What a look that found nothing written answers. @type {number[]} */
 const NO_PAGES = /** @type {any} */ (Object.freeze([]));
 
+/** @param {number[]} pages @param {number} page */
+const onePage = (pages, page)=>{
+    pages[0] = page;
+    pages.length = 1;
+    return pages;
+};
+
 /**
  * A watch's own state, its `take` shared by all: a caller may hold tens of thousands
  * (the GL ranges a draw reads), and a closure, its context and a page array each was
@@ -165,7 +180,7 @@ const NO_PAGES = /** @type {any} */ (Object.freeze([]));
 class Watch {
     /**
      * @param {{ look: (first: number, last: number) => number,
-     *     writtenAt: Map<number, number> }} clock
+     *     writtenAt: Map<number, number>, pages: number[] }} clock
      * @param {number} first @param {number} last  pages
      * @param {number} at  the tick of the look it began with
      */
@@ -192,23 +207,26 @@ class Watch {
         if (typeof seen === 'number')
         {
             this.seen = at;
-            return (clock.writtenAt.get(first) ?? 0) > seen ? [first] : NO_PAGES;
+            return (clock.writtenAt.get(first) ?? 0) > seen ? onePage(clock.pages, first)
+                : NO_PAGES;
         }
-        // Most looks find nothing written: those answer the one empty list.
-        /** @type {number[]} */
-        let changed = NO_PAGES;
+        // Most looks find nothing written: those answer the one empty list. Never emptied,
+        // the clock's list keeps its room.
+        const pages = clock.pages;
+        let count = 0;
         for (let page = low; page <= high; page++)
         {
             if ((clock.writtenAt.get(page) ?? 0) > seen[page - first])
             {
-                if (changed === NO_PAGES)
-                {
-                    changed = [];
-                }
-                changed.push(page);
+                pages[count++] = page;
             }
             seen[page - first] = at;
         }
-        return changed;
+        if (count === 0)
+        {
+            return NO_PAGES;
+        }
+        pages.length = count;
+        return pages;
     }
 }

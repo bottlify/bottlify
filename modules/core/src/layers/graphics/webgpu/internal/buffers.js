@@ -144,6 +144,40 @@ export function carriedRanges(carry){
     return ranges;
 }
 
+/**
+ * A lock's lease: its view made only when asked for (`data`), a writer that takes `bytes` at
+ * `offset` making none (`BufferLock`).
+ */
+class Lease {
+    constructor(){
+        /** @type {Uint8Array} */
+        this.bytes = new Uint8Array(0);
+        this.offset = 0;
+        this.length = 0;
+        this.flags = 0;
+        this.renamed = false;
+        /** @type {Uint8Array | null} */
+        this.view = null;
+    }
+
+    /**
+     * @param {Uint8Array} bytes @param {number} offset @param {number} length
+     * @param {number} flags @param {boolean} renamed
+     */
+    fill(bytes, offset, length, flags, renamed){
+        this.bytes = bytes;
+        this.offset = offset;
+        this.length = length;
+        this.flags = flags;
+        this.renamed = renamed;
+        this.view = null;
+    }
+
+    get data(){
+        return this.view ??= this.bytes.subarray(this.offset, this.offset + this.length);
+    }
+}
+
 /** Each dynamic buffer's number, which its diagnostics name it by beside a label others share. */
 let nextDynamicId = 1;
 
@@ -265,6 +299,8 @@ export function createDynamicBuffer(options){
     let reads = [];
     /** @type {any} */
     let held = null;
+    /** The buffer's one lease (`BufferLock`), filled again by each lock. */
+    const lease = new Lease();
 
     /** @param {number} start @param {number} end */
     const noteRead = (start, end)=>{
@@ -472,8 +508,8 @@ export function createDynamicBuffer(options){
          */
         lock(offset, length, flags){
             const renamed = begin(offset, length, flags);
-            held = { data: content().subarray(offset, offset + length), offset, length, flags,
-                renamed };
+            lease.fill(content(), offset, length, flags, renamed);
+            held = lease;
             return held;
         },
 

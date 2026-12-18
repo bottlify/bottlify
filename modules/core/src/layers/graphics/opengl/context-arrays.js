@@ -463,7 +463,7 @@ export function installArrayCalls(context, kernel){
             {
                 return null;
             }
-            return (at, length)=>storeBytes(buffer, at, length);
+            return (at, length)=>bufferRange(buffer, at, length);
         }
         const memory = kernel.memory();
         return memory ? (at, length)=>sourceAt(memory.guest, at, length) : null;
@@ -474,7 +474,7 @@ export function installArrayCalls(context, kernel){
      *
      * @param {any} buffer @param {number} at @param {number} length
      */
-    const storeBytes = (buffer, at, length)=>{
+    const bufferRange = (buffer, at, length)=>{
         const bytes = buffer.data.subarray(at, at + length);
         if (bytes.length === length)
         {
@@ -775,7 +775,7 @@ export function installArrayCalls(context, kernel){
             indices.bytes = kept ? null : typeof supplied !== 'number'
                 ? supplied.length === length ? supplied : supplied.subarray(0, length)
                 : bound === 0 ? readGuest(base, length)
-                    : storeBytes(/** @type {any} */ (bufferObject), base, length);
+                    : bufferRange(/** @type {any} */ (bufferObject), base, length);
             indices.type = indexed.type;
             indices.buffer = bufferObject;
             indices.offset = offset;

@@ -133,13 +133,11 @@ export function normalMatrix(m){
     lastUpper[6] = g;
     lastUpper[7] = h;
     lastUpper[8] = i;
-    lastNormal = writeNormalMatrix(m, NORMAL_SCRATCH, 0, 3)
-        ? Object.freeze(Array.from(NORMAL_SCRATCH)) : IDENTITY_3;
+    /** @type {number[]} */
+    const made = new Array(9);
+    lastNormal = writeNormalMatrix(m, made, 0, 3) ? Object.freeze(made) : IDENTITY_3;
     return lastNormal;
 }
-
-/** `normalMatrix`'s nine numbers before they are its answer. */
-const NORMAL_SCRATCH = new Float64Array(9);
 
 /**
  * `normalMatrix` written into `out` from `at`, each column `stride` apart: for a reader that

@@ -436,3 +436,22 @@ test('CPU array reads accept a split double and a split index without a joined w
     assert.deepEqual(readElement(read, array, 0, false), [-23.125, 0.125]);
     assert.equal(readIndex(read, 8187, GL.UNSIGNED_INT, 1), 0xfedcba98);
 });
+
+test('a scan names the indices\' own bytes only where the indices are them, whole', ()=>{
+    const store = new Uint8Array(24);
+    new DataView(store.buffer).setUint32(4, 7, true);
+    new DataView(store.buffer).setUint32(8, 2, true);
+    const words = store.subarray(4, 12);
+    const into = scanIndices(new Uint8Array(4), GL.UNSIGNED_INT, 1);
+    const scanned = scanIndices(words, GL.UNSIGNED_INT, 2, into);
+    assert.equal(scanned, into, 'the record given, filled again');
+    assert.equal(scanned.bytes, words);
+    assert.deepEqual([scanned.min, scanned.max, scanned.format], [2, 7, 'uint32']);
+    assert.equal(scanIndices(store.subarray(4, 16), GL.UNSIGNED_INT, 2).bytes, null,
+        'bytes past the count are not the indices');
+    assert.equal(scanIndices(store.subarray(5, 13), GL.UNSIGNED_INT, 2).bytes, null,
+        'unaligned, the indices are a copy');
+    assert.equal(scanIndices(store.subarray(4, 8), GL.UNSIGNED_SHORT, 2).bytes?.length, 4);
+    assert.equal(scanIndices(store.subarray(4, 6), GL.UNSIGNED_BYTE, 2).bytes, null,
+        'widened bytes are their own');
+});

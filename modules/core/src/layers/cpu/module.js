@@ -2232,18 +2232,21 @@ export function createCpuModule(){
                     let writes = state.writes;
                     if (writes === null || writes.host !== host)
                     {
+                        /** @type {number[]} */
+                        const epochCounts = [];
                         writes = state.writes = { host, clock: createWriteClock({
                             // Every page, where the engine cannot say which.
                             take: (from, bytes)=>host.takeWrites(from, bytes)
                                 ?? Array.from({ length: bytes / 4096 }, (_, at)=>from / 4096 + at),
+                            // One list, filled again: the clock reads it at once.
                             epochs: ()=>{
-                                /** @type {number[]} */
-                                const counts = [];
+                                // An executor gone counts none, as one never there.
+                                epochCounts.fill(0);
                                 for (const remote of state.remotes)
                                 {
-                                    counts[remote.index] = remote.epoch?.() ?? 0;
+                                    epochCounts[remote.index] = remote.epoch?.() ?? 0;
                                 }
-                                return counts;
+                                return epochCounts;
                             },
                         }) };
                     }

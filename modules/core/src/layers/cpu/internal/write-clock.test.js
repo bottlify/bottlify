@@ -153,3 +153,26 @@ test('a watch of a page costs a few words, not a closure and a page array', asyn
     assert.ok(each < 120, `${each.toFixed(0)} bytes a watch`);
     assert.equal(watches.length, count);
 });
+
+test('each take answers its own pages in the clock\'s one list, whichever watch took before',
+    ()=>{
+        const engine = marks();
+        const clock = clockOver(engine);
+        const wide = clock.watch(0x10000, 4 * 4096);
+        const narrow = clock.watch(0x20000, 16);
+        assert.deepEqual(wide.take(0x10000, 4 * 4096), []);
+        assert.deepEqual(narrow.take(0x20000, 16), []);
+        engine.tested(0x10);
+        engine.tested(0x12);
+        engine.tested(0x13);
+        engine.tested(0x20);
+        const first = [...wide.take(0x10000, 4 * 4096)];
+        assert.deepEqual(first, [0x10, 0x12, 0x13]);
+        assert.deepEqual([...narrow.take(0x20000, 16)], [0x20], 'one page, after three');
+        engine.tested(0x11);
+        assert.deepEqual([...wide.take(0x10000, 4 * 4096)], [0x11], 'one, after one');
+        assert.deepEqual([...narrow.take(0x20000, 16)], [], 'none, after one');
+        engine.tested(0x10);
+        engine.tested(0x13);
+        assert.deepEqual([...wide.take(0x10000, 4 * 4096)], [0x10, 0x13]);
+    });

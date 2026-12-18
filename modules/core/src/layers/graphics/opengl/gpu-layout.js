@@ -832,6 +832,7 @@ export function geometryOrder(mode, count){
 /**
  * @typedef {Object} ScannedIndices
  * @property {Uint16Array | Uint32Array} indices
+ * @property {Uint8Array | null} [bytes]  the indices' bytes, where `indices` is a view of them
  * @property {'uint16' | 'uint32'} format
  * @property {number} min
  * @property {number} max
@@ -887,9 +888,10 @@ export function indexBounds(bytes, type, count){
  * @param {Uint8Array} bytes
  * @param {number} type   GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT or GL_UNSIGNED_INT
  * @param {number} count
+ * @param {ScannedIndices} [into]  filled and answered, for a caller that keeps no answer
  * @returns {ScannedIndices}
  */
-export function scanIndices(bytes, type, count){
+export function scanIndices(bytes, type, count, into){
     let min = count === 0 ? 0 : 0xffffffff;
     let max = 0;
     if (type === GL.UNSIGNED_INT)
@@ -918,7 +920,9 @@ export function scanIndices(bytes, type, count){
             min = index < min ? index : min;
             max = index > max ? index : max;
         }
-        return { indices, format: 'uint32', min, max };
+        return scanAnswer(into, indices,
+            bytes.byteOffset % 4 === 0 && bytes.length === count * 4 ? bytes : null, 'uint32',
+            min, max);
     }
     if (type === GL.UNSIGNED_SHORT && bytes.byteOffset % 2 === 0)
     {
@@ -929,7 +933,8 @@ export function scanIndices(bytes, type, count){
             min = index < min ? index : min;
             max = index > max ? index : max;
         }
-        return { indices, format: 'uint16', min, max };
+        return scanAnswer(into, indices, bytes.length === count * 2 ? bytes : null, 'uint16', min,
+            max);
     }
     const indices = new Uint16Array(count);
     if (type === GL.UNSIGNED_SHORT)
@@ -953,8 +958,26 @@ export function scanIndices(bytes, type, count){
             max = index > max ? index : max;
         }
     }
-    return { indices, format: 'uint16', min, max };
+    return scanAnswer(into, indices, null, 'uint16', min, max);
 }
+
+/**
+ * @param {ScannedIndices | undefined} into @param {Uint16Array | Uint32Array} indices
+ * @param {Uint8Array | null} bytes @param {'uint16' | 'uint32'} format
+ * @param {number} min @param {number} max @returns {ScannedIndices}
+ */
+const scanAnswer = (into, indices, bytes, format, min, max)=>{
+    if (!into)
+    {
+        return { indices, bytes, format, min, max };
+    }
+    into.indices = indices;
+    into.bytes = bytes;
+    into.format = format;
+    into.min = min;
+    into.max = max;
+    return into;
+};
 
 /**
  * The vertices a draw reaches: its range, or the range its indices reach moved by the base

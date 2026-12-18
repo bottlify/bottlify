@@ -286,7 +286,6 @@
   },
   "src/layers/graphics/remote/wire.js": {
    "block into block (.set)": 2,
-   "guest -> unverified destination": 1,
    "block copied (.slice)": 1
   },
   "src/layers/graphics/remote/read-back.js": {

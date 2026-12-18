@@ -130,11 +130,11 @@
  */
 
 /**
- * A lease over part of a dynamic buffer. `data` is a view on the host shadow
- * copy: writing through it is what makes the range dirty.
+ * A lease over part of a dynamic buffer, the buffer's one, filled again by its next lock.
+ * `data` is a view on the host copy, `bytes` the whole copy with the range at `offset`.
  *
  * @typedef {Object} BufferLock
- * @property {Uint8Array} data
+ * @property {Uint8Array} data @property {Uint8Array} bytes
  * @property {number} offset
  * @property {number} length
  * @property {number} flags

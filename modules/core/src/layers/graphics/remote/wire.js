@@ -264,16 +264,7 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
         at += -length() & 7;
         if (array instanceof GuestSpan)
         {
-            // Reserve each part before borrowing guest memory. Waiting for
-            // room can run other work and must not hold a Cellar read open.
-            for (let offset = 0; offset < byteLength;)
-            {
-                room(1);
-                const size = Math.min(end - at, byteLength - offset);
-                array.guest.snapshot(array.address + offset, size, bytes, at);
-                at += size;
-                offset += size;
-            }
+            carry(array, 0, byteLength);
             return;
         }
         // Bytes go as they are; another kind is seen as its bytes.
@@ -281,8 +272,7 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             : new Uint8Array(array.buffer, array.byteOffset, byteLength);
         if (at + byteLength <= end)
         {
-            bytes.set(run, at);
-            at += byteLength;
+            carry(run, 0, byteLength);
             return;
         }
         settle();
@@ -318,16 +308,26 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
         at += -length() & 7;
         for (let k = 0; k < count; k++)
         {
-            const to = cuts[k * 2 + 1];
-            // A part at a time, as a span's bytes go (`typed`): the room is reserved first.
-            for (let offset = cuts[k * 2]; offset < to;)
-            {
-                room(1);
-                const size = Math.min(end - at, to - offset);
-                putBytes(bytes, at, records, offset, size);
-                at += size;
-                offset += size;
-            }
+            carry(records, cuts[k * 2], cuts[k * 2 + 1] - cuts[k * 2]);
+        }
+    };
+
+    /**
+     * `size` bytes of a source from `start` into the batch, a part at a time: each part's room
+     * is reserved before guest memory is read, since waiting for room can run other work and
+     * must not hold a Cellar read open.
+     *
+     * @param {import('../internal/guest-span.js').ByteSource} source @param {number} start
+     * @param {number} size
+     */
+    const carry = (source, start, size)=>{
+        for (let offset = start; offset < start + size;)
+        {
+            room(1);
+            const part = Math.min(end - at, start + size - offset);
+            putBytes(bytes, at, source, offset, part);
+            at += part;
+            offset += part;
         }
     };
 
@@ -817,8 +817,13 @@ export function createReader({ ref, service, owned = false }){
         const total = count > 0 ? cuts[count * 2 - 1] : 0;
         const records = new Uint8Array(/** @type {ArrayBuffer} */ (buffer), base + at, total);
         at += total;
-        return owned ? new BytePieces(records.slice(), cuts.slice(), marks.slice(), count)
-            : new BytePieces(records, cuts, marks, count);
+        // Only calls go as pieces, viewed in their batch; an answer, which its reader owns, is
+        // never one.
+        if (owned)
+        {
+            throw new TypeError('remote: an answer carried a ring run');
+        }
+        return new BytePieces(records, cuts, marks, count);
     };
     /**
      * @param {{ keys: string[], kinds: number[] | null }} shape

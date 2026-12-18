@@ -566,3 +566,23 @@ test('full GPU uploads keep frame fragments aligned and retain unsubmitted draws
         assert.equal(write.size % 4, 0);
     }
 });
+
+test('a buffer\'s one lease, filled again by each lock, gives that lock\'s range alone',
+    ()=>{
+        const { dynamic } = buffer(256);
+        const first = dynamic.lock(16, 8, LockFlags.NOOVERWRITE);
+        // Written through the whole copy at the lock's offset, as a writer that makes no view.
+        first.bytes.fill(0x22, first.offset, first.offset + first.length);
+        dynamic.unlock(first);
+        const second = dynamic.lock(64, 4, LockFlags.NOOVERWRITE);
+        assert.equal(second, first, 'one lease a buffer');
+        assert.equal(second.data.length, 4);
+        second.data.fill(0x33);
+        dynamic.unlock(second);
+        const read = dynamic.lock(0, 256, LockFlags.NOOVERWRITE);
+        assert.deepEqual([...read.data.subarray(16, 24)], new Array(8).fill(0x22));
+        assert.deepEqual([...read.data.subarray(64, 68)], new Array(4).fill(0x33));
+        assert.equal(read.data[24], 0, 'nothing past the first lock');
+        assert.equal(read.data[63], 0, 'nothing before the second');
+        dynamic.unlock(read);
+    });
