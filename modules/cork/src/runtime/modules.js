@@ -420,6 +420,10 @@ export function createModules(state){
             return;
         }
         sweptAt = now;
+        if (settings.relinkAfter > 0)
+        {
+            rt.sweepHeat();
+        }
         sharedModules?.sweep(rt.nowMs(), after);
         readMarks();
         for (const held of [...heldModules.values()])

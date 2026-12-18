@@ -410,7 +410,7 @@ export function createPublish(state){
         {
             // Let go and asked for again: what the program runs does not fit
             // under the ceiling, so its module stays a while, longer each time,
-            // and a relink takes it with the hot.
+            // and the return counts as a visit at relink.
             counts.broughtBack++;
             record.heat = (record.heat ?? 0) + 1;
             record.held.keepUntil = Math.max(record.held.keepUntil,

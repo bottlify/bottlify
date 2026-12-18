@@ -91,6 +91,19 @@ reads, which do not test their page, are not made to test from then on.
   them: a runtime given no run's cache (`kept`) keeps none, and its diagnostics' `kept` says so.
   Without them a relink emits again what was emitted: a translation thread was busy 23.3 s
   instead of 14.6 s while a game loaded.
+- **Which regions share a module.** After enough batches and a quiet stretch
+  (`relinkAfter`, `relinkQuiet`), a [relink](../../modules/cork/src/runtime/relink.js)
+  gathers regions still in their original batches. Regions with more than one recent visit
+  go together, busiest first, up to `relinkRegions` per module. The rest go separately, at
+  most `relinkCold` per module, so a loop need not keep code used once during loading.
+  Visits include host entries, sampled transfers between modules and returns after eviction.
+  They count over the last completed sweep interval and the current one. With sweeps off
+  (`coldMs = 0`), they accumulate until relink.
+- **When code leaves.** The [runtime](../../modules/cork/src/runtime/modules.js) sweeps
+  between slices every quarter of `coldMs`, counting a million translated instructions per
+  millisecond. It releases a whole module after `coldMs` without an observed entry.
+  Every function sets the same Wasm mark, even on a tail call the host never sees. One
+  active function therefore keeps its neighbours, including any that went idle after relink.
 - **The pool's driver.** Every 500 ms it reads from shared memory how long each translation thread
   worked and how many regions it emitted (the threads write it there). One more joins a process
   when the median load of those already working for it reaches 80 %, at most `hardwareConcurrency`

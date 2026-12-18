@@ -301,15 +301,12 @@ export function createRelink(state){
                 }
                 claimed = true;
             }
-            // Only what still lives in a batch's own small module: a region
-            // relinked once stays in its big one.
-            // The hottest first, so they share the big modules, and those no
-            // entry or crossing reached lately in small ones of their own.
-            foldHeat();
+            // A single visit during load should not pin code to a busy loop.
             const waiting = [...regions].filter(record=>!record.linked);
-            const hot = waiting.filter(record=>(record.heat ?? 0) >= 1)
+            foldHeat(waiting, false);
+            const hot = waiting.filter(record=>(record.heat ?? 0) > 1)
                 .sort((a, b)=>(b.heat ?? 0) - (a.heat ?? 0));
-            const cold = waiting.filter(record=>!((record.heat ?? 0) >= 1));
+            const cold = waiting.filter(record=>(record.heat ?? 0) <= 1);
             /** @param {(record: RegionRecord) => boolean} left */
             const queue = left=>[...chunksOf(hot.filter(left), settings.relinkRegions),
                 ...chunksOf(cold.filter(left),
@@ -347,14 +344,18 @@ export function createRelink(state){
     };
 
     /**
-     * Each running region's heat: what it had, halved, and the host's entries
-     * into it and the crossings read into it since (`readModules`). Read only
-     * when a relink is weighed: the entries count themselves.
-     * One entered once and not since is under one at the next reading: cold.
+     * Keep the last full sweep interval as well as the current one so a
+     * relink just after a sweep still sees what ran. Older load traffic
+     * would keep a region hot until its first relink.
+     * @param {Iterable<RegionRecord>} records @param {boolean} sweep
      */
-    const foldHeat = ()=>{
-        for (const record of regions)
+    const foldHeat = (records, sweep)=>{
+        for (const record of records)
         {
+            if (record.linked)
+            {
+                continue;
+            }
             let fresh = record.crossed ?? 0;
             for (const slot of record.slots)
             {
@@ -363,7 +364,7 @@ export function createRelink(state){
                 entry.heat = 0;
             }
             record.crossed = 0;
-            record.heat = (record.heat ?? 0) / 2 + fresh;
+            record.heat = sweep ? fresh : (record.heat ?? 0) + fresh;
         }
     };
 
@@ -939,6 +940,7 @@ export function createRelink(state){
     };
     return {
         pagesFor,
+        sweepHeat: ()=>foldHeat(regions, true),
         relinkStep,
         relinkEnded,
         relinkPending: ()=>claimed || rt.relinkPuts.length > 0,

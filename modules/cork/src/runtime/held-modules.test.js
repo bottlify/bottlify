@@ -25,9 +25,10 @@ const NO_TAIL_CALLS = 'this host\'s wasm has no tail calls: every region leaves 
     + ' and there is no entry hash';
 
 /** A machine of 4 MiB with cork's own layout and a runtime over it.
- * @param {Record<string, unknown>} config @param {() => number} [now]  the runtime's clock */
-function machine(config, now = undefined){
-    const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16 });
+ * @param {Record<string, unknown>} config @param {() => number} [now]  the runtime's clock
+ * @param {32 | 64} [bits] */
+function machine(config, now = undefined, bits = 32){
+    const layout = ownLayout({ bits, ramSize: 4 << 20, hashSlots: 1 << 16 });
     const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
     const bytes = ()=>new Uint8Array(memory.buffer);
     const view = ()=>new DataView(memory.buffer);
@@ -181,6 +182,48 @@ test('a relink puts the regions entered lately in one module and the rest in sma
             await m.runtime.flush();
         }
     });
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    for (const visits of [1, 3])
+    {
+        test(`a relink separates load code from loops (load entries = ${visits}), ${bits}-bit`,
+            async()=>{
+                // A short quiet period catches a single visit. A long one outlasts the load.
+                const m = machine({ batchRegions: 2, maxBatchRegions: 2, relinkAfter: 2,
+                    relinkQuiet: visits === 1 ? 200_000 : 1_500_000, coldMs: 1 }, undefined, bits);
+                const loops = [0x2000, 0x3000];
+                const load = [0x4000, 0x5000];
+                for (const [i, loop] of loops.entries())
+                {
+                    // mov ecx, 10000; add eax, 1; sub ecx, 1; jnz; hlt
+                    m.write(loop, [0xb9, ...le32(10_000), 0x83, 0xc0, 1, 0x83, 0xe9, 1,
+                        0x75, 0xf8, 0xf4]);
+                    m.write(load[i], [0xf4]);
+                    m.runtime.noteHot(loop, 0, 64);
+                    m.runtime.noteHot(load[i], 0, 64);
+                    assert.equal(await m.runtime.translatePending(), 2);
+                    for (let j = 0; j < visits; j++)
+                    {
+                        assert.equal(m.runtime.run(m.runtime.entryOf(load[i]), 100).kind, 'halt');
+                    }
+                }
+                for (let frame = 0; frame < 60; frame++)
+                {
+                    for (const at of loops)
+                    {
+                        assert.equal(m.runtime.run(m.runtime.entryOf(at), 100_000).kind, 'halt');
+                    }
+                    await m.runtime.translatePending();
+                }
+                assert.equal(m.reg(0), 1_200_000);
+                assert.equal(diagnostics(m).relinks, 1);
+                assert.equal(diagnostics(m).heldModules, 1, 'both loops together');
+                assert.ok(load.every(at=>m.runtime.entryOf(at) < 0), 'load code let go');
+                assert.equal(diagnostics(m).evictedCold, 1);
+            });
+    }
+}
 
 /**
  * A seeded program of small functions a driver calls in a seeded order, each
