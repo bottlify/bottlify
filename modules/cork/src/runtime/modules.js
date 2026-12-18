@@ -215,7 +215,10 @@ export function createModules(state){
                 const sharedKey = source && key !== undefined && sharedModules?.retain(key, source)
                     ? key : undefined;
                 const charged = sharedKey === undefined ? chargeFor(bytes) : 0;
-                held = { instance, bytes, records: new Set(), ran: rt.corkRetired,
+                // A batch exports each region's function as `r<index>` (`emit-built.js`).
+                const functions = Object.keys(instance.exports)
+                    .filter(name=>/^r\d+$/.test(name)).length;
+                held = { instance, bytes, functions, records: new Set(), ran: rt.corkRetired,
                     ranAt: workMs(), keepUntil: 0, charged, sharedKey,
                     entered: /** @type {WebAssembly.Global} */ (instance.exports.entered) };
                 heldModules.set(instance, held);

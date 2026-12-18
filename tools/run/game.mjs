@@ -994,6 +994,17 @@ function describeCork(cork, say){
             + ` ${cork.formedHeld?.held ?? 0} of the ${cork.formedHeld?.blocks ?? 0} blocks`
             + ' formed first another region held already');
     }
+    if (cork.heldGuestBytes !== undefined)
+    {
+        // What a guest byte of the running regions costs in held wasm, and the functions
+        // their batches keep for regions gone (cork's `heldWeight`).
+        say(`    weight: ${cork.heldGuestBytes > 0
+            ? `${(cork.heldBytes / cork.heldGuestBytes).toFixed(1)} wasm bytes a guest byte`
+            : 'no guest code held'} (${cork.heldGuestBytes} bytes of guest code held);`
+            + ` functions of regions gone ${mib(cork.heldDeadBytes ?? 0)} MB of the held`
+            + ' (by their share of their module)'
+            + (cork.heldUncounted > 0 ? `, ${cork.heldUncounted} modules not counted` : ''));
+    }
     if (cork.formedReach)
     {
         // The blocks regions were formed with that the interpreters had not jumped to,

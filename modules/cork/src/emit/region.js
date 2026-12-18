@@ -1817,7 +1817,7 @@ export class RegionEmitter {
      *
      * @param {number} type @param {'whole' | 'scratch' | 'second' | 'address' | 'to' | 'from'
      *     | 'runAt' | 'runEnd' | 'runDelta' | 'stackLimit' | 'stackMissed' | 'frameEntry'
-     *     | 'fixedBits' | 'pageLow' | 'pageHigh' | 'openPage' | 'pagesShut'} use
+     *     | 'fixedBits' | 'frameMiss' | 'pageLow' | 'pageHigh' | 'openPage' | 'pagesShut'} use
      */
     lazyLocal(type, use){
         const key = `${use}${type}`;
@@ -2198,32 +2198,51 @@ export class RegionEmitter {
     /** @param {number} [next] Guest PC when resuming inside the region. */
     checkFrameAssumptions(next){
         const { b } = this;
+        const stack = this.frames !== null && !this.stackRebased
+            && (this.stackLowOffset !== 0 || this.stackHighOffset !== 0);
+        // Before the dispatch, the window of the block entered: of the label, or of
+        // the block resumed at.
+        const stackCheck = ()=>this.deferred.push({ at: b.length, kind: 'stackCheck',
+            regs: 'none', x87: false, ...next === undefined
+                ? { window: /** @type {const} */ ('entry') } : { stackAt: next } });
+        const fixedCheck = ()=>this.deferred.push({ at: b.length, kind: 'fixedCheck',
+            regs: 'none', x87: false });
+        if (next === undefined && stack && this.hasFixedOperands)
+        {
+            // Both at the function's entry: one way out, its vector the first that
+            // missed, so the block entered is looked up once.
+            const vector = this.lazyLocal(ValType.i32, 'frameMiss');
+            b.i32const(STACK_FRAME_MISS).i32const(FIXED_FRAME_MISS).i32const(0);
+            fixedCheck();
+            b.op(0x1b /* select */);
+            stackCheck();
+            b.op(0x1b /* select */).localTee(vector);
+            this.openGuard('frameMiss', EMPTY);
+            this.exitFrameEntry(vector);
+            this.close();
+            return;
+        }
         /** @param {number} vector */
         const miss = vector=>{
             if (next === undefined)
             {
-                this.exitFrameEntry(vector);
+                this.exitFrameEntry(-1, vector);
             }
             else
             {
                 this.exitAt(next, Exit.UNTRANSLATED, vector);
             }
         };
-        if (this.frames !== null && !this.stackRebased
-            && (this.stackLowOffset !== 0 || this.stackHighOffset !== 0))
+        if (stack)
         {
-            // Before the dispatch, the window of the block entered: of the label, or of
-            // the block resumed at.
-            this.deferred.push({ at: b.length, kind: 'stackCheck', regs: 'none', x87: false,
-                ...next === undefined ? { window: /** @type {const} */ ('entry') }
-                    : { stackAt: next } });
+            stackCheck();
             this.openGuard('stackFrameMiss', EMPTY);
             miss(STACK_FRAME_MISS);
             this.close();
         }
         if (this.hasFixedOperands)
         {
-            this.deferred.push({ at: b.length, kind: 'fixedCheck', regs: 'none', x87: false });
+            fixedCheck();
             this.openGuard('fixedFrameMiss', EMPTY);
             miss(FIXED_FRAME_MISS);
             this.close();
@@ -2233,25 +2252,54 @@ export class RegionEmitter {
     /**
      * An assumption failed before dispatch. Preserve the PC of the block that
      * was actually entered, including a copied interior entry.
-     * @param {number} vector
+     * @param {number} local  the i32 local holding the vector, or -1 for `vector`
+     * @param {number} [vector]
      */
-    exitFrameEntry(vector){
+    exitFrameEntry(local, vector = 0){
         const { b } = this;
-        b.i32const(this.region.entry).localSet(Local.eip);
         const blocks = this.region.blocks;
         const count = blocks.length;
+        // By start, the labels entering there: one case each in a `br_table` on the
+        // label, the region's entry the default. A compare and `if` a label was twice
+        // the bytes, and this runs once a function, at most twice, on no hot path.
+        /** @type {Map<number, number[]>} */
+        const cases = new Map();
         for (let entry = 0; entry < count + this.copies.length; entry++)
         {
             const index = entry < count ? entry : this.copies[entry - count];
-            if (blocks[index].start !== this.region.entry)
+            const { start } = blocks[index];
+            if (start !== this.region.entry)
             {
                 // Copied entries follow the internal labels that skip entry checks.
                 const label = entry < count ? entry : entry + count;
-                b.localGet(Local.label).i32const(label).op(I32.eq).if(EMPTY)
-                    .i32const(guestOf(blocks[index].start)).localSet(Local.eip).end();
+                cases.set(start, [...cases.get(start) ?? [], label]);
             }
         }
-        this.exitDynamic(Exit.UNTRANSLATED, vector);
+        const starts = [...cases.keys()];
+        const table = new Array(this.copies.length > 0 ? 2 * count + this.copies.length : count)
+            .fill(starts.length);
+        starts.forEach((start, k)=>{
+            for (const label of /** @type {number[]} */ (cases.get(start)))
+            {
+                table[label] = k;
+            }
+        });
+        b.block(ValType.i32);
+        for (let k = 0; k <= starts.length; k++)
+        {
+            b.block(EMPTY);
+        }
+        b.localGet(Local.label).brTable(table, starts.length);
+        // Each start as its distance from the entry: two bytes where an address is four.
+        const { entry } = this.region;
+        starts.forEach((start, k)=>{
+            b.end().i32const(guestOf(start) - entry | 0).br(starts.length - k);
+        });
+        b.end().i32const(0).end().i32const(entry).op(I32.add).localSet(Local.eip);
+        this.charge();
+        this.exitWithKind(Exit.UNTRANSLATED, vector, ARITH_FLAGS, local < 0 ? undefined : ()=>{
+            b.localGet(local).i32const(8).op(I32.shl).i32const(Exit.UNTRANSLATED).op(I32.or);
+        });
     }
 
     /**

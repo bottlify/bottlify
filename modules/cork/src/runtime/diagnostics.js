@@ -596,6 +596,7 @@ export function createDiagnostics(state){
             // store when asked for again.
             heldBytes: rt.heldBytes,
             heldModules: rt.heldModules.size,
+            ...heldWeight(rt.heldModules.values()),
             cacheBytes: settings.cacheBytes,
             evictions: counts.evictions,
             // Of them, those not entered for `coldMs` (0: none let go so), with their
@@ -849,6 +850,41 @@ export function createDiagnostics(state){
         counters,
         diagnostics,
     };
+}
+
+/**
+ * What the held modules' wasm stands for: the guest code of the regions running in them
+ * (`heldGuestBytes`, a region's blocks once each), and the bytes of functions no region
+ * runs any more - a region dropped or formed again stays in its batch while another of
+ * the batch runs (`heldDeadBytes`, each module's bytes in the share of its functions
+ * without a region, so a guess where functions differ in size; `heldUncounted` modules
+ * whose functions could not be counted are left out of it).
+ *
+ * @param {Iterable<import('./state.js').Held>} held
+ */
+export function heldWeight(held){
+    let heldGuestBytes = 0;
+    let heldDeadBytes = 0;
+    let heldUncounted = 0;
+    for (const { bytes, functions, records } of held)
+    {
+        for (const { spans } of records)
+        {
+            for (const [start, end] of spanPairs(spans))
+            {
+                heldGuestBytes += end - start;
+            }
+        }
+        if (functions > 0)
+        {
+            heldDeadBytes += Math.round(bytes * Math.max(0, functions - records.size) / functions);
+        }
+        else
+        {
+            heldUncounted++;
+        }
+    }
+    return { heldGuestBytes, heldDeadBytes, heldUncounted };
 }
 
 /**

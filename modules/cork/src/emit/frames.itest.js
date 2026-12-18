@@ -550,6 +550,74 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.equal(view.getUint32(layout.regs, true), 0);
     });
 
+    test(`a frame miss at an inner block leaves there, the stack's before the fixed's (${bits})`,
+        ()=>{
+            const pc = 0x10000;
+            const address = 0x30004;
+            // mov eax, [address]; push ecx; pop ebx; test eax, eax; jz L; nop;
+            // L: push ecx; pop ebx; hlt
+            const code = [0x8b, 0x04, 0x25, ...le(address), 0x51, 0x5b, 0x85, 0xc0, 0x74, 0x01,
+                0x90, 0x51, 0x5b, 0xf4];
+            const inner = pc + 14;
+            /** @param {boolean} stackMiss @param {boolean} fixedMiss */
+            const enterInner = (stackMiss, fixedMiss)=>{
+                const layout = ownLayout({ ramSize: 1 << 20, bits });
+                const memory = new WebAssembly.Memory({
+                    initial: pagesFor(layout, tablesSize(layout)) });
+                const view = new DataView(memory.buffer);
+                new Uint8Array(memory.buffer).set(code, layout.ramBase + pc);
+                // The push lands below the stack's run on a closed page (as above), or well
+                // inside a run of its own.
+                const sp = stackMiss ? 0x40002 : 0x48000;
+                view.setUint32(layout.regs + 4 * (bits / 8), sp, true);
+                view.setUint32(/** @type {number} */ (layout.stackLo), 0x40000, true);
+                view.setUint32(/** @type {number} */ (layout.stackHi), sp + 0x1000, true);
+                view.setUint32(mmuAt(layout) + 4 * 4, 0x10000, true);
+                view.setUint32(mmuAt(layout) + 3 * 4, 0x10000 | FRAME_CHECK | FRAME_CLOSED, true);
+                if (stackMiss)
+                {
+                    view.setUint8(pageFlagsAt(layout) + 0x3f, PageFlag.INACCESSIBLE);
+                }
+                if (fixedMiss)
+                {
+                    view.setUint8(pageFlagsAt(layout) + (address >>> 12), PageFlag.INACCESSIBLE);
+                }
+                view.setUint32(layout.eip, pc, true);
+                const exit = translatedRead(memory, layout, bits, pc, 0, undefined, inner)();
+                return [exit & 0xff, exit >>> 8, view.getUint32(layout.eip, true)];
+            };
+            assert.deepEqual(enterInner(true, false), [Exit.UNTRANSLATED, STACK_FRAME_MISS, inner]);
+            assert.deepEqual(enterInner(false, true), [Exit.UNTRANSLATED, FIXED_FRAME_MISS, inner]);
+            assert.deepEqual(enterInner(true, true), [Exit.UNTRANSLATED, STACK_FRAME_MISS, inner]);
+            assert.equal(enterInner(false, false)[0], Exit.HALT);
+        });
+
+    test(`a frame miss's way out weighs little beside the blocks it may leave at (${bits})`, ()=>{
+        // A function of 81 blocks that checks the stack's window and a fixed frame at its
+        // entry: mov eax, [0x30004]; then 40 times push ecx; pop ebx; test eax, eax;
+        // jz +1; nop; and hlt.
+        const layout = ownLayout({ ramSize: 1 << 20, bits });
+        const bytes = new Uint8Array(1 << 20);
+        const pc = 0x10000;
+        const code = [0x8b, 0x04, 0x25, ...le(0x30004)];
+        for (let i = 0; i < 40; i++)
+        {
+            code.push(0x51, 0x5b, 0x85, 0xc0, 0x74, 0x01, 0x90);
+        }
+        code.push(0xf4);
+        bytes.set(code, pc);
+        const region = formRegion(a=>bytes[a], pc, bits === 64 ? { mode: MODE_64 } : {});
+        const builder = new ModuleBuilder();
+        const ctx = prepareModule(builder, layout, features(), {}, {});
+        const unit = emitRegion(ctx, region, {});
+        finishModule(ctx, [unit.functionIndex]);
+        const weight = builder.toBytes().length / code.length;
+        // The block entered found by one table for both misses: 18 519 bytes of wasm (32-bit)
+        // and 21 146 (64-bit), where a compare of the label for each block at each miss made
+        // 20 113 and 22 740.
+        assert.ok(weight < (bits === 32 ? 67 : 76), `${weight.toFixed(1)} wasm bytes a guest byte`);
+    });
+
     test(`return from a host trap rechecks the fixed frame at the resumed PC (${bits})`, ()=>{
         const layout = ownLayout({ ramSize: 1 << 20, bits });
         const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });

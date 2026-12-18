@@ -221,6 +221,8 @@ const EMITTED = {
     205: 'cfc1cbcdacb92f7d',
     // Stack joins share the offsets proven at entry and when a call returns.
     206: 'aa90df2dbf52dbe6',
+    // A frame miss at a function's entry finds the block entered by one table for both checks.
+    207: '383d90d7a0a6d63d',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
