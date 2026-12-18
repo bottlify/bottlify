@@ -20,8 +20,9 @@
  *
  * A record is the store's address (two words, past 4 GiB too), its size and
  * its writer. A reader that finds a record lost (lapped, or dropped by a
- * writer gone or a lap behind) drops everything it holds rather than guess
- * which: the journal says so, and a writer gone never holds a reader up.
+ * writer gone or a lap behind) is told everything may have been written, and
+ * judges every region it holds by its bytes (`takeCodeWrites`): the journal
+ * says so, and a writer gone never holds a reader up.
  *
  * Beside them, what one executor learns of the process that changes how every
  * executor translates: the pages of the threads' stacks, which only the
@@ -139,7 +140,7 @@ export function createSharedCode(memory, at, index, identity){
         },
         /**
          * A store into code this executor met, for the others: the bytes it reached. One the
-         * journal drops is read by the others as lost, which drops everything they hold.
+         * journal drops is read by the others as lost: each judges all its code by its bytes.
          *
          * @param {number} address @param {number} size
          */

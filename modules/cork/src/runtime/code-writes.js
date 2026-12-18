@@ -16,6 +16,7 @@
  * `markWritten`) and the threads' stacks (`noteStack`) - all end here.
  */
 
+import { hashOfPlan } from '../region.js';
 import { GUEST_PAGE, PageFlag } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
 
@@ -260,6 +261,25 @@ export function createCodeWrites(state){
             }
         }
         return changed;
+    };
+
+    /**
+     * Whether a region's bytes read otherwise now than when it was formed: by every
+     * byte forming read where it keeps them, else by the hash of its record's
+     * summary; one with neither has changed.
+     *
+     * @param {RegionRecord} record
+     */
+    const bytesChanged = record=>{
+        if (record.sources !== undefined)
+        {
+            return sourcesChanged(record.sources, 0, 0x100000000);
+        }
+        if (record.summaryText === undefined)
+        {
+            return true;
+        }
+        return hashOfPlan(read, JSON.parse(record.summaryText).plan) !== record.hash;
     };
 
     /** @param {any} record */
@@ -521,9 +541,13 @@ export function createCodeWrites(state){
         return codeShared?.take((address, size)=>{
             if (size === -1 || size === 0xffffffff)
             {
-                for (const page of [...byPage.keys()])
+                // Which stores were lost is not known, so every region is judged by its
+                // bytes, as a stored one is taken (`summary.js`): a lap drops what changed,
+                // not all the code, which came back the same from the store.
+                const changed = new Set([...rt.regions].filter(bytesChanged));
+                for (const [page, on] of [...byPage])
                 {
-                    invalidatePage(page);
+                    invalidatePage(page, [...on].filter(record=>changed.has(record)));
                 }
                 return;
             }

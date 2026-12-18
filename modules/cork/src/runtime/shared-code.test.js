@@ -249,20 +249,29 @@ test('stores meet each 4 GiB code block only in their intersection, including re
         }
     });
 
-test('an executor discards all old translations when its journal loses entries', async()=>{
+test('a lapped journal drops the regions whose bytes changed and keeps the rest', async()=>{
     const { a, b, bytes } = sharedRuntimes();
-    const entry = 0x100000;
-    bytes[entry] = 0xf4;
-    b.noteHot(entry);
-    b.noteHot(entry);
+    // Two regions on pages of their own: one rewritten while the reader was lapped.
+    const kept = 0x100000;
+    const written = 0x102000;
+    bytes[kept] = 0xf4;
+    bytes[written] = 0xf4;
+    for (const entry of [kept, written])
+    {
+        b.noteHot(entry);
+        b.noteHot(entry);
+    }
     await b.translatePending();
-    assert.ok(b.entryOf(entry) >= 0);
+    assert.ok(b.entryOf(kept) >= 0 && b.entryOf(written) >= 0);
+    bytes[written] = 0xc3;
     for (let i = 0; i <= CODE_WRITE_SLOTS; i++)
     {
-        a.codeWritten(entry, 1);
+        a.codeWritten(written, 1);
     }
     b.takeCodeWrites();
-    assert.equal(b.entryOf(entry), -1);
+    assert.equal(b.entryOf(written), -1, 'the region whose byte changed goes');
+    assert.ok(b.entryOf(kept) >= 0, 'the region whose bytes are as formed stays');
+    assert.equal(b.diagnostics().invalidations, 1);
 });
 
 test('a range crossing the far end also invalidates the last page of the low block', async()=>{
