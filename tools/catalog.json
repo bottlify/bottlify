@@ -478,7 +478,7 @@
    "category": "bench",
    "browser": false,
    "question": "Does the translator do here the work recorded, to the unit, and how fast is it on this machine -- or how fast is one checkout against another?",
-   "command": "node tools/bench/stand.mjs [--roots A,B] [--bits 32|64|both] [--only a,b] [--space GIB] [--work] [--write]",
+   "command": "node tools/bench/stand.mjs [--roots A,B] [--bits 32|64|both] [--only a,b] [--space GIB[,GIB...]] [--work] [--write]",
    "tests": [
     "tools/bench/stand.test.js"
    ],

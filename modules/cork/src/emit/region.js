@@ -401,6 +401,7 @@ const recordFieldsOf = layout=>{
  * @property {number} codeHit         the helper telling whether a byte lies in translated code
  * @property {number} spanHit         whether a store to a span of bytes reaches translated code
  * @property {number} windowHit       an access group's window test (`emitGroupChecks`)
+ * @property {number} frameHit        an access's frame entry with CHECK or SEAM (`takeFrameEntry`)
  * @property {number} rdtsc            the host's time-stamp counter, imported by every region
  * @property {number} f80ToF64         the extended-precision readers
  * @property {number} f64ToF80
@@ -551,7 +552,7 @@ export function prepareModule(m, layout, features, memory = {},
     // are defined in `./helpers.js`).
     const {
         materialise, f80ToF64, f64ToF80, round, codeHit, f64ToBcd, x87Invalid, remainder, spanHit,
-        windowHit,
+        windowHit, frameHit,
     } = importHelpers(m, width.bits === 64, layout.space !== undefined,
         layout.address === 'i64');
     // Whether the module ran since the host last looked, whoever entered it: the
@@ -561,7 +562,8 @@ export function prepareModule(m, layout, features, memory = {},
     /** @type {ModuleContext} */
     const context = {
         m, width, regionType, entered, materialise, layout, features, f80ToF64, f64ToF80, round,
-        math, hash: hashed, codeHit, spanHit, windowHit, f64ToBcd, x87Invalid, remainder, rdtsc,
+        math, hash: hashed, codeHit, spanHit, windowHit, frameHit, f64ToBcd, x87Invalid, remainder,
+        rdtsc,
         leaveOut, ...bases,
     };
     if (trapPort !== undefined)
@@ -1817,7 +1819,8 @@ export class RegionEmitter {
      *
      * @param {number} type @param {'whole' | 'scratch' | 'second' | 'address' | 'to' | 'from'
      *     | 'runAt' | 'runEnd' | 'runDelta' | 'stackLimit' | 'stackMissed' | 'frameEntry'
-     *     | 'fixedBits' | 'frameMiss' | 'pageLow' | 'pageHigh' | 'openPage' | 'pagesShut'} use
+     *     | 'fixedBits' | 'frameMiss' | 'frameCode' | 'pageLow' | 'pageHigh' | 'openPage'
+     *     | 'pagesShut'} use
      */
     lazyLocal(type, use){
         const key = `${use}${type}`;

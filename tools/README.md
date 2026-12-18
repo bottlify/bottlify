@@ -547,7 +547,7 @@ From `executor-sweep.mjs --threads 2 --executors 1,2 --host 0 --sync 0 --reps 3`
 
 ### Does the translator do here the work recorded, to the unit, and how fast is it on this machine -- or how fast is one checkout against another?
 
-[`bench/stand.mjs`](bench/stand.mjs): `node tools/bench/stand.mjs [--roots A,B] [--bits 32|64|both] [--only a,b] [--space GIB] [--work] [--write]`
+[`bench/stand.mjs`](bench/stand.mjs): `node tools/bench/stand.mjs [--roots A,B] [--bits 32|64|both] [--only a,b] [--space GIB[,GIB...]] [--work] [--write]`
 
 ```
 calls512-scatter-x87        519 MIPS  noise ±27.8 %  work as recorded

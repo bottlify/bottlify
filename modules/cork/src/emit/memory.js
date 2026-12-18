@@ -31,6 +31,7 @@ import { FRAME_CHECK, FRAME_CLOSED, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRA
     from '@bottlify/cellar';
 import { I32, I64 } from './flags.js';
 import { Exit, Local } from './region.js';
+import { guestOf } from '../region.js';
 import {
     atTables, codeRangesAt, deltaType, fixedAt, intoRange, memory64Of, mmuAt, offsetPast,
     pageFlagsAt, scratchLocals, staleSpanAt,
@@ -347,7 +348,7 @@ export function checkAccess(e, size, options = {}){
  * The frame's entry for an access of `size` bytes at `addr`, loaded once and armed
  * for it (`roadmap/mmu.md`): bits down, the delta itself. A frame paged out faults;
  * CHECK sends a read to its pages' flags (`testPages`); SEAM sends an access across
- * the frame's end to the interpreter (`seamExit`).
+ * the frame's end to the interpreter, held, before the instruction as a fault leaves.
  *
  * @param {E} e @param {number} size @param {boolean} counted @param {boolean} testPages
  * @param {boolean | number} whole  where the address is held (`pageIndex`)
@@ -360,45 +361,79 @@ function takeFrameEntry(e, size, counted, testPages, whole){
     loadEntry(e).localTee(entry);
     entryLow(e).i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
     e.openGuard('frameBits', EMPTY);
-    // A frame paged out or trimmed is no place to read: the host faults it in. Both come
-    // with CHECK, so a read's page test takes them in its one fault.
+    // Whether the access may leave, in one test inline: its frame away, its bytes past a
+    // seam, or (for a read) its pages' flags up as `checkAccess` reads them, its next page
+    // too. Which exit it takes, rare, is the shared helper's (`addFrameHitHelper`): inline
+    // it was most of the bytes of every access, and a call in place of this test cost a
+    // load chase in a frame with SEAM a fifth of its time.
+    entryOf(e, entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and);
+    if (size > 1)
+    {
+        b.localGet(Local.addr).i32const(0xffff).op(I32.and).i32const(0x10000 - size).op(I32.gtU)
+            .op(I32.or);
+    }
     if (testPages)
     {
         entryOf(e, entry).i32const(FRAME_CHECK).op(I32.and);
-        e.openGuard('checkedFrame', EMPTY);
+        b.if(ValType.i32);
         pageIndex(e, 0, whole);
-        loadFlags(e, pageFlagsAt(e.layout), 'i32_8u');
-        if (size > 1)
-        {
-            pageIndex(e, size - 1, whole);
-            loadFlags(e, pageFlagsAt(e.layout), 'i32_8u').op(I32.or);
-        }
-        b.i32const(PageFlag.INACCESSIBLE).op(I32.and);
-        entryOf(e, entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and).op(I32.or);
-        e.openGuard('closedFramePage', EMPTY);
-        faultHere(e, counted);
-        e.close();
-        e.close();
+        loadFlags(e, pageFlagsAt(e.layout), size > 1 ? 'i32_16u' : 'i32_8u')
+            .i32const(size > 1 ? PageFlag.INACCESSIBLE * 0x0101 : PageFlag.INACCESSIBLE)
+            .op(I32.and);
+        b.else().i32const(0).end().op(I32.or);
     }
-    else
+    e.openGuard('frameHit', EMPTY);
+    const code = e.lazyLocal(ValType.i32, 'frameCode');
+    helperAddress(e, whole);
+    entryOf(e, entry).i32const(size).i32const(testPages ? 1 : 0)
+        .call(e.context.frameHit).localTee(code);
+    e.openGuard('frameExit', EMPTY);
+    const eip = e.current.eip;
+    if (counted)
     {
-        entryOf(e, entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and);
-        e.openGuard('frameAway', EMPTY);
-        faultHere(e, counted);
-        e.close();
+        e.blockRetired--;
     }
-    if (size > 1)
+    e.charge();
+    b.i32const(guestOf(eip)).localSet(Local.eip);
+    e.exitWithKind(Exit.FAULT, 0, e.flagsLiveAt(eip), ()=>b.localGet(code));
+    if (counted)
     {
-        entryOf(e, entry).i32const(FRAME_SEAM).op(I32.and);
-        e.openGuard('seamFrame', EMPTY);
-        seamExit(e, size, counted, whole);
-        e.close();
+        e.blockRetired++;
     }
+    e.close();
+    e.close();
     maskEntry(e, entry);
     e.close();
     // Either way its delta now: a memory64's, the address's high half added.
     addHigh(e, entry, whole);
     frames.armed = entry;
+}
+
+/**
+ * Pushes the access's address as the page helpers take it: in a space its whole i64
+ * one (`pageIndex`'s), below 4 GiB `addr`.
+ *
+ * @param {E} e @param {boolean | number} whole  where the address is held (`pageIndex`)
+ */
+function helperAddress(e, whole){
+    const { b } = e;
+    if (e.space === null)
+    {
+        b.localGet(Local.addr);
+    }
+    else if (typeof whole === 'number')
+    {
+        b.i64const(BigInt(whole));
+    }
+    else if (whole)
+    {
+        b.localGet(e.space.whole);
+    }
+    else
+    {
+        b.localGet(e.space.whole).i64const(HIGH_HALF).op(I64.and)
+            .localGet(Local.addr).op(I64.extendU).op(I64.or);
+    }
 }
 
 /**
@@ -796,6 +831,78 @@ export function addWindowHitHelper(m, layout, spanHit){
     past(2);
     past(3);
     b.call(spanHit);
+    return m.function(type, locals, b);
+}
+
+/**
+ * Adds the helper an access calls where its frame's entry may make it leave
+ * (`takeFrameEntry`): its address (`helperAddress`), the entry's low 32 bits, the
+ * access's size and whether the pages are to be tested (a read's). It answers the exit's
+ * code, or 0 where the access goes on through the entry's delta: #GP where a page is
+ * inaccessible (tested) or the frame is out or trimmed, held to the host where the bytes
+ * run past a seam's frame end.
+ *
+ * @param {import('../wasm/encoder.js').ModuleBuilder} m
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @returns {number} the function index
+ */
+export function addFrameHitHelper(m, layout){
+    const i32 = ValType.i32;
+    // A space's address is its i64 one (`helperAddress`).
+    const wide = layout.space !== undefined;
+    const type = m.type({ params: [wide ? ValType.i64 : i32, i32, i32, i32], results: [i32] });
+    const b = new Body();
+    /** @type {number[]} */
+    const locals = [];
+    b.memory64 = memory64Of(layout, scratchLocals(locals, 4));
+    const flags = pageFlagsAt(layout);
+    const fault = Exit.FAULT | 13 << 8;
+    /** The page of the access's first byte, or of its last. @param {boolean} last */
+    const page = last=>{
+        b.localGet(0);
+        if (last)
+        {
+            b.localGet(2).i32const(1).op(I32.sub);
+            if (wide)
+            {
+                b.op(I64.extendU);
+            }
+            b.op(wide ? I64.add : I32.add);
+        }
+        if (wide)
+        {
+            b.i64const(12n).op(I64.shrU).op(I64.wrap).i32const(spacePagesMask(layout)).op(I32.and);
+        }
+        else
+        {
+            b.i32const(12).op(I32.shrU);
+        }
+        b.load('i32_8u', { offset: flags });
+    };
+    b.localGet(3);
+    b.if(EMPTY);
+    b.localGet(1).i32const(FRAME_CHECK).op(I32.and);
+    b.if(EMPTY);
+    page(false);
+    page(true);
+    b.op(I32.or).i32const(PageFlag.INACCESSIBLE).op(I32.and);
+    b.localGet(1).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and).op(I32.or);
+    b.if(EMPTY).i32const(fault).op(0x0f).end();
+    b.end();
+    b.else();
+    b.localGet(1).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and);
+    b.if(EMPTY).i32const(fault).op(0x0f).end();
+    b.end();
+    b.localGet(1).i32const(FRAME_SEAM).op(I32.and).i32const(0).op(I32.ne);
+    b.localGet(0);
+    if (wide)
+    {
+        b.op(I64.wrap);
+    }
+    b.i32const(0xffff).op(I32.and).i32const(0x10000).localGet(2).op(I32.sub)
+        .op(I32.gtU).op(I32.and);
+    b.if(EMPTY).i32const(Exit.UNTRANSLATED | HELD << 8).op(0x0f).end();
+    b.i32const(0);
     return m.function(type, locals, b);
 }
 
@@ -2897,35 +3004,6 @@ export function plannedDelta(e, store){
 }
 
 /**
- * An access of `size` bytes at `addr` that runs past its frame's end into a
- * frame elsewhere in the RAM leaves for the interpreter, which takes it a byte
- * at a time (`roadmap/mmu.md`); before the instruction, as a fault would.
- *
- * @param {E} e @param {number} size @param {boolean} counted
- * @param {boolean | number} whole  where the address is held (`pageIndex`)
- */
-function seamExit(e, size, counted, whole){
-    const { b } = e;
-    b.localGet(Local.addr).i32const(0xffff).op(I32.and).i32const(0x10000 - size).op(I32.gtU);
-    framesApart(e, size, whole);
-    b.op(I32.and);
-    e.openGuard('seam', EMPTY);
-    // As a window's test leaves (`emitGroupChecks`): held, to the host, the
-    // instruction not counted - and the block still an entry, which a rare exit
-    // at its first instruction must not take from it.
-    if (counted)
-    {
-        e.blockRetired--;
-    }
-    e.exitAt(e.current.eip, Exit.UNTRANSLATED, HELD);
-    if (counted)
-    {
-        e.blockRetired++;
-    }
-    e.close();
-}
-
-/**
  * Pushes whether the turns' reach, `width` bytes from `addr`, lies in frames
  * apart in the RAM; the first frame's delta, which every access of the turns
  * then adds (`planned`), into the stream's local. The reach is at most two
@@ -2948,15 +3026,6 @@ function streamFrame(e, stream, width, pages){
  * where the entry has no SEAM, the next one, which a window no wider than a frame reaches.
  */
 export const FRAME_REACH = 0x10000;
-
-/**
- * Of an access whose pages were tested (`checkAccess`).
- *
- * @param {E} e @param {number} width @param {boolean | number} whole
- */
-function framesApart(e, width, whole){
-    checkedWindow(e, width, e.lazyLocal(deltaType(e.layout), 'runDelta'), whole, 'tested');
-}
 
 /**
  * How a window takes a frame with a closed page, whose entry has CHECK with CLOSED its

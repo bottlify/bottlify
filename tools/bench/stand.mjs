@@ -10,13 +10,14 @@
  * to `expected.json` and their time per arm.
  *
  *     node tools/bench/stand.mjs [--roots A,B] [--bits 32|64|both] [--only a,b]
- *         [--warm N] [--rounds N] [--window MS] [--space GIB] [--work] [--write] [--json]
+ *         [--warm N] [--rounds N] [--window MS] [--space GIB[,GIB...]] [--work] [--write] [--json]
  *
  *   --roots   checkouts to compare (default this one); the first is the base
- *   --space   the last checkout's 64-bit workloads in a space of so many GiB and its
+ *   --space   every checkout's 64-bit workloads in a space of so many GiB and its
  *             32-bit ones in one of 2 GiB (cork's `spaceLayout`), its frames Cellar's over
- *             one run's memory: the same root twice, the second in a space, is what the
- *             page table costs
+ *             one run's memory, so two trees compare round by round on the page table; a
+ *             list gives each root its own, 0 for none: `--roots A,A --space 0,8` is what
+ *             the page table costs
  *   --work    the work alone, no time: what a gate runs (exit 1 on a difference)
  *   --write   record the last arm's work (the newest checkout) as `expected.json`, once
  *             for each translator settings a browser asks (none, an iPhone's)
@@ -71,13 +72,16 @@ const warm = Number(option('warm', String(recorded.warm)));
 const SETTINGS = [{}, withoutFaultingTailCalls({ cork: { config: {} } }, true).cork.config];
 /** What a run asks of the translator: nothing of the page's (`withoutFaultingTailCalls` only where asked). */
 const cork = {};
-const space = Number(option('space', '0'));
-const arms = (await Promise.all(roots.map(armOf))).map(arm=>({ ...arm, cork }));
-if (space > 0)
+const spaces = option('space', '0').split(',').map(Number);
+if (spaces.length !== 1 && spaces.length !== roots.length)
 {
-    // Every host of the arm takes its frames and tables from its run's memory.
-    arms[arms.length - 1].space = space;
+    throw new Error(`--space: ${spaces.length} values for ${roots.length} roots`);
 }
+const arms = (await Promise.all(roots.map(armOf))).map((arm, at)=>{
+    const space = spaces[spaces.length === 1 ? 0 : at];
+    // Every host of an arm in a space takes its frames and tables from its run's memory.
+    return { ...arm, cork, ...space > 0 ? { space } : {} };
+});
 const workloads = workloadsOf(roots[0]);
 
 /** @param {any} row */

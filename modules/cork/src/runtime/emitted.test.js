@@ -223,6 +223,8 @@ const EMITTED = {
     206: 'aa90df2dbf52dbe6',
     // A frame miss at a function's entry finds the block entered by one table for both checks.
     207: '383d90d7a0a6d63d',
+    // An access's rare frame exits one inline test and a call of the shared `frameHit`.
+    208: '09db0ded8b6e1bbd',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

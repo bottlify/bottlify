@@ -74,8 +74,9 @@ node tools/bench/serve.mjs                  # the same stand as a page, for any 
   `npm run cdp:bench` runs the page in Chromium and holds its work to the record Node made.
   `tools/bench/build.mjs --arm A=REV --arm B=.` makes the page with two builds of cork as static
   files, run on a device several times over with B's speed against A's in each run; an arm's
-  `,callTargets=off` runs with no predicted callees; `stand.mjs --space GIB` runs the last
-  checkout's 64-bit workloads in a space of so many GiB (cork's `spaceLayout`). A change that
+  `,callTargets=off` runs with no predicted callees; `stand.mjs --space GIB` runs every
+  checkout's 64-bit workloads in a space of so many GiB and the 32-bit ones in one of 2 GiB (cork's
+  `spaceLayout`), one value a root where they differ (`--roots A,A --space 0,8`). A change that
   makes cork form otherwise records it again (`node tools/bench/stand.mjs --write`).
 
 ## Judging a change

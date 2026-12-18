@@ -618,6 +618,30 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.ok(weight < (bits === 32 ? 67 : 76), `${weight.toFixed(1)} wasm bytes a guest byte`);
     });
 
+    test(`a read through the frame table weighs little beside its x86 (${bits})`, ()=>{
+        // A pointer chase, each load's base the last one's value, so none shares a group:
+        // 40 times mov eax, [ecx + 8]; mov ecx, [eax + 4]; and hlt.
+        const layout = ownLayout({ ramSize: 1 << 20, bits });
+        const bytes = new Uint8Array(1 << 20);
+        const pc = 0x10000;
+        const code = [];
+        for (let i = 0; i < 40; i++)
+        {
+            code.push(0x8b, 0x41, 0x08, 0x8b, 0x48, 0x04);
+        }
+        code.push(0xf4);
+        bytes.set(code, pc);
+        const region = formRegion(a=>bytes[a], pc, bits === 64 ? { mode: MODE_64 } : {});
+        const builder = new ModuleBuilder();
+        const ctx = prepareModule(builder, layout, features(), {}, {});
+        const unit = emitRegion(ctx, region, {});
+        finishModule(ctx, [unit.functionIndex]);
+        const weight = builder.toBytes().length / code.length;
+        // Each load's rare exits one test and one call of the shared helper (`frameHit`):
+        // 50.5 wasm bytes a guest byte (32-bit) and 51.4 (64-bit), 87.0 and 87.9 inline.
+        assert.ok(weight < 60, `${weight.toFixed(1)} wasm bytes a guest byte`);
+    });
+
     test(`return from a host trap rechecks the fixed frame at the resumed PC (${bits})`, ()=>{
         const layout = ownLayout({ ramSize: 1 << 20, bits });
         const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
