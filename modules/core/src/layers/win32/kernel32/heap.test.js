@@ -15,6 +15,7 @@ import {
     createHeapAllocator, createHeapFunctions,
 } from './heap.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { GUEST_HEAP } from './guest-heap.js';
 
 const HEAP_ZERO_MEMORY = 0x8;
 const HEAP_REALLOC_IN_PLACE_ONLY = 0x10;
@@ -858,6 +859,138 @@ test('a freed block gives back the frames it leaves wholly free, and no other', 
     allocator.free(second);
     assert.deepEqual(given.at(-1), [2 * GRANULARITY, 3 * GRANULARITY]);
 });
+
+/**
+ * An allocator over a machine that maps a frame only where none is backed, counting what it
+ * maps and gives back by caller, as the space's frames line does.
+ * @param {Record<string, any>} [options]
+ */
+function framesMachine(options = {}){
+    /** @type {Set<number>} */
+    const frames = new Set();
+    /** @type {Record<string, [number, number]>} */
+    const by = {};
+    /** @type {string[]} */
+    const order = [];
+    let refuse = 0;
+    const allocator = createHeapAllocator({ base: GRANULARITY, size: 256 * GRANULARITY,
+        back: (from, to, caller = '')=>{
+            if (refuse > 0)
+            {
+                refuse--;
+                return false;
+            }
+            for (let at = from - from % GRANULARITY; at < to; at += GRANULARITY)
+            {
+                if (!frames.has(at))
+                {
+                    frames.add(at);
+                    (by[caller] ??= [0, 0])[0]++;
+                    order.push(`map ${caller}`);
+                }
+            }
+            return true;
+        },
+        unback: (from, to, caller = '')=>{
+            for (let at = from; at < to; at += GRANULARITY)
+            {
+                if (frames.delete(at))
+                {
+                    (by[caller] ??= [0, 0])[1]++;
+                    order.push(`unmap ${caller}`);
+                }
+            }
+        }, ...options });
+    return { allocator, frames, by, order, refuseNext: ()=>{
+        refuse = 1;
+    } };
+}
+
+// A load frees and allocates the same sizes over and over: a heap's frames a freed block
+// left whole stay backed for its next blocks, not unmapped to be mapped again at once.
+test('a heap\'s block freed and allocated again keeps its frames backed', ()=>{
+    const { allocator, by, frames } = framesMachine();
+    const heap = 0x10000;
+    allocator.allocate(0x100, { owner: heap });
+    for (let round = 0; round < 100; round++)
+    {
+        const block = allocator.allocate(3 * GRANULARITY, { owner: heap });
+        const other = allocator.allocate(GRANULARITY + 0x100, { owner: heap });
+        allocator.free(block);
+        allocator.free(other);
+    }
+    assert.deepEqual(by, { heap: [5, 0] }, 'mapped once, never given back');
+    assert.equal(allocator.diagnostics().keptFrames, 4);
+    // A kept frame a block takes is the block's: giving back what is kept leaves it.
+    const block = allocator.allocate(3 * GRANULARITY, { owner: heap });
+    allocator.giveBackKept();
+    for (let at = block - block % GRANULARITY; at < block + 3 * GRANULARITY; at += GRANULARITY)
+    {
+        assert.ok(frames.has(at), `0x${at.toString(16)} still backed`);
+    }
+});
+
+test('frames kept for a heap are given back past the bound, the oldest first, and for any'
+    + ' other block placed on them', ()=>{
+    const { allocator, frames, by, order } = framesMachine({ keep: 2 });
+    const heap = 0x10000;
+    allocator.allocate(0x100, { owner: heap });
+    // Three frames left whole by the frees, the first of them the oldest.
+    const blocks = [0, 1, 2].map(()=>allocator.allocate(GRANULARITY, { owner: heap }));
+    blocks.forEach(block=>allocator.free(block));
+    assert.equal(allocator.diagnostics().keptFrames, 2);
+    assert.deepEqual(by.heap, [4, 1], 'past the bound of two');
+    assert.deepEqual([2, 3, 4].map(frame=>frames.has(frame * GRANULARITY)), [false, true, true]);
+    // A reservation or a view takes the frames as a fresh arena's: given back before it.
+    order.length = 0;
+    const view = allocator.allocate(4 * GRANULARITY, { owner: Symbol('file view'),
+        alignment: GRANULARITY });
+    assert.ok(view > 0);
+    assert.deepEqual(order.slice(0, 2), ['unmap heap', 'unmap heap'], 'before it is backed');
+    assert.equal(allocator.diagnostics().keptFrames, 0);
+    // A heap's block of frames of its own reads zero: a kept frame it cannot zero (no
+    // `clean` here) is mapped again; its own frames, freed, are kept as any heap's.
+    allocator.free(view);
+    const mid = allocator.allocate(GRANULARITY, { owner: heap });
+    allocator.free(mid);
+    assert.ok(allocator.diagnostics().keptFrames > 0);
+    order.length = 0;
+    const large = allocator.allocate(0x7f000, { owner: heap });
+    assert.ok(order.includes('unmap heap') && order.at(-1) === 'map heap large',
+        'the kept frame mapped again');
+    allocator.free(large);
+    assert.equal(allocator.diagnostics().keptFrames, 2, 'its frames kept to the bound');
+    allocator.giveBackKept();
+    assert.equal(allocator.diagnostics().keptFrames, 0);
+    // A block placed at an address alike.
+    const again = allocator.allocate(GRANULARITY, { owner: heap });
+    allocator.free(again);
+    const kept = allocator.diagnostics().keptFrames;
+    assert.ok(kept > 0);
+    order.length = 0;
+    const at = 64 * GRANULARITY;
+    assert.ok(allocator.allocateAt(GRANULARITY * 2, at - GRANULARITY * 2,
+        { owner: Symbol('image') }));
+    assert.deepEqual(order.slice(0, kept), new Array(kept).fill('unmap heap'));
+});
+
+test('the frames kept for a heap are given back where the memory has no room, and when asked',
+    ()=>{
+        const { allocator, by, refuseNext } = framesMachine();
+        const heap = 0x10000;
+        allocator.allocate(0x100, { owner: heap });
+        allocator.free(allocator.allocate(2 * GRANULARITY, { owner: heap }));
+        assert.equal(allocator.diagnostics().keptFrames, 2);
+        refuseNext();
+        assert.ok(allocator.allocate(GRANULARITY, { owner: Symbol('virtual'),
+            alignment: GRANULARITY }) > 0, 'backed once the kept frames are given back');
+        assert.equal(allocator.diagnostics().keptFrames, 0);
+        allocator.free(allocator.allocate(2 * GRANULARITY, { owner: heap }));
+        assert.ok(allocator.diagnostics().keptFrames > 0);
+        allocator.giveBackKept();
+        assert.equal(allocator.diagnostics().keptFrames, 0);
+        assert.equal(by.heap[0] - by.heap[1], 1, 'only the first block\'s frame left');
+    });
 
 // A block past the virtual-memory threshold is a VirtualAlloc of its own on Windows: here it
 // takes whole frames, so the space backs it as one run (`back` given the block alone).
@@ -3351,4 +3484,63 @@ test('heap and reservation churn name the caller of each backing change', ()=>{
     assert.equal(fns.VirtualFree.handler([at, 0, MEM_RELEASE]), 1);
     assert.deepEqual([...mapped], ['heap', 'virtual']);
     assert.deepEqual(freed, ['heap', 'decommit', 'virtual']);
+});
+
+test('HeapCompact and HeapDestroy give back the frames kept for a heap', ()=>{
+    const { allocator } = framesMachine();
+    const fns = createHeapFunctions({ ...fakeHost({ base: GRANULARITY, size: 256 * GRANULARITY }),
+        allocator });
+    const process = fns.GetProcessHeap.handler();
+    const churn = (/** @type {number} */ heap)=>{
+        fns.HeapAlloc.handler([heap, 0, 0x100]);
+        fns.HeapFree.handler([heap, 0, fns.HeapAlloc.handler([heap, 0, 3 * GRANULARITY])]);
+        assert.ok(allocator.diagnostics().keptFrames > 0);
+    };
+    churn(process);
+    fns.HeapCompact.handler([process, 0]);
+    assert.equal(allocator.diagnostics().keptFrames, 0, 'HeapCompact');
+    const heap = fns.HeapCreate.handler([0, 0, 0]);
+    churn(heap);
+    assert.equal(fns.HeapDestroy.handler([heap]), 1);
+    assert.equal(allocator.diagnostics().keptFrames, 0, 'HeapDestroy');
+});
+
+// A block of frames of its own is a VirtualAlloc's on Windows and reads zero: placed on frames
+// a heap kept, it has them zeroed, not mapped again; neighbours go back in one call.
+test('a heap\'s block of frames of its own zeroes the kept frames it takes, and kept frames go'
+    + ' back a run at a time', ()=>{
+    const memory = new Uint8Array(66 * GRANULARITY);
+    /** @type {[number, number][]} */
+    const cleaned = [];
+    const { allocator, by, order } = framesMachine({
+        clean: (/** @type {number} */ address, /** @type {number} */ length)=>{
+            cleaned.push([address, length]);
+            memory.fill(0, address, address + length);
+            return true;
+        } });
+    const heap = 0x10000;
+    const first = allocator.allocate(0x7f000, { owner: heap });
+    memory.fill(0xa5, first, first + 0x7f000);
+    allocator.free(first);
+    assert.deepEqual(by['heap large'], [8, 0], 'its frames kept');
+    const second = allocator.allocate(0x7f000, { owner: heap });
+    assert.equal(second, first);
+    assert.deepEqual(by['heap large'], [8, 0], 'nothing mapped again');
+    assert.equal(cleaned.length, 8);
+    assert.ok(memory.subarray(second, second + 0x7f000).every(byte=>byte === 0), 'reads zero');
+    // A small block's frames are taken as they are.
+    allocator.free(second);
+    cleaned.length = 0;
+    allocator.allocate(0x100, { owner: heap });
+    assert.deepEqual(cleaned, []);
+    order.length = 0;
+    allocator.giveBackKept();
+    assert.deepEqual(order, new Array(7).fill('unmap heap'), 'seven frames');
+    const calls = /** @type {[number, number][]} */ ([]);
+    const runs = framesMachine({ unback: (/** @type {number} */ from,
+        /** @type {number} */ to)=>calls.push([from, to]) });
+    runs.allocator.free(runs.allocator.allocate(0x7f000, { owner: GUEST_HEAP }));
+    assert.deepEqual(calls, [], 'kept');
+    runs.allocator.giveBackKept();
+    assert.deepEqual(calls, [[GRANULARITY, 9 * GRANULARITY]], 'the guest heap\'s too, in one call');
 });

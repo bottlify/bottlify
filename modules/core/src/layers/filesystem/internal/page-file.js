@@ -28,6 +28,7 @@
  * the two to that.
  */
 
+import { zero } from '@bottlify/cellar';
 import { ErrorCode, fsError } from './errors.js';
 import { PIECE_SIZE, SMALLEST_PIECE, zeroes } from './memory-store.js';
 
@@ -210,7 +211,8 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             if (got)
             {
                 counts.holds++;
-                got.bytes.fill(0);
+                // The cache's shared memory: eight bytes a store.
+                zero(got.bytes, 0, got.bytes.length);
                 return got;
             }
             if (!putOldest())

@@ -114,8 +114,9 @@ export const RECORD = Object.freeze({
     SIZES: 32,
 });
 
-/** The owner of what this file takes from the arena for itself. */
-const OWN = Symbol('guest heap');
+/** The owner of what this file takes from the arena for itself: a heap's, as a handle is. */
+export const GUEST_HEAP = Symbol('guest heap');
+const OWN = GUEST_HEAP;
 
 /**
  * The guest memory the host side reads and writes.
@@ -185,6 +186,7 @@ const OWN = Symbol('guest heap');
  *     diagnostics
  * @property {(count?: number) => { owner: any, bytes: number, blocks: number }[]} [owners]
  *     what the live blocks hold by owner, the most first
+ * @property {() => void} [giveBackKept]  the frames kept backed for a heap's next blocks
  */
 
 /**
@@ -737,6 +739,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
                 dirtyTo: ()=>allocator.dirtyTo?.() ?? arena.base,
                 diagnostics: ()=>allocator.diagnostics(),
                 owners: count=>allocator.owners?.(count) ?? [],
+                giveBackKept: ()=>allocator.giveBackKept?.(),
             };
         },
 

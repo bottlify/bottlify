@@ -529,6 +529,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/bench/heap-frames.mjs",
+   "category": "bench",
+   "browser": false,
+   "question": "How many 64 KiB frames does a heap map and give back while a load's temporaries come and go, by the caller the space's frames line names, with and without the frames a heap keeps backed?",
+   "command": "node tools/bench/heap-frames.mjs [--rounds 2000] [--burst 20] [--live 2000] [--keep <frames>]",
+   "tests": [],
+   "kind": "instrument",
+   "sample": "keep 0: {\"byCaller\":{\"heap\":{\"mapped\":25722,\"unmapped\":25713},\"heap large\":{\"mapped\":55837,\"unmapped\":55791}},\"zeroedFrames\":0,\"backedFrames\":3471,\"keptFrames\":0,\"nsPerPair\":1710}\nkeep default: {\"byCaller\":{\"heap\":{\"mapped\":9996,\"unmapped\":41931},\"heap large\":{\"mapped\":32042,\"unmapped\":0}},\"zeroedFrames\":23795,\"backedFrames\":3523,\"keptFrames\":52,\"nsPerPair\":2351}",
+   "source": "node tools/bench/heap-frames.mjs on core 63f3a738a with the heap's kept frames (roadmap/decisions.md A301), an 8 GB M-series Mac, 2026-12-18",
+   "read": "Two lines: keep 0, every whole frame a freed block leaves given back at once (kernel32 before A301), then the default bound or --keep. byCaller counts frames mapped and unmapped: heap for blocks below the virtual-memory threshold (0x7F000) and frames given back from those kept, heap large for blocks of frames of their own; zeroedFrames counts the kept frames such a block took and had zeroed (as a VirtualAlloc's read) instead of mapped again. --keep 128, 256, 1024 show what a larger bound buys: on this sequence 4 MiB halves the maps, 16 MiB (the default) takes 96 % of them away. The sequence is fixed (seeded): a population of --live blocks, then --rounds rounds that each allocate --burst blocks, keep two in place of two old ones, and free the rest in another order. backedFrames is what the machine holds at the end, keptFrames what of it is kept for the heap's next blocks: the memory the bound costs. nsPerPair is the allocator's own time an alloc and free, no machine cost in it. Doom 3's frames line names the same callers, so a run says which of the two its churn is."
+  },
+  {
    "path": "tools/bench/index.html",
    "category": "bench",
    "browser": true,

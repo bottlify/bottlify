@@ -27,7 +27,7 @@
  * the cache at that length as the cache places it, and zero, as new memory is.
  */
 
-import { grainsOf } from '@bottlify/cellar';
+import { grainsOf, zero } from '@bottlify/cellar';
 
 /**
  * The bytes a room for `length` takes: all the cache places for it, so a room
@@ -95,8 +95,10 @@ class HeldRoom {
         this.name = name;
         this.size = size;
         this.got = got;
-        // A block of the cache holds what its last holder left in it.
-        this.bytes = got.bytes.subarray(0, length).fill(0);
+        // A block of the cache holds what its last holder left in it; shared memory, so
+        // zeroed eight bytes a store (Cellar's `zero`), not a byte at a time.
+        zero(got.bytes, 0, length);
+        this.bytes = got.bytes.subarray(0, length);
         // Its own: holders hand it on alone, as a brush's or a frame's `free`.
         this.release = ()=>rooms.letGo(this);
     }
@@ -108,8 +110,12 @@ class HeldRoom {
 
     /** @param {number} next */
     again(next){
-        return next <= this.size && next * 2 >= this.size && this.rooms.holding.has(this)
-            ? this.got.bytes.subarray(0, next).fill(0) : null;
+        if (next > this.size || next * 2 < this.size || !this.rooms.holding.has(this))
+        {
+            return null;
+        }
+        zero(this.got.bytes, 0, next);
+        return this.got.bytes.subarray(0, next);
     }
 }
 

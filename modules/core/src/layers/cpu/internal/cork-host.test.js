@@ -3101,3 +3101,41 @@ test('frame callers count only new and released frames on this host', async()=>{
     assert.deepEqual(callers.decommit, [0, 1]);
     run.close();
 });
+
+// A zeroing goes eight bytes a store between its edges (Cellar's `zero`): every edge a byte
+// off an eight, across frames and around the engine's pages, zeroes exactly the range.
+test('the host zeroes exactly its range, edges off an eight, across frames and the engine\'s'
+    + ' pages', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    const base = 0x40000000;
+    const span = 0x30000;
+    assert.equal(h.back(base, base + span), true);
+    const model = new Uint8Array(span);
+    let seed = 5;
+    const next = (/** @type {number} */ n)=>(seed = (seed * 1103515245 + 12345) >>> 0) % n;
+    for (let round = 0; round < 200; round++)
+    {
+        const at = next(span - 1);
+        const length = 1 + next(Math.min(span - at, round % 2 === 0 ? 40 : 0x14000));
+        const value = round % 5 === 0 ? 0x5a : 0;
+        if (round % 3 === 0)
+        {
+            const fill = new Uint8Array(length).fill(round & 0xff | 1);
+            h.writePhysical(base + at, fill);
+            model.set(fill, at);
+        }
+        else
+        {
+            h.fillData(base + at, value, length);
+            model.fill(value, at, at + length);
+        }
+    }
+    assert.deepEqual(h.readPhysical(base, span), model);
+    const plain = host({ cork: { translate: false } });
+    const before = plain.block().slice();
+    plain.fillData(0, 0xa5, 0x6000);
+    plain.fillData(3, 0, 0x6000 - 7);
+    assert.deepEqual(plain.block(), before, 'the engine\'s pages untouched');
+    assert.deepEqual([...plain.readPhysical(0x800, 4)], [0, 0, 0, 0]);
+    assert.deepEqual([...plain.readPhysical(0x6000 - 5, 4)], [0, 0xa5, 0xa5, 0xa5]);
+});

@@ -28,8 +28,8 @@ import { guestEntry } from '../msvcrt/guest-code.js';
 import * as inGuest from './inguest.js';
 import { COMPILED } from './inguest.x86.js';
 import {
-    CONTROL, globalAllocCode, globalFreeCode, heapAllocCode, heapFreeCode, heapReAllocCode,
-    heapSizeCode,
+    CONTROL, GUEST_HEAP, globalAllocCode, globalFreeCode, heapAllocCode, heapFreeCode,
+    heapReAllocCode, heapSizeCode,
 } from './guest-heap.js';
 import {
     bindLong, globalAllocLongCode, globalFreeLongCode, heapAllocLongCode, heapFreeLongCode,
@@ -124,6 +124,16 @@ const ALLOCATION_GRANULARITY = 64 * 1024;
 
 /** A frame of the guest's space, what the RAM backs and is given back by (`roadmap/mmu.md`). */
 const FRAME = 64 * 1024;
+
+/**
+ * Whole frames a heap's freed blocks leave that stay backed for its next blocks, at the
+ * least, and the share of what the arena has handed out they may grow to: a program freeing
+ * and allocating the same sizes through a level load otherwise had their frames unmapped and
+ * mapped again, the space's layout moved each time. NT's heap keeps freed pages committed up
+ * to its decommit thresholds alike (`roadmap/decisions.md` A301).
+ */
+const KEPT_FRAMES_LEAST = 256;
+const KEPT_SHARE = 64;
 
 /** HeapCreate's option that leaves a heap unserialised. */
 const HEAP_NO_SERIALIZE = 0x00000001;
@@ -580,7 +590,8 @@ export function createAddressIndex(){
  * @param {{ base: number, size: number, alignment?: number,
  *     back?: (from: number, to: number, caller?: string) => boolean,
  *     unback?: (from: number, to: number, caller?: string) => void, dirtyTo?: number,
- *     clean?: (address: number, length: number) => boolean, split?: number }} arena
+ *     clean?: (address: number, length: number) => boolean, split?: number,
+ *     keep?: number }} arena
  *        Memory nothing has
  *        written yet, and where every block starts and how its size is rounded:
  *        ALIGNMENT, or ALIGNMENT_64 in a 64-bit process. The base is on it. `back`
@@ -599,9 +610,12 @@ export function createAddressIndex(){
  *        `split`: where a 64-bit space's heap ends, its reservations past 4 GiB beyond.
  *        No free span crosses it, and a block goes past it only where asked (`allocate`'s
  *        `past`): a block the host reads by a dword stays below.
+ *        `keep`: whole frames a heap's freed blocks leave kept backed for its next blocks
+ *        (`KEPT_FRAMES_LEAST`, or a `KEPT_SHARE`th of what is handed out where more); a
+ *        block of frames of its own placed on them has them zeroed by `clean`.
  */
 export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, back, unback,
-    dirtyTo = base, clean, split = base + size })
+    dirtyTo = base, clean, split = base + size, keep = KEPT_FRAMES_LEAST })
 {
     /** The size classes below the split and past it. @type {FreeSpan[][][]} */
     const parts = [0, 1].map(()=>Array.from({ length: BINS }, ()=>[]));
@@ -865,10 +879,91 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         return lowest;
     };
 
-    // Heap handles are per process. Keep the report independent of their number.
-    /** @param {any} owner */
-    const callerOf = owner=>typeof owner === 'symbol' ? owner.description
-        : typeof owner === 'number' ? 'heap' : 'arena';
+    // Heap handles are per process. Keep the report independent of their number. A heap's
+    // block of frames of its own is told apart: what it is backed by is zeroed.
+    /** @param {any} owner @param {boolean} [own] */
+    const callerOf = (owner, own = false)=>typeof owner === 'symbol' ? owner.description
+        : typeof owner !== 'number' ? 'arena' : own ? 'heap large' : 'heap';
+
+    /** A heap's block: a heap handle's, or the guest heap's slabs and records. */
+    const ofHeap = (/** @type {any} */ owner)=>typeof owner === 'number' || owner === GUEST_HEAP;
+    /**
+     * Whole free frames a heap's block left, still backed, the oldest first: the next block
+     * of a heap placed on one uses it, any other has it given back first, so a view or a
+     * reservation finds its frames as before.
+     * @type {Set<number>}
+     */
+    const kept = new Set();
+    // Frames given back, neighbours together: one `unback` a run, not one a frame.
+    let runFrom = 0;
+    let runTo = 0;
+    const giveRun = ()=>{
+        if (runTo > runFrom)
+        {
+            /** @type {NonNullable<typeof unback>} */ (unback)(runFrom, runTo, 'heap');
+        }
+        runFrom = runTo = 0;
+    };
+    /** @param {number} frame */
+    const giveFrame = frame=>{
+        if (frame !== runTo)
+        {
+            giveRun();
+            runFrom = frame;
+        }
+        runTo = frame + FRAME;
+    };
+    /** Gives back the kept frames past `bound`, the oldest first. @param {number} bound */
+    const keepTo = bound=>{
+        for (const frame of kept)
+        {
+            if (kept.size <= bound)
+            {
+                break;
+            }
+            kept.delete(frame);
+            giveFrame(frame);
+        }
+        giveRun();
+    };
+    /**
+     * The kept frames [start, end) meets, taken out: given back before any other block is
+     * backed (`reuse` false); a heap's block uses them as they are, but one of frames of its
+     * own (`own`) zeroes them, as a VirtualAlloc's reads, or has one it cannot zero mapped
+     * again.
+     * @param {number} start @param {number} end @param {boolean} reuse @param {boolean} own
+     */
+    const takeKept = (start, end, reuse, own)=>{
+        for (let frame = start - start % FRAME; frame < end; frame += FRAME)
+        {
+            if (!kept.delete(frame) || (reuse && (!own || clean?.(frame, FRAME))))
+            {
+                continue;
+            }
+            giveFrame(frame);
+            if (reuse)
+            {
+                giveRun();
+                back?.(frame, frame + FRAME, 'heap large');
+            }
+        }
+        giveRun();
+    };
+    /** Backs [start, end), the kept frames given back first where the memory has no room. */
+    const backed = (/** @type {number} */ start, /** @type {number} */ end,
+        /** @type {string | undefined} */ caller)=>
+    {
+        if (back === undefined || back(start, end, caller))
+        {
+            return true;
+        }
+        if (kept.size === 0)
+        {
+            return false;
+        }
+        keepTo(0);
+        return back(start, end, caller);
+    };
 
     /** Return a whole block or the unused tail of a completed stream.
      * @param {number} address @param {number} capacity @param {any} owner */
@@ -896,9 +991,17 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             const high = Math.ceil((address + capacity) / FRAME) * FRAME;
             const from = low < spanBase ? low + FRAME : low;
             const to = high > spanEnd ? high - FRAME : high;
-            if (to > from)
+            if (to > from && ofHeap(owner) && keep > 0)
             {
-                unback(from, to, callerOf(owner));
+                for (let frame = from; frame < to; frame += FRAME)
+                {
+                    kept.add(frame);
+                }
+                keepTo(Math.max(keep, Math.floor((size - freeBytes) / FRAME / KEPT_SHARE)));
+            }
+            else if (to > from)
+            {
+                unback(from, to, callerOf(owner, capacity >= OWN_FRAMES_FROM));
             }
         }
     };
@@ -947,9 +1050,18 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             }
             const start = roundUp(span.base, alignment);
             const end = start + capacity;
-            if (!reserving && back !== undefined && !back(start, end, callerOf(owner)))
+            const reuse = !reserving && ofHeap(owner);
+            if (kept.size > 0 && !reuse)
+            {
+                takeKept(start, end, false, false);
+            }
+            if (!reserving && !backed(start, end, callerOf(owner, own)))
             {
                 return refuse('the memory could not hold it', bytes, start);
+            }
+            if (kept.size > 0 && reuse)
+            {
+                takeKept(start, end, true, own);
             }
             const spanEnd = span.base + span.size;
             remove(span);
@@ -1005,8 +1117,11 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
                     break;
                 }
             }
-            if (span === null
-                || (!reserving && back !== undefined && !back(start, end, callerOf(owner))))
+            if (span !== null && kept.size > 0)
+            {
+                takeKept(start, end, false, false);
+            }
+            if (span === null || (!reserving && !backed(start, end, callerOf(owner))))
             {
                 return false;
             }
@@ -1051,6 +1166,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
 
         /** @param {number} address @returns {HeapBlock | null} */
         block: address=>live.get(address) ?? null,
+
+        /** Gives back every frame kept for a heap's next blocks: HeapCompact, HeapDestroy. */
+        giveBackKept: ()=>keepTo(0),
 
         /**
          * The live block an address falls inside, rather than the one it
@@ -1101,12 +1219,12 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             block.size = bytes;
             if (trim)
             {
-                const kept = Math.max(least, roundUp(bytes, least));
-                const spare = block.capacity - kept;
+                const fitted = Math.max(least, roundUp(bytes, least));
+                const spare = block.capacity - fitted;
                 if (spare > 0)
                 {
-                    block.capacity = kept;
-                    returnSpan(address + kept, spare, block.owner);
+                    block.capacity = fitted;
+                    returnSpan(address + fitted, spare, block.owner);
                 }
             }
             return true;
@@ -1197,6 +1315,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
                     : typeof owner === 'string' ? owner
                         : String(owner.name ?? owner.kind ?? 'object'));
             return { blocks: liveBlocks, used, free, largestFree, handedTo, refused,
+                keptFrames: kept.size,
                 highest: highest === null ? null : { address: highest.address,
                     capacity: highest.capacity, owner: ownerOf(highest.owner) } };
         },
@@ -3413,6 +3532,7 @@ export function createHeapFunctions(host){
                 {
                     allocator.free(heap);
                 }
+                allocator.giveBackKept?.();
                 heaps.delete(heap);
                 unserialized.delete(heap);
                 lowFragmentation.delete(heap);
@@ -3943,6 +4063,7 @@ export function createHeapFunctions(host){
                 {
                     return 0;
                 }
+                allocator.giveBackKept?.();
                 return allocator.diagnostics().largestFree;
             },
         },

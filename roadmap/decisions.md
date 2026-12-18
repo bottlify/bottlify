@@ -2975,6 +2975,20 @@ the names. Cellar 2.0.0 provides this contract (1.4.3 did not); core and cork
 take it by their `~2.0.0` range.
 *2026-12-15, supersedes the fallback in `e8cf063e0`.*
 
+**A301. A heap keeps the frames its freed blocks leave whole backed, up to a bound.**
+A block a heap frees (`HeapFree`, the guest heap's slabs) leaves its whole free frames backed
+for the heap's next blocks, up to 256 frames (16 MiB) or a 64th of what the arena has handed out;
+past that the oldest are given back, neighbours in one call, and all on `HeapCompact`,
+`HeapDestroy`, or a backing the memory has no room for. A program that frees and allocates the
+same sizes had each frame unmapped and mapped again, the space's layout moved each time (Doom 3:
+37360 maps by the heap in 330 s; a mixed-size node scenario maps 81559 frames with no keeping,
+42038 keeping 4 MiB and 2879 keeping 16 MiB). The kept frames lie in the bottle's RAM, not past it. A block placed on a kept frame reads what was there, as NT's
+heap leaves freed pages committed below its decommit thresholds; `HEAP_ZERO_MEMORY` zeroes as
+before. A block of frames of its own (past the virtual-memory threshold) has the kept frames it
+takes zeroed, as a VirtualAlloc's read; a reservation or a view takes none. Commit,
+`GetProcessMemoryInfo` and `VirtualQuery` answer by blocks and do not change; the tab holds the
+kept frames. *2026-12-18.*
+
 ## Graphics replies under pressure (2026-12-15)
 
 The graphics worker serves several roots. A full reply ring must leave it

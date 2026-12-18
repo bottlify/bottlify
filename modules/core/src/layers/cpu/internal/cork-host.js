@@ -31,7 +31,7 @@ import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_OUT, FRAME_TRIMMED, RUN_HOLDER, deltaOf, frameDelta, framesBytes,
     isUnmapped, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
-    bufferReaching, wordsBytes } from '@bottlify/cellar';
+    bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
 import { exceptionName, hostFault } from './faults.js';
 import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
@@ -1893,15 +1893,31 @@ export function createCorkHost(config){
         outsideEngine(address, address + bytes.length, (from, end)=>
             copyIn(from, bytes.subarray(from - address, end - address)));
     };
+    /**
+     * Zeroes go eight bytes a store (Cellar's `zero`): a byte array's own fill over shared
+     * memory goes a byte at a time in V8, and every HEAP_ZERO_MEMORY and memset of the
+     * host's comes here.
+     * @param {number} value @param {number} from @param {number} end
+     */
+    const fillRam = (value, from, end)=>{
+        if (value === 0)
+        {
+            zero(ram, from, end - from);
+        }
+        else
+        {
+            ram.fill(value, from, end);
+        }
+    };
     /** @param {number} address @param {number} value @param {number} length */
     const fillAround = (address, value, length)=>{
         reach(address + length);
         if (!acrossEngine(address, length))
         {
-            ram.fill(value, address, address + length);
+            fillRam(value, address, address + length);
             return;
         }
-        outsideEngine(address, address + length, (from, end)=>ram.fill(value, from, end));
+        outsideEngine(address, address + length, (from, end)=>fillRam(value, from, end));
     };
 
     /**
