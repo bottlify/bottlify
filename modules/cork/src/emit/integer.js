@@ -29,7 +29,7 @@ export { translatesLong } from './long-ops.js';
 import { AF, CF, DF, OF, PF, SF, ZF } from '../decode/table.js';
 import { guestOf } from '../region.js';
 import { SYSTEM_TABLES, cpuidLeaves, topologyOf } from '../cpuid.js';
-import { EMPTY, ValType } from '../wasm/encoder.js';
+import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { LocalSet } from '../wasm/local-set.js';
 import { I32, I64, Kind, MASKS, SIGN_BITS, widthCode } from './flags.js';
 import { CallStack, Exit, Local, STATE_PARAMS, keepsFlags } from './region.js';
@@ -38,11 +38,12 @@ import {
     stackLow, windowAddress, placedAddress, placedPointer,
     wrapsRead, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
-import { CALL_HASH, CALL_STRIDE, Mechanism, Tables } from '../runtime/layout.js';
+import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, mechanismAt } from '../runtime/layout.js';
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
 import { emitSimd } from './simd.js';
 import { SIMD } from '../wasm/simd.js';
-import { atState, atTables, intoState, intoTables, pageFlagsAt } from './bases.js';
+import { atState, atTables, intoState, intoTables, memory64Of, pageFlagsAt, scratchLocals }
+    from './bases.js';
 import { ANY_TOP, slotOf } from '../runtime/entries.js';
 import { emitLocked, emitLockedLong, isLocked, lockHeld } from './locked.js';
 import { emitX87, isX87, topAfterCall, x87AfterCall, x87Normalise, x87Reloaded } from './x87.js';
@@ -391,18 +392,12 @@ function callAndReturn(e, next, target, mechanism){
 }
 
 /**
- * A call's wasm call, the parameters and the state block as the transfer
- * takes them: the first slot of the target's address read -- a direct call's
- * known here, an indirect one's hashed from the address in `eip` -- and where
- * it holds the target compiled for any top or for the one the machine has,
- * and not as a function that does nothing, the slot's function called through
- * the table with the slot's label, as the transfer would call it at its first
- * look. Anything else -- a slot that holds another address or none, an entry
- * compiled for another top, a function that does nothing -- goes through the
- * transfer, out of the way, which looks further and answers each of those as
- * before. The slot of an entry compiled for any top, nearly every call's, is
- * tested first with two compares and no more: the key, and the top and empty
- * code as one halfword. Leaves the call's answer on the stack.
+ * A call's wasm call, the parameters and the state block as the transfer takes
+ * them: where the first slot of the target's address (a direct call's known
+ * here, an indirect one's hashed from `eip`) holds the target compiled for any
+ * top, as a function that does something, that function called through the
+ * table with the slot's label, as the transfer would at its first look; else
+ * the module's `slowCall` (`addSlowCall`). Leaves the call's answer.
  *
  * @param {E} e @param {number | null} target  a direct call's, null for the one in `eip`
  */
@@ -421,27 +416,24 @@ function linkedCall(e, target){
         b.i32const(hash + slotOf(target, layout.hashShift ?? 16) * Tables.HASH_SLOT);
     }
     intoTables(context, b).localSet(Local.t2);
-    // The way nearly every call goes: the slot holds the target compiled for
-    // any top, as a function that does something -- its top and empty code
-    // read as one halfword, which is `ANY_TOP` only then. An empty slot's
-    // halfword is 0 and a removed one's has the top 0xff (`entries.js`), so
-    // neither passes for a call to address 0 or all ones. On an arm64 host
-    // the index, the label and that halfword come in one load: a direct
-    // call's slot is a constant address past what an arm64 load's offset
-    // holds, which V8 moves into a register, two instructions, for each load
-    // from it. And there the two tests are one condition, which V8 makes a
-    // compare and a conditional compare before one branch. An x64 load takes
-    // the address as its offset for nothing, and the fields taken out of one
-    // quadword cost more than their own loads (cork-bench calls512-scatter
-    // +1.3 % at 64 bits, calls512-order +0.3 % at 32); an x64 host has no
-    // conditional compare either, and V8 makes a flag of each comparison it
-    // ors, so there the two are two branches, another key straight to the
-    // transfer.
+    // Its top and empty code read as one halfword are `ANY_TOP` only for an
+    // entry compiled for any top that does something. An empty slot's halfword
+    // is 0 and a removed one's has the top 0xff (`entries.js`), so neither
+    // passes for a call to address 0 or all ones. On an arm64 host the index,
+    // the label and that halfword come in one load: a direct call's slot is a
+    // constant address past what an arm64 load's offset holds, which V8 moves
+    // into a register, two instructions, for each load from it. And there the
+    // two tests are one condition, which V8 makes a compare and a conditional
+    // compare before one branch. An x64 load takes the address as its offset
+    // for nothing, and the fields taken out of one quadword cost more than
+    // their own loads (cork-bench calls512-scatter +1.3 % at 64 bits,
+    // calls512-order +0.3 % at 32); an x64 host has no conditional compare
+    // either, and V8 makes a flag of each comparison it ors, so there the two
+    // are two branches.
     const key = ()=>(target === null ? b.localGet(Local.eip) : b.i32const(target | 0));
     const oneTest = context.features?.armHost === true;
     e.open('linked', ValType.i32);
-    e.open('through', EMPTY);
-    e.open('anyTop', EMPTY);
+    e.open('slow', EMPTY);
     if (oneTest)
     {
         b.localGet(Local.t2).load('i64', { offset: 4, align: 2 }).localTee(Local.t64);
@@ -451,7 +443,7 @@ function linkedCall(e, target){
     b.op(I32.ne);
     if (!oneTest)
     {
-        b.brIf(e.depthOf('through'));
+        b.brIf(e.depthOf('slow'));
         b.localGet(Local.t2).load('i32_16u', { offset: 10 });
     }
     else
@@ -463,52 +455,31 @@ function linkedCall(e, target){
     {
         b.op(I32.or);
     }
-    b.brIf(e.depthOf('anyTop'));
+    b.brIf(e.depthOf('slow'));
+    countLinked(context, b, e.countMechanism.bind(e));
     if (oneTest)
     {
-        linkedCallOf(e);
+        // Masked as a quadword: V8 takes the shift and the mask as one `ubfx`.
+        b.localGet(Local.t64).i64const(32n).op(I64.shrU).i64const(0xffffn).op(I64.and)
+            .op(I64.wrap);
     }
     else
     {
-        countLinked(e);
         b.localGet(Local.t2).load('i32_16u', { offset: 8 });
-        for (let local = Local.budget; local < STATE_PARAMS; local++)
-        {
-            b.localGet(local);
-        }
-        b.localGet(Local.t2).load('i32', { offset: 4 });
-        b.callIndirect(context.regionType, 0);
     }
-    b.br(e.depthOf('linked'));
-    e.close();
-    if (!oneTest)
+    for (let local = Local.budget; local < STATE_PARAMS; local++)
     {
-        b.localGet(Local.t2).load('i64', { offset: 4, align: 2 }).localSet(Local.t64);
+        b.localGet(local);
     }
-    // Out of the way: a slot holding the target compiled for the top the
-    // machine has is called the same way, the rest goes through the
-    // transfer. Under one test the key is read again, as the low half of a
-    // quadword: read as above, V8 would take the one read and the comparison
-    // a value kept for both ways, made with a `cset` on the way nearly every
-    // call goes.
     if (oneTest)
     {
-        b.localGet(Local.t2).load('i64').op(I64.wrap);
-        key();
-        b.op(I32.ne).brIf(e.depthOf('through'));
+        b.localGet(Local.t64).op(I64.wrap);
     }
-    // With an empty code of 0 the halfword is the top.
-    b.localGet(Local.t64).i64const(48n).op(I64.shrU).op(I64.wrap);
-    atState(context, b).load('i32_8u', { offset: layout.x87Top });
-    b.op(I32.eq);
-    if (target === null)
+    else
     {
-        // An empty slot's key is 0 and a removed one's all ones: a call to
-        // either address goes through the transfer, which faults it.
-        b.localGet(Local.eip).i32const(1).op(I32.add).i32const(1).op(I32.gtU).op(I32.and);
+        b.localGet(Local.t2).load('i32', { offset: 4 });
     }
-    b.op(I32.eqz).brIf(e.depthOf('through'));
-    linkedCallOf(e);
+    b.callIndirect(context.regionType, 0);
     b.br(e.depthOf('linked'));
     e.close();
     b.localGet(Local.eip);
@@ -516,41 +487,81 @@ function linkedCall(e, target){
     {
         b.localGet(local);
     }
-    b.call(/** @type {number} */ (context.transfer));
+    b.call(/** @type {number} */ (context.slowCall));
     e.close();
 }
 
 /**
- * The slot's function called through the table, its index and label taken
- * from the word `linkedCall` read into `t64`.
+ * Writes the module's way a linked call goes when the first slot does not hold
+ * its target for any top (`linkedCall`): the slot's entry compiled for the
+ * machine's top tail-called as the linked call would call it, anything else
+ * (another address or none, a function that does nothing, address 0 or all
+ * ones) the transfer tail-called. One function a module, not this at each call.
  *
- * @param {E} e
+ * @param {import('./region.js').ModuleContext} context
+ * @returns {number} its function index
  */
-function linkedCallOf(e){
-    const { b, context } = e;
-    countLinked(e);
-    // Masked as a quadword: V8 takes the shift and the mask as one `ubfx`.
-    b.localGet(Local.t64).i64const(32n).op(I64.shrU).i64const(0xffffn).op(I64.and).op(I64.wrap);
-    for (let local = Local.budget; local < STATE_PARAMS; local++)
-    {
-        b.localGet(local);
-    }
-    b.localGet(Local.t64).op(I64.wrap);
-    b.callIndirect(context.regionType, 0);
+export function addSlowCall(context){
+    const { m, layout } = context;
+    const slot = STATE_PARAMS;
+    const word = STATE_PARAMS + 1;
+    /** @type {number[]} */
+    const locals = [ValType.i32, ValType.i64];
+    const b = new Body();
+    b.range = context.width.range ?? -1;
+    b.memory64 = memory64Of(layout, scratchLocals(locals, STATE_PARAMS));
+    const pass = ()=>{
+        for (let local = Local.budget; local < STATE_PARAMS; local++)
+        {
+            b.localGet(local);
+        }
+    };
+    b.localGet(Local.label).i32const(0x9e3779b1 | 0).op(I32.mul)
+        .i32const(layout.hashShift ?? 16).op(I32.shrU).i32const(Tables.HASH_SLOT).op(I32.mul)
+        .i32const(layout.tables + Tables.HASH).op(I32.add);
+    intoTables(context, b).localSet(slot);
+    b.block(EMPTY); // through
+    b.localGet(slot).load('i32').localGet(Local.label).op(I32.ne).brIf(0);
+    // With an empty code of 0 the halfword is the top.
+    b.localGet(slot).load('i64', { offset: 4, align: 2 }).localTee(word)
+        .i64const(48n).op(I64.shrU).op(I64.wrap);
+    atState(context, b).load('i32_8u', { offset: layout.x87Top });
+    b.op(I32.eq);
+    // An empty slot's key is 0 and a removed one's all ones: a call to either
+    // address goes through the transfer, which faults it.
+    b.localGet(Local.label).i32const(1).op(I32.add).i32const(1).op(I32.gtU).op(I32.and);
+    b.op(I32.eqz).brIf(0);
+    countLinked(context, b, mechanism=>{
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.blockProfile)
+        {
+            const at = layout.tables + mechanismAt(layout, mechanism);
+            atTables(context, atTables(context, b)).load('i64', { offset: at }).i64const(1n)
+                .op(I64.add).store('i64', { offset: at });
+        }
+    });
+    b.localGet(word).i64const(32n).op(I64.shrU).i64const(0xffffn).op(I64.and).op(I64.wrap);
+    pass();
+    b.localGet(word).op(I64.wrap);
+    b.returnCallIndirect(context.regionType, 0);
+    b.end(); // through
+    b.localGet(Local.label);
+    pass();
+    b.returnCall(/** @type {number} */ (context.transfer));
+    return m.function(context.regionType, locals, b, { hints: b.hints });
 }
 
 /**
- * A call `linkedCall` makes itself, counted in a profiling run, and as the
- * transfer it stands in for where transfers are counted.
+ * A call `linkedCall` or the slow call makes itself, counted in a profiling
+ * run, and as the transfer it stands in for where transfers are counted.
  *
- * @param {E} e
+ * @param {import('./region.js').ModuleContext} context @param {Body} b
+ * @param {(mechanism: number) => void} count  a profiling run's count of a mechanism
  */
-function countLinked(e){
-    const { b, layout, context } = e;
-    e.countMechanism(Mechanism.CALL_LINKED);
+function countLinked(context, b, count){
+    count(Mechanism.CALL_LINKED);
     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.countTransfers)
     {
-        const at = layout.tables + Tables.TRANSFERS;
+        const at = context.layout.tables + Tables.TRANSFERS;
         atTables(context, atTables(context, b)).load('i32', { offset: at }).i32const(1)
             .op(I32.add).store('i32', { offset: at });
     }

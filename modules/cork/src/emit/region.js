@@ -52,7 +52,7 @@ import {
     ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
     emitFlag, kindOf, recordOffsets, widthCode,
 } from './flags.js';
-import { emitInstruction, profileCall } from './integer.js';
+import { addSlowCall, emitInstruction, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     addUndoHelper, armFixed, copyPlan, emitGroupChecks, emitStaleExit, emitStreamWindow,
@@ -366,6 +366,8 @@ const recordFieldsOf = layout=>{
  * @property {boolean} [linkedCalls] with `callReturn`, a direct call reads its target's first
  *     slot of the entry hash and calls the function there itself where the transfer would
  *     at its first look (`linkedCall`); false: through the transfer
+ * @property {number} [slowCall]  with linked calls, the module's function a linked call
+ *     goes to when the slot does not hold its target for any top (`addSlowCall`)
  * @property {boolean} [crossTailCalls] false: a transfer to a region of another module leaves
  *     for the host's loop rather than tail-calling into the other instance (`finishModule`)
  * @property {boolean} [countTransfers] each transfer through the hash adds one to the
@@ -666,6 +668,10 @@ export function prepareModule(m, layout, features, memory = {},
         const crossedTo = m.global(ValType.i32, true, -1);
         m.exportGlobal('crossings', crossings).exportGlobal('crossedTo', crossedTo);
         context.placed = { base, arms: place, crossings, crossedTo };
+    }
+    if (context.callReturn && context.linkedCalls !== false && context.placed === undefined)
+    {
+        context.slowCall = addSlowCall(context);
     }
     return context;
 }
@@ -1735,16 +1741,20 @@ export class RegionEmitter {
          * (`uncarried`), or none. `site`: a guest call's stores, which leave out
          * what the state block already holds (`fillDeferred`). `record`: the flag
          * record's fields and the flags word too. Under `planPaths`
-         * also a way out's branch into the epilogue (`exit`, `depth` its branch to
-         * `$out`), the blocks its stores are entered by (`open`) and those stores
-         * (`kinds`); a `point`'s stores are what it decides, and `chained` ones
-         * leave out what the kinds stored. And a read's taking of a record left
-         * in the state block (`record`, `recordHere`).
+         * also the blocks a way out's stores are entered by and those stores; a
+         * `point`'s stores are what it decides, and `chained` ones leave out what
+         * the kinds stored. A way out's code and branch (`exit`, `depth` its branch
+         * to `$out`, `code` its kind where it is a constant, `emptied` whether it
+         * hands on an empty record), which ways out of one code share as a tail
+         * where that is shorter (`exitTails`), and the blocks the tails and the
+         * kinds are entered by (`open`) and their code (`kinds`). And a read's
+         * taking of a record left in the state block (`record`, `recordHere`).
          * @type {{ at: number,
          *     kind: 'load' | 'store' | 'exit' | 'open' | 'kinds' | 'record' | 'frames'
          *         | 'fixedCheck' | 'stackCheck',
          *     regs: 'all' | 'uncarried' | 'none', x87: boolean, site?: CallSite,
-         *     record?: true, depth?: number, point?: StorePoint,
+         *     record?: true, depth?: number, point?: StorePoint, code?: number,
+         *     emptied?: boolean, tail?: number,
          *     chained?: boolean, window?: 'exact' | 'entry', stackAt?: number }[]}
          */
         this.deferred = [];
@@ -2017,10 +2027,7 @@ export class RegionEmitter {
         {
             this.open('returned', EMPTY);
         }
-        if (this.pathStores)
-        {
-            this.deferred.push({ at: b.length, kind: 'open', regs: 'none', x87: false });
-        }
+        this.deferred.push({ at: b.length, kind: 'open', regs: 'none', x87: false });
         this.open('out', EMPTY);
         // The ways out that hand on an empty record (`exitWithKind`) empty it
         // here, once: each emptied it on its own, and the zeros were moves
@@ -2053,10 +2060,7 @@ export class RegionEmitter {
         this.close(); // emptied
         this.clearRecord();
         this.close(); // out
-        if (this.pathStores)
-        {
-            this.deferred.push({ at: b.length, kind: 'kinds', regs: 'none', x87: false });
-        }
+        this.deferred.push({ at: b.length, kind: 'kinds', regs: 'none', x87: false });
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && this.context.markBlocks)
         {
             this.markBlock(BLOCK_MARK_END);
@@ -2720,6 +2724,9 @@ export class RegionEmitter {
         const onEntry = this.pathStores || this.deferred.some(one=>one.site !== undefined)
             ? this.writtenOnEntry() : [];
         const kinds = this.pathStores ? this.planPaths(onEntry) : [];
+        const tails = this.exitTails();
+        /** The blocks between `$out` and the kinds', the tails' and the one past them. */
+        const tailBlocks = tails.length > 0 ? tails.length + 1 : 0;
         // Every piece written into one body, the last place's first, each one's place and
         // span in it noted from the end of `places`, which is then by place.
         const b = this.b = new Body(1024);
@@ -2742,7 +2749,21 @@ export class RegionEmitter {
             const start = b.length;
             if (kind === 'exit')
             {
-                b.br(/** @type {number} */ (one.depth) + /** @type {number} */ (point?.entry));
+                const depth = /** @type {number} */ (one.depth);
+                if (one.tail !== undefined)
+                {
+                    b.br(depth + one.tail);
+                }
+                else
+                {
+                    if (one.code !== undefined)
+                    {
+                        this.exitCode(one.code, one.emptied === true && this.pathStores);
+                    }
+                    const entry = point?.entry ?? 0;
+                    b.br(point === undefined && one.emptied ? depth - 1
+                        : entry === 0 ? depth : depth + tailBlocks + entry);
+                }
                 piece(at, start);
                 continue;
             }
@@ -2938,13 +2959,31 @@ export class RegionEmitter {
                 const last = kinds.length - 1;
                 if (kind === 'open')
                 {
-                    for (let j = last > 0 ? last + 1 : 0; j > 0; j--)
+                    for (let j = (last > 0 ? last + 1 : 0) + tailBlocks; j > 0; j--)
                     {
                         b.byte(0x02).byte(EMPTY);
                     }
                 }
                 else
                 {
+                    // `$out` past the tails; each tail's code, then on to its kind's
+                    // stores (the first's: past the tails' blocks).
+                    if (tails.length > 0)
+                    {
+                        b.br(tails.length);
+                    }
+                    tails.forEach(({ code, emptied, entry }, k)=>{
+                        b.byte(0x0b);
+                        this.exitCode(code, emptied);
+                        if (k < tails.length - 1 || entry > 0)
+                        {
+                            b.br(tails.length - 1 - k + entry);
+                        }
+                    });
+                    if (tails.length > 0)
+                    {
+                        b.byte(0x0b);
+                    }
                     kinds.forEach((locals, j)=>{
                         if (j > 0)
                         {
@@ -4087,6 +4126,67 @@ export class RegionEmitter {
      * An empty record, the six flags taken as the word's: on a way out whose
      * next code writes them before it reads them, which then are no one's.
      */
+    /**
+     * The ways out of one constant code, one emptying of the record and one kind
+     * of stores that share a tail: its code set once, after `$out`, and each
+     * of them a branch there. Taken where that is shorter than each setting
+     * it itself: ten bytes or more saved. Each way out that takes one is given
+     * its place among them (`tail`).
+     *
+     * @returns {{ code: number, emptied: boolean, entry: number }[]}
+     */
+    exitTails(){
+        /** @type {Map<string, { code: number, emptied: boolean, entry: number,
+         *     ways: { tail?: number }[] }>} */
+        const groups = new Map();
+        // A region that returns to its call keeps its ways out apart: tails there
+        // cost lua-x64 an eighth of its speed (cork-bench, 3 runs of 5 rounds).
+        if (this.returnsToCall)
+        {
+            return [];
+        }
+        for (const one of this.deferred)
+        {
+            if (one.kind !== 'exit' || one.code === undefined)
+            {
+                continue;
+            }
+            // Emptied after `$out` in the tail: a way out to `$emptied` takes its tail too.
+            const emptied = one.emptied === true;
+            const entry = one.point?.entry ?? 0;
+            const key = `${one.code},${emptied},${entry}`;
+            const group = groups.get(key) ?? { code: one.code, emptied, entry, ways: [] };
+            group.ways.push(one);
+            groups.set(key, group);
+        }
+        const recordBytes = this.recordFields.length * 2 + 1;
+        const tails = [...groups.values()].filter(({ code, emptied, ways })=>{
+            const own = (code < 64 ? 2 : 3) + 2 + (emptied ? recordBytes : 0);
+            return (ways.length - 1) * own - 6 >= 10;
+        }).sort((x, y)=>y.ways.length - x.ways.length);
+        tails.forEach((tail, k)=>{
+            for (const way of tail.ways)
+            {
+                way.tail = k + 1;
+            }
+        });
+        return tails;
+    }
+
+    /**
+     * A way out's code into `t0`, the record emptied first where it hands on an
+     * empty one past `$emptied`.
+     *
+     * @param {number} code @param {boolean} emptied
+     */
+    exitCode(code, emptied){
+        if (emptied)
+        {
+            this.clearRecord();
+        }
+        this.b.i32const(code).localSet(Local.t0);
+    }
+
     clearRecord(){
         const { b } = this;
         // By type, so each zero after the first is the one before teed (`teesConstant`).
@@ -6500,7 +6600,10 @@ export class RegionEmitter {
                 this.payBitTest();
             }
         }
-        else if (this.pathStores)
+        // A constant code is set where the way out is filled in, in a tail it
+        // shares with others where that is shorter (`exitTails`).
+        const code = this.staleCheck || pushCode !== undefined ? undefined : kind | vector << 8;
+        if (emptied && this.pathStores && code === undefined)
         {
             // Its kind of way out stores the record's fields from the locals
             // (`planPaths`): emptied here, as `emptied` cannot come before them.
@@ -6532,16 +6635,25 @@ export class RegionEmitter {
             pushCode();
             this.b.localSet(Local.t0);
         }
-        else
+        if (code !== undefined)
         {
-            this.b.i32const(kind | vector << 8).localSet(Local.t0);
+            // What the code written later writes, as the body's account of its locals has it.
+            if (emptied && this.pathStores)
+            {
+                for (const { local } of this.recordFields)
+                {
+                    this.b.touch(local, 3);
+                }
+            }
+            this.b.touch(Local.t0, 3);
         }
-        if (this.pathStores)
+        if (this.pathStores || code !== undefined)
         {
             // Into the shared epilogue past the stores this way needs no part of:
             // which, once every way out is known (`planPaths`).
             this.deferred.push({ at: this.b.length, kind: 'exit', regs: 'none', x87: false,
-                depth: this.depthOf('out'), point: this.notePoint('exit') });
+                depth: this.depthOf('out'), code, emptied,
+                ...this.pathStores ? { point: this.notePoint('exit') } : {} });
             return;
         }
         this.b.br(this.depthOf(emptied ? 'emptied' : 'out'));

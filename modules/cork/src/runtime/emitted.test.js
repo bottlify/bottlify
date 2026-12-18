@@ -230,6 +230,8 @@ const EMITTED = {
     // Fewer bytes: a set read back is a tee, dead add/sub flags unrecorded, a miss's
     // block distances packed four to an i64.
     210: '788980f4b6d29e1f',
+    // A linked call's slow way one function a module; ways out of one code share a tail.
+    211: '5cefe6d062df4ae9',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
