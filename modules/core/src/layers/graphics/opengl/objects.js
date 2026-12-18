@@ -320,9 +320,17 @@ const SWIZZLE_LETTERS = new Map([[GL.RED, 'r'], [GL.GREEN, 'g'], [GL.BLUE, 'b'],
  * @returns {string}
  */
 export function swizzleCode(parameters){
-    const code = SWIZZLES.map(name=>SWIZZLE_LETTERS.get(parameters.get(name) ?? GL.RED) ?? 'r')
-        .join('');
-    return code === 'rgba' ? '' : code;
+    // Asked for every sampled texture of every draw: the identity makes no string.
+    const r = swizzleLetter(parameters, 0);
+    const g = swizzleLetter(parameters, 1);
+    const b = swizzleLetter(parameters, 2);
+    const a = swizzleLetter(parameters, 3);
+    return r === 'r' && g === 'g' && b === 'b' && a === 'a' ? '' : r + g + b + a;
+}
+
+/** @param {Map<number, number>} parameters @param {number} k  the component */
+function swizzleLetter(parameters, k){
+    return SWIZZLE_LETTERS.get(parameters.get(SWIZZLES[k]) ?? GL.RED) ?? 'r';
 }
 
 /**

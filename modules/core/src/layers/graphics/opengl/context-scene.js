@@ -120,6 +120,22 @@ const BLANK_TEXELS = new WeakMap();
  */
 const NO_MATRICES = Object.freeze([]);
 
+/**
+ * One face's stencil, the `last` one while it reads the same: whatever keeps a face keeps a
+ * value that is never written again.
+ *
+ * @param {any} last @param {number} func @param {number} reference @param {number} readMask
+ * @param {number} writeMask @param {number} fail @param {number} zfail @param {number} zpass
+ */
+function stencilFace(last, func, reference, readMask, writeMask, fail, zfail, zpass){
+    readMask &= 0xff;
+    writeMask &= 0xff;
+    return last && last.func === func && last.reference === reference
+        && last.readMask === readMask && last.writeMask === writeMask && last.fail === fail
+        && last.zfail === zfail && last.zpass === zpass ? last
+        : { func, reference, readMask, writeMask, fail, zfail, zpass };
+}
+
 /** @param {{ width: number, height: number }} level */
 function blankTexels(level){
     const bytes = level.width * level.height * 4;
@@ -132,8 +148,14 @@ function blankTexels(level){
     return blank;
 }
 
-/** A scene's units when no program samples them. @type {readonly BoundUnit[]} */
+/** A scene's units when no program samples them, or none is enabled. @type {readonly never[]} */
 const NO_UNITS = Object.freeze([]);
+
+/**
+ * An empty list a scene names: no clip planes, no generic attributes, no buffers.
+ * @type {readonly never[]}
+ */
+const NO_PLANES = Object.freeze([]);
 
 /**
  * What one texture unit has bound per target, read from the context when asked: a
@@ -242,7 +264,59 @@ export function createSceneBuilder(kernel){
     /** The units' bindings as a draw reads them, made once. @type {BoundUnit[] | null} */
     let boundUnits = null;
 
-    /** @returns {import('./pipeline.js').Scene & { lit: (vertex: any, eye: number[]) => number[] }} */
+    // What a scene names is the context's own or, where a renderer keeps it past the draw
+    // (the fixed block's cache, a draw state's key), a value never written again: a blend
+    // or a stencil equal to the last draw's is that one.
+    /** @type {import('./pipeline.js').SceneBlend | null} */
+    let lastBlend = null;
+    /** @type {any} */
+    let lastStencil = null;
+    /** @type {any} */
+    let lastStencilBack = null;
+    /** @type {any} */
+    let lastCull = null;
+    /** @type {any} */
+    let lastOffset = null;
+    /** @type {any} */
+    let lastAlphaTest = null;
+    /** @type {number} */
+    let blendSrc = GL.ONE;
+    /** @type {number} */
+    let blendDst = GL.ZERO;
+    /** The processor's blend, by the factors the last scene read. */
+    const blendPixel = (/** @type {number[]} */ s, /** @type {number[]} */ d)=>{
+        const sf = s.map(v=>v / 255);
+        const df = d.map(v=>v / 255);
+        return [0, 1, 2, 3].map(k=>Math.min(255,
+            s[k] * blendFactor(blendSrc, sf, df, k) + d[k] * blendFactor(blendDst, sf, df, k)));
+    };
+
+    /**
+     * The one scene, filled again by every draw: a draw reads it before the state can change,
+     * and nothing keeps it or the parts of it filled here (`gpu-draw-state.itest.js`).
+     *
+     * @type {import('./pipeline.js').Scene & { lit: (vertex: any, eye: number[]) => number[] }}
+     */
+    const built = /** @type {any} */ ({
+        modelview: null, projection: null, matrices: null, viewport: null, depthRange: null,
+        clipControl: { upperLeft: false, zeroToOne: false }, framebuffer: null, scissor: null,
+        viewportAt: null, clipPlanes: NO_PLANES, lighting: null, fog: null, units: NO_UNITS,
+        current: null, blend: null, blendColor: null, perBuffer: null, samplers: null,
+        target: null, readFramebuffer: null, twoSide: false, glslState, stencil: null,
+        stencilBack: null, polygonStipple: null, polygonOffset: null, colourSum: false,
+        cull: null, frontIsCcw: true, flat: false, lastProvokes: false, polygonMode: null,
+        pointSize: 1, alphaTest: null,
+        operations: { depthTest: undefined, depthFunc: GL.LESS, depthWrite: true,
+            depthClamp: false, blend: null, logicOp: null,
+            colourMask: [true, true, true, true] },
+        programs: { vertex: null, fragment: null, glsl: null },
+        genericAttribs: NO_PLANES, textureMatrices: NO_MATRICES, boundTextures: NO_UNITS,
+        uniformBuffers: NO_PLANES, storageBuffers: NO_PLANES, counterBuffers: NO_PLANES,
+        imageUnits: NO_PLANES, feedback: null, subroutines: null, patch: null, discard: false,
+        lit,
+    });
+
+    /** @returns {typeof built} */
     function scene(){
         const matrices = kernel.matrices;
         const modelview = matrices.modelview.current;
@@ -281,8 +355,9 @@ export function createSceneBuilder(kernel){
             }
             : null;
 
-        /** @type {import('./pipeline.js').SceneUnit[]} */
-        const units = side.activeTextures().map((/** @type {any} */ entry)=>{
+        const active = side.activeTextures();
+        /** @type {readonly import('./pipeline.js').SceneUnit[]} */
+        const units = active.length === 0 ? NO_UNITS : active.map((/** @type {any} */ entry)=>{
             const { index, texture, unit } = entry;
             const cube = texture.target === GL.TEXTURE_CUBE_MAP;
             // A rectangle (3.1) is read at texel coordinates.
@@ -333,34 +408,38 @@ export function createSceneBuilder(kernel){
             };
         });
 
-        const clipPlanes = [];
+        /** @type {(readonly number[])[] | readonly never[]} */
+        let clipPlanes = NO_PLANES;
         for (let i = 0; i < 6; i++)
         {
             if (on(GL.CLIP_PLANE0 + i))
             {
-                clipPlanes.push(side.clipPlanes[i]);
+                if (clipPlanes === NO_PLANES)
+                {
+                    clipPlanes = [];
+                }
+                /** @type {(readonly number[])[]} */ (clipPlanes).push(side.clipPlanes[i]);
             }
         }
 
         const programsSide = side.programs;
         const glsl = side.glslExecutable?.() ?? null;
-        const programs = {
-            vertex: stage(GL.VERTEX_PROGRAM_ARB, 'vertex'),
-            fragment: stage(GL.FRAGMENT_PROGRAM_ARB, 'fragment'),
-            glsl,
-        };
+        const programs = built.programs;
+        programs.vertex = stage(GL.VERTEX_PROGRAM_ARB, 'vertex');
+        programs.fragment = stage(GL.FRAGMENT_PROGRAM_ARB, 'fragment');
+        programs.glsl = glsl;
         const programmed = programs.vertex !== null || programs.fragment !== null
             || glsl !== null;
         // The state a program reads that the fixed path reads only per
         // enabled unit: the matrices and bindings of every unit, and the
         // current generic attribute values. A fragment program samples what
         // is bound whether or not the unit is enabled, per the specification.
-        const textureMatrices = programmed ? matrices.textureCurrents : NO_MATRICES;
-        const boundTextures = !programmed ? NO_UNITS
+        built.textureMatrices = programmed ? matrices.textureCurrents : NO_MATRICES;
+        built.boundTextures = !programmed ? NO_UNITS
             : boundUnits ??= side.units.map((/** @type {any} */ unused, /** @type {number} */ index)=>
                 new BoundUnit(side, index));
-        // Each value is replaced whole when set, never written in place.
-        const genericAttribs = programmed && programsSide ? programsSide.attribValues.slice() : [];
+        // Read at the draw, which keeps none of it: each value is replaced whole when set.
+        built.genericAttribs = programmed && programsSide ? programsSide.attribValues : NO_PLANES;
 
         const blendOn = on(GL.BLEND);
         // Blending and colour masks per draw buffer, when they differ.
@@ -373,108 +452,115 @@ export function createSceneBuilder(kernel){
         const equationAlpha = record(GL.BLEND_EQUATION_ALPHA).values[0];
         const depthOn = on(GL.DEPTH_TEST);
         const depthFunc = record(GL.DEPTH_FUNC).values[0];
-        const stencilFront = on(GL.STENCIL_TEST)
-            ? {
-                func: record(GL.STENCIL_FUNC).values[0],
-                reference: record(GL.STENCIL_REF).values[0],
-                readMask: record(GL.STENCIL_VALUE_MASK).values[0] & 0xff,
-                writeMask: record(GL.STENCIL_WRITEMASK).values[0] & 0xff,
-                fail: record(GL.STENCIL_FAIL).values[0],
-                zfail: record(GL.STENCIL_PASS_DEPTH_FAIL).values[0],
-                zpass: record(GL.STENCIL_PASS_DEPTH_PASS).values[0],
+        const stencilOn = on(GL.STENCIL_TEST);
+        if (stencilOn)
+        {
+            lastStencil = stencilFace(lastStencil, record(GL.STENCIL_FUNC).values[0],
+                record(GL.STENCIL_REF).values[0], record(GL.STENCIL_VALUE_MASK).values[0],
+                record(GL.STENCIL_WRITEMASK).values[0], record(GL.STENCIL_FAIL).values[0],
+                record(GL.STENCIL_PASS_DEPTH_FAIL).values[0],
+                record(GL.STENCIL_PASS_DEPTH_PASS).values[0]);
+        }
+        const blends = blendOn || perBuffer?.blend.some((/** @type {boolean} */ b)=>b);
+        if (blends && (!lastBlend || lastBlend.src !== src || lastBlend.dst !== dst
+            || lastBlend.srcAlpha !== srcAlpha || lastBlend.dstAlpha !== dstAlpha
+            || lastBlend.equation !== equation || lastBlend.equationAlpha !== equationAlpha))
+        {
+            lastBlend = { src, dst, srcAlpha, dstAlpha, equation, equationAlpha };
+        }
+        const offsetOn = on(GL.POLYGON_OFFSET_FILL);
+        if (offsetOn)
+        {
+            const factor = record(GL.POLYGON_OFFSET_FACTOR).values[0];
+            const bias = record(GL.POLYGON_OFFSET_UNITS).values[0];
+            const clamp = record(GL.POLYGON_OFFSET_CLAMP).values[0];
+            if (!lastOffset || lastOffset.factor !== factor || lastOffset.units !== bias
+                || lastOffset.clamp !== clamp)
+            {
+                lastOffset = { factor, units: bias, clamp };
             }
-            : null;
-        const built = {
-            modelview,
-            projection: matrices.projection.current,
-            matrices,
-            viewport: record(GL.VIEWPORT).values,
-            depthRange: record(GL.DEPTH_RANGE).values,
-            clipControl: { upperLeft: record(GL.CLIP_ORIGIN).values[0] === GL.UPPER_LEFT,
-                zeroToOne: record(GL.CLIP_DEPTH_MODE).values[0] === GL.ZERO_TO_ONE },
-            framebuffer: kernel.framebuffer(),
-            scissor: kernel.scissorBox(),
-            viewportAt: kernel.side.viewportAt,
-            clipPlanes,
-            lighting,
-            fog,
-            units,
-            current: kernel.currentAttributes(),
-            blend: blendOn || perBuffer?.blend.some((/** @type {boolean} */ b)=>b)
-                ? { src, dst, srcAlpha, dstAlpha, equation, equationAlpha } : null,
-            blendColor: record(GL.BLEND_COLOR).values,
-            perBuffer,
-            // Each unit's sampler object (3.3), when a unit has one.
-            samplers: side.boundSamplers?.() ?? null,
-            // The framebuffer object drawn into, or null for the window.
-            target: side.drawTarget?.() ?? null,
-            readFramebuffer: side.readFramebuffer?.() ?? null,
-            twoSide: on(GL.VERTEX_PROGRAM_TWO_SIDE_ARB),
-            glslState,
-            stencil: stencilFront,
-            stencilBack: stencilFront && stencilBack(on(GL.STENCIL_TEST_TWO_SIDE_EXT)),
-            polygonStipple: side.polygonStipple?.() ?? null,
-            polygonOffset: on(GL.POLYGON_OFFSET_FILL)
-                ? {
-                    factor: record(GL.POLYGON_OFFSET_FACTOR).values[0],
-                    units: record(GL.POLYGON_OFFSET_UNITS).values[0],
-                    clamp: record(GL.POLYGON_OFFSET_CLAMP).values[0],
-                }
-                : null,
-            colourSum: on(GL.COLOR_SUM)
-                || (lighting !== null && lighting.model.separateSpecular),
-            cull: on(GL.CULL_FACE)
-                ? { mode: record(GL.CULL_FACE_MODE).values[0], frontIsCcw: true }
-                : null,
-            frontIsCcw: record(GL.FRONT_FACE).values[0] === GL.CCW,
-            flat: record(GL.SHADE_MODEL).values[0] === GL.FLAT,
-            lastProvokes: record(GL.PROVOKING_VERTEX).values[0] === GL.LAST_VERTEX_CONVENTION,
-            polygonMode: record(GL.POLYGON_MODE).values,
-            pointSize: record(GL.POINT_SIZE).values[0],
-            alphaTest: on(GL.ALPHA_TEST)
-                ? {
-                    func: record(GL.ALPHA_TEST_FUNC).values[0],
-                    reference: record(GL.ALPHA_TEST_REF).values[0],
-                }
-                : null,
-            operations: {
-                depthTest: depthOn ? compare : undefined,
-                depthFunc,
-                depthWrite: on(GL.DEPTH_WRITEMASK),
-                depthClamp: on(GL.DEPTH_CLAMP),
-                blend: blendOn && !(src === GL.ONE && dst === GL.ZERO)
-                    ? (/** @type {number[]} */ s, /** @type {number[]} */ d)=>{
-                        const sf = s.map(v=>v / 255);
-                        const df = d.map(v=>v / 255);
-                        return [0, 1, 2, 3].map(k=>Math.min(255,
-                            s[k] * blendFactor(src, sf, df, k)
-                                + d[k] * blendFactor(dst, sf, df, k)));
-                    }
-                    : null,
-                logicOp: on(GL.COLOR_LOGIC_OP)
-                    ? logicOperation(record(GL.LOGIC_OP_MODE).values[0])
-                    : null,
-                colourMask: record(GL.COLOR_WRITEMASK).values.map(v=>v !== 0),
-            },
-            programs,
-            genericAttribs,
-            textureMatrices,
-            boundTextures,
-            uniformBuffers: glsl ? side.uniformBuffers?.() ?? [] : [],
-            storageBuffers: glsl ? side.storageBuffers?.() ?? [] : [],
-            counterBuffers: glsl ? side.counterBuffers?.() ?? [] : [],
-            imageUnits: glsl ? side.imageUnits?.() ?? [] : [],
-            feedback: glsl ? side.feedbackSession?.() ?? null : null,
-            subroutines: glsl ? side.subroutineChoice?.() ?? null : null,
-            patch: glsl?.linked.tessEvaluation ? {
-                vertices: record(TESS.PATCH_VERTICES).values[0],
-                outer: record(TESS.PATCH_DEFAULT_OUTER_LEVEL).values,
-                inner: record(TESS.PATCH_DEFAULT_INNER_LEVEL).values,
-            } : null,
-            discard: on(GL.RASTERIZER_DISCARD),
+        }
+        const cullOn = on(GL.CULL_FACE);
+        if (cullOn && lastCull?.mode !== record(GL.CULL_FACE_MODE).values[0])
+        {
+            lastCull = { mode: record(GL.CULL_FACE_MODE).values[0], frontIsCcw: true };
+        }
+        const alphaOn = on(GL.ALPHA_TEST);
+        if (alphaOn && (lastAlphaTest?.func !== record(GL.ALPHA_TEST_FUNC).values[0]
+            || lastAlphaTest?.reference !== record(GL.ALPHA_TEST_REF).values[0]))
+        {
+            lastAlphaTest = { func: record(GL.ALPHA_TEST_FUNC).values[0],
+                reference: record(GL.ALPHA_TEST_REF).values[0] };
+        }
 
-            lit,
-        };
+        built.modelview = modelview;
+        built.projection = matrices.projection.current;
+        built.matrices = matrices;
+        built.viewport = record(GL.VIEWPORT).values;
+        built.depthRange = record(GL.DEPTH_RANGE).values;
+        const clipControl = /** @type {{ upperLeft: boolean, zeroToOne: boolean }} */ (
+            built.clipControl);
+        clipControl.upperLeft = record(GL.CLIP_ORIGIN).values[0] === GL.UPPER_LEFT;
+        clipControl.zeroToOne = record(GL.CLIP_DEPTH_MODE).values[0] === GL.ZERO_TO_ONE;
+        built.framebuffer = kernel.framebuffer();
+        built.scissor = kernel.scissorBox();
+        built.viewportAt = kernel.side.viewportAt;
+        built.clipPlanes = clipPlanes;
+        built.lighting = lighting;
+        built.fog = fog;
+        built.units = units;
+        built.current = kernel.currentAttributes();
+        built.blend = blends ? lastBlend : null;
+        built.blendColor = record(GL.BLEND_COLOR).values;
+        built.perBuffer = perBuffer;
+        // Each unit's sampler object (3.3), when a unit has one.
+        built.samplers = side.boundSamplers?.() ?? null;
+        // The framebuffer object drawn into, or null for the window.
+        built.target = side.drawTarget?.() ?? null;
+        built.readFramebuffer = side.readFramebuffer?.() ?? null;
+        built.twoSide = on(GL.VERTEX_PROGRAM_TWO_SIDE_ARB);
+        built.stencil = stencilOn ? lastStencil : null;
+        built.stencilBack = stencilOn ? stencilBack(on(GL.STENCIL_TEST_TWO_SIDE_EXT)) : null;
+        built.polygonStipple = side.polygonStipple?.() ?? null;
+        built.polygonOffset = offsetOn ? lastOffset : null;
+        built.colourSum = on(GL.COLOR_SUM)
+            || (lighting !== null && lighting.model.separateSpecular);
+        built.cull = cullOn ? lastCull : null;
+        built.frontIsCcw = record(GL.FRONT_FACE).values[0] === GL.CCW;
+        built.flat = record(GL.SHADE_MODEL).values[0] === GL.FLAT;
+        built.lastProvokes = record(GL.PROVOKING_VERTEX).values[0] === GL.LAST_VERTEX_CONVENTION;
+        built.polygonMode = record(GL.POLYGON_MODE).values;
+        built.pointSize = record(GL.POINT_SIZE).values[0];
+        built.alphaTest = alphaOn ? lastAlphaTest : null;
+        const operations = built.operations;
+        operations.depthTest = depthOn ? compare : undefined;
+        operations.depthFunc = depthFunc;
+        operations.depthWrite = on(GL.DEPTH_WRITEMASK);
+        operations.depthClamp = on(GL.DEPTH_CLAMP);
+        blendSrc = src;
+        blendDst = dst;
+        operations.blend = blendOn && !(src === GL.ONE && dst === GL.ZERO) ? blendPixel : null;
+        operations.logicOp = on(GL.COLOR_LOGIC_OP)
+            ? logicOperation(record(GL.LOGIC_OP_MODE).values[0])
+            : null;
+        const mask = record(GL.COLOR_WRITEMASK).values;
+        const colourMask = /** @type {boolean[]} */ (operations.colourMask);
+        for (let k = 0; k < 4; k++)
+        {
+            colourMask[k] = mask[k] !== 0;
+        }
+        built.uniformBuffers = glsl ? side.uniformBuffers?.() ?? NO_PLANES : NO_PLANES;
+        built.storageBuffers = glsl ? side.storageBuffers?.() ?? NO_PLANES : NO_PLANES;
+        built.counterBuffers = glsl ? side.counterBuffers?.() ?? NO_PLANES : NO_PLANES;
+        built.imageUnits = glsl ? side.imageUnits?.() ?? NO_PLANES : NO_PLANES;
+        built.feedback = glsl ? side.feedbackSession?.() ?? null : null;
+        built.subroutines = glsl ? side.subroutineChoice?.() ?? null : null;
+        built.patch = glsl?.linked.tessEvaluation ? {
+            vertices: record(TESS.PATCH_VERTICES).values[0],
+            outer: record(TESS.PATCH_DEFAULT_OUTER_LEVEL).values,
+            inner: record(TESS.PATCH_DEFAULT_INNER_LEVEL).values,
+        } : null;
+        built.discard = on(GL.RASTERIZER_DISCARD);
         return built;
     }
 
@@ -557,18 +643,17 @@ export function createSceneBuilder(kernel){
      * @param {boolean} twoSide
      */
     function stencilBack(twoSide){
-        /** @param {number} query */
-        const back = query=>(twoSide ? side.extStencilBack.get(query)[0]
-            : record(query).values[0]);
-        return {
-            func: back(GL.STENCIL_BACK_FUNC),
-            reference: back(GL.STENCIL_BACK_REF),
-            readMask: back(GL.STENCIL_BACK_VALUE_MASK) & 0xff,
-            writeMask: back(GL.STENCIL_BACK_WRITEMASK) & 0xff,
-            fail: back(GL.STENCIL_BACK_FAIL),
-            zfail: back(GL.STENCIL_BACK_PASS_DEPTH_FAIL),
-            zpass: back(GL.STENCIL_BACK_PASS_DEPTH_PASS),
-        };
+        lastStencilBack = stencilFace(lastStencilBack, backOf(twoSide, GL.STENCIL_BACK_FUNC),
+            backOf(twoSide, GL.STENCIL_BACK_REF), backOf(twoSide, GL.STENCIL_BACK_VALUE_MASK),
+            backOf(twoSide, GL.STENCIL_BACK_WRITEMASK), backOf(twoSide, GL.STENCIL_BACK_FAIL),
+            backOf(twoSide, GL.STENCIL_BACK_PASS_DEPTH_FAIL),
+            backOf(twoSide, GL.STENCIL_BACK_PASS_DEPTH_PASS));
+        return lastStencilBack;
+    }
+
+    /** @param {boolean} twoSide @param {number} query */
+    function backOf(twoSide, query){
+        return twoSide ? side.extStencilBack.get(query)[0] : record(query).values[0];
     }
 
     return {

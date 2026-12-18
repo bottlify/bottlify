@@ -10,7 +10,8 @@ import { GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { GL } from './constants.js';
 import {
-    ATTRIBUTE_NAMES, CANONICAL_LAYOUT, CANONICAL_STRIDE, clientReads, expandIndices, expandMode,
+    ATTRIBUTE_NAMES, CANONICAL_LAYOUT, CANONICAL_STRIDE, clientReads, createLayoutPlanner,
+    expandIndices, expandMode,
     indexBounds, instanceElements, packVertices, planLayout, scanIndices, topologyOf,
     vertexFormatOf, vertexRange,
 } from './gpu-layout.js';
@@ -35,6 +36,61 @@ test('an interleaved vertex in one buffer is one slot with an attribute per arra
         ['texCoord0', 0, 12, 'float32x2'],
     ]);
 });
+
+test('a layout planner answers what planLayout makes, and never writes a layout it answered',
+    ()=>{
+        let seed = 7;
+        const random = ()=>{
+            seed = (seed * 1103515245 + 12345) >>> 0;
+            return seed / 2 ** 32;
+        };
+        const pick = (/** @type {readonly any[]} */ list)=>list[Math.floor(random() * list.length)];
+        const plan = createLayoutPlanner();
+        /** @type {[any, string][]} */
+        const answered = [];
+        let reused = 0;
+        /** @type {any[] | null} */
+        let arrays = null;
+        for (let draw = 0; draw < 4000; draw++)
+        {
+            // Most draws repeat the arrays before, as a frame's do; some change one field.
+            if (!arrays || random() < 0.3)
+            {
+                arrays = Array.from({ length: 1 + Math.floor(random() * 5) }, (_, k)=>({
+                    name: ATTRIBUTE_NAMES[k],
+                    pointer: random() < 0.1 ? null : pointer({ size: pick([1, 2, 3, 4]),
+                        type: pick([GL.FLOAT, GL.FLOAT, GL.UNSIGNED_BYTE, GL.SHORT, GL.DOUBLE]),
+                        stride: pick([0, 12, 16, 60]), pointer: pick([0, 4, 12, 16, 0x1950]),
+                        buffer: pick([0, 3, 7]), divisor: pick([0, 0, 0, 1]) }),
+                    normalised: random() < 0.5,
+                }));
+            }
+            else if (random() < 0.2)
+            {
+                const changed = arrays[Math.floor(random() * arrays.length)];
+                if (changed.pointer)
+                {
+                    changed.pointer = { ...changed.pointer, pointer: pick([0, 4, 12, 16]) };
+                }
+            }
+            const made = plan(arrays);
+            assert.deepEqual(made, planLayout(arrays), `draw ${draw}`);
+            if (made && answered.length > 0 && answered[answered.length - 1][0] === made)
+            {
+                reused++;
+            }
+            else if (made)
+            {
+                answered.push([made, JSON.stringify(made)]);
+            }
+        }
+        for (const [layout, then] of answered)
+        {
+            assert.equal(JSON.stringify(layout), then, 'a layout answered stayed what it was');
+        }
+        assert.ok(reused > 100 && answered.length > 100,
+            `${reused} reused, ${answered.length} made`);
+    });
 
 test('arrays in different buffers, or at different strides, take slots of their own', ()=>{
     const layout = planLayout([

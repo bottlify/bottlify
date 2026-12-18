@@ -1,0 +1,424 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * A draw's state is read into records the renderer owns and fills again for the next draw:
+ * the scene (`context-scene.js`), the draw state and the layout (`gpu.js`), the replay's
+ * bindings. What a draw keeps past itself - a key's state, a layout, a blend, a stencil -
+ * is a value never written again. The gate: seeded programs of GL state and draws, and each
+ * draw's GPU inputs in the program as a whole against the same draw made alone, in a fresh
+ * context, after the same state calls. A record something still held, written over by a
+ * later draw, gives that draw another pipeline, other bindings or other bytes.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { GL } from './constants.js';
+import { createGlContext } from './context.js';
+import { createGpuRenderer } from './gpu.js';
+import { createBackend } from '../webgpu/backend.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { testCache } from '../../cache/testing.fixture.js';
+import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
+
+/** A seeded generator of numbers in [0, 1) (mulberry32). @param {number} seed */
+const seeded = seed=>()=>{
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
+const VERTEX_PROGRAM = `!!ARBvp1.0
+TEMP clip;
+PARAM mvp[4] = { state.matrix.mvp };
+PARAM tint = program.env[2];
+DP4 clip.x, vertex.position, mvp[0];
+DP4 clip.y, vertex.position, mvp[1];
+DP4 clip.z, vertex.position, mvp[2];
+DP4 clip.w, vertex.position, mvp[3];
+MOV result.position, clip;
+MUL result.color, vertex.color, tint;
+ADD result.texcoord[0], vertex.texcoord[0], vertex.attrib[6];
+END
+`;
+const FRAGMENT_PROGRAMS = [`!!ARBfp1.0
+TEMP texel;
+PARAM scale = program.local[1];
+TEX texel, fragment.texcoord[0], texture[0], 2D;
+MUL result.color, texel, scale;
+END
+`, `!!ARBfp1.0
+TEMP texel;
+TEX texel, fragment.texcoord[0], texture[1], 2D;
+ADD result.color, texel, program.env[0];
+END
+`];
+
+/**
+ * A context on a renderer on a recording device, its buffers, textures and programs made,
+ * over a cache of its own: a few hundred rigs would fill a shared one.
+ */
+async function rig(){
+    const cache = await testCache({ budget: 32 << 20 });
+    const gpu = createFakeDevice();
+    const backend = createBackend({ scratches: name=>cache.api.scratch(name), device: gpu.device,
+        queue: gpu.queue, presentTo: ()=>{} });
+    const renderer = createGpuRenderer({ backend,
+        createSampler: descriptor=>({ kind: 'sampler', descriptor }),
+        texelCache: /** @type {any} */ (cache.api.owner('texels')), divergence: ()=>{} });
+    const bytes = new Uint8Array(0x10000);
+    const view = new DataView(bytes.buffer);
+    /** @type {any} */
+    const context = createGlContext({ run: glRun, holds: cache.api.hold,
+        memory: { guest: portOver(bytes) }, gpu: renderer, divergence: ()=>{} });
+    context.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24,
+        stencilBits: 8 });
+    for (let i = 0; i < 6; i++)
+    {
+        [i * 9, (i % 3) * 7, i * 0.1, 1, 0.5, i / 6, 1, i * 0.5, 1 - i * 0.1, i, 0, 0]
+            .forEach((value, k)=>view.setFloat32(0x1000 + i * 48 + k * 4, value, true));
+        view.setUint16(0x2000 + i * 2, 5 - i, true);
+    }
+    context.glGenBuffersARB(2);
+    context.glBindBufferARB(GL.ARRAY_BUFFER, 1);
+    context.glBufferDataARB(GL.ARRAY_BUFFER, 6 * 48, 0x1000, GL.STATIC_DRAW);
+    context.glBindBufferARB(GL.ELEMENT_ARRAY_BUFFER, 2);
+    context.glBufferDataARB(GL.ELEMENT_ARRAY_BUFFER, 12, 0x2000, GL.STATIC_DRAW);
+    context.glEnableClientState(GL.VERTEX_ARRAY);
+    context.glVertexPointer(3, GL.FLOAT, 48, 0);
+    context.glGenTextures(3);
+    for (let name = 1; name <= 3; name++)
+    {
+        context.glBindTexture(GL.TEXTURE_2D, name);
+        context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+        context.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+            new Uint8Array(64).fill(name * 60));
+    }
+    context.glGenProgramsARB(3);
+    [[GL.VERTEX_PROGRAM_ARB, 1, VERTEX_PROGRAM], [GL.FRAGMENT_PROGRAM_ARB, 3,
+        FRAGMENT_PROGRAMS[1]], [GL.FRAGMENT_PROGRAM_ARB, 2, FRAGMENT_PROGRAMS[0]]]
+        .forEach(([target, name, text])=>{
+            bytes.set(new TextEncoder().encode(/** @type {string} */ (text)), 0x3000);
+            context.glBindProgramARB(target, name);
+            context.glProgramStringARB(target, GL.PROGRAM_FORMAT_ASCII_ARB,
+                /** @type {string} */ (text).length, 0x3000);
+        });
+    assert.equal(context.glGetError(), GL.NO_ERROR);
+    return { gpu, renderer, context };
+}
+
+/** @typedef {[string, ...any[]]} Step  a call of the context, by name, and its arguments */
+
+/**
+ * `length` calls of state and draws, every value picked from a few, so that draws repeat
+ * a state before and differ from it in one thing.
+ *
+ * @param {() => number} random @param {number} length
+ * @returns {Step[]}
+ */
+function program(random, length){
+    const pick = (/** @type {readonly any[]} */ list)=>list[Math.floor(random() * list.length)];
+    const small = ()=>Math.round(random() * 4) / 4;
+    const caps = [GL.BLEND, GL.DEPTH_TEST, GL.STENCIL_TEST, GL.CULL_FACE, GL.ALPHA_TEST,
+        GL.POLYGON_OFFSET_FILL, GL.SCISSOR_TEST, GL.FOG, GL.CLIP_PLANE0, GL.TEXTURE_2D,
+        GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB, GL.STENCIL_TEST_TWO_SIDE_EXT];
+    const factors = [GL.ONE, GL.ZERO, GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA, GL.DST_COLOR,
+        GL.CONSTANT_COLOR];
+    const funcs = [GL.LESS, GL.LEQUAL, GL.EQUAL, GL.ALWAYS, GL.GREATER, GL.NOTEQUAL];
+    const ops = [GL.KEEP, GL.REPLACE, GL.INCR, GL.DECR, GL.INVERT, GL.ZERO];
+    /** @type {Record<string, () => Step>} */
+    const makers = {
+        cap: ()=>[pick(['glEnable', 'glDisable']), pick(caps)],
+        blend: ()=>['glBlendFunc', pick(factors), pick(factors)],
+        blendSeparate: ()=>['glBlendFuncSeparate', pick(factors), pick(factors), pick(factors),
+            pick(factors)],
+        equation: ()=>['glBlendEquationSeparate', pick([GL.FUNC_ADD, GL.FUNC_SUBTRACT]),
+            pick([GL.FUNC_ADD, GL.FUNC_SUBTRACT])],
+        blendColour: ()=>['glBlendColor', small(), small(), small(), small()],
+        depth: ()=>['glDepthFunc', pick(funcs)],
+        depthMask: ()=>['glDepthMask', pick([0, 1])],
+        depthRange: ()=>['glDepthRange', pick([0, 0.25]), pick([1, 0.75])],
+        // Two functions only, so that a reference changes under the same one.
+        stencil: ()=>['glStencilFunc', pick([GL.EQUAL, GL.NOTEQUAL]), pick([0, 1, 3]),
+            pick([0xff, 0x0f])],
+        stencilOp: ()=>['glStencilOp', pick(ops), pick(ops), pick(ops)],
+        stencilBack: ()=>['glStencilFuncSeparate', GL.BACK, pick(funcs), pick([0, 2]), 0xff],
+        stencilBackOp: ()=>['glStencilOpSeparate', GL.BACK, pick(ops), pick(ops), pick(ops)],
+        stencilFace: ()=>['glActiveStencilFaceEXT', pick([GL.FRONT, GL.BACK])],
+        cull: ()=>['glCullFace', pick([GL.FRONT, GL.BACK])],
+        front: ()=>['glFrontFace', pick([GL.CW, GL.CCW])],
+        mask: ()=>['glColorMask', pick([0, 1]), 1, pick([0, 1]), pick([0, 1])],
+        offset: ()=>['glPolygonOffset', pick([0, 1, 2]), pick([0, 1, 4])],
+        alpha: ()=>['glAlphaFunc', pick(funcs), small()],
+        scissor: ()=>['glScissor', pick([0, 4]), pick([0, 2]), pick([32, 64]), pick([16, 32])],
+        viewport: ()=>['glViewport', pick([0, 8]), 0, pick([48, 64]), 32],
+        fog: ()=>['glFogf', GL.FOG_MODE, pick([GL.LINEAR, GL.EXP])],
+        fogColour: ()=>['glFogfv', GL.FOG_COLOR, [small(), small(), small(), 1]],
+        clip: ()=>['glClipPlane', GL.CLIP_PLANE0, [small(), 1, 0, small()]],
+        colour: ()=>['glColor4f', small(), small(), small(), small()],
+        coords: ()=>['glTexCoord4f', small(), small(), 0, 1],
+        unit: ()=>['glActiveTextureARB', GL.TEXTURE0 + pick([0, 1])],
+        texture: ()=>['glBindTexture', GL.TEXTURE_2D, pick([1, 2, 3])],
+        env: ()=>['glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE,
+            pick([GL.MODULATE, GL.REPLACE, GL.ADD])],
+        matrixMode: ()=>['glMatrixMode', pick([GL.MODELVIEW, GL.MODELVIEW, GL.TEXTURE])],
+        move: ()=>pick([['glLoadIdentity'], ['glTranslatef', small(), small(), 0],
+            ['glRotatef', 90 * small(), 0, 0, 1]]),
+        fragment: ()=>['glBindProgramARB', GL.FRAGMENT_PROGRAM_ARB, pick([2, 3])],
+        envParameter: ()=>['glProgramEnvParameter4fARB',
+            pick([GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB]), pick([0, 2]),
+            [small(), small(), small(), 1]],
+        local: ()=>['glProgramLocalParameter4fARB', GL.FRAGMENT_PROGRAM_ARB, 1,
+            [small(), small(), small(), 1]],
+        attribute: ()=>['glVertexAttrib4fARB', 6, small(), small(), 0, 0],
+        arrays: ()=>[pick(['glEnableClientState', 'glDisableClientState']),
+            pick([GL.COLOR_ARRAY, GL.TEXTURE_COORD_ARRAY])],
+        colours: ()=>['glColorPointer', 4, GL.FLOAT, 48, pick([12, 16])],
+        texCoords: ()=>['glTexCoordPointer', 2, GL.FLOAT, 48, pick([28, 32])],
+        vertices: ()=>['glVertexPointer', 3, GL.FLOAT, 48, pick([0, 4])],
+        drawArrays: ()=>['glDrawArrays', pick([GL.TRIANGLES, GL.LINES, GL.POINTS]), 0,
+            pick([3, 6])],
+        drawElements: ()=>['glDrawElements', pick([GL.TRIANGLES, GL.LINES, GL.POINTS]),
+            pick([3, 6]), GL.UNSIGNED_SHORT, 0],
+    };
+    // A cap is the switch most of the rest waits on: picked as often as three kinds.
+    const kinds = [...Object.keys(makers), 'cap', 'cap'];
+    /** @type {Step[]} */
+    const steps = caps.filter(()=>random() < 0.5).map(cap=>['glEnable', cap]);
+    for (let i = 0; i < length; i++)
+    {
+        // A third of the calls draw, so that most draws follow a change of one or two things.
+        steps.push(random() < 0.33 ? makers[pick(['drawArrays', 'drawElements'])]()
+            : makers[pick(kinds)]());
+    }
+    return steps;
+}
+
+/** @param {Step} step */
+const draws = step=>step[0] === 'glDrawArrays' || step[0] === 'glDrawElements';
+
+/**
+ * Everything a device object is made from, never which one it is: two runs make their own.
+ * A buffer and a texture are named by the GL object they hold; anything else made once for
+ * many draws (a shader module by its code, a layout by its entries) carries the name of the
+ * draw that made it first, which is no part of what a draw is given.
+ *
+ * @param {any} value
+ */
+const describe = value=>JSON.stringify(value, (key, field)=>{
+    if (field && typeof field === 'object' && typeof field.kind === 'string'
+        && (typeof field.id === 'string' || field.kind === 'sampler'))
+    {
+        if (field.kind === 'view')
+        {
+            return { view: field.texture.descriptor?.label, ...field.viewDescriptor };
+        }
+        if (field.kind === 'shaderModule')
+        {
+            return { code: field.descriptor.code };
+        }
+        return { [field.kind]: field.kind === 'createBuffer' || field.kind === 'texture'
+            ? field.descriptor : { ...field.descriptor, label: undefined } };
+    }
+    return ArrayBuffer.isView(field) ? Array.from(/** @type {any} */ (field)) : field;
+});
+
+/**
+ * What each draw of a frame was given, as the device holds it once the frame is submitted:
+ * its pipeline, its groups (a uniform block by its bytes), buffers, rectangles, reference,
+ * constant and arguments. The pass's state is what was set since the pass began.
+ *
+ * @param {any[]} calls
+ * @returns {string[]}
+ */
+function drawsGiven(calls){
+    /** @type {string[]} */
+    const given = [];
+    /** @type {any} */
+    let state = {};
+    /** @type {any[]} */
+    let vertex = [];
+    /** @type {any[]} */
+    let buffers = [];
+    let groupCount = 0;
+    /**
+     * The pass's state a draw reads, in one order whatever order it was set in: what a draw
+     * before set that this one does not read (a group past its pipeline's, a blend constant
+     * it does not blend by) is not.
+     */
+    const passGiven = ()=>({ pipeline: state.pipeline,
+        groups: Object.fromEntries(Object.entries(state.groups)
+            .filter(([index])=>Number(index) < groupCount)),
+        viewport: state.setViewport, scissor: state.setScissorRect,
+        reference: state.reference,
+        // The blend constant, where the pipeline blends by it.
+        constant: /"(one-minus-)?constant"/.test(state.pipeline) ? state.constant : undefined });
+    /**
+     * The vertex buffers by what the draw reads of them: a GL buffer object as it is bound,
+     * a ring's bytes as far as the draw's vertices reach.
+     *
+     * @param {number} vertices @param {number} instances
+     */
+    const vertexGiven = (vertices, instances)=>buffers.map((/** @type {any} */ layout,
+        /** @type {number} */ slot)=>
+    {
+        const bound = vertex[slot];
+        if (/^gl-buffer:/.test(bound.buffer.descriptor.label))
+        {
+            return describe({ buffer: bound.buffer, offset: bound.offset });
+        }
+        const span = layout.arrayStride * (layout.stepMode === 'instance' ? instances : vertices);
+        return describe(bound.buffer.bytes.slice(bound.offset, bound.offset + span));
+    });
+    for (const call of calls)
+    {
+        switch (call.op)
+        {
+            case 'beginRenderPass':
+                state = { groups: {} };
+                vertex = [];
+                break;
+            case 'setPipeline':
+                state.pipeline = describe(call.pipeline);
+                buffers = call.pipeline.descriptor.vertex.buffers;
+                groupCount = call.pipeline.descriptor.layout.descriptor.bindGroupLayouts.length;
+                break;
+            case 'setBindGroup':
+                state.groups[call.index] = describe({
+                    layout: call.group.descriptor.layout,
+                    entries: call.group.descriptor.entries.map((/** @type {any} */ entry)=>{
+                        const dynamic = call.resolved.find((/** @type {any} */ one)=>
+                            one.binding === entry.binding);
+                        return dynamic ? { binding: entry.binding, bytes: dynamic.range }
+                            : entry;
+                    }),
+                });
+                break;
+            case 'setVertexBuffer':
+                vertex[call.slot] = call;
+                break;
+            case 'setIndexBuffer':
+                state.index = call;
+                break;
+            case 'setViewport':
+            case 'setScissorRect':
+                state[call.op] = call.rect;
+                break;
+            case 'setStencilReference':
+                state.reference = call.reference;
+                break;
+            case 'setBlendConstant':
+                state.constant = call.color;
+                break;
+            case 'draw':
+            {
+                const [count, instances = 1, first = 0] = call.args;
+                given.push(describe({ ...passGiven(), draw: call.args,
+                    vertex: vertexGiven(first + count, instances) }));
+                break;
+            }
+            case 'drawIndexed':
+            {
+                // The indices by what they are: a ring's lie wherever it had room.
+                const [count, instances = 1, first = 0, base = 0] = call.args;
+                const size = state.index.format === 'uint32' ? 4 : 2;
+                const at = state.index.offset + first * size;
+                const bytes = state.index.buffer.bytes.slice(at, at + count * size);
+                const indices = size === 4 ? new Uint32Array(bytes.buffer)
+                    : new Uint16Array(bytes.buffer);
+                given.push(describe({ ...passGiven(),
+                    index: { format: state.index.format, indices },
+                    drawIndexed: [count, instances, base],
+                    vertex: vertexGiven(Math.max(0, ...indices) + base + 1, instances) }));
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    return given;
+}
+
+/**
+ * The steps made on a fresh rig, and what each draw was given; the last draw, which shows
+ * the frame, left out.
+ *
+ * @param {Step[]} steps
+ * @returns {Promise<{ given: string[], drawnBy: number[], joined: Set<number>, stats: any }>}
+ *     `drawnBy` the call each draw was made by, `joined` the calls whose draws one joined
+ */
+async function run(steps){
+    const r = await rig();
+    /** @type {number[]} */
+    const drawnBy = [];
+    /** @type {Set<number>} */
+    const joined = new Set();
+    steps.forEach((step, k)=>{
+        const { draws: before, merged } = r.renderer.diagnostics();
+        r.context[step[0]](...step.slice(1));
+        const after = r.renderer.diagnostics();
+        if (after.merged > merged)
+        {
+            joined.add(k).add(/** @type {number} */ (drawnBy.at(-1)));
+        }
+        for (let drawn = after.draws - before; drawn > 0; drawn--)
+        {
+            drawnBy.push(k);
+        }
+    });
+    r.renderer.present(r.context);
+    await r.renderer.settled();
+    // Its matrices lie in the run's memory every rig shares: given back.
+    r.context.destroy();
+    const given = drawsGiven(r.gpu.calls);
+    assert.equal(given.pop()?.includes('"draw":[3,1,0]'), true, 'the frame is shown');
+    return { given, drawnBy, joined, stats: r.renderer.diagnostics() };
+}
+
+/** Where two descriptions part, with a little of each around it. @param {string} a @param {string} b */
+function difference(a, b){
+    let at = 0;
+    while (at < a.length && a[at] === b[at])
+    {
+        at++;
+    }
+    return at === a.length && at === b.length ? 'the same'
+        : `at ${at}: ...${a.slice(Math.max(0, at - 160), at + 80)} / ...${b.slice(Math.max(0,
+            at - 160), at + 80)}`;
+}
+
+test('a draw is given what it would be given alone, whatever the draws before it left in the '
+    + 'records they share', { timeout: 600000 }, async()=>{
+    let compared = 0;
+    let reusedKeys = 0;
+    for (let seed = 1; seed <= 12; seed++)
+    {
+        const steps = program(seeded(seed), 120);
+        const whole = await run(steps);
+        assert.equal(whole.given.length, whole.drawnBy.length, `seed ${seed}: one draw a call`);
+        reusedKeys += whole.stats.keysReused ?? 0;
+        for (const [k, step] of steps.entries())
+        {
+            // A draw joined to the one before is one draw of both: neither is made alone.
+            if (!draws(step) || whole.joined.has(k))
+            {
+                continue;
+            }
+            // The same state calls, and this draw alone.
+            const alone = await run(steps.filter((other, at)=>at === k
+                || (at < k && !draws(other))));
+            const made = whole.drawnBy.flatMap((by, at)=>(by === k ? [whole.given[at]] : []));
+            assert.deepEqual(made, alone.given, `seed ${seed}, call ${k} (${step[0]}): `
+                + difference(made.join('|'), alone.given.join('|')));
+            compared += made.length;
+        }
+    }
+    // Enough draws drawn, and enough of them on a state a draw before had keyed.
+    assert.ok(compared > 120, `${compared} draws compared`);
+    assert.ok(reusedKeys > 40, `${reusedKeys} keys reused`);
+});

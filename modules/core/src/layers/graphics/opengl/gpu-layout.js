@@ -226,6 +226,72 @@ export function planLayout(arrays, attributes = true){
 }
 
 /**
+ * `planLayout` for a renderer that lays out a draw at a time: the layout it answered last
+ * while the arrays lay out the same, otherwise a new one. A layout answered is never written
+ * again, so whatever keeps one (a draw state's key) keeps what it was; the arrays are laid
+ * out into the planner's own slots and attributes to be compared.
+ *
+ * @returns {(arrays: readonly ArrayRequest[]) => DrawLayout | null}
+ */
+export function createLayoutPlanner(){
+    /** @type {DrawSlot[]} */
+    const slots = [];
+    /** @type {DrawAttribute[]} */
+    const placed = [];
+    /** @type {DrawLayout | null} */
+    let last = null;
+    return arrays=>{
+        const count = layOut(arrays, slots, placed);
+        if (count < 0)
+        {
+            return null;
+        }
+        if (last === null || !sameLayout(last, slots, count, placed))
+        {
+            last = { slots: slots.slice(0, count).map(slot=>(slot.constant
+                ? { buffer: slot.buffer, base: slot.base, stride: slot.stride,
+                    divisor: slot.divisor, constant: true }
+                : { buffer: slot.buffer, base: slot.base, stride: slot.stride,
+                    divisor: slot.divisor })),
+            attributes: placed.map(attribute=>({ ...attribute })) };
+        }
+        return last;
+    };
+}
+
+/**
+ * @param {DrawLayout} layout @param {readonly DrawSlot[]} slots @param {number} count
+ * @param {readonly DrawAttribute[]} placed
+ */
+function sameLayout(layout, slots, count, placed){
+    if (layout.slots.length !== count || layout.attributes.length !== placed.length)
+    {
+        return false;
+    }
+    for (let k = 0; k < count; k++)
+    {
+        const a = layout.slots[k];
+        const b = slots[k];
+        if (a.buffer !== b.buffer || a.base !== b.base || a.stride !== b.stride
+            || a.divisor !== b.divisor || !a.constant !== !b.constant)
+        {
+            return false;
+        }
+    }
+    for (let k = 0; k < placed.length; k++)
+    {
+        const a = layout.attributes[k];
+        const b = placed[k];
+        if (a.name !== b.name || a.slot !== b.slot || a.offset !== b.offset
+            || a.format !== b.format || a.components !== b.components || a.scalar !== b.scalar)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
  * The slots alone, as `planLayout` makes them, written in place into the first `count` of
  * a plan's slots: a side that only checks the slots asks this for every draw, and makes
  * nothing for it.
@@ -248,7 +314,8 @@ export function planSlots(arrays, plan){
 
 /**
  * `planLayout`'s work: the slots opened at `slots`' end, or written over those it holds
- * (`planSlots`), and the attributes pushed to `placed` when it is given.
+ * (`planSlots`), and the attributes likewise into `placed` when it is given, cut to their
+ * count.
  *
  * @param {readonly ArrayRequest[]} arrays @param {DrawSlot[]} slots
  * @param {DrawAttribute[] | null} placed
@@ -256,6 +323,7 @@ export function planSlots(arrays, plan){
  */
 function layOut(arrays, slots, placed){
     let count = 0;
+    let attributes = 0;
     for (let k = 0; k < arrays.length; k++)
     {
         const array = arrays[k];
@@ -329,14 +397,31 @@ function layOut(arrays, slots, placed){
                     : { buffer: pointer.buffer, base, stride, divisor });
             }
         }
-        placed?.push({
-            name: array.name,
-            slot,
-            offset: pointer.pointer - slots[slot].base,
-            format: format.format,
-            components: format.components,
-            scalar: format.scalar,
-        });
+        if (placed === null)
+        {
+            continue;
+        }
+        const offset = pointer.pointer - slots[slot].base;
+        const kept = placed[attributes];
+        if (kept === undefined)
+        {
+            placed.push({ name: array.name, slot, offset, format: format.format,
+                components: format.components, scalar: format.scalar });
+        }
+        else
+        {
+            kept.name = array.name;
+            kept.slot = slot;
+            kept.offset = offset;
+            kept.format = format.format;
+            kept.components = format.components;
+            kept.scalar = format.scalar;
+        }
+        attributes++;
+    }
+    if (placed !== null)
+    {
+        placed.length = attributes;
     }
     return count;
 }
@@ -865,21 +950,18 @@ export function scanIndices(bytes, type, count){
 }
 
 /**
- * The vertices a draw reaches: its range, or the range its indices reach
- * moved by the base vertex (OpenGL 3.2's glDrawElementsBaseVertex adds it to
- * every index before the arrays are read).
+ * The vertices a draw reaches: its range, or the range its indices reach moved by the base
+ * vertex (glDrawElementsBaseVertex adds it to every index), written into `into`.
  *
  * @param {{ first: number, count: number, baseVertex?: number }} request
  * @param {{ min: number, max: number } | null} scanned  the indices' own range
- * @returns {{ min: number, max: number }}
+ * @param {{ min: number, max: number }} [into] @returns {{ min: number, max: number }}
  */
-export function vertexRange(request, scanned){
-    if (!scanned)
-    {
-        return { min: request.first, max: request.first + request.count - 1 };
-    }
-    const base = request.baseVertex ?? 0;
-    return { min: scanned.min + base, max: scanned.max + base };
+export function vertexRange(request, scanned, into = { min: 0, max: 0 }){
+    const base = scanned ? request.baseVertex ?? 0 : 0;
+    into.min = scanned ? scanned.min + base : request.first;
+    into.max = scanned ? scanned.max + base : request.first + request.count - 1;
+    return into;
 }
 
 /**
@@ -915,10 +997,12 @@ export function instanceElements(slot, instances, baseInstance){
  *
  * @param {readonly DrawSlot[]} slots
  * @param {number} min @param {number} max  the vertices the draw reaches
+ * @param {{ from: number, reads: ({ at: number, length: number } | null)[] }} [into]
+ *     written over, its ranges too, for a caller that reads it at once
  * @returns {{ from: number, reads: ({ at: number, length: number } | null)[] }}
  *     `from` the vertex the client ranges begin at
  */
-export function clientReads(slots, min, max){
+export function clientReads(slots, min, max, into = { from: 0, reads: [] }){
     // A per-instance slot is read by instance (`instanceElements`), not here.
     // Loops, not callbacks: this is asked for every draw, on both sides.
     let from = min;
@@ -930,15 +1014,31 @@ export function clientReads(slots, min, max){
             break;
         }
     }
-    /** @type {({ at: number, length: number } | null)[]} */
-    const reads = [];
+    const reads = into.reads;
     for (let index = 0; index < slots.length; index++)
     {
         const slot = slots[index];
-        reads.push(slot.buffer !== 0 || slot.divisor > 0 ? null
-            : { at: slot.base + from * slot.stride, length: (max + 1 - from) * slot.stride });
+        if (slot.buffer !== 0 || slot.divisor > 0)
+        {
+            reads[index] = null;
+            continue;
+        }
+        const at = slot.base + from * slot.stride;
+        const length = (max + 1 - from) * slot.stride;
+        const read = reads[index];
+        if (read)
+        {
+            read.at = at;
+            read.length = length;
+        }
+        else
+        {
+            reads[index] = { at, length };
+        }
     }
-    return { from, reads };
+    reads.length = slots.length;
+    into.from = from;
+    return into;
 }
 
 /**
