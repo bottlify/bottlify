@@ -979,7 +979,9 @@ function describeCork(cork, say){
             : 'none let go (no coldMs)'}`
         + `; brought back ${cork.broughtBack ?? 0}; kept for other runtimes`
         + ` ${cork.sharedHeld ? `${cork.sharedHeld.held} modules, ${mib(cork.sharedHeld.bytes)} MB`
-            : 'none'}`);
+            // Run here too, so held above as well; taken by a runtime from the keeping.
+            + ` (${mib(cork.sharedHeld.activeBytes ?? 0)} MB of it run here), taken`
+            + ` ${cork.sharedModules ?? 0} times` : 'none'}`);
     if (cork.overlap)
     {
         // Guest code the live regions hold more than once (`translated-once.js` in cork).
