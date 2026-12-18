@@ -10,7 +10,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ownLayout, pagesFor, pageFlagsAt, codeRangesAt,
     executorLayout, sharedLayout, stateBlockSize, spaceBits, mmuAt, mmuBytes, nullFrameOf,
-    PAGE, LOW_STATE, tablesSize } from './layout.js';
+    PAGE, LOW_STATE, tablesSize, frameRuns } from './layout.js';
+import { FRAME_CHECK, FRAME_OUT } from '@bottlify/cellar';
 
 const GiB = 2 ** 30;
 
@@ -112,3 +113,29 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.notEqual(own.stackLo, own.stackHi);
     });
 }
+
+test('frameRuns counts the runs of frames with one delta, the frames away and the unmapped', ()=>{
+    const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16 });
+    const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+    const table = new Uint32Array(memory.buffer, mmuAt(layout), mmuBytes(layout) / 4);
+    const nullFrame = nullFrameOf(layout);
+    const delta = (/** @type {number} */ frame, /** @type {number} */ to)=>(to - frame * 0x10000) >>> 0;
+    // Unmapped: the null frame with CHECK. Frames 0-3 one run, 4 paged out, 5-6 another run
+    // (5 one delta, 6 the same), 7 a third delta.
+    table.fill(0);
+    for (let frame = 0; frame < table.length; frame++)
+    {
+        table[frame] = (delta(frame, nullFrame) | FRAME_CHECK) >>> 0;
+    }
+    for (let frame = 0; frame < 4; frame++)
+    {
+        table[frame] = delta(0, 0x200000);
+    }
+    table[4] = (delta(0, 0x200000) | FRAME_CHECK | FRAME_OUT) >>> 0;
+    table[5] = delta(0, 0x300000);
+    table[6] = delta(0, 0x300000);
+    table[7] = delta(0, 0x400000);
+    const runs = frameRuns(memory, layout);
+    assert.deepEqual({ ...runs, largest: runs.largest.map(one=>one.frames) },
+        { mapped: 7, away: 1, runs: 3, deltas: 3, largest: [4, 2, 1] });
+});

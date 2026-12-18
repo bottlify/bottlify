@@ -1021,6 +1021,14 @@ function describeCork(cork, say){
             + ` reads ${cork.readSwitches ? 'tested' : 'untested'};`
             + ` stores through esp ${cork.looseStacks ? 'untested' : 'tested'}`);
     }
+    if (cork.frameRuns)
+    {
+        // One run of frames with one delta is what a single base would address.
+        const { mapped, away, runs, deltas, largest } = cork.frameRuns;
+        say(`    frames: ${mapped} mapped (${away} paged out) in ${runs} runs of one delta,`
+            + ` ${deltas} distinct deltas; the largest ${largest.map((/** @type {any} */ one)=>
+                `${one.frames} at 0x${one.delta.toString(16)}`).join(', ')}`);
+    }
     if (cork.heldGuestBytes !== undefined)
     {
         // What a guest byte of the running regions costs in held wasm, and the functions

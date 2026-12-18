@@ -19,7 +19,7 @@ import { decode } from '../decode/decoder.js';
 import { emitBatch } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
-import { Tables } from './layout.js';
+import { Tables, frameRuns } from './layout.js';
 import { blockCounts, mechanismCounts, reachRows, topBlocks, transferTargets }
     from './block-profile.js';
 import { profileForms } from './profile-forms.js';
@@ -150,8 +150,8 @@ function nanFirst(view, layout){
  */
 export function createDiagnostics(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codePages, counterWord, emitLayout, entries, formHere, found, layout, pages, profiling,
-        read, settings, table, transfersCounted, view
+    const { codePages, counterWord, emitLayout, entries, formHere, found, layout, memory, pages,
+        profiling, read, settings, table, transfersCounted, view
     } = /** @type {import('./state.js').Base} */ (state);
     /**
      * With `timings`: the instructions interpreted from each address the host
@@ -714,6 +714,8 @@ export function createDiagnostics(state){
             framesMapped: rt.mapped,
             // The first frame flat addressing did not find, and the instructions retired then.
             framesMappedAt: rt.mappedAt,
+            // How the table lays the guest out: runs of frames with one delta (`frameRuns`).
+            frameRuns: frameRuns(memory, layout),
             // Whether stores through esp go untested (`looseStacks`), and how
             // often code on a stack switched that off (once at most).
             looseStacks: rt.loose,

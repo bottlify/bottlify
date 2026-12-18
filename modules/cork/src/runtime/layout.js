@@ -17,8 +17,8 @@
  */
 
 import { FNV_OFFSET, fnv1aString } from '../hash.js';
-import { FRAME_CHECK, FRAME_CLOSED, FRAME_SEAM, deltaOf, frameBits, frameDelta as entryDelta,
-    markSeams } from '@bottlify/cellar';
+import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, deltaOf, frameBits,
+    frameDelta as entryDelta, isUnmapped, markSeams } from '@bottlify/cellar';
 
 /** Bytes the state block takes in cork's own layout. */
 export const STATE_BLOCK_SIZE = 512;
@@ -798,6 +798,46 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
         }
     }
     return { flat: true, closed };
+}
+
+/**
+ * How the frame table lays the guest out: its frames in memory (`mapped`) and paged out
+ * (`away`), how many runs of consecutive frames with one delta the mapped ones make, how
+ * many distinct deltas, and the deltas covering the most frames. One run is what a single
+ * base would address.
+ *
+ * @param {WebAssembly.Memory} memory
+ * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
+ *     entryBytes?: number }} layout
+ */
+export function frameRuns(memory, layout){
+    const table = frameTableOf(memory, layout);
+    const nullFrame = nullFrameOf(layout);
+    /** @type {Map<number, number>} */
+    const byDelta = new Map();
+    let mapped = 0;
+    let away = 0;
+    let runs = 0;
+    /** The previous frame's delta where it is mapped. @type {number | undefined} */
+    let previous;
+    for (let frame = 0; frame < table.length; frame++)
+    {
+        const none = isUnmapped(table, frame, nullFrame);
+        if (none || (frameBits(table, frame) & FRAME_OUT) !== 0)
+        {
+            away += none ? 0 : 1;
+            previous = undefined;
+            continue;
+        }
+        const delta = entryDelta(table, frame);
+        mapped++;
+        byDelta.set(delta, (byDelta.get(delta) ?? 0) + 1);
+        runs += delta === previous ? 0 : 1;
+        previous = delta;
+    }
+    const largest = [...byDelta].sort((a, b)=>b[1] - a[1]).slice(0, 4)
+        .map(([delta, frames])=>({ delta, frames }));
+    return { mapped, away, runs, deltas: byDelta.size, largest };
 }
 
 /**
