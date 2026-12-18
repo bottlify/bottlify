@@ -45,10 +45,14 @@ const WRITABLE = ARITH | DF | (1 << 14) | (1 << 18) | (1 << 21);
 /** The SSE instructions whose 16-byte memory operand need not be aligned. */
 const UNALIGNED = new Set(['movups', 'movupd', 'movdqu', 'lddqu', 'maskmovdqu']);
 
+// A BigInt shift makes a new value even when the operand width never changes.
+const masks = Array.from({ length: 17 }, (_, i)=>(1n << BigInt(i * 8)) - 1n);
+const signs = masks.map(mask=>(mask + 1n) >> 1n);
+
 /** @param {number} size */
-const maskOf = size=>(1n << BigInt(size * 8)) - 1n;
+const maskOf = size=>masks[size];
 /** @param {number} size */
-const signOf = size=>1n << BigInt(size * 8 - 1);
+const signOf = size=>signs[size];
 
 /**
  * @typedef {Object} Memory64
@@ -82,13 +86,16 @@ const signOf = size=>1n << BigInt(size * 8 - 1);
  */
 
 /**
- * The x87 unit as `ir-x87.js` models it (`EvalState`'s x87 fields): the stack's
- * top, the empty-register mask, the status and control words, the eight
- * registers as doubles (and their bytes), and the quadwords a `fild` left exact.
- *
- * @typedef {{ top: number, empty: number, status: number, control: number,
- *     f80: Float64Array, f80bits: BigInt64Array, f80words: Uint32Array, x87Exact: number,
- *     x87Shadow: BigInt64Array }} X87State
+ * @typedef {Object} X87State
+ * @property {number} top
+ * @property {number} empty
+ * @property {number} status
+ * @property {number} control
+ * @property {Float64Array} f80
+ * @property {BigInt64Array} f80bits
+ * @property {Uint32Array} f80words  MMX reads the same registers a word at a time.
+ * @property {number} x87Exact  Which quadwords are still exact after fild.
+ * @property {BigInt64Array} x87Shadow
  */
 
 /** The unit as `fninit` leaves it. @returns {X87State} */
@@ -165,8 +172,9 @@ function subFlags64(a, b, borrow, size){
  * address size, then FS's or GS's base.
  *
  * @param {State64} state @param {import('./decode/decoder.js').Operand} operand
+ * @param {boolean} [linear]  false for lea
  */
-function operandAddress64(state, operand){
+function operandAddress64(state, operand, linear = true){
     let value;
     if (operand.rip)
     {
@@ -190,11 +198,11 @@ function operandAddress64(state, operand){
         }
     }
     value = BigInt.asUintN(operand.addressSize === 32 ? 32 : 64, value);
-    if (operand.segment === 4)
+    if (linear && operand.segment === 4)
     {
         value += state.fsBase;
     }
-    else if (operand.segment === 5)
+    else if (linear && operand.segment === 5)
     {
         value += state.gsBase;
     }
@@ -226,69 +234,7 @@ function setRegister(state, index, size, value, high = false){
  * @param {State64} state
  */
 export function evaluate64(instruction, state){
-    const { op, operands, size, prefixes } = instruction;
-    const here = BigInt(instruction.eip);
-    const next = here + BigInt(instruction.length);
-    const fault = (/** @type {number} */ vector)=>new Fault(vector, instruction.eip);
-
-    /** @param {import('./decode/decoder.js').Operand} operand */
-    const address = operand=>operandAddress64(state, operand);
-    /** @param {import('./decode/decoder.js').Operand} operand @returns {bigint} */
-    const read = operand=>{
-        switch (operand.kind)
-        {
-            case 'reg':
-            {
-                const word = state.r[/** @type {number} */ (operand.reg)];
-                return operand.high ? word >> 8n & 0xffn : word & maskOf(operand.size);
-            }
-            case 'imm':
-                return operand.upper !== undefined
-                    ? BigInt(operand.upper) << 32n | BigInt(/** @type {number} */ (operand.value) >>> 0)
-                    : BigInt.asUintN(operand.size * 8, BigInt(/** @type {number} */ (operand.value)));
-            case 'mem':
-                return state.memory.read(address(operand), operand.size);
-            default:
-                throw new Unsupported(`${op} ${operand.kind}`, instruction.eip);
-        }
-    };
-    /** @param {import('./decode/decoder.js').Operand} operand @param {bigint} value */
-    const write = (operand, value)=>{
-        switch (operand.kind)
-        {
-            case 'reg':
-                setRegister(state, /** @type {number} */ (operand.reg), operand.size, value, operand.high);
-                return;
-            case 'mem':
-                state.memory.write(address(operand), operand.size, value & maskOf(operand.size));
-                return;
-            default:
-                throw new Unsupported(`${op} ${operand.kind}`, instruction.eip);
-        }
-    };
-    /**
-     * Writes the flags the instruction defines, so an undefined one keeps its
-     * value (the convention translated code follows too); a full writer passes
-     * the mask it writes.
-     *
-     * @param {number} flags @param {number} [written]
-     */
-    const setFlags = (flags, written = instruction.flagsWritten & ~instruction.flagsUndefined)=>{
-        state.rflags = (state.rflags & ~written | flags & written) >>> 0;
-    };
-    /** A memory operand pinned to the address it has now, for a write after a register changes. */
-    const pinned = (/** @type {import('./decode/decoder.js').Operand} */ operand)=>(operand.kind === 'mem'
-        ? { ...operand, rip: /** @type {true} */ (true), segment: -1, upper: undefined,
-            addressSize: /** @type {64} */ (64), disp: Number(address(operand)) }
-        : operand);
-    /** Stores `value` below the stack pointer, then moves it: a store that faults moves nothing. */
-    const push = (/** @type {bigint} */ value, /** @type {number} */ width)=>{
-        const at = BigInt.asUintN(64, state.r[4] - BigInt(width));
-        state.memory.write(at, width, value & maskOf(width));
-        state.r[4] = at;
-    };
-    const cf = (state.rflags & CF) !== 0 ? 1 : 0;
-
+    const next = BigInt(instruction.eip) + BigInt(instruction.length);
     state.retired++;
     if (isSimdOp(instruction))
     {
@@ -302,6 +248,79 @@ export function evaluate64(instruction, state){
         state.rip = next;
         return;
     }
+    integer(instruction, state, next);
+}
+
+/** @param {State64} state @param {import('./decode/decoder.js').Instruction} instruction
+ * @param {import('./decode/decoder.js').Operand} operand @returns {bigint} */
+function read(state, instruction, operand){
+    switch (operand.kind)
+    {
+        case 'reg':
+        {
+            const word = state.r[/** @type {number} */ (operand.reg)];
+            return operand.high ? word >> 8n & 0xffn : word & maskOf(operand.size);
+        }
+        case 'imm':
+            return operand.upper !== undefined
+                ? BigInt(operand.upper) << 32n | BigInt(/** @type {number} */ (operand.value) >>> 0)
+                : BigInt.asUintN(operand.size * 8, BigInt(/** @type {number} */ (operand.value)));
+        case 'mem':
+            return state.memory.read(operandAddress64(state, operand), operand.size);
+        default:
+            throw new Unsupported(`${instruction.op} ${operand.kind}`, instruction.eip);
+    }
+}
+
+/** @param {State64} state @param {import('./decode/decoder.js').Instruction} instruction
+ * @param {import('./decode/decoder.js').Operand} operand @param {bigint} value */
+function write(state, instruction, operand, value){
+    switch (operand.kind)
+    {
+        case 'reg':
+            setRegister(state, /** @type {number} */ (operand.reg), operand.size,
+                value, operand.high);
+            return;
+        case 'mem':
+            state.memory.write(operandAddress64(state, operand), operand.size,
+                value & maskOf(operand.size));
+            return;
+        default:
+            throw new Unsupported(`${instruction.op} ${operand.kind}`, instruction.eip);
+    }
+}
+
+/** @param {State64} state @param {import('./decode/decoder.js').Instruction} instruction
+ * @param {number} flags @param {number} [written] */
+function setFlags(state, instruction, flags,
+    written = instruction.flagsWritten & ~instruction.flagsUndefined)
+{
+    state.rflags = (state.rflags & ~written | flags & written) >>> 0;
+}
+
+/** Keep the address from before a register changes.
+ * @param {State64} state @param {import('./decode/decoder.js').Operand} operand */
+function pinned(state, operand){
+    return operand.kind === 'mem'
+        ? { ...operand, rip: /** @type {true} */ (true), segment: -1, upper: undefined,
+            addressSize: /** @type {64} */ (64), disp: Number(operandAddress64(state, operand)) }
+        : operand;
+}
+
+/** A store that faults must leave rsp alone.
+ * @param {State64} state @param {bigint} value @param {number} width */
+function push(state, value, width){
+    const at = BigInt.asUintN(64, state.r[4] - BigInt(width));
+    state.memory.write(at, width, value & maskOf(width));
+    state.r[4] = at;
+}
+
+/** @param {import('./decode/decoder.js').Instruction} instruction
+ * @param {State64} state @param {bigint} next */
+function integer(instruction, state, next){
+    const { op, operands, size, prefixes } = instruction;
+    const cf = (state.rflags & CF) !== 0 ? 1 : 0;
+
     switch (op)
     {
         case 'nop': case 'pause': case 'lfence': case 'mfence': case 'sfence': case 'prefetch':
@@ -312,109 +331,112 @@ export function evaluate64(instruction, state){
             state.halted = true;
             break;
         case 'mov': case 'movzx': case 'movnti':
-            write(operands[0], read(operands[1]));
+            write(state, instruction, operands[0], read(state, instruction, operands[1]));
             break;
         case 'movsx': case 'movsxd':
         {
             const bits = operands[1].size * 8;
-            write(operands[0], BigInt.asUintN(64, BigInt.asIntN(bits, read(operands[1]))));
+            write(state, instruction, operands[0], BigInt.asUintN(64,
+                BigInt.asIntN(bits, read(state, instruction, operands[1]))));
             break;
         }
         case 'lea':
-            write(operands[0], address({ ...operands[1], segment: undefined }));
+            write(state, instruction, operands[0], operandAddress64(state, operands[1], false));
             break;
         case 'xchg':
         {
-            const a = read(operands[0]);
-            const b = read(operands[1]);
+            const a = read(state, instruction, operands[0]);
+            const b = read(state, instruction, operands[1]);
             // The memory side first: a store that faults exchanges nothing.
             const [first, second] = operands[1].kind === 'mem' ? [1, 0] : [0, 1];
-            write(operands[first], first === 0 ? b : a);
-            write(operands[second], second === 0 ? b : a);
+            write(state, instruction, operands[first], first === 0 ? b : a);
+            write(state, instruction, operands[second], second === 0 ? b : a);
             break;
         }
         case 'add': case 'adc': case 'sub': case 'sbb': case 'cmp':
         {
-            const a = read(operands[0]);
-            const b = read(operands[1]);
+            const a = read(state, instruction, operands[0]);
+            const b = read(state, instruction, operands[1]);
             const { result, flags } = op === 'add' ? addFlags64(a, b, 0, size)
                 : op === 'adc' ? addFlags64(a, b, cf, size)
                     : op === 'sbb' ? subFlags64(a, b, cf, size)
                         : subFlags64(a, b, 0, size);
             if (op !== 'cmp')
             {
-                write(operands[0], result);
+                write(state, instruction, operands[0], result);
             }
-            setFlags(flags);
+            setFlags(state, instruction, flags);
             break;
         }
         case 'xadd':
         {
-            const a = read(operands[0]);
-            const { result, flags } = addFlags64(a, read(operands[1]), 0, size);
+            const a = read(state, instruction, operands[0]);
+            const { result, flags } = addFlags64(a, read(state, instruction, operands[1]), 0, size);
             // The destination where it was before the source register changes.
-            const destination = pinned(operands[0]);
+            const destination = pinned(state, operands[0]);
             if (destination.kind === 'mem')
             {
-                write(destination, result);
-                write(operands[1], a);
+                write(state, instruction, destination, result);
+                write(state, instruction, operands[1], a);
             }
             else
             {
-                write(operands[1], a);
-                write(destination, result);
+                write(state, instruction, operands[1], a);
+                write(state, instruction, destination, result);
             }
-            setFlags(flags);
+            setFlags(state, instruction, flags);
             break;
         }
         case 'and': case 'or': case 'xor': case 'test':
         {
-            const a = read(operands[0]);
-            const b = read(operands[1]);
+            const a = read(state, instruction, operands[0]);
+            const b = read(state, instruction, operands[1]);
             const result = (op === 'and' || op === 'test' ? a & b : op === 'or' ? a | b : a ^ b)
                 & maskOf(size);
             if (op !== 'test')
             {
-                write(operands[0], result);
+                write(state, instruction, operands[0], result);
             }
-            setFlags(resultFlags(result, size), ARITH);
+            setFlags(state, instruction, resultFlags(result, size), ARITH);
             break;
         }
         case 'inc': case 'dec': case 'neg':
         {
-            const a = read(operands[0]);
+            const a = read(state, instruction, operands[0]);
             const { result, flags } = op === 'inc' ? addFlags64(a, 1n, 0, size)
                 : op === 'dec' ? subFlags64(a, 1n, 0, size) : subFlags64(0n, a, 0, size);
-            write(operands[0], result);
-            setFlags(flags);
+            write(state, instruction, operands[0], result);
+            setFlags(state, instruction, flags);
             break;
         }
         case 'not':
-            write(operands[0], ~read(operands[0]) & maskOf(size));
+            write(state, instruction, operands[0],
+                ~read(state, instruction, operands[0]) & maskOf(size));
             break;
         case 'shl': case 'sal': case 'shr': case 'sar':
         case 'rol': case 'ror': case 'rcl': case 'rcr':
         {
-            const value = read(operands[0]);
-            const out = shift64(op, value, Number(read(operands[1])), state.rflags, size);
+            const value = read(state, instruction, operands[0]);
+            const out = shift64(op, value, Number(read(state, instruction, operands[1])),
+                state.rflags, size);
             // A count of zero changes no flag, but the register is still
             // written: a dword one zero-extends.
-            write(operands[0], out === null ? value : out.result);
+            write(state, instruction, operands[0], out === null ? value : out.result);
             if (out !== null)
             {
-                setFlags(out.flags, out.written);
+                setFlags(state, instruction, out.flags, out.written);
             }
             break;
         }
         case 'shld': case 'shrd':
         {
-            const a = read(operands[0]);
-            const b = read(operands[1]);
+            const a = read(state, instruction, operands[0]);
+            const b = read(state, instruction, operands[1]);
             const bits = size * 8;
-            const count = Number(read(operands[2])) & (size === 8 ? 63 : 31);
+            const count = Number(read(state, instruction, operands[2])) & (size === 8 ? 63 : 31);
             if (count === 0)
             {
-                write(operands[0], a);
+                write(state, instruction, operands[0], a);
                 break;
             }
             const mask = maskOf(size);
@@ -432,8 +454,9 @@ export function evaluate64(instruction, state){
                 result = (a >> n | b << wide - n) & mask;
                 carry = a >> n - 1n & 1n;
             }
-            write(operands[0], result);
-            setFlags((carry !== 0n ? CF : 0) | (((a ^ result) & signOf(size)) !== 0n ? OF : 0)
+            write(state, instruction, operands[0], result);
+            setFlags(state, instruction, (carry !== 0n ? CF : 0)
+                | (((a ^ result) & signOf(size)) !== 0n ? OF : 0)
                 | resultFlags(result, size), ARITH);
             break;
         }
@@ -443,35 +466,37 @@ export function evaluate64(instruction, state){
             if (operands.length === 1)
             {
                 const product = BigInt.asIntN(bits, state.r[0] & maskOf(size))
-                    * BigInt.asIntN(bits, read(operands[0]));
+                    * BigInt.asIntN(bits, read(state, instruction, operands[0]));
                 writeWide(state, size, BigInt.asUintN(bits, product),
                     BigInt.asUintN(bits, product >> BigInt(bits)));
-                setFlags(BigInt.asIntN(bits, product) === product ? 0 : CF | OF);
+                setFlags(state, instruction,
+                    BigInt.asIntN(bits, product) === product ? 0 : CF | OF);
                 break;
             }
-            const a = read(operands[operands.length === 3 ? 1 : 0]);
-            const b = read(operands[operands.length === 3 ? 2 : 1]);
+            const a = read(state, instruction, operands[operands.length === 3 ? 1 : 0]);
+            const b = read(state, instruction, operands[operands.length === 3 ? 2 : 1]);
             const product = BigInt.asIntN(bits, a) * BigInt.asIntN(bits, b);
-            write(operands[0], BigInt.asUintN(bits, product));
-            setFlags(BigInt.asIntN(bits, product) === product ? 0 : CF | OF);
+            write(state, instruction, operands[0], BigInt.asUintN(bits, product));
+            setFlags(state, instruction,
+                BigInt.asIntN(bits, product) === product ? 0 : CF | OF);
             break;
         }
         case 'mul':
         {
             const bits = BigInt(size * 8);
-            const product = (state.r[0] & maskOf(size)) * read(operands[0]);
+            const product = (state.r[0] & maskOf(size)) * read(state, instruction, operands[0]);
             const high = product >> bits;
             writeWide(state, size, product & maskOf(size), high);
-            setFlags(high !== 0n ? CF | OF : 0);
+            setFlags(state, instruction, high !== 0n ? CF | OF : 0);
             break;
         }
         case 'div': case 'idiv':
         {
             const bits = size * 8;
-            const divisor = read(operands[0]);
+            const divisor = read(state, instruction, operands[0]);
             if (divisor === 0n)
             {
-                throw fault(0);
+                throw new Fault(0, instruction.eip);
             }
             const dividend = size === 1 ? state.r[0] & 0xffffn
                 : (state.r[2] & maskOf(size)) << BigInt(bits) | state.r[0] & maskOf(size);
@@ -483,7 +508,7 @@ export function evaluate64(instruction, state){
                 remainder = dividend % divisor;
                 if (quotient > maskOf(size))
                 {
-                    throw fault(0);
+                    throw new Fault(0, instruction.eip);
                 }
             }
             else
@@ -494,7 +519,7 @@ export function evaluate64(instruction, state){
                 remainder = signed % by;
                 if (BigInt.asIntN(bits, quotient) !== quotient)
                 {
-                    throw fault(0);
+                    throw new Fault(0, instruction.eip);
                 }
             }
             // Every flag undefined: left as they were.
@@ -508,7 +533,7 @@ export function evaluate64(instruction, state){
             // over the destination's low dword, no inversion before or after (the
             // SDM's CRC32); a 32-bit result, zero-extended as any dword write is.
             let crc = Number(state.r[/** @type {number} */ (operands[0].reg)] & 0xffffffffn);
-            const value = read(operands[1]);
+            const value = read(state, instruction, operands[1]);
             for (let i = 0; i < operands[1].size; i++)
             {
                 crc ^= Number(value >> BigInt(i * 8) & 0xffn);
@@ -522,23 +547,23 @@ export function evaluate64(instruction, state){
         }
         case 'popcnt':
         {
-            let value = read(operands[1]);
+            let value = read(state, instruction, operands[1]);
             let count = 0n;
             for (; value !== 0n; value >>= 1n)
             {
                 count += value & 1n;
             }
-            write(operands[0], count);
-            setFlags(count === 0n ? ZF : 0, ARITH);
+            write(state, instruction, operands[0], count);
+            setFlags(state, instruction, count === 0n ? ZF : 0, ARITH);
             break;
         }
         case 'bsf': case 'bsr':
         {
-            const value = read(operands[1]);
+            const value = read(state, instruction, operands[1]);
             if (value === 0n)
             {
                 // The destination is left whole, its upper half included.
-                setFlags(ZF);
+                setFlags(state, instruction, ZF);
                 break;
             }
             let index = op === 'bsf' ? 0 : size * 8 - 1;
@@ -546,49 +571,49 @@ export function evaluate64(instruction, state){
             {
                 index += op === 'bsf' ? 1 : -1;
             }
-            write(operands[0], BigInt(index));
-            setFlags(0);
+            write(state, instruction, operands[0], BigInt(index));
+            setFlags(state, instruction, 0);
             break;
         }
         case 'bt': case 'bts': case 'btr': case 'btc':
         {
             const bits = size * 8;
             let holder = operands[0];
-            let offset = read(operands[1]);
+            let offset = read(state, instruction, operands[1]);
             if (holder.kind === 'mem' && operands[1].kind === 'reg')
             {
                 // A register bit offset reaches past the operand: the word
                 // holding the bit is at the signed offset.
                 const signed = BigInt.asIntN(bits, offset);
                 const words = signed >= 0n ? signed / BigInt(bits) : -((-signed + BigInt(bits) - 1n) / BigInt(bits));
-                const at = address(holder) + words * BigInt(size);
-                holder = { ...pinned(holder), disp: Number(at) };
+                const at = operandAddress64(state, holder) + words * BigInt(size);
+                holder = { ...pinned(state, holder), disp: Number(at) };
                 offset = signed - words * BigInt(bits);
             }
             else
             {
                 offset &= BigInt(bits - 1);
             }
-            const value = read(holder);
+            const value = read(state, instruction, holder);
             const bit = 1n << offset;
             if (op !== 'bt')
             {
-                write(holder, op === 'bts' ? value | bit
+                write(state, instruction, holder, op === 'bts' ? value | bit
                     : op === 'btr' ? value & ~bit : value ^ bit);
             }
-            setFlags((value & bit) !== 0n ? CF : 0);
+            setFlags(state, instruction, (value & bit) !== 0n ? CF : 0);
             break;
         }
         case 'bswap':
         {
-            let value = read(operands[0]);
+            let value = read(state, instruction, operands[0]);
             let swapped = 0n;
             for (let i = 0; i < size; i++)
             {
                 swapped = swapped << 8n | value & 0xffn;
                 value >>= 8n;
             }
-            write(operands[0], swapped);
+            write(state, instruction, operands[0], swapped);
             break;
         }
         case 'cwde':
@@ -605,11 +630,11 @@ export function evaluate64(instruction, state){
         case 'cmpxchg':
         {
             const accumulator = state.r[0] & maskOf(size);
-            const destination = read(operands[0]);
+            const destination = read(state, instruction, operands[0]);
             const { flags } = subFlags64(accumulator, destination, 0, size);
             if (accumulator === destination)
             {
-                write(operands[0], read(operands[1]));
+                write(state, instruction, operands[0], read(state, instruction, operands[1]));
             }
             else
             {
@@ -618,20 +643,20 @@ export function evaluate64(instruction, state){
                 // whole, a dword's upper half included, as the processor does.
                 if (operands[0].kind === 'mem')
                 {
-                    write(operands[0], destination);
+                    write(state, instruction, operands[0], destination);
                 }
                 setRegister(state, 0, size, destination);
             }
-            setFlags(flags);
+            setFlags(state, instruction, flags);
             break;
         }
         case 'cmpxchg8b': case 'cmpxchg16b':
         {
             const half = op === 'cmpxchg8b' ? 4 : 8;
-            const at = address(operands[0]);
+            const at = operandAddress64(state, operands[0]);
             if (half === 8 && (at & 15n) !== 0n)
             {
-                throw fault(13);
+                throw new Fault(13, instruction.eip);
             }
             const low = state.memory.read(at, half);
             const high = state.memory.read(at + BigInt(half), half);
@@ -654,7 +679,7 @@ export function evaluate64(instruction, state){
         case 'push':
         {
             const width = operands[0].kind === 'imm' ? size : operands[0].size;
-            push(read(operands[0]), width);
+            push(state, read(state, instruction, operands[0]), width);
             break;
         }
         case 'pop':
@@ -667,18 +692,18 @@ export function evaluate64(instruction, state){
                 // `pop [rsp+x]` addresses with the stack pointer moved.
                 const before = state.r[4];
                 state.r[4] = moved;
-                const at = address(operands[0]);
+                const at = operandAddress64(state, operands[0]);
                 state.r[4] = before;
                 state.memory.write(at, width, value);
                 state.r[4] = moved;
                 break;
             }
             state.r[4] = moved;
-            write(operands[0], value);
+            write(state, instruction, operands[0], value);
             break;
         }
         case 'pushf':
-            push(BigInt(state.rflags), size);
+            push(state, BigInt(state.rflags), size);
             break;
         case 'popf':
         {
@@ -700,20 +725,22 @@ export function evaluate64(instruction, state){
         case 'cld': state.rflags &= ~DF; break;
         case 'std': state.rflags |= DF; break;
         case 'jmp':
-            state.rip = operands[0].kind === 'rel' ? target(operands[0]) : read(operands[0]);
+            state.rip = operands[0].kind === 'rel' ? target(operands[0])
+                : read(state, instruction, operands[0]);
             return;
         case 'call':
         {
             // The target is read before the return address goes on the stack.
-            const to = operands[0].kind === 'rel' ? target(operands[0]) : read(operands[0]);
-            push(next, 8);
+            const to = operands[0].kind === 'rel' ? target(operands[0])
+                : read(state, instruction, operands[0]);
+            push(state, next, 8);
             state.rip = to;
             return;
         }
         case 'ret':
         {
             const to = state.memory.read(state.r[4], 8);
-            const release = operands.length === 1 ? read(operands[0]) : 0n;
+            const release = operands.length === 1 ? read(state, instruction, operands[0]) : 0n;
             state.r[4] = BigInt.asUintN(64, state.r[4] + 8n + release);
             state.rip = to;
             return;
@@ -728,15 +755,15 @@ export function evaluate64(instruction, state){
         }
         case 'enter':
         {
-            if ((Number(read(operands[1])) & 31) !== 0)
+            if ((Number(read(state, instruction, operands[1])) & 31) !== 0)
             {
                 throw new Unsupported('enter with a nesting level', instruction.eip);
             }
             // Its size is its operand size, not its first immediate's word.
             const width = prefixes.operand ? 2 : 8;
-            push(state.r[5] & maskOf(width), width);
+            push(state, state.r[5] & maskOf(width), width);
             setRegister(state, 5, width, state.r[4]);
-            state.r[4] = BigInt.asUintN(64, state.r[4] - read(operands[0]));
+            state.r[4] = BigInt.asUintN(64, state.r[4] - read(state, instruction, operands[0]));
             break;
         }
         case 'loop': case 'loope': case 'loopne': case 'jecxz':
@@ -755,7 +782,7 @@ export function evaluate64(instruction, state){
             return;
         }
         case 'movs': case 'stos': case 'lods': case 'cmps': case 'scas':
-            strings(instruction, state, read, write, setFlags);
+            strings(instruction, state);
             break;
         case 'xlat':
         {
@@ -769,15 +796,15 @@ export function evaluate64(instruction, state){
         case 'int3':
             throw new Fault(3, Number(next));
         case 'int':
-            throw new Fault(Number(read(operands[0])), Number(next));
+            throw new Fault(Number(read(state, instruction, operands[0])), Number(next));
         case 'ud2': case 'ud1':
-            throw fault(6);
+            throw new Fault(6, instruction.eip);
         case 'out':
         {
             // The trap port, as the 32-bit model sees it: the value is recorded
             // and whoever runs the model answers it. Any other port is a device's.
-            const port = Number(read(operands[0]) & 0xffffn);
-            const value = Number(read(operands[1]) & 0xffffffffn);
+            const port = Number(read(state, instruction, operands[0]) & 0xffffn);
+            const value = Number(read(state, instruction, operands[1]) & 0xffffffffn);
             if (state.ports === undefined || port === state.ports.trapPort)
             {
                 state.trapped.push(value);
@@ -788,8 +815,8 @@ export function evaluate64(instruction, state){
         }
         case 'in':
         {
-            const port = Number(read(operands[1]) & 0xffffn);
-            write(operands[0], BigInt(state.ports
+            const port = Number(read(state, instruction, operands[1]) & 0xffffn);
+            write(state, instruction, operands[0], BigInt(state.ports
                 ? state.ports.read(port, operands[0].size) >>> 0 : 0xffffffff));
             break;
         }
@@ -813,16 +840,18 @@ export function evaluate64(instruction, state){
         default:
             if (instruction.cc !== undefined && op.startsWith('set'))
             {
-                write(operands[0], condition(instruction.cc, state.rflags) ? 1n : 0n);
+                write(state, instruction, operands[0],
+                    condition(instruction.cc, state.rflags) ? 1n : 0n);
                 break;
             }
             if (instruction.cc !== undefined && op.startsWith('cmov'))
             {
                 // The source is read and the dword destination zero-extended
                 // whether or not the move is made.
-                const value = read(operands[1]);
+                const value = read(state, instruction, operands[1]);
                 const moved = condition(instruction.cc, state.rflags);
-                write(operands[0], moved ? value : read(operands[0]));
+                write(state, instruction, operands[0],
+                    moved ? value : read(state, instruction, operands[0]));
                 break;
             }
             if (instruction.cc !== undefined && op.startsWith('j'))
@@ -963,11 +992,8 @@ function shift64(op, value, count, rflags, size){
  *
  * @param {import('./decode/decoder.js').Instruction} instruction
  * @param {State64} state
- * @param {(o: import('./decode/decoder.js').Operand) => bigint} read
- * @param {(o: import('./decode/decoder.js').Operand, v: bigint) => void} write
- * @param {(flags: number, written?: number) => void} setFlags
  */
-function strings(instruction, state, read, write, setFlags){
+function strings(instruction, state){
     const { op, operands, size, prefixes } = instruction;
     const memory = operands.find(operand=>operand.kind === 'mem');
     const width = memory?.addressSize === 32 ? 4 : 8;
@@ -986,22 +1012,23 @@ function strings(instruction, state, read, write, setFlags){
         switch (op)
         {
             case 'movs':
-                write(operands[0], read(operands[1]));
+                write(state, instruction, operands[0], read(state, instruction, operands[1]));
                 advance(6, step);
                 advance(7, step);
                 break;
             case 'stos':
-                write(operands[0], read(operands[1]));
+                write(state, instruction, operands[0], read(state, instruction, operands[1]));
                 advance(7, step);
                 break;
             case 'lods':
-                write(operands[0], read(operands[1]));
+                write(state, instruction, operands[0], read(state, instruction, operands[1]));
                 advance(6, step);
                 break;
             default: // cmps, scas
             {
-                const { flags } = subFlags64(read(operands[0]), read(operands[1]), 0, size);
-                setFlags(flags);
+                const { flags } = subFlags64(read(state, instruction, operands[0]),
+                    read(state, instruction, operands[1]), 0, size);
+                setFlags(state, instruction, flags);
                 if (op === 'cmps')
                 {
                     advance(6, step);
@@ -1089,7 +1116,7 @@ function simd(instruction, state){
         }
         else
         {
-            const view = new DataView(new ArrayBuffer(4));
+            const view = floatBits;
             view.setFloat32(0, roundToBits(value, 24, state.mxcsr), true);
             state.xmm[reg * 4] = view.getUint32(0, true);
         }
@@ -1098,7 +1125,7 @@ function simd(instruction, state){
     if (/^cvtt?s[sd]2si$/.test(op) && dst.size === 8)
     {
         const double = op.endsWith('sd2si');
-        const view = new DataView(new ArrayBuffer(8));
+        const view = floatBits;
         if (src.kind === 'xmm')
         {
             view.setUint32(0, state.xmm[/** @type {number} */ (src.reg) * 4], true);
@@ -1114,32 +1141,7 @@ function simd(instruction, state){
         state.r[/** @type {number} */ (dst.reg)] = BigInt.asUintN(64, floatToQuadword(value, mode));
         return;
     }
-    // The 32-bit model over a view: the same vector registers, MXCSR, flags
-    // and memory, the general registers' low halves.
-    const narrow = narrowMemory(state);
-    const view = /** @type {import('./ir.js').EvalState} */ (/** @type {unknown} */ ({
-        reg: Uint32Array.from(state.r, value=>Number(value & 0xffffffffn)),
-        xmm: state.xmm,
-        mxcsr: state.mxcsr,
-        eflags: state.rflags,
-        memory: narrow.memory,
-    }));
-    if (!evaluateSimd(instruction, view, narrow.address))
-    {
-        throw new Unsupported(op, instruction.eip);
-    }
-    state.mxcsr = view.mxcsr;
-    state.rflags = view.eflags;
-    if (dst?.kind === 'reg')
-    {
-        const reg = /** @type {number} */ (dst.reg);
-        setRegister(state, reg, Math.max(dst.size, 4), BigInt(view.reg[reg]));
-    }
-    if (op === 'pcmpistri' || op === 'pcmpestri')
-    {
-        // The index goes to ecx, an operand of no field: written as a dword, zero-extended.
-        setRegister(state, 1, 4, BigInt(view.reg[1]));
-    }
+    runVector(instruction, state);
 }
 
 /**
@@ -1220,37 +1222,90 @@ function mmx(instruction, state){
         state.storeX87?.(unit);
         return;
     }
-    const narrow = narrowMemory(state);
-    const view = /** @type {import('./ir.js').EvalState} */ (/** @type {unknown} */ ({
-        ...unit,
-        reg: Uint32Array.from(state.r, value=>Number(value & 0xffffffffn)),
-        xmm: state.xmm,
-        mxcsr: state.mxcsr,
-        eflags: state.rflags,
-        memory: narrow.memory,
-    }));
-    if (!evaluateSimd(instruction, view, narrow.address))
-    {
-        throw new Unsupported(op, instruction.eip);
-    }
-    if (op !== 'emms')
-    {
-        mmxState(view);
-    }
-    unit.top = view.top;
-    unit.empty = view.empty;
-    unit.x87Exact = view.x87Exact;
+    runVector(instruction, state, unit);
     state.storeX87?.(unit);
+}
+
+/** @param {State64} state */
+function vectorView(state){
+    const narrow = narrowMemory(state);
+    const reg = new Uint32Array(state.r.buffer, state.r.byteOffset, state.r.length * 2);
+    const view = /** @type {import('./ir.js').EvalState} */ (/** @type {unknown} */ ({
+        reg, regStride: 2, xmm: state.xmm, memory: narrow.memory,
+    }));
+    return { view, address: narrow.address, registers: state.r, busy: false };
+}
+
+/** @type {WeakMap<State64, ReturnType<typeof vectorView>>} */
+const views = new WeakMap();
+
+/** The dword model reads the low words in place. A dword result clears its high word.
+ * @param {import('./decode/decoder.js').Instruction} instruction
+ * @param {State64} state @param {X87State} [unit] */
+function runVector(instruction, state, unit){
+    let frame = views.get(state);
+    if (!frame || frame.registers !== state.r)
+    {
+        frame = vectorView(state);
+        views.set(state, frame);
+    }
+    else if (frame.busy)
+    {
+        // A nested memory access needs its own 4 GiB base.
+        frame = vectorView(state);
+    }
+    const { view, address } = frame;
+    view.xmm = state.xmm;
+    view.mxcsr = state.mxcsr;
+    view.eflags = state.rflags;
+    if (unit)
+    {
+        view.f80words = unit.f80words;
+        view.x87Exact = unit.x87Exact;
+    }
+    frame.busy = true;
+    try
+    {
+        if (!evaluateSimd(instruction, view, address))
+        {
+            throw new Unsupported(instruction.op, instruction.eip);
+        }
+    }
+    finally
+    {
+        frame.busy = false;
+    }
+    if (unit)
+    {
+        if (instruction.op !== 'emms')
+        {
+            mmxState(view);
+        }
+        unit.top = view.top;
+        unit.empty = view.empty;
+        unit.x87Exact = view.x87Exact;
+    }
+    else
+    {
+        state.mxcsr = view.mxcsr;
+        state.rflags = view.eflags;
+    }
+    const dst = instruction.operands[0];
     if (dst?.kind === 'reg')
     {
-        const reg = /** @type {number} */ (dst.reg);
-        setRegister(state, reg, 4, BigInt(view.reg[reg]));
+        view.reg[/** @type {number} */ (dst.reg) * 2 + 1] = 0;
+    }
+    if (instruction.op === 'pcmpistri' || instruction.op === 'pcmpestri')
+    {
+        view.reg[3] = 0; // The index goes to ecx.
     }
 }
 
+const floatBits = new DataView(new ArrayBuffer(8));
+
 /** A double's bits. @param {number} value */
 function doubleBits(value){
-    const view = new DataView(new ArrayBuffer(8));
+    const view = floatBits;
     view.setFloat64(0, value, true);
     return view.getBigUint64(0, true);
 }

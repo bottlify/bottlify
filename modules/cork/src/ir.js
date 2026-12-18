@@ -173,9 +173,10 @@ function resultFlags(result, size){
  * AF from bit 4 of the nibble carry.
  *
  * @param {number} a @param {number} b @param {number} carry @param {number} size
+ * @param {{ result: number, flags: number }} [out]
  * @returns {{ result: number, flags: number }}
  */
-export function addFlags(a, b, carry, size){
+export function addFlags(a, b, carry, size, out = { result: 0, flags: 0 }){
     const mask = MASK[size];
     const sum = ((a & mask) >>> 0) + ((b & mask) >>> 0) + carry;
     const result = (sum & mask) >>> 0;
@@ -183,16 +184,19 @@ export function addFlags(a, b, carry, size){
         | ((((a ^ result) & (b ^ result)) & SIGN[size]) !== 0 ? OF : 0)
         | (((a ^ b ^ result) & 0x10) !== 0 ? AF : 0)
         | resultFlags(result, size);
-    return { result: result >>> 0, flags };
+    out.result = result;
+    out.flags = flags;
+    return out;
 }
 
 /**
  * The flags of a subtraction `a - b - borrow`.
  *
  * @param {number} a @param {number} b @param {number} borrow @param {number} size
+ * @param {{ result: number, flags: number }} [out]
  * @returns {{ result: number, flags: number }}
  */
-export function subFlags(a, b, borrow, size){
+export function subFlags(a, b, borrow, size, out = { result: 0, flags: 0 }){
     const mask = MASK[size];
     const difference = ((a & mask) >>> 0) - ((b & mask) >>> 0) - borrow;
     const result = (difference & mask) >>> 0;
@@ -200,7 +204,9 @@ export function subFlags(a, b, borrow, size){
         | ((((a ^ b) & (a ^ result)) & SIGN[size]) !== 0 ? OF : 0)
         | (((a ^ b ^ result) & 0x10) !== 0 ? AF : 0)
         | resultFlags(result, size);
-    return { result: result >>> 0, flags };
+    out.result = result;
+    out.flags = flags;
+    return out;
 }
 
 /**
@@ -240,11 +246,12 @@ export function condition(cc, flags){
 }
 
 /**
- * The linear address of a memory operand.
+ * The address before the segment base for lea, after it for memory.
  *
  * @param {EvalState} state @param {import('./decode/decoder.js').Operand} operand
+ * @param {boolean} [linear]
  */
-export function operandAddress(state, operand){
+export function operandAddress(state, operand, linear = true){
     let value = operand.disp ?? 0;
     if ((operand.base ?? -1) >= 0)
     {
@@ -258,12 +265,118 @@ export function operandAddress(state, operand){
     {
         value &= 0xffff;
     }
-    if (operand.segment === 4)
+    if (linear && operand.segment === 4)
     {
         value += state.fsBase;
     }
     return value >>> 0;
 }
+
+/** @param {EvalState} state @param {string} op
+ * @param {import('./decode/decoder.js').Operand} operand @returns {number} */
+function read(state, op, operand){
+    switch (operand.kind)
+    {
+        case 'reg':
+            if (operand.size === 1)
+            {
+                const word = state.reg[/** @type {number} */ (operand.reg)];
+                return operand.high ? word >>> 8 & 0xff : word & 0xff;
+            }
+            return state.reg[/** @type {number} */ (operand.reg)] & MASK[operand.size];
+        case 'imm':
+            return /** @type {number} */ (operand.value) >>> 0;
+        case 'mem':
+            return state.memory.read(operandAddress(state, operand), operand.size);
+        case 'seg':
+            // Flat segments: the selector values the ROM loaded, so a
+            // program that reads and compares them sees consistent ones.
+            return [0x10, 0x08, 0x10, 0x10, 0x18, 0x10][/** @type {number} */ (operand.reg)];
+        default:
+            throw new Unsupported(`${op} ${operand.kind}`);
+    }
+}
+
+/** @param {EvalState} state @param {string} op
+ * @param {import('./decode/decoder.js').Operand} operand @param {number} value */
+function write(state, op, operand, value){
+    switch (operand.kind)
+    {
+        case 'reg':
+        {
+            const index = /** @type {number} */ (operand.reg);
+            if (operand.size === 1)
+            {
+                const word = state.reg[index];
+                state.reg[index] = operand.high
+                    ? (word & 0xffff00ff | (value & 0xff) << 8) >>> 0
+                    : (word & 0xffffff00 | value & 0xff) >>> 0;
+            }
+            else if (operand.size === 2)
+            {
+                state.reg[index] = (state.reg[index] & 0xffff0000 | value & 0xffff) >>> 0;
+            }
+            else
+            {
+                state.reg[index] = value >>> 0;
+            }
+            return;
+        }
+        case 'mem':
+            state.memory.write(operandAddress(state, operand), operand.size,
+                value & MASK[operand.size]);
+            return;
+        case 'seg':
+            return;
+        default:
+            throw new Unsupported(`${op} ${operand.kind}`);
+    }
+}
+
+/** Only flags defined by the instruction change unless the caller gives a mask.
+ * @param {EvalState} state @param {import('./decode/decoder.js').Instruction} instruction
+ * @param {number} flags @param {number} [written] */
+function setFlags(state, instruction, flags,
+    written = instruction.flagsWritten & ~instruction.flagsUndefined)
+{
+    state.eflags = (state.eflags & ~written | flags & written) >>> 0;
+}
+
+/** A store that faults must leave esp alone.
+ * @param {EvalState} state @param {number} value @param {number} width */
+function push(state, value, width){
+    const at = (state.reg[4] - width) >>> 0;
+    state.memory.write(at, width, value & MASK[width]);
+    state.reg[4] = at;
+}
+
+/** @param {EvalState} state @param {number} width */
+function pop(state, width){
+    const value = state.memory.read(state.reg[4], width);
+    state.reg[4] = (state.reg[4] + width) >>> 0;
+    return value;
+}
+
+/** @type {WeakMap<EvalState, (operand: import('./decode/decoder.js').Operand) => number>} */
+const addresses = new WeakMap();
+
+/** The floating point models share an address reader for each machine.
+ * @param {EvalState} state */
+function addressOf(state){
+    let address = addresses.get(state);
+    if (!address)
+    {
+        address = operandAddress.bind(null, state);
+        addresses.set(state, address);
+    }
+    return address;
+}
+
+/** @param {import('./decode/decoder.js').Operand} operand */
+const isMm = operand=>operand.kind === 'mm';
+
+// Both numbers are taken before any call back into memory.
+const arithmetic = { result: 0, flags: 0, written: 0 };
 
 /**
  * Runs one decoded instruction on the state.
@@ -278,90 +391,11 @@ export function evaluate(instruction, state){
     state.eip = next;
     state.retired++;
 
-    /** @param {import('./decode/decoder.js').Operand} operand */
-    const address = operand=>operandAddress(state, operand);
-    /** @param {import('./decode/decoder.js').Operand} operand @returns {number} */
-    const read = operand=>{
-        switch (operand.kind)
-        {
-            case 'reg':
-                if (operand.size === 1)
-                {
-                    const word = state.reg[/** @type {number} */ (operand.reg)];
-                    return operand.high ? word >>> 8 & 0xff : word & 0xff;
-                }
-                return state.reg[/** @type {number} */ (operand.reg)] & MASK[operand.size];
-            case 'imm':
-                return /** @type {number} */ (operand.value) >>> 0;
-            case 'mem':
-                return state.memory.read(address(operand), operand.size);
-            case 'seg':
-                // Flat segments: the selector values the ROM loaded, so a
-                // program that reads and compares them sees consistent ones.
-                return [0x10, 0x08, 0x10, 0x10, 0x18, 0x10][/** @type {number} */ (operand.reg)];
-            default:
-                throw new Unsupported(`${op} ${operand.kind}`);
-        }
-    };
-    /** @param {import('./decode/decoder.js').Operand} operand @param {number} value */
-    const write = (operand, value)=>{
-        switch (operand.kind)
-        {
-            case 'reg':
-            {
-                const index = /** @type {number} */ (operand.reg);
-                if (operand.size === 1)
-                {
-                    const word = state.reg[index];
-                    state.reg[index] = operand.high
-                        ? (word & 0xffff00ff | (value & 0xff) << 8) >>> 0
-                        : (word & 0xffffff00 | value & 0xff) >>> 0;
-                }
-                else if (operand.size === 2)
-                {
-                    state.reg[index] = (state.reg[index] & 0xffff0000 | value & 0xffff) >>> 0;
-                }
-                else
-                {
-                    state.reg[index] = value >>> 0;
-                }
-                return;
-            }
-            case 'mem':
-                state.memory.write(address(operand), operand.size, value & MASK[operand.size]);
-                return;
-            case 'seg':
-                return;
-            default:
-                throw new Unsupported(`${op} ${operand.kind}`);
-        }
-    };
-    /**
-     * Writes flags: by default only the ones the instruction defines, so an
-     * undefined flag keeps its value -- the convention translated code follows
-     * too. A full writer passes the mask it clears explicitly.
-     *
-     * @param {number} flags @param {number} [written]
-     */
-    const setFlags = (flags, written = instruction.flagsWritten & ~instruction.flagsUndefined)=>{
-        state.eflags = (state.eflags & ~written | flags & written) >>> 0;
-    };
-    /** Stores `value` below esp, then moves it: a store that faults moves nothing. */
-    const push = (/** @type {number} */ value, width = size)=>{
-        const at = (state.reg[4] - width) >>> 0;
-        state.memory.write(at, width, value & MASK[width]);
-        state.reg[4] = at;
-    };
-    const pop = (width = size)=>{
-        const value = state.memory.read(state.reg[4], width);
-        state.reg[4] = (state.reg[4] + width) >>> 0;
-        return value;
-    };
     const cf = (state.eflags & CF) !== 0 ? 1 : 0;
 
     if (isX87Op(instruction))
     {
-        if (!evaluateX87(instruction, state, address))
+        if (!evaluateX87(instruction, state, addressOf(state)))
         {
             throw new Unsupported(op);
         }
@@ -369,13 +403,13 @@ export function evaluate(instruction, state){
     }
     if (isSimdOp(instruction))
     {
-        if (!evaluateSimd(instruction, state, address))
+        if (!evaluateSimd(instruction, state, addressOf(state)))
         {
             throw new Unsupported(op);
         }
         // An MMX instruction leaves the stack in the MMX state: top zero,
         // every register held.
-        if (instruction.operands.some(operand=>operand.kind === 'mm'))
+        if (operands.some(isMm))
         {
             mmxState(state);
         }
@@ -402,122 +436,117 @@ export function evaluate(instruction, state){
                 && !instruction.prefixes.operand)
             {
                 // A segment register read into a dword register clears the upper half.
-                write({ ...operands[0], size: 4 }, read(operands[1]));
+                write(state, op, { ...operands[0], size: 4 }, read(state, op, operands[1]));
                 return;
             }
-            write(operands[0], read(operands[1]));
+            write(state, op, operands[0], read(state, op, operands[1]));
             return;
         case 'movnti':
             // A non-temporal store is a store, with no flags to leave.
-            write(operands[0], read(operands[1]));
+            write(state, op, operands[0], read(state, op, operands[1]));
             return;
         case 'movzx':
-            write(operands[0], read(operands[1]));
+            write(state, op, operands[0], read(state, op, operands[1]));
             return;
         case 'movsx':
         {
-            const value = read(operands[1]);
+            const value = read(state, op, operands[1]);
             const bits = operands[1].size * 8;
-            write(operands[0], (value << (32 - bits) >> (32 - bits)) >>> 0);
+            write(state, op, operands[0], (value << (32 - bits) >> (32 - bits)) >>> 0);
             return;
         }
         case 'lea':
             // The effective address alone: a segment override has no part in it.
-            write(operands[0], address({ ...operands[1], segment: undefined }) & mask);
+            write(state, op, operands[0], operandAddress(state, operands[1], false) & mask);
             return;
         case 'xchg':
         {
-            const a = read(operands[0]);
-            const b = read(operands[1]);
-            write(operands[0], b);
-            write(operands[1], a);
+            const a = read(state, op, operands[0]);
+            const b = read(state, op, operands[1]);
+            write(state, op, operands[0], b);
+            write(state, op, operands[1], a);
             return;
         }
         case 'add': case 'adc': case 'sub': case 'sbb': case 'cmp': case 'xadd':
         {
-            const a = read(operands[0]);
-            const b = read(operands[1]);
-            const { result, flags } = op === 'add' || op === 'xadd' ? addFlags(a, b, 0, size)
-                : op === 'adc' ? addFlags(a, b, cf, size)
-                    : op === 'sbb' ? subFlags(a, b, cf, size)
-                        : subFlags(a, b, 0, size);
+            const a = read(state, op, operands[0]);
+            const b = read(state, op, operands[1]);
+            const { result, flags } = op === 'add' || op === 'xadd'
+                ? addFlags(a, b, 0, size, arithmetic)
+                : op === 'adc' ? addFlags(a, b, cf, size, arithmetic)
+                    : op === 'sbb' ? subFlags(a, b, cf, size, arithmetic)
+                        : subFlags(a, b, 0, size, arithmetic);
             if (op === 'xadd')
             {
-                // The destination's address is the one it had before the source
-                // register was written: `xadd [ebx], bh` changes ebx itself.
-                const destination = operands[0].kind === 'mem'
-                    ? { ...operands[0], base: -1, index: -1, disp: address(operands[0]) | 0,
-                        segment: 3, addressSize: /** @type {32} */ (32) }
-                    : operands[0];
-                // The memory side first: a store that faults adds nothing.
-                if (destination.kind === 'mem')
+                // Store before changing the source register. It can be part of the address.
+                if (operands[0].kind === 'mem')
                 {
-                    write(destination, result);
-                    write(operands[1], a);
+                    write(state, op, operands[0], result);
+                    write(state, op, operands[1], a);
                 }
                 else
                 {
-                    write(operands[1], a);
-                    write(destination, result);
+                    write(state, op, operands[1], a);
+                    write(state, op, operands[0], result);
                 }
-                setFlags(flags);
+                setFlags(state, instruction, flags);
                 return;
             }
             if (op !== 'cmp')
             {
-                write(operands[0], result);
+                write(state, op, operands[0], result);
             }
-            setFlags(flags);
+            setFlags(state, instruction, flags);
             return;
         }
         case 'and': case 'or': case 'xor': case 'test':
         {
-            const a = read(operands[0]);
-            const b = read(operands[1]);
+            const a = read(state, op, operands[0]);
+            const b = read(state, op, operands[1]);
             const mixed = op === 'and' || op === 'test' ? a & b : op === 'or' ? a | b : a ^ b;
             const result = (mixed & mask) >>> 0;
             if (op !== 'test')
             {
-                write(operands[0], result);
+                write(state, op, operands[0], result);
             }
-            setFlags(logicFlags(result, size), ARITH);
+            setFlags(state, instruction, logicFlags(result, size), ARITH);
             return;
         }
         case 'inc': case 'dec':
         {
-            const a = read(operands[0]);
+            const a = read(state, op, operands[0]);
             const { result, flags } = op === 'inc'
-                ? addFlags(a, 1, 0, size)
-                : subFlags(a, 1, 0, size);
-            write(operands[0], result);
-            setFlags(flags);
+                ? addFlags(a, 1, 0, size, arithmetic)
+                : subFlags(a, 1, 0, size, arithmetic);
+            write(state, op, operands[0], result);
+            setFlags(state, instruction, flags);
             return;
         }
         case 'neg':
         {
-            const a = read(operands[0]);
-            const { result, flags } = subFlags(0, a, 0, size);
-            write(operands[0], result);
-            setFlags(flags);
+            const a = read(state, op, operands[0]);
+            const { result, flags } = subFlags(0, a, 0, size, arithmetic);
+            write(state, op, operands[0], result);
+            setFlags(state, instruction, flags);
             return;
         }
         case 'not':
-            write(operands[0], (~read(operands[0]) & mask) >>> 0);
+            write(state, op, operands[0], (~read(state, op, operands[0]) & mask) >>> 0);
             return;
         case 'shl': case 'sal': case 'shr': case 'sar':
         case 'rol': case 'ror': case 'rcl': case 'rcr':
-            shiftOrRotate(op, operands, size, state, read, write, setFlags);
+            shiftOrRotate(instruction, state);
             return;
         case 'shld': case 'shrd':
         {
-            const count = read(operands[2]) & 31;
+            const count = read(state, op, operands[2]) & 31;
             if (count === 0)
             {
                 return;
             }
             const bits = size * 8;
-            const a = read(operands[0]);
-            const b = read(operands[1]);
+            const a = read(state, op, operands[0]);
+            const b = read(state, op, operands[1]);
             let result;
             let carry;
             if (op === 'shld')
@@ -535,12 +564,13 @@ export function evaluate(instruction, state){
                 carry = count <= bits ? (a >>> (count - 1)) & 1 : (b >>> (count - bits - 1)) & 1;
             }
             const overflow = ((a ^ result) & SIGN[size]) !== 0 ? OF : 0;
-            write(operands[0], result);
-            setFlags((carry ? CF : 0) | overflow | resultFlags(result, size), ARITH);
+            write(state, op, operands[0], result);
+            setFlags(state, instruction, (carry ? CF : 0) | overflow
+                | resultFlags(result, size), ARITH);
             return;
         }
         case 'imul':
-            imul(operands, size, state, read, write, setFlags);
+            imul(instruction, state);
             return;
         case 'rdrand':
         {
@@ -550,35 +580,35 @@ export function evaluate(instruction, state){
             }
             // The host's own randomness, CF set to say a value came.
             crypto.getRandomValues(RANDOM);
-            write(operands[0], RANDOM[0] & mask);
-            setFlags(CF, ARITH);
+            write(state, op, operands[0], RANDOM[0] & mask);
+            setFlags(state, instruction, CF, ARITH);
             return;
         }
         case 'popcnt':
         {
-            let value = read(operands[1]);
+            let value = read(state, op, operands[1]);
             let count = 0;
             for (; value !== 0; value >>>= 1)
             {
                 count += value & 1;
             }
-            write(operands[0], count);
-            setFlags(count === 0 ? ZF : 0, ARITH);
+            write(state, op, operands[0], count);
+            setFlags(state, instruction, count === 0 ? ZF : 0, ARITH);
             return;
         }
         case 'mul':
         {
             const a = (state.reg[0] & mask) >>> 0;
-            const b = read(operands[0]) >>> 0;
+            const b = read(state, op, operands[0]) >>> 0;
             const product = BigInt(a) * BigInt(b);
             const low = Number(product & BigInt(mask));
             const high = Number(product >> BigInt(size * 8));
             writeWide(size, state, low, high);
-            setFlags(high !== 0 ? CF | OF : 0);
+            setFlags(state, instruction, high !== 0 ? CF | OF : 0);
             return;
         }
         case 'div': case 'idiv':
-            divide(op, operands, size, state, read, instruction);
+            divide(instruction, state);
             return;
         case 'cwde':
             if (size === 2)
@@ -606,25 +636,25 @@ export function evaluate(instruction, state){
         {
             const width = operands[0].kind === 'seg' ? size : operands[0].size;
             // `push esp` pushes the value before the decrement.
-            const value = read(operands[0]);
-            push(value, width === 1 ? size : width);
+            const value = read(state, op, operands[0]);
+            push(state, value, width === 1 ? size : width);
             return;
         }
         case 'pop':
         {
             const width = operands[0].kind === 'seg' ? size : operands[0].size;
-            const value = pop(width);
+            const value = pop(state, width);
             if (operands[0].kind === 'mem')
             {
                 // `pop [esp+x]` addresses with esp moved, and a store that
                 // faults leaves the pop undone.
-                const at = address(operands[0]);
+                const at = operandAddress(state, operands[0]);
                 state.reg[4] = (state.reg[4] - width) >>> 0;
                 state.memory.write(at, width, value & MASK[width]);
                 state.reg[4] = (state.reg[4] + width) >>> 0;
                 return;
             }
-            write(operands[0], value);
+            write(state, op, operands[0], value);
             return;
         }
         case 'pushad':
@@ -661,11 +691,11 @@ export function evaluate(instruction, state){
             return;
         }
         case 'pushf':
-            push(state.eflags, size);
+            push(state, state.eflags, size);
             return;
         case 'popf':
         {
-            const value = pop(size);
+            const value = pop(state, size);
             // The reserved bit 1 always reads set; IF, IOPL and the rest of
             // the system bits are not a user program's to change here. NT,
             // AC and ID are: the 386 probe sets NT, the 486 probe flips AC and
@@ -691,7 +721,7 @@ export function evaluate(instruction, state){
         case 'jmp':
             state.eip = operands[0].kind === 'rel'
                 ? /** @type {number} */ (operands[0].target)
-                : read(operands[0]);
+                : read(state, op, operands[0]);
             return;
         case 'call':
         {
@@ -700,13 +730,13 @@ export function evaluate(instruction, state){
             // one below it -- read after the push, [esp+0x128] was [esp+0x124].
             const target = operands[0].kind === 'rel'
                 ? /** @type {number} */ (operands[0].target)
-                : read(operands[0]);
-            push(next, 4);
+                : read(state, op, operands[0]);
+            push(state, next, 4);
             state.eip = target;
             return;
         }
         case 'ret':
-            state.eip = pop(4);
+            state.eip = pop(state, 4);
             if (operands.length === 1)
             {
                 state.reg[4] = (state.reg[4] + /** @type {number} */ (operands[0].value)) >>> 0;
@@ -741,20 +771,15 @@ export function evaluate(instruction, state){
             const width = instruction.prefixes.operand ? 2 : 4;
             let sp = state.reg[4];
             let bp = state.reg[5];
-            const stack = (/** @type {number} */ value)=>{
-                sp = (sp - width) >>> 0;
-                state.memory.write(sp, width, value & MASK[width]);
-            };
-            stack(bp);
+            sp = (sp - width) >>> 0;
+            state.memory.write(sp, width, bp & MASK[width]);
             const frameTemp = sp;
-            for (let i = 1; i < level; i++)
+            for (let i = 1; i <= level; i++)
             {
                 bp = (bp - width) >>> 0;
-                stack(state.memory.read(bp, width));
-            }
-            if (level > 0)
-            {
-                stack(frameTemp);
+                const value = i === level ? frameTemp : state.memory.read(bp, width);
+                sp = (sp - width) >>> 0;
+                state.memory.write(sp, width, value & MASK[width]);
             }
             state.reg[5] = width === 2
                 ? (state.reg[5] & 0xffff0000 | frameTemp & 0xffff) >>> 0 : frameTemp;
@@ -781,14 +806,14 @@ export function evaluate(instruction, state){
             return;
         }
         case 'bt': case 'bts': case 'btr': case 'btc':
-            bitTest(op, operands, size, state, read, write, setFlags, address);
+            bitTest(instruction, state);
             return;
         case 'bsf': case 'bsr':
         {
-            const value = read(operands[1]);
+            const value = read(state, op, operands[1]);
             if (value === 0)
             {
-                setFlags(ZF);
+                setFlags(state, instruction, ZF);
                 return;
             }
             let index = op === 'bsf' ? 0 : size * 8 - 1;
@@ -796,8 +821,8 @@ export function evaluate(instruction, state){
             {
                 index += op === 'bsf' ? 1 : -1;
             }
-            write(operands[0], index);
-            setFlags(0);
+            write(state, op, operands[0], index);
+            setFlags(state, instruction, 0);
             return;
         }
         case 'crc32':
@@ -806,7 +831,7 @@ export function evaluate(instruction, state){
             // source's bytes, low first, into the destination as it stands: no
             // inversion before or after (the SDM's CRC32).
             let crc = state.reg[/** @type {number} */ (operands[0].reg)] >>> 0;
-            const value = read(operands[1]) >>> 0;
+            const value = read(state, op, operands[1]) >>> 0;
             for (let i = 0; i < operands[1].size; i++)
             {
                 crc ^= value >>> (i * 8) & 0xff;
@@ -815,44 +840,44 @@ export function evaluate(instruction, state){
                     crc = (crc >>> 1 ^ (crc & 1 ? 0x82f63b78 : 0)) >>> 0;
                 }
             }
-            write(operands[0], crc);
+            write(state, op, operands[0], crc);
             return;
         }
         case 'movbe':
         {
             // A load or a store with its bytes reversed.
-            const value = read(operands[1]) >>> 0;
-            write(operands[0], size === 2 ? (value >>> 8 & 0xff | value << 8 & 0xff00)
+            const value = read(state, op, operands[1]) >>> 0;
+            write(state, op, operands[0], size === 2 ? (value >>> 8 & 0xff | value << 8 & 0xff00)
                 : ((value >>> 24) | (value >>> 8 & 0xff00) | (value << 8 & 0xff0000)
                     | (value << 24)) >>> 0);
             return;
         }
         case 'bswap':
         {
-            const value = read(operands[0]);
-            write(operands[0], ((value >>> 24) | (value >>> 8 & 0xff00) | (value << 8 & 0xff0000)
-                | (value << 24)) >>> 0);
+            const value = read(state, op, operands[0]);
+            write(state, op, operands[0], ((value >>> 24) | (value >>> 8 & 0xff00)
+                | (value << 8 & 0xff0000) | (value << 24)) >>> 0);
             return;
         }
         case 'cmpxchg':
         {
             const accumulator = (state.reg[0] & mask) >>> 0;
-            const destination = read(operands[0]) >>> 0;
-            const { flags } = subFlags(accumulator, destination, 0, size);
+            const destination = read(state, op, operands[0]) >>> 0;
+            const { flags } = subFlags(accumulator, destination, 0, size, arithmetic);
             if (accumulator === destination)
             {
-                write(operands[0], read(operands[1]));
+                write(state, op, operands[0], read(state, op, operands[1]));
             }
             else
             {
-                write({ kind: 'reg', size, reg: 0, high: false }, destination);
+                write(state, op, { kind: 'reg', size, reg: 0, high: false }, destination);
             }
-            setFlags(flags);
+            setFlags(state, instruction, flags);
             return;
         }
         case 'cmpxchg8b':
         {
-            const at = address(operands[0]);
+            const at = operandAddress(state, operands[0]);
             const low = state.memory.read(at, 4);
             const high = state.memory.read(at + 4, 4);
             if (low === state.reg[0] && high === state.reg[2])
@@ -870,7 +895,7 @@ export function evaluate(instruction, state){
             return;
         }
         case 'movs': case 'stos': case 'lods': case 'cmps': case 'scas':
-            stringInstruction(op, instruction, state, read, write, setFlags, address);
+            stringInstruction(instruction, state);
             return;
         case 'int3':
             throw new Fault(3, next);
@@ -885,33 +910,33 @@ export function evaluate(instruction, state){
         case 'ud2': case 'ud1':
             throw new Fault(6, instruction.eip);
         case 'in':
-            write(operands[0], state.ports
-                ? state.ports.read(read(operands[1]) & 0xffff, operands[0].size)
+            write(state, op, operands[0], state.ports
+                ? state.ports.read(read(state, op, operands[1]) & 0xffff, operands[0].size)
                 : MASK[operands[0].size]);
             return;
         case 'out':
         {
             // The trap port, as the model sees it: the value is recorded and
             // whoever runs the model answers it. Any other port is a device's.
-            const port = read(operands[0]) & 0xffff;
+            const port = read(state, op, operands[0]) & 0xffff;
             if (state.ports === undefined || port === state.ports.trapPort)
             {
-                state.trapped.push(read(operands[1]));
+                state.trapped.push(read(state, op, operands[1]));
                 return;
             }
-            state.ports.write(port, operands[1].size, read(operands[1]));
+            state.ports.write(port, operands[1].size, read(state, op, operands[1]));
             return;
         }
         case 'salc':
-            write({ kind: 'reg', size: 1, reg: 0, high: false }, cf ? 0xff : 0);
+            write(state, op, { kind: 'reg', size: 1, reg: 0, high: false }, cf ? 0xff : 0);
             return;
         case 'arpl':
         {
-            const selector = read(operands[0]) & 0xffff;
-            const requested = read(operands[1]) & 3;
+            const selector = read(state, op, operands[0]) & 0xffff;
+            const requested = read(state, op, operands[1]) & 3;
             if ((selector & 3) < requested)
             {
-                write(operands[0], (selector & ~3 | requested) & 0xffff);
+                write(state, op, operands[0], (selector & ~3 | requested) & 0xffff);
                 state.eflags |= ZF;
             }
             else
@@ -1016,10 +1041,10 @@ export function evaluate(instruction, state){
             return;
         }
         case 'fxsave':
-            fxsave(state, address(instruction.operands[0]));
+            fxsave(state, operandAddress(state, instruction.operands[0]));
             return;
         case 'fxrstor':
-            fxrstor(state, address(instruction.operands[0]));
+            fxrstor(state, operandAddress(state, instruction.operands[0]));
             return;
         case 'cpuid':
         {
@@ -1035,7 +1060,7 @@ export function evaluate(instruction, state){
         case 'sidt':
         {
             const table = op === 'sgdt' ? SYSTEM_TABLES.gdt : SYSTEM_TABLES.idt;
-            const at = address(instruction.operands[0]);
+            const at = operandAddress(state, instruction.operands[0]);
             state.memory.write(at, 2, table.limit);
             state.memory.write((at + 2) >>> 0, 4, table.base);
             return;
@@ -1049,7 +1074,7 @@ export function evaluate(instruction, state){
                 : SYSTEM_TABLES.cr0 & 0xffff;
             if (dst.kind === 'mem')
             {
-                state.memory.write(address(dst), 2, value);
+                state.memory.write(operandAddress(state, dst), 2, value);
             }
             else
             {
@@ -1070,17 +1095,17 @@ export function evaluate(instruction, state){
         default:
             if (op.startsWith('set') && instruction.cc !== undefined)
             {
-                write(operands[0], condition(instruction.cc, state.eflags) ? 1 : 0);
+                write(state, op, operands[0], condition(instruction.cc, state.eflags) ? 1 : 0);
                 return;
             }
             if (op.startsWith('cmov') && instruction.cc !== undefined)
             {
                 // The source is read even when the move is not made, as the
                 // processor does (a bad address faults either way).
-                const value = read(operands[1]);
+                const value = read(state, op, operands[1]);
                 if (condition(instruction.cc, state.eflags))
                 {
-                    write(operands[0], value);
+                    write(state, op, operands[0], value);
                 }
                 return;
             }
@@ -1096,37 +1121,30 @@ export function evaluate(instruction, state){
     }
 }
 
-/**
- * @param {string} op
- * @param {import('./decode/decoder.js').Operand[]} operands
- * @param {number} size
- * @param {EvalState} state
- * @param {(o: import('./decode/decoder.js').Operand) => number} read
- * @param {(o: import('./decode/decoder.js').Operand, v: number) => void} write
- * @param {(flags: number, keep?: number) => void} setFlags
- */
-function shiftOrRotate(op, operands, size, state, read, write, setFlags){
-    const count = read(operands[1]);
-    const value = read(operands[0]);
-    const out = shift(op, value, count, state.eflags, size);
+/** @param {import('./decode/decoder.js').Instruction} instruction @param {EvalState} state */
+function shiftOrRotate(instruction, state){
+    const { op, operands, size } = instruction;
+    const count = read(state, op, operands[1]);
+    const value = read(state, op, operands[0]);
+    const out = shift(op, value, count, state.eflags, size, arithmetic);
     if (out !== null)
     {
-        write(operands[0], out.result);
-        setFlags(out.flags, out.written);
+        const { result, flags, written } = out;
+        write(state, op, operands[0], result);
+        setFlags(state, instruction, flags, written);
     }
 }
 
 /**
- * A shift or rotate of `value` by `count` (masked to five bits here): the
- * result, its flags and the flags it writes, or null for a count of zero, which
- * writes nothing and leaves the flags.
+ * A zero count after masking leaves the value and flags alone.
  *
  * @param {string} op @param {number} value @param {number} count
  * @param {number} eflags the flags before, for rcl/rcr's carry in
  * @param {number} size
+ * @param {typeof arithmetic} [out]
  * @returns {{ result: number, flags: number, written: number } | null}
  */
-export function shift(op, value, count, eflags, size){
+export function shift(op, value, count, eflags, size, out = { result: 0, flags: 0, written: 0 }){
     const bits = size * 8;
     const mask = MASK[size];
     count &= 31;
@@ -1203,40 +1221,34 @@ export function shift(op, value, count, eflags, size){
         }
     }
     const flags = (carry ? CF : 0) | (overflow ? OF : 0);
-    if (op === 'rol' || op === 'ror' || op === 'rcl' || op === 'rcr')
-    {
-        return { result, flags, written: CF | OF };
-    }
-    return { result, flags: flags | resultFlags(result, size), written: ARITH };
+    const rotate = op === 'rol' || op === 'ror' || op === 'rcl' || op === 'rcr';
+    out.result = result;
+    out.flags = rotate ? flags : flags | resultFlags(result, size);
+    out.written = rotate ? CF | OF : ARITH;
+    return out;
 }
 
-/**
- * @param {import('./decode/decoder.js').Operand[]} operands
- * @param {number} size
- * @param {EvalState} state
- * @param {(o: import('./decode/decoder.js').Operand) => number} read
- * @param {(o: import('./decode/decoder.js').Operand, v: number) => void} write
- * @param {(flags: number, keep?: number) => void} setFlags
- */
-function imul(operands, size, state, read, write, setFlags){
+/** @param {import('./decode/decoder.js').Instruction} instruction @param {EvalState} state */
+function imul(instruction, state){
+    const { op, operands, size } = instruction;
     const bits = size * 8;
     /** @param {number} value */
     const signed = value=>BigInt.asIntN(bits, BigInt(value));
     if (operands.length === 1)
     {
-        const product = signed(state.reg[0] & MASK[size]) * signed(read(operands[0]));
+        const product = signed(state.reg[0] & MASK[size]) * signed(read(state, op, operands[0]));
         const low = Number(BigInt.asUintN(bits, product));
         const high = Number(BigInt.asUintN(bits, product >> BigInt(bits)));
         writeWide(size, state, low, high);
         const fits = BigInt.asIntN(bits, product) === product;
-        setFlags(fits ? 0 : CF | OF);
+        setFlags(state, instruction, fits ? 0 : CF | OF);
         return;
     }
-    const a = read(operands[operands.length === 3 ? 1 : 0]);
-    const b = read(operands[operands.length === 3 ? 2 : 1]);
-    const { result, flags } = imulTruncated(a, b, size);
-    write(operands[0], result);
-    setFlags(flags);
+    const a = read(state, op, operands[operands.length === 3 ? 1 : 0]);
+    const b = read(state, op, operands[operands.length === 3 ? 2 : 1]);
+    const { result, flags } = imulTruncated(a, b, size, arithmetic);
+    write(state, op, operands[0], result);
+    setFlags(state, instruction, flags);
 }
 
 /**
@@ -1246,17 +1258,17 @@ function imul(operands, size, state, read, write, setFlags){
  * the limit above it, so the fit test needs no BigInt.
  *
  * @param {number} a @param {number} b @param {number} size
+ * @param {{ result: number, flags: number }} [out]
  */
-export function imulTruncated(a, b, size){
+export function imulTruncated(a, b, size, out = { result: 0, flags: 0 }){
     const extend = 32 - size * 8;
     const x = a << extend >> extend;
     const y = b << extend >> extend;
     const product = x * y;
     const limit = 2 ** (size * 8 - 1);
-    return {
-        result: (Math.imul(x, y) & MASK[size]) >>> 0,
-        flags: product >= -limit && product < limit ? 0 : CF | OF,
-    };
+    out.result = (Math.imul(x, y) & MASK[size]) >>> 0;
+    out.flags = product >= -limit && product < limit ? 0 : CF | OF;
+    return out;
 }
 
 /**
@@ -1280,17 +1292,11 @@ function writeWide(size, state, low, high){
     }
 }
 
-/**
- * @param {string} op
- * @param {import('./decode/decoder.js').Operand[]} operands
- * @param {number} size
- * @param {EvalState} state
- * @param {(o: import('./decode/decoder.js').Operand) => number} read
- * @param {import('./decode/decoder.js').Instruction} instruction
- */
-function divide(op, operands, size, state, read, instruction){
+/** @param {import('./decode/decoder.js').Instruction} instruction @param {EvalState} state */
+function divide(instruction, state){
+    const { op, operands, size } = instruction;
     const bits = size * 8;
-    const operand = read(operands[0]);
+    const operand = read(state, op, operands[0]);
     const divisor = op === 'idiv' ? operand : operand >>> 0;
     if (divisor === 0)
     {
@@ -1336,19 +1342,11 @@ function divide(op, operands, size, state, read, instruction){
     // Every flag undefined: left as they were.
 }
 
-/**
- * @param {string} op
- * @param {import('./decode/decoder.js').Operand[]} operands
- * @param {number} size
- * @param {EvalState} state
- * @param {(o: import('./decode/decoder.js').Operand) => number} read
- * @param {(o: import('./decode/decoder.js').Operand, v: number) => void} write
- * @param {(flags: number, keep?: number) => void} setFlags
- * @param {(o: import('./decode/decoder.js').Operand) => number} address
- */
-function bitTest(op, operands, size, state, read, write, setFlags, address){
+/** @param {import('./decode/decoder.js').Instruction} instruction @param {EvalState} state */
+function bitTest(instruction, state){
+    const { op, operands, size } = instruction;
     const bits = size * 8;
-    let offset = read(operands[1]);
+    let offset = read(state, op, operands[1]);
     /** @type {import('./decode/decoder.js').Operand} */
     let target = operands[0];
     if (target.kind === 'mem' && operands[1].kind === 'reg')
@@ -1364,36 +1362,26 @@ function bitTest(op, operands, size, state, read, write, setFlags, address){
     {
         offset &= bits - 1;
     }
-    const value = read(target);
+    const value = read(state, op, target);
     const bit = (value >>> offset) & 1;
     if (op === 'bts')
     {
-        write(target, value | (1 << offset));
+        write(state, op, target, value | (1 << offset));
     }
     else if (op === 'btr')
     {
-        write(target, value & ~(1 << offset));
+        write(state, op, target, value & ~(1 << offset));
     }
     else if (op === 'btc')
     {
-        write(target, value ^ (1 << offset));
+        write(state, op, target, value ^ (1 << offset));
     }
-    void address;
-    setFlags(bit ? CF : 0);
+    setFlags(state, instruction, bit ? CF : 0);
 }
 
-/**
- * @param {string} op
- * @param {import('./decode/decoder.js').Instruction} instruction
- * @param {EvalState} state
- * @param {(o: import('./decode/decoder.js').Operand) => number} read
- * @param {(o: import('./decode/decoder.js').Operand, v: number) => void} write
- * @param {(flags: number, keep?: number) => void} setFlags
- * @param {(o: import('./decode/decoder.js').Operand) => number} address
- */
-function stringInstruction(op, instruction, state, read, write, setFlags, address){
-    void address;
-    const { operands, size, prefixes } = instruction;
+/** @param {import('./decode/decoder.js').Instruction} instruction @param {EvalState} state */
+function stringInstruction(instruction, state){
+    const { op, operands, size, prefixes } = instruction;
     const step = (state.eflags & DF) !== 0 ? -size : size;
     const repeat = prefixes.rep || prefixes.repne;
     const countMask = prefixes.address ? 0xffff : 0xffffffff;
@@ -1419,7 +1407,7 @@ function stringInstruction(op, instruction, state, read, write, setFlags, addres
         if (bulk)
         {
             const moved = state.memory.repeat?.(op === 'movs', state.reg[7], state.reg[6], size,
-                state.reg[1], op === 'stos' ? read(operands[1]) : 0, step < 0) ?? 0;
+                state.reg[1], op === 'stos' ? read(state, op, operands[1]) : 0, step < 0) ?? 0;
             if (moved > 0)
             {
                 advance(7, moved * step);
@@ -1434,7 +1422,8 @@ function stringInstruction(op, instruction, state, read, write, setFlags, addres
         else if (passing)
         {
             const passed = state.memory.pass?.(op === 'cmps', state.reg[7], state.reg[6], size,
-                state.reg[1], op === 'scas' ? read(operands[0]) : 0, step < 0, !prefixes.rep) ?? 0;
+                state.reg[1], op === 'scas' ? read(state, op, operands[0]) : 0,
+                step < 0, !prefixes.rep) ?? 0;
             advance(7, passed * step);
             if (op === 'cmps')
             {
@@ -1446,22 +1435,23 @@ function stringInstruction(op, instruction, state, read, write, setFlags, addres
         switch (op)
         {
             case 'movs':
-                write(operands[0], read(operands[1]));
+                write(state, op, operands[0], read(state, op, operands[1]));
                 advance(6, step);
                 advance(7, step);
                 break;
             case 'stos':
-                write(operands[0], read(operands[1]));
+                write(state, op, operands[0], read(state, op, operands[1]));
                 advance(7, step);
                 break;
             case 'lods':
-                write(operands[0], read(operands[1]));
+                write(state, op, operands[0], read(state, op, operands[1]));
                 advance(6, step);
                 break;
             case 'cmps':
             {
-                const { flags } = subFlags(read(operands[0]), read(operands[1]), 0, size);
-                setFlags(flags);
+                const { flags } = subFlags(read(state, op, operands[0]),
+                    read(state, op, operands[1]), 0, size, arithmetic);
+                setFlags(state, instruction, flags);
                 advance(6, step);
                 advance(7, step);
                 done = repeat && ((flags & ZF) !== 0) !== prefixes.rep;
@@ -1469,8 +1459,9 @@ function stringInstruction(op, instruction, state, read, write, setFlags, addres
             }
             default: // scas
             {
-                const { flags } = subFlags(read(operands[0]), read(operands[1]), 0, size);
-                setFlags(flags);
+                const { flags } = subFlags(read(state, op, operands[0]),
+                    read(state, op, operands[1]), 0, size, arithmetic);
+                setFlags(state, instruction, flags);
                 advance(7, step);
                 done = repeat && ((flags & ZF) !== 0) !== prefixes.rep;
             }

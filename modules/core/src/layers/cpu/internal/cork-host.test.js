@@ -12,6 +12,7 @@
  */
 
 import { createMemory } from '@bottlify/cellar';
+import { createHook } from 'node:async_hooks';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { roomy } from '../../cache/testing.fixture.js';
@@ -3049,4 +3050,29 @@ test('forced steps share the register reader and see the latest registers', ()=>
     assert.equal(h.runSlice(2), 2);
     assert.deepEqual(seen, [7, 8]);
     assert.equal(readers.size, 1);
+});
+
+test('feeding an idle translator between slices needs no new promises', ()=>{
+    const cpu = host({ cork: { worker: false, callTargets: true } });
+    cpu.formPending();
+    let promises = 0;
+    const hook = createHook({ init(id, type){
+        if (type === 'PROMISE')
+        {
+            promises++;
+        }
+    } });
+    hook.enable();
+    try
+    {
+        for (let i = 0; i < 100; i++)
+        {
+            cpu.formPending();
+        }
+    }
+    finally
+    {
+        hook.disable();
+    }
+    assert.equal(promises, 0);
 });

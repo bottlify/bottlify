@@ -5243,3 +5243,14 @@ test('private translation reclaims the last shared pin before any overdraw', asy
     assert.equal(held, report.heldBytes);
     assert.ok(held <= limit);
 });
+
+test('an empty feed shares its answer but still checks for hot starts', async()=>{
+    const m = machine();
+    const empty = m.runtime.translatePending();
+    assert.equal(m.runtime.translatePending(), empty);
+    m.write(CODE, COUNTDOWN);
+    m.runtime.noteHot(CODE);
+    assert.equal(await m.runtime.translatePending(), 1);
+    assert.equal(await empty, 0);
+    assert.ok(m.runtime.entryOf(CODE) >= 0);
+});

@@ -130,6 +130,14 @@ export function createCorkRuntime(env){
     let profileResetAt = import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling
         && settings.blockProfileFrom > 0
         ? performance.now() + settings.blockProfileFrom * 1000 : null;
+    const emptyBatch = Promise.resolve(0);
+    /** Give back a shared relink after pending publications have had their turn.
+     * @param {number} count */
+    const published = async count=>{
+        await 0;
+        rt.relinkEnded();
+        return count;
+    };
     /** @type {Runtime & { pages: import('./pages.js').PageTable }} */
     const api = {
         pages,
@@ -491,18 +499,17 @@ export function createCorkRuntime(env){
         },
 
         /** @type {() => Promise<number>} */
-        async translatePending(){
-            liftVolatile();
-            rt.evictCold();
+        translatePending(){
             try
             {
-                return await translateNow();
+                liftVolatile();
+                rt.evictCold();
+                const count = translateNow();
+                return count === 0 && !rt.relinkPending() ? emptyBatch : published(count);
             }
-            finally
-            {
-                // As soon as its last chunk is published: an executor idle after it would
-                // hold the process's relink from the others.
+            catch (e){
                 rt.relinkEnded();
+                return Promise.reject(e);
             }
         },
         invalidatePage,

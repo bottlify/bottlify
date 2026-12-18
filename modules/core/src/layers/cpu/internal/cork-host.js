@@ -2288,9 +2288,16 @@ export function createCorkHost(config){
         }
         return true;
     };
-    /** Forms what was found hot (`translatePending`), not waited for. */
+    /** An idle translator returns the same promise. One handler sees its answer.
+     * @type {Promise<number> | undefined} */
+    let observed;
     const formPending = ()=>{
-        runtime.translatePending().catch(formingFailed);
+        const batch = runtime.translatePending();
+        if (batch !== observed)
+        {
+            batch.catch(formingFailed);
+            observed = batch;
+        }
     };
 
     // A translated read outside `precise` still wraps into RAM rather than

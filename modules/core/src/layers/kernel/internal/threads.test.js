@@ -1822,7 +1822,8 @@ test('a thread called back after doing as much beside this executor as it did ke
         // here, the two took turns at full slices while the other executors idled.
         const { cpu, told } = twoExecutors();
         const [remote] = cpu.executors();
-        // Called back, its slice there ends having run as much as the main thread's here.
+        // Each slice does enough work beside the main thread to keep its executor.
+        let retired = 3000;
         remote.step = ()=>{
             if (remote.started === 0 || told.goOn !== false)
             {
@@ -1830,7 +1831,7 @@ test('a thread called back after doing as much beside this executor as it did ke
             }
             remote.started = 0;
             told.goOn = null;
-            return { instructions: 5000, fault: null };
+            return { instructions: retired++, fault: null };
         };
         const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
             wall: ()=>0 });
@@ -1853,8 +1854,14 @@ test('a thread called back after doing as much beside this executor as it did ke
             return where;
         };
 
-        assert.deepEqual([round(), round(), round(), round(), round(), round()],
-            [1, 1, 1, 1, 1, 1], 'called back round after round, it still goes there');
+        for (let i = 0; i < 1030; i++)
+        {
+            assert.equal(round(), 1);
+        }
+        const rows = sched.diagnostics().recentRecalls.split(' | ');
+        assert.equal(rows.length, 1024);
+        assert.equal(rows[0], 'render 3006/5000 beside');
+        assert.equal(rows.at(-1), 'render 4029/5000 beside');
     });
 
 test('a thread elsewhere that wakes none of this executor\'s is called back only once it idled',

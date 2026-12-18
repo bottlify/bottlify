@@ -20,6 +20,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../tools/fixtures/allocation.mjs';
 import { MODE_64, decode } from './decode/decoder.js';
 import { createState, evaluate } from './ir.js';
 import { createState64, evaluate64 } from './ir64.js';
@@ -250,4 +251,32 @@ test('a long-mode block keeps an MMX register as the quadword written', async()=
     assert.equal(view.getBigUint64(layout.regs, true), pattern);
     assert.equal(view.getBigUint64(layout.x87 + 3 * 16, true), pattern);
     assert.equal(bytes[layout.x87Empty], 0);
+});
+
+test('long mode reads vector operands without rebuilding the general registers', async()=>{
+    const state = createState64(/** @type {any} */ (memory64(ramWith(new Uint8Array()))));
+    state.xmm.fill(0x3f800000);
+    const instruction = decode(at=>[0x0f, 0x58, 0xc1][at], 0, MODE_64);
+    assert.ok(!('refused' in instruction));
+    for (let i = 0; i < 100000; i++)
+    {
+        evaluate64(instruction, state);
+    }
+    const bytes = await bytesPerCall(()=>evaluate64(instruction, state), { calls: 4000 });
+    assert.ok(state.xmm[0] > state.xmm[4]);
+    assert.ok(bytes < 600, `${bytes.toFixed(1)} bytes an addps`);
+});
+
+test('a long-mode register move reuses the operand readers', async()=>{
+    const state = createState64(/** @type {any} */ (memory64(ramWith(new Uint8Array()))));
+    state.r[1] = 123n;
+    const instruction = decode(at=>[0x48, 0x89, 0xc8][at], 0, MODE_64);
+    assert.ok(!('refused' in instruction));
+    for (let i = 0; i < 100000; i++)
+    {
+        evaluate64(instruction, state);
+    }
+    const bytes = await bytesPerCall(()=>evaluate64(instruction, state), { calls: 4000 });
+    assert.equal(state.r[0], 123n);
+    assert.ok(bytes < 280, `${bytes.toFixed(1)} bytes a mov`);
 });

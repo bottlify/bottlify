@@ -94,9 +94,30 @@ export function createForming(state){
      * be alone, and a translator free -- or none ready, the batch then
      * emitted here as without a worker.
      */
-    const batchMayGo = ()=>!storePending && toPublish.length === 0
-        && !translators.some(one=>one.pending?.alone === true)
-        && (freeTranslator() !== null || !translatorReady());
+    const batchMayGo = ()=>{
+        if (storePending || toPublish.length > 0)
+        {
+            return false;
+        }
+        for (let i = 0; i < translators.length; i++)
+        {
+            if (translators[i].pending?.alone === true)
+            {
+                return false;
+            }
+        }
+        return freeTranslator() !== null || !translatorReady();
+    };
+    const hasHot = ()=>{
+        for (let i = HOT_BUCKET; i < buckets.length; i++)
+        {
+            if (buckets[i].size > 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /** @type {Forming | null} */
     let forming = null;
     /**
@@ -115,9 +136,10 @@ export function createForming(state){
         creditAt = now;
         return credit;
     };
+    const hasCompile = ()=>toPublish.some(batch=>batch.compile.length > 0);
     const sendNext = ()=>{
         if (toPublish.length > 0
-            ? toPublish[0].ready || toPublish.some(batch=>batch.compile.length > 0)
+            ? toPublish[0].ready || hasCompile()
             : forming !== null || owed > 0 && queue.size > 0 && batchMayGo())
         {
             runtimeApi?.translatePending().catch(()=>{});
@@ -222,8 +244,9 @@ export function createForming(state){
         // A batch the worker has held past the in-flight limit is given
         // up: its answer, should it come, no longer matches, and the
         // candidates it held are free to be taken again.
-        for (const translator of [...translators])
+        for (let i = 0; i < translators.length; i++)
         {
+            const translator = translators[i];
             const { pending } = translator;
             // By its last word, not by when the batch went: a worker short of a
             // processor answers late, and a batch given up by the clock alone had
@@ -255,6 +278,7 @@ export function createForming(state){
                         'emit: the worker never answered');
                 }
                 dropTranslator(translator);
+                i--; // The next worker moved into this slot.
                 rt.openTranslator();
             }
         }
@@ -262,7 +286,7 @@ export function createForming(state){
         {
             return publishOn();
         }
-        if (toPublish.some(batch=>batch.compile.length > 0))
+        if (toPublish.length > 0 && hasCompile())
         {
             return compileOn();
         }
@@ -309,7 +333,7 @@ export function createForming(state){
                 {
                     return 0;
                 }
-                if (!buckets.slice(HOT_BUCKET).some(bucket=>bucket.size > 0)
+                if (!hasHot()
                     && (profileAt >= 0 && reformStep(keeps) || relinkStep(keeps)))
                 {
                     return 0;

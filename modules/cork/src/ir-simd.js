@@ -30,10 +30,13 @@ const MEMORY_ONLY = new Set([
     'stmxcsr', 'ldmxcsr', 'cvttss2si', 'cvtss2si', 'cvttsd2si', 'cvtsd2si',
 ]);
 
+/** @param {import('./decode/decoder.js').Operand} operand */
+const vectorOperand = operand=>operand.kind === 'xmm' || operand.kind === 'mm';
+
 /** @param {import('./decode/decoder.js').Instruction} instruction */
 export function isSimdOp(instruction){
     return instruction.op === 'emms' || MEMORY_ONLY.has(instruction.op)
-        || instruction.operands.some(operand=>operand.kind === 'xmm' || operand.kind === 'mm');
+        || instruction.operands.some(vectorOperand);
 }
 
 /** @param {import('./ir.js').EvalState} state */
@@ -42,39 +45,50 @@ export function mmxState(state){
     state.empty = 0;
 }
 
+// A memory callback may run another instruction before this one writes back.
+/** @type {Uint8Array[]} */
+const vectors = [];
+let used = 0;
+
+/** @param {import('./ir.js').EvalState & { regStride?: number }} state
+ * @param {number} index */
+function lowWord(state, index){
+    return index * (state.regStride ?? 1);
+}
+
+function nextVector(){
+    return vectors[used++] ??= new Uint8Array(16);
+}
+
+/** Partial results need zeroes in the lanes they leave unwritten. */
+function cleared(){
+    return nextVector().fill(0);
+}
+
 /**
- * Reads an XMM, MMX or memory operand, `width` bytes.
- *
  * @param {import('./ir.js').EvalState} state
  * @param {import('./decode/decoder.js').Operand} operand @param {number} width
  * @param {(operand: import('./decode/decoder.js').Operand) => number} address
- * @returns {Uint8Array}
+ * @param {Uint8Array} [out]
  */
-function readVector(state, operand, width, address){
-    const out = new Uint8Array(16);
-    if (operand.kind === 'xmm')
+function readVector(state, operand, width, address, out = nextVector()){
+    if (width < 16)
     {
-        const base = /** @type {number} */ (operand.reg) * 4;
-        for (let i = 0; i < width; i++)
-        {
-            out[i] = state.xmm[base + (i >> 2)] >>> ((i & 3) * 8) & 0xff;
-        }
+        out.fill(0, width);
     }
-    else if (operand.kind === 'mm')
+    if (operand.kind === 'xmm' || operand.kind === 'mm')
     {
-        // Two halves out of the BigInt, and bytes out of numbers: a BigInt
-        // operation a byte made an MMX instruction cost thirty-five integer ones.
-        const word = state.f80bits[/** @type {number} */ (operand.reg)];
-        const low = Number(BigInt.asUintN(32, word));
-        const high = Number(BigInt.asUintN(32, word >> 32n));
-        for (let i = 0; i < width; i++)
+        const xmm = operand.kind === 'xmm';
+        const words = xmm ? state.xmm : state.f80words;
+        const base = /** @type {number} */ (operand.reg) * (xmm ? 4 : 2);
+        for (let i = 0; i < width; i += 4)
         {
-            out[i] = (i < 4 ? low >>> (i * 8) : high >>> ((i - 4) * 8)) & 0xff;
+            putU32(out, i, words[base + (i >> 2)]);
         }
     }
     else if (operand.kind === 'reg')
     {
-        const word = state.reg[/** @type {number} */ (operand.reg)];
+        const word = state.reg[lowWord(state, /** @type {number} */ (operand.reg))];
         for (let i = 0; i < width && i < 4; i++)
         {
             out[i] = word >>> (i * 8) & 0xff;
@@ -100,42 +114,26 @@ function readVector(state, operand, width, address){
  * @param {Uint8Array} value
  */
 function writeVector(state, operand, width, address, value){
-    if (operand.kind === 'xmm')
+    if (operand.kind === 'xmm' || operand.kind === 'mm')
     {
-        const base = /** @type {number} */ (operand.reg) * 4;
-        for (let i = 0; i < width; i++)
+        const xmm = operand.kind === 'xmm';
+        const words = xmm ? state.xmm : state.f80words;
+        const reg = /** @type {number} */ (operand.reg);
+        const base = reg * (xmm ? 4 : 2);
+        for (let i = 0; i < width; i += 4)
         {
-            const word = base + (i >> 2);
-            const shift = (i & 3) * 8;
-            state.xmm[word] = (state.xmm[word] & ~(0xff << shift)
-                | (value[i] & 0xff) << shift) >>> 0;
+            words[base + (i >> 2)] = u32At(value, i);
         }
-        return;
-    }
-    if (operand.kind === 'mm')
-    {
-        let low = 0;
-        let high = 0;
-        for (let i = Math.min(width, 8) - 1; i >= 0; i--)
+        if (!xmm)
         {
-            if (i >= 4)
-            {
-                high = (high << 8 | value[i] & 0xff) >>> 0;
-            }
-            else
-            {
-                low = (low << 8 | value[i] & 0xff) >>> 0;
-            }
+            state.x87Exact &= ~(1 << reg);
         }
-        state.f80bits[/** @type {number} */ (operand.reg)] =
-            BigInt.asIntN(64, BigInt(high) << 32n | BigInt(low));
-        state.x87Exact &= ~(1 << /** @type {number} */ (operand.reg));
         return;
     }
     if (operand.kind === 'reg')
     {
         const size = operand.size || 4;
-        const index = /** @type {number} */ (operand.reg);
+        const index = lowWord(state, /** @type {number} */ (operand.reg));
         if (size === 1)
         {
             state.reg[index] = (state.reg[index] & 0xffffff00 | value[0] & 0xff) >>> 0;
@@ -245,7 +243,6 @@ function putU64(bytes, at, value){
 
 /** The processor's negative quiet NaN, per width. */
 const F32_INDEFINITE = 0xffc00000;
-const F64_INDEFINITE = 0xfff8000000000000n;
 
 /**
  * Puts a lane's result with the processor's NaN rule: a NaN whose operands
@@ -256,47 +253,56 @@ const F64_INDEFINITE = 0xfff8000000000000n;
  * once its code was optimized.
  *
  * @param {Uint8Array} out @param {number} at @param {number} value @param {boolean} double
- * @param {Uint8Array[]} operands the operands' bytes, the lane at `from` in each
- * @param {number} from
+ * @param {Uint8Array} first @param {number} from
+ * @param {Uint8Array} [second] @param {number} [other]
  */
-function putLane(out, at, value, double, operands, from){
-    if (double)
+function putLane(out, at, value, double, first, from, second = first, other = from){
+    if (!Number.isNaN(value))
     {
-        if (!Number.isNaN(value))
+        if (double)
         {
             putF64(out, at, value);
-            return;
         }
-        for (const bytes of operands)
+        else
         {
-            const high = u32At(bytes, from + 4);
+            putF32(out, at, value);
+        }
+        return;
+    }
+    for (let i = 0; i < 2; i++)
+    {
+        const bytes = i === 0 ? first : second;
+        const offset = i === 0 ? from : other;
+        if (double)
+        {
+            const high = u32At(bytes, offset + 4);
             if ((high & 0x7ff00000) === 0x7ff00000
-                && ((high & 0xfffff) !== 0 || u32At(bytes, from) !== 0))
+                && ((high & 0xfffff) !== 0 || u32At(bytes, offset) !== 0))
             {
-                putU32(out, at, u32At(bytes, from));
+                putU32(out, at, u32At(bytes, offset));
                 putU32(out, at + 4, high | 0x80000);
                 return;
             }
         }
-        putU64(out, at, F64_INDEFINITE);
-        return;
-    }
-    const rounded = Math.fround(value);
-    if (!Number.isNaN(rounded))
-    {
-        putF32(out, at, rounded);
-        return;
-    }
-    for (const bytes of operands)
-    {
-        const word = u32At(bytes, from);
-        if ((word & 0x7fffffff) > 0x7f800000)
+        else
         {
-            putU32(out, at, word | 0x00400000);
-            return;
+            const word = u32At(bytes, offset);
+            if ((word & 0x7fffffff) > 0x7f800000)
+            {
+                putU32(out, at, word | 0x00400000);
+                return;
+            }
         }
     }
-    putU32(out, at, F32_INDEFINITE);
+    if (double)
+    {
+        putU32(out, at, 0);
+        putU32(out, at + 4, 0xfff80000);
+    }
+    else
+    {
+        putU32(out, at, F32_INDEFINITE);
+    }
 }
 
 /** Rounds half to even, as the SSE control word's nearest mode does. @param {number} value */
@@ -347,8 +353,46 @@ function floatToInt(value, double){
     return Math.trunc(value);
 }
 
-/** @param {number[]} dwords @returns {number[]} */
-const byteShuffleOfDwords = dwords=>dwords.flatMap(d=>[d * 4, d * 4 + 1, d * 4 + 2, d * 4 + 3]);
+/** @param {Uint8Array} dst @param {number} at @param {Uint8Array} src
+ * @param {number} from @param {number} size */
+function putBytes(dst, at, src, from, size){
+    for (let i = 0; i < size; i++)
+    {
+        dst[at + i] = src[from + i];
+    }
+}
+
+/** @param {number} x @param {number} y */
+const add = (x, y)=>x + y;
+/** @param {number} x @param {number} y */
+const subtract = (x, y)=>x - y;
+/** @param {number} x @param {number} y */
+const multiply = (x, y)=>x * y;
+/** @param {number} x @param {number} y */
+const divide = (x, y)=>x / y;
+
+/** @param {number} x @param {number} y */
+const equalMask = (x, y)=>x === y ? -1 : 0;
+/** @param {number} x @param {number} y */
+const greaterMask = (x, y)=>x > y ? -1 : 0;
+/** @param {number} x @param {number} y */
+const average = (x, y)=>x + y + 1 >> 1;
+/** @param {number} x @param {number} y */
+const signedBy = (x, y)=>y < 0 ? -x : y === 0 ? 0 : x;
+/** @param {number} x @param {number} y */
+const roundedProduct = (x, y)=>((x * y >> 14) + 1) >> 1;
+/** @param {number} x */
+const reciprocal = x=>1 / x;
+/** @param {number} x */
+const reciprocalRoot = x=>1 / Math.fround(Math.sqrt(x));
+
+/** @param {Uint8Array} bytes @param {number} at */
+const u8At = (bytes, at)=>bytes[at];
+/** @param {Uint8Array} bytes @param {number} at @param {number} value */
+const putU8 = (bytes, at, value)=>{
+    bytes[at] = value;
+};
+
 /**
  * A packed integer operation lane by lane: both operands as their whole
  * width (an mm operand's low eight bytes), the result back into dst.
@@ -359,28 +403,25 @@ const byteShuffleOfDwords = dwords=>dwords.flatMap(d=>[d * 4, d * 4 + 1, d * 4 +
  * @param {boolean} mm @param {number} element @param {boolean} signed
  * @param {(a: number, b: number) => number} operation
  * @param {(operand: import('./decode/decoder.js').Operand) => number} address
+ * @param {number} [low] @param {number} [high]
  */
-function packedOp(state, dst, src, mm, element, signed, operation, address){
+function packedOp(state, dst, src, mm, element, signed, operation, address,
+    low = -Infinity, high = Infinity)
+{
     const width = mm ? 8 : 16;
     const count = width / element;
     const left = readVector(state, dst, width, address);
     const right = readVector(state, src, width, address);
-    const out = new Uint8Array(16);
-    /** @type {(bytes: Uint8Array, at: number) => number} */
-    const get = element === 1
-        ? (bytes, at)=>signed ? bytes[at] << 24 >> 24 : bytes[at]
-        : element === 2 ? (bytes, at)=>signed ? i16At(bytes, at) : u16At(bytes, at)
-            : (bytes, at)=>signed ? i32At(bytes, at) : u32At(bytes, at);
-    /** @type {(bytes: Uint8Array, at: number, value: number) => void} */
-    const put = element === 1 ? (bytes, at, value)=>{ bytes[at] = value & 0xff; }
-        : element === 2 ? putU16 : putU32;
+    const get = element === 1 ? (signed ? i8At : u8At)
+        : element === 2 ? (signed ? i16At : u16At) : (signed ? i32At : u32At);
+    const put = element === 1 ? putU8 : element === 2 ? putU16 : putU32;
     for (let i = 0; i < count; i++)
     {
-        put(out, i * element, operation(
-            /** @type {number} */ (get(left, i * element)),
-            /** @type {number} */ (get(right, i * element))));
+        const at = i * element;
+        const value = operation(get(left, at), get(right, at));
+        put(left, at, value < low ? low : value > high ? high : value);
     }
-    writeVector(state, dst, width, address, out);
+    writeVector(state, dst, width, address, left);
 }
 
 /**
@@ -401,7 +442,7 @@ function packedUnpack(state, op, dst, src, mm, address){
     const half = width / element / 2;
     const left = readVector(state, dst, width, address);
     const right = readVector(state, src, width, address);
-    const out = new Uint8Array(16);
+    const out = cleared();
     let at = 0;
     for (let i = 0; i < half; i++)
     {
@@ -436,16 +477,15 @@ function packedPack(state, op, dst, src, mm, address){
     const count = width / from;
     const low = op === 'packuswb' ? 0 : to === 1 ? -128 : -32768;
     const high = op === 'packuswb' ? 255 : to === 1 ? 127 : 32767;
-    /** @type {(value: number) => number} */
-    const clamp = value=>value < low ? low : value > high ? high : value;
-    const out = new Uint8Array(16);
+    const out = nextVector();
     let at = 0;
-    for (const bytes of [readVector(state, dst, width, address),
-        readVector(state, src, width, address)])
+    for (let half = 0; half < 2; half++)
     {
+        const bytes = readVector(state, half === 0 ? dst : src, width, address);
         for (let i = 0; i < count; i++)
         {
-            const value = clamp(from === 4 ? i32At(bytes, i * 4) : i16At(bytes, i * 2));
+            const x = from === 4 ? i32At(bytes, i * 4) : i16At(bytes, i * 2);
+            const value = x < low ? low : x > high ? high : x;
             if (to === 1)
             {
                 out[at++] = value & 0xff;
@@ -490,7 +530,7 @@ function packedShift(state, instruction, mm, address){
         amount = big > 0xffffffffn ? 64 : Number(big);
     }
     const bytes = readVector(state, dst, width, address);
-    const out = new Uint8Array(16);
+    const out = cleared();
     const limit = element * 8;
     for (let i = 0; i < lanes; i++)
     {
@@ -551,14 +591,14 @@ function putU32orU16(element, bytes, at, value){
 function floatBinary(state, dst, src, scalar, double, operation, address){
     const a = readVector(state, dst, 16, address);
     const b = readVector(state, src, scalar ? (double ? 8 : 4) : 16, address);
-    const out = new Uint8Array(a);
+    const out = a;
     const size = double ? 8 : 4;
     const count = scalar ? 1 : double ? 2 : 4;
     for (let i = 0; i < count; i++)
     {
         const x = double ? f64At(a, i * size) : f32At(a, i * size);
         const y = double ? f64At(b, i * size) : f32At(b, i * size);
-        putLane(out, i * size, operation(x, y), double, [a, b], i * size);
+        putLane(out, i * size, operation(x, y), double, a, i * size, b);
     }
     writeVector(state, dst, 16, address, out);
 }
@@ -575,13 +615,13 @@ function floatBinary(state, dst, src, scalar, double, operation, address){
  */
 function floatUnary(state, dst, src, scalar, double, operation, address){
     const source = readVector(state, src, scalar ? (double ? 8 : 4) : 16, address);
-    const out = new Uint8Array(readVector(state, dst, 16, address));
+    const out = readVector(state, dst, 16, address);
     const size = double ? 8 : 4;
     const count = scalar ? 1 : double ? 2 : 4;
     for (let i = 0; i < count; i++)
     {
         const x = double ? f64At(source, i * size) : f32At(source, i * size);
-        putLane(out, i * size, operation(x), double, [source], i * size);
+        putLane(out, i * size, operation(x), double, source, i * size);
     }
     writeVector(state, dst, 16, address, out);
 }
@@ -608,26 +648,15 @@ function comparePredicate(predicate, a, b){
     }
 }
 
-/**
- * A byte shuffle over the two sixteen-byte operands concatenated (`dst`
- * first), as the emitter's wasm shuffle sees them.
- *
- * @param {import('./ir.js').EvalState} state
- * @param {import('./decode/decoder.js').Operand} dst
- * @param {import('./decode/decoder.js').Operand} src
- * @param {number[]} pattern
- * @param {(operand: import('./decode/decoder.js').Operand) => number} address
- */
-function shuffleBytes(state, dst, src, pattern, address){
-    const both = new Uint8Array(32);
-    both.set(readVector(state, dst, 16, address), 0);
-    both.set(readVector(state, src, 16, address), 16);
-    const out = new Uint8Array(16);
-    for (let i = 0; i < 16; i++)
-    {
-        out[i] = both[pattern[i]];
-    }
-    writeVector(state, dst, 16, address, out);
+/** @param {Uint8Array} left @param {Uint8Array} right
+ * @param {number} a @param {number} b @param {number} c @param {number} d */
+function shuffle(left, right, a, b, c, d){
+    const out = nextVector();
+    putU32(out, 0, u32At(a < 4 ? left : right, (a & 3) * 4));
+    putU32(out, 4, u32At(b < 4 ? left : right, (b & 3) * 4));
+    putU32(out, 8, u32At(c < 4 ? left : right, (c & 3) * 4));
+    putU32(out, 12, u32At(d < 4 ? left : right, (d & 3) * 4));
+    return out;
 }
 
 /**
@@ -637,12 +666,24 @@ function shuffleBytes(state, dst, src, pattern, address){
  * @returns {boolean}
  */
 export function evaluateSimd(instruction, state, address){
+    const mark = used;
+    try
+    {
+        return executeSimd(instruction, state, address);
+    }
+    finally
+    {
+        used = mark;
+    }
+}
+
+/** @type {typeof evaluateSimd} */
+function executeSimd(instruction, state, address){
     const { op, operands } = instruction;
     const [dst, src, imm] = operands;
     const isMm = dst?.kind === 'mm' || src?.kind === 'mm';
     const vectorWidth = isMm ? 8 : 16;
-    const a = new Uint8Array(16);
-    const b = new Uint8Array(16);
+
 
     switch (op)
     {
@@ -659,99 +700,49 @@ export function evaluateSimd(instruction, state, address){
         case 'movss': case 'movsd':
         {
             const lane = op === 'movss' ? 4 : 8;
-            if (dst.kind === 'xmm' && src.kind === 'xmm')
-            {
-                a.set(readVector(state, dst, 16, address));
-                b.set(readVector(state, src, 16, address));
-                a.set(b.subarray(0, lane), 0);
-                writeVector(state, dst, 16, address, a);
-                return true;
-            }
-            if (dst.kind === 'xmm')
-            {
-                a.fill(0);
-                a.set(readVector(state, src, lane, address).subarray(0, lane), 0);
-                writeVector(state, dst, 16, address, a);
-                return true;
-            }
-            writeVector(state, dst, lane, address, readVector(state, src, 16, address));
+            const value = readVector(state, src, lane, address);
+            // A scalar register move preserves the upper lanes. A load clears them.
+            writeVector(state, dst, src.kind === 'mem' ? 16 : lane, address, value);
             return true;
         }
         case 'movlps': case 'movlpd': case 'movhps': case 'movhpd':
         {
             const high = op.startsWith('movh');
+            const value = readVector(state, src, src.kind === 'mem' ? 8 : 16, address);
             if (dst.kind === 'mem')
             {
-                a.set(readVector(state, src, 16, address));
-                writeVector(state, dst, 8, address, a.subarray(high ? 8 : 0, high ? 16 : 8));
+                if (high)
+                {
+                    value.copyWithin(0, 8);
+                }
+                writeVector(state, dst, 8, address, value);
                 return true;
             }
-            if (src.kind === 'mem')
-            {
-                a.set(readVector(state, dst, 16, address));
-                b.set(readVector(state, src, 8, address));
-                a.set(b.subarray(0, 8), high ? 8 : 0);
-                writeVector(state, dst, 16, address, a);
-                return true;
-            }
-            a.set(readVector(state, dst, 16, address));
-            b.set(readVector(state, src, 16, address));
-            if (high)
-            {
-                a.set(b.subarray(0, 8), 8);
-            }
-            else
-            {
-                a.set(b.subarray(8, 16), 0);
-            }
-            writeVector(state, dst, 16, address, a);
+            const out = readVector(state, dst, 16, address);
+            putBytes(out, high ? 8 : 0, value, high || src.kind === 'mem' ? 0 : 8, 8);
+            writeVector(state, dst, 16, address, out);
             return true;
         }
         case 'movd':
-            if (dst.kind === 'xmm')
-            {
-                a.fill(0);
-                a.set(readVector(state, src, 4, address).subarray(0, 4), 0);
-                writeVector(state, dst, 16, address, a);
-                return true;
-            }
-            if (dst.kind === 'mm')
-            {
-                a.fill(0);
-                a.set(readVector(state, src, 4, address).subarray(0, 4), 0);
-                writeVector(state, dst, 8, address, a);
-                return true;
-            }
-            if (src.kind === 'xmm')
-            {
-                a.set(readVector(state, src, 16, address));
-                writeVector(state, dst, dst.kind === 'mem' ? 4 : 4, address, a.subarray(0, 4));
-            }
-            else
-            {
-                a.set(readVector(state, src, 8, address));
-                writeVector(state, dst, 4, address, a.subarray(0, 4));
-            }
+            writeVector(state, dst, dst.kind === 'xmm' ? 16 : dst.kind === 'mm' ? 8 : 4,
+                address, readVector(state, src, 4, address));
             return true;
         case 'movntq':
             writeVector(state, dst, 8, address, readVector(state, src, 8, address));
             return true;
         case 'movddup':
         {
-            a.set(readVector(state, src, src.kind === 'mem' ? 8 : 16, address));
-            a.set(a.subarray(0, 8), 8);
-            writeVector(state, dst, 16, address, a);
+            const value = readVector(state, src, 8, address);
+            value.copyWithin(8, 0, 8);
+            writeVector(state, dst, 16, address, value);
             return true;
         }
         case 'movsldup': case 'movshdup':
         {
-            b.set(readVector(state, src, 16, address));
+            const value = readVector(state, src, 16, address);
             const lane = op === 'movsldup' ? 0 : 1;
-            a.set(b.subarray(lane * 4, lane * 4 + 4), 0);
-            a.set(b.subarray(lane * 4, lane * 4 + 4), 4);
-            a.set(b.subarray((2 + lane) * 4, (2 + lane) * 4 + 4), 8);
-            a.set(b.subarray((2 + lane) * 4, (2 + lane) * 4 + 4), 12);
-            writeVector(state, dst, 16, address, a);
+            writeVector(state, dst, 16, address,
+                shuffle(value, value, lane, lane, lane + 2, lane + 2));
             return true;
         }
         case 'stmxcsr':
@@ -761,41 +752,17 @@ export function evaluateSimd(instruction, state, address){
         case 'ldmxcsr':
             state.mxcsr = state.memory.read(address(dst), 4) >>> 0;
             return true;
-        case 'movq':
-            if (dst.kind === 'mm' || (dst.kind === 'mem' && src.kind === 'mm'))
-            {
-                writeVector(state, dst, 8, address, readVector(state, src, 8, address));
-                return true;
-            }
-            if (dst.kind === 'xmm')
-            {
-                a.fill(0);
-                a.set(readVector(state, src, 8, address).subarray(0, 8), 0);
-                writeVector(state, dst, 16, address, a);
-                return true;
-            }
-            writeVector(state, dst, 8, address, readVector(state, src, 16, address));
+        case 'movq': case 'movq2dq': case 'movdq2q':
+            writeVector(state, dst, dst.kind === 'xmm' ? 16 : 8, address,
+                readVector(state, src, 8, address));
             return true;
-        case 'movq2dq':
-        {
-            a.fill(0);
-            a.set(readVector(state, src, 8, address).subarray(0, 8), 0);
-            writeVector(state, dst, 16, address, a);
-            return true;
-        }
-        case 'movdq2q':
-        {
-            a.set(readVector(state, src, 16, address));
-            writeVector(state, dst, 8, address, a.subarray(0, 8));
-            return true;
-        }
         case 'andps': case 'andpd': case 'pand':
         case 'orps': case 'orpd': case 'por':
         case 'xorps': case 'xorpd': case 'pxor':
         case 'andnps': case 'andnpd': case 'pandn':
         {
-            a.set(readVector(state, dst, vectorWidth, address));
-            b.set(readVector(state, src, vectorWidth, address));
+            const a = readVector(state, dst, vectorWidth, address);
+            const b = readVector(state, src, vectorWidth, address);
             const mode = op.startsWith('andn') || op === 'pandn' ? 'andn'
                 : op.startsWith('or') || op === 'por' ? 'or'
                     : op.startsWith('xor') || op === 'pxor' ? 'xor' : 'and';
@@ -817,11 +784,8 @@ export function evaluateSimd(instruction, state, address){
         {
             const double = op.endsWith('pd') || op.endsWith('sd');
             const scalar = op.endsWith('ss') || op.endsWith('sd');
-            const base = op.slice(0, 3);
-            /** @type {(p: number, q: number) => number} */
-            const operation = base === 'add' ? (p, q)=>p + q
-                : base === 'sub' ? (p, q)=>p - q
-                    : base === 'mul' ? (p, q)=>p * q : (p, q)=>p / q;
+            const operation = op.startsWith('add') ? add : op.startsWith('sub') ? subtract
+                : op.startsWith('mul') ? multiply : divide;
             floatBinary(state, dst, src, scalar, double, operation, address);
             return true;
         }
@@ -839,7 +803,7 @@ export function evaluateSimd(instruction, state, address){
             // translation's f32x4 sqrt and div do: the processor's own answer
             // is an estimate within 1.5 * 2^-12, which this is.
             /** @type {(x: number) => number} */
-            const operation = inverseRoot ? x=>1 / Math.fround(Math.sqrt(x)) : x=>1 / x;
+            const operation = inverseRoot ? reciprocalRoot : reciprocal;
             floatUnary(state, dst, src, op.endsWith('ss'), false, operation, address);
             return true;
         }
@@ -851,7 +815,7 @@ export function evaluateSimd(instruction, state, address){
             const minimum = op.startsWith('min');
             const left = readVector(state, dst, 16, address);
             const right = readVector(state, src, scalar ? (double ? 8 : 4) : 16, address);
-            const out = new Uint8Array(left);
+            const out = left;
             const size = double ? 8 : 4;
             const count = scalar ? 1 : double ? 2 : 4;
             for (let i = 0; i < count; i++)
@@ -863,7 +827,7 @@ export function evaluateSimd(instruction, state, address){
                 // hands through is not quietened by a trip through a number.
                 if (!(minimum ? x < y : x > y))
                 {
-                    out.set(right.subarray(i * size, i * size + size), i * size);
+                    putBytes(out, i * size, right, i * size, size);
                 }
             }
             writeVector(state, dst, 16, address, out);
@@ -872,10 +836,10 @@ export function evaluateSimd(instruction, state, address){
         case 'haddps': case 'hsubps': case 'haddpd': case 'hsubpd':
         {
             const double = op.endsWith('pd');
-            const subtract = op.startsWith('hsub');
+            const subtracting = op.startsWith('hsub');
             const left = readVector(state, dst, 16, address);
             const right = readVector(state, src, 16, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             const size = double ? 8 : 4;
             const lanes = double ? 2 : 4;
             const half = lanes / 2;
@@ -888,8 +852,8 @@ export function evaluateSimd(instruction, state, address){
                     : f32At(pair, (base + 1) * size);
                 // The pair's two lanes for the NaN rule: the second is the first
                 // one lane on.
-                putLane(out, i * size, subtract ? x - y : x + y, double,
-                    [pair, pair.subarray(size)], base * size);
+                putLane(out, i * size, subtracting ? x - y : x + y, double,
+                    pair, base * size, pair, (base + 1) * size);
             }
             writeVector(state, dst, 16, address, out);
             return true;
@@ -903,13 +867,13 @@ export function evaluateSimd(instruction, state, address){
             const lanes = double ? 2 : 4;
             const left = readVector(state, dst, 16, address);
             const right = readVector(state, src, 16, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let i = 0; i < lanes; i++)
             {
                 const x = double ? f64At(left, i * size) : f32At(left, i * size);
                 const y = double ? f64At(right, i * size) : f32At(right, i * size);
-                putLane(out, i * size, (i & 1) === 0 ? x - y : x + y, double, [left, right],
-                    i * size);
+                putLane(out, i * size, (i & 1) === 0 ? x - y : x + y, double,
+                    left, i * size, right);
             }
             writeVector(state, dst, 16, address, out);
             return true;
@@ -921,7 +885,7 @@ export function evaluateSimd(instruction, state, address){
             const predicate = /** @type {number} */ (imm.value) & 7;
             const left = readVector(state, dst, 16, address);
             const right = readVector(state, src, scalar ? (double ? 8 : 4) : 16, address);
-            const out = new Uint8Array(left);
+            const out = left;
             const size = double ? 8 : 4;
             const count = scalar ? 1 : double ? 2 : 4;
             for (let i = 0; i < count; i++)
@@ -948,33 +912,33 @@ export function evaluateSimd(instruction, state, address){
             const flags = (unordered ? ZF | PF | CF : 0)
                 | (!unordered && x === y ? ZF : 0)
                 | (!unordered && x < y ? CF : 0);
-            const written = instruction.flagsWritten & ~instruction.flagsUndefined;
-            state.eflags = (state.eflags & ~written | flags & written) >>> 0;
+            writeFlags(state, instruction, flags);
             return true;
         }
-        case 'shufps':
-        {
-            const s = /** @type {number} */ (imm.value);
-            shuffleBytes(state, dst, src,
-                byteShuffleOfDwords([s & 3, s >> 2 & 3, 4 + (s >> 4 & 3), 4 + (s >> 6 & 3)]),
-                address);
-            return true;
-        }
-        case 'shufpd':
-        {
-            const s = /** @type {number} */ (imm.value);
-            shuffleBytes(state, dst, src, byteShuffleOfDwords([
-                (s & 1) * 2, (s & 1) * 2 + 1, 4 + (s >> 1 & 1) * 2, 5 + (s >> 1 & 1) * 2,
-            ]), address);
-            return true;
-        }
+        case 'shufps': case 'shufpd':
         case 'unpcklps': case 'unpckhps': case 'unpcklpd': case 'unpckhpd':
         {
-            const high = op.startsWith('unpckh');
-            const double = op.endsWith('pd');
-            shuffleBytes(state, dst, src, byteShuffleOfDwords(double
-                ? (high ? [2, 3, 6, 7] : [0, 1, 4, 5])
-                : (high ? [2, 6, 3, 7] : [0, 4, 1, 5])), address);
+            const left = readVector(state, dst, 16, address);
+            const right = readVector(state, src, 16, address);
+            const s = /** @type {number} */ (imm?.value);
+            let out;
+            if (op === 'shufps')
+            {
+                out = shuffle(left, right, s & 3, s >> 2 & 3, 4 + (s >> 4 & 3), 4 + (s >> 6 & 3));
+            }
+            else if (op === 'shufpd')
+            {
+                const a = (s & 1) * 2;
+                const b = 4 + (s & 2);
+                out = shuffle(left, right, a, a + 1, b, b + 1);
+            }
+            else
+            {
+                const i = op.startsWith('unpckh') ? 2 : 0;
+                out = op.endsWith('pd') ? shuffle(left, right, i, i + 1, i + 4, i + 5)
+                    : shuffle(left, right, i, i + 4, i + 1, i + 5);
+            }
+            writeVector(state, dst, 16, address, out);
             return true;
         }
         case 'movmskps': case 'movmskpd':
@@ -995,7 +959,7 @@ export function evaluateSimd(instruction, state, address){
                     mask |= (vector[i * 4 + 3] >> 7 & 1) << i;
                 }
             }
-            state.reg[/** @type {number} */ (dst.reg)] = mask >>> 0;
+            state.reg[lowWord(state, /** @type {number} */ (dst.reg))] = mask >>> 0;
             return true;
         }
 
@@ -1004,7 +968,7 @@ export function evaluateSimd(instruction, state, address){
         {
             const double = op === 'cvtsi2sd';
             const value = i32At(readVector(state, src, 4, address), 0);
-            const out = new Uint8Array(readVector(state, dst, 16, address));
+            const out = readVector(state, dst, 16, address);
             if (double)
             {
                 putF64(out, 0, value);
@@ -1026,13 +990,14 @@ export function evaluateSimd(instruction, state, address){
             {
                 value = roundByMxcsr(state, value);
             }
-            state.reg[/** @type {number} */ (dst.reg)] = floatToInt(value, double) >>> 0;
+            state.reg[lowWord(state, /** @type {number} */ (dst.reg))] =
+                floatToInt(value, double) >>> 0;
             return true;
         }
         case 'cvtdq2ps':
         {
             const source = readVector(state, src, 16, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let i = 0; i < 4; i++)
             {
                 putF32(out, i * 4, Math.fround(i32At(source, i * 4)));
@@ -1043,7 +1008,7 @@ export function evaluateSimd(instruction, state, address){
         case 'cvttps2dq': case 'cvtps2dq':
         {
             const source = readVector(state, src, 16, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let i = 0; i < 4; i++)
             {
                 let value = f32At(source, i * 4);
@@ -1059,7 +1024,7 @@ export function evaluateSimd(instruction, state, address){
         case 'cvtps2pd':
         {
             const source = readVector(state, src, 8, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             putF64(out, 0, f32At(source, 0));
             putF64(out, 8, f32At(source, 4));
             writeVector(state, dst, 16, address, out);
@@ -1068,7 +1033,7 @@ export function evaluateSimd(instruction, state, address){
         case 'cvtpd2ps':
         {
             const source = readVector(state, src, 16, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             putF32(out, 0, Math.fround(f64At(source, 0)));
             putF32(out, 4, Math.fround(f64At(source, 8)));
             writeVector(state, dst, 16, address, out);
@@ -1076,14 +1041,14 @@ export function evaluateSimd(instruction, state, address){
         }
         case 'cvtss2sd':
         {
-            const out = new Uint8Array(readVector(state, dst, 16, address));
+            const out = readVector(state, dst, 16, address);
             putF64(out, 0, f32At(readVector(state, src, 4, address), 0));
             writeVector(state, dst, 16, address, out);
             return true;
         }
         case 'cvtsd2ss':
         {
-            const out = new Uint8Array(readVector(state, dst, 16, address));
+            const out = readVector(state, dst, 16, address);
             putF32(out, 0, Math.fround(f64At(readVector(state, src, 8, address), 0)));
             writeVector(state, dst, 16, address, out);
             return true;
@@ -1091,7 +1056,7 @@ export function evaluateSimd(instruction, state, address){
         case 'cvtdq2pd':
         {
             const source = readVector(state, src, 8, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             putF64(out, 0, i32At(source, 0));
             putF64(out, 8, i32At(source, 4));
             writeVector(state, dst, 16, address, out);
@@ -1100,7 +1065,7 @@ export function evaluateSimd(instruction, state, address){
         case 'cvttpd2dq': case 'cvtpd2dq':
         {
             const source = readVector(state, src, 16, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let i = 0; i < 2; i++)
             {
                 let value = f64At(source, i * 8);
@@ -1119,13 +1084,13 @@ export function evaluateSimd(instruction, state, address){
             const source = readVector(state, src, 8, address);
             if (double)
             {
-                const out = new Uint8Array(16);
+                const out = cleared();
                 putF64(out, 0, i32At(source, 0));
                 putF64(out, 8, i32At(source, 4));
                 writeVector(state, dst, 16, address, out);
                 return true;
             }
-            const out = new Uint8Array(readVector(state, dst, 16, address));
+            const out = readVector(state, dst, 16, address);
             putF32(out, 0, Math.fround(i32At(source, 0)));
             putF32(out, 4, Math.fround(i32At(source, 4)));
             writeVector(state, dst, 16, address, out);
@@ -1134,7 +1099,7 @@ export function evaluateSimd(instruction, state, address){
         case 'cvttps2pi': case 'cvtps2pi':
         {
             const source = readVector(state, src, 8, address);
-            const out = new Uint8Array(8);
+            const out = cleared();
             for (let i = 0; i < 2; i++)
             {
                 let value = f32At(source, i * 4);
@@ -1150,7 +1115,7 @@ export function evaluateSimd(instruction, state, address){
         case 'cvtpd2pi': case 'cvttpd2pi':
         {
             const source = readVector(state, src, 16, address);
-            const out = new Uint8Array(8);
+            const out = cleared();
             for (let i = 0; i < 2; i++)
             {
                 let value = f64At(source, i * 8);
@@ -1171,7 +1136,7 @@ export function evaluateSimd(instruction, state, address){
         case 'psubsb': case 'psubsw': case 'psubusb': case 'psubusw':
         {
             const element = op.endsWith('b') ? 1 : op.endsWith('w') ? 2 : op.endsWith('d') ? 4 : 8;
-            const add = op.startsWith('padd');
+            const adding = op.startsWith('padd');
             const unsigned = op.includes('us');
             const saturate = unsigned || op.endsWith('sb') || op.endsWith('sw');
             if (element === 8)
@@ -1179,12 +1144,12 @@ export function evaluateSimd(instruction, state, address){
                 const width = isMm ? 8 : 16;
                 const left = readVector(state, dst, width, address);
                 const right = readVector(state, src, width, address);
-                const out = new Uint8Array(16);
+                const out = cleared();
                 for (let i = 0; i < width / 8; i++)
                 {
                     const x = u64At(left, i * 8);
                     const y = u64At(right, i * 8);
-                    putU64(out, i * 8, add ? BigInt.asUintN(64, x + y) : BigInt.asUintN(64, x - y));
+                    putU64(out, i * 8, adding ? x + y : x - y);
                 }
                 writeVector(state, dst, width, address, out);
                 return true;
@@ -1194,13 +1159,11 @@ export function evaluateSimd(instruction, state, address){
                 const bits = element * 8;
                 const low = unsigned ? 0 : -(2 ** (bits - 1));
                 const high = unsigned ? 2 ** bits - 1 : 2 ** (bits - 1) - 1;
-                packedOp(state, dst, src, isMm, element, !unsigned, (x, y)=>{
-                    const value = add ? x + y : x - y;
-                    return value < low ? low : value > high ? high : value;
-                }, address);
+                packedOp(state, dst, src, isMm, element, !unsigned, adding ? add : subtract,
+                    address, low, high);
                 return true;
             }
-            packedOp(state, dst, src, isMm, element, false, (x, y)=>add ? x + y : x - y, address);
+            packedOp(state, dst, src, isMm, element, false, adding ? add : subtract, address);
             return true;
         }
         case 'pcmpeqb': case 'pcmpeqw': case 'pcmpeqd':
@@ -1209,7 +1172,7 @@ export function evaluateSimd(instruction, state, address){
             const element = op.endsWith('b') ? 1 : op.endsWith('w') ? 2 : 4;
             const equal = op.startsWith('pcmpeq');
             packedOp(state, dst, src, isMm, element, !equal,
-                (x, y)=>equal ? (x === y ? -1 : 0) : (x > y ? -1 : 0), address);
+                equal ? equalMask : greaterMask, address);
             return true;
         }
         case 'pmullw': case 'pminub': case 'pmaxub': case 'pminsw': case 'pmaxsw':
@@ -1217,28 +1180,28 @@ export function evaluateSimd(instruction, state, address){
         {
             if (op === 'pmullw')
             {
-                packedOp(state, dst, src, isMm, 2, false, (x, y)=>x * y & 0xffff, address);
+                packedOp(state, dst, src, isMm, 2, false, multiply, address);
             }
             else if (op === 'pminub')
             {
-                packedOp(state, dst, src, isMm, 1, false, (x, y)=>x < y ? x : y, address);
+                packedOp(state, dst, src, isMm, 1, false, Math.min, address);
             }
             else if (op === 'pmaxub')
             {
-                packedOp(state, dst, src, isMm, 1, false, (x, y)=>x > y ? x : y, address);
+                packedOp(state, dst, src, isMm, 1, false, Math.max, address);
             }
             else if (op === 'pminsw')
             {
-                packedOp(state, dst, src, isMm, 2, true, (x, y)=>x < y ? x : y, address);
+                packedOp(state, dst, src, isMm, 2, true, Math.min, address);
             }
             else if (op === 'pmaxsw')
             {
-                packedOp(state, dst, src, isMm, 2, true, (x, y)=>x > y ? x : y, address);
+                packedOp(state, dst, src, isMm, 2, true, Math.max, address);
             }
             else
             {
                 const element = op === 'pavgb' ? 1 : 2;
-                packedOp(state, dst, src, isMm, element, false, (x, y)=>x + y + 1 >> 1, address);
+                packedOp(state, dst, src, isMm, element, false, average, address);
             }
             return true;
         }
@@ -1247,7 +1210,7 @@ export function evaluateSimd(instruction, state, address){
             const width = isMm ? 8 : 16;
             const left = readVector(state, dst, width, address);
             const right = readVector(state, src, width, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let i = 0; i < width / 4; i++)
             {
                 let sum = 0;
@@ -1267,7 +1230,7 @@ export function evaluateSimd(instruction, state, address){
             const width = isMm ? 8 : 16;
             const left = readVector(state, dst, width, address);
             const right = readVector(state, src, width, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let i = 0; i < width / 2; i++)
             {
                 const at = i * 2;
@@ -1283,7 +1246,7 @@ export function evaluateSimd(instruction, state, address){
             const width = isMm ? 8 : 16;
             const left = readVector(state, dst, width, address);
             const right = readVector(state, src, width, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let i = 0; i < (isMm ? 1 : 2); i++)
             {
                 const first = BigInt(u32At(left, i * 8));
@@ -1298,7 +1261,7 @@ export function evaluateSimd(instruction, state, address){
             const width = isMm ? 8 : 16;
             const left = readVector(state, dst, width, address);
             const right = readVector(state, src, width, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let half = 0; half < width; half += 8)
             {
                 let sum = 0;
@@ -1326,7 +1289,7 @@ export function evaluateSimd(instruction, state, address){
         {
             const count = Math.min(/** @type {number} */ (src.value), 16);
             const source = readVector(state, dst, 16, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let i = 0; i < 16; i++)
             {
                 const from = op === 'pslldq' ? i - count : i + count;
@@ -1343,7 +1306,7 @@ export function evaluateSimd(instruction, state, address){
             {
                 mask |= (bytes[i] >> 7 & 1) << i;
             }
-            state.reg[/** @type {number} */ (dst.reg)] = mask >>> 0;
+            state.reg[lowWord(state, /** @type {number} */ (dst.reg))] = mask >>> 0;
             return true;
         }
         case 'pextrw':
@@ -1355,14 +1318,14 @@ export function evaluateSimd(instruction, state, address){
             }
             const slot = /** @type {number} */ (imm.value) & (isMm ? 3 : 7);
             const bytes = readVector(state, src, isMm ? 8 : 16, address);
-            state.reg[/** @type {number} */ (dst.reg)] = u16At(bytes, slot * 2);
+            state.reg[lowWord(state, /** @type {number} */ (dst.reg))] = u16At(bytes, slot * 2);
             return true;
         }
         case 'pinsrw':
         {
             const width = isMm ? 8 : 16;
             const slot = /** @type {number} */ (imm.value) & (isMm ? 3 : 7);
-            const out = new Uint8Array(readVector(state, dst, width, address));
+            const out = readVector(state, dst, width, address);
             putU16(out, slot * 2, u16At(readVector(state, src, 2, address), 0));
             writeVector(state, dst, width, address, out);
             return true;
@@ -1371,11 +1334,10 @@ export function evaluateSimd(instruction, state, address){
         {
             const s = /** @type {number} */ (imm.value);
             const source = readVector(state, src, 8, address);
-            const out = new Uint8Array(8);
-            const picks = [s & 3, s >> 2 & 3, s >> 4 & 3, s >> 6 & 3];
+            const out = cleared();
             for (let i = 0; i < 4; i++)
             {
-                putU16(out, i * 2, u16At(source, picks[i] * 2));
+                putU16(out, i * 2, u16At(source, (s >> (i * 2) & 3) * 2));
             }
             writeVector(state, dst, 8, address, out);
             return true;
@@ -1384,11 +1346,10 @@ export function evaluateSimd(instruction, state, address){
         {
             const s = /** @type {number} */ (imm.value);
             const source = readVector(state, src, 16, address);
-            const out = new Uint8Array(16);
-            const picks = [s & 3, s >> 2 & 3, s >> 4 & 3, s >> 6 & 3];
+            const out = cleared();
             for (let i = 0; i < 4; i++)
             {
-                putU32(out, i * 4, u32At(source, picks[i] * 4));
+                putU32(out, i * 4, u32At(source, (s >> (i * 2) & 3) * 4));
             }
             writeVector(state, dst, 16, address, out);
             return true;
@@ -1398,7 +1359,8 @@ export function evaluateSimd(instruction, state, address){
             const s = /** @type {number} */ (imm.value);
             const base = op === 'pshuflw' ? 0 : 4;
             const source = readVector(state, src, 16, address);
-            const out = new Uint8Array(source);
+            const out = nextVector();
+            out.set(source);
             for (let i = 0; i < 4; i++)
             {
                 putU16(out, (base + i) * 2, u16At(source, (base + (s >> (i * 2) & 3)) * 2));
@@ -1415,7 +1377,7 @@ export function evaluateSimd(instruction, state, address){
             const width = op === 'maskmovdqu' ? 16 : 8;
             const data = readVector(state, dst, 16, address);
             const mask = readVector(state, src, 16, address);
-            const at = state.reg[7] >>> 0;
+            const at = state.reg[lowWord(state, 7)] >>> 0;
             for (let i = 0; i < width; i++)
             {
                 const old = state.memory.read(at + i, 1);
@@ -1564,6 +1526,13 @@ function stringCompare(a, b, imm, lengthA, lengthB){
     return { result: result2, count, flags };
 }
 
+/** @param {import('./ir.js').EvalState} state
+ * @param {import('./decode/decoder.js').Instruction} instruction @param {number} flags */
+function writeFlags(state, instruction, flags){
+    const written = instruction.flagsWritten & ~instruction.flagsUndefined;
+    state.eflags = (state.eflags & ~written | flags & written) >>> 0;
+}
+
 /**
  * SSSE3, SSE4.1 and SSE4.2 (the three-byte maps, `table.js`), as the SDM's
  * operation sections describe each.
@@ -1578,18 +1547,13 @@ function evaluateExtensions(instruction, state, address){
     const [dst, src, imm] = operands;
     const mm = dst?.kind === 'mm';
     const width = mm ? 8 : 16;
-    /** The flags an instruction writes, as the table says it writes them. @param {number} flags */
-    const setFlags = flags=>{
-        const written = instruction.flagsWritten & ~instruction.flagsUndefined;
-        state.eflags = (state.eflags & ~written | flags & written) >>> 0;
-    };
     switch (op)
     {
         case 'pshufb':
         {
             const left = readVector(state, dst, width, address);
             const right = readVector(state, src, width, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let i = 0; i < width; i++)
             {
                 out[i] = (right[i] & 0x80) !== 0 ? 0 : left[right[i] & (width - 1)];
@@ -1601,19 +1565,21 @@ function evaluateExtensions(instruction, state, address){
         {
             const dword = op.endsWith('d');
             const element = dword ? 4 : 2;
-            const subtract = op.startsWith('phsub');
+            const subtracting = op.startsWith('phsub');
             const saturate = op.endsWith('sw');
             const left = readVector(state, dst, width, address);
             const right = readVector(state, src, width, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             const pairs = width / element / 2;
-            [left, right].forEach((bytes, half)=>{
+            for (let half = 0; half < 2; half++)
+            {
+                const bytes = half === 0 ? left : right;
                 for (let i = 0; i < pairs; i++)
                 {
                     const at = i * 2 * element;
                     const x = dword ? i32At(bytes, at) : i16At(bytes, at);
                     const y = dword ? i32At(bytes, at + element) : i16At(bytes, at + element);
-                    const sum = subtract ? x - y : x + y;
+                    const sum = subtracting ? x - y : x + y;
                     const to = (half * pairs + i) * element;
                     if (dword)
                     {
@@ -1624,7 +1590,7 @@ function evaluateExtensions(instruction, state, address){
                         putU16(out, to, saturate ? saturateWord(sum) : sum);
                     }
                 }
-            });
+            }
             writeVector(state, dst, width, address, out);
             return true;
         }
@@ -1632,7 +1598,7 @@ function evaluateExtensions(instruction, state, address){
         {
             const left = readVector(state, dst, width, address);
             const right = readVector(state, src, width, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let i = 0; i < width; i += 2)
             {
                 putU16(out, i, saturateWord(left[i] * i8At(right, i)
@@ -1645,17 +1611,17 @@ function evaluateExtensions(instruction, state, address){
         {
             const element = op === 'psignb' ? 1 : op === 'psignw' ? 2 : 4;
             packedOp(state, dst, src, mm, element, true,
-                (x, y)=>(y < 0 ? -x : y === 0 ? 0 : x), address);
+                signedBy, address);
             return true;
         }
         case 'pmulhrsw':
-            packedOp(state, dst, src, mm, 2, true, (x, y)=>((x * y >> 14) + 1) >> 1, address);
+            packedOp(state, dst, src, mm, 2, true, roundedProduct, address);
             return true;
         case 'pabsb': case 'pabsw': case 'pabsd':
         {
             const element = op === 'pabsb' ? 1 : op === 'pabsw' ? 2 : 4;
             const source = readVector(state, src, width, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let i = 0; i < width; i += element)
             {
                 const value = element === 1 ? i8At(source, i) : element === 2 ? i16At(source, i)
@@ -1683,7 +1649,7 @@ function evaluateExtensions(instruction, state, address){
             const shift = /** @type {number} */ (imm.value) & 0xff;
             const left = readVector(state, dst, width, address);
             const right = readVector(state, src, width, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let i = 0; i < width; i++)
             {
                 const at = i + shift;
@@ -1707,7 +1673,7 @@ function evaluateExtensions(instruction, state, address){
                     : (selector >> i & 1) !== 0;
                 if (take)
                 {
-                    left.set(right.subarray(i * element, (i + 1) * element), i * element);
+                    putBytes(left, i * element, right, i * element, element);
                 }
             }
             writeVector(state, dst, 16, address, left);
@@ -1724,7 +1690,7 @@ function evaluateExtensions(instruction, state, address){
                 and |= left[i] & right[i];
                 andNot |= ~left[i] & right[i] & 0xff;
             }
-            setFlags((and === 0 ? ZF : 0) | (andNot === 0 ? CF : 0));
+            writeFlags(state, instruction, (and === 0 ? ZF : 0) | (andNot === 0 ? CF : 0));
             return true;
         }
         case 'pmovsxbw': case 'pmovsxbd': case 'pmovsxbq': case 'pmovsxwd': case 'pmovsxwq':
@@ -1737,7 +1703,7 @@ function evaluateExtensions(instruction, state, address){
             const to = sizes[/** @type {'w' | 'd' | 'q'} */ (op[7])];
             const lanes = 16 / to;
             const source = readVector(state, src, lanes * from, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let i = 0; i < lanes; i++)
             {
                 const value = from === 1 ? (signed ? i8At(source, i) : source[i])
@@ -1756,7 +1722,7 @@ function evaluateExtensions(instruction, state, address){
         {
             const left = readVector(state, dst, 16, address);
             const right = readVector(state, src, 16, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let i = 0; i < 2; i++)
             {
                 putU64(out, i * 8, BigInt(i32At(left, i * 8)) * BigInt(i32At(right, i * 8)));
@@ -1768,7 +1734,7 @@ function evaluateExtensions(instruction, state, address){
         {
             const left = readVector(state, dst, 16, address);
             const right = readVector(state, src, 16, address);
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let i = 0; i < 2; i++)
             {
                 const x = BigInt.asIntN(64, u64At(left, i * 8));
@@ -1785,14 +1751,16 @@ function evaluateExtensions(instruction, state, address){
         {
             const left = readVector(state, dst, 16, address);
             const right = readVector(state, src, 16, address);
-            const out = new Uint8Array(16);
-            [left, right].forEach((bytes, half)=>{
+            const out = cleared();
+            for (let half = 0; half < 2; half++)
+            {
+                const bytes = half === 0 ? left : right;
                 for (let i = 0; i < 4; i++)
                 {
                     putU16(out, (half * 4 + i) * 2, Math.max(0, Math.min(0xffff,
                         i32At(bytes, i * 4))));
                 }
-            });
+            }
             writeVector(state, dst, 16, address, out);
             return true;
         }
@@ -1826,7 +1794,7 @@ function evaluateExtensions(instruction, state, address){
                     at = i;
                 }
             }
-            const out = new Uint8Array(16);
+            const out = cleared();
             putU16(out, 0, u16At(source, at * 2));
             putU16(out, 2, at);
             writeVector(state, dst, 16, address, out);
@@ -1842,12 +1810,12 @@ function evaluateExtensions(instruction, state, address){
             const size = double ? 8 : 4;
             const left = readVector(state, dst, 16, address);
             const right = readVector(state, src, scalar ? size : 16, address);
-            const out = new Uint8Array(left);
+            const out = left;
             const how = /** @type {number} */ (imm.value);
             for (let i = 0; i < (scalar ? 1 : 16 / size); i++)
             {
                 const value = double ? f64At(right, i * size) : f32At(right, i * size);
-                putLane(out, i * size, roundLane(state, value, how), double, [right], i * size);
+                putLane(out, i * size, roundLane(state, value, how), double, right, i * size);
             }
             writeVector(state, dst, 16, address, out);
             return true;
@@ -1860,44 +1828,42 @@ function evaluateExtensions(instruction, state, address){
             const how = /** @type {number} */ (imm.value);
             const left = readVector(state, dst, 16, address);
             const right = readVector(state, src, 16, address);
-            /**
-             * A product or a sum as one SSE lane computes it, NaNs and rounding included.
-             *
-             * @param {Uint8Array} x @param {Uint8Array} y
-             * @param {(p: number, q: number) => number} operation
-             */
-            function lane(x, y, operation){
-                const out = new Uint8Array(8);
-                const p = double ? f64At(x, 0) : f32At(x, 0);
-                const q = double ? f64At(y, 0) : f32At(y, 0);
-                putLane(out, 0, operation(p, q), double, [x, y], 0);
-                return out;
-            }
-            const zero = new Uint8Array(8);
-            /** @type {Uint8Array[]} */
-            const products = [];
+            const products = cleared();
+            const out = cleared();
+            const get = double ? f64At : f32At;
             for (let i = 0; i < lanes; i++)
             {
-                products.push((how >> (4 + i) & 1) !== 0
-                    ? lane(left.subarray(i * size), right.subarray(i * size), (p, q)=>p * q)
-                    : zero);
-            }
-            const add = (/** @type {number} */ p, /** @type {number} */ q)=>p + q;
-            // Each lane's sum is its own reduction: dpps's the neighbour's product
-            // first, (p[i^1] + p[i]) + (p[i^3] + p[i^2]); dppd's its own, p[i] +
-            // p[i^1]. A sum of numbers is the same in every lane; where several
-            // products are NaNs, the processor's lanes keep different ones, and
-            // these are the ones its lanes keep (found on the hardware corpus).
-            /** @param {number} i */
-            const sumFor = i=>(double ? lane(products[i], products[i ^ 1], add)
-                : lane(lane(products[i ^ 1], products[i], add),
-                    lane(products[i ^ 3], products[i ^ 2], add), add));
-            const out = new Uint8Array(16);
-            for (let i = 0; i < lanes; i++)
-            {
-                if ((how >> i & 1) !== 0)
+                if ((how >> (4 + i) & 1) !== 0)
                 {
-                    out.set(sumFor(i).subarray(0, size), i * size);
+                    const at = i * size;
+                    putLane(products, at, get(left, at) * get(right, at), double, left, at, right);
+                }
+            }
+            // The order matters when two NaNs have different payloads.
+            const pairs = nextVector();
+            for (let i = 0; i < lanes; i++)
+            {
+                const x = (double ? i : i ^ 1) * size;
+                const y = (double ? i ^ 1 : i) * size;
+                putLane(pairs, i * size, get(products, x) + get(products, y), double,
+                    products, x, products, y);
+            }
+            for (let i = 0; i < lanes; i++)
+            {
+                if ((how >> i & 1) === 0)
+                {
+                    continue;
+                }
+                const at = i * size;
+                if (double)
+                {
+                    putBytes(out, at, pairs, at, size);
+                }
+                else
+                {
+                    const other = (i ^ 2) * size;
+                    putLane(out, at, f32At(pairs, at) + f32At(pairs, other), false,
+                        pairs, at, pairs, other);
                 }
             }
             writeVector(state, dst, 16, address, out);
@@ -1910,7 +1876,7 @@ function evaluateExtensions(instruction, state, address){
             const right = readVector(state, src, 16, address);
             const from = (how >> 2 & 1) * 4;
             const block = (how & 3) * 4;
-            const out = new Uint8Array(16);
+            const out = cleared();
             for (let i = 0; i < 8; i++)
             {
                 let sum = 0;
@@ -1928,8 +1894,8 @@ function evaluateExtensions(instruction, state, address){
             const element = op === 'pextrb' ? 1 : op === 'pextrw' ? 2 : 4;
             const source = readVector(state, src, 16, address);
             const at = (/** @type {number} */ (imm.value) & (16 / element - 1)) * element;
-            const value = new Uint8Array(4);
-            value.set(source.subarray(at, at + element));
+            const value = cleared();
+            putBytes(value, 0, source, at, element);
             if (dst.kind === 'reg')
             {
                 // The register whole, zero-extended.
@@ -1947,7 +1913,7 @@ function evaluateExtensions(instruction, state, address){
             const out = readVector(state, dst, 16, address);
             const value = readVector(state, src, element, address);
             const at = (/** @type {number} */ (imm.value) & (16 / element - 1)) * element;
-            out.set(value.subarray(0, element), at);
+            putBytes(out, at, value, 0, element);
             writeVector(state, dst, 16, address, out);
             return true;
         }
@@ -1958,7 +1924,7 @@ function evaluateExtensions(instruction, state, address){
             // A register source gives the dword the immediate's bits 7:6 name; memory, its one.
             const source = readVector(state, src, src.kind === 'mem' ? 4 : 16, address);
             const from = src.kind === 'mem' ? 0 : (how >> 6 & 3) * 4;
-            out.set(source.subarray(from, from + 4), (how >> 4 & 3) * 4);
+            putBytes(out, (how >> 4 & 3) * 4, source, from, 4);
             for (let i = 0; i < 4; i++)
             {
                 if ((how >> i & 1) !== 0)
@@ -1976,7 +1942,8 @@ function evaluateExtensions(instruction, state, address){
             const left = readVector(state, dst, 16, address);
             const right = readVector(state, src, 16, address);
             const { result, count, flags } = stringCompare(left, right, how,
-                explicit ? state.reg[0] | 0 : null, explicit ? state.reg[2] | 0 : null);
+                explicit ? state.reg[0] | 0 : null,
+                explicit ? state.reg[lowWord(state, 2)] | 0 : null);
             if (op.endsWith('i'))
             {
                 // The least significant set bit's index, or the most's; the count when none.
@@ -1985,11 +1952,11 @@ function evaluateExtensions(instruction, state, address){
                 {
                     index = 31 - Math.clz32((how & 0x40) !== 0 ? result : result & -result);
                 }
-                state.reg[1] = index >>> 0;
+                state.reg[lowWord(state, 1)] = index >>> 0;
             }
             else
             {
-                const out = new Uint8Array(16);
+                const out = cleared();
                 if ((how & 0x40) !== 0)
                 {
                     // A mask of elements: each set bit's element all ones.
@@ -2008,7 +1975,7 @@ function evaluateExtensions(instruction, state, address){
                 }
                 writeVector(state, { kind: 'xmm', size: 16, reg: 0 }, 16, address, out);
             }
-            setFlags(flags);
+            writeFlags(state, instruction, flags);
             return true;
         }
         default:

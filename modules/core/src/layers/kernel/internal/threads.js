@@ -1253,15 +1253,20 @@ export function createScheduler(options){
     };
     /** `note`'s words for a placement on each executor, made once. @type {string[]} */
     const runsOn = [];
-    /**
-     * The runs elsewhere this executor called back, each with what its thread
-     * retired there, what this one retired meanwhile, and whether the two were
-     * counted as taking turns (`COUPLED_WORK`): what the coupling was reckoned
-     * from, which a busy machine changes, beside what it decided.
-     *
-     * @type {string[]}
-     */
-    const recentRecalls = [];
+    /** Format only when asked. Most runs never ask for the last thousand recalls.
+     * @type {{ name: string, instructions: number, beside: number, turns: boolean }[]} */
+    const recallRing = [];
+    let recallAt = 0;
+    const recentRecalls = ()=>{
+        const rows = [];
+        for (let back = recallRing.length; back > 0; back--)
+        {
+            const row = recallRing[(recallAt - back) % recallRing.length];
+            rows.push(`${row.name} ${row.instructions}/${row.beside} `
+                + (row.turns ? 'turns' : 'beside'));
+        }
+        return rows.join(' | ');
+    };
     /** Runs elsewhere called back, and of them counted as taking turns, by thread name. */
     const recalls = new Map();
     /** Set while they are answered: an answer's own trap does not answer again. */
@@ -1944,12 +1949,12 @@ export function createScheduler(options){
                     counted.recalled++;
                     counted.turns += tookTurns ? 1 : 0;
                     recalls.set(on.thread.name, counted);
-                    recentRecalls.push(`${on.thread.name} ${ended.instructions}/${beside}`
-                        + ` ${tookTurns ? 'turns' : 'beside'}`);
-                    if (recentRecalls.length > 1024)
-                    {
-                        recentRecalls.shift();
-                    }
+                    const row = recallRing[recallAt++ % 1024] ??= {
+                        name: '', instructions: 0, beside: 0, turns: false };
+                    row.name = on.thread.name;
+                    row.instructions = ended.instructions;
+                    row.beside = beside;
+                    row.turns = tookTurns;
                 }
                 on.thread.coupled = coupledNow(on.thread) * 0.75 + (tookTurns ? 0.25 : 0);
                 on.thread.coupledAt = wall();
@@ -3544,7 +3549,7 @@ export function createScheduler(options){
                 // counted as taking turns (`COUPLED_WORK`), and the last thousand
                 // with what each side retired meanwhile.
                 recalls: JSON.stringify(Object.fromEntries(recalls)),
-                recentRecalls: recentRecalls.join(' | '),
+                recentRecalls: recentRecalls(),
                 // Empty in a healthy run: a thread's stack pointer belongs
                 // inside the stack it was given, and anywhere else is memory
                 // somebody else owns. Strings rather than a list, because a

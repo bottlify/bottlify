@@ -313,6 +313,7 @@ test('a memory-only pump answers a fault but leaves the trap and slice for step'
                 slice = remote.step();
             }
             assert.equal(slice.halted, true, 'the fault ends this slice');
+            const firstSlice = slice;
             assert.equal(slice.fault, null, 'the fault was claimed');
             const before = remote.epoch();
             remote.start(500);
@@ -335,6 +336,7 @@ test('a memory-only pump answers a fault but leaves the trap and slice for step'
                 slice = remote.step();
             }
             assert.equal(traps, 1);
+            assert.equal(slice, firstSlice);
             assert.equal(slice.halted, true);
         }
         finally

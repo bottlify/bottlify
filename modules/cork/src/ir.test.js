@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../tools/fixtures/allocation.mjs';
 import { decode } from './decode/decoder.js';
 import { AF, CF, OF, PF, SF, ZF } from './decode/table.js';
 import { Fault, addFlags, condition, createState, evaluate, logicFlags, subFlags } from './ir.js';
@@ -699,3 +700,35 @@ test('x87 loads, moves, sign changes and extended stores keep a signalling NaN\'
     }
     assert.deepEqual(wrong, []);
 });
+
+for (const [kind, code] of Object.entries({
+    integer: ['01c8', '31d0', '89c3', '01d8', '39d0', '83c101'],
+    shifts: ['8d4101', 'd1e0', '0fafc1', '0fc1c8'],
+    packed: ['0f74c1', '660fdcc1', '0f60c1', '660f3800c1'],
+    SIMD: ['0f28c1', '0f58c1', '0f59c1', 'f30f10d0', '0f57d1', '660ffec1', '0fc6c11b'],
+}))
+{
+    test(`decoded ${kind} instructions reuse their operands and results`, async()=>{
+        const { state } = machine();
+        state.xmm.fill(0x3f800000);
+        const instructions = code.map(hex=>{
+            const bytes = Buffer.from(hex, 'hex');
+            const instruction = decode(at=>bytes[at], 0);
+            assert.ok(!('refused' in instruction));
+            return instruction;
+        });
+        const step = ()=>{
+            for (let i = 0; i < instructions.length; i++)
+            {
+                evaluate(instructions[i], state);
+            }
+        };
+        for (let i = 0; i < 50000; i++)
+        {
+            step();
+        }
+        const bytes = await bytesPerCall(step, { calls: 8000 });
+        assert.ok(state.retired >= 58000 * instructions.length);
+        assert.ok(bytes < 40 * instructions.length, `${bytes.toFixed(1)} bytes a sequence`);
+    });
+}

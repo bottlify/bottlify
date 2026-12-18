@@ -400,7 +400,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     /** Whether an answer halted or stopped the slice's thread: its end is coming, not yet taken. */
     let ending = false;
     /** What the slices taken so far retired, together. */
-    let retiredTaken = 0;
+    const taken = { retired: 0 };
+    /** The scheduler reads a slice before it starts another. @type {RemoteSlice} */
+    const slice = { instructions: 0, halted: false, fault: null };
     /** What `step` runs its answers in, while it pumps the link. @type {(reply: () => void) => void} */
     let around = DIRECT;
     /** What an answer threw, thrown again from `step` once the executor is told. @type {unknown} */
@@ -670,7 +672,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 const instructions = executor.retiredSoFar();
                 running = false;
                 ending = false;
-                retiredTaken += instructions;
+                taken.retired += instructions;
                 tellGone();
                 return { instructions, halted: false, fault: null, lost };
             }
@@ -701,8 +703,11 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             const flags = link.answer[1];
             const fault = (flags & Said.FAULTED) !== 0 ? endFault : null;
             endFault = null;
-            retiredTaken += instructions;
-            return { instructions, halted: (flags & Said.HALTED) !== 0, fault };
+            taken.retired += instructions;
+            slice.instructions = instructions;
+            slice.halted = (flags & Said.HALTED) !== 0;
+            slice.fault = fault;
+            return slice;
         },
         /**
          * Runs a slice to its end, answering what it raises.
@@ -753,7 +758,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             state.store(Word.PLAYS, processor === undefined ? 0 : processor + 1);
         },
         /** What it has retired since it opened: the slices taken, and the one out so far. */
-        retired: ()=>retiredTaken + executor.retiredSoFar(),
+        retired: ()=>taken.retired + executor.retiredSoFar(),
         /**
          * Its translator's diagnostics, asked on its link and answered between its runs of
          * guest code. A slice out has its side pumped by `step`; between slices nothing

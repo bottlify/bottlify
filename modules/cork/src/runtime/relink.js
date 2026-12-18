@@ -475,12 +475,8 @@ export function createRelink(state){
     const mergeStep = store=>{
         // Only on the worker: a merge is a relink after the warm-up, which on
         // the engine thread would be a slice's toll; weighed once a reading.
-        if (settings.mergeAfter <= 0 || !translatorReady())
-        {
-            return false;
-        }
-        readModules();
-        if (modulesRead === mergeRead)
+        // The feed already sampled the modules before it looked for work.
+        if (settings.mergeAfter <= 0 || modulesRead === mergeRead || !translatorReady())
         {
             return false;
         }
@@ -670,6 +666,11 @@ export function createRelink(state){
      * @returns {boolean} whether a batch was taken this call
      */
     const reformStep = store=>{
+        // A part left from the last batch is due even without new samples.
+        if (callsDue.size === 0 && reformsWanted.size === 0)
+        {
+            return false;
+        }
         const wanted = reformsWanted;
         for (const site of callsDue)
         {
@@ -940,6 +941,7 @@ export function createRelink(state){
         pagesFor,
         relinkStep,
         relinkEnded,
+        relinkPending: ()=>claimed || rt.relinkPuts.length > 0,
         readModules,
         profileAt,
         sampleCalls,

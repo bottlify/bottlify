@@ -14,6 +14,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { createForming } from './forming.js';
+import { createRelink } from './relink.js';
 import { memoryTranslationStore } from './cache.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { machine, observe, piece, translateUntil, untilTranslatorsLoaded }
@@ -660,3 +663,40 @@ test('a block of a region formed and not yet published is not queued when it is 
             await m.runtime.flush();
         }
     });
+
+test('an idle feed checks the workers and hot buckets in place', async()=>{
+    const translator = { pending: null };
+    const { translateNow } = createForming({
+        settings: { translate: true }, profileAt: 0, sampleCalls(){}, readModules(){},
+        translators: [translator], freeTranslator: ()=>translator, batchesOut: ()=>false,
+        toPublish: [], leaveOut: new Set(), copiesWanted: new Set(), queue: new Map(),
+        buckets: Array.from({ length: 16 }, ()=>new Map()), HOT_BUCKET: 10,
+        reformStep: ()=>false, relinkStep: ()=>false,
+    });
+    const bytes = await bytesPerCall(translateNow);
+    assert.equal(translateNow(), 0);
+    assert.ok(bytes < 16, `${bytes.toFixed(1)} bytes a feed`);
+});
+
+test('with no calls due, reforming needs no budget or iterators', ()=>{
+    let checks = 0;
+    const { reformStep } = createRelink({ settings: {}, holding: ()=>{
+        checks++;
+        return false;
+    } });
+    assert.equal(reformStep(null), false);
+    assert.equal(checks, 0);
+});
+
+test('a merge checks the worker pool only for a new reading', ()=>{
+    let checks = 0;
+    const { relinkStep } = createRelink({
+        settings: { mergeAfter: 1, relinkAfter: 0 }, placedLive: new Set(),
+        translatorReady(){
+            checks++;
+            return false;
+        },
+    });
+    assert.equal(relinkStep(null), false);
+    assert.equal(checks, 0);
+});
