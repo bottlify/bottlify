@@ -110,7 +110,7 @@ const DECODERS = {
 
 /**
  * A call whose arguments go to the context method of the same name, decoded.
- * Up to four one-word arguments are passed one by one: an array and a spread
+ * Up to six one-word arguments are passed one by one: an array and a spread
  * per call cost more than most of the calls do.
  *
  * @param {string} kinds @param {string} method
@@ -118,8 +118,8 @@ const DECODERS = {
  */
 const same = (kinds, method)=>{
     const args = wordsOf(kinds);
-    const [a, b, c, d] = [...kinds].map(kind=>DECODERS[kind]);
-    if (args !== kinds.length || args > 4)
+    const [a, b, c, d, e, f] = [...kinds].map(kind=>DECODERS[kind]);
+    if (args !== kinds.length || args > 6)
     {
         return { args, make: (context, call)=>context[method](...decode(call, kinds)) };
     }
@@ -131,6 +131,10 @@ const same = (kinds, method)=>{
         (context, call)=>context[method](a(call.arg(0)), b(call.arg(1)), c(call.arg(2))),
         (context, call)=>context[method](a(call.arg(0)), b(call.arg(1)), c(call.arg(2)),
             d(call.arg(3))),
+        (context, call)=>context[method](a(call.arg(0)), b(call.arg(1)), c(call.arg(2)),
+            d(call.arg(3)), e(call.arg(4))),
+        (context, call)=>context[method](a(call.arg(0)), b(call.arg(1)), c(call.arg(2)),
+            d(call.arg(3)), e(call.arg(4)), f(call.arg(5))),
     ];
     return { args, make: byCount[args] };
 };
@@ -574,9 +578,15 @@ const NAMES = /** @type {[string, number][]} */ (Object.keys(TABLE).map(name=>[n
 
 export const GL_COMMANDS = commandSet(NAMES, TABLE);
 
-/** The elements draws by their record's slot. */
-const ELEMENTS = new Map(Object.entries(TABLE).filter(([, entry])=>entry.elements)
-    .map(([name, entry])=>[GL_COMMANDS.commandSlot(name), entry]));
+/** The elements draws by their record's slot: an array, read for every record played. */
+const ELEMENTS = /** @type {(import('../d3d8/commands.js').CommandEntry | undefined)[]} */ ([]);
+for (const [name, entry] of Object.entries(TABLE))
+{
+    if (entry.elements)
+    {
+        ELEMENTS[GL_COMMANDS.commandSlot(name)] = entry;
+    }
+}
 
 /**
  * Plays a run of a context's ring (`commands`), but for each elements draw whose
@@ -606,7 +616,7 @@ export function playRing(context, records, since, named){
             // `commands` says what is wrong with it.
             break;
         }
-        const entry = ELEMENTS.get(commandWord(all, at));
+        const entry = ELEMENTS[commandWord(all, at)];
         const elements = entry?.elements;
         const copied = entry ? (length - HEADER - entry.args) * 4 : 0;
         const args = at + HEADER;

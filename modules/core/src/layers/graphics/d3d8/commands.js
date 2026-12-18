@@ -176,12 +176,11 @@ export function commandWords(records){
 
 /** @param {CommandWords} all @param {number} index */
 export function commandWord(all, index){
-    if (all instanceof GuestSpan)
+    if (all instanceof Uint32Array)
     {
-        return index >= 0 && index < (all.length >>> 2)
-            ? all.guest.u32(all.address + index * 4) : 0;
+        return all[index];
     }
-    return all[index];
+    return index >= 0 && index < (all.length >>> 2) ? all.guest.u32(all.address + index * 4) : 0;
 }
 
 /** What a record that names no objects has of them. @type {readonly any[]} */

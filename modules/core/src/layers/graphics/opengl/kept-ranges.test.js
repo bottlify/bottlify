@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createKeptRanges, keptLooks } from './kept-ranges.js';
+import { KEPT_BYTES, createKeptRanges, keptLooks } from './kept-ranges.js';
 
 const AT = 0x4000;
 const LENGTH = 12;
@@ -62,4 +62,27 @@ test('a side with no write watch never names a range by address', ()=>{
     const keep = createKeptRanges(()=>null);
     keep.stillAt('indices', AT, LENGTH, 0);
     assert.equal(keep.stillAt('indices', AT, LENGTH, keptLooks()), null);
+});
+
+test('past their bytes the least recently drawn ranges go, and only then', ()=>{
+    const keep = createKeptRanges(()=>null);
+    const quarter = KEPT_BYTES / 4;
+    /** @type {number[]} */
+    const dropped = [];
+    /** @param {number} address */
+    const draw = address=>{
+        const { entry } = keep('indices', address, quarter);
+        entry.drop ??= ()=>dropped.push(address);
+    };
+    for (const address of [0, 1, 2, 3, 0, 1, 2, 3])
+    {
+        draw(address);
+    }
+    assert.deepEqual(dropped, [], 'ranges that fit their bytes are all kept');
+    draw(0);
+    draw(4);
+    assert.deepEqual(dropped, [1], 'the range drawn longest ago goes, not one drawn again');
+    draw(5);
+    draw(6);
+    assert.deepEqual(dropped, [1, 2, 3]);
 });

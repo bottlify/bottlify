@@ -16,7 +16,7 @@ runners are in [`run/README.md`](run/README.md), the live switches in
 | `live/` | attach to a game a person is playing |
 | `read/` | read what a run left behind: a trace, a capture, shaders, a recording |
 | `translator/` | cork's work on a real program: its mix, its code, its calls, its cost |
-| `bench/` | cork's stand: the same work on every machine and browser, and its speed on this one |
+| `bench/` | cork's stand: the same work on every machine and browser, and its speed on this one; the engine's own costs, measured in Node |
 | `bundles/` | make, inspect and audit bottles, archives and installers |
 | `gates/` | two paths of the engine compared on a real GPU (npm run cdp:*) |
 | `checks/` | the rules of the code check:boundaries holds, and audits of the code run by hand |
@@ -562,6 +562,19 @@ geometric mean, 64-bit: 1839 MIPS
 ```
 
 From `node tools/bench/stand.mjs --only vm,vcall,calls512-scatter on cork 94512c08 with the stand, Node 22.22.0, a 4-core Xeon VM at 2.10 GHz, 2026-11-14`. Each workload runs on the guest's own clock, so its work (instructions, regions, every way between regions) is the same on any machine: "as recorded" is the translator doing what expected.json says; DIFFERS is the code, never the machine. MIPS is this machine's speed, the median of 7 rounds; noise is how far those rounds part (half their interquartile range): a difference inside it is not one this machine shows, and a second run can land outside it when the engine optimises otherwise (lua-x87 1290 and 2069 MIPS in two runs here). With --roots A,B a ratio column gives B against A round by round.
+
+### What does a draw cost the engine's thread when it plays an OpenGL context's command ring for a graphics worker?
+
+[`bench/gl-ring-draws.mjs`](bench/gl-ring-draws.mjs): `node tools/bench/gl-ring-draws.mjs [--draws 1100] [--indices 300] [--frames 24] [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]`
+
+```
+remote, state doom, 1100 draws a frame of 300 indices, 64 a ring run, 3000 other ranges kept, 24 frames (median of the last 21); node 26.15.0
+run 1: 9.68 µs a draw (min 6.70, max 17.75), wire 912 bytes a draw
+run 2: 9.52 µs a draw (min 6.86, max 16.51), wire 912 bytes a draw
+run 3: 9.86 µs a draw (min 7.01, max 17.15), wire 912 bytes a draw
+```
+
+From `node tools/bench/gl-ring-draws.mjs --runs 3 on core e20baa28a with the kept ranges' walk fixed, an 8 GB M-series Mac at load average 7 (another game running), 2026-12-18`. A line a run: the median over the frames of the engine's time a draw in playRing, the played side's share left out, its fastest and slowest frame, and the wire's bytes a draw. Each draw follows the state an ARB-program renderer sets for it (arrays out of a buffer object, fifteen program parameters, five textures), as Doom 3's interactions do; about 900 bytes a draw is that state, its indices go by address. On a loaded machine the min is the steadier figure: here 6.7-7.0 against 8.2-9.5 before the fix, medians 9.5-9.9 against 12-15.
 
 ### How fast is cork on this device, in its own browser, and is one build of cork faster than another there, over several runs?
 

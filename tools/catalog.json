@@ -492,6 +492,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/bench/gl-ring-draws.mjs",
+   "category": "bench",
+   "browser": false,
+   "question": "What does a draw cost the engine's thread when it plays an OpenGL context's command ring for a graphics worker?",
+   "command": "node tools/bench/gl-ring-draws.mjs [--draws 1100] [--indices 300] [--frames 24] [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]",
+   "tests": [],
+   "sample": "remote, state doom, 1100 draws a frame of 300 indices, 64 a ring run, 3000 other ranges kept, 24 frames (median of the last 21); node 26.15.0\nrun 1: 9.68 µs a draw (min 6.70, max 17.75), wire 912 bytes a draw\nrun 2: 9.52 µs a draw (min 6.86, max 16.51), wire 912 bytes a draw\nrun 3: 9.86 µs a draw (min 7.01, max 17.15), wire 912 bytes a draw",
+   "source": "node tools/bench/gl-ring-draws.mjs --runs 3 on core e20baa28a with the kept ranges' walk fixed, an 8 GB M-series Mac at load average 7 (another game running), 2026-12-18",
+   "read": "A line a run: the median over the frames of the engine's time a draw in playRing, the played side's share left out, its fastest and slowest frame, and the wire's bytes a draw. Each draw follows the state an ARB-program renderer sets for it (arrays out of a buffer object, fifteen program parameters, five textures), as Doom 3's interactions do; about 900 bytes a draw is that state, its indices go by address. On a loaded machine the min is the steadier figure: here 6.7-7.0 against 8.2-9.5 before the fix, medians 9.5-9.9 against 12-15.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/bench/index.html",
    "category": "bench",
    "browser": true,

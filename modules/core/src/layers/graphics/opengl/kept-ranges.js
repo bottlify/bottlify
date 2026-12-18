@@ -37,6 +37,13 @@ import { GuestSpan } from '../internal/guest-span.js';
 /** The bytes of client ranges each side keeps, past which the least recently drawn go. */
 export const KEPT_BYTES = 32 << 20;
 
+/**
+ * What the eviction walks while the ranges fit their bytes: none. A map's walk first
+ * steps over every entry deleted from its front, and each draw deletes and sets its
+ * range again, so a walk begun at every draw was most of the draw's cost.
+ */
+const NO_RANGES = new Map();
+
 /** The looks at ranges a write watch made, counted: the order `stillAt` compares. */
 let looks = 0;
 
@@ -93,7 +100,8 @@ export function createKeptRanges(take, watchWrites = null){
     /** @type {Keep['stillAt']} */
     const stillAt = (kind, address, length, since)=>{
         const key = `${kind}:${address}:${length}`;
-        const range = kept.get(key) ?? watched.get(key);
+        const entry = kept.get(key);
+        const range = entry ?? watched.get(key);
         if (range === undefined)
         {
             const watch = watchWrites?.(address, length) ?? null;
@@ -103,7 +111,7 @@ export function createKeptRanges(take, watchWrites = null){
                 watch.take(address, length);
                 watched.set(key, { watch, from: ++looks, length });
                 watchedBytes += length;
-                for (const [oldest, old] of watched)
+                for (const [oldest, old] of watchedBytes > KEPT_BYTES ? watched : NO_RANGES)
                 {
                     if (watchedBytes <= KEPT_BYTES)
                     {
@@ -123,7 +131,6 @@ export function createKeptRanges(take, watchWrites = null){
         {
             // Taken here, the write is the next draw's: it takes the range again.
             range.from = ++looks;
-            const entry = kept.get(key);
             if (entry)
             {
                 entry.stale = true;
@@ -134,7 +141,7 @@ export function createKeptRanges(take, watchWrites = null){
         {
             return 'written';
         }
-        return kept.get(key) === range && !kept.get(key)?.stale ? 'kept' : 'handed';
+        return entry !== undefined && !entry.stale ? 'kept' : 'handed';
     };
     /**
      * @param {string} kind @param {number} address @param {number} length
@@ -153,7 +160,7 @@ export function createKeptRanges(take, watchWrites = null){
             kept.delete(key);
         }
         kept.set(key, entry);
-        for (const [oldest, old] of kept)
+        for (const [oldest, old] of bytes > KEPT_BYTES ? kept : NO_RANGES)
         {
             if (bytes <= KEPT_BYTES || old === entry)
             {
