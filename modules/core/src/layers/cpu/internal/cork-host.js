@@ -3963,9 +3963,11 @@ export function createCorkHost(config){
         },
         /**
          * @param {number} address @param {number} length
+         * @param {number[]} [written]
          * @returns {number[] | null}
          */
-        takeWrites: (address, length)=>runtime.takeWrites?.(address, length) ?? null,
+        takeWrites: (address, length, written = [])=>
+            runtime.takeWrites?.(address, length, written) ?? null,
         /** @param {number} address @param {number} length */
         markWritten: (address, length)=>runtime.markWritten?.(address, length),
         /**
@@ -4698,8 +4700,9 @@ function twoBlockRuntime(image, low){
         storesTested,
         // Both blocks can write the same low stack. Arm the shared flags once
         // and trust the mark only when stores from both blocks would set it.
-        /** @param {number} address @param {number} length */
-        takeWrites: (address, length)=>image.takeWrites?.(address, length, storesTested),
+        /** @param {number} address @param {number} length @param {number[]} written */
+        takeWrites: (address, length, written)=>
+            image.takeWrites?.(address, length, written, storesTested),
         forcedStep: byRip('forcedStep'),
         interpretedAt: byRip('interpretedAt'),
         translatePending: ()=>Promise.all([image.translatePending(), low.translatePending()]),

@@ -275,12 +275,14 @@ test('every store to a watched page marks it, on every path and on another execu
 test('a page never armed is taken as written, and one on a stack while its stores go '
     + 'untested always is', ()=>{
     const host = createCorkHost({ ...CONFIG, engine });
-    assert.deepEqual(host.takeWrites(DATA, 2 * 4096), [DATA >>> 12, (DATA >>> 12) + 1],
+    /** @type {number[]} */
+    const written = [];
+    assert.deepEqual(host.takeWrites(DATA, 2 * 4096, written), [DATA >>> 12, (DATA >>> 12) + 1],
         'never armed: either may differ');
-    assert.deepEqual(host.takeWrites(DATA, 2 * 4096), [], 'armed since');
+    assert.deepEqual(host.takeWrites(DATA, 2 * 4096, written), [], 'armed since');
     host.noteStack(DATA, 4096);
-    assert.deepEqual(host.takeWrites(DATA, 2 * 4096), [DATA >>> 12], 'the stack\'s page');
-    assert.deepEqual(host.takeWrites(DATA, 2 * 4096), [DATA >>> 12], 'every time');
+    assert.deepEqual(host.takeWrites(DATA, 2 * 4096, written), [DATA >>> 12], 'the stack\'s page');
+    assert.deepEqual(host.takeWrites(DATA, 2 * 4096, written), [DATA >>> 12], 'every time');
 });
 
 /** Pages the stores in flight are watched over: one a round, each written in one round only. */

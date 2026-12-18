@@ -45,7 +45,7 @@ const PAGE = 4096;
  */
 
 /**
- * @param {{ take: (address: number, length: number) => number[],
+ * @param {{ take: (address: number, length: number, out: number[]) => number[],
  *     epochs: () => ArrayLike<number | undefined> }} engine
  *     take: the engine's marks of a range's pages, each armed again (`takeWrites`): those
  *     written since they were armed, never armed, or never marked by a store; epochs: each
@@ -54,6 +54,8 @@ const PAGE = 4096;
  */
 export function createWriteClock({ take, epochs }){
     let tick = 0;
+    /** Only look reads these marks. Watches keep their own results. @type {number[]} */
+    const marks = [];
     /** The tick each page was last found written at. @type {Map<number, number>} */
     const writtenAt = new Map();
     /**
@@ -102,7 +104,7 @@ export function createWriteClock({ take, epochs }){
      */
     const look = (first, last)=>{
         tick++;
-        const written = take(first * PAGE, (last - first + 1) * PAGE);
+        const written = take(first * PAGE, (last - first + 1) * PAGE, marks);
         // After the arming: an executor running then may have tested a page
         // before it.
         // The counts read once a look: a page's are read at once, and running keeps a copy.

@@ -78,10 +78,9 @@ export function createCorkRuntime(env){
     const rt = /** @type {import('./state.js').State} */ (baseState(env));
     const { layout, settings, codeShared, pages, table, resumable, entries, view,
         counterWord, profiling, rangeParam } = rt;
-    // The instructions translated code retired, counted by the run loop below with nothing
-    // between it and a region's return; the parts read it through the state.
-    let corkRetired = 0;
-    join(rt, { get corkRetired(){ return corkRetired; } });
+    // A field can hold a double in place once the total outgrows a small integer.
+    const translated = { retired: 0 };
+    join(rt, { get corkRetired(){ return translated.retired; } });
     // The parts, each made over what the base and the parts before it hold (a part reads
     // what a later one makes through the state, when it runs).
     const { noteStall, exits, untranslatedBy, interpretedAt, forcedStep, counters, counts,
@@ -197,7 +196,7 @@ export function createCorkRuntime(env){
             }
             const code = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
             const retired = (counterWord() - before) >>> 0;
-            corkRetired += tierEntered === null ? retired
+            translated.retired += tierEntered === null ? retired
                 : retired - ((tierEntered() - tierBefore) >>> 0);
             const left = KINDS[code & 0xff] ?? 'untranslated';
             // An untranslated exit's vector past every other is a far exit's (`FAR`), kept

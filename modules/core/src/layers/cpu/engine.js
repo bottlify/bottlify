@@ -856,13 +856,11 @@ export function engineContractProblem(engineModule, url){
  * @property {(page: number) => boolean} [storesTested]  Whether stores test the flags of
  *     this absolute guest page (address divided by 4096, rounded down). The low stack
  *     is shared by code blocks. A high rsp ends unchecked stack stores.
- * @property {(address: number, length: number,
- *     tested?: (page: number) => boolean) => number[]} [takeWrites]  Absolute pages
- *     written since arming. A machine with two code blocks supplies their combined test.
- *     Include pages never armed or on a stack whose stores go untested,
- *     each armed from now: a store finds an armed page by the flag its page check reads
- *     already. One set of marks for every caller, and blind to a store another executor
- *     tested before the arming: the cpu layer's write watch (`write-clock.js`) answers both.
+ * @property {(address: number, length: number, written: number[],
+ *     tested?: (page: number) => boolean) => number[]} [takeWrites]  Overwrite and return
+ *     written with the absolute pages changed or never armed. Both code blocks share
+ *     the marks, so a page needs store checks in both. The write clock accounts for
+ *     other watches and stores in flight.
  * @property {(address: number, length: number) => void} [markWritten]  Bytes another
  *     thread wrote into guest memory in place: the armed pages they reach are marked.
  * @property {(base: number, size: number) => void} noteStack  A thread's stack: a store

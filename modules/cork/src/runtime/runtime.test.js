@@ -469,6 +469,26 @@ test('the slice counters carry the snapshot\'s numbers without its sorted exit t
     assert.ok(!('exitsByTarget' in cheap), 'no sorted targets on the slice path');
 });
 
+test('a translated loop counts past a word without boxing the total on each run', async()=>{
+    const m = machine();
+    m.write(CODE, [0x40, 0xeb, 0xfd]);
+    m.runtime.noteHot(CODE);
+    await m.runtime.translatePending();
+    const entry = m.runtime.entryOf(CODE);
+    assert.ok(entry >= 0);
+    const step = 2 ** 30;
+    for (let i = 0; i < 5; i++)
+    {
+        assert.equal(m.runtime.run(entry, step).retired, step);
+    }
+    assert.equal(m.runtime.counters().retired, 5 * step);
+    const bytes = await bytesPerCall(()=>{
+        m.runtime.run(entry, 8);
+    });
+    assert.equal(m.runtime.counters().retired, 2 ** 32 + m.counter());
+    assert.ok(bytes < 8, `${bytes.toFixed(1)} bytes a run`);
+});
+
 test('the slice counters are one record filled in place', async()=>{
     // Asked at every slice and twice a turn: a record a time was 88 bytes
     // (node) of an engine thread's garbage.

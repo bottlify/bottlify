@@ -2601,21 +2601,25 @@ test('a high image without a lower runtime still watches the low stack on every 
             assert.equal(peer.storesTested(at + 4096, 4), true);
             assert.equal(peer.storesTested(at + 2 ** 32, 4), true);
             assert.equal(peer.holdPages(at, 4096, true), false);
-            assert.deepEqual(peer.takeWrites(at, 4), [at / 4096]);
-            assert.deepEqual(peer.takeWrites(at, 4), [at / 4096]);
+            /** @type {number[]} */
+            const written = [];
+            assert.deepEqual(peer.takeWrites(at, 4, written), [at / 4096]);
+            assert.deepEqual(peer.takeWrites(at, 4, written), [at / 4096]);
         }
     });
 
 test('a partial watch past the last page never arms its low alias', ()=>{
     const machine = host();
     const end = 2 ** 32;
-    machine.takeWrites(0, 4);
-    assert.deepEqual(machine.takeWrites(end - 2, 4), [0xfffff, 0x100000]);
-    assert.deepEqual(machine.takeWrites(end - 2, 4), [0x100000]);
+    /** @type {number[]} */
+    const written = [];
+    machine.takeWrites(0, 4, written);
+    assert.deepEqual(machine.takeWrites(end - 2, 4, written), [0xfffff, 0x100000]);
+    assert.deepEqual(machine.takeWrites(end - 2, 4, written), [0x100000]);
     machine.markWritten(end - 2, 4);
-    assert.deepEqual(machine.takeWrites(end - 2, 4), [0xfffff, 0x100000]);
+    assert.deepEqual(machine.takeWrites(end - 2, 4, written), [0xfffff, 0x100000]);
     machine.markWritten(end, 4);
-    assert.deepEqual(machine.takeWrites(0, 4), []);
+    assert.deepEqual(machine.takeWrites(0, 4, written), []);
 });
 
 for (const namedFirst of [true, false])

@@ -485,13 +485,13 @@ export function createCodeWrites(state){
      * the host's write watch (`write-clock.js` in the cpu layer) answers both.
      *
      * @param {number} address @param {number} length
+     * @param {number[]} written  overwritten even when no page changed
      * @param {(page: number) => boolean} [tested]  all runtimes sharing the flags
      * @returns {number[]}
      */
-    const takeWrites = (address, length, tested)=>{
+    const takeWrites = (address, length, written, tested)=>{
         const checks = tested ?? watchable;
-        /** @type {number[]} */
-        const written = [];
+        let count = 0;
         const start = address < 0 ? address >>> 0 : address;
         const limit = (layout.space ?? 2 ** 32) / GUEST_PAGE;
         const last = Math.floor((start + Math.max(length, 1) - 1) / GUEST_PAGE);
@@ -500,8 +500,12 @@ export function createCodeWrites(state){
             // An unaddressable tail cannot be armed. Always report it as changed.
             if (page >= limit || !checks(page) || pages.takeWritten(page))
             {
-                written.push(page);
+                written[count++] = page;
             }
+        }
+        if (written.length !== count)
+        {
+            written.length = count;
         }
         return written;
     };
@@ -513,6 +517,20 @@ export function createCodeWrites(state){
      */
     const markWritten = (address, length)=>{
         pages.markWrittenRange(address, length);
+    };
+    /** @param {number} address @param {number} size */
+    const applyCodeWrite = (address, size)=>{
+        if (size === -1 || size === 0xffffffff)
+        {
+            // A lap loses the addresses. Check every region against its bytes.
+            const changed = new Set([...rt.regions].filter(bytesChanged));
+            for (const [page, on] of [...byPage])
+            {
+                invalidatePage(page, [...on].filter(record=>changed.has(record)));
+            }
+            return;
+        }
+        storeIntoBlock(address, size);
     };
     /**
      * The stores into code the process's other executors met since this
@@ -538,21 +556,7 @@ export function createCodeWrites(state){
         {
             rt.flatPageClosed();
         }
-        return codeShared?.take((address, size)=>{
-            if (size === -1 || size === 0xffffffff)
-            {
-                // Which stores were lost is not known, so every region is judged by its
-                // bytes, as a stored one is taken (`summary.js`): a lap drops what changed,
-                // not all the code, which came back the same from the store.
-                const changed = new Set([...rt.regions].filter(bytesChanged));
-                for (const [page, on] of [...byPage])
-                {
-                    invalidatePage(page, [...on].filter(record=>changed.has(record)));
-                }
-                return;
-            }
-            storeIntoBlock(address, size);
-        }) ?? 0;
+        return codeShared?.take(applyCodeWrite) ?? 0;
     };
     /**
      * Unchecked stack stores target the low 4 GiB, regardless of where

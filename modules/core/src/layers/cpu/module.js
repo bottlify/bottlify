@@ -2236,8 +2236,19 @@ export function createCpuModule(){
                         const epochCounts = [];
                         writes = state.writes = { host, clock: createWriteClock({
                             // Every page, where the engine cannot say which.
-                            take: (from, bytes)=>host.takeWrites(from, bytes)
-                                ?? Array.from({ length: bytes / 4096 }, (_, at)=>from / 4096 + at),
+                            take(from, bytes, out){
+                                const pages = host.takeWrites(from, bytes, out);
+                                if (pages !== null)
+                                {
+                                    return pages;
+                                }
+                                for (let at = 0; at < bytes / 4096; at++)
+                                {
+                                    out[at] = from / 4096 + at;
+                                }
+                                out.length = bytes / 4096;
+                                return out;
+                            },
                             // One list, filled again: the clock reads it at once.
                             epochs: ()=>{
                                 // An executor gone counts none, as one never there.

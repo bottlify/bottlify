@@ -11,6 +11,7 @@ import { CODE_WRITE_SLOTS, SHARED_CODE_BYTES, SharedSwitch, createSharedCode }
 import { PAGE, Tables, frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, tablesSize }
     from './layout.js';
 import { createMemory, mapFrame, markFrameClosed } from '@bottlify/cellar';
+import { createCodeWrites } from './code-writes.js';
 import { createCorkRuntime } from './runtime.js';
 import { PageFlag, readableFrameOffset } from './pages.js';
 import { unpackRegion } from './cache.js';
@@ -29,6 +30,32 @@ const run = await createMemory({ memory: { hot: 4 << 20 } });
  * @param {WebAssembly.Memory} m @param {number} index
  */
 const executor = (m, index)=>createSharedCode(m, 0, index, run.identities.join());
+
+test('the runtime reuses its journal reader even on empty slices', ()=>{
+    const shared = executor(memory(), 0);
+    const readers = new Set();
+    const { takeCodeWrites } = createCodeWrites({ codeShared: {
+        ...shared,
+        /** @param {Parameters<typeof shared.take>[0]} apply */
+        take(apply){
+            readers.add(apply);
+            return shared.take(apply);
+        },
+    } });
+    assert.equal(takeCodeWrites(), 0);
+    assert.equal(takeCodeWrites(), 0);
+    assert.equal(readers.size, 1);
+});
+
+test('the write watch overwrites the caller list even when the page is clean', ()=>{
+    const { a } = sharedRuntimes();
+    assert.ok(a.takeWrites);
+    const out = [3, 4];
+    assert.equal(a.takeWrites(4096, 4, out), out);
+    assert.deepEqual(out, [1]);
+    assert.equal(a.takeWrites(4096, 4, out), out);
+    assert.deepEqual(out, []);
+});
 
 test('a page stays held while any executor holds code on it', ()=>{
     const m = memory();
@@ -316,8 +343,10 @@ test('a shared high code block clips stacks and refuses partial publication acro
         assert.equal(a.storesTested(base / 4096 - 1), false);
         assert.equal(a.storesTested(base * 2 / 4096 - 1), true);
         assert.equal(b.storesTested(base / 4096 + 7), true);
-        assert.deepEqual(a.takeWrites(base, 4), [base / 4096]);
-        assert.deepEqual(a.takeWrites(base, 4), []);
+        /** @type {number[]} */
+        const written = [];
+        assert.deepEqual(a.takeWrites(base, 4, written), [base / 4096]);
+        assert.deepEqual(a.takeWrites(base, 4, written), []);
 
         const last = base * 2 / 4096 - 1;
         const flags = b.pages.get(last);

@@ -28,10 +28,9 @@ function marks(){
                 state.set(page, 'written');
             }
         },
-        /** @param {number} address @param {number} length */
-        take(address, length){
-            /** @type {number[]} */
-            const written = [];
+        /** @param {number} address @param {number} length @param {number[]} written */
+        take(address, length, written){
+            written.length = 0;
             for (let page = address >>> 12; page <= (address + length - 1) >>> 12; page++)
             {
                 if (unwatched.has(page) || state.get(page) !== 'armed')
@@ -47,6 +46,24 @@ function marks(){
 
 /** @param {ReturnType<typeof marks>} engine */
 const clockOver = engine=>createWriteClock({ take: engine.take, epochs: ()=>engine.epochs });
+
+test('every watch takes the engine\'s marks into the clock\'s one scratch list', ()=>{
+    const lists = new Set();
+    const clock = createWriteClock({
+        take(address, length, out){
+            assert.ok(Array.isArray(out));
+            lists.add(out);
+            out[0] = address / 4096;
+            return out;
+        },
+        epochs: ()=>[],
+    });
+    const first = clock.watch(4096, 4);
+    const second = clock.watch(8192, 4);
+    assert.deepEqual([...first.take(4096, 4)], [1]);
+    assert.deepEqual([...second.take(8192, 4)], [2]);
+    assert.equal(lists.size, 1);
+});
 
 test('a watch takes the pages written since its last look at them, and only those', ()=>{
     const engine = marks();
