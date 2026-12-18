@@ -225,6 +225,8 @@ const EMITTED = {
     207: '383d90d7a0a6d63d',
     // An access's rare frame exits one inline test and a call of the shared `frameHit`.
     208: '09db0ded8b6e1bbd',
+    // Only an access's page test is hinted unlikely, and none inside another guard.
+    209: 'f1e94e58711f22f6',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

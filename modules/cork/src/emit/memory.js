@@ -309,7 +309,7 @@ export function checkAccess(e, size, options = {}){
         beyond(e);
         b.op(I32.or);
     }
-    e.openGuard('flagged', EMPTY);
+    e.openAccessGuard('flagged', EMPTY);
     if (window)
     {
         beyond(e);
@@ -360,7 +360,7 @@ function takeFrameEntry(e, size, counted, testPages, whole){
     frameSlot(e, whole);
     loadEntry(e).localTee(entry);
     entryLow(e).i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
-    e.openGuard('frameBits', EMPTY);
+    e.openAccessGuard('frameBits', EMPTY);
     // Whether the access may leave, in one test inline: its frame away, its bytes past a
     // seam, or (for a read) its pages' flags up as `checkAccess` reads them, its next page
     // too. Which exit it takes, rare, is the shared helper's (`addFrameHitHelper`): inline
@@ -2396,7 +2396,7 @@ export function emitGroupChecks(e, checks, at = -1){
             b.unlikely().brIf(e.depthOf('windowHeld'));
             return;
         }
-        e.openGuard(name, EMPTY);
+        e.openAccessGuard(name, EMPTY);
         exit();
         e.close();
     };
@@ -2509,7 +2509,7 @@ export function emitGroupChecks(e, checks, at = -1){
         }
         // Out of line: a window seldom finds a flag up, and its test inline
         // was most of the bytes of a region's stack accesses.
-        e.openGuard('window', EMPTY);
+        e.openAccessGuard('window', EMPTY);
         if (e.width.bits === 64)
         {
             b.localGet(Local.t64);
@@ -3469,7 +3469,7 @@ function windowTest(e, size, counted){
     // an address near 2^64 (a negative pointer) as past it too.
     b.localGet(windowLocal(e))
         .i64const(BigInt(2 ** spaceBits(e.layout) - Math.max(size, 1))).op(I64.gtU);
-    e.openGuard('window', EMPTY);
+    e.openAccessGuard('window', EMPTY);
     faultHere(e, counted);
     e.close();
 }

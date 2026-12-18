@@ -576,6 +576,7 @@ export function createPublish(state){
             return;
         }
         counts.moduleBytes += batch.module.length;
+        counts.relinkBytes += batch.module.length;
         const key = moduleKey(store, batch);
         const instance = instantiate(compiled ?? batch.module, batch.module.length, key);
         if (instance === null)

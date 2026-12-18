@@ -9,7 +9,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
 import { formRegion, inlineReturns } from '../region.js';
-import { ModuleBuilder } from '../wasm/encoder.js';
+import { Body, ModuleBuilder } from '../wasm/encoder.js';
 import { ownLayout } from '../runtime/layout.js';
 import { blockState, interpret } from '../interp.js';
 import {
@@ -672,15 +672,19 @@ function hintedOpcodes(bytes){
     return offsets.map(offset=>body[offset]);
 }
 
-test('the ways out a loop rarely takes are branches hinted unlikely', ()=>{
+test('the page test of a loop\'s access is a branch hinted unlikely, its budget not', ()=>{
     // mov ecx, 1000; L: add eax, [DATA]; dec ecx; jnz L; hlt -- the page test of the
-    // load, the budget on the back edge: every hint names an `if` or a `br_if`.
+    // load is hinted, an `if` or a `br_if`; the budget on the back edge is not, nor
+    // anything of the same loop adding a constant (add eax, 3).
+    const alone = createTestMachine();
+    alone.write(CODE, [0xb9, ...u32(1000), 0x83, 0xc0, 0x03, 0x49, 0x75, 0xfa, 0xf4]);
+    assert.deepEqual(hintedOpcodes(alone.translate(CODE).bytes), []);
     const m = createTestMachine();
     m.write(CODE, [0xb9, ...u32(1000), 0x03, 0x05, ...u32(DATA), 0x49, 0x75, 0xf7, 0xf4]);
     m.writeU32(DATA, 3);
     const unit = m.translate(CODE);
     const opcodes = hintedOpcodes(unit.bytes);
-    assert.ok(opcodes.length >= 2, `hinted: ${opcodes.length}`);
+    assert.ok(opcodes.length >= 1, `hinted: ${opcodes.length}`);
     assert.ok(opcodes.every(opcode=>opcode === 0x04 || opcode === 0x0d),
         opcodes.map(opcode=>opcode.toString(16)).join(' '));
     assert.equal(unit.run(CODE, 1_000_000).kind, Exit.HALT);
@@ -1050,10 +1054,10 @@ test('every block start of a structured region runs as the interpreter runs it',
     }
 });
 
-test('a call made as a wasm call has its rare ways out hinted unlikely', ()=>{
+test('a call made as a wasm call leaves its rare ways out unhinted', ()=>{
     // mov ecx, 5; L: call F; dec ecx; jnz L; hlt; F: inc edx; ret -- with callReturn the
-    // call leaves only past the depth of waiting calls or on a spent budget, and goes up
-    // only when the callee left for the host: both ways hinted, beside the loop's own.
+    // call leaves past the depth of waiting calls, on a spent budget, or when the callee
+    // left for the host: ways out of a transfer, which a hint made no faster (`openExit`).
     const layout = ownLayout({ ramSize: 1 << 22, hashSlots: 1 << 16 });
     const features = { simd: true, tailCalls: true, defaultNaNNegative: false };
     const program = [0xb9, 5, 0, 0, 0, 0xe8, 0x04, 0, 0, 0, 0x49, 0x75, 0xf8, 0xf4, 0x42, 0xc3];
@@ -1068,7 +1072,42 @@ test('a call made as a wasm call has its rare ways out hinted unlikely', ()=>{
         assert.ok(hints.every(at=>body[at] === 0x04 || body[at] === 0x0d), 'every hint an if');
         return hints.length;
     };
-    assert.ok(hinted(true) >= hinted(false) + 2, `${hinted(true)} hints, ${hinted(false)} without`);
+    assert.equal(hinted(true), hinted(false));
+});
+
+test('only an access\'s page test is hinted, and not inside another guard', ()=>{
+    const emitter = Object.assign(Object.create(RegionEmitter.prototype),
+        { controls: [], openAt: new Map(), guardAt: -1, b: new Body() });
+    /** @type {number[]} */
+    const ifs = [];
+    /** @param {string} name @param {boolean} [access] */
+    const guard = (name, access = false)=>{
+        ifs.push(emitter.b.length);
+        if (access)
+        {
+            emitter.openAccessGuard(name);
+        }
+        else
+        {
+            emitter.openGuard(name);
+        }
+    };
+    guard('flagged', true);
+    guard('inaccessible');
+    emitter.close();
+    guard('window', true);
+    emitter.close();
+    emitter.close();
+    guard('spent');
+    guard('window', true);
+    emitter.close();
+    emitter.close();
+    emitter.openIf('taken');
+    guard('window', true);
+    emitter.close();
+    emitter.close();
+    assert.deepEqual(emitter.b.hints, [ifs[0], ifs[5]], 'the access guards outside any other');
+    assert.equal(emitter.guardAt, -1);
 });
 
 test('a state block without a flag record, or a 64-bit one without SIMD, is refused', ()=>{

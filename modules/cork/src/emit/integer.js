@@ -308,8 +308,8 @@ function callAndReturn(e, next, target, mechanism){
     atState(context, b).load('i32', { offset: depth }).localTee(Local.t1);
     atState(context, b).load('i32', { offset: layout.regs + CallStack.SHORT }).op(I32.add)
         .i32const(CallStack.LIMIT).op(I32.geU)
-        .unlikely().brIf(e.depthOf('plain'));
-    b.localGet(Local.budget).i32const(0).op(I32.leS).unlikely().brIf(e.depthOf('plain'));
+        .brIf(e.depthOf('plain'));
+    b.localGet(Local.budget).i32const(0).op(I32.leS).brIf(e.depthOf('plain'));
     b.br(e.depthOf('callable'));
     e.close();
     e.exitDynamic(Exit.UNTRANSLATED);
@@ -451,7 +451,7 @@ function linkedCall(e, target){
     b.op(I32.ne);
     if (!oneTest)
     {
-        b.unlikely().brIf(e.depthOf('through'));
+        b.brIf(e.depthOf('through'));
         b.localGet(Local.t2).load('i32_16u', { offset: 10 });
     }
     else
@@ -463,7 +463,7 @@ function linkedCall(e, target){
     {
         b.op(I32.or);
     }
-    b.unlikely().brIf(e.depthOf('anyTop'));
+    b.brIf(e.depthOf('anyTop'));
     if (oneTest)
     {
         linkedCallOf(e);

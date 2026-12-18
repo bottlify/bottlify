@@ -1359,6 +1359,8 @@ export class RegionEmitter {
         this.controls = [];
         /** @type {Map<string, number[]>} by label, where in `controls` it is open */
         this.openAt = new Map();
+        /** Where in `controls` the outermost open guard is (`openGuard`), -1 for none. */
+        this.guardAt = -1;
         /**
          * What the flag record holds at this point of the block, when known:
          * the unfolded kind and width code, or null when the block was
@@ -2125,18 +2127,36 @@ export class RegionEmitter {
     }
 
     /**
-     * An `if` whose body is a slow path rarely taken -- a spent budget, a page
-     * not clean, a store into code, a fault, an x87 stack shape or precision
-     * control other than the region's, an exception the processor would raise
-     * -- marked unlikely for the engine, so the code it guards goes out of line
-     * and its spills with it, where they sat on the path that goes on. A branch
-     * that data decides (`zero` in `bsf`, `taken`) is an `openIf`.
+     * An `if` whose body is a slow path rarely taken (a spent budget, a fault, a
+     * transfer's way out). Not hinted: V8 keeps each hint, ~69 bytes, for the
+     * module's life, and the stand ran no slower without them. A branch that data
+     * decides (`zero` in `bsf`, `taken`) is an `openIf`.
      *
      * @param {string} name @param {number} type
      */
     openGuard(name, type = EMPTY){
+        if (this.guardAt < 0)
+        {
+            this.guardAt = this.controls.length;
+        }
         this.push(name);
-        this.b.unlikely().if(type);
+        this.b.if(type);
+    }
+
+    /**
+     * The guard of a guest access's page test, marked unlikely for the engine, so
+     * the slow path goes out of line and its spills with it, off the path a loop's
+     * accesses take: without it the stand ran 7 % slower (fmath-x87 1.3x). Inside
+     * another guard it is out of line already, and goes unmarked.
+     *
+     * @param {string} name @param {number} type
+     */
+    openAccessGuard(name, type = EMPTY){
+        if (this.guardAt < 0)
+        {
+            this.b.unlikely();
+        }
+        this.openGuard(name, type);
     }
 
     close(){
@@ -2144,6 +2164,10 @@ export class RegionEmitter {
         if (name !== undefined)
         {
             this.openAt.get(name)?.pop();
+        }
+        if (this.controls.length === this.guardAt)
+        {
+            this.guardAt = -1;
         }
         this.b.end();
     }

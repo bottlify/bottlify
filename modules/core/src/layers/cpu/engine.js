@@ -571,6 +571,7 @@ export function engineContractProblem(engineModule, url){
  * @property {number} modules          Wasm modules instantiated.
  * @property {number} [relinks]        Relinks begun: the running regions gathered into big modules.
  * @property {number} [relinked]       Regions switched to a relinked module's function.
+ * @property {number} [relinkBytes]    Of `moduleBytes`, the wasm bytes relinks and merges built.
  * @property {number} [merges]         Two modules gathered into one because one kept
  *     transferring into the other (`mergeAfter`).
  * @property {number} [merged]         The regions those merges built again (of `relinked`).
