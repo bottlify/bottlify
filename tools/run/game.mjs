@@ -1257,8 +1257,12 @@ function describe(result, context, calls, symbols){
             const spent = one.spent;
             if (!spent || one.retired === null)
             {
-                say(`    e${one.index}: not answered yet`);
+                say(`    e${one.index}: ${one.answer ?? 'not answered yet'}`);
                 continue;
+            }
+            if (one.unanswered)
+            {
+                say(`    e${one.index}: its last report ${one.unanswered}; the one before:`);
             }
             const computing = spent.slicesMs - spent.answerWaitMs;
             // Where this executor's interpreter spent its instructions (`timings`).
@@ -1574,7 +1578,11 @@ function describe(result, context, calls, symbols){
             // given different data by the program itself.
             say(`    compressed textures handed over: ${graphics.compressedTextures}`);
         }
-        if (graphics.playedTextures)
+        if (graphics.playedTextures?.notAnswered)
+        {
+            say(`    textures the graphics worker read: ${graphics.playedTextures.notAnswered}`);
+        }
+        else if (graphics.playedTextures)
         {
             // The same as the graphics worker read them: a digest that differs is texels
             // that changed between the call and the worker's read.
@@ -2878,7 +2886,7 @@ export async function game(options){
                             mb(counts.zeroed)} MB of it zeroed${
                             counts.stopped ? '' : '; never marked: the whole run'})`
                     : `graphics capture: none written (${capture.posted?.failed
-                        ?? `${capture.bytes} bytes captured`}${counts.failed
+                        ?? capture.notAnswered ?? `${capture.bytes} bytes captured`}${counts.failed
                         ? `; it stopped: ${counts.failed}` : ''})`);
             }
         }

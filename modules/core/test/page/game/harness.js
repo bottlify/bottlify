@@ -1279,6 +1279,14 @@ export function presentingProcess(found, facadeFrames, facadeCreated = []){
 }
 
 /**
+ * A readout asked across a link that was not answered, as the report says it.
+ *
+ * @param {unknown} error
+ */
+const notAnswered = error=>({ notAnswered: `not answered: ${error instanceof Error
+    ? `${error.name}: ${error.message}` : String(error)}` });
+
+/**
  * What `standing` reports of each process: the few metrics a stopped run is
  * read from, small enough to cross from a worker every few seconds.
  *
@@ -2065,8 +2073,8 @@ export function createHarness(canvas, how = {}){
         {
             // Hundreds of megabytes: posted to the driver, which writes them
             // down as they come, rather than carried in the result.
-            const captured = await app.debug.captured();
-            const bytes = captured.bytes;
+            const captured = await app.debug.captured().catch(notAnswered);
+            const bytes = captured.bytes ?? null;
             const posted = bytes && typeof request.captureGraphicsTo === 'string'
                 ? await fetch(request.captureGraphicsTo, { method: 'POST', body: bytes })
                     .then(answer=>(answer.ok ? answer.json()
@@ -2074,7 +2082,7 @@ export function createHarness(canvas, how = {}){
                     (/** @type {any} */ error)=>({ failed: String(error?.message ?? error) }))
                 : null;
             result.graphicsCapture = { bytes: bytes?.byteLength ?? 0, counts: captured.counts,
-                posted };
+                posted, notAnswered: captured.notAnswered ?? null };
         }
 
         // The other executors answer their diagnostics between their slices, so a
@@ -2144,6 +2152,8 @@ export function createHarness(canvas, how = {}){
             remotes: (metrics('cpu').executors ?? []).map((/** @type {any} */ one)=>({
                 index: one.index, retired: one.retired ?? null, spent: one.spent ?? null,
                 said: one.said ?? null, interpretedFrom: one.interpretedFrom ?? null,
+                // Why its last report was not answered, where it was not.
+                answer: one.answer ?? null, unanswered: one.unanswered ?? null,
                 // Its own translator's account, less the lists a profile run fills.
                 cork: one.cork ? { ...one.cork, blockCounts: undefined, storeTrace: undefined }
                     : null })),
@@ -2202,7 +2212,9 @@ export function createHarness(canvas, how = {}){
         };
 
         const graphics = metrics('graphics');
-        const played = graphicsWorker ? await app.debug.devices() : null;
+        // What the graphics worker answers across its link, or why it did not: a readout
+        // refused there (a record its link cannot carry) is said, not the report lost.
+        const played = graphicsWorker ? await app.debug.devices().catch(notAnswered) : null;
         result.graphics = {
             created: graphics.created ?? [],
             // count:bytes:hash of every compressed block handed to OpenGL.
@@ -2266,11 +2278,12 @@ export function createHarness(canvas, how = {}){
                             }))),
                 }
                 // An OpenGL device played in the graphics worker answers there.
-                : played?.devices[0] ?? null,
+                : played?.devices?.[0] ?? null,
             // The texels OpenGL was handed as the graphics worker read them, beside
             // `compressedTextures` and `imageDigests`, the recording's.
-            playedTextures: played ? { compressed: played.compressed, images: played.images,
-                compressedList: played.compressedList, pixelList: played.pixelList } : null,
+            playedTextures: played?.notAnswered ? played : played ? { compressed: played.compressed,
+                images: played.images, compressedList: played.compressedList,
+                pixelList: played.pixelList } : null,
             compressedList: graphics.seam?.compressedList ?? [],
             pixelList: graphics.seam?.pixelList ?? [],
             presenter: graphics.presenter ?? null,

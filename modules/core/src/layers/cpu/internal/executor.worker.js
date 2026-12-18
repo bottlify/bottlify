@@ -115,8 +115,26 @@ let inGuest = false;
  */
 const reportsAsked = [];
 
+/**
+ * Its translator's account as the process reads it, less the lists that grow with the code
+ * translated - a block profile's `blockCounts` and `regionBytes`, `storeTrace`, the formed
+ * calls and sampled sites of `prediction`: no reader takes them from another executor, and
+ * they outgrow what its link carries.
+ *
+ * @param {Record<string, any>} cork
+ */
+const executorAccount = cork=>{
+    const account = { ...cork, prediction: cork.prediction && { ...cork.prediction } };
+    for (const [from, key] of [[account, 'blockCounts'], [account, 'regionBytes'],
+        [account, 'storeTrace'], [account.prediction, 'formed'], [account.prediction, 'sites']])
+    {
+        delete from?.[key];
+    }
+    return account;
+};
+
 /** What its translator did and where its time went, for the process's account. */
-const report = ()=>(running === null ? null : { ...running.corkDiagnostics(),
+const report = ()=>(running === null ? null : { ...executorAccount(running.corkDiagnostics()),
     interpreterReused,
     spent: { ...spent, wallMs: performance.now() - spent.startedAt,
         waits: waits?.figures() ?? null },

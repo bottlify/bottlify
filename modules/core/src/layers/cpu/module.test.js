@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { roomy } from '../cache/testing.fixture.js';
-import { CPU_COUNTERS, cpuModule } from './module.js';
+import { CPU_COUNTERS, cpuModule, executorRow } from './module.js';
 import { openAccount, openTable } from '@bottlify/cellar';
 import { createLogReader } from '../log/reader.js';
 import { testLog } from '../log/testing.fixture.js';
@@ -50,9 +50,44 @@ test('the cpu names the run\'s accounts where they lie, and its heaps as not mea
     // only when a report is asked for.
     assert.equal(zones.heaps.pools['cpu.executors'], 0);
     assert.deepEqual(zones.heaps.notMeasured, ['cpu.translationState', 'cpu.translationStore']);
-    assert.deepEqual(CPU_COUNTERS.slice(-4),
-        ['gcNudging', 'gcNudges', 'gcNudgesRefused', 'executorReports']);
+    assert.deepEqual(CPU_COUNTERS.slice(-5),
+        ['gcNudging', 'gcNudges', 'gcNudgesRefused', 'executorReports', 'executorReportsRefused']);
     await cpuModule.dispose();
+});
+
+test('an executor\'s report its link refused is said in its row and counted, and the row'
+    + ' keeps the answer before it', async()=>{
+    // As a game's executor answered once its report outgrew what its link carries.
+    const refusal = Object.assign(new RangeError('link: a record of more than 524244 bytes,'
+        + ' longer than the 65536 the other side gathers one in'), { name: 'LinkRecordRefused' });
+    const answers = [refusal, { retired: 7, regions: 3 }, refusal];
+    const remote = { index: 1, retired: ()=>9, diagnostics: ()=>{
+        const answer = answers.shift();
+        return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+    } };
+    /** @type {number[]} */
+    const counted = [];
+    const instance = { figures: { add: (/** @type {number} */ _, /** @type {number} */ at)=>{
+        counted.push(at);
+    } }, remoteFigures: new Map(), remoteUnanswered: new Map() };
+    const settled = ()=>new Promise(resolve=>setTimeout(resolve, 0));
+    const asked = CPU_COUNTERS.indexOf('executorReports');
+    const refused = CPU_COUNTERS.indexOf('executorReportsRefused');
+
+    assert.equal(executorRow(instance, remote).answer, 'not answered yet');
+    await settled();
+    const unanswered = executorRow(instance, remote);
+    assert.equal(unanswered.answer, `not answered: ${refusal.name}: ${refusal.message}`);
+    assert.equal(unanswered.instructions, 9, 'what it retired is the process\'s to say');
+    await settled();
+    const answered = executorRow(instance, remote);
+    assert.equal(answered.regions, 3);
+    assert.equal(answered.unanswered, null);
+    await settled();
+    const after = executorRow(instance, remote);
+    assert.equal(after.regions, 3, 'the answer before stays');
+    assert.match(String(after.unanswered), /^not answered: LinkRecordRefused: link: a record/);
+    assert.deepEqual(counted, [asked, refused, asked, asked, refused, asked]);
 });
 
 /** A cpu instance over a log of its own, for tests that never boot the machine. */

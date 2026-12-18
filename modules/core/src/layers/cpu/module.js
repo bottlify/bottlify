@@ -328,7 +328,9 @@ CPU_COUNTERS.push('gcNudging', 'gcNudges', 'gcNudgesRefused');
 // The reports asked of the other executors' workers over their links, each a
 // round trip there: what a reader of the run's memory never needs to ask.
 const EXECUTOR_REPORTS = CPU_COUNTERS.length;
-CPU_COUNTERS.push('executorReports');
+// And those of them its link refused, each said in its executor's row.
+const EXECUTOR_REPORTS_REFUSED = EXECUTOR_REPORTS + 1;
+CPU_COUNTERS.push('executorReports', 'executorReportsRefused');
 
 /**
  * What this layer holds of the heaps, which no account counts (`memory-zones.js`),
@@ -337,6 +339,70 @@ CPU_COUNTERS.push('executorReports');
  * change, and another executor's state is in its worker, so each says not measured.
  */
 export const CPU_HEAPS = ['translationState', 'translationStore', 'executors'];
+
+/**
+ * Another executor's row of the process's account, as its translator answered last, and
+ * the next report asked of it: answered between its slices, so a row carries the answer
+ * to the report before it. One its link refused is said in the row and counted
+ * (`executorReportsRefused`); the executor and the run go on.
+ *
+ * @param {{ figures: any, remoteFigures: Map<number, any>,
+ *     remoteUnanswered: Map<number, string> }} instance
+ * @param {any} remote
+ */
+export function executorRow(instance, remote){
+    instance.figures?.add(0, EXECUTOR_REPORTS, 1);
+    remote.diagnostics().then((/** @type {any} */ value)=>{
+        instance.remoteFigures.set(remote.index, value);
+        instance.remoteUnanswered.delete(remote.index);
+    }, (/** @type {any} */ e)=>{
+        // A report its link refused is that report's, said in its row:
+        // the executor and the run go on.
+        instance.figures?.add(0, EXECUTOR_REPORTS_REFUSED, 1);
+        // Its name and message: a stack says only where the answer was read.
+        instance.remoteUnanswered.set(remote.index, `not answered: ${e instanceof Error
+            ? `${e.name}: ${e.message}` : String(e)}`);
+    });
+    const figures = instance.remoteFigures.get(remote.index);
+    const unanswered = instance.remoteUnanswered.get(remote.index) ?? null;
+    // What its slices retired is the process's to say, now, and
+    // so is what the process's turns in their channel woke.
+    const instructions = remote.retired?.() ?? null;
+    const said = remote.waits?.() ?? null;
+    return figures ? {
+        index: remote.index,
+        instructions,
+        retired: figures.retired,
+        translatedShare: figures.translatedShare,
+        regions: figures.regions,
+        cacheHits: figures.cacheHits,
+        cacheMisses: figures.cacheMisses,
+        translateMs: figures.translateMs,
+        workerBusyMs: figures.workerBusyMs,
+        interpretedFrom: figures.interpretedFrom ?? null,
+        // Why its own translator left code to its interpreter: the
+        // process's figures say nothing of another executor's runtime.
+        exitsByTarget: (figures.exitsByTarget ?? []).slice(0, 16),
+        untranslatedBy: figures.untranslatedBy ?? null,
+        refused: figures.refused ?? null,
+        refusedWhy: figures.refusedWhy ?? null,
+        spent: figures.spent,
+        // How the store's records it asked for came to it: read in
+        // the run's cache (`cacheHits`, `cachePut`) or copied across.
+        storeRecords: figures.storeRecords ?? null,
+        storeSent: remote.storeAnswers?.() ?? null,
+        heldBytes: figures.heldBytes ?? null,
+        evictions: figures.evictions ?? null,
+        broughtBack: figures.broughtBack ?? null,
+        // Its translator's whole account, as the process's own
+        // `cork` above: what it formed, took from the store and left.
+        cork: figures,
+        said,
+        // Why the last report asked was not answered: the figures above are the one before.
+        unanswered,
+    } : { index: remote.index, instructions, said,
+        answer: unanswered ?? 'not answered yet' };
+}
 
 /** The cpu layer's module for one graph; see `defaultModules`. */
 
@@ -431,7 +497,8 @@ export function createCpuModule(){
              *          beforeTrap: ((crossing: boolean) => boolean | void) | null,
              *          awaited: (() => boolean) | null,
              *          trapTimed: ((ms: number) => void) | null,
-             *          remoteFigures: Map<number, any>, executorsRefused: string | null,
+             *          remoteFigures: Map<number, any>, remoteUnanswered: Map<number, string>,
+             *          executorsRefused: string | null,
              *          executorsLost: string[], executorsUnopened: string[], lostRemotes: any[],
              *          writes: { host: any, clock: ReturnType<typeof createWriteClock> } | null,
              *          learned: { store: any, opened: number } | null, ranAtOnce: number,
@@ -485,6 +552,8 @@ export function createCpuModule(){
                 awaited: null,
                 // The other executors' translator figures, as each last answered.
                 remoteFigures: new Map(),
+                // Why the last report asked of each was not answered, where it was not.
+                remoteUnanswered: new Map(),
                 // Why fewer executors run than were asked, if they do.
                 executorsRefused: null,
                 // The executors whose worker went while the process ran, and why,
@@ -830,6 +899,7 @@ export function createCpuModule(){
                 state.closedIdle++;
                 state.retiredClosed += remote.retired();
                 state.remoteFigures.delete(index);
+                state.remoteUnanswered.delete(index);
                 state.closing.set(index, remote.close().then(()=>{
                     openAccount(settings.memoryBudget.tab, { holder: settings.memoryHolder })
                         .give(EXECUTOR_BYTES, 'engine');
@@ -2407,50 +2477,9 @@ export function createCpuModule(){
                     // What this layer holds of the tab's memory, by zone
                     // (`memory-zones.js`).
                     bytesHeld: bytesHeldOf(instance, cork),
-                    // The other executors' translators, as each answered last: they
-                    // answer between their slices, so a report carries the answer to
-                    // the report before it, and says so of one not yet given.
-                    executors: instance.remotes.map((/** @type {any} */ remote)=>{
-                        instance.figures?.add(0, EXECUTOR_REPORTS, 1);
-                        remote.diagnostics().then((/** @type {any} */ value)=>{
-                            instance.remoteFigures.set(remote.index, value);
-                        }).catch(()=>{});
-                        const figures = instance.remoteFigures.get(remote.index);
-                        // What its slices retired is the process's to say, now, and
-                        // so is what the process's turns in their channel woke.
-                        const instructions = remote.retired?.() ?? null;
-                        const said = remote.waits?.() ?? null;
-                        return figures ? {
-                            index: remote.index,
-                            instructions,
-                            retired: figures.retired,
-                            translatedShare: figures.translatedShare,
-                            regions: figures.regions,
-                            cacheHits: figures.cacheHits,
-                            cacheMisses: figures.cacheMisses,
-                            translateMs: figures.translateMs,
-                            workerBusyMs: figures.workerBusyMs,
-                            interpretedFrom: figures.interpretedFrom ?? null,
-                            // Why its own translator left code to its interpreter: the
-                            // process's figures say nothing of another executor's runtime.
-                            exitsByTarget: (figures.exitsByTarget ?? []).slice(0, 16),
-                            untranslatedBy: figures.untranslatedBy ?? null,
-                            refused: figures.refused ?? null,
-                            refusedWhy: figures.refusedWhy ?? null,
-                            spent: figures.spent,
-                            // How the store's records it asked for came to it: read in
-                            // the run's cache (`cacheHits`, `cachePut`) or copied across.
-                            storeRecords: figures.storeRecords ?? null,
-                            storeSent: remote.storeAnswers?.() ?? null,
-                            heldBytes: figures.heldBytes ?? null,
-                            evictions: figures.evictions ?? null,
-                            broughtBack: figures.broughtBack ?? null,
-                            // Its translator's whole account, as the process's own
-                            // `cork` above: what it formed, took from the store and left.
-                            cork: figures,
-                            said,
-                        } : { index: remote.index, instructions, said, answer: 'not answered yet' };
-                    }),
+                    // The other executors' translators, as each answered last.
+                    executors: instance.remotes.map((/** @type {any} */ remote)=>
+                        executorRow(instance, remote)),
                 },
             };
         },

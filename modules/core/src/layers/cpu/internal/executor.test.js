@@ -47,6 +47,31 @@ const WIDE_ENGINE_URL = `data:text/javascript,${encodeURIComponent(`
             (_, i)=>({ target: '0x' + (0x401000 + i * 16).toString(16), count: i })) });
         return runtime;
     }`)}`;
+/** Regions a game's translator holds: each a row of its block profile and its formed calls. */
+const GAME_REGIONS = 40_000;
+/**
+ * Cork whose runtime holds as many regions as a game's: its lists by region and block
+ * (`blockCounts`, `regionBytes`, `storeTrace`, `prediction`'s `formed` and `sites`) run to
+ * megabytes, where its account stays a few KB.
+ */
+const REGIONS_ENGINE_URL = `data:text/javascript,${encodeURIComponent(`
+    import { createEngine as createCork } from '${ENGINE_URL}';
+    export * from '${ENGINE_URL}';
+    export function createEngine(env){
+        const runtime = createCork(env);
+        const own = runtime.diagnostics.bind(runtime);
+        const rows = Array.from({ length: ${GAME_REGIONS} }, (_, i)=>0x401000 + i * 16);
+        runtime.diagnostics = ()=>{
+            const figures = own();
+            return { ...figures, blockCounts: rows.map(at=>[at, 7, 0, at]),
+                regionBytes: rows.map(at=>[at, 16, [at, at + 16], false]),
+                storeTrace: { put: rows.map(at=>at.toString(16)), missed: [], hit: [] },
+                prediction: { ...figures.prediction,
+                    formed: rows.map(at=>({ entry: at, site: at + 4, callees: [at + 8] })),
+                    sites: rows.map(at=>({ site: at, samples: 3 })) } };
+        };
+        return runtime;
+    }`)}`;
 const MEMORY = 4 << 20;
 const CODE = 0x20000;
 const DATA = 0x30000;
@@ -425,6 +450,55 @@ test('an executor\'s diagnostics as wide as a game\'s are answered whole, idle a
         const answers = await Promise.all(asked);
         answers.forEach((value, at)=>assert.equal(value?.exitsWide?.length, WIDE_ENTRIES,
             `answer ${at} whole`));
+        assert.equal(remote.lost(), null, 'the executor was never lost');
+    }
+    finally
+    {
+        await remote.close();
+    }
+});
+
+test('an executor\'s report is its translator\'s account, not its lists by region: answered where'
+    + ' a game\'s whole report has no room in the run\'s memory', async()=>{
+    // The run's memory nearly full, as a game's bottle is: a record past the link's place
+    // to gather it in finds no range there.
+    const run = await createMemory({ memory: { hot: 2 << 20 } });
+    const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+    handle(process);
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run,
+        account: testAccountCalls, host: process, index: 1, engineUrl: REGIONS_ENGINE_URL,
+        config: { ...CONFIG, executors: 2 } });
+    try
+    {
+        const next = random(0x4e60);
+        begin(process, program(next), random(next(1 << 30)));
+        remote.block().set(process.block());
+        /** @type {Promise<any>[]} */
+        const asked = [remote.diagnostics()];
+        for (let slice = null; slice?.halted !== true;)
+        {
+            remote.start(500);
+            asked.push(remote.diagnostics());
+            slice = null;
+            while (slice === null)
+            {
+                await settle();
+                slice = remote.step();
+            }
+        }
+        for (const [at, answer] of (await Promise.all(asked)).entries())
+        {
+            assert.equal(typeof answer?.regions, 'number', `answer ${at}: its account`);
+            assert.equal(typeof answer?.spent?.slices, 'number', `answer ${at}: its time`);
+            assert.equal(typeof answer?.prediction?.due, 'number', `answer ${at}: its prediction`);
+            for (const list of ['blockCounts', 'regionBytes', 'storeTrace'])
+            {
+                assert.equal(answer[list], undefined, `answer ${at}: no ${list}`);
+            }
+            assert.equal(answer.prediction.formed, undefined, `answer ${at}: no formed calls`);
+            assert.equal(answer.prediction.sites, undefined, `answer ${at}: no sites`);
+            assert.ok(JSON.stringify(answer).length < 64 << 10, `answer ${at}: under 64 KB`);
+        }
         assert.equal(remote.lost(), null, 'the executor was never lost');
     }
     finally
