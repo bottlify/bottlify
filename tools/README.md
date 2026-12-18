@@ -508,6 +508,19 @@ node v26.13.1 --no-wasm-lazy-compilation --no-liftoff: 837 modules, 9.6 MiB of w
 
 From `module-memory.mjs under node 26.13.1 (V8 14.6) with each set of flags, the micro benchmark's first 40 regions of each image`. The multiple is what holding a module costs over its wasm bytes: lazily compiled, nothing has run; the other two lines are every function compiled by Liftoff or TurboFan. A program pays the first for every module and between the other two for what ran. Resident memory moves by a few per cent run to run.
 
+### What are the wasm bytes a run translates made of: the guest's own work, the memory path, flags, exits, x87 bookkeeping, dispatch, against the guest bytes they cover?
+
+[`translator/emit-bytes.mjs`](translator/emit-bytes.mjs): `node tools/translator/emit-bytes.mjs [--bits 32|64] [--warm N] [--top N] [workload...]`
+
+```
+32-bit game-pc24 game-sse game-x87 lua-x87: written 3563314 B, made 3631842 B; guest code in live regions 140190 B (55654 distinct): 25.9 wasm B a guest byte, 65.3 a distinct one
+  integer work       1053689  29.6%    7.52 a guest byte;  integer.js:callAndReturn 4.2%, integer.js:emitAddress 4.1%, integer.js:readOp 4.1%, integer.js:linkedCall 3.1%
+  memory path         628326  17.6%    4.48 a guest byte;  memory.js:emitGroupChecks 4.9%, memory.js:checkAccess 3.7%, memory.js:pageIndex 2.1%, memory.js:higher 1.5%
+  exits, epilogue     521371  14.6%    3.72 a guest byte;  region.js:fillDeferred 9.7%, region.js:storeLocal 2.6%, region.js:exitCode 0.8%, region.js:transfer 0.6%
+```
+
+From `emit-bytes.mjs --bits 32 --top 4 lua game on cork 035de5ccb (CACHE_VERSION 211), node 26.15.0, macOS arm64`. Each byte the emitter writes goes to the innermost function of its call stack that says what it is for (a state field's base goes with the field's read or write); a function of region.js that says nothing passes it on to its caller. "written" close to "made" says the parts add up to the modules: the difference is the module's own sections and the bytes rewritten. The share is of what was written; "a guest byte" divides by the guest code the live regions hold. The functions after each part are its largest, each with its share of the whole.
+
 ### How many times over does a run's translated code hold the same guest code, by executor's layout and over all?
 
 [`translator/overlap.mjs`](translator/overlap.mjs): `node tools/translator/overlap.mjs <seed file from tools/run/game.mjs --export-translations>`
