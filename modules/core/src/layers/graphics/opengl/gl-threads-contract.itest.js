@@ -49,6 +49,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
+import { createWriteClock } from '../../cpu/internal/write-clock.js';
 import { createMemory } from '@bottlify/cellar';
 import { spaceLending } from '../remote/lending.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
@@ -79,6 +80,12 @@ const STACKS = [0xf0000, 0xe0000];
 const DATA = [0x30000, 0x40000];
 /** Each thread's client arrays, written once: a pointer to them is drawn from much later. */
 const ARRAYS = [0x50000, 0x52000];
+/**
+ * Each thread's client indices a draw reads where no call writes them, rewritten
+ * now and then (`write`): what a ring's draw copied may be what lies there when
+ * the ring is played, or not.
+ */
+const KEPT_INDICES = [0x54000, 0x56000];
 /** Where a getter answers, one place per library. */
 const OUT = [0x58000, 0x5c000];
 /** Where each library makes its rings, a megabyte a context, frames and strings: up to the next. */
@@ -275,7 +282,9 @@ const machine = (/** @type {Awaited<ReturnType<typeof createMemory>> | null} */ 
  * encoded since the last one made in order, and every draw's indices, the
  * vertices they name in every buffer bound by the strides its pipeline gives,
  * the uniform ranges bound and -- once the submit has made its copies -- the
- * texels of the textures bound (`seam/frames-contract.itest.js`).
+ * texels of the textures bound (`seam/frames-contract.itest.js`). Indexed draws of a
+ * list one after another with the same uniforms and textures are one draw of their
+ * indices together, each with the vertex it reads, however the renderer divides them.
  *
  * @param {any} gpu  a recording GPU (`createFakeDevice`)
  * @returns {string[]}
@@ -308,7 +317,7 @@ function gpuReads(gpu){
         let indexBuffer = null;
         /** @type {Map<number, { uniforms: string, textures: any[] }>} */
         const groups = new Map();
-        /** @type {{ line: string, textures: any[] }[]} */
+        /** @type {{ line: string, textures: any[], joins?: string }[]} */
         const drawn = [];
         /** @param {any} layout @param {number} slot @param {number} vertex */
         const vertexIn = (layout, slot, vertex)=>{
@@ -324,13 +333,25 @@ function gpuReads(gpu){
         const vertexAt = vertex=>(pipeline?.vertex?.buffers ?? [])
             .map((/** @type {any} */ layout, /** @type {number} */ slot)=>vertexIn(layout, slot,
                 vertex)).join('|');
-        /** @param {string} line */
-        const draw = line=>{
+        /**
+         * @param {string} line @param {string} [items]  a list's indices, each with the
+         *     vertex it reads: joined to the last draw's where that drew the same kind of
+         *     list with the same uniforms and textures
+         */
+        const draw = (line, items)=>{
             const bound = [...groups.entries()].sort(([a], [b])=>a - b);
-            drawn.push({
-                line: `${line} uniforms ${bound.map(([, group])=>group.uniforms).join('/')}`,
-                textures: bound.flatMap(([, group])=>group.textures),
-            });
+            const textures = bound.flatMap(([, group])=>group.textures);
+            const tail = ` uniforms ${bound.map(([, group])=>group.uniforms).join('/')}`;
+            const last = drawn.at(-1);
+            const joins = items === undefined ? undefined : `${line}${tail}`;
+            if (joins !== undefined && last?.joins === joins && last.textures.length
+                === textures.length && last.textures.every((texture, k)=>texture === textures[k]))
+            {
+                last.line = last.line.replace(tail, ` ${items}${tail}`);
+                return;
+            }
+            drawn.push({ line: `${line}${items === undefined ? '' : ` ${items}`}${tail}`,
+                textures, joins });
         };
         const calls = gpu.calls;
         for (let i = from; i < calls.length; i++)
@@ -384,8 +405,16 @@ function gpuReads(gpu){
                     const at = indexBuffer.offset + (first + k) * size;
                     return size === 4 ? view.getUint32(at, true) : view.getUint16(at, true);
                 });
-                draw(`drawIndexed ${order.map(index=>`${index}:${vertexAt(base + index)}`)
-                    .join(' ')}`);
+                const topology = pipeline?.primitive?.topology ?? 'triangle-list';
+                const items = order.map(index=>`${index}:${vertexAt(base + index)}`).join(' ');
+                if (topology.endsWith('-list'))
+                {
+                    draw(`drawIndexed ${topology}`, items);
+                }
+                else
+                {
+                    draw(`drawIndexed ${topology} ${items}`);
+                }
             }
         }
         from = calls.length;
@@ -433,6 +462,13 @@ async function idle(gpu){
 const pair = (processor, mode)=>{
     const { host } = processor;
     const calling = { thread: 0 };
+    // The engine's write watch over the one memory, as the process has one: a ring's
+    // draw names its copied indices by address only where it finds them unwritten.
+    const writes = createWriteClock({
+        take: (from, bytes)=>host.takeWrites(from, bytes)
+            ?? Array.from({ length: bytes / 4096 }, (unused, at)=>from / 4096 + at),
+        epochs: ()=>[],
+    });
     /** @param {number} from @param {boolean} routines */
     const library = (from, routines)=>{
         let next = from;
@@ -454,6 +490,7 @@ const pair = (processor, mode)=>{
             guest: portThrough((at, length)=>host.readPhysical(at >>> 0, length),
                 (at, bytes)=>host.writePhysical(at >>> 0, bytes)),
             holds: roomy.api.hold,
+            watchWrites: writes.watch,
             screen: ()=>({ width: SIDE, height: SIDE }),
             currentThread: ()=>calling.thread + 1,
             currentTeb: routines ? ()=>TEBS[calling.thread] : undefined,
@@ -520,7 +557,8 @@ const pair = (processor, mode)=>{
  *
  * @typedef {{ on: number, ring?: string, host?: string, args?: (number | string)[],
  *     data?: Uint8Array, out?: number, keep?: string, budget?: number,
- *     resume?: boolean }} Step
+ *     resume?: boolean, write?: number }} Step
+ *     `write`: the thread stores `data` there, no call made
  */
 
 /** Everything of a context's fixed state a getter reaches, by enumerant. */
@@ -661,9 +699,12 @@ const texelBytes = (fill, count)=>Uint8Array.from({ length: count * 4 },
  * after the holder's glFlush or glFinish.
  *
  * @param {number} seed @param {number} length @param {boolean} shared
+ * @param {boolean} [indices]  a third of what a thread does with its context draws from
+ *     its client indices (`KEPT_INDICES`), or rewrites them; the contexts stay where they
+ *     were made
  * @returns {Step[]}
  */
-function generate(seed, length, shared){
+function generate(seed, length, shared, indices = false){
     const { below, pick } = random(seed);
     /** @type {Step[]} */
     const steps = [];
@@ -795,6 +836,36 @@ function generate(seed, length, shared){
         return true;
     };
 
+    /**
+     * A draw from the thread's client indices, which the ring copies, or what it takes:
+     * the arrays in the vertex buffer and no index buffer bound; or the indices rewritten.
+     *
+     * @param {number} on @param {string} context
+     */
+    const drawIndices = (on, context)=>{
+        if (inIndices[context])
+        {
+            inIndices[context] = false;
+            ring(on, 'glBindBufferARB', [GL.ELEMENT_ARRAY_BUFFER, 0]);
+        }
+        else if (!inBuffer[context] || below(8) === 0)
+        {
+            inBuffer[context] = true;
+            ring(on, 'glBindBufferARB', [GL.ARRAY_BUFFER, 1]);
+            ring(on, 'glVertexPointer', [2, GL.FLOAT, VERTEX_BYTES, 0]);
+            ring(on, 'glEnableClientState', [GL.VERTEX_ARRAY]);
+        }
+        else if (below(4) === 0)
+        {
+            steps.push({ on, write: KEPT_INDICES[on], data: indexBytes(below(1000), 6) });
+        }
+        else
+        {
+            ring(on, 'glDrawElements', [GL.TRIANGLES, pick([3, 6]), GL.UNSIGNED_SHORT,
+                KEPT_INDICES[on]]);
+        }
+    };
+
     /** One thing `on` does with the context it holds. @param {number} on @param {string} context */
     const work = (on, context)=>{
         if (inside[context])
@@ -831,6 +902,11 @@ function generate(seed, length, shared){
                 ring(on, 'glEnd', []);
                 inside[context] = false;
             }
+            return;
+        }
+        if (indices && below(3) === 0 && take(on, context))
+        {
+            drawIndices(on, context);
             return;
         }
         const roll = below(40);
@@ -1053,10 +1129,16 @@ function generate(seed, length, shared){
             }
             else
             {
-                // From the bound index buffer, or the thread's own indices, copied.
+                // From the bound index buffer, or the thread's own indices, copied: those
+                // its call writes, or those it rewrites now and then.
+                const kept = !inIndices[context] && below(2) === 0;
                 ring(on, 'glDrawElements', [GL.TRIANGLES, count, GL.UNSIGNED_SHORT,
-                    inIndices[context] ? 2 * below(INDICES - count) : DATA[on]],
-                { data: indexBytes(below(1000), count) });
+                    inIndices[context] ? 2 * below(INDICES - count) : kept ? KEPT_INDICES[on]
+                        : DATA[on]], kept ? {} : { data: indexBytes(below(1000), count) });
+                if (below(6) === 0)
+                {
+                    steps.push({ on, write: KEPT_INDICES[on], data: indexBytes(below(1000), 6) });
+                }
             }
         }
         else if (roll < 13)
@@ -1142,7 +1224,7 @@ function generate(seed, length, shared){
             on = 1 - on;
         }
         const roll = below(60);
-        if (roll < 2)
+        if (roll < 2 && !indices)
         {
             hands(on);
         }
@@ -1248,6 +1330,7 @@ async function play(steps, shared, mode){
     for (const thread of [0, 1])
     {
         processor.host.writePhysical(ARRAYS[thread], vertexBytes(10 + thread));
+        processor.host.writePhysical(KEPT_INDICES[thread], indexBytes(20 + thread, 6));
     }
 
     /** What each thread last gave a routine, for its trap's handler. @type {string[]} */
@@ -1294,7 +1377,14 @@ async function play(steps, shared, mode){
             }
             return;
         }
+
         land(on);
+        if (step.write !== undefined)
+        {
+            // A store of the program's own, once its call in flight has returned.
+            processor.host.writePhysical(step.write, /** @type {Uint8Array} */ (data));
+            return;
+        }
         if (data)
         {
             processor.host.writePhysical(DATA[on], data);
@@ -1374,6 +1464,7 @@ async function play(steps, shared, mode){
         }
     }
     return { wrong, taken, trapped, stops: processor.stops, draws: ring.reads.length,
+        named: /** @type {Record<string, number>} */ (ring.opengl.diagnostics().ringIndices),
         presented: ring.presented.length };
 }
 
@@ -1415,6 +1506,40 @@ for (const mode of /** @type {Mode[]} */ (['processor', 'device', 'worker']))
         {
             assert.ok(total.draws > 0, 'the GPU was given draws');
         }
+    });
+}
+
+/**
+ * A ring's draw from client indices names them by their address where they lie
+ * unwritten since before its routine copied them (`playRing`): the renderer keeps the
+ * range, and is handed the copy where it does not yet. Whether the program rewrote them
+ * between the call and the ring's play or not, the GPU is given the indices the call
+ * copied, as a call made at once is.
+ */
+for (const mode of /** @type {const} */ (['device', 'worker']))
+{
+    test(`a ring's draws from client indices rewritten or not before it is played draw what`
+        + ` the calls copied ${mode === 'device' ? 'on a device' : 'through a graphics worker'}`,
+    { timeout: 600000 }, async()=>{
+        /** @type {string[]} */
+        const wrong = [];
+        const named = { kept: 0, handed: 0, written: 0 };
+        for (let seed = 0; seed < SEEDS[mode] / 2; seed++)
+        {
+            const shared = seed % 2 === 1;
+            const outcome = await play(generate(1000 + seed, STEPS, shared, true), shared, mode);
+            wrong.push(...outcome.wrong.slice(0, 3).map(line=>`seed ${1000 + seed}`
+                + `${shared ? ' (shared)' : ''}: ${line}`));
+            for (const how of /** @type {const} */ (['kept', 'handed', 'written']))
+            {
+                named[how] += outcome.named[how];
+            }
+        }
+        assert.deepEqual(wrong, [], 'the ring\'s draws give the GPU what the calls copied');
+        // Not vacuous: draws named their indices by address, the copy handed and kept, and
+        // indices written after the call went whole.
+        assert.ok(named.kept > 0 && named.handed > 0 && named.written > 0,
+            `ring draws by their indices' address: ${JSON.stringify(named)}`);
     });
 }
 

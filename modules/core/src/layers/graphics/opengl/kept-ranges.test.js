@@ -1,0 +1,65 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { createKeptRanges, keptLooks } from './kept-ranges.js';
+
+const AT = 0x4000;
+const LENGTH = 12;
+
+/** A side whose write watch is told by hand which ranges were written. */
+const side = ()=>{
+    /** @type {Set<number>} */
+    const written = new Set();
+    let taken = 0;
+    const keep = createKeptRanges(()=>{
+        taken++;
+        return null;
+    }, address=>({
+        take: at=>(written.delete(at) ? [at >>> 12] : []),
+        address,
+    }));
+    return { keep, write: (/** @type {number} */ at)=>written.add(at), taken: ()=>taken };
+};
+
+test('a range is watched from its first ask, and a copy made after that look is handed',
+    ()=>{
+        const { keep } = side();
+        const before = keptLooks();
+        assert.equal(keep.stillAt('indices', AT, LENGTH, before), null,
+            'a range not watched yet is not known unwritten');
+        assert.equal(keep.stillAt('indices', AT, LENGTH, before), 'written',
+            'a copy made before the watch began is not known to be the bytes');
+        assert.equal(keep.stillAt('indices', AT, LENGTH, keptLooks()), 'handed',
+            'a copy made after it, unwritten since, is handed: no draw keeps it yet');
+    });
+
+test('a range kept from a handed copy is named by address until it is written', ()=>{
+    const { keep, write, taken } = side();
+    keep.stillAt('indices', AT, LENGTH, 0);
+    const copy = new Uint8Array(16).fill(7);
+    const handed = keep('indices', AT, LENGTH, { at: AT, copy });
+    assert.deepEqual(handed.bytes, copy.subarray(0, LENGTH),
+        'the copy handed is the range\'s bytes, the record\'s padding left out');
+    assert.equal(taken(), 0, 'a ring draw is not looked at');
+    assert.equal(keep.stillAt('indices', AT, LENGTH, keptLooks()), 'kept');
+    assert.equal(keep('indices', AT, LENGTH, { at: AT }).bytes, null);
+    write(AT);
+    const since = keptLooks();
+    assert.equal(keep.stillAt('indices', AT, LENGTH, since), 'written');
+    assert.equal(keep.stillAt('indices', AT, LENGTH, since), 'written',
+        'a copy made before the write was found is still not the bytes');
+    assert.equal(keep.stillAt('indices', AT, LENGTH, keptLooks()), 'handed',
+        'the range written is kept again only from a copy handed');
+});
+
+test('a side with no write watch never names a range by address', ()=>{
+    const keep = createKeptRanges(()=>null);
+    keep.stillAt('indices', AT, LENGTH, 0);
+    assert.equal(keep.stillAt('indices', AT, LENGTH, keptLooks()), null);
+});

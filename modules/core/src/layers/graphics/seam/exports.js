@@ -1023,6 +1023,8 @@ export function createGraphicsLibraries(
             imageTimes: opengl ? opengl.diagnostics().imageTimes : [],
             // OpenGL calls the command ring carried past the bridge.
             openglCommandCalls: opengl ? opengl.diagnostics().commandCalls : 0,
+            // Of their client-index draws, those that named the indices by address (`playRing`).
+            openglRingIndices: opengl ? opengl.diagnostics().ringIndices : null,
             // Of the host time OpenGL's entry points took, what playing the
             // ring before each cost and what the calls themselves did.
             openglRingMs: opengl ? opengl.diagnostics().ringMs : 0,

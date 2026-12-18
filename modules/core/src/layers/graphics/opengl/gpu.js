@@ -526,8 +526,10 @@ function describeCensus(texture){
  * @property {number} count
  * @property {{ bytes: ByteSource | null, type: number,
  *              buffer: import('./objects.js').BufferObject | null, offset: number,
- *              length?: number } | null} indices
- *     `bytes` null: client indices taken through `keep` at `offset`, `length` bytes
+ *              length?: number, ring?: import('./kept-ranges.js').RingIndices | null }
+ *              | null} indices
+ *     `bytes` null: client indices taken through `keep` at `offset`, `length` bytes;
+ *     `ring`, as a command ring's draw names them (`kept-ranges.js` RingIndices)
  * @property {readonly import('./gpu-layout.js').ArrayRequest[]} arrays
  * @property {(address: number, length: number) => ByteSource} read   client memory
  * @property {import('./kept-ranges.js').Keep | null} [keep]  client ranges the
@@ -4733,7 +4735,7 @@ export function createGpuRenderer(services){
             }
             catch (e){
                 // Failed uploads must be retried even without a new client write.
-                entry.watch = undefined;
+                entry.stale = true;
                 throw e;
             }
             stats.keptUploads++;
@@ -4761,7 +4763,7 @@ export function createGpuRenderer(services){
     const keptIndices = request=>{
         const indices = /** @type {NonNullable<DrawRequest['indices']>} */ (request.indices);
         const { bytes, entry } = /** @type {NonNullable<DrawRequest['keep']>} */ (request.keep)(
-            `i${indices.type}`, indices.offset, indices.length ?? 0);
+            `i${indices.type}`, indices.offset, indices.length ?? 0, indices.ring);
         if (bytes)
         {
             entry.scanned = indexBounds(bytes, indices.type, request.count);

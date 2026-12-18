@@ -39,7 +39,8 @@
  * each of its entries (`drawSources`).
  */
 
-import { commandSet } from '../d3d8/commands.js';
+import { commandSet, commandWord, commandWords } from '../d3d8/commands.js';
+import { COMMAND } from '../seam/block.js';
 import { GL_MIRRORS } from '../seam/routines/command.js';
 import { GL } from './constants.js';
 
@@ -262,15 +263,51 @@ const BUFFER_BYTES = 16 * 1024;
 /** And the most of a draw's indices: no more than the ring's slack (`COMMAND_SLACK`). */
 const ELEMENT_BYTES = 16 * 1024;
 
+/** What `AT_ADDRESS` holds of the records between draws: nothing. */
+const NO_RECORDS = new Uint8Array(0);
+const NO_WORDS = new Uint32Array(0);
+
+/** A record's words before its arguments. */
+const HEADER = COMMAND.ARGS >>> 2;
+
+/**
+ * The record `playRing` makes with its indices named by the program's address
+ * (`kept-ranges.js` RingIndices): its arguments, and its copy where it is `handed`.
+ *
+ * @type {import('../d3d8/commands.js').CommandArgs & {
+ *     records: import('../internal/guest-span.js').ByteSource,
+ *     all: import('../d3d8/commands.js').CommandWords, at: number, arguments: number,
+ *     handed: boolean }}
+ */
+const AT_ADDRESS = /** @type {any} */ ({
+    records: NO_RECORDS,
+    all: NO_WORDS,
+    at: 0,
+    arguments: 0,
+    bytes: 0,
+    handed: false,
+    /** @param {number} index */
+    arg: index=>commandWord(AT_ADDRESS.all, AT_ADDRESS.at + HEADER + index),
+    /** @param {number} bytes */
+    view: bytes=>{
+        const start = (AT_ADDRESS.at + HEADER + AT_ADDRESS.arguments) * 4;
+        return AT_ADDRESS.records.subarray(start, start + bytes);
+    },
+});
+
 /**
  * An elements draw's indices as the context reads them (`ringIndices`): the
- * copy, when the record holds one, else the offset into the bound buffer.
+ * copy, when the record holds one, else the offset into the bound buffer; or as
+ * `playRing` names them by the program's address (`AT_ADDRESS`).
  *
  * @param {any} context @param {import('../d3d8/commands.js').CommandArgs} c
  * @param {string} name @param {number} count @param {number} type @param {number} indices
  */
-const ringed = (context, c, name, count, type, indices)=>(context.ringIndices(name,
-    c.arg(count) | 0, c.arg(type) >>> 0, c.bytes) ? c.view(c.bytes) : c.arg(indices) >>> 0);
+const ringed = (context, c, name, count, type, indices)=>(c === AT_ADDRESS
+    ? (AT_ADDRESS.handed ? { at: c.arg(indices) >>> 0, copy: c.view(c.bytes) }
+        : { at: c.arg(indices) >>> 0 })
+    : context.ringIndices(name, c.arg(count) | 0, c.arg(type) >>> 0, c.bytes)
+        ? c.view(c.bytes) : c.arg(indices) >>> 0);
 
 const NONE = new Set();
 const VERTEX = [0, 0, 0, 1];
@@ -536,3 +573,75 @@ for (const count of [2, 3, 4])
 const NAMES = /** @type {[string, number][]} */ (Object.keys(TABLE).map(name=>[name, 0]));
 
 export const GL_COMMANDS = commandSet(NAMES, TABLE);
+
+/** The elements draws by their record's slot. */
+const ELEMENTS = new Map(Object.entries(TABLE).filter(([, entry])=>entry.elements)
+    .map(([name, entry])=>[GL_COMMANDS.commandSlot(name), entry]));
+
+/**
+ * Plays a run of a context's ring (`commands`), but for each elements draw whose
+ * copied indices are still the bytes at the program's address (`ringIndicesAt`):
+ * that one is made naming them by the address, so the renderer takes them as a
+ * range it keeps (`kept-ranges.js`) and a remote context sends the address, with the
+ * copy only where the range is not kept yet. The runs between go to `commands`.
+ *
+ * @param {any} context
+ * @param {import('../internal/guest-span.js').ByteSource} records  whole records
+ * @param {number} since  the kept ranges' count of looks (`keptLooks`) before the ring
+ *     was last read: every record here was written after it
+ * @param {{ kept: number, handed: number, written: number }} named  counts the draws
+ *     made by address, and those whose indices may have been written since the copy
+ * @returns {number} how many calls were made
+ */
+export function playRing(context, records, since, named){
+    const all = commandWords(records);
+    const words = records.length >>> 2;
+    let made = 0;
+    let from = 0;
+    for (let at = 0; at < words;)
+    {
+        const length = commandWord(all, at + 1) >>> 2;
+        if (length === 0 || at + length > words)
+        {
+            // `commands` says what is wrong with it.
+            break;
+        }
+        const entry = ELEMENTS.get(commandWord(all, at));
+        const elements = entry?.elements;
+        const copied = entry ? (length - HEADER - entry.args) * 4 : 0;
+        const args = at + HEADER;
+        /** @type {'kept' | 'handed' | 'written' | null} */
+        const how = entry && elements && copied > 0 ? context.ringIndicesAt(
+            commandWord(all, args) >>> 0, commandWord(all, args + elements.count) | 0,
+            commandWord(all, args + elements.type) >>> 0,
+            commandWord(all, args + elements.indices) >>> 0, copied, since) : null;
+        if (how)
+        {
+            named[how]++;
+        }
+        if (entry && (how === 'kept' || how === 'handed'))
+        {
+            if (at > from)
+            {
+                made += context.commands(records.subarray(from * 4, at * 4));
+            }
+            AT_ADDRESS.records = records;
+            AT_ADDRESS.all = all;
+            AT_ADDRESS.at = at;
+            AT_ADDRESS.bytes = copied;
+            AT_ADDRESS.arguments = entry.args;
+            AT_ADDRESS.handed = how === 'handed';
+            entry.make(context, /** @type {any} */ (AT_ADDRESS));
+            AT_ADDRESS.records = NO_RECORDS;
+            AT_ADDRESS.all = NO_WORDS;
+            made++;
+            from = at + length;
+        }
+        at += length;
+    }
+    if (from === 0)
+    {
+        return context.commands(records);
+    }
+    return from < words ? made + context.commands(records.subarray(from * 4)) : made;
+}

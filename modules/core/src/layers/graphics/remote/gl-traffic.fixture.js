@@ -24,7 +24,9 @@ import { playedOpengl, recordedOpengl } from './opengl.js';
 import { sharedGuest } from './lending.fixture.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { glRun } from '../opengl/run.fixture.js';
-import { GL_COMMANDS } from '../opengl/commands.js';
+import { GL_COMMANDS, playRing } from '../opengl/commands.js';
+import { keptLooks } from '../opengl/kept-ranges.js';
+import { COMMAND } from '../seam/block.js';
 
 /** @param {number} value */
 const floatBits = value=>{
@@ -61,7 +63,8 @@ const floatBits = value=>{
  * @param {() => void | Promise<void>} [options.drawn]  told when the last frame is played,
  *     both sides still open
  * @param {number} [options.ringIndices]  each frame also draws the static buffer by this
- *     many 32-bit indices, as the command ring plays a draw whose routine copied them
+ *     many 32-bit indices out of the program's memory, never written again, as the
+ *     command ring plays a draw whose routine copied them (`playRing`)
  * @returns {Promise<Traffic>}
  */
 export async function glTraffic(options = {}){
@@ -95,6 +98,7 @@ export async function glTraffic(options = {}){
     const opengl = createOpengl({
         run: glRun,
         guest: shared.guest,
+        watchWrites: shared.watchWrites,
         holds: roomy.api.hold,
         scratch: { allocate: (/** @type {number} */ length)=>{
             const at = next;
@@ -208,6 +212,13 @@ export async function glTraffic(options = {}){
         const settled = queued.length;
 
         const clientBytes = 3 * 8 * 1024;
+        // The ring draw's indices: 0, 1, 2, ... into the static buffer.
+        const INDICES = 0x210000;
+        shared.writing(INDICES, ringIndices * 4);
+        for (let index = 0; index < ringIndices; index++)
+        {
+            view.setUint32(INDICES + index * 4, index % (3 * 64), true);
+        }
         /** @type {number[]} */
         const frameBytes = [];
         for (let frame = 0; frame < frames; frame++)
@@ -245,13 +256,16 @@ export async function glTraffic(options = {}){
             gl('glDrawArrays', GL.TRIANGLES, 0, 3 * 64);
             if (ringIndices > 0)
             {
-                // The record as the routine leaves it: the arguments, the indices copied after.
-                const copy = new Uint8Array(ringIndices * 4)
-                    .map((_, byte)=>(byte & 3 ? 0 : byte >> 2));
-                const args = [GL.TRIANGLES, ringIndices, GL.UNSIGNED_INT, 0x210000];
-                opengl.withContext(context=>GL_COMMANDS.COMMANDS.glDrawElements.make(context,
-                    /** @type {any} */ ({ arg: (/** @type {number} */ index)=>args[index],
-                        bytes: copy.length, view: ()=>copy })));
+                // The record as the routine leaves it: the arguments, the indices copied after;
+                // the ring read after the last frame's.
+                const since = keptLooks();
+                const words = new Uint32Array(COMMAND.ARGS / 4 + 4 + ringIndices);
+                words.set([GL_COMMANDS.commandSlot('glDrawElements'), words.byteLength,
+                    GL.TRIANGLES, ringIndices, GL.UNSIGNED_INT, INDICES]);
+                words.set(new Uint32Array(bytes.buffer, bytes.byteOffset + INDICES, ringIndices),
+                    COMMAND.ARGS / 4 + 4);
+                opengl.withContext(context=>playRing(context, new Uint8Array(words.buffer), since,
+                    { kept: 0, handed: 0, written: 0 }));
             }
             // Every texture drawn, so each level reaches the device.
             gl('glEnable', GL.TEXTURE_2D);

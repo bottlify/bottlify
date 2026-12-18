@@ -13,26 +13,62 @@
  * recording lends a range new or written, the played side takes again what the call
  * was lent whole and binds its copy otherwise. A lend is held until its call is
  * played, so a write after a draw never reaches the bytes that draw was given.
+ *
+ * A copy of a range made earlier - the indices a command ring's record carries - is
+ * the bytes where the range lies while the side's write watch finds the range
+ * unwritten since before the copy was made (`stillAt`). Then the draw names the range
+ * by its address (`RingIndices`): with no bytes where both sides keep it, or with the
+ * copy where the drawing side is to take it - never the program's memory, which may
+ * have been written since the look. A range no draw keeps yet is watched apart from
+ * the list both sides walk, by the side that asks, until a draw keeps it.
  */
 
 import { GuestSpan } from '../internal/guest-span.js';
 
 /** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
 
+/**
+ * Client indices a command ring's draw names by the program's address: `copy`, the
+ * record's copy for the drawing side to take; without it, the copy that side keeps.
+ *
+ * @typedef {{ at: number, copy?: ByteSource }} RingIndices
+ */
+
 /** The bytes of client ranges each side keeps, past which the least recently drawn go. */
 export const KEPT_BYTES = 32 << 20;
 
+/** The looks at ranges a write watch made, counted: the order `stillAt` compares. */
+let looks = 0;
+
+/** The count of looks so far: a range written after this is found by a later look. */
+export const keptLooks = ()=>looks;
+
 /**
- * @typedef {{ length: number, drop: (() => void) | null, watch?: { take: (address: number,
- *     length: number) => number[] } | null, [field: string]: any }} KeptRange
- *     a kept range: what its side keeps of it, `drop` run when it is let go
+ * @typedef {{ take: (address: number, length: number) => number[] }} RangeWatch
+ * @typedef {((address: number, length: number) => RangeWatch | null) | null | undefined}
+ *     WatchWrites  the engine's write watch (`watchWrites`)
  */
 
 /**
- * @typedef {(kind: string, address: number, length: number)
- *     => { bytes: ByteSource | null, entry: KeptRange }} Keep
- *     a range a draw reads as `kind`: its bytes where the played side is to take them
- *     (always, on the recording), null where it binds its own copy
+ * @typedef {{ length: number, drop: (() => void) | null, watch?: RangeWatch | null,
+ *     from?: number, stale?: boolean, [field: string]: any }} KeptRange
+ *     a kept range: what its side keeps of it, `drop` run when it is let go; `from`,
+ *     the look since which its watch has found it unwritten; `stale`, taken again at its
+ *     next draw whatever its watch finds
+ */
+
+/**
+ * @typedef {{ (kind: string, address: number, length: number, ring?: RingIndices | null):
+ *     { bytes: ByteSource | null, entry: KeptRange },
+ *     stillAt: (kind: string, address: number, length: number, since: number)
+ *         => 'kept' | 'handed' | 'written' | null }} Keep
+ *     a range a draw reads as `kind`: its bytes where the drawing side is to take them
+ *     (always, on the recording), null where it binds its own copy; a ring's draw gives
+ *     `ring`, is not looked at, and is answered the copy it hands, if any. `stillAt`:
+ *     whether a copy of the range made after `since` (`keptLooks`) is still its bytes -
+ *     `kept` where both sides keep them, `handed` where the copy is to be handed over -
+ *     or `written` where it may not be; null where the side has no write watch, and for
+ *     a range it begins to watch here. It moves nothing both sides keep.
  */
 
 /**
@@ -40,13 +76,71 @@ export const KEPT_BYTES = 32 << 20;
  *
  * @param {(entry: KeptRange, address: number, length: number) => ByteSource | null} take
  *     the side's own look at a range it reads
+ * @param {WatchWrites} [watchWrites]  where the side asks `stillAt`
  * @returns {Keep}
  */
-export function createKeptRanges(take){
+export function createKeptRanges(take, watchWrites = null){
     /** @type {Map<string, KeptRange>} */
     const kept = new Map();
     let bytes = 0;
-    return (kind, address, length)=>{
+    /**
+     * Ranges `stillAt` watches that no draw keeps yet, least recently asked first.
+     *
+     * @type {Map<string, { watch: RangeWatch, from: number, length: number }>}
+     */
+    const watched = new Map();
+    let watchedBytes = 0;
+    /** @type {Keep['stillAt']} */
+    const stillAt = (kind, address, length, since)=>{
+        const key = `${kind}:${address}:${length}`;
+        const range = kept.get(key) ?? watched.get(key);
+        if (range === undefined)
+        {
+            const watch = watchWrites?.(address, length) ?? null;
+            if (watch)
+            {
+                // Looked at from now: what is taken now is what it compares against.
+                watch.take(address, length);
+                watched.set(key, { watch, from: ++looks, length });
+                watchedBytes += length;
+                for (const [oldest, old] of watched)
+                {
+                    if (watchedBytes <= KEPT_BYTES)
+                    {
+                        break;
+                    }
+                    watched.delete(oldest);
+                    watchedBytes -= old.length;
+                }
+            }
+            return null;
+        }
+        if (!range.watch)
+        {
+            return null;
+        }
+        if (range.watch.take(address, length).length > 0)
+        {
+            // Taken here, the write is the next draw's: it takes the range again.
+            range.from = ++looks;
+            const entry = kept.get(key);
+            if (entry)
+            {
+                entry.stale = true;
+            }
+            return 'written';
+        }
+        if ((range.from ?? Infinity) > since)
+        {
+            return 'written';
+        }
+        return kept.get(key) === range && !kept.get(key)?.stale ? 'kept' : 'handed';
+    };
+    /**
+     * @param {string} kind @param {number} address @param {number} length
+     * @param {RingIndices | null} [ring]
+     */
+    const keep = (kind, address, length, ring)=>{
         const key = `${kind}:${address}:${length}`;
         let entry = kept.get(key);
         if (entry === undefined)
@@ -69,8 +163,27 @@ export function createKeptRanges(take){
             bytes -= old.length;
             old.drop?.();
         }
-        return { bytes: take(entry, address, length), entry };
+        if (!ring)
+        {
+            return { bytes: take(entry, address, length), entry };
+        }
+        if (ring.copy)
+        {
+            // The copy is the range's bytes since the watch's `from`: kept from here on.
+            const range = watched.get(key);
+            if (range)
+            {
+                watched.delete(key);
+                watchedBytes -= range.length;
+                entry.watch = range.watch;
+                entry.from = range.from;
+            }
+            entry.stale = false;
+        }
+        // A record copies whole dwords: the range is the copy's first `length` bytes.
+        return { bytes: ring.copy?.subarray(0, length) ?? null, entry };
     };
+    return Object.assign(keep, { stillAt });
 }
 
 /**
@@ -78,18 +191,25 @@ export function createKeptRanges(take){
  * write watch (`watchWrites`); always, without one.
  *
  * @param {KeptRange} entry @param {number} address @param {number} length
- * @param {((address: number, length: number) => ({ take: (address: number,
- *     length: number) => number[] } | null)) | null | undefined} watchWrites
+ * @param {WatchWrites} watchWrites
  */
 const written = (entry, address, length, watchWrites)=>{
+    looks++;
     if (entry.watch === undefined)
     {
         entry.watch = watchWrites?.(address, length) ?? null;
         // Looked at from now: what is taken now is what it compares against.
         entry.watch?.take(address, length);
+        entry.from = looks;
         return true;
     }
-    return entry.watch === null || entry.watch.take(address, length).length > 0;
+    if (entry.watch === null || entry.watch.take(address, length).length > 0 || entry.stale)
+    {
+        entry.stale = false;
+        entry.from = looks;
+        return true;
+    }
+    return false;
 };
 
 /**
@@ -102,7 +222,7 @@ const written = (entry, address, length, watchWrites)=>{
 export function localKeep(guest, watchWrites){
     return createKeptRanges((entry, address, length)=>(
         written(entry, address, length, watchWrites)
-            ? new GuestSpan(guest, address, length) : null));
+            ? new GuestSpan(guest, address, length) : null), watchWrites);
 }
 
 /**
@@ -122,7 +242,7 @@ export function recordedKeep(guest, watchWrites, lend){
             lend(address, length);
         }
         return new GuestSpan(guest, address, length);
-    });
+    }, watchWrites);
 }
 
 /**

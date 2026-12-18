@@ -43,7 +43,8 @@
  * them a program actually wanted.
  */
 
-import { localKeep } from './kept-ranges.js';
+import { keptLooks, localKeep } from './kept-ranges.js';
+import { playRing } from './commands.js';
 import { GL, PFD, WGL, WIN32_ERROR } from './constants.js';
 import {
     EXTENSION_WORDS, GL_EXTENSIONS, GL_VERSIONS, PENDING_VERSION_FUNCTIONS,
@@ -755,12 +756,20 @@ export function createOpengl(services){
      * host's reader of what they wrote. Made when the context is first made
      * current; none where there is no guest memory to make one in.
      *
-     * @type {WeakMap<any, { span: number, block: number,
+     * `since` is the kept ranges' count of looks (`keptLooks`) when the ring was
+     * last read: what the reader finds next was written after it (`playRing`).
+     *
+     * @type {WeakMap<any, { span: number, block: number, since: number,
      *     reader: ReturnType<typeof createCommandReader> }>}
      */
     const rings = new WeakMap();
     /** Calls the rings carried past the bridge, every context's. */
     let ringCalls = 0;
+    /**
+     * Of those, the elements draws whose copied indices were found unwritten and named by
+     * address, the copy handed or kept, and those found written since (`playRing`).
+     */
+    const ringIndices = { kept: 0, handed: 0, written: 0 };
     /** The TEB each context's block was written into, while it is current. @type {Map<any, number>} */
     const tebsOf = new Map();
     /** @param {any} context */
@@ -784,13 +793,13 @@ export function createOpengl(services){
             block, ring, guest: services.guest, bytes: DEVICE_RING_BYTES,
             shared: services.sharedMemory, placedRun: services.placedRun,
             take: records=>{
-                const calls = context.commands(records);
+                const calls = playRing(context, records, entry.since, ringIndices);
                 ringCalls += calls;
                 return calls;
             },
             refuse: detail=>services.divergence?.('OpenGL', detail),
         });
-        const entry = { span, block, reader };
+        const entry = { span, block, reader, since: 0 };
         rings.set(context, entry);
         return entry;
     };
@@ -817,10 +826,19 @@ export function createOpengl(services){
         {
             if (other !== context && other.shareGroup === context.shareGroup)
             {
-                rings.get(other)?.reader.take();
+                readRing(rings.get(other));
             }
         }
-        rings.get(context)?.reader.take();
+        readRing(rings.get(context));
+    };
+    /** @param {{ since: number, reader: { take: () => void } } | undefined} ring */
+    const readRing = ring=>{
+        if (ring)
+        {
+            const since = keptLooks();
+            ring.reader.take();
+            ring.since = since;
+        }
     };
     /**
      * Writes what a draw's routine checks (`GL_BLOCK`) into the block of the
@@ -2745,6 +2763,7 @@ export function createOpengl(services){
         diagnostics: ()=>({
             contexts: contexts.size,
             commandCalls: ringCalls,
+            ringIndices: { ...ringIndices },
             // Estimated from one call in TIMED_EVERY; a call that waits is
             // timed to the moment it hands back its promise.
             ringMs: Math.round(timed.ringMs),

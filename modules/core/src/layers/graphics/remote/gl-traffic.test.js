@@ -45,14 +45,17 @@ test('a map sends none of the store it writes into the mapping: the played map w
         }
     });
 
-test('a draw the command ring carried sends the indices its routine copied once', async()=>{
+test('a ring draw whose copied indices still lie in the program\'s memory sends the copy'
+    + ' once, then names them by address', async()=>{
     const indices = 1024;
-    const traffic = await glTraffic({ textures: 0, frames: FRAMES, ringIndices: indices });
-    const sent = traffic.methods.filter(method=>/^(glDrawElements|ringIndices)$/.test(method.name))
+    /** @param {number} frames */
+    const sent = async frames=>(await glTraffic({ textures: 0, frames, ringIndices: indices }))
+        .methods.filter(method=>/^(glDrawElements|commands)$/.test(method.name))
         .reduce((sum, method)=>sum + method.bytes, 0);
-    assert.ok(sent >= FRAMES * indices * 4, `the draws were sent: ${sent} bytes`);
-    assert.ok(sent < FRAMES * (indices * 4 + 256),
-        `${FRAMES} draws of ${indices * 4} bytes of indices sent ${sent} bytes`);
+    const [few, many] = [await sent(2), await sent(2 + FRAMES)];
+    assert.ok(few >= indices * 4, `the copy was sent: ${few} bytes`);
+    assert.ok((many - few) / FRAMES < 256,
+        `each later draw of ${indices * 4} bytes of indices sent ${(many - few) / FRAMES} bytes`);
 });
 
 test('what a GL call reads for is named by its kind', ()=>{

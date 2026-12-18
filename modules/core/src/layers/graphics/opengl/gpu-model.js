@@ -74,7 +74,8 @@ export function createModelRenderer(){
             // in the same order on both sides (`kept-ranges.js`).
             const indices = request.indices;
             const bytes = indices && (indices.bytes ?? /** @type {NonNullable<typeof request.keep>} */
-                (request.keep)(`i${indices.type}`, indices.offset, indices.length ?? 0).bytes);
+                (request.keep)(`i${indices.type}`, indices.offset, indices.length ?? 0,
+                    indices.ring).bytes);
             if (layout.slots.every(slot=>slot.buffer !== 0) || (request.instances ?? 1) === 0)
             {
                 return true;

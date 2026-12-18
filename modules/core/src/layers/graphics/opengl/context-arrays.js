@@ -180,6 +180,14 @@ const ONE_INSTANCE = Object.freeze({ instances: 1, baseInstance: 0 });
 /** @type {Set<number>} */
 const INDEX_TYPES = new Set([GL.UNSIGNED_BYTE, GL.UNSIGNED_SHORT, GL.UNSIGNED_INT]);
 
+/**
+ * Whether a draw's indices are a ring's draw's, named by their address (a typed
+ * array's `at` is a method, not a number).
+ *
+ * @param {any} given @returns {given is import('./kept-ranges.js').RingIndices}
+ */
+const isRingIndices = given=>typeof given?.at === 'number';
+
 /** @type {Set<number>} */
 const USAGES = new Set([
     GL.STREAM_DRAW, GL.STREAM_READ, GL.STREAM_COPY, GL.STATIC_DRAW, GL.STATIC_READ,
@@ -654,7 +662,9 @@ export function installArrayCalls(context, kernel){
      * @param {number} mode
      * @param {number} first
      * @param {number} count
-     * @param {{ type: number, indices: number | ByteSource, baseVertex?: number } | null} indexed
+     * @param {{ type: number, indices: number | ByteSource, baseVertex?: number,
+     *     ring?: import('./kept-ranges.js').RingIndices | null } | null} indexed
+     *     `ring`: client indices a command ring's draw names by their address
      * @param {Instancing} [instancing]
      * @param {import('./context-transform-feedback.js').Captured} [captured]  a draw of
      *     what transform feedback captured, `count` the most it may draw
@@ -693,6 +703,8 @@ export function installArrayCalls(context, kernel){
                 return false;
             }
             const base = typeof supplied === 'number' ? supplied : 0;
+            const ring = indexed.ring ?? null;
+            const offset = ring ? ring.at : base;
             // The scan cache in gpu.js needs the object itself, not just its
             // bytes, to tell "still what it scanned" from "redefined since":
             // present only for an index list that actually lives in a bound
@@ -704,13 +716,13 @@ export function installArrayCalls(context, kernel){
             // Client indices the renderer keeps by their range (`keep`): it takes them
             // where they lie once it has taken the draw.
             const kept = kernel.keep !== null && bound === 0 && length > 0
-                && typeof supplied === 'number'
-                && indicesAsTheyLie(mode, indexed.type, base,
+                && (typeof supplied === 'number' || ring !== null)
+                && indicesAsTheyLie(mode, indexed.type, offset,
                     record(GL.SHADE_MODEL).values[0] === GL.FLAT,
                     record(GL.PROVOKING_VERTEX).values[0] === GL.LAST_VERTEX_CONVENTION,
                     kernel.side.glslExecutable?.()?.linked);
             indices = { bytes: kept ? null : read(base, length), type: indexed.type,
-                buffer: bufferObject, offset: base, length };
+                buffer: bufferObject, offset, length, ring: kept ? ring : null };
         }
         return kernel.drawArrays({
             mode,
@@ -1426,12 +1438,17 @@ export function installArrayCalls(context, kernel){
      * before the arrays are read, as many times as there are instances.
      *
      * @param {string} name @param {number} mode @param {number} count @param {number} type
-     * @param {number | ByteSource} indices  an address, an offset into the
-     *        bound element buffer, or the bytes themselves
+     * @param {number | ByteSource | import('./kept-ranges.js').RingIndices} given  an
+     *        address, an offset into the bound element buffer, the bytes themselves, or
+     *        client indices a command ring's draw names by their address (`playRing`)
      * @param {number} baseVertex @param {Instancing} instancing
      */
-    function drawElementsWith(name, mode, count, type, indices, baseVertex, instancing){
+    function drawElementsWith(name, mode, count, type, given, baseVertex, instancing){
         refreshMapped();
+        // A ring's draw that names its indices by address: what it has of them is read
+        // here, the copy it hands or, without one, the program's memory, found unwritten.
+        const ring = isRingIndices(given) ? given : null;
+        const indices = ring ? ring.copy ?? ring.at : /** @type {number | ByteSource} */ (given);
         if (!coreAllows(mode))
         {
             return;
@@ -1456,7 +1473,7 @@ export function installArrayCalls(context, kernel){
             return;
         }
         if (!hasVertexSource()
-            || drawFromArrays(mode, 0, count, { type, indices, baseVertex }, instancing))
+            || drawFromArrays(mode, 0, count, { type, indices, baseVertex, ring }, instancing))
         {
             return;
         }
@@ -1975,6 +1992,37 @@ export function installArrayCalls(context, kernel){
             kernel.diverge(`${name} the command ring carried found ${bound ? '' : 'no '}element`
                 + ' buffer bound when it was played: the routines kept another binding');
             return false;
+        },
+
+        /**
+         * How an elements draw a ring's record carries may name the indices it copied by
+         * the program's address (`playRing`): `kept` where both sides keep that range and
+         * its bytes are still the copy's, `handed` where they are still the copy's and
+         * the copy is to be handed over with the address; `written` or null where the
+         * record goes as it is, `written` where the range may have been written since.
+         * Only a draw `ringIndices` would take the copy for, that reads no client array,
+         * and whose indices the renderer keeps as they lie. Made on this side alone
+         * (a pure getter): it asks this side's write watch, since `since`, a count of
+         * looks (`keptLooks`) taken before the routine made the copy.
+         *
+         * @param {number} mode @param {number} count @param {number} type
+         * @param {number} address @param {number} copied  the bytes the record copied
+         * @param {number} since
+         * @returns {'kept' | 'handed' | 'written' | null}
+         */
+        ringIndicesAt(mode, count, type, address, copied, since){
+            const bytes = INDEX_TYPES.has(type) && count > 0 ? count * componentBytes(type) : 0;
+            const words = drawSources();
+            if (kernel.keep === null || bytes === 0 || copied < bytes || (words[3] & words[4]) !== 0
+                || record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0] !== 0
+                || !indicesAsTheyLie(mode, type, address,
+                    record(GL.SHADE_MODEL).values[0] === GL.FLAT,
+                    record(GL.PROVOKING_VERTEX).values[0] === GL.LAST_VERTEX_CONVENTION,
+                    kernel.side.glslExecutable?.()?.linked))
+            {
+                return null;
+            }
+            return kernel.keep.stillAt(`i${type}`, address, bytes, since);
         },
 
         /**
