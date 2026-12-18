@@ -796,13 +796,14 @@ export function accountedLines(accounted){
     {
         const heap = (/** @type {HeapUsage | null} */ u)=>(u === null ? '  not measured'
             : `${mb(u.usedSize)} of ${mb(u.totalSize).trim()} MB`);
-        lines.push('  isolates: heap used of committed in play, then after its own full'
-            + ' collection; array buffers outside the heap');
+        const buffers = (/** @type {HeapUsage | null} */ u)=>typeof u?.backingStorageSize
+            === 'number' ? `${mb(u.backingStorageSize).trim()} MB` : 'not measured';
+        lines.push('  isolates: heap used of committed and buffer storage outside the heap'
+            + ' in play, then after collection');
         for (const one of accounted.isolates)
         {
-            lines.push(`  ${heap(one.before)} -> ${heap(one.after)}, buffers ${one.before
-                ? `${mb(one.before.backingStorageSize ?? 0).trim()} MB` : 'not measured'}  ${
-                one.label}`);
+            lines.push(`  ${heap(one.before)} -> ${heap(one.after)}, buffers ${buffers(one.before)}`
+                + ` -> ${buffers(one.after)}  ${one.label}`);
         }
     }
     return lines;

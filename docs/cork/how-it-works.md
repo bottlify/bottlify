@@ -31,9 +31,9 @@ flowchart LR
    a small function already translated is called rather than built in, unless the call is on a
    loop of the new region, and a loop translated before the function around it is entered
    there rather than copied.
-3. **Translation.** Regions go to the translation thread in batches of 32 or more, each batch one
-   WebAssembly module. When the queue is deep, as while a game loads, a batch takes a quarter of
-   what waits, up to 256.
+3. **Translation.** Each batch makes one WebAssembly module. By default the translator takes
+   32 candidates or a quarter of the queue, whichever is larger, up to 256. When fewer than
+   64 remain, it takes them together to save a round trip and a second module.
 4. **Running.** Translated regions call each other directly. They leave only when there is no
    other way:
 
@@ -54,6 +54,10 @@ flowchart LR
    a version of other bytes at the same entry - code the program patches as it runs - is kept beside
    it under its bytes' hash, so each version is found. A block reached first in another order is
    taken as the stored region that holds it.
+
+When a relink moves the last running region of a module to a different store key, the
+compiled cache lets the old module go as soon as its last user releases it. Other runtimes
+can finish using the old code without waiting for the replacement.
 
 All of the program's memory is one `WebAssembly.Memory`. In Bottlify the program's address `a` is
 at offset `a` in it, and cork's own state lies in the program's first 64 KiB, which a Windows

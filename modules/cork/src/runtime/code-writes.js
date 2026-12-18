@@ -31,7 +31,7 @@ export function createCodeWrites(state){
     const { codeBase, codePages, codeShared, guestBytes, layout, nowMs, pages, read, settings
     } = /** @type {import('./state.js').Base} */ (state);
     const { WATCH_KEYS, barren, byPage, counts, pageKeys, readsFaulted, stackCodeSeen, stackPages,
-        unpublish, unqueue, watchable, watched } = rt;
+        unpublish, unqueue, unwatch, watchable, watched } = rt;
     /** @type {Map<number, number>} page -> times invalidated, the stamp a batch checks */
     const generation = new Map();
     /**
@@ -100,7 +100,7 @@ export function createCodeWrites(state){
      * @returns {RegionRecord[]}  the regions that went, unless the page was left volatile
      */
     const invalidatePage = (page, only)=>{
-        if (watched[page] === 0)
+        if (!watched(page))
         {
             return [];
         }
@@ -122,7 +122,7 @@ export function createCodeWrites(state){
                 barren.delete(key);
             }
             pageKeys.delete(page);
-            watched[page] &= ~WATCH_KEYS;
+            unwatch(page, WATCH_KEYS);
         }
         generation.set(page, (generation.get(page) ?? 0) + 1);
         // Only a write that cost a region counts towards volatility: the
@@ -318,7 +318,7 @@ export function createCodeWrites(state){
             // a buffer, and judging it would keep a copy of every page the host
             // ever wrote -- a game's files read, page for page -- to compare
             // the next write against.
-            if (watched[page] === 0)
+            if (!watched(page))
             {
                 continue;
             }

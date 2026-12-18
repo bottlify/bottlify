@@ -250,7 +250,7 @@ function huffman(lengths, table){
         next[length] = code;
     }
     const size = 1 << Math.max(bits, 1);
-    const made = table ?? new Int32Array(size);
+    const made = table && table.length >= size ? table : new Int32Array(size);
     made.fill(0, 0, size);
     for (let symbol = 0; symbol < lengths.length; symbol++)
     {
@@ -276,9 +276,9 @@ function huffman(lengths, table){
 /** A code's counts by length and next code, made once. */
 const count = new Uint16Array(MAX_BITS + 1);
 const next = new Uint16Array(MAX_BITS + 2);
-/** The tables of a dynamic block's codes, each the size of the longest code's, made once. */
-const tables = { lengths: new Int32Array(1 << 7), literals: new Int32Array(1 << MAX_BITS),
-    distances: new Int32Array(1 << MAX_BITS) };
+// A worker may never read a compressed record. Grow only to the longest code seen.
+/** @type {{ lengths?: Int32Array, literals?: Int32Array, distances?: Int32Array }} */
+const tables = {};
 /** A dynamic block's code lengths: literals and distances, at most 288 + 32 as counted. */
 const codeLengths = new Uint8Array(19);
 const blockLengths = new Uint8Array(288 + 32);
@@ -407,6 +407,7 @@ export function inflateRaw(input, into){
                 codeLengths[CODE_LENGTH_ORDER[i]] = take(3);
             }
             const lengthCode = huffman(codeLengths, tables.lengths);
+            tables.lengths = lengthCode.table;
             const lengths = blockLengths.subarray(0, literalCount + distanceCount);
             lengths.fill(0);
             for (let i = 0; i < lengths.length;)
@@ -440,7 +441,9 @@ export function inflateRaw(input, into){
                 i += repeat;
             }
             literals = huffman(lengths.subarray(0, literalCount), tables.literals);
+            tables.literals = literals.table;
             distances = huffman(lengths.subarray(literalCount), tables.distances);
+            tables.distances = distances.table;
         }
         else
         {

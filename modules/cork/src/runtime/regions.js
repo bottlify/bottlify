@@ -26,7 +26,7 @@ export function createRegions(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { codePages, entries, layout, table, view
     } = /** @type {import('./state.js').Base} */ (state);
-    const { WATCH_REGIONS, counts, freeTable, leaveHeld, leaveModule, recordAt, watched } = rt;
+    const { WATCH_REGIONS, counts, freeTable, leaveHeld, leaveModule, recordAt, unwatch } = rt;
     /** @type {Set<RegionRecord>} */
     const regions = new Set();
     /**
@@ -172,7 +172,7 @@ export function createRegions(state){
             codePages.clearCode(p);
             if (!left?.size)
             {
-                watched[p] &= ~WATCH_REGIONS;
+                unwatch(p, WATCH_REGIONS);
                 pageExtents.delete(p);
                 continue;
             }

@@ -68,11 +68,16 @@ export function createProgramFunctions(host){
         const thread = host.callerThread();
         /** @type {number[]} */
         const held = [];
+        /** @param {number} size */
+        const allocate = size=>{
+            const at = host.allocate(size);
+            held.push(at);
+            return at;
+        };
         /** @param {Uint8Array} bytes */
         const place = bytes=>{
-            const at = host.allocate(bytes.length);
+            const at = allocate(bytes.length);
             guest.setBytes(at, bytes);
-            held.push(at);
             return at;
         };
         /** @param {string} library @param {string} name @param {number[]} args */
@@ -99,7 +104,11 @@ export function createProgramFunctions(host){
             read: (at, length)=>guest.snapshot(at, length),
             u32: at=>guest.u32(at),
             write: (at, data)=>guest.setBytes(at, data),
-            block: size=>place(new Uint8Array(size)),
+            block: size=>{
+                const at = allocate(size);
+                guest.fill(at, 0, size);
+                return at;
+            },
             bytes: data=>place(data.slice()),
             ansi: text=>place(encodeAnsi(`${text}\0`)),
             message: (text, caption, type)=>call('USER32.dll', 'MessageBoxW',

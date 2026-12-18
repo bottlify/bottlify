@@ -524,3 +524,70 @@ async()=>{
     assert.equal(swept.d.heldModules, 2, 'the loop and its callee held');
     assert.equal(taken, swept.d.heldBytes, 'what is charged is what is held');
 });
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a short queue tail needs no module of its own, ${bits}-bit`, async()=>{
+        for (const limit of [32, 40, 256])
+        {
+            const m = machine({ maxBatchRegions: limit }, undefined, bits);
+            for (let i = 0; i < 40; i++)
+            {
+                const at = 0x2000 + i * 64;
+                m.write(at, [0xb8, ...le32(i), 0xf4]);
+                m.runtime.noteHot(at, 0, 64);
+            }
+            assert.equal(await m.runtime.translatePending(), Math.min(limit, 40));
+            await m.runtime.translatePending();
+            assert.equal(diagnostics(m).modules, limit < 40 ? 2 : 1);
+            for (let i = 0; i < 40; i++)
+            {
+                const slot = m.runtime.entryOf(0x2000 + i * 64);
+                assert.equal(m.runtime.run(slot, 100).kind, 'halt');
+                assert.equal(m.reg(0), i);
+            }
+        }
+    });
+}
+
+test('page watches fit two bits per page and keep neighbours independent', async()=>{
+    const key = Symbol.for('bottlify.buffers');
+    const scope = /** @type {any} */ (globalThis);
+    const previous = scope[key];
+    let size = 0;
+    scope[key] = {
+        /** @param {{ purpose: string }} owner @param {ArrayBuffer} buffer */
+        note(owner, buffer){
+            if (owner.purpose === 'page watch table')
+            {
+                size = buffer.byteLength;
+            }
+        },
+    };
+    try
+    {
+        const m = machine({});
+        assert.equal(size, (1 << 20) / 4);
+        for (let page = 4; page < 8; page++)
+        {
+            m.write(page << 12, [0xf4]);
+            m.runtime.noteHot(page << 12, 0, 64);
+        }
+        assert.equal(await m.runtime.translatePending(), 4);
+        for (let page = 4; page < 8; page++)
+        {
+            m.runtime.noteHot((page << 12) + 32, 0, 64);
+        }
+        for (const page of [6, 4, 7, 5])
+        {
+            assert.ok(m.runtime.entryOf(page << 12) >= 0);
+            m.runtime.invalidatePage(page);
+            assert.equal(m.runtime.entryOf(page << 12), -1);
+        }
+        assert.equal(diagnostics(m).queueDrops, 4);
+    }
+    finally
+    {
+        scope[key] = previous;
+    }
+});

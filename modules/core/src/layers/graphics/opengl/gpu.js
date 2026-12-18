@@ -62,9 +62,9 @@ import { blankStorage, depthSlice, deviceBytes } from './texture-levels.js';
 import { decodeS3tc } from './texture.js';
 import { rootKeyOf } from './texture-views.js';
 import {
-    CANONICAL_LAYOUT, clientReads, createLayoutPlanner, drawsGeometryInput, expandIndices,
-    geometryOrder, indicesAsTheyLie, instanceElements, isList, lastProvoking, lockedFor,
-    LockedReads, packVertices, indexBounds, scanIndices, ScannedIndices, topologyOf,
+    CANONICAL_LAYOUT, CANONICAL_STRIDE, clientReads, createLayoutPlanner, drawsGeometryInput,
+    expandIndices, geometryOrder, indicesAsTheyLie, instanceElements, isList, lastProvoking,
+    lockedFor, LockedReads, packVertices, indexBounds, scanIndices, ScannedIndices, topologyOf,
     vertexRange,
 } from './gpu-layout.js';
 import { indexKind } from './kept-ranges.js';
@@ -5354,7 +5354,10 @@ export function createGpuRenderer(services){
             return;
         }
         packedSample = dumpDraws ? vertices[0] : null;
-        const packed = scratchVertices.write(packVertices(vertices));
+        const packed = scratchVertices.put(vertices.length * CANONICAL_STRIDE, bytes=>{
+            const out = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4);
+            packVertices(vertices, out);
+        });
         const indices = expanded
             ? { ...scratchIndices.write(expanded), format: 'uint32', count: expanded.length }
             : null;

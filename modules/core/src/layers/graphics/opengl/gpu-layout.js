@@ -473,14 +473,11 @@ export const CANONICAL_LAYOUT = Object.freeze({
 });
 
 /**
- * Packs vertices assembled on the processor into the canonical layout.
- *
  * @param {readonly import('./pipeline.js').PipelineVertex[]} vertices
- * @returns {Float32Array}
+ * @param {Float32Array} out  the locked vertex range
  */
-export function packVertices(vertices){
+export function packVertices(vertices, out){
     const floats = CANONICAL_STRIDE / 4;
-    const out = new Float32Array(vertices.length * floats);
     let at = 0;
     for (const vertex of vertices)
     {
@@ -514,7 +511,6 @@ export function packVertices(vertices){
         }
         at += floats;
     }
-    return out;
 }
 
 /**

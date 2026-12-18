@@ -106,7 +106,11 @@ test('the footprint is split by owner: code by protection, a wasm memory by its 
             effective: Number(effective) * MB }));
     const accounted = account({ footprint: 241 * MB, names, rows }, allocators,
         [{ label: '/a/worker.js', before: { usedSize: 30 * MB, totalSize: 40 * MB,
-            backingStorageSize: 2 * MB }, after: { usedSize: 10 * MB, totalSize: 12 * MB } }],
+            backingStorageSize: 2 * MB }, after: { usedSize: 10 * MB, totalSize: 12 * MB,
+            backingStorageSize: MB } },
+        { label: 'missing', before: { usedSize: MB, totalSize: MB }, after: null },
+        { label: 'empty', before: null, after: { usedSize: MB, totalSize: MB,
+            backingStorageSize: 0 } }],
         null, [{ name: 'the guest\'s', bytes: 64 * MB }, { name: 'another', bytes: 8 * MB }]);
     const of = Object.fromEntries(accounted.owners.map(o=>[o.owner, o.bytes / MB]));
     assert.deepEqual(of, {
@@ -138,8 +142,10 @@ test('the footprint is split by owner: code by protection, a wasm memory by its 
     assert.equal(split.owners.reduce((s, o)=>s + o.bytes, 0), 241 * MB);
     const lines = accountedLines(accounted);
     assert.ok(lines.includes('       30 MB  not accounted'), lines.join('\n'));
-    assert.ok(lines.includes('       30 of 40 MB ->      10 of 12 MB, buffers 2 MB  /a/worker.js'),
-        lines.join('\n'));
+    assert.ok(lines.includes('       30 of 40 MB ->      10 of 12 MB, buffers 2 MB -> 1 MB'
+        + '  /a/worker.js'), lines.join('\n'));
+    assert.ok(lines.some(line=>line.endsWith('buffers not measured -> not measured  missing')));
+    assert.ok(lines.some(line=>line.endsWith('buffers not measured -> 0 MB  empty')));
     // Once collected, each owner beside its figure in play; one gone entirely reads 0.
     const after = account({ footprint: 236 * MB, names, rows: rows.filter(r=>r[2] !== 5 * MB
         || r[4] !== '---') }, allocators, [], null);

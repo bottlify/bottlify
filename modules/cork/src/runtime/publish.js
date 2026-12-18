@@ -47,7 +47,7 @@ export function createPublish(state){
         precisionFlags, precisionJob, precisionOf, recordAt, recordOf, refused, refusedWhy,
         regions, relaxedFlagReads, roundedKeys, shapeOf, share, sourcesChanged, stackCodeSeen,
         stackPages, stamp, storeKey, storedOf, storeModule, storeVersionFor, throughStack, trace,
-        uncoverKeys, unpublish, watched } = rt;
+        uncoverKeys, unpublish, watch } = rt;
     // The milliseconds emitted on this thread, read on every build: what a
     // host's pool takes as a want for a worker (`translatedHere`). The
     // translator's phase timings are a diagnostic and read 0 in a shipped
@@ -373,7 +373,7 @@ export function createPublish(state){
                 byPage.set(page, set);
             }
             set.add(record);
-            watched[page] |= WATCH_REGIONS;
+            watch(page, WATCH_REGIONS);
         }
         countExtents(record, 1);
         regions.add(record);

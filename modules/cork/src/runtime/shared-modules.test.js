@@ -109,3 +109,23 @@ test('active code remains charged through age, cap pressure and external shrink'
     assert.equal(paid, 0);
     assert.equal(shared.retain('a', first), false, 'the evicted code needs a new charge');
 });
+
+test('relinked code stays charged until its last user leaves, then goes at once', ()=>{
+    let paid = 0;
+    const shared = createSharedModules(300, { take: n=>{
+        paid += n;
+        return true;
+    }, give: n=>{ paid -= n; } });
+    const old = module();
+    assert.ok(shared.set('old', old, 200));
+    assert.ok(shared.retain('old', old));
+    assert.ok(shared.retain('old', old));
+    shared.retire('old');
+    shared.release('old', 1);
+    assert.equal(paid, 200);
+    assert.equal(shared.get('old')?.module, old);
+    shared.release('old', 2);
+    assert.equal(paid, 0);
+    assert.equal(shared.get('old'), undefined);
+    assert.equal(shared.stats().dropped, 1);
+});

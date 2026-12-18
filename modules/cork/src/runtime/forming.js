@@ -348,21 +348,15 @@ export function createForming(state){
         {
             return 0;
         }
-        // A deep queue -- a loading phase, where every start met twice is
-        // a candidate and one batch is in flight at a time -- takes a bigger
-        // batch, a quarter of what waits up to `maxBatchRegions`, so the
-        // round trip through the worker and the store is paid per hundreds
-        // of regions rather than per thirty-two.
-        // Where the work here is bounded (`holding`), nothing is emitted here
-        // while a translator loads -- the batch waits for it, a region of a
-        // shader compiler's emitted alone held the thread for twenty-five
-        // milliseconds -- and with none to come a batch emitted here is one
-        // region, emitted in the call that finishes it.
+        // A batch can wait for a loading translator. With none coming, bound inline work.
         const inline = !translatorReady();
         const loading = translatorLoading();
         const ceiling = inline && holding() && !loading ? 1 : settings.maxBatchRegions;
-        const wanted = Math.min(ceiling,
-            Math.max(settings.batchRegions, queue.size >> 2));
+        // Take a quarter of a deep queue. Fold a short tail into the last batch
+        // so it does not cost another module and worker round trip.
+        const batchSize = settings.batchRegions;
+        const wanted = Math.min(ceiling, queue.size < 2 * batchSize
+            ? queue.size : Math.max(batchSize, queue.size >> 2));
         forming = { batch: hottest(wanted), next: 0, formed: [], covered: new Set(), ceiling,
             takenAt: performance.now(),
             forTranslator: freeTranslator() !== null || holding() && loading };

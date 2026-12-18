@@ -65,7 +65,7 @@ export function sharedStoreOf(store){
  * @typedef {{ get: (key: string, now?: number) => HeldModule | undefined,
  *     set: (key: string, module: WebAssembly.Module, bytes: number, now?: number) => boolean,
  *     retain: (key: string, module: WebAssembly.Module) => boolean,
- *     release: (key: string, now: number) => void,
+ *     release: (key: string, now: number) => void, retire: (key: string) => void,
  *     sweep: (now: number, age: number) => void,
  *     shrink: (enough: () => boolean) => boolean,
  *     stats: () => { held: number, bytes: number, hits: number, added: number,
@@ -85,7 +85,8 @@ const UNPAID = {};
  * @returns {SharedModules}
  */
 export function createSharedModules(cap, charge = null){
-    /** @typedef {{ module: WebAssembly.Module, bytes: number, at: number, users: number }} Entry */
+    /** @typedef {{ module: WebAssembly.Module, bytes: number, at: number, users: number,
+     *     retired?: boolean }} Entry */
     // One holder, two disjoint states. Only idle code is an eviction candidate.
     /** @type {Map<string, Entry>} */
     const held = new Map();
@@ -179,6 +180,18 @@ export function createSharedModules(cap, charge = null){
             }
             return true;
         },
+        // A relink replaces the code here while another runtime may still use it.
+        retire(key){
+            const one = active.get(key) ?? held.get(key);
+            if (one?.users === 0)
+            {
+                letGo(key, one);
+            }
+            else if (one)
+            {
+                one.retired = true;
+            }
+        },
         release(key, now){
             const one = active.get(key);
             if (!one)
@@ -189,6 +202,11 @@ export function createSharedModules(cap, charge = null){
             {
                 active.delete(key);
                 activeBytes -= one.bytes;
+                if (one.retired)
+                {
+                    letGo(key, one);
+                    return;
+                }
                 one.at = now;
                 held.set(key, one);
             }

@@ -149,3 +149,33 @@ test('a compressed record is read into one array of its length, its codes in tab
         longer[1]--;
         assert.equal(unframe(longer), null, 'more bytes than the record says is no record');
     });
+
+test('a worker reserves decode tables only for the codes it reads', async()=>{
+    const original = Int32Array;
+    const input = new Uint8Array(5000).fill(7);
+    const compressed = deflateRawSync(input);
+    assert.equal(compressed[0] & 6, 4, 'dynamic codes');
+    let bytes = 0;
+    globalThis.Int32Array = new Proxy(original, {
+        construct(target, args){
+            const made = Reflect.construct(target, args);
+            bytes += made.byteLength;
+            return made;
+        },
+    });
+    try
+    {
+        const fresh = await import(new URL('./record-frame.js?fresh', import.meta.url).href);
+        assert.equal(bytes, 0);
+        const out = new Uint8Array(input.length);
+        assert.deepEqual(fresh.inflateRaw(compressed, out), input);
+        const first = bytes;
+        assert.ok(first > 0 && first < 2 * (1 << 15) * 4);
+        assert.deepEqual(fresh.inflateRaw(compressed, out), input);
+        assert.equal(bytes, first);
+    }
+    finally
+    {
+        globalThis.Int32Array = original;
+    }
+});

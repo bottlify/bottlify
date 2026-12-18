@@ -149,3 +149,22 @@ test('past 4 GiB a 64-bit routine takes the pointers its calls answer whole', as
     await createProgramFunctions(host).rundll32.handler();
     assert.deepEqual(loaded, ['x.dll'], 'the command line read where GetCommandLineW put it');
 });
+
+test('RunOnce clears its output slots in guest memory', async()=>{
+    const host = fakeHost('', {
+        ADVAPI32: { RegOpenKeyExW: { handler: ()=>2 } },
+    });
+    host.bytes.fill(0xff, 0x1000);
+    const { guest } = host;
+    let cleared = 0;
+    const table = createProgramFunctions({ ...host, guest: { ...guest,
+        fill(at, value, size){
+            guest.fill(at, value, size);
+            assert.equal(value, 0);
+            cleared += size;
+        },
+    } });
+    assert.equal(await table.runonce.handler(), 0);
+    assert.equal(cleared, 16, 'a handle for each root');
+    assert.equal(host.live.size, 0);
+});

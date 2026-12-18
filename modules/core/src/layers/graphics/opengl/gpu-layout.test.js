@@ -222,15 +222,18 @@ test('an array the GPU has no format for refuses the whole layout', ()=>{
 });
 
 test('the canonical layout packs every attribute of a processor vertex', ()=>{
-    const packed = packVertices([{
+    const room = new Float32Array(CANONICAL_STRIDE / 4 + 2).fill(-1);
+    const packed = room.subarray(1, -1);
+    packVertices([{
         position: [1, 2, 3],
         color: [0.5, 0.25, 1, 0.75],
         secondary: [0, 0, 0, 1],
         normal: [0, 0, 1],
         fogCoord: 7,
         texCoords: [[0.5, 0.5]],
-    }]);
-    assert.equal(packed.byteLength, CANONICAL_STRIDE);
+    }], packed);
+    assert.equal(room[0], -1);
+    assert.equal(room.at(-1), -1);
     const at = (/** @type {string} */ name)=>{
         const attribute = CANONICAL_LAYOUT.attributes.find(a=>a.name === name);
         assert.ok(attribute);
@@ -350,7 +353,9 @@ test('coordinate sets to the seventh are named and packed canonically', ()=>{
     }
     assert.ok(!ATTRIBUTE_NAMES.includes('attrib12'),
         'generic attribute 12 is coordinate set 4 by the aliasing table, not a name of its own');
-    const packed = packVertices([{
+    const room = new Float32Array(CANONICAL_STRIDE / 4 + 2).fill(-1);
+    const packed = room.subarray(1, -1);
+    packVertices([{
         position: [0, 0, 0],
         color: [1, 1, 1, 1],
         secondary: [0, 0, 0, 1],
@@ -358,7 +363,7 @@ test('coordinate sets to the seventh are named and packed canonically', ()=>{
         fogCoord: 0,
         texCoords: [[0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1],
             [0.25, 0.75, 0, 1]],
-    }]);
+    }], packed);
     const attribute = CANONICAL_LAYOUT.attributes.find(a=>a.name === 'texCoord4');
     assert.ok(attribute);
     const at = attribute.offset / 4;

@@ -2627,6 +2627,8 @@ test('a stored region names the module its code is in, the relinked one once rel
             assert.notEqual(module, first.get(region), 'its relinked one, not its batch\'s');
         }
         assert.equal(new Set(last.values()).size, 1, 'both in the one relinked module');
+        assert.equal(m.runtime.diagnostics().sharedHeld?.held, 1,
+            'only the replacement is still needed in the compiled cache');
         // A module's record is its header laid in the room before the module, a view of
         // the module's buffer, the relinked one's as a batch's: no copy of the module.
         for (const put of puts.filter(one=>one.key.includes('/module/')))

@@ -95,24 +95,18 @@ export function createQueue(state){
      * per write (a loading run's writes are thousands a second) was the cost;
      * this clears a page's own keys instead. */
     const pageKeys = new Map();
-    /**
-     * Whether a write into a page is anything to the translator, a byte a page
-     * of the address space: `WATCH_REGIONS` while a published region spans it
-     * (`byPage`), `WATCH_KEYS` while a candidate or a barren address is filed
-     * under it (`pageKeys`). The host invalidates every page it writes, and
-     * nearly every such write is a call's answer into a stack or a buffer
-     * where neither is: `invalidatePage` passes those over on this byte alone,
-     * where it looked in three maps and moved the page's generation. That
-     * generation is only read at a publication, of a region formed over the
-     * page and published later, which the guest ran past meanwhile -- and such
-     * a region is hashed again then, as for a guest store the page's code did
-     * not watch.
-     */
-    const watched = new Uint8Array(1 << 20);
+    // Most host writes miss both maps. Keep one bit per map and page to skip them.
+    const marks = new Uint8Array((1 << 20) / 4);
+    /** @param {number} page @param {number} flag */
+    const watch = (page, flag)=>{ marks[page >>> 2] |= flag << ((page & 3) * 2); };
+    /** @param {number} page @param {number} flag */
+    const unwatch = (page, flag)=>{ marks[page >>> 2] &= ~(flag << ((page & 3) * 2)); };
+    /** @param {number} page */
+    const watched = page=>(marks[page >>> 2] & (3 << ((page & 3) * 2))) !== 0;
     // Named for a run whose buffers are listed (core's `system/buffers.js`),
     // which puts its helpers under this key while it watches.
     /** @type {any} */ (globalThis)[Symbol.for('bottlify.buffers')]?.note(
-        { layer: 'cork', purpose: 'page watch table' }, watched.buffer);
+        { layer: 'cork', purpose: 'page watch table' }, marks.buffer);
     const WATCH_REGIONS = 1;
     const WATCH_KEYS = 2;
     /** @param {number} key */
@@ -127,7 +121,7 @@ export function createQueue(state){
         {
             keys = new Set();
             pageKeys.set(page, keys);
-            watched[page] |= WATCH_KEYS;
+            watch(page, WATCH_KEYS);
         }
         keys.add(key);
     };
@@ -141,7 +135,7 @@ export function createQueue(state){
             if (keys.size === 0)
             {
                 pageKeys.delete(page);
-                watched[page] &= ~WATCH_KEYS;
+                unwatch(page, WATCH_KEYS);
             }
         }
     };
@@ -292,6 +286,8 @@ export function createQueue(state){
         enqueue,
         barren,
         pageKeys,
+        watch,
+        unwatch,
         watched,
         WATCH_REGIONS,
         WATCH_KEYS,
