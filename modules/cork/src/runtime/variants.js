@@ -261,22 +261,27 @@ export function createVariants(state, onStackChecks){
         {
             return;
         }
-        const { flat, closed } = flatAddressing(memory, layout, from, to);
+        const { flat, closed, at } = flatAddressing(memory, layout, from, to);
         if (!flat)
         {
-            framesMapped();
+            framesMapped(at);
         }
         else if (closed)
         {
             flatPageClosed();
         }
     };
-    const framesMapped = ()=>{
+    /** Where and when flat addressing ended, for the report.
+     * @type {{ frame: number | undefined, retired: number } | null} */
+    let mappedAt = null;
+    /** @param {number} [frame]  the first frame flat addressing did not find */
+    const framesMapped = frame=>{
         if (mapped)
         {
             return;
         }
         mapped = true;
+        mappedAt = { frame, retired: rt.corkRetired ?? 0 };
         counts.mapSwitches++;
         codeShared?.raise(SharedSwitch.FRAMES_MAPPED);
         const on = new Set([...regions].filter(record=>record.flat)
@@ -445,6 +450,7 @@ export function createVariants(state, onStackChecks){
             return readsChecked || closedUnderFlat && !mapped && settings.checkReads !== false;
         },
         get mapped(){ return mapped; },
+        get mappedAt(){ return mappedAt; },
         framesWritten,
         framesMapped,
         flatPageClosed,

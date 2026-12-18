@@ -712,6 +712,8 @@ export function createDiagnostics(state){
             // regions read it now.
             mapSwitches: counts.mapSwitches,
             framesMapped: rt.mapped,
+            // The first frame flat addressing did not find, and the instructions retired then.
+            framesMappedAt: rt.mappedAt,
             // Whether stores through esp go untested (`looseStacks`), and how
             // often code on a stack switched that off (once at most).
             looseStacks: rt.loose,

@@ -765,7 +765,8 @@ export function closeFramesPastRam(memory, layout){
  * @param {WebAssembly.Memory} memory @param {number} [from] @param {number} [to]  frames
  * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
  *     entryBytes?: number, address?: string }} layout
- * @returns {{ flat: boolean, closed: boolean }}
+ * @returns {{ flat: boolean, closed: boolean, at?: number }}  `at`: the first frame flat
+ *     addressing does not find
  */
 export function flatAddressing(memory, layout, from = 0, to = Infinity){
     if (layout.space !== undefined || layout.address === 'i64')
@@ -787,14 +788,14 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
             if (delta !== 0 || (bits & ~(FRAME_CHECK | FRAME_CLOSED | FRAME_SEAM)) !== 0
                 || checked !== ((bits & FRAME_CLOSED) !== 0))
             {
-                return { flat: false, closed };
+                return { flat: false, closed, at: frame };
             }
             closed ||= checked;
         }
         else if (!((bits & FRAME_CHECK) !== 0 && ((address + delta) >>> 0) === nullFrame)
             && delta !== ((wrappedAddress(address, layout.ramSize) - address) >>> 0))
         {
-            return { flat: false, closed };
+            return { flat: false, closed, at: frame };
         }
     }
     return { flat: true, closed };

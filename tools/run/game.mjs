@@ -1009,6 +1009,18 @@ function describeCork(cork, say){
             + ` ${cork.formedHeld?.held ?? 0} of the ${cork.formedHeld?.blocks ?? 0} blocks`
             + ' formed first another region held already');
     }
+    if (cork.framesMapped !== undefined)
+    {
+        // Flat addressing (no frame-table read) holds until a host maps a frame elsewhere.
+        const at = cork.framesMappedAt;
+        say(`    addressing: ${cork.framesMapped ? 'frame table' : 'flat'}`
+            + ` (${cork.mapSwitches ?? 0} switches${!at ? ''
+                : at.frame === undefined ? ', the layout has a space: never flat'
+                    : `, first at frame 0x${at.frame.toString(16)} after ${at.retired}`
+                        + ' instructions'});`
+            + ` reads ${cork.readSwitches ? 'tested' : 'untested'};`
+            + ` stores through esp ${cork.looseStacks ? 'untested' : 'tested'}`);
+    }
     if (cork.heldGuestBytes !== undefined)
     {
         // What a guest byte of the running regions costs in held wasm, and the functions
