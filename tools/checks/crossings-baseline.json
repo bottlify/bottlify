@@ -501,6 +501,13 @@
     "reason": "once per region packed for the cache"
    }
   },
+  "cork/src/runtime/code-writes.js": {
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "a lapped code-write journal (a few times a run): each held region's hash plan read from its record's summary, to keep code whose bytes did not change"
+   }
+  },
   "cork/src/runtime/emit-built.js": {
    "JSON.stringify": {
     "count": 2,
