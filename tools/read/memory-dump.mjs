@@ -14,24 +14,33 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { memoryLines, summariseMemory } from '../lib/memory-dump.mjs';
+import { diffLines, memoryLines, summariseMemory } from '../lib/memory-dump.mjs';
 
 const argv = process.argv.slice(2);
-const file = argv.find(one=>!one.startsWith('--') && argv[argv.indexOf(one) - 1] !== '--under');
+const file = argv.find(one=>!one.startsWith('--')
+    && !['--under', '--diff'].includes(argv[argv.indexOf(one) - 1]));
 if (!file)
 {
-    console.log('usage: memory-dump.mjs <game-*-memory.json> [--json] [--under PREFIX]');
+    console.log('usage: memory-dump.mjs <game-*-memory.json> [--json] [--under PREFIX]'
+        + ' [--diff EARLIER]');
     process.exit(1);
 }
-const trace = JSON.parse(readFileSync(file, 'utf8'));
-const processes = summariseMemory(Array.isArray(trace) ? { traceEvents: trace } : trace);
+const read = (/** @type {string} */ path)=>{
+    const trace = JSON.parse(readFileSync(path, 'utf8'));
+    return summariseMemory(Array.isArray(trace) ? { traceEvents: trace } : trace);
+};
+const processes = read(file);
 if (processes.length === 0)
 {
     console.log('not measured: the trace holds no memory dump');
     process.exit(1);
 }
 const under = argv.includes('--under') ? argv[argv.indexOf('--under') + 1] : null;
-if (argv.includes('--json'))
+if (argv.includes('--diff'))
+{
+    console.log(diffLines(read(argv[argv.indexOf('--diff') + 1]), processes).join('\n'));
+}
+else if (argv.includes('--json'))
 {
     console.log(JSON.stringify(processes, null, 1));
 }

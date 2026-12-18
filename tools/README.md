@@ -277,7 +277,7 @@ From `node tools/read/heap-held.mjs <engine-255s> --top 5 --tree 3.5 --diff <eng
 
 ### What is a browser process's footprint made of - every byte by owner (the guest's wasm memory, wasm and JS code, V8 heaps, malloc and Blink's partitions live and overhead, the system's), what of it was garbage, each of the page's isolates in play and collected, and by allocator, page tag and span of address space?
 
-[`read/memory-dump.mjs`](read/memory-dump.mjs): `node tools/read/memory-dump.mjs <game-*-memory.json> [--json] [--under PREFIX] (game.mjs --memory-dump S [--memory-pressure: a third dump after a critical memory-pressure signal], or --control PORT then /memory, writes the trace)`
+[`read/memory-dump.mjs`](read/memory-dump.mjs): `node tools/read/memory-dump.mjs <game-*-memory.json> [--json] [--under PREFIX] [--diff EARLIER] (game.mjs --memory-dump S[,S...] [--memory-pressure: a third dump after a critical memory-pressure signal], or --control PORT then /memory, writes the trace)`
 
 ```
   accounted, by owner (MB in play; "from the dump" is the allocator's own figure, "derived" the region total less it):

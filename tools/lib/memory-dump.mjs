@@ -807,3 +807,59 @@ export function accountedLines(accounted){
     }
     return lines;
 }
+
+/**
+ * What changed between two dumps of the same run: each process's footprint, its owners and
+ * its allocators two levels deep, the largest changes first. A load that peaks and then
+ * settles shows here what it held only while loading.
+ *
+ * @param {ProcessMemory[]} before @param {ProcessMemory[]} after @param {number} [top]
+ */
+export function diffLines(before, after, top = 12){
+    const mb = (/** @type {number} */ n)=>`${n < 0 ? '-' : '+'}${(Math.abs(n) / 1048576)
+        .toFixed(0)}`.padStart(7);
+    const lines = [];
+    for (const now of [...after].sort((a, b)=>(b.footprint ?? 0) - (a.footprint ?? 0)))
+    {
+        const then = before.find(one=>one.pid === now.pid)
+            ?? before.find(one=>one.name === now.name);
+        if (!then)
+        {
+            lines.push(`${now.name} (pid ${now.pid}): not in the first dump`);
+            continue;
+        }
+        lines.push(`${now.name} (pid ${now.pid}): footprint ${now.footprint === null
+            || then.footprint === null ? 'not measured'
+            : `${mb(now.footprint - then.footprint).trim()} MB (${
+                (then.footprint / 1048576).toFixed(0)} -> ${(now.footprint / 1048576).toFixed(0)})`}`);
+        /** @type {(list: {key: string, was: number, is: number}[], title: string)=>void} */
+        const changes = (list, title)=>{
+            const moved = list.filter(one=>Math.abs(one.is - one.was) >= 1 << 20)
+                .sort((a, b)=>Math.abs(b.is - b.was) - Math.abs(a.is - a.was)).slice(0, top);
+            if (moved.length > 0)
+            {
+                lines.push(`  ${title}:`);
+                for (const one of moved)
+                {
+                    lines.push(`  ${mb(one.is - one.was)} MB  ${one.key}`);
+                }
+            }
+        };
+        if (now.accounted && then.accounted)
+        {
+            const was = then.accounted.owners;
+            const is = now.accounted.owners;
+            changes([...new Set([...was, ...is].map(o=>o.owner))].map(key=>({ key,
+                was: was.find(o=>o.owner === key)?.bytes ?? 0,
+                is: is.find(o=>o.owner === key)?.bytes ?? 0 })), 'by owner');
+        }
+        const shallow = (/** @type {ProcessMemory} */ one)=>new Map(one.allocators
+            .filter(a=>a.name.split('/').length <= 2 && a.name !== 'global')
+            .map(a=>[a.name, a.effective]));
+        const was = shallow(then);
+        const is = shallow(now);
+        changes([...new Set([...was.keys(), ...is.keys()])].map(key=>({ key,
+            was: was.get(key) ?? 0, is: is.get(key) ?? 0 })), 'by allocator (effective)');
+    }
+    return lines;
+}

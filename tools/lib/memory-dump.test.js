@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { account, accountedLines, compact, memoryLines, protections, summariseMemory,
+import { account, accountedLines, compact, diffLines, memoryLines, protections, summariseMemory,
     systemOf } from './memory-dump.mjs';
 
 const MB = 1 << 20;
@@ -172,4 +172,24 @@ test('a region is kept with its held bytes and, apart, those of them compressed'
         { vsize: 16, dirty: 2, name: 'page table' }] });
     assert.deepEqual(kept.rows, [[4096, 8192, 4, 0, '---', 3], [-1, 16, 2, 1, '?', 0]]);
     assert.deepEqual(kept.names, ['app-specific tag 16', 'page table']);
+});
+
+test('two dumps of a run say what each process, owner and allocator gained or let go', ()=>{
+    const process = (/** @type {number} */ footprint, /** @type {number} */ malloc,
+        /** @type {number} */ v8, /** @type {number} */ owner)=>({ pid: 7, name: 'Renderer',
+        footprint: footprint * MB, system: 'not measured',
+        allocators: [{ name: 'malloc', size: malloc * MB, effective: malloc * MB },
+            { name: 'v8', size: v8 * MB, effective: v8 * MB },
+            { name: 'v8/main/heap', size: v8 * MB, effective: v8 * MB },
+            { name: 'v8/main/heap/old_space', size: 1, effective: 999 * MB }],
+        accounted: { footprint: footprint * MB, owners: [{ owner: 'wasm code', how: 'derived',
+            bytes: owner * MB }], isolates: [], collected: null } });
+    /** @type {any[]} */
+    const first = [process(1600, 300, 400, 200)];
+    /** @type {any[]} */
+    const second = [process(1400, 180, 390, 200)];
+    const lines = diffLines(first, second);
+    assert.equal(lines[0], 'Renderer (pid 7): footprint -200 MB (1600 -> 1400)');
+    assert.deepEqual(lines.slice(1), ['  by allocator (effective):', '     -120 MB  malloc',
+        '      -10 MB  v8']);
 });

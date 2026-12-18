@@ -32,7 +32,7 @@
  *                                  [--cpu-profile SECONDS] [--heap-profile [old]] [--copies]
  *                                  [--heap-walk [SECONDS]]
  *                                  [--allocations]
- *                                  [--memory-dump SECONDS] [--memory-pressure]
+ *                                  [--memory-dump S[,S...]] [--memory-pressure]
  *                                  [--export-translations FILE]
  *                                  [--watch SECONDS] [--press LABEL|LABEL... [--press-settle MS]]
  *                                  [--route] [--shots-every SECONDS] [--dump-at SECONDS]
@@ -63,7 +63,7 @@ import { describeProfile, heapSnapshot, profileWorkers, summarise, summariseAllo
     from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
-import { dumpMemory, followWorkers, memoryLines } from '../lib/memory-dump.mjs';
+import { diffLines, dumpMemory, followWorkers, memoryLines } from '../lib/memory-dump.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBuffers, describeFrames, describeLinks, describeProcesses, describeRunCache }
@@ -409,10 +409,12 @@ function parse(argv){
         heapWalk: argv.includes('--heap-walk') ? number('--heap-walk', 0) || 0 : null,
         // And every buffer the workers make, whatever its bytes are (`copy-probe.mjs`).
         allocations: argv.includes('--allocations') || argv.includes('--heap-walk'),
-        // At SECONDS into the run, what every browser process holds by allocator
+        // At each of these seconds into the run, what every browser process holds by allocator
         // (`memory-dump.mjs`): the tab's figure in Task Manager, taken apart by owner, and
         // each of the page's isolates collected after it to tell its garbage from the live.
-        memoryDump: number('--memory-dump', 0),
+        // Two or more add what changed from each to the last: what a load held only a while.
+        memoryDumps: argv.includes('--memory-dump')
+            ? argv[argv.indexOf('--memory-dump') + 1].split(',').map(Number) : [],
         // At each of these seconds into the run, the engine worker's heap as a snapshot
         // (collected first), for tools/read/heap-held.mjs: what holds its live heap.
         heapSnapshots: argv.includes('--heap-snapshot')
@@ -2098,14 +2100,27 @@ function describe(result, context, calls, symbols){
             say(`  ${line}`);
         }
     }
-    if (result.memoryDump)
+    const dumps = result.memoryDumps ?? [];
+    for (const { at, dump } of dumps)
     {
         say('');
-        say('memory of every browser process, by allocator:');
-        for (const line of typeof result.memoryDump === 'string' ? [result.memoryDump]
-            : memoryLines(result.memoryDump))
+        say(`memory of every browser process at ${at} s, by allocator:`);
+        for (const line of typeof dump === 'string' ? [dump] : memoryLines(dump))
         {
             say(`  ${line}`);
+        }
+    }
+    const last = dumps.at(-1);
+    for (const { at, dump } of dumps.slice(0, -1))
+    {
+        if (last && typeof dump !== 'string' && typeof last.dump !== 'string')
+        {
+            say('');
+            say(`memory from ${at} s to ${last.at} s:`);
+            for (const line of diffLines(dump, last.dump))
+            {
+                say(`  ${line}`);
+            }
         }
     }
 
@@ -2502,8 +2517,8 @@ export async function game(options){
             ? await profileWorkers(cdp, sessionId, { heap: options.heapProfile }) : null;
         const copies = options.copies
             ? await watchCopies(cdp, sessionId, { allocations: options.allocations }) : null;
-        /** @type {Promise<any> | null} */
-        let memoryDumped = null;
+        /** @type {{ at: number, dumped: Promise<any> }[]} */
+        const memoryDumped = [];
         /** @type {Promise<any[]> | null} */
         let walked = null;
         const walkTimer = copies && options.heapWalk !== null && options.heapWalk > 0
@@ -2533,10 +2548,14 @@ export async function game(options){
                 : heapSnapshot(cdp, engine[0], path).then(taken=>(taken
                     ? `at ${at} s: ${path}` : `at ${at} s: not taken, the worker went away`)));
         }, at * 1000));
-        const memoryTimer = options.memoryDump > 0 ? setTimeout(()=>{
-            memoryDumped = dumpMemory(cdp, memoryTrace(), page)
+        // One dump at a time: each collects every isolate, and two at once would mix.
+        let dumping = Promise.resolve();
+        const memoryTimers = options.memoryDumps.map(at=>setTimeout(()=>{
+            const dumped = dumping.then(()=>dumpMemory(cdp, memoryTrace(), page))
                 .catch(e=>`not measured: ${e?.message ?? e}`);
-        }, options.memoryDump * 1000) : null;
+            dumping = dumped.then(()=>undefined);
+            memoryDumped.push({ at, dumped });
+        }, at * 1000));
         const deviceWatched = await device.install({ attach: profiler === null });
         let profilingFrom = Date.now();
         /** @type {{ url: string, profile: any, allocations: any, windowMs: number, from: number }[] | null} */
@@ -2907,12 +2926,10 @@ export async function game(options){
             {
                 result.heapSnapshots = await Promise.all(heapSnapshots);
             }
-            if (memoryTimer !== null)
-            {
-                clearTimeout(memoryTimer);
-                result.memoryDump = memoryDumped === null ? 'not measured: the run ended first'
-                    : await memoryDumped;
-            }
+            memoryTimers.forEach(clearTimeout);
+            result.memoryDumps = await Promise.all(options.memoryDumps.map(async at=>({ at,
+                dump: await memoryDumped.find(one=>one.at === at)?.dumped
+                    ?? 'not measured: the run ended first' })));
             if (result.tooLarge?.length > 0)
             {
                 console.log(`  result: ${result.tooLarge.join(', ')} left out,`
