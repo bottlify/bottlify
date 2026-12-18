@@ -2490,6 +2490,9 @@ export function installTextureCalls(context, kernel){
         return [value];
     }
 
+    /** @param {number} value @returns {number} */
+    const unitInterval = value=>Math.min(1, Math.max(0, value));
+
     /**
      * @param {string} name
      * @param {number} target
@@ -2554,8 +2557,19 @@ export function installTextureCalls(context, kernel){
                     setError(GL.INVALID_ENUM);
                     return;
                 }
-                env.colour = [0, 1, 2, 3].map(k=>Math.min(1, Math.max(0, values[k])));
-                return;
+                {
+                    // Replaced whole where it changed, as readers keep the list they were handed.
+                    const r = unitInterval(values[0]);
+                    const g = unitInterval(values[1]);
+                    const b = unitInterval(values[2]);
+                    const a = unitInterval(values[3]);
+                    const was = env.colour;
+                    if (was[0] !== r || was[1] !== g || was[2] !== b || was[3] !== a)
+                    {
+                        env.colour = [r, g, b, a];
+                    }
+                    return;
+                }
             case GL.COMBINE_RGB:
             case GL.COMBINE_ALPHA:
                 if (!(parameter === GL.COMBINE_RGB ? COMBINE_RGB : COMBINE_ALPHA).has(value))

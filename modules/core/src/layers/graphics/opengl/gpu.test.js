@@ -452,6 +452,45 @@ test('draws alternating between two states build the pipeline key of each state 
     assert.equal(diag.keysReused, 4, 'the other draws name one already built');
 });
 
+test('a texture environment colour set again unchanged keeps the block; a new one reaches it',
+    async()=>{
+        const r = rig();
+        const { context } = r;
+        context.glBindTexture(GL.TEXTURE_2D, 1);
+        context.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 1, 1, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+            Uint8Array.of(255, 255, 255, 255));
+        context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+        context.glEnable(GL.TEXTURE_2D);
+        const draw = ()=>{
+            context.glBegin(GL.TRIANGLES);
+            context.glVertex2f(0, 0);
+            context.glVertex2f(8, 0);
+            context.glVertex2f(8, 8);
+            context.glEnd();
+        };
+        context.glTexEnvfv(GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, [0.25, 2, -1, 1]);
+        draw();
+        context.glTexEnvfv(GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, [0.25, 2, -1, 1]);
+        draw();
+        await r.swap();
+        let diag = r.renderer.diagnostics();
+        assert.deepEqual([diag.uniformsBuilt, diag.uniformsReused], [1, 1],
+            'the same colour, clamped the same, is no change');
+        assert.deepEqual(context.glGetTexEnvfv(GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR),
+            [0.25, 1, 0, 1]);
+        context.glTexEnvfv(GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, [0.5, 0.5, 0.5, 0.5]);
+        draw();
+        await r.swap();
+        diag = r.renderer.diagnostics();
+        assert.equal(diag.uniformsBuilt, 2, 'a new colour rebuilds the block');
+        const uniforms = uniformBlocks(r)
+            .filter(w=>/uniforms/.test(w.buffer.descriptor.label));
+        const last = new Float32Array(uniforms[uniforms.length - 2].bytes.buffer,
+            uniforms[uniforms.length - 2].bytes.byteOffset, UNIFORM.floats);
+        assert.deepEqual([...last.subarray(UNIFORM.envColor, UNIFORM.envColor + 4)],
+            [0.5, 0.5, 0.5, 0.5]);
+    });
+
 test('two draws with unchanged state share the fixed uniform block; a changed one rebuilds it',
     async()=>{
         const r = rig();

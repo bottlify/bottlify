@@ -46,6 +46,14 @@ test('the played memory is the RAM itself to the port: every width read where it
     assert.equal(port.u32(edge), 0x06050403, 'across the edge');
     assert.equal(port.u64(edge - 2), 0x0807060504030201n);
     assert.equal(port.view(edge - 2, 4).buffer, ram.buffer, 'a view of the RAM, no copy');
+    // Copied into a caller's array where it says, from where the bytes lie.
+    assert.deepEqual([...port.snapshot(edge - 2, 4, new Uint8Array(8), 3)],
+        [0, 0, 0, 1, 2, 3, 4, 0]);
+    // Past the RAM's end, zeros: no byte the caller held before is left.
+    const past = new Uint8Array(8).fill(0xee);
+    ram.set([5, 6], 0xfffe);
+    assert.deepEqual([...port.snapshot(base + 0xfffe, 4, past, 2)], [0xee, 0xee, 5, 6, 0, 0, 0xee,
+        0xee]);
     ram[edge - base] = 9;
     assert.equal(port.u8(edge), 9, 'what the RAM holds now');
 });
@@ -373,6 +381,11 @@ test('seeded lends, writes, reads and calls answer as a walk over every lend and
                 }
                 const want = Uint8Array.from({ length }, (_, at)=>byteAt(address + at));
                 assert.deepEqual(memory.readBytes(address, length), want, `round ${round}`);
+                // The same bytes into a caller's array, past what it held before them.
+                const into = new Uint8Array(length + 3).fill(0xee);
+                memory.readInto(address, length, into, 2);
+                assert.deepEqual(into.subarray(2, 2 + length), want, `round ${round} readInto`);
+                assert.deepEqual([into[0], into[1], into[length + 2]], [0xee, 0xee, 0xee]);
             }
             else if (kind < 9)
             {
@@ -485,6 +498,10 @@ async()=>{
                 const want = Uint8Array.from({ length }, (_, at)=>byteAt(address + at));
                 const got = memory.readBytes(address, length);
                 assert.deepEqual(got, want, `round ${round} step ${step}`);
+                const into = new Uint8Array(length + 3).fill(0xee);
+                memory.readInto(address, length, into, 1);
+                assert.deepEqual(into.subarray(1, 1 + length), want, `round ${round} readInto`);
+                assert.deepEqual([into[0], into[length + 1]], [0xee, 0xee]);
             }
             else if (kind < 10)
             {

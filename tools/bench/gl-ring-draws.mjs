@@ -27,7 +27,7 @@
  *
  *   node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24]
  *       [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]
- *       [--sites 12] [--profile <file>] [--watch stamps|clock] [--dynamic]
+ *       [--sites 12] [--profile <file>] [--watch stamps|clock] [--dynamic] [--models 1]
  *
  * --lights sets the frame's size (23 draws a light: 690 at 30, Doom 3's frame of a lit
  * room). --batch is how many draws the ring holds when the host reads it (a crossing call
@@ -45,7 +45,8 @@
  * kept, another executor running guest code at every other ring read; `stamps` is Cellar's
  * stamps. --dynamic gives the shadow draws Doom 3's frame-temporary geometry: vertices put in
  * a buffer redefined each frame by glBufferSubDataARB before each draw, at rising offsets,
- * and indices written again each frame.
+ * and indices written again each frame. --models spreads the static vertices over that many
+ * buffer objects, a draw reading its model's, as a level's models each have their own.
  */
 
 import { writeFileSync } from 'node:fs';
@@ -82,6 +83,7 @@ const resident = Number(flag('--resident', '3000'));
 const topSites = Number(flag('--sites', '12'));
 const clockWatch = flag('--watch', 'stamps') === 'clock';
 const dynamicGeometry = args.includes('--dynamic');
+const models = Math.max(1, Number(flag('--models', '1')));
 
 /**
  * A frame's draws in order, by pass (`KINDS` in `run`): the depth fill, each light's shadow
@@ -283,6 +285,21 @@ async function run(profiler = null){
     const vbo = view.getUint32(0x3800, true);
     gl('glBindBufferARB', GL.ARRAY_BUFFER, vbo);
     gl('glBufferDataARB', GL.ARRAY_BUFFER, VERTS * STRIDE, staging, GL.STATIC_DRAW);
+    // `--models`: the level's models, each its own buffer of the vertices a draw reaches, as
+    // Doom 3's static vertex cache gives each model's surfaces one.
+    const REACHED = models > 1 ? 2048 : VERTS;
+    const vbos = [vbo];
+    for (let k = 1; k < models; k++)
+    {
+        gl('glGenBuffersARB', 1, 0x3800);
+        vbos.push(view.getUint32(0x3800, true));
+        gl('glBindBufferARB', GL.ARRAY_BUFFER, vbos[k]);
+        // Past the bytes the textures are written over later.
+        gl('glBufferDataARB', GL.ARRAY_BUFFER, REACHED * STRIDE, staging + 4096,
+            GL.STATIC_DRAW);
+    }
+    /** The buffer of the model draw `d` is a surface of. @param {number} d */
+    const vboOf = d=>vbos[d % models];
     // Each draw's indices, never written again, as a model's triangles are; and those of
     // the level's other meshes, drawn once before, which the kept ranges hold too.
     const indicesAt = 0x1000000;
@@ -292,7 +309,8 @@ async function run(profiler = null){
     {
         for (let i = 0; i < indexCount; i++)
         {
-            view.setUint32(indicesAt + (d * indexCount + i) * 4, (d * 37 + i) % VERTS, true);
+            view.setUint32(indicesAt + (d * indexCount + i) * 4,
+                (d * 37 + i) % (models > 1 ? REACHED - 1024 : VERTS), true);
         }
     }
     // The GUI's surfaces: quads of 64 vertices each in the program's memory, drawn from
@@ -441,9 +459,9 @@ async function run(profiler = null){
         record('glActiveTextureARB', GL.TEXTURE0 + unit);
         record(on ? 'glEnable' : 'glDisable', cap);
     };
-    /** @param {number} at a vertex's offset @param {boolean} client */
-    const fixedArrays = (at, client)=>{
-        record('glBindBufferARB', GL.ARRAY_BUFFER, client ? 0 : vbo);
+    /** @param {number} at a vertex's offset @param {boolean} client @param {number} d */
+    const fixedArrays = (at, client, d)=>{
+        record('glBindBufferARB', GL.ARRAY_BUFFER, client ? 0 : vboOf(d));
         record('glVertexPointer', 3, GL.FLOAT, STRIDE, at);
         record('glTexCoordPointer', 2, GL.FLOAT, STRIDE, at + 12);
     };
@@ -475,7 +493,7 @@ async function run(profiler = null){
                 {
                     record('glLoadMatrixf', 0x3400, ...(d % 4 === 0 ? IDENTITY : entity(d)));
                 }
-                fixedArrays((d % 1024) * STRIDE, false);
+                fixedArrays((d % 1024) * STRIDE, false, d);
                 record('glColor4f', 0, 0, 0, floatBits(1));
                 record('glBindTexture', GL.TEXTURE_2D, textures[0]);
             },
@@ -514,7 +532,7 @@ async function run(profiler = null){
                 }
                 else
                 {
-                    record('glBindBufferARB', GL.ARRAY_BUFFER, vbo);
+                    record('glBindBufferARB', GL.ARRAY_BUFFER, vboOf(d));
                     record('glVertexPointer', 4, GL.FLOAT, 16, (d % 4096) * 16);
                 }
                 envParameter(0, d % 97 / 97);
@@ -552,7 +570,7 @@ async function run(profiler = null){
             /** @param {number} d */
             draw: d=>{
                 const at = (d % 1024) * STRIDE;
-                record('glBindBufferARB', GL.ARRAY_BUFFER, vbo);
+                record('glBindBufferARB', GL.ARRAY_BUFFER, vboOf(d));
                 record('glColorPointer', 4, GL.UNSIGNED_BYTE, STRIDE, at + 56);
                 for (let index = 8; index < 12; index++)
                 {
@@ -601,7 +619,7 @@ async function run(profiler = null){
             draw: d=>{
                 const client = d % 2 === 1;
                 const at = (client ? clientAt + (d % 32) * 64 * STRIDE : (d % 1024) * STRIDE);
-                fixedArrays(at, client);
+                fixedArrays(at, client, d);
                 record('glColorPointer', 4, GL.UNSIGNED_BYTE, STRIDE, at + 56);
                 record('glBindTexture', GL.TEXTURE_2D, textures[d % TEXTURES_2D]);
                 record('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.MODULATE);
@@ -628,6 +646,10 @@ async function run(profiler = null){
             },
             /** @param {number} d */
             draw: d=>{
+                if (models > 1)
+                {
+                    record('glBindBufferARB', GL.ARRAY_BUFFER, vboOf(d));
+                }
                 record('glVertexPointer', 3, GL.FLOAT, STRIDE, (d % 1024) * STRIDE);
                 record('glColor4f', floatBits(0.5), floatBits(0.5), floatBits(0.5), floatBits(1));
             },

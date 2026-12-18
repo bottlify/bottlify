@@ -75,10 +75,28 @@ export function createWriteClock({ take, epochs }){
         {
             if (((now[index] ?? 0) & 1) !== 0)
             {
-                return Array.from(now, count=>count ?? 0);
+                return countsOf(now);
             }
         }
         return null;
+    };
+    /**
+     * The counts as a list the pages keep, never written once made: the last one again
+     * while they are the same, as they are at every look within one run of guest code.
+     */
+    let lastCounts = /** @type {number[]} */ ([]);
+    /** @param {ArrayLike<number | undefined>} now */
+    const countsOf = now=>{
+        let same = lastCounts.length === now.length;
+        for (let index = 0; same && index < now.length; index++)
+        {
+            same = lastCounts[index] === (now[index] ?? 0);
+        }
+        if (!same)
+        {
+            lastCounts = Array.from(now, count=>count ?? 0);
+        }
+        return lastCounts;
     };
     /**
      * Whether every executor that ran guest code at `then` has ended that run.

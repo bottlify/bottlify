@@ -426,7 +426,7 @@ const TABLE = {
     glBufferDataARB: { args: 4, pointer: 2, nullable: 'any', kept: true,
         count: { arg: 1, shift: 0, most: BUFFER_BYTES },
         make: (context, c)=>context.glBufferDataARB(c.arg(0) >>> 0, c.arg(1) | 0,
-            c.arg(2) === 0 ? null : c.view(c.arg(1)), c.arg(3) >>> 0) },
+            c.arg(2) === 0 ? null : c.window(c.arg(1)), c.arg(3) >>> 0) },
     glBufferSubDataARB: { args: 4, pointer: 3,
         count: { arg: 2, shift: 0, most: BUFFER_BYTES },
         make: (context, c)=>context.glBufferSubDataARB(c.arg(0) >>> 0, c.arg(1) | 0,

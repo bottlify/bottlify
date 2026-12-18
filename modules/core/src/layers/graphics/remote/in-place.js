@@ -132,11 +132,12 @@ export function createInPlace({ borrower, forward }){
     /**
      * The bytes of the lends the call was given over `[address, address + length)` laid
      * over `out`, the newest last: each run where it lies, a lend in place over frames
-     * apart a frame at a time.
+     * apart a frame at a time; `address` at `out[from]`.
      *
      * @param {number} address @param {number} length @param {Uint8Array} out
+     * @param {number} from
      */
-    const overTaken = (address, length, out)=>{
+    const overTaken = (address, length, out, from)=>{
         for (const one of taken)
         {
             const to = Math.min(address + length, one.address + one.length);
@@ -152,7 +153,7 @@ export function createInPlace({ borrower, forward }){
                 }
                 if (view)
                 {
-                    out.set(view, at - address);
+                    out.set(view, from + at - address);
                 }
                 at += take;
             }
@@ -197,21 +198,25 @@ export function createInPlace({ borrower, forward }){
     /**
      * The bytes copied out: what `readBytes` is asked for, and a span that lies
      * nowhere as one - frames not one after another, or lends over parts of it.
-     * Zeros where no RAM is.
+     * Zeros where no RAM is. Into `out` from `from` when given, the caller's (`readInto`).
      *
      * @param {number} address @param {number} length
+     * @param {Uint8Array} [out] @param {number} [from]
      */
-    const copyOf = (address, length)=>{
-        const out = new Uint8Array(length);
+    const copyOf = (address, length, out = new Uint8Array(length), from = 0)=>{
         eachRun(address, length, (place, offset, take)=>{
             if (place >= 0)
             {
-                lends.readInto(place, take, out, offset);
+                lends.readInto(place, take, out, from + offset);
+            }
+            else
+            {
+                out.fill(0, from + offset, from + offset + take);
             }
         });
         if (taken.length > 0)
         {
-            overTaken(address, length, out);
+            overTaken(address, length, out, from);
         }
         return out;
     };
@@ -235,6 +240,17 @@ export function createInPlace({ borrower, forward }){
         }
         const place = placed(address, length);
         return (place >= 0 ? lends.viewOf(place, length) : null) ?? copyOf(address, length);
+    };
+
+    /**
+     * `readBytes`' bytes copied into `into` at `at`, from where they lie: no view made
+     * and no array of them.
+     *
+     * @param {number} address @param {number} length @param {Uint8Array} into
+     * @param {number} at
+     */
+    const readInto = (address, length, into, at)=>{
+        copyOf(wholeAddress(address), length, into, at);
     };
 
     /** @param {number} address */
@@ -395,6 +411,7 @@ export function createInPlace({ borrower, forward }){
         },
         /** @param {number} address @param {number} length */
         readBytes: (address, length)=>copyOf(wholeAddress(address), length),
+        readInto,
         window,
         writeBytes: ownWrite,
         /** @param {number} address @param {number} value */

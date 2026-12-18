@@ -136,6 +136,25 @@ test('a store that waits on a held page is counted with how long it waited and b
     assert.deepEqual(lost, []);
 });
 
+test('a store whose reader never finishes is said, by what it was and where it was made', ()=>{
+    /** @type {string[]} */
+    const lost = [];
+    const holds = createPageHolds({ close: ()=>true, open: ()=>{},
+        lost: detail=>void lost.push(detail) });
+    const { reader, lend } = lendsReader();
+    reader.claim = ()=>false;
+    for (const at of [0x1000, 0x5000])
+    {
+        lend(at, 0x1000);
+        assert.ok(holds.hold(at, 0x1000, reader));
+    }
+    holds.writing(0x1804, 4);
+    holds.writing(0x5000, 16, 'a free of 16 bytes');
+    assert.equal(lost.length, 2);
+    assert.match(lost[0], /^a write of 4 bytes at 0x1804 waited for the graphics worker/);
+    assert.match(lost[1], /^a free of 16 bytes at 0x5000 waited for the graphics worker/);
+});
+
 test('a range whose stores test no page is answered untested, none of it closed, and counted',
     ()=>{
         /** @type {number[]} */

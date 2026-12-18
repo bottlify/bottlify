@@ -242,6 +242,8 @@ export function createLayoutPlanner(){
     const slotLists = [];
     /** @type {DrawAttribute[]} */
     const placed = [];
+    /** @type {DrawAttribute[]} */
+    const made = [];
     /** @type {DrawLayout} */
     const layout = { slots: [], attributes: NO_ATTRIBUTES };
     /**
@@ -251,7 +253,7 @@ export function createLayoutPlanner(){
      */
     const lately = [];
     return arrays=>{
-        const count = layOut(arrays, slots, placed);
+        const count = layOut(arrays, slots, placed, made);
         if (count < 0)
         {
             return null;
@@ -321,14 +323,14 @@ export function planSlots(arrays, plan){
 
 /**
  * `planLayout`'s work: the slots opened at `slots`' end, or written over those it holds
- * (`planSlots`), and the attributes likewise into `placed` when it is given, cut to their
- * count.
+ * (`planSlots`), and the attributes likewise into `placed`, cut to their count, from the
+ * records of `made`, never cut: fewer attributes than the last draw made them again.
  *
  * @param {readonly ArrayRequest[]} arrays @param {DrawSlot[]} slots
- * @param {DrawAttribute[] | null} placed
+ * @param {DrawAttribute[] | null} placed @param {DrawAttribute[] | null} [made]
  * @returns {number} how many slots, -1 where the arrays cannot be laid out
  */
-function layOut(arrays, slots, placed){
+function layOut(arrays, slots, placed, made = placed){
     let count = 0;
     let attributes = 0;
     for (let k = 0; k < arrays.length; k++)
@@ -409,14 +411,16 @@ function layOut(arrays, slots, placed){
             continue;
         }
         const offset = pointer.pointer - slots[slot].base;
-        const kept = placed[attributes];
+        const records = made ?? placed;
+        const kept = records[attributes];
         if (kept === undefined)
         {
-            placed.push({ name: array.name, slot, offset, format: format.format,
-                components: format.components, scalar: format.scalar });
+            placed[attributes] = records[attributes] = { name: array.name, slot, offset,
+                format: format.format, components: format.components, scalar: format.scalar };
         }
         else
         {
+            placed[attributes] = kept;
             kept.name = array.name;
             kept.slot = slot;
             kept.offset = offset;

@@ -124,9 +124,11 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
      * Every reader of the range has it claimed: safe to write over once it returns.
      *
      * @param {number} address @param {number} length
-     * @param {string} what  the write, for a reader that did not finish
+     * @param {string | null} what  the write, for a reader that did not finish; null for a
+     *     write of the range's bytes, said only then, not made for every write
+     * @param {number} at  where it was made
      */
-    const claim = (address, length, what)=>{
+    const claim = (address, length, what, at)=>{
         for (const reader of readers)
         {
             const lend = reader.closed() ? -1 : reader.reads(address, length);
@@ -147,7 +149,8 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             if (!done)
             {
                 figures.timedOut++;
-                lost(`${what} waited for the graphics worker to read pages`
+                lost(`${what ?? `a write of ${length} bytes`} at 0x${at.toString(16)}`
+                    + ' waited for the graphics worker to read pages'
                     + ` 0x${address.toString(16)}-0x${(address + length - 1).toString(16)}`
                     + ' it was lent, and it did not: it goes on over bytes it has not read');
             }
@@ -292,7 +295,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
          * @param {number} address @param {number} length
          * @param {string} [what]  what waits, for a reader that did not finish
          */
-        writing(address, length, what = `a write of ${length} bytes`){
+        writing(address, length, what){
             if (writer)
             {
                 before(address, length);
@@ -301,7 +304,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             {
                 return;
             }
-            claim(address, length, `${what} at 0x${address.toString(16)}`);
+            claim(address, length, what ?? null, address);
             const first = Math.floor(address / 4096) * 4096;
             const end = Math.ceil((address + length) / 4096) * 4096;
             if (readBy(first, end - first) < 0)
@@ -318,7 +321,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
         faulted(address){
             const page = Math.floor(address / 4096) * 4096;
             before(page, 4096);
-            claim(page, 4096, `the program's access at 0x${address.toString(16)}`);
+            claim(page, 4096, 'the program\'s access', address);
             // The claim left the lends over the page stashed: a range closed over it that
             // nothing else reads in place opens whole, where the program writing it on
             // would trap again at each of its pages.

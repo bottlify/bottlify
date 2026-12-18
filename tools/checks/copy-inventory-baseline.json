@@ -345,7 +345,7 @@
   },
   "src/layers/graphics/opengl/context-arrays.js": {
    "host -> guest (writeMemory)": 2,
-   "block into block (.set)": 7,
+   "block into block (.set)": 6,
    "guest -> unverified destination": 4
   },
   "src/layers/graphics/opengl/context-pixels.js": {

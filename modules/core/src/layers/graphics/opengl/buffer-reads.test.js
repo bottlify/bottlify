@@ -39,8 +39,10 @@ test('a flushed frame\'s reads overlap nothing, and are dropped at the next fram
         reads.note(2, 0, 32);
         assert.equal(reads.stats().ranges, 1,
             'a buffer drawn every frame and never written keeps one frame of ranges');
+        reads.note(2, 6400, 6432);
         assert.equal(reads.overlaps(64, 96), false, 'frame 1 read that, and is flushed');
         assert.equal(reads.overlaps(0, 4), true);
+        assert.equal(reads.overlaps(6400, 6404), true);
     });
 
 test('a draw reading on from where the last one stopped extends its range', ()=>{
@@ -74,4 +76,18 @@ test('a rename clears every frame\'s ranges', ()=>{
     reads.clear();
     assert.equal(reads.overlaps(0, 100), false);
     assert.equal(reads.stats().ranges, 0);
+});
+
+test('of two unflushed frames, the one flushed goes and the other stays, a third beside it', ()=>{
+    const { unflushed, reads } = rig();
+    unflushed.add(2);
+    unflushed.add(3);
+    reads.note(1, 0, 32);
+    reads.note(2, 100, 132);
+    unflushed.delete(1);
+    reads.note(3, 200, 232);
+    assert.equal(reads.overlaps(0, 4), false, 'frame 1 is flushed');
+    assert.equal(reads.overlaps(100, 104), true, 'frame 2 still reads its range');
+    assert.equal(reads.overlaps(200, 204), true);
+    assert.equal(reads.stats().ranges, 2);
 });

@@ -126,6 +126,25 @@ test('a page armed while another executor ran is taken until that run has ended,
     assert.deepEqual(watch.take(0x30000, 4096), [], 'executor 2\'s run began after the arming');
 });
 
+test('a page armed in another run is kept by that run\'s counts, not the last arming\'s', ()=>{
+    const engine = marks();
+    const clock = clockOver(engine);
+    const watch = clock.watch(0x50000, 2 * 4096);
+    engine.epochs[2] = 7;
+    engine.tested(0x50);
+    assert.deepEqual(watch.take(0x50000, 4096), [0x50], 'armed while executor 2 ran');
+    // Executor 2's run ends and executor 1's begins: the next arming is of these counts.
+    engine.epochs[2] = 8;
+    engine.epochs[1] = 3;
+    engine.tested(0x51);
+    assert.deepEqual(watch.take(0x51000, 4096), [0x51]);
+    assert.deepEqual(watch.take(0x51000, 4096), [0x51], 'executor 1 still runs');
+    assert.deepEqual(watch.take(0x51000, 4096), [0x51], 'and on');
+    engine.epochs[1] = 4;
+    assert.deepEqual(watch.take(0x51000, 4096), [0x51], 'its run over: one last look');
+    assert.deepEqual(watch.take(0x51000, 4096), []);
+});
+
 test('with no executor running at the arming, a page is taken once', ()=>{
     const engine = marks();
     const clock = clockOver(engine);

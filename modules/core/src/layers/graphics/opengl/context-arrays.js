@@ -470,6 +470,19 @@ export function installArrayCalls(context, kernel){
     };
 
     /**
+     * A call's data into a store at `at`, `size` bytes: the bytes given, or the part of a
+     * ring's records it names.
+     *
+     * @param {Uint8Array} into @param {number} at @param {ByteSource | ByteWindow} data
+     * @param {number} size
+     */
+    const putData = (into, at, data, size)=>{
+        const part = data instanceof ByteWindow ? data : null;
+        putBytes(into, at, part ? part.source : /** @type {ByteSource} */ (data),
+            part ? part.from : 0, part ? Math.min(size, part.length) : size);
+    };
+
+    /**
      * A buffer object's bytes from `at`, as `readerFor` reads them.
      *
      * @param {any} buffer @param {number} at @param {number} length
@@ -2500,7 +2513,8 @@ export function installArrayCalls(context, kernel){
         /**
          * @param {number} target
          * @param {number} size
-         * @param {number | ByteSource | null} data
+         * @param {number | ByteSource | ByteWindow | null} data  an address, or the bytes or a
+         *     part of them
          * @param {number} usage
          */
         glBufferDataARB(target, size, data, usage){
@@ -2540,7 +2554,7 @@ export function installArrayCalls(context, kernel){
             buffer.version++;
             if (data !== null && typeof data !== 'number')
             {
-                putBytes(buffer.data, 0, data, 0, size);
+                putData(buffer.data, 0, data, size);
             }
             else if (data)
             {
@@ -2639,10 +2653,7 @@ export function installArrayCalls(context, kernel){
             {
                 if (typeof data !== 'number')
                 {
-                    // The bytes given, or the part of a ring's records named.
-                    const part = data instanceof ByteWindow ? data : null;
-                    putBytes(buffer.data, offset, part ? part.source : /** @type {ByteSource} */
-                        (data), part ? part.from : 0, part ? Math.min(size, part.length) : size);
+                    putData(buffer.data, offset, data, size);
                 }
                 else
                 {
