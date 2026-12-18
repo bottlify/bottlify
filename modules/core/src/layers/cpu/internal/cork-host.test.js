@@ -363,6 +363,47 @@ test('bytes read into a buffer at an offset are the fold\'s, across disjoint fra
     }
 });
 
+test('readInto uses RAM directly even for a destination opened before growth', async t=>{
+    const h = spaceHost({ run: await spaceRun() });
+    const dest = 0x40000000;
+    const source = dest + 0x10000;
+    assert.ok(h.back(dest, source));
+    const old = h.readPhysical(dest + 17, 8192);
+    assert.ok(h.back(source + 0x10000, source + 0x20000));
+    assert.ok(h.back(source, source + 0x10000));
+    const current = h.readPhysical(dest + 17, old.length);
+    assert.notEqual(old.buffer, current.buffer);
+    let seed = 47;
+    const random = ()=>seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    h.writePhysical(source, Uint8Array.from({ length: 0x20000 }, ()=>random() >>> 24));
+    const outside = new Uint8Array(old.length);
+    for (const into of [old, current])
+    {
+        const set = t.mock.method(into, 'set');
+        for (let i = 0; i < 128; i++)
+        {
+            const at = random() % 32;
+            const size = i < 3 ? [255, 256, 257][i] : random() % 8000;
+            const from = source + 0x10000 - random() % 4096;
+            outside.fill(0xee);
+            into.fill(0xee);
+            h.readInto(from, size, outside, at);
+            h.readInto(from, size, into, at);
+            assert.deepEqual(into, outside);
+        }
+        assert.equal(set.mock.callCount(), 0, 'no temporary source views');
+    }
+});
+
+test('a short read into overlapping RAM preserves the source bytes', ()=>{
+    const h = host();
+    const at = 0x11000;
+    h.writePhysical(at, Uint8Array.of(1, 2, 3, 4));
+    const into = h.readPhysical(at, 4);
+    h.readInto(at, 3, into, 1);
+    assert.deepEqual([...into], [1, 1, 2, 3]);
+});
+
 test('physical snapshots stay independent within and across frames', async()=>{
     const h = spaceHost({ run: await spaceRun() });
     assert.equal(h.back(0x40010000, 0x40020000), true);

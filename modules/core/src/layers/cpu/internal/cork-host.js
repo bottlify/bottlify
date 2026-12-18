@@ -891,6 +891,8 @@ export function createCorkHost(config){
     nameProcessor(layout.processor ?? 0);
     let held = heldNow();
     const initialRam = reaching(memory, layout.ramBase + held);
+    // Growth replaces the shared buffer object. Older views still address the same bytes.
+    const ramBuffers = new WeakSet([initialRam]);
     let ram = new Uint8Array(initialRam, layout.ramBase, held);
     let ramData = new DataView(initialRam);
     if (initialRam !== stateBuffer)
@@ -918,6 +920,7 @@ export function createCorkHost(config){
             return false;
         }
         const buffer = reaching(memory, layout.ramBase + now);
+        ramBuffers.add(buffer);
         held = now;
         ramWords = new Int32Array(buffer);
         ramData = new DataView(buffer);
@@ -1711,13 +1714,15 @@ export function createCorkHost(config){
         return seed;
     };
     /**
-     * The bytes copied into `into` at `at`, frame by frame as `foldPhysical`
-     * reads them. A short piece is copied a byte at a time: a view of it
-     * cost more than the copy, and was made for every piece.
+     * A destination in RAM can use the current view for both ends of each move.
+     * Other buffers need a source view only for long pieces.
      *
      * @param {number} address @param {number} length @param {Uint8Array} into @param {number} at
      */
     const readInto = (address, length, into, at)=>{
+        const target = into.byteOffset + at - ram.byteOffset;
+        const within = target >= 0 && target + length <= held && at >= 0
+            && at + length <= into.length && ramBuffers.has(into.buffer);
         const start = hostAt(address);
         for (let offset = 0; offset < length;)
         {
@@ -1728,6 +1733,10 @@ export function createCorkHost(config){
             if (!holds(from, size))
             {
                 into.set(padded(from, size), at + offset);
+            }
+            else if (within)
+            {
+                ram.copyWithin(target + offset, from, from + size);
             }
             else if (size <= BYTEWISE_COPY)
             {
