@@ -42,13 +42,13 @@ test('a range is watched from its first ask, and a copy made after that look is 
 test('a range kept from a handed copy is named by address until it is written', ()=>{
     const { keep, write, taken } = side();
     keep.stillAt('indices', AT, LENGTH, 0);
-    const copy = new Uint8Array(16).fill(7);
-    const handed = keep('indices', AT, LENGTH, { at: AT, copy });
-    assert.deepEqual(handed.bytes, copy.subarray(0, LENGTH),
-        'the copy handed is the range\'s bytes, the record\'s padding left out');
+    const records = new Uint8Array(24).fill(7);
+    const handed = keep('indices', AT, LENGTH, { at: AT, copy: records, from: 8 });
+    assert.equal(handed.bytes, records, 'the records holding the copy, not a view made of them');
+    assert.equal(handed.at, 8, 'the range\'s bytes from where the record\'s copy begins');
     assert.equal(taken(), 0, 'a ring draw is not looked at');
     assert.equal(keep.stillAt('indices', AT, LENGTH, keptLooks()), 'kept');
-    assert.equal(keep('indices', AT, LENGTH, { at: AT }).bytes, null);
+    assert.equal(keep('indices', AT, LENGTH, { at: AT, from: 0 }).bytes, null);
     write(AT);
     const since = keptLooks();
     assert.equal(keep.stillAt('indices', AT, LENGTH, since), 'written');

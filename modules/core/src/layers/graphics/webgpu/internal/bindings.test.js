@@ -6,7 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createBindingCache, createUniformPool, dynamicOffsetsOf, resourceId } from './bindings.js';
+import {
+    UniformSlot, createBindingCache, createUniformPool, dynamicOffsetsOf, resourceId,
+} from './bindings.js';
 import { createFakeDevice } from './fake-device.js';
 import { freshSpace, testScratch } from '../../../cache/testing.fixture.js';
 import { createScratches } from '../../../cache/scratch.js';
@@ -271,6 +273,29 @@ test('a group is made from a copy of the entries, which the caller may write ove
     entries[1].resource = {};
     assert.notEqual(cache.get(layout, entries), first, 'another view is another group');
     assert.equal(gpu.count('createBindGroup'), 2);
+});
+
+test('a reservation fills the record its holder keeps, and a copy of it is its place', ()=>{
+    const gpu = createFakeDevice();
+    const rooms = createScratches(freshSpace('recorded').hold);
+    const nextPage = ()=>rooms.scratch('webgpu/uniforms');
+    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, capacity: 512,
+        staging: nextPage(), nextPage });
+    const recording = pool.recording();
+    const first = recording.reserve(4);
+    const kept = recording.reserve(4, first);
+    assert.equal(kept, first, 'the record given, filled again');
+    assert.equal(kept.dynamicOffset, 256, 'at the place reserved now');
+    // A record of another place, of another generation, made this one.
+    const own = new UniformSlot(kept.page, 0, 0);
+    own.generation = -1;
+    own.take(kept);
+    assert.deepEqual([own.buffer, own.dynamicOffset, own.size, own.generation],
+        [kept.buffer, kept.dynamicOffset, kept.size, kept.generation]);
+    assert.ok(own.same(kept));
+    own.generation++;
+    assert.ok(!own.same(kept), 'the same offset of a ring written over since is not the same');
+    assert.ok(!recording.reserve(4).same(kept), 'another place is another');
 });
 
 test('queued uniform slots survive other submits and expire when their page is recycled', ()=>{

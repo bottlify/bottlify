@@ -134,7 +134,8 @@ fn defaultPatches(@builtin(global_invocation_id) id: vec3u) {
  * @typedef {Object} TessellationServices
  * @property {any} backend
  * @property {(view: ArrayBufferView) => { gpu: any, offset: number }} uniform
- *     a draw's uniform bytes, written where a uniform binding may start
+ *     a draw's uniform bytes, written where a uniform binding may start, answered in a
+ *     record the next write fills again
  * @property {(detail: string) => void} lose
  * @property {(draw: any, code: string, positions: number, perInstance: number,
  *     out: object) => { pipeline: Promise<any>, label: string, groups: object[][],

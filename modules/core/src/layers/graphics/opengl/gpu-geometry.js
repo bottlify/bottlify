@@ -141,7 +141,8 @@ const vertexPassEntries = slots=>[
  * @typedef {Object} GeometryServices
  * @property {any} backend
  * @property {(view: ArrayBufferView) => { gpu: any, offset: number }} uniform
- *     a draw's uniform bytes, written where a uniform binding may start
+ *     a draw's uniform bytes, written where a uniform binding may start, answered in a
+ *     record the next write fills again
  * @property {(detail: string) => void} lose
  */
 

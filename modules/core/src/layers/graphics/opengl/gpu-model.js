@@ -83,16 +83,19 @@ export function createModelRenderer(){
             // Kept indices are taken here, where `gpu.js` takes them: the same ranges
             // in the same order on both sides (`kept-ranges.js`).
             const indices = request.indices;
-            const bytes = indices && (indices.bytes ?? /** @type {NonNullable<typeof request.keep>} */
-                (request.keep)(indexKind(indices.type), indices.offset, indices.length ?? 0,
-                    indices.ring).bytes);
+            const entry = indices && !indices.bytes
+                ? /** @type {NonNullable<typeof request.keep>} */ (request.keep)(
+                    indexKind(indices.type), indices.offset, indices.length ?? 0, indices.ring)
+                : null;
+            const bytes = indices && (indices.bytes ?? entry?.bytes);
+            const start = entry ? entry.at : indices?.from ?? 0;
             if (!client || (request.instances ?? 1) === 0)
             {
                 return true;
             }
             const slots = plan.slots.slice(0, plan.count);
             const scanned = indices && bytes
-                ? indexBounds(bytes, indices.type, request.count) : null;
+                ? indexBounds(bytes, indices.type, request.count, start) : null;
             const { min, max } = vertexRange(request, scanned);
             // What a per-instance slot in client memory reads, as `gpu.js` reads it.
             for (const slot of slots)

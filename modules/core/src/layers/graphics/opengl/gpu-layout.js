@@ -830,154 +830,146 @@ export function geometryOrder(mode, count){
 }
 
 /**
- * @typedef {Object} ScannedIndices
- * @property {Uint16Array | Uint32Array} indices
- * @property {Uint8Array | null} [bytes]  the indices' bytes, where `indices` is a view of them
- * @property {'uint16' | 'uint32'} format
- * @property {number} min
- * @property {number} max
+ * The lowest and highest of `count` indices `size` bytes wide, read out of the bytes from
+ * `from`, taken into `into` (a lowest below zero: none yet): little-endian whatever the
+ * alignment, with no view made. The fields start as small integers, not 2^32 - 1, which
+ * made every number read from them a double.
+ *
+ * @param {Uint8Array} bytes @param {number} from @param {number} size @param {number} count
+ * @param {{ min: number, max: number }} into
  */
+const boundsOf = (bytes, from, size, count, into)=>{
+    let min = into.min;
+    let max = into.max;
+    const end = from + count * size;
+    for (let at = from; at < end; at += size)
+    {
+        const index = size === 4
+            ? (bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] << 16 | bytes[at + 3] << 24) >>> 0
+            : size === 2 ? bytes[at] | bytes[at + 1] << 8 : bytes[at];
+        min = min < 0 || index < min ? index : min;
+        max = index > max ? index : max;
+    }
+    into.min = min;
+    into.max = max;
+};
 
 /**
  * A recorded draw and a kept index buffer need only the bounds. Read whole
  * runs of indices in place, carrying a split word across a page boundary.
  * @param {import('../internal/guest-span.js').ByteSource} bytes
- * @param {number} type @param {number} count
- * @returns {Omit<ScannedIndices, 'indices'>}
+ * @param {number} type @param {number} count @param {number} [from]  where they begin
+ * @returns {{ min: number, max: number, format: 'uint16' | 'uint32' }}
  */
-export function indexBounds(bytes, type, count){
+export function indexBounds(bytes, type, count, from = 0){
     const size = componentBytes(type);
     const length = count * size;
-    if (!size || length > bytes.length)
+    if (!size || from + length > bytes.length)
     {
         throw new RangeError('The draw needs more indices than it was given');
     }
-    let min = count === 0 ? 0 : 0xffffffff;
-    let max = 0;
-    /** @param {Uint8Array} part */
-    const take = part=>{
-        const view = new DataView(part.buffer, part.byteOffset, part.length);
-        for (let at = 0; at < part.length; at += size)
-        {
-            const index = size === 4 ? view.getUint32(at, true)
-                : size === 2 ? view.getUint16(at, true) : part[at];
-            min = index < min ? index : min;
-            max = index > max ? index : max;
-        }
-    };
+    const bounds = { min: -1, max: 0,
+        format: /** @type {'uint16' | 'uint32'} */ (size === 4 ? 'uint32' : 'uint16') };
     if (bytes instanceof GuestSpan)
     {
-        visitRecords(bytes.guest.foldBytes, bytes.address, count, size, take);
+        visitRecords(bytes.guest.foldBytes, bytes.address + from, count, size,
+            part=>boundsOf(part, 0, size, part.length / size, bounds));
     }
     else
     {
-        take(length === bytes.length ? bytes : bytes.subarray(0, length));
+        boundsOf(bytes, from, size, count, bounds);
     }
-    return { min, max, format: size === 4 ? 'uint32' : 'uint16' };
+    bounds.min = bounds.min < 0 ? 0 : bounds.min;
+    return bounds;
 }
 
 /**
- * Reads an index list out of its bytes into a format the GPU takes, and finds
- * the range of vertices it reaches. Unsigned bytes are widened to sixteen
- * bits, the narrowest index format there is. Sixteen- and 32-bit indices on
- * their own alignment are answered as a view of the bytes, not a copy: a
- * draw writes them into the device's ring right after, and a copy here was a
- * second pass and an allocation for every draw. A caller that keeps them
- * past the call keeps them only as long as the bytes stay as they are.
+ * An index list scanned for the range of vertices it reaches, in a format the GPU takes:
+ * `bytes` from `from` where it takes them as they are (16- and 32-bit indices, aligned or
+ * not, for a ring that copies bytes), and `indices`, made only when a caller asks for
+ * them (a list put in another order, or unsigned bytes, widened to sixteen bits): a view
+ * of the bytes on their own alignment, else a copy. A caller that keeps it past the call
+ * keeps it only as long as the bytes stay as they are.
+ */
+export class ScannedIndices {
+    constructor(){
+        /** @type {Uint8Array | null} */
+        this.bytes = null;
+        this.from = 0;
+        this.count = 0;
+        /** @type {'uint16' | 'uint32'} */
+        this.format = 'uint16';
+        this.min = 0;
+        this.max = 0;
+        /** What `indices` reads, from `from`, and how wide each index is. */
+        /** @type {Uint8Array} */
+        this.source = EMPTY_BYTES;
+        this.size = 2;
+        /** @type {Uint16Array | Uint32Array | null} */
+        this.made = null;
+    }
+
+    /** @returns {Uint16Array | Uint32Array} */
+    get indices(){
+        return this.made ??= listOf(this.source, this.from, this.size, this.count);
+    }
+}
+
+const EMPTY_BYTES = new Uint8Array(0);
+
+/**
+ * `count` indices `size` bytes wide from `from` as the GPU takes them: a view of the bytes
+ * on their own alignment, else a copy, unsigned bytes widened to sixteen bits.
+ *
+ * @param {Uint8Array} bytes @param {number} from @param {number} size @param {number} count
+ * @returns {Uint16Array | Uint32Array}
+ */
+const listOf = (bytes, from, size, count)=>{
+    const offset = bytes.byteOffset + from;
+    if (size > 1 && offset % size === 0)
+    {
+        return size === 4 ? new Uint32Array(bytes.buffer, offset, count)
+            : new Uint16Array(bytes.buffer, offset, count);
+    }
+    const list = size === 4 ? new Uint32Array(count) : new Uint16Array(count);
+    for (let k = 0, at = from; k < count; k++, at += size)
+    {
+        list[k] = size === 4
+            ? (bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] << 16 | bytes[at + 3] << 24) >>> 0
+            : size === 2 ? bytes[at] | bytes[at + 1] << 8 : bytes[at];
+    }
+    return list;
+};
+
+/**
+ * Scans `count` indices of `type` from `from` in `bytes` (`ScannedIndices`).
  *
  * @param {Uint8Array} bytes
  * @param {number} type   GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT or GL_UNSIGNED_INT
  * @param {number} count
  * @param {ScannedIndices} [into]  filled and answered, for a caller that keeps no answer
+ * @param {number} [from]
  * @returns {ScannedIndices}
  */
-export function scanIndices(bytes, type, count, into){
-    let min = count === 0 ? 0 : 0xffffffff;
-    let max = 0;
-    if (type === GL.UNSIGNED_INT)
+export function scanIndices(bytes, type, count, into = new ScannedIndices(), from = 0){
+    const size = type === GL.UNSIGNED_INT ? 4 : type === GL.UNSIGNED_SHORT ? 2 : 1;
+    if (from + count * size > bytes.length)
     {
-        // A 4-aligned span is read through a typed view of the same bytes --
-        // the platform's own little-endian layout, which every engine target
-        // this runs on uses. An unaligned span (not promised by the API, but
-        // not refused either) is copied byte-exact.
-        let indices;
-        if (bytes.byteOffset % 4 === 0)
-        {
-            indices = new Uint32Array(bytes.buffer, bytes.byteOffset, count);
-        }
-        else
-        {
-            indices = new Uint32Array(count);
-            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-            for (let i = 0; i < count; i++)
-            {
-                indices[i] = view.getUint32(i * 4, true);
-            }
-        }
-        for (let i = 0; i < count; i++)
-        {
-            const index = indices[i];
-            min = index < min ? index : min;
-            max = index > max ? index : max;
-        }
-        return scanAnswer(into, indices,
-            bytes.byteOffset % 4 === 0 && bytes.length === count * 4 ? bytes : null, 'uint32',
-            min, max);
+        throw new RangeError('The draw needs more indices than it was given');
     }
-    if (type === GL.UNSIGNED_SHORT && bytes.byteOffset % 2 === 0)
-    {
-        const indices = new Uint16Array(bytes.buffer, bytes.byteOffset, count);
-        for (let i = 0; i < count; i++)
-        {
-            const index = indices[i];
-            min = index < min ? index : min;
-            max = index > max ? index : max;
-        }
-        return scanAnswer(into, indices, bytes.length === count * 2 ? bytes : null, 'uint16', min,
-            max);
-    }
-    const indices = new Uint16Array(count);
-    if (type === GL.UNSIGNED_SHORT)
-    {
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        for (let i = 0; i < count; i++)
-        {
-            const index = view.getUint16(i * 2, true);
-            indices[i] = index;
-            min = index < min ? index : min;
-            max = index > max ? index : max;
-        }
-    }
-    else
-    {
-        for (let i = 0; i < count; i++)
-        {
-            const index = bytes[i];
-            indices[i] = index;
-            min = index < min ? index : min;
-            max = index > max ? index : max;
-        }
-    }
-    return scanAnswer(into, indices, null, 'uint16', min, max);
-}
-
-/**
- * @param {ScannedIndices | undefined} into @param {Uint16Array | Uint32Array} indices
- * @param {Uint8Array | null} bytes @param {'uint16' | 'uint32'} format
- * @param {number} min @param {number} max @returns {ScannedIndices}
- */
-const scanAnswer = (into, indices, bytes, format, min, max)=>{
-    if (!into)
-    {
-        return { indices, bytes, format, min, max };
-    }
-    into.indices = indices;
-    into.bytes = bytes;
-    into.format = format;
-    into.min = min;
-    into.max = max;
+    into.min = -1;
+    into.max = 0;
+    boundsOf(bytes, from, size, count, into);
+    into.min = into.min < 0 ? 0 : into.min;
+    into.bytes = size > 1 ? bytes : null;
+    into.from = from;
+    into.count = count;
+    into.format = size === 4 ? 'uint32' : 'uint16';
+    into.source = bytes;
+    into.size = size;
+    into.made = null;
     return into;
-};
+}
 
 /**
  * The vertices a draw reaches: its range, or the range its indices reach moved by the base

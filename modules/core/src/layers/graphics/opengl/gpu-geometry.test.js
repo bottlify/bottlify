@@ -114,6 +114,25 @@ test('a draw through a geometry shader runs its passes, then draws their list in
         const grids = r.gpu.of('dispatchWorkgroups').map((/** @type {any} */ call)=>call.grid[0]);
         // Two triangles of a strip of four: six positions, two invocations.
         assert.deepEqual(grids, [1, 1, 1, 1]);
+        // Each group of a pass bound by its own layout, the pipeline's at its number.
+        for (const call of r.gpu.of('dispatchWorkgroups'))
+        {
+            const layouts = call.pipeline.descriptor.layout.descriptor.bindGroupLayouts;
+            call.groups.forEach((/** @type {any} */ group, /** @type {number} */ k)=>assert
+                .equal(group.descriptor.layout, layouts[k], `${call.pipeline.descriptor.label}`
+                    + ` group ${k}`));
+        }
+        assert.ok(r.gpu.of('dispatchWorkgroups').some((/** @type {any} */ call)=>
+            call.groups.length > 1), 'a pass of more than one group');
+        // Each pass's parameters where they were written: a place of their own in the ring.
+        const params = r.gpu.of('dispatchWorkgroups').flatMap((/** @type {any} */ call)=>
+            call.groups.flatMap((/** @type {any} */ group)=>group.descriptor.entries))
+            .map((/** @type {any} */ entry)=>entry.resource)
+            .filter((/** @type {any} */ resource)=>/gl-scratch-uniforms/
+                .test(resource?.buffer?.descriptor?.label ?? ''))
+            .map((/** @type {any} */ resource)=>resource.offset);
+        assert.ok(params.length >= 4, `the passes' parameters bound: ${params}`);
+        assert.equal(new Set(params).size, params.length, `each at its own place: ${params}`);
         assert.equal(r.gpu.of('drawIndexedIndirect').length, 1);
         // No draw of the arrays: the one direct draw is the frame shown.
         assert.equal(r.gpu.of('drawIndexed').length, 0);

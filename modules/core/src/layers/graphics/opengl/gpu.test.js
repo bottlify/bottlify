@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GuestSpan } from '../internal/guest-span.js';
+import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { GL } from './constants.js';
 import { FRAGMENT_PROGRAM_BINDING, VERTEX_PROGRAM_BINDING } from './arb-wgsl.js';
 import { createGlContext } from './context.js';
@@ -998,6 +998,25 @@ test('a clear is a triangle under the scissor with the masks in its pipeline', a
     assert.equal(pipeline.descriptor.depthStencil.depthWriteEnabled, true);
     assert.equal(pipeline.descriptor.depthStencil.stencilWriteMask, 0);
 });
+
+test('each clear draws through a pipeline of its own masks, whatever the clear before it',
+    async()=>{
+        const r = rig();
+        const { context } = r;
+        const masks = [GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT, GL.COLOR_BUFFER_BIT,
+            GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT, GL.COLOR_BUFFER_BIT];
+        for (const mask of masks)
+        {
+            context.glClear(mask);
+        }
+        await r.swap();
+        const writes = r.gpu.of('setPipeline').map((/** @type {any} */ call)=>call.pipeline)
+            .filter((/** @type {any} */ pipeline)=>/clear/.test(pipeline.descriptor.label))
+            .map((/** @type {any} */ pipeline)=>pipeline.descriptor.depthStencil
+                ?.depthWriteEnabled ?? false);
+        assert.deepEqual(writes, [true, false, true, false],
+            'the depth written only by the clears that clear it');
+    });
 
 test('a clear in a later frame takes the place of an indexed draw and is a clear, with none of '
     + 'its indices, vertices or bindings', async()=>{
@@ -3317,6 +3336,65 @@ test('a split unaligned client strip is reordered into the final index ring', as
     assert.deepEqual([...new Uint32Array(buffer.buffer, buffer.byteOffset + bound.offset, 6)],
         [2, 0, 1, 1, 0, 2]);
     assert.deepEqual(r.gpu.of('drawIndexed')[0].args, [6, 1, 0, 0]);
+});
+
+test('indices handed as a part of a source reach the GPU from where the part begins', async()=>{
+    const r = rig();
+    const { context } = r;
+    triangle(r, 0x3000);
+    const [vertices, elements] = context.glGenBuffersARB(2);
+    context.glBindBufferARB(GL.ARRAY_BUFFER, vertices);
+    context.glBufferDataARB(GL.ARRAY_BUFFER, STRIDE * 3, 0x3000, GL.STATIC_DRAW);
+    context.glEnableClientState(GL.VERTEX_ARRAY);
+    context.glVertexPointer(3, GL.FLOAT, STRIDE, 0);
+    const guest = portOver(r.bytes);
+    guest.view = ()=>assert.fail('an index list must not join ring frames');
+    // Each source holds other bytes before and after the part: read from 0, they are wrong.
+    const records = Uint8Array.of(9, 9, 9, 9, 9, 9, 2, 0, 0, 0, 1, 0, 9, 9);
+    const restarted = new Uint8Array(24).fill(9);
+    r.bytes.set([9, 9, 9, 9, 9, 2, 0, 0, 0, 1, 0, 9], 4090);
+    /** @type {[string, () => void, number[]][]} */
+    const draws = [
+        ['records', ()=>context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_SHORT,
+            new ByteWindow(records, 6, 6)), [2, 0, 1]],
+        ['guest memory across a page', ()=>context.glDrawElements(GL.TRIANGLES, 3,
+            GL.UNSIGNED_SHORT, new ByteWindow(new GuestSpan(guest, 4090, 12), 5, 6)), [2, 0, 1]],
+        ['a strip, reordered', ()=>context.glDrawElements(GL.TRIANGLE_STRIP, 3,
+            GL.UNSIGNED_SHORT, new ByteWindow(records, 6, 6)), [2, 0, 1]],
+        ['a ring\'s copy named by address, kept by none', ()=>context.glDrawElements(
+            GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, { at: 0x5000, copy: records, from: 6 }),
+        [2, 0, 1]],
+        ['runs between restart indices', ()=>{
+            restarted.set([2, 0, 0, 0, 1, 0, 0xff, 0xff, 1, 0, 0, 0, 2, 0], 6);
+            context.glEnable(GL.PRIMITIVE_RESTART_FIXED_INDEX);
+            context.glDrawElements(GL.TRIANGLES, 7, GL.UNSIGNED_SHORT,
+                new ByteWindow(restarted, 6, 14));
+            context.glDisable(GL.PRIMITIVE_RESTART_FIXED_INDEX);
+        }, [2, 0, 1, 1, 0, 2]],
+        ['an element buffer\'s store at an offset', ()=>{
+            context.glBindBufferARB(GL.ELEMENT_ARRAY_BUFFER, elements);
+            context.glBufferDataARB(GL.ELEMENT_ARRAY_BUFFER, 16, 0, GL.STATIC_DRAW);
+            context.glBufferSubDataARB(GL.ELEMENT_ARRAY_BUFFER, 6, 6,
+                new ByteWindow(records, 6, 6));
+            context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, 6);
+        }, [2, 0, 1]],
+    ];
+    for (const [name, draw, expected] of draws)
+    {
+        r.gpu.calls.length = 0;
+        draw();
+        assert.equal(context.glGetError(), GL.NO_ERROR, name);
+        await r.swap();
+        // Each draw's three indices, one after another.
+        const given = r.gpu.of('setIndexBuffer').flatMap((/** @type {any} */ bound)=>{
+            const buffer = bound.buffer.bytes;
+            const at = buffer.byteOffset + bound.offset;
+            return [...(bound.format === 'uint32' ? new Uint32Array(buffer.buffer, at, 3)
+                : new Uint16Array(buffer.buffer, at, 3))];
+        });
+        assert.deepEqual(given, expected, name);
+    }
+    assert.deepEqual(r.divergences, []);
 });
 
 test('split byte indices in a command ring widen before reuse of the ring', async()=>{

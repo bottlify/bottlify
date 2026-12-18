@@ -56,6 +56,10 @@ test('a dispatch runs the program\'s compute stage in a pass of its own, in its 
     const stage = dispatched[0].groups[0].descriptor.entries
         .find((/** @type {any} */ e)=>e.binding === 20);
     assert.ok(stage, 'the stage\'s uniforms are bound');
+    const fixed = dispatched[0].groups[0].descriptor.entries
+        .find((/** @type {any} */ e)=>e.binding === 0);
+    assert.notEqual(fixed.resource.offset, stage.resource.offset,
+        'each block bound where it was written, not where the last one was');
     const words = new Float32Array(stage.resource.buffer.bytes.buffer,
         stage.resource.buffer.bytes.byteOffset + stage.resource.offset, 4);
     assert.equal(words[0], 2);

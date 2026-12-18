@@ -260,7 +260,7 @@
  "modules/core/src/layers/graphics/opengl/glsl-wgsl.js": 8,
  "modules/core/src/layers/graphics/opengl/gpu-compute.js": 2,
  "modules/core/src/layers/graphics/opengl/gpu-geometry.js": 4,
- "modules/core/src/layers/graphics/opengl/gpu-layout.js": 7,
+ "modules/core/src/layers/graphics/opengl/gpu-layout.js": 6,
  "modules/core/src/layers/graphics/opengl/gpu-model.js": 1,
  "modules/core/src/layers/graphics/opengl/gpu-tessellation.js": 4,
  "modules/core/src/layers/graphics/opengl/gpu.js": 37,

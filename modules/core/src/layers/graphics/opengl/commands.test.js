@@ -20,7 +20,7 @@ import { GL } from './constants.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { glRun } from './run.fixture.js';
-import { GuestSpan } from '../internal/guest-span.js';
+import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 
 const DATA = 0x2000;
 /** Where a ring's records are put in guest memory, past what the scratch hands out. */
@@ -29,10 +29,17 @@ const RING = 0x3c000;
 /** Context methods that serve a family of entry points under a name of their own. */
 const ENTRY_METHODS = new Set(['uniform', 'uniformMatrix', 'bindFramebuffer']);
 
-/** @param {unknown} value */
-const plain = value=>(ArrayBuffer.isView(value)
-    ? [...(/** @type {any} */ (value))]
-    : Array.isArray(value) ? [...value] : value);
+/**
+ * A call's argument as it is when made: a part of the records read then, since the next
+ * call fills the window again.
+ *
+ * @param {unknown} value
+ */
+const plain = value=>(value instanceof ByteWindow ? [...(value.source instanceof GuestSpan
+    ? value.source.guest.snapshot(value.source.address + value.from, value.length)
+    : value.source.subarray(value.from, value.from + value.length))]
+    : ArrayBuffer.isView(value) ? [...(/** @type {any} */ (value))]
+        : Array.isArray(value) ? [...value] : value);
 
 /** A library whose context logs every gl* call made on it. */
 function logged(){
@@ -179,6 +186,27 @@ test('a parameter vector reaches the context as the record\'s floats; a list kee
         made.glCallList(1);
         assert.deepEqual(made.glGetLightfv(GL.LIGHT0, GL.DIFFUSE), [0.25, 0.5, 0.75, 1]);
     });
+
+test('a scalar parameter reaches the context as one value; a list keeps its own', ()=>{
+    /** @param {number} value */
+    const recordOf = value=>{
+        const record = new Uint32Array(2 + 3);
+        record.set([GL_COMMANDS.commandSlot('glLightf'), record.byteLength, GL.LIGHT0,
+            GL.SPOT_EXPONENT]);
+        new Float32Array(record.buffer, 4 * 4, 1)[0] = value;
+        return new Uint8Array(record.buffer);
+    };
+    const { context } = logged();
+    const made = context();
+    made.glNewList(1, GL.COMPILE);
+    GL_COMMANDS.runCommands(made, recordOf(5), [], ()=>{});
+    made.glEndList();
+    GL_COMMANDS.runCommands(made, recordOf(9), [], ()=>{});
+    assert.deepEqual(made.glGetLightfv(GL.LIGHT0, GL.SPOT_EXPONENT), [9]);
+    made.glCallList(1);
+    assert.deepEqual(made.glGetLightfv(GL.LIGHT0, GL.SPOT_EXPONENT), [5],
+        'the list plays the value it was given, not the next call\'s');
+});
 
 test('a ring run\'s pieces are its records while the run is played, a run inside it included',
     ()=>{

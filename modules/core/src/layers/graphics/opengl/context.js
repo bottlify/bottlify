@@ -607,7 +607,7 @@ export function createGlContext(options = {}){
                     // A numeric scratch keeps its scalar width and signedness.
                     saved.push(ArrayBuffer.isView(arg) && !(arg instanceof DataView)
                         ? /** @type {ArrayBufferView & { slice(): ArrayBufferView }} */ (arg)
-                            .slice() : arg);
+                            .slice() : Array.isArray(arg) ? arg.slice() : arg);
                 }
             }
             compiling.commands.push({ call: name, args: saved });

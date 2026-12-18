@@ -290,7 +290,10 @@ flowchart TB
   bytes with the cuts between them and their marks (`BytePieces`), which the worker reads
   where the batch holds them, with no view made a piece. Where the context's state then
   forbids reading the indices in place, the worker plays the copy instead, a kept draw's
-  record coming as the answer the engine's own play of it gave (`playPieces`).
+  record coming as the answer the engine's own play of it gave (`playPieces`). A record's own bytes (a draw's
+  indices, `glBufferSubData`'s data) reach the context as a part of the records, the source
+  with where they begin (`ByteWindow`), carried that way to the scan, the kept copy and the
+  device's ring rather than cut into a view.
 - **Direct3D 11 over the same device.** Direct3D 10 put the pipeline on the device; 11 moved it
   to a context. Here one device serves both (`d3d10/device.js`): Direct3D 11's immediate context
   is the device's own pipeline under another interface (`d3d11/context.js`), so a call through

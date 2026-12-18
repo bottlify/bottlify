@@ -17,7 +17,7 @@
  * reach identical pixels.
  */
 
-import { checkedSpan, putBytes, sourceAt } from '../../../system/byte-source.js';
+import { ByteWindow, checkedSpan, putBytes, sourceAt } from '../../../system/byte-source.js';
 import { GL } from './constants.js';
 import {
     INTERLEAVED_LAYOUTS, componentBytes, isPacked, readElement, readIndex,
@@ -716,9 +716,10 @@ export function installArrayCalls(context, kernel){
      * @param {number} mode
      * @param {number} first
      * @param {number} count
-     * @param {{ type: number, indices: number | ByteSource, baseVertex?: number,
-     *     ring?: import('./kept-ranges.js').RingIndices | null } | null} indexed
-     *     `ring`: client indices a command ring's draw names by their address
+     * @param {{ type: number, indices: number | ByteSource, from?: number,
+     *     baseVertex?: number, ring?: import('./kept-ranges.js').RingIndices | null }
+     *     | null} indexed  `from`: where in the bytes they begin; `ring`: client indices a
+     *     command ring's draw names by their address
      * @param {Instancing} [instancing]
      * @param {import('./context-transform-feedback.js').Captured} [captured]  a draw of
      *     what transform feedback captured, `count` the most it may draw
@@ -771,11 +772,13 @@ export function installArrayCalls(context, kernel){
                     record(GL.SHADE_MODEL).values[0] === GL.FLAT,
                     record(GL.PROVOKING_VERTEX).values[0] === GL.LAST_VERTEX_CONVENTION,
                     kernel.side.glslExecutable?.()?.linked);
+            // A bound buffer's indices are read where they lie in its store.
+            const inStore = bufferObject !== null && base + length <= bufferObject.data.length;
             indices = drawIndices;
-            indices.bytes = kept ? null : typeof supplied !== 'number'
-                ? supplied.length === length ? supplied : supplied.subarray(0, length)
-                : bound === 0 ? readGuest(base, length)
+            indices.bytes = kept ? null : typeof supplied !== 'number' ? supplied
+                : bound === 0 ? readGuest(base, length) : inStore ? bufferObject.data
                     : bufferRange(/** @type {any} */ (bufferObject), base, length);
+            indices.from = typeof supplied !== 'number' ? indexed.from ?? 0 : inStore ? base : 0;
             indices.type = indexed.type;
             indices.buffer = bufferObject;
             indices.offset = offset;
@@ -842,10 +845,10 @@ export function installArrayCalls(context, kernel){
      * An elements draw's indices as `drawElementsWith` hands them to `drawFromArrays`, filled
      * again by each.
      */
-    const elementsDrawn = { type: 0, indices: /** @type {number | ByteSource} */ (0),
+    const elementsDrawn = { type: 0, indices: /** @type {number | ByteSource} */ (0), from: 0,
         baseVertex: 0, ring: /** @type {import('./kept-ranges.js').RingIndices | null} */ (null) };
     /** Its indices, where it has them. */
-    const drawIndices = { bytes: /** @type {ByteSource | null} */ (null), type: 0,
+    const drawIndices = { bytes: /** @type {ByteSource | null} */ (null), from: 0, type: 0,
         buffer: /** @type {import('./objects.js').BufferObject | null} */ (null), offset: 0,
         length: 0, ring: /** @type {import('./kept-ranges.js').RingIndices | null} */ (null) };
 
@@ -924,12 +927,12 @@ export function installArrayCalls(context, kernel){
     /**
      * @param {number} count
      * @param {number} type
-     * @param {number | ByteSource} indices
+     * @param {number | ByteSource} indices @param {number} [from]  where in the bytes
      * @returns {number[] | null}
      */
-    function readIndices(count, type, indices){
+    function readIndices(count, type, indices, from = 0){
         const bound = record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0];
-        const base = typeof indices === 'number' ? indices : 0;
+        const base = typeof indices === 'number' ? indices : from;
         const read = typeof indices !== 'number'
             ? (/** @type {number} */ at, /** @type {number} */ length)=>
                 indices.subarray(at, at + length)
@@ -1533,9 +1536,9 @@ export function installArrayCalls(context, kernel){
      * before the arrays are read, as many times as there are instances.
      *
      * @param {string} name @param {number} mode @param {number} count @param {number} type
-     * @param {number | ByteSource | import('./kept-ranges.js').RingIndices} given  an
-     *        address, an offset into the bound element buffer, the bytes themselves, or
-     *        client indices a command ring's draw names by their address (`playRing`)
+     * @param {number | ByteSource | ByteWindow | import('./kept-ranges.js').RingIndices} given
+     *        an address, an offset into the element buffer, the bytes or a part of them, or
+     *        client indices a ring's draw names by their address (`playRing`)
      * @param {number} baseVertex @param {Instancing} instancing
      */
     function drawElementsWith(name, mode, count, type, given, baseVertex, instancing){
@@ -1543,7 +1546,10 @@ export function installArrayCalls(context, kernel){
         // A ring's draw that names its indices by address: what it has of them is read
         // here, the copy it hands or, without one, the program's memory, found unwritten.
         const ring = isRingIndices(given) ? given : null;
-        const indices = ring ? ring.copy ?? ring.at : /** @type {number | ByteSource} */ (given);
+        const part = given instanceof ByteWindow ? given : null;
+        const indices = part ? part.source : ring ? ring.copy ?? ring.at
+            : /** @type {number | ByteSource} */ (given);
+        const from = part ? part.from : ring?.copy ? ring.from : 0;
         if (!coreAllows(mode))
         {
             return;
@@ -1563,13 +1569,14 @@ export function installArrayCalls(context, kernel){
             setError(GL.INVALID_OPERATION);
             return;
         }
-        if (restarting(name, mode, count, type, indices, baseVertex, instancing))
+        if (restarting(name, mode, count, type, indices, from, baseVertex, instancing))
         {
             return;
         }
         const indexed = elementsDrawn;
         indexed.type = type;
         indexed.indices = indices;
+        indexed.from = from;
         indexed.baseVertex = baseVertex;
         indexed.ring = ring;
         const made = !hasVertexSource() || drawFromArrays(mode, 0, count, indexed, instancing);
@@ -1579,7 +1586,7 @@ export function installArrayCalls(context, kernel){
         {
             return;
         }
-        const list = readIndices(count, type, indices);
+        const list = readIndices(count, type, indices, from);
         if (!list)
         {
             lose(`${name} was called with no way to read its indices, and drew nothing`);
@@ -1598,11 +1605,11 @@ export function installArrayCalls(context, kernel){
      * draw to go on as one.
      *
      * @param {string} name @param {number} mode @param {number} count @param {number} type
-     * @param {number | ByteSource} indices @param {number} baseVertex
-     * @param {Instancing} instancing
+     * @param {number | ByteSource} indices @param {number} from  where in them they begin
+     * @param {number} baseVertex @param {Instancing} instancing
      * @returns {boolean} whether the draw was made here
      */
-    function restarting(name, mode, count, type, indices, baseVertex, instancing){
+    function restarting(name, mode, count, type, indices, from, baseVertex, instancing){
         const fixed = record(GL.PRIMITIVE_RESTART_FIXED_INDEX).values[0] !== 0;
         if (!fixed && record(GL.PRIMITIVE_RESTART).values[0] === 0)
         {
@@ -1611,7 +1618,7 @@ export function installArrayCalls(context, kernel){
         const size = componentBytes(type);
         const restart = fixed ? 2 ** (size * 8) - 1
             : record(GL.PRIMITIVE_RESTART_INDEX).values[0] >>> 0;
-        const list = readIndices(count, type, indices);
+        const list = readIndices(count, type, indices, from);
         if (!list || !list.includes(restart))
         {
             return false;
@@ -1623,10 +1630,10 @@ export function installArrayCalls(context, kernel){
             {
                 if (at > start)
                 {
-                    const from = typeof indices === 'number' ? indices + start * size
-                        : indices.subarray(start * size);
+                    const run = typeof indices === 'number' ? indices + start * size
+                        : new ByteWindow(indices, from + start * size, (at - start) * size);
                     // A run holds no restart index, and draws as one.
-                    drawElementsWith(name, mode, at - start, type, from, baseVertex,
+                    drawElementsWith(name, mode, at - start, type, run, baseVertex,
                         instancing);
                 }
                 start = at + 1;
@@ -2603,7 +2610,7 @@ export function installArrayCalls(context, kernel){
          * @param {number} target
          * @param {number} offset
          * @param {number} size
-         * @param {number | ByteSource} data
+         * @param {number | ByteSource | ByteWindow} data  an address, or the bytes or a part
          */
         glBufferSubDataARB(target, offset, size, data){
             if (!enter('glBufferSubDataARB', target, offset, size, data))
@@ -2632,7 +2639,10 @@ export function installArrayCalls(context, kernel){
             {
                 if (typeof data !== 'number')
                 {
-                    putBytes(buffer.data, offset, data, 0, size);
+                    // The bytes given, or the part of a ring's records named.
+                    const part = data instanceof ByteWindow ? data : null;
+                    putBytes(buffer.data, offset, part ? part.source : /** @type {ByteSource} */
+                        (data), part ? part.from : 0, part ? Math.min(size, part.length) : size);
                 }
                 else
                 {

@@ -166,7 +166,8 @@ export function createBindingCache(options){
                 words[at++] = resourceId(resource);
             }
         }
-        const hash = fnv1a(words, FNV_OFFSET, at);
+        // A small integer, as a map's key: a full 32-bit hash was a number made each draw.
+        const hash = fnv1a(words, FNV_OFFSET, at) & 0x3fffffff;
         const bucket = keys.get(hash);
         if (bucket !== undefined)
         {
@@ -275,6 +276,25 @@ export class UniformSlot {
         this.offset = 0;
         this.dynamicOffset = at;
         this.size = size;
+    }
+
+    /**
+     * This slot made the one given: a holder that keeps its own record fills it again.
+     * @param {UniformSlot} slot
+     */
+    take(slot){
+        this.page = slot.page;
+        this.generation = slot.generation;
+        this.buffer = slot.buffer;
+        this.dynamicOffset = slot.dynamicOffset;
+        this.size = slot.size;
+        return this;
+    }
+
+    /** Whether it names the same place as `slot`, of the same generation. @param {UniformSlot} slot */
+    same(slot){
+        return this === slot || (this.page === slot.page && this.generation === slot.generation
+            && this.dynamicOffset === slot.dynamicOffset && this.size === slot.size);
     }
 
     floats(){
@@ -443,10 +463,14 @@ export function createUniformPool(options){
         return { buffer: ring, offset: 0, size: block.byteLength, dynamicOffset: at };
     };
 
+    /** What `address` answers. */
+    const addressNow = { gpu: /** @type {any} */ (null), offset: 0 };
+
     return {
         /**
-         * A compute pass binds the address of its staged view as a static offset.
-         * Several pages may share the same guest buffer.
+         * A compute pass binds the address of its staged view as a static offset, answered
+         * in one record the next call fills again. Several pages may share the same guest
+         * buffer.
          *
          * @param {ArrayBufferView} view
          */
@@ -457,7 +481,9 @@ export function createUniformPool(options){
                 if (target.holders && view.buffer === target.floats.buffer && offset >= 0
                     && offset + view.byteLength <= target.floats.byteLength)
                 {
-                    return { gpu: target.buffer, offset };
+                    addressNow.gpu = target.buffer;
+                    addressNow.offset = offset;
+                    return addressNow;
                 }
             }
             throw new RangeError('a compute uniform must belong to a live recording');
@@ -475,12 +501,25 @@ export function createUniformPool(options){
                 }
             };
             return {
-                /** @param {number} count */
-                reserve(count){
+                /**
+                 * @param {number} count
+                 * @param {UniformSlot | null} [into]  filled and answered, a record its
+                 *     holder keeps rather than one made for each reservation
+                 */
+                reserve(count, into = null){
                     const at = reserve(count * 4);
                     pin(page);
                     page.floats.fill(0, at >>> 2, (at >>> 2) + count);
-                    return new UniformSlot(page, at, count * 4);
+                    if (!into)
+                    {
+                        return new UniformSlot(page, at, count * 4);
+                    }
+                    into.page = page;
+                    into.generation = page.generation;
+                    into.buffer = page.buffer;
+                    into.dynamicOffset = at;
+                    into.size = count * 4;
+                    return into;
                 },
                 /** @param {UniformSlot} slot */
                 reuse(slot){

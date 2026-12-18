@@ -41,7 +41,7 @@
 
 import { commandSet, commandWord, recordWords, wordBase } from '../d3d8/commands.js';
 import { COMMAND } from '../seam/block.js';
-import { BytePieces } from '../internal/guest-span.js';
+import { BytePieces, ByteWindow } from '../internal/guest-span.js';
 import { GL_MIRRORS } from '../seam/routines/command.js';
 import { GL } from './constants.js';
 import { indicesAsTheyLie } from './gpu-layout.js';
@@ -190,12 +190,15 @@ const parameter = (leading, type, method, colours)=>({
     make: (context, c)=>{
         const name = c.arg(leading - 1) >>> 0;
         const word = c.arg(leading);
-        const value = type === 'f' ? asFloat(word)
+        ONE_VALUE[0] = type === 'f' ? asFloat(word)
             : colours.has(name) ? normaliseInt(word) : word | 0;
-        return leading === 1 ? context[method](name, [value])
-            : context[method](c.arg(0) >>> 0, name, [value]);
+        return leading === 1 ? context[method](name, ONE_VALUE)
+            : context[method](c.arg(0) >>> 0, name, ONE_VALUE);
     },
 });
+
+/** The one value a parameter call hands its vector form, read before it returns. */
+const ONE_VALUE = [0];
 
 /**
  * A parameter call's float vector form, as many values as its parameter
@@ -302,11 +305,23 @@ const AT_ADDRESS = /** @type {any} */ ({
     arg: index=>commandWord(AT_ADDRESS.all, AT_ADDRESS.at + HEADER + index),
     /** @param {number} bytes */
     view: bytes=>{
-        // `at` is the record's word in `all`; the record begins at `from` in `records`.
-        const start = AT_ADDRESS.from + (HEADER + AT_ADDRESS.arguments) * 4;
+        const start = dataOf();
         return AT_ADDRESS.records.subarray(start, start + bytes);
     },
+    /** @param {number} bytes */
+    window: bytes=>{
+        AT_PART.source = AT_ADDRESS.records;
+        AT_PART.from = dataOf();
+        AT_PART.length = bytes;
+        return AT_PART;
+    },
 });
+
+/** Where the record's copy begins: `at` is its word in `all`, it begins at `from`. */
+const dataOf = ()=>AT_ADDRESS.from + (HEADER + AT_ADDRESS.arguments) * 4;
+
+/** What `AT_ADDRESS.window` answers, filled again by each draw. */
+const AT_PART = new ByteWindow(NO_RECORDS, 0, 0);
 
 /**
  * An elements draw's indices as the context reads them (`ringIndices`): the
@@ -320,17 +335,18 @@ const ringed = (context, c, name, count, type, indices)=>{
     if (c !== AT_ADDRESS)
     {
         return context.ringIndices(name, c.arg(count) | 0, c.arg(type) >>> 0, c.bytes)
-            ? c.view(c.bytes) : c.arg(indices) >>> 0;
+            ? c.window(c.bytes) : c.arg(indices) >>> 0;
     }
     // Read by the draw it is made for and kept by none (`drawElementsWith`).
     AT_INDICES.at = c.arg(indices) >>> 0;
-    AT_INDICES.copy = AT_ADDRESS.handed ? c.view(c.bytes) : undefined;
+    AT_INDICES.copy = AT_ADDRESS.handed ? AT_ADDRESS.records : undefined;
+    AT_INDICES.from = dataOf();
     return AT_INDICES;
 };
 
 /** What `ringed` hands a draw by address, filled again by the next. */
 const AT_INDICES = /** @type {import('./kept-ranges.js').RingIndices} */ ({ at: 0,
-    copy: undefined });
+    copy: undefined, from: 0 });
 
 const NONE = new Set();
 const VERTEX = [0, 0, 0, 1];
@@ -414,7 +430,7 @@ const TABLE = {
     glBufferSubDataARB: { args: 4, pointer: 3,
         count: { arg: 2, shift: 0, most: BUFFER_BYTES },
         make: (context, c)=>context.glBufferSubDataARB(c.arg(0) >>> 0, c.arg(1) | 0,
-            c.arg(2) | 0, c.view(c.arg(2))) },
+            c.arg(2) | 0, c.window(c.arg(2))) },
     // --- matrices ---
     glLoadIdentity: same('', 'glLoadIdentity'),
     glPushMatrix: same('', 'glPushMatrix'),
@@ -864,6 +880,7 @@ export function playPieces(context, pieces, copies, refused){
         AT_ADDRESS.records = NO_RECORDS;
         AT_ADDRESS.all = NO_WORDS;
         AT_INDICES.copy = undefined;
+        AT_PART.source = NO_RECORDS;
         made++;
     }
     return made;

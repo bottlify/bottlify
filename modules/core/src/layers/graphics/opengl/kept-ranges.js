@@ -22,10 +22,11 @@ import { GL } from './constants.js';
 
 /**
  * Client indices a command ring's draw names by the program's address: `copy`, the
- * record's copy for the drawing side to take; without it, the copy that side keeps.
- * Never the program's memory itself, which may have been written since the look.
+ * records holding the record's copy from `from`, for the drawing side to take; without
+ * it, the copy that side keeps. Never the program's memory itself, which may have been
+ * written since the look.
  *
- * @typedef {{ at: number, copy?: ByteSource }} RingIndices
+ * @typedef {{ at: number, copy?: ByteSource, from: number }} RingIndices
  */
 
 /** The bytes of client ranges each side keeps, past which the least recently drawn go. */
@@ -58,11 +59,12 @@ export const keptLooks = ()=>looks;
 
 /**
  * @typedef {{ length: number, drop: (() => void) | null, watch?: RangeWatch | null,
- *     from?: number, stale?: boolean, bytes: ByteSource | null,
+ *     from?: number, stale?: boolean, bytes: ByteSource | null, at: number,
  *     [field: string]: any }} KeptRange
  *     a kept range: what its side keeps of it, `drop` run when it is let go; `from`,
  *     the look since which its watch has found it unwritten; `stale`, taken again at its
- *     next draw whatever its watch finds; `bytes`, what the last `keep` of it answered
+ *     next draw whatever its watch finds; `bytes`, what the last `keep` of it answered,
+ *     its `length` bytes from `at`
  */
 
 /**
@@ -128,7 +130,8 @@ export function createKeptRanges(take, watchWrites = null){
                 // Looked at from now: what is taken now is what it compares against.
                 watch.take(address, length);
                 const added = spareWatched.pop() ?? /** @type {KeptRange} */ ({ code: 0,
-                    address: 0, length: 0, watch: null, from: 0, drop: null, bytes: null });
+                    address: 0, length: 0, watch: null, from: 0, drop: null, bytes: null,
+                    at: 0 });
                 added.code = code;
                 added.address = address;
                 added.length = length;
@@ -176,7 +179,8 @@ export function createKeptRanges(take, watchWrites = null){
         let entry = kept.find(code, address, length);
         if (entry === undefined)
         {
-            entry = /** @type {KeptRange} */ ({ code, address, length, drop: null, bytes: null });
+            entry = /** @type {KeptRange} */ ({ code, address, length, drop: null, bytes: null,
+                at: 0 });
             bytes += length;
             kept.add(entry);
         }
@@ -193,6 +197,7 @@ export function createKeptRanges(take, watchWrites = null){
         if (!ring)
         {
             entry.bytes = take(entry, address, length);
+            entry.at = 0;
             return entry;
         }
         if (ring.copy)
@@ -211,8 +216,8 @@ export function createKeptRanges(take, watchWrites = null){
             entry.stale = false;
         }
         // A record copies whole dwords: the range is the copy's first `length` bytes.
-        entry.bytes = !ring.copy ? null
-            : ring.copy.length === length ? ring.copy : ring.copy.subarray(0, length);
+        entry.bytes = ring.copy ?? null;
+        entry.at = ring.from;
         return entry;
     };
     return Object.assign(keep, { stillAt });

@@ -437,21 +437,52 @@ test('CPU array reads accept a split double and a split index without a joined w
     assert.equal(readIndex(read, 8187, GL.UNSIGNED_INT, 1), 0xfedcba98);
 });
 
-test('a scan names the indices\' own bytes only where the indices are them, whole', ()=>{
+test('a scan names the indices\' own bytes from where they begin, and makes a list only when'
+    + ' asked', ()=>{
     const store = new Uint8Array(24);
     new DataView(store.buffer).setUint32(4, 7, true);
     new DataView(store.buffer).setUint32(8, 2, true);
-    const words = store.subarray(4, 12);
+    new DataView(store.buffer).setUint16(13, 9, true);
+    new DataView(store.buffer).setUint16(15, 4, true);
     const into = scanIndices(new Uint8Array(4), GL.UNSIGNED_INT, 1);
-    const scanned = scanIndices(words, GL.UNSIGNED_INT, 2, into);
+    const Real = { Uint32Array, Uint16Array, DataView };
+    let views = 0;
+    for (const name of /** @type {const} */ (['Uint32Array', 'Uint16Array', 'DataView']))
+    {
+        globalThis[name] = /** @type {any} */ (class extends /** @type {any} */ (Real[name]) {
+            constructor(/** @type {any[]} */ ...args){
+                views++;
+                super(...args);
+            }
+        });
+    }
+    /** @type {import('./gpu-layout.js').ScannedIndices} */
+    let scanned;
+    /** @type {import('./gpu-layout.js').ScannedIndices} */
+    let odd;
+    try
+    {
+        scanned = scanIndices(store, GL.UNSIGNED_INT, 2, into, 4);
+        odd = scanIndices(store, GL.UNSIGNED_SHORT, 2, undefined, 13);
+    }
+    finally
+    {
+        Object.assign(globalThis, Real);
+    }
+    assert.equal(views, 0, 'the range is read off the bytes, no view made for it');
     assert.equal(scanned, into, 'the record given, filled again');
-    assert.equal(scanned.bytes, words);
+    assert.equal(scanned.bytes, store, 'the source itself, not a view of the part');
+    assert.deepEqual([scanned.from, scanned.count], [4, 2]);
     assert.deepEqual([scanned.min, scanned.max, scanned.format], [2, 7, 'uint32']);
-    assert.equal(scanIndices(store.subarray(4, 16), GL.UNSIGNED_INT, 2).bytes, null,
-        'bytes past the count are not the indices');
-    assert.equal(scanIndices(store.subarray(5, 13), GL.UNSIGNED_INT, 2).bytes, null,
-        'unaligned, the indices are a copy');
-    assert.equal(scanIndices(store.subarray(4, 8), GL.UNSIGNED_SHORT, 2).bytes?.length, 4);
-    assert.equal(scanIndices(store.subarray(4, 6), GL.UNSIGNED_BYTE, 2).bytes, null,
-        'widened bytes are their own');
+    assert.deepEqual([...scanned.indices], [7, 2], 'the list, made when asked');
+    assert.equal(scanned.indices.buffer, store.buffer, 'on its own alignment, a view');
+    assert.deepEqual([odd.bytes, odd.from, odd.min, odd.max], [store, 13, 4, 9],
+        'unaligned, still the bytes as they are: the ring copies bytes');
+    assert.deepEqual([...odd.indices], [9, 4]);
+    assert.notEqual(odd.indices.buffer, store.buffer, 'one byte off, the list is a copy');
+    const widened = scanIndices(store, GL.UNSIGNED_BYTE, 2, undefined, 4);
+    assert.equal(widened.bytes, null, 'widened bytes are their own');
+    assert.deepEqual([...widened.indices], [7, 0]);
+    assert.throws(()=>scanIndices(store, GL.UNSIGNED_INT, 6, undefined, 4), RangeError,
+        'past the bytes is refused, not read as zeros');
 });

@@ -21,7 +21,7 @@
  * most is here: the ring keeps their order, which a draw that waits needs.
  */
 
-import { GuestSpan } from '../internal/guest-span.js';
+import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { IDIRECT3DDEVICE8_SLOTS } from '../seam/vtables.js';
 import { DRAW, SHADOW } from '../seam/block.js';
 import { D3DERR_INVALIDCALL, D3DFMT_INDEX, D3DFVF_RESERVED0, D3DUSAGE } from './constants.js';
@@ -82,6 +82,8 @@ const first = (kind, length)=>{
  *     reused by the next record
  * @property {(bytes: number, from?: number) => ByteSource} view  the copied bytes in place,
  *     `from` bytes into the copy, for a method that copies what it reads before it returns
+ * @property {(bytes: number, from?: number) => ByteWindow} window  the same part as `view`
+ *     names it, in the run's one window filled again by the next call
  * @property {number} bytes  how many bytes the record copied, whole dwords
  */
 
@@ -386,6 +388,7 @@ export function commandSet(slots, table){
             run.all = EMPTY_WORDS;
             run.records = EMPTY_BYTES;
             run.objects = NO_OBJECTS;
+            run.part.source = EMPTY_BYTES;
         }
     };
     let running = 0;
@@ -408,6 +411,8 @@ export function commandSet(slots, table){
             argsRead: 0,
             /** @type {CommandArgs} */
             call: /** @type {any} */ (null),
+            /** What `window` answers, filled again by each call. */
+            part: new ByteWindow(EMPTY_BYTES, 0, 0),
         };
         run.call = {
             bytes: 0,
@@ -422,6 +427,13 @@ export function commandSet(slots, table){
                 const start = run.data * 4 + offset;
                 const end = run.data * 4 + run.call.bytes;
                 return run.records.subarray(start, Math.min(end, start + bytes));
+            },
+            window: (bytes, offset = 0)=>{
+                const part = run.part;
+                part.source = run.records;
+                part.from = run.data * 4 + offset;
+                part.length = Math.max(0, Math.min(run.call.bytes - offset, bytes));
+                return part;
             },
         };
         return run;

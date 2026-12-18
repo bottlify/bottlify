@@ -15,6 +15,7 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
+import { ByteWindow } from '../internal/guest-span.js';
 
 /**
  * A context over one memory whose every read is logged, on the renderer
@@ -101,6 +102,12 @@ function draws(context){
     context.glEnableClientState(GL.VERTEX_ARRAY);
     context.glVertexPointer(3, GL.FLOAT, 12, 0x100);
     context.glDrawArrays(GL.TRIANGLES, 3, 6);
+    // Indices as a part of a source, and a ring's copy named by address: read from where
+    // they begin, the bytes before them reaching other vertices.
+    const records = Uint8Array.of(60, 0, 50, 0, 2, 0, 0, 0, 1, 0);
+    context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, new ByteWindow(records, 4, 6));
+    context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_SHORT,
+        { at: 0x1100, copy: records, from: 4 });
     context.glEnableClientState(GL.COLOR_ARRAY);
     context.glColorPointer(4, GL.UNSIGNED_BYTE, 4, 0x800);
     context.glDrawElements(GL.TRIANGLES, 6, GL.UNSIGNED_INT, 0x1000);

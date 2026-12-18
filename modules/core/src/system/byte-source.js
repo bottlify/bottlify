@@ -30,6 +30,20 @@ export class GuestSpan {
 /** @typedef {GuestSpan | Uint8Array} ByteSource */
 
 /**
+ * A part of a source: `length` bytes from `from`. A call that hands a part of what it holds
+ * fills one of these again for each call rather than making a view of the part; a callee
+ * reads it before it returns and keeps neither it nor a view of it.
+ */
+export class ByteWindow {
+    /** @param {ByteSource} source @param {number} from @param {number} length */
+    constructor(source, from, length){
+        this.source = source;
+        this.from = from;
+        this.length = length;
+    }
+}
+
+/**
  * One source cut into pieces, each marked: piece `k` is `records`' bytes from `cuts[2k]` to
  * `cuts[2k + 1]`, its mark `marks[k]`. A run of hundreds of pieces is one source and two
  * lists rather than a view a piece, on either side of the wire.

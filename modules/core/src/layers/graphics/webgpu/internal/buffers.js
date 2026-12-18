@@ -68,13 +68,13 @@ const UPLOAD_ALIGNMENT = 4;
 let tail = new Uint8Array(UPLOAD_ALIGNMENT);
 
 /** @param {import('../../internal/guest-span.js').ByteSource} source
- * @param {number} offset @param {number} alignment */
-function paddedTail(source, offset, alignment){
+ * @param {number} offset @param {number} alignment @param {number} [end]  where it stops */
+function paddedTail(source, offset, alignment, end = source.length){
     if (alignment > tail.length)
     {
         tail = new Uint8Array(alignment);
     }
-    const length = source.length - offset;
+    const length = end - offset;
     for (let i = 0; i < length; i++)
     {
         tail[i] = byteOf(source, offset + i);
@@ -514,40 +514,42 @@ export function createDynamicBuffer(options){
         },
 
         /**
-         * A full replacement with no shadow. Each write reaches the queue
-         * before the frame is released. Only a split or final partial word
-         * needs scratch, and an unsubmitted draw keeps its old backing.
+         * A full replacement with no shadow: `length` bytes of `bytes` from `from`. Each
+         * write reaches the queue before the frame is released. Only a split or final
+         * partial word needs scratch, and an unsubmitted draw keeps its old backing.
          * @param {import('../../internal/guest-span.js').ByteSource} bytes
+         * @param {number} [from] @param {number} [length]
          */
-        replace(bytes){
-            if (!options.gpuOnly || options.keep !== false || bytes.length !== options.size)
+        replace(bytes, from = 0, length = bytes.length - from){
+            if (!options.gpuOnly || options.keep !== false || length !== options.size
+                || from + length > bytes.length)
             {
                 throw new Error('Expected a complete replacement of a GPU-only buffer');
             }
             if (bytes instanceof GuestSpan)
             {
-                verifyGuestRange(bytes.guest, bytes.address, bytes.length);
+                verifyGuestRange(bytes.guest, bytes.address + from, length);
             }
-            begin(0, bytes.length, LockFlags.NONE);
-            lockedBytes += bytes.length;
-            marked += bytes.length;
-            const whole = bytes.length - bytes.length % alignment;
+            begin(0, length, LockFlags.NONE);
+            lockedBytes += length;
+            marked += length;
+            const whole = length - length % alignment;
             if (whole && bytes instanceof GuestSpan)
             {
-                visitRecords(bytes.guest.foldBytes, bytes.address, whole / alignment, alignment,
-                    (part, first)=>{
+                visitRecords(bytes.guest.foldBytes, bytes.address + from, whole / alignment,
+                    alignment, (part, first)=>{
                         options.queue.writeBuffer(gpu, first * alignment, part, 0, part.length);
                         writes++;
                     });
             }
             else if (whole && bytes instanceof Uint8Array)
             {
-                options.queue.writeBuffer(gpu, 0, bytes, 0, whole);
+                options.queue.writeBuffer(gpu, 0, bytes, from, whole);
                 writes++;
             }
-            if (whole < bytes.length)
+            if (whole < length)
             {
-                const padded = paddedTail(bytes, whole, alignment);
+                const padded = paddedTail(bytes, from + whole, alignment, from + length);
                 options.queue.writeBuffer(gpu, whole, padded, 0, alignment);
                 writes++;
             }
