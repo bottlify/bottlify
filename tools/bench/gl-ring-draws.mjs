@@ -12,16 +12,17 @@
  * state calls an ARB-program renderer sets for it (Doom 3's interaction: its arrays out
  * of a buffer object, fifteen program parameters, five textures), its indices copied by
  * the routine, unwritten since, so the draw names them by address. The played side runs
- * in the same thread, on a fake GPU, when the wire to it is full; that time is left out of
- * the figure, which is the engine's own share of playing the ring.
+ * in the same thread, on a fake GPU, when the wire to it is full and at each frame's end;
+ * its time is left out of the engine's figure and given apart as the worker's: a game's
+ * engine waits for ring room when the worker is the slower of the two.
  *
  *   node tools/bench/gl-ring-draws.mjs [--draws 1100] [--indices 300] [--frames 24]
  *       [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]
  *
  * --batch is how many draws the ring holds when the host reads it (a crossing call reads
  * it). --resident is how many other ranges the level drew before and the kept ranges still
- * hold. Prints µs a draw on the engine's side, the median over the frames after the first
- * three, a line a run.
+ * hold. Prints µs a draw on the engine's side and on the worker's, the median over the
+ * frames after the first three, a line a run.
  */
 
 const graphics = new URL('../../modules/core/src/layers/graphics/', import.meta.url);
@@ -76,6 +77,8 @@ async function run(){
     /** @type {(() => void)[]} */
     const ends = [];
     let workerMs = 0;
+    /** The worker's side, played in this thread. @type {(() => void) | null} */
+    let take = null;
     const opengl = createOpengl({
         run: glRun, guest: shared.guest, watchWrites: shared.watchWrites, holds: roomy.api.hold,
         scratch: { allocate: (/** @type {number} */ length)=>{
@@ -98,13 +101,14 @@ async function run(){
             const played = playedOpengl(made=>factory(made), { ...services, texelCache: null,
                 writeBack: services.guest.setBytes, borrower: shared.borrower });
             const receiver = createReceiver({ played, rings, run: shared.run });
+            take = ()=>{
+                const t0 = performance.now();
+                receiver.take();
+                workerMs += performance.now() - t0;
+            };
             sender = createSender({ rings, run: shared.run, lending: shared.lent,
                 // The worker's share, played here while the wire is full: not the engine's.
-                whileFull: ()=>{
-                    const t0 = performance.now();
-                    receiver.take();
-                    workerMs += performance.now() - t0;
-                },
+                whileFull: ()=>take?.(),
                 on: { divergence: (/** @type {any} */ _, /** @type {string} */ detail)=>{
                     throw new Error(detail);
                 } } });
@@ -247,6 +251,8 @@ async function run(){
     let since = 0;
     /** @type {number[]} */
     const perDraw = [];
+    /** @type {number[]} */
+    const workerPerDraw = [];
     let wire = 0;
     for (let d = draws; d < ranges; d += batch)
     {
@@ -256,16 +262,20 @@ async function run(){
     {
         gl('glClear', GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
         sender?.flush();
+        take?.();
         const wireBefore = sender?.sent().bytes ?? 0;
+        const workerBefore = workerMs;
         let ms = 0;
         for (let d = 0; d < draws; d += batch)
         {
             ms += play(d, Math.min(batch, draws - d));
         }
         sender?.flush();
+        take?.();
         if (f >= 3)
         {
             perDraw.push(ms / draws * 1000);
+            workerPerDraw.push((workerMs - workerBefore) / draws * 1000);
             wire += (sender?.sent().bytes ?? 0) - wireBefore;
         }
         await gl('wglSwapBuffers', 0x900d);
@@ -280,7 +290,7 @@ async function run(){
     {
         end();
     }
-    return { perDraw, wireBytes: wire / (frames - 3) / draws };
+    return { perDraw, workerPerDraw, wireBytes: wire / (frames - 3) / draws };
 }
 
 /** @param {number[]} values */
@@ -291,10 +301,13 @@ console.log(`${remote ? 'remote' : 'direct'}, state ${doom ? 'doom' : 'none'}, `
     + `node ${process.versions.node}`);
 for (let r = 0; r < runs; r++)
 {
-    const { perDraw, wireBytes } = await run();
+    const { perDraw, workerPerDraw, wireBytes } = await run();
     const sorted = [...perDraw].sort((a, b)=>a - b);
+    const worker = [...workerPerDraw].sort((a, b)=>a - b);
     console.log(`run ${r + 1}: ${median(perDraw).toFixed(2)} µs a draw `
         + `(min ${sorted[0].toFixed(2)}, max ${sorted[sorted.length - 1].toFixed(2)}), `
-        + `wire ${Math.round(wireBytes)} bytes a draw`);
+        + `wire ${Math.round(wireBytes)} bytes a draw`
+        + (remote ? `; worker ${median(workerPerDraw).toFixed(2)} µs a draw (min ${
+            worker[0].toFixed(2)})` : ''));
 }
 process.exit(0);

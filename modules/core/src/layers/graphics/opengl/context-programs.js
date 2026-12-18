@@ -440,13 +440,13 @@ export function installProgramCalls(context, kernel){
          * @param {readonly number[]} values
          */
         glProgramEnvParameter4fARB(target, index, values){
-            if (checkIndex('glProgramEnvParameter4fARB', [target, index, values], index,
-                env.get(target)))
+            const file = env.get(target);
+            if (checkIndex('glProgramEnvParameter4fARB', [target, index, values], index, file)
+                && file)
             {
                 // `values` is already exactly four wide, whether it came from
                 // the four immediate words or the reused vector scratch: the
                 // set below is the copy out of it the scratch's reuse relies on.
-                const file = /** @type {Float32Array} */ (env.get(target));
                 const at = index * 4;
                 // A program sets its whole parameter file before most draws
                 // whether or not a light's own values moved since the last

@@ -382,9 +382,20 @@ export function commandSet(slots, table){
             const copied = length - ARGS - entry.args;
             // Word by word: a view of the run made per record costs more than
             // the copy.
-            for (let i = 0, end = entry.kept ? 0 : Math.min(copied, words.length); i < end; i++)
+            const end = entry.kept ? 0 : Math.min(copied, words.length);
+            if (all instanceof Uint32Array)
             {
-                words[i] = commandWord(all, data + i);
+                for (let i = 0; i < end; i++)
+                {
+                    words[i] = all[data + i];
+                }
+            }
+            else
+            {
+                for (let i = 0; i < end; i++)
+                {
+                    words[i] = commandWord(all, data + i);
+                }
             }
             run.at = at;
             run.data = data;

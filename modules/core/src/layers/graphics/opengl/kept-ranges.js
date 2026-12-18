@@ -87,19 +87,39 @@ export const keptLooks = ()=>looks;
  * @returns {Keep}
  */
 export function createKeptRanges(take, watchWrites = null){
-    /** @type {Map<string, KeptRange>} */
+    /** Each kind's number in a range's key, by first use. @type {Map<string, number>} */
+    const kinds = new Map();
+    /**
+     * A range's key: a number where its kind's and length's bits fit beside the address,
+     * which makes no string at every draw; a string past them.
+     *
+     * @param {string} kind @param {number} address @param {number} length
+     * @returns {number | string}
+     */
+    const keyOf = (kind, address, length)=>{
+        let code = kinds.get(kind);
+        if (code === undefined)
+        {
+            code = kinds.size;
+            kinds.set(kind, code);
+        }
+        return code < 16 && length >= 0 && length < 1 << 17
+            ? ((code << 17) + length) * 2 ** 32 + (address >>> 0)
+            : `${kind}:${address}:${length}`;
+    };
+    /** @type {Map<number | string, KeptRange>} */
     const kept = new Map();
     let bytes = 0;
     /**
      * Ranges `stillAt` watches that no draw keeps yet, least recently asked first.
      *
-     * @type {Map<string, { watch: RangeWatch, from: number, length: number }>}
+     * @type {Map<number | string, { watch: RangeWatch, from: number, length: number }>}
      */
     const watched = new Map();
     let watchedBytes = 0;
     /** @type {Keep['stillAt']} */
     const stillAt = (kind, address, length, since)=>{
-        const key = `${kind}:${address}:${length}`;
+        const key = keyOf(kind, address, length);
         const entry = kept.get(key);
         const range = entry ?? watched.get(key);
         if (range === undefined)
@@ -148,7 +168,7 @@ export function createKeptRanges(take, watchWrites = null){
      * @param {RingIndices | null} [ring]
      */
     const keep = (kind, address, length, ring)=>{
-        const key = `${kind}:${address}:${length}`;
+        const key = keyOf(kind, address, length);
         let entry = kept.get(key);
         if (entry === undefined)
         {
