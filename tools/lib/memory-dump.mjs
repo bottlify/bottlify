@@ -26,7 +26,7 @@ import { join } from 'node:path';
 /**
  * @typedef {{ name: string, size: number, effective: number }} AllocatorMemory
  * @typedef {{ name: string, bytes: number }} Tag
- * @typedef {{ name: string, at: number, size: number, bytes: number, regions: number }} Span
+ * @typedef {{ name: string, at: number | null, size: number, bytes: number, regions: number }} Span
  * @typedef {{ name: string, bytes: number, spans: number, commonest: number }} SmallSpans
  * @typedef {{ footprint: number, tags: Tag[], spanned: number, spans: Span[],
  *     small: SmallSpans[] }} SystemView
@@ -133,10 +133,11 @@ export function systemOf(one){
     const held = (/** @type {any} */ region)=>(region.dirty ?? 0) + (region.swapped ?? 0);
     /** @type {Span[]} */
     const spans = [];
-    for (const region of [...one.regions ?? []].sort((a, b)=>a.addr - b.addr))
+    for (const region of [...one.regions ?? []].sort((a, b)=>(a.addr ?? -1) - (b.addr ?? -1)))
     {
         const last = spans.at(-1);
-        if (last && last.name === region.name && last.at + last.size === region.addr)
+        if (last && last.at !== null && last.name === region.name
+            && last.at + last.size === region.addr)
         {
             last.size += region.vsize;
             last.bytes += held(region);
@@ -144,7 +145,8 @@ export function systemOf(one){
         }
         else
         {
-            spans.push({ name: region.name, at: region.addr, size: region.vsize,
+            // A region with no address (the page tables) is a span of its own.
+            spans.push({ name: region.name, at: region.addr ?? null, size: region.vsize,
                 bytes: held(region), regions: 1 });
         }
     }
@@ -328,8 +330,9 @@ export function memoryLines(processes){
             + ` ${mb(one.system.spanned)} MB of the footprint):`);
         for (const span of [...one.system.spans].sort((a, b)=>b.bytes - a.bytes).slice(0, 15))
         {
+            const where = span.at === null ? 'with no address' : `at 0x${span.at.toString(16)}`;
             lines.push(`  ${mb(span.bytes).padStart(7)} MB of ${mb(span.size).padStart(5)} MB`
-                + `  ${span.name} at 0x${span.at.toString(16)}, ${span.regions} region(s)`);
+                + `  ${span.name} ${where}, ${span.regions} region(s)`);
         }
         for (const sum of [...one.system.small].filter(each=>each.bytes >= 4 << 20)
             .sort((a, b)=>b.bytes - a.bytes))

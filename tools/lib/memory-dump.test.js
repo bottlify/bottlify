@@ -40,6 +40,8 @@ test('a process\'s totals and allocators are joined, parents made, the rest outs
             // A region's compressed pages are held too.
             { name: 'app-specific tag 14', addr: 0x400040000, vsize: 16 * MB, dirty: 5 * MB,
                 swapped: 4 * MB },
+            // macOS lists the page tables as a region with no address.
+            { name: 'page table', vsize: 8 * MB, dirty: 8 * MB },
         ] }) } };
     const [renderer] = summariseMemory(trace);
     const of = (/** @type {string} */ name)=>renderer.allocators.find(a=>a.name === name);
@@ -54,7 +56,9 @@ test('a process\'s totals and allocators are joined, parents made, the rest outs
     assert.ok(lines.includes('       20 MB     50 MB  malloc'), lines.join('\n'));
     assert.ok(lines.includes('      600 MB  app-specific tag 16 (V8)'), lines.join('\n'));
     assert.ok(lines.includes('  largest spans of adjacent regions (held of reserved, where;'
-        + ' all spans 399 MB of the footprint):'), lines.join('\n'));
+        + ' all spans 407 MB of the footprint):'), lines.join('\n'));
+    assert.ok(lines.includes('        8 MB of     8 MB  page table with no address, 1 region(s)'),
+        lines.join('\n'));
     assert.ok(lines.includes('      384 MB of   512 MB  app-specific tag 16 at 0x300000000,'
         + ' 4 region(s)'), lines.join('\n'));
     assert.ok(lines.includes('        9 MB of    16 MB  app-specific tag 14 at 0x400040000,'
