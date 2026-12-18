@@ -2249,6 +2249,8 @@ export function createGpuRenderer(services){
         // commands of the frame being recorded.
         const ordered = carried
             || (record.usedIn !== undefined && unflushed.has(record.usedIn));
+        // Only a level that went up now has texels or blocks to let go of below.
+        const uploaded = texture.dirty.size > 0;
         for (const [key, rect] of texture.dirty)
         {
             const level = key % FACE_STRIDE;
@@ -2357,7 +2359,7 @@ export function createGpuRenderer(services){
         // go the same way (the Doom 3 demo's drawn textures: 18 MB): the
         // device holds what they decode to. A run that dumps or probes its
         // draws from its start keeps them for the dump's census.
-        if (letsGo)
+        if (letsGo && uploaded)
         {
             for (const [key, image] of texture.levels)
             {
@@ -3975,7 +3977,9 @@ export function createGpuRenderer(services){
             tessellation: tessellated,
             counted,
             bindings,
-            ...rects,
+            // Named, not spread: a spread makes the command a dictionary at every draw.
+            viewport: rects.viewport,
+            scissor: rects.scissor,
             stencilReference: scene.stencil ? scene.stencil.reference : 0,
             target,
             readsDepth,

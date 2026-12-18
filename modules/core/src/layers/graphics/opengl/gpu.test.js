@@ -2379,6 +2379,95 @@ END
     assert.equal(r.gpu.count('draw'), 2, 'the draw and the shown copy were issued');
 });
 
+test('a program\'s draw samples what each unit has bound at that draw, however the binding '
+    + 'changed since the last', async()=>{
+    // The scene reads the units' bindings as the draw asks: a copy of them kept from an
+    // earlier draw would sample a texture since unbound.
+    const r = rig();
+    const { context } = r;
+    triangle(r, 0x1000);
+    context.glEnableClientState(GL.VERTEX_ARRAY);
+    context.glEnableClientState(GL.TEXTURE_COORD_ARRAY);
+    context.glVertexPointer(3, GL.FLOAT, STRIDE, 0x1000);
+    context.glTexCoordPointer(2, GL.FLOAT, STRIDE, 0x1000 + 12);
+    context.glGenTextures(3);
+    for (const [unit, name] of [[1, 3], [0, 2], [0, 1]])
+    {
+        context.glActiveTextureARB(GL.TEXTURE0 + unit);
+        context.glBindTexture(GL.TEXTURE_2D, name);
+        context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+        context.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+            new Uint8Array(4 * 4 * 4).fill(0x40 * name));
+    }
+    context.glGenProgramsARB(1);
+    context.glBindProgramARB(GL.FRAGMENT_PROGRAM_ARB, 1);
+    const text = `!!ARBfp1.0
+TEMP a, b;
+TEX a, fragment.texcoord[0], texture[0], 2D;
+TEX b, fragment.texcoord[0], texture[1], 2D;
+MUL result.color, a, b;
+END
+`;
+    context.glProgramStringARB(GL.FRAGMENT_PROGRAM_ARB, GL.PROGRAM_FORMAT_ASCII_ARB,
+        putProgram(r, 0x4000, text), 0x4000);
+    context.glEnable(GL.FRAGMENT_PROGRAM_ARB);
+    assert.equal(context.glGetError(), GL.NO_ERROR);
+    let seen = 0;
+    /** The textures the draw just made sampled on units 0 and 1, by their labels. */
+    const draw = async()=>{
+        context.glDrawArrays(GL.TRIANGLES, 0, 3);
+        await r.swap();
+        const calls = r.gpu.of('setBindGroup');
+        /** @type {Map<number, string>} */
+        const bound = new Map();
+        for (const call of calls.slice(seen))
+        {
+            for (const entry of call.group?.entries ?? [])
+            {
+                const label = entry.resource?.viewDescriptor?.label;
+                if (typeof label === 'string' && label.startsWith('gl-texture:'))
+                {
+                    bound.set(entry.binding, label);
+                }
+            }
+        }
+        seen = calls.length;
+        return [bound.get(1) ?? 'none', bound.get(3) ?? 'none'];
+    };
+    const T = (/** @type {number} */ name)=>`gl-texture:${name}`;
+    context.glActiveTextureARB(GL.TEXTURE0);
+    assert.deepEqual(await draw(), [T(1), T(3)], 'as bound');
+    context.glBindTexture(GL.TEXTURE_2D, 2);
+    assert.deepEqual(await draw(), [T(2), T(3)], 'glBindTexture');
+    context.glActiveTextureARB(GL.TEXTURE1);
+    context.glBindTexture(GL.TEXTURE_2D, 1);
+    context.glActiveTextureARB(GL.TEXTURE0);
+    assert.deepEqual(await draw(), [T(2), T(1)], 'another unit, through the active one');
+    context.glPushAttrib(GL.TEXTURE_BIT);
+    context.glBindTexture(GL.TEXTURE_2D, 3);
+    assert.deepEqual(await draw(), [T(3), T(1)], 'inside a pushed group');
+    context.glPopAttrib();
+    assert.deepEqual(await draw(), [T(2), T(1)], 'the group restored');
+    context.glNewList(1, GL.COMPILE);
+    context.glBindTexture(GL.TEXTURE_2D, 1);
+    context.glEndList();
+    assert.deepEqual(await draw(), [T(2), T(1)], 'a list compiled, not run');
+    context.glCallList(1);
+    assert.deepEqual(await draw(), [T(1), T(1)], 'the list run');
+    context.glBindTextureUnit(1, 3);
+    assert.deepEqual(await draw(), [T(1), T(3)], 'glBindTextureUnit');
+    const other = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold,
+        memory: { guest: portOver(r.bytes) }, shareGroup: context.shareGroup }));
+    other.glDeleteTextures([3]);
+    assert.equal((await draw())[0], T(1), 'another context\'s delete leaves this unit');
+    context.glActiveTextureARB(GL.TEXTURE1);
+    context.glBindTexture(GL.TEXTURE_2D, 2);
+    context.glActiveTextureARB(GL.TEXTURE0);
+    assert.deepEqual(await draw(), [T(1), T(2)], 'bound again after it');
+    context.glDeleteTextures([1]);
+    assert.deepEqual(await draw(), [T(0), T(2)], 'its own delete binds the default texture');
+});
+
 test('a ranged draw starts at its first vertex by the base vertex, not in the order', async()=>{
     // The order a mode and count expand to is built once and shared; a range
     // that starts past zero was written into it, and the next draw of the

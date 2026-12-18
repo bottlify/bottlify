@@ -204,7 +204,8 @@ import { stippleKeeps } from './legacy-state.js';
  *             twoDMultisampleArray?: import('./objects.js').TextureObject | null }[]}
  *           boundTextures
  *           what each unit has bound per target, whether or not it is enabled,
- *           which is what a fragment program samples
+ *           which is what a fragment program samples; read from the context as asked,
+ *           so a scene is read during its draw, not kept past it
  * @property {readonly ({ buffer: import('./objects.js').BufferObject, offset: number,
  *             size: number } | null)[]} [uniformBuffers]  what each uniform buffer
  *           binding point holds (glBindBufferRange), for a GLSL program's blocks

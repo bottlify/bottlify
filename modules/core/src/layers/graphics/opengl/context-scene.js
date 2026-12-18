@@ -132,6 +132,72 @@ function blankTexels(level){
     return blank;
 }
 
+/** A scene's units when no program samples them. @type {readonly BoundUnit[]} */
+const NO_UNITS = Object.freeze([]);
+
+/**
+ * What one texture unit has bound per target, read from the context when asked: a
+ * draw reads its scene before anything can change, and samples few of the units.
+ */
+class BoundUnit {
+    /** @param {any} side @param {number} index */
+    constructor(side, index){
+        this.side = side;
+        this.index = index;
+    }
+
+    /** @param {number} target */
+    at(target){
+        return this.side.textureBoundAt(this.index, target);
+    }
+
+    get twoD(){
+        return this.at(GL.TEXTURE_2D);
+    }
+
+    get cube(){
+        return this.at(GL.TEXTURE_CUBE_MAP);
+    }
+
+    get rectangle(){
+        return this.at(GL.TEXTURE_RECTANGLE);
+    }
+
+    get buffer(){
+        return this.side.bufferTextureAt(this.index);
+    }
+
+    // 3.2's multisample textures, each kept with one sample a texel.
+    get twoDMultisample(){
+        return this.at(GL.TEXTURE_2D_MULTISAMPLE);
+    }
+
+    get twoDMultisampleArray(){
+        return this.at(GL.TEXTURE_2D_MULTISAMPLE_ARRAY);
+    }
+
+    get oneD(){
+        return this.at(GL.TEXTURE_1D);
+    }
+
+    // GLSL 1.30's samplers of 3D textures and arrays.
+    get threeD(){
+        return this.at(GL.TEXTURE_3D);
+    }
+
+    get oneDArray(){
+        return this.at(TEX.TEXTURE_1D_ARRAY);
+    }
+
+    get twoDArray(){
+        return this.at(TEX.TEXTURE_2D_ARRAY);
+    }
+
+    get cubeArray(){
+        return this.at(TEX.TEXTURE_CUBE_MAP_ARRAY);
+    }
+}
+
 /**
  * @param {import('./kernel.js').ContextKernel} kernel
  */
@@ -172,6 +238,9 @@ export function createSceneBuilder(kernel){
             envVersion: programsSide.envVersion(target),
         };
     };
+
+    /** The units' bindings as a draw reads them, made once. @type {BoundUnit[] | null} */
+    let boundUnits = null;
 
     /** @returns {import('./pipeline.js').Scene & { lit: (vertex: any, eye: number[]) => number[] }} */
     function scene(){
@@ -287,27 +356,11 @@ export function createSceneBuilder(kernel){
         // current generic attribute values. A fragment program samples what
         // is bound whether or not the unit is enabled, per the specification.
         const textureMatrices = programmed ? matrices.textureCurrents : NO_MATRICES;
-        const boundTextures = programmed
-            ? side.units.map((/** @type {any} */ unused, /** @type {number} */ index)=>({
-                twoD: side.textureBoundAt(index, GL.TEXTURE_2D),
-                cube: side.textureBoundAt(index, GL.TEXTURE_CUBE_MAP),
-                rectangle: side.textureBoundAt(index, GL.TEXTURE_RECTANGLE),
-                buffer: side.bufferTextureAt(index),
-                // 3.2's multisample textures, each kept with one sample a texel.
-                twoDMultisample: side.textureBoundAt(index, GL.TEXTURE_2D_MULTISAMPLE),
-                twoDMultisampleArray: side.textureBoundAt(index,
-                    GL.TEXTURE_2D_MULTISAMPLE_ARRAY),
-                oneD: side.textureBoundAt(index, GL.TEXTURE_1D),
-                // GLSL 1.30's samplers of 3D textures and arrays.
-                threeD: side.textureBoundAt(index, GL.TEXTURE_3D),
-                oneDArray: side.textureBoundAt(index, TEX.TEXTURE_1D_ARRAY),
-                twoDArray: side.textureBoundAt(index, TEX.TEXTURE_2D_ARRAY),
-                cubeArray: side.textureBoundAt(index, TEX.TEXTURE_CUBE_MAP_ARRAY),
-            }))
-            : [];
-        const genericAttribs = programmed && programsSide
-            ? programsSide.attribValues.map((/** @type {number[]} */ value)=>[...value])
-            : [];
+        const boundTextures = !programmed ? NO_UNITS
+            : boundUnits ??= side.units.map((/** @type {any} */ unused, /** @type {number} */ index)=>
+                new BoundUnit(side, index));
+        // Each value is replaced whole when set, never written in place.
+        const genericAttribs = programmed && programsSide ? programsSide.attribValues.slice() : [];
 
         const blendOn = on(GL.BLEND);
         // Blending and colour masks per draw buffer, when they differ.
