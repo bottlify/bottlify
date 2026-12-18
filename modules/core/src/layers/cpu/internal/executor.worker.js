@@ -310,6 +310,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         }
         spent.answerWaits[bucket]++;
     };
+    const waitForAnswer = ()=>link.waitWords();
     host.onTrap((/** @type {number} */ value)=>{
         const asked = performance.now();
         words.add(Word.EPOCH, 1);
@@ -317,7 +318,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         // not at its next crossing or its end.
         link.request[0] = value;
         link.sendWords();
-        host.outsideFrames(()=>link.waitWords());
+        host.outsideFrames(waitForAnswer);
         words.add(Word.EPOCH, 1);
         noteWaited(performance.now() - asked);
         spent.traps++;
@@ -352,9 +353,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     });
     // Its host stands, its state block laid out: the process may put a thread on it.
     link.tell('executor', 'built', []);
-    // A turn of the event loop already has a promise. Pump replies as soon as it settles.
-    let yieldedAt = performance.now();
-    spent.startedAt = yieldedAt;
+    // Keep clock readings across awaits without boxing them on every slice.
+    const time = { idleFrom: 0, chained: 0, fedAt: 0, sliceEnd: 0, yieldedAt: performance.now() };
+    spent.startedAt = time.yieldedAt;
     /** The slice the process put on it, null while none. @type {Int32Array | null} */
     let run = null;
     /** Whether a slice came or the link ended: no idle wait then. */
@@ -364,7 +365,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     };
     for (;;)
     {
-        const idleFrom = performance.now();
+        time.idleFrom = performance.now();
         run = link.takeWords();
         for (let tries = 0; run === null && !link.closed(); tries++)
         {
@@ -379,50 +380,44 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             else if (await link.idleAsync(Infinity, ready) !== 'handled')
             {
                 spent.asyncWaits++;
-                yieldedAt = performance.now();
+                time.yieldedAt = performance.now();
             }
             run ??= link.takeWords();
         }
-        if (performance.now() - yieldedAt >= YIELD_MS)
+        if (performance.now() - time.yieldedAt >= YIELD_MS)
         {
-            // Asked again and again without a pause: a turn of the event loop
-            // all the same, now and then, or no translation would ever land.
+            // Even a steady stream of requests must let translations arrive.
             const yieldFrom = performance.now();
             await link.bell.turn();
             link.pump();
-            yieldedAt = performance.now();
-            spent.yieldMs += yieldedAt - yieldFrom;
+            time.yieldedAt = performance.now();
+            spent.yieldMs += time.yieldedAt - yieldFrom;
         }
         if (run === null)
         {
             return;
         }
         const budget = run[0];
-        const chained = performance.now();
-        spent.idleMs += chained - idleFrom;
+        time.chained = performance.now();
+        spent.idleMs += time.chained - time.idleFrom;
         spent.slices++;
         // A core of the host's taken from here to the slice's end, waits for the
         // process's answers included (`lookFor`).
         bellWords.add(Bell.RUNNING, 1);
         let retired = 0;
-        // Slice after slice of the same thread while nothing else waits for
-        // an executor (`goOn`), its stop, halt or fault ending it. The event
-        // loop's turn due now and then is taken in between with the thread
-        // kept: the slice's end would cost a round trip through the process,
-        // which takes it only between its own turns -- a quarter of the
-        // executor's time where nothing else waited (7-Zip's benchmark). What
-        // throws here fails `serve`, which tells the process on the link.
-        let fedAt = chained;
+        // Keep the thread while no other one waits. Yield between slices so
+        // translations can land without a round trip through the process.
+        time.fedAt = time.chained;
         for (;;)
         {
             retired += runSlice(budget);
-            const now = performance.now();
+            time.sliceEnd = performance.now();
             const go = bellWords.load(Bell.GO_ON);
             const end = host.halted() ? 'halted' : host.stopRequested() ? 'stopped'
                 : host.fault() !== null ? 'faulted'
                     : go === 0 ? 'released'
-                        : go === 2 && now - chained >= HOLD_MS ? 'turned'
-                            : now - chained >= CHAIN_MS ? 'chained' : null;
+                        : go === 2 && time.sliceEnd - time.chained >= HOLD_MS ? 'turned'
+                            : time.sliceEnd - time.chained >= CHAIN_MS ? 'chained' : null;
             if (end !== null)
             {
                 spent.ends[end]++;
@@ -430,20 +425,20 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
                     ? runOut() : 0;
                 break;
             }
-            if (now - yieldedAt >= YIELD_MS)
+            if (time.sliceEnd - time.yieldedAt >= YIELD_MS)
             {
                 await link.bell.turn();
                 link.pump();
-                yieldedAt = performance.now();
-                spent.inChainYieldMs += yieldedAt - now;
+                time.yieldedAt = performance.now();
+                spent.inChainYieldMs += time.yieldedAt - time.sliceEnd;
             }
-            if (now - fedAt >= FEED_MS)
+            if (time.sliceEnd - time.fedAt >= FEED_MS)
             {
-                fedAt = now;
+                time.fedAt = time.sliceEnd;
                 host.formPending();
             }
         }
-        spent.slicesMs += performance.now() - chained;
+        spent.slicesMs += performance.now() - time.chained;
         const fault = host.fault();
         if (fault !== null)
         {
@@ -454,7 +449,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         bellWords.add(Bell.RUNNING, -1);
         link.reply[0] = retired;
         link.reply[1] = (host.halted() ? Said.HALTED : 0) | (fault !== null ? Said.FAULTED : 0);
-        // Taken now (`afterSend`), so this executor is given its next thread now.
+        // Answer before forming code so the process can schedule the next thread.
         link.answerWords();
         // The executor's own feed, as the process's is once a frame: what its
         // interpreters found hot is formed while it waits for the next slice.

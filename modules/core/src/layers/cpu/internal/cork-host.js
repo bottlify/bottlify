@@ -119,6 +119,7 @@ const DEFAULT_EFLAGS = 0x2;
  */
 const INTERPRET_CHUNK = 8192;
 const SLICE_MS = 8;
+const STALL_MS = 20;
 /**
  * The rate the guest's own clock runs at (`clock: 'virtual'`): a millisecond a
  * million instructions retired, a guest of a thousand MIPS.
@@ -861,6 +862,7 @@ export function createCorkHost(config){
     const reg32 = new Int32Array(stateBuffer, layout.regs, 8);
     /** The registers a region that ran nothing left, kept across its forced step. */
     const forcedRegisters = new Int32Array(8);
+    const readForcedRegisters = ()=>Array.from(forcedRegisters);
     const reg64 = long ? new BigUint64Array(stateBuffer, layout.regs, 16) : null;
     /** A general register's low dword, either mode's. @param {number} index */
     const regLow = index=>(reg64 === null ? reg32[index] >>> 0
@@ -2038,13 +2040,13 @@ export function createCorkHost(config){
     let hostWrittenBytes = 0;
     // The counter word folded the way the layer folds it: exact as long as reads
     // come less than 2^32 instructions apart.
-    let counted = 0;
-    let lastWord = 0;
+    // V8 can update large numbers in object fields without boxing each sum.
+    const instructions = { total: 0, lastWord: 0, hot: 0, decayedAt: 0 };
     /** Fold the block's 32-bit counter word into the exact count. */
     const fold = ()=>{
         const word = blockView.getUint32(inBlock.counter, true) >>> 0;
-        counted += (word - lastWord) >>> 0;
-        lastWord = word;
+        instructions.total += (word - instructions.lastWord) >>> 0;
+        instructions.lastWord = word;
     };
     /**
      * The clock the host and its translator decide by, in milliseconds: the
@@ -2053,7 +2055,7 @@ export function createCorkHost(config){
      */
     const now = virtualClock ? ()=>{
         fold();
-        return counted / VIRTUAL_INSTRUCTIONS_PER_MS;
+        return instructions.total / VIRTUAL_INSTRUCTIONS_PER_MS;
     } : ()=>performance.now();
 
     // RIP in long mode, whole: a space's code may lie past 4 GiB. There it is read as
@@ -2431,15 +2433,14 @@ export function createCorkHost(config){
     // fast or busy the machine. 0: counts only grow.
     const hotDecay = corkConfig?.hotDecay ?? 2 ** 27;
     const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset, HOT_SLOTS >>> 2);
-    let hotRetired = 0;
-    let hotDecayedAt = 0;
     const decayHot = ()=>{
-        const halvings = Math.min(8, Math.floor((hotRetired - hotDecayedAt) / hotDecay));
+        const since = instructions.hot - instructions.decayedAt;
+        const halvings = Math.min(8, Math.floor(since / hotDecay));
         if (halvings <= 0)
         {
             return;
         }
-        hotDecayedAt += halvings * hotDecay;
+        instructions.decayedAt += halvings * hotDecay;
         halveCounts(hotWords, halvings);
     };
     // A region is formed of the code that ran: what these counts have seen a jump to,
@@ -3283,7 +3284,7 @@ export function createCorkHost(config){
                     const forced = interpretRange(at, remaining, true);
                     runtime.forcedStep(at, x87Top(),
                         `region ran nothing (${exit.kind} ${exit.vector})`,
-                        ()=>Array.from(forcedRegisters));
+                        readForcedRegisters);
                     remaining -= forced;
                     ran += forced;
                     if (forced === 0 && eip() === at)
@@ -3328,15 +3329,14 @@ export function createCorkHost(config){
         slice.retired = ran;
         slice.traps = trapCrossings - trapsBefore;
         slice.halted = halted;
-        // A slice is a few milliseconds; one of twenty holds a timer's thread,
-        // and says what it spent them on.
-        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings)
+        // Only a slow slice needs a description.
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings && clock() - sliceAt >= STALL_MS)
         {
             runtime.noteStall?.(`slice i${interpreted}/${Math.round(interpretMs)}ms`
                 + ` f${Math.round(formMs)}ms t${ran - interpreted} h${trapCrossings - trapsBefore}`,
-            sliceAt, 20);
+            sliceAt, STALL_MS);
         }
-        hotRetired += ran;
+        instructions.hot += ran;
         return ran;
     };
 
@@ -4531,7 +4531,7 @@ export function createCorkHost(config){
         /** @returns {number} instructions retired since boot */
         instructionCount(){
             fold();
-            return counted;
+            return instructions.total;
         },
         eip,
         trapCrossings: ()=>trapCrossings,
