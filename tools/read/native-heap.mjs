@@ -12,7 +12,7 @@
  *   node tools/read/native-heap.mjs <game-*-native-heap.json> [--syms DIR] [--frames N] [--stacks N]
  */
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { nameNativeHeap, nativeHeapLines } from '../lib/native-heap.mjs';
 
@@ -27,7 +27,15 @@ if (!file)
     process.exit(1);
 }
 const raw = JSON.parse(readFileSync(file, 'utf8'));
-const named = await nameNativeHeap(raw, option('--syms', SYMBOLS_DIR));
+const symbols = option('--syms', SYMBOLS_DIR);
+if (!existsSync(symbols))
+{
+    // Without them every frame of the browser is an address: say so, not a list of hex.
+    console.log(`not named: no breakpad symbols at ${symbols}`
+        + ' (node tools/run/electron-sym.mjs fetch, or --syms DIR)');
+    process.exit(1);
+}
+const named = await nameNativeHeap(raw, symbols);
 for (const line of nativeHeapLines(named, { frames: Number(option('--frames', '40')),
     stacks: Number(option('--stacks', '10')) }))
 {
