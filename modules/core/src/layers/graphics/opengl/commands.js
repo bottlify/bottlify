@@ -39,8 +39,9 @@
  * each of its entries (`drawSources`).
  */
 
-import { commandSet, commandWord, commandWords } from '../d3d8/commands.js';
+import { commandSet, commandWord, recordWords, wordBase } from '../d3d8/commands.js';
 import { COMMAND } from '../seam/block.js';
+import { GuestSpan } from '../internal/guest-span.js';
 import { GL_MIRRORS } from '../seam/routines/command.js';
 import { GL } from './constants.js';
 import { indicesAsTheyLie } from './gpu-layout.js';
@@ -299,7 +300,8 @@ const AT_ADDRESS = /** @type {any} */ ({
     arg: index=>commandWord(AT_ADDRESS.all, AT_ADDRESS.at + HEADER + index),
     /** @param {number} bytes */
     view: bytes=>{
-        const start = (AT_ADDRESS.at + HEADER + AT_ADDRESS.arguments) * 4;
+        // `at` is the record's word in `all`; `records` begin at the record.
+        const start = (HEADER + AT_ADDRESS.arguments) * 4;
         return AT_ADDRESS.records.subarray(start, start + bytes);
     },
 });
@@ -312,11 +314,21 @@ const AT_ADDRESS = /** @type {any} */ ({
  * @param {any} context @param {import('../d3d8/commands.js').CommandArgs} c
  * @param {string} name @param {number} count @param {number} type @param {number} indices
  */
-const ringed = (context, c, name, count, type, indices)=>(c === AT_ADDRESS
-    ? (AT_ADDRESS.handed ? { at: c.arg(indices) >>> 0, copy: c.view(c.bytes) }
-        : { at: c.arg(indices) >>> 0 })
-    : context.ringIndices(name, c.arg(count) | 0, c.arg(type) >>> 0, c.bytes)
-        ? c.view(c.bytes) : c.arg(indices) >>> 0);
+const ringed = (context, c, name, count, type, indices)=>{
+    if (c !== AT_ADDRESS)
+    {
+        return context.ringIndices(name, c.arg(count) | 0, c.arg(type) >>> 0, c.bytes)
+            ? c.view(c.bytes) : c.arg(indices) >>> 0;
+    }
+    // Read by the draw it is made for and kept by none (`drawElementsWith`).
+    AT_INDICES.at = c.arg(indices) >>> 0;
+    AT_INDICES.copy = AT_ADDRESS.handed ? c.view(c.bytes) : undefined;
+    return AT_INDICES;
+};
+
+/** What `ringed` hands a draw by address, filled again by the next. */
+const AT_INDICES = /** @type {import('./kept-ranges.js').RingIndices} */ ({ at: 0,
+    copy: undefined });
 
 const NONE = new Set();
 const VERTEX = [0, 0, 0, 1];
@@ -603,32 +615,33 @@ export const RING_HANDED = 2;
  * offset, then `RING_KEPT` (both sides keep the range) or `RING_HANDED` (the copy goes with
  * the address). Only draws that may go as they lie are asked; the play decides by state.
  * @param {import('../internal/guest-span.js').ByteSource} records  whole records
- * @param {number} since
- * @param {import('./kept-ranges.js').Keep | null | undefined} keep
- * @returns {{ draws: number[], written: number }} `written`: draws written since the copy
+ * @param {number} since @param {import('./kept-ranges.js').Keep | null | undefined} keep
+ * @returns {{ draws: number[], count: number, written: number }} the first `count` of
+ *     `draws`; `written`: draws written since the copy; filled again by the next call
  */
 export function markRing(records, since, keep){
-    /** @type {number[]} */
-    const draws = [];
-    let written = 0;
+    const draws = MARKED.draws;
+    MARKED.count = 0;
+    MARKED.written = 0;
     if (!keep)
     {
-        return { draws, written };
+        return MARKED;
     }
-    const all = commandWords(records);
+    const all = recordWords(records);
+    const base = wordBase(records);
     const words = records.length >>> 2;
     for (let at = 0; at < words;)
     {
-        const length = commandWord(all, at + 1) >>> 2;
+        const length = commandWord(all, base + at + 1) >>> 2;
         if (length === 0 || at + length > words)
         {
             break;
         }
-        const entry = ELEMENTS[commandWord(all, at)];
+        const entry = ELEMENTS[commandWord(all, base + at)];
         const elements = entry?.elements;
         if (entry && elements)
         {
-            const args = at + HEADER;
+            const args = base + at + HEADER;
             const count = commandWord(all, args + elements.count) | 0;
             const type = commandWord(all, args + elements.type) >>> 0;
             const address = commandWord(all, args + elements.indices) >>> 0;
@@ -639,20 +652,62 @@ export function markRing(records, since, keep){
                 ? keep.stillAt(indexKind(type), address, bytes, since) : null;
             if (how === 'written')
             {
-                written++;
+                MARKED.written++;
             }
             else if (how)
             {
-                draws.push(at, how === 'kept' ? RING_KEPT : RING_HANDED);
+                // Written over rather than emptied: an emptied list gives back its room.
+                draws[MARKED.count++] = at;
+                draws[MARKED.count++] = how === 'kept' ? RING_KEPT : RING_HANDED;
             }
         }
         at += length;
     }
-    return { draws, written };
+    return MARKED;
 }
+
+/** `markRing`'s answer, its own. */
+const MARKED = { draws: /** @type {number[]} */ ([]), count: 0, written: 0 };
 
 /** A run with no draw by address: one piece, unmarked. */
 const ONE_PLAIN = new Uint8Array(1);
+/** What `RUN.pieces` holds between runs. */
+const NO_PIECE = new Uint8Array(0);
+
+/**
+ * `playRing`'s own lists, filled again by each run: its pieces, each kept draw's whole
+ * record by its piece (offset, end, in words), and the spans its pieces are where the
+ * ring lies in guest memory. The run's call takes the pieces' bytes as it is made - the
+ * wire copies them, a context here reads them - and keeps none of them.
+ */
+const RUN = {
+    /** @type {import('../internal/guest-span.js').ByteSource[]} */
+    pieces: [],
+    /** @type {number[]} */
+    whole: [],
+    /** @type {GuestSpan[]} */
+    spans: [],
+    playing: 0,
+};
+
+/**
+ * A run's `k`th piece of its records, in bytes: one of `RUN.spans` aimed at it where the
+ * records are guest memory and no other run is being made.
+ *
+ * @param {import('../internal/guest-span.js').ByteSource} records
+ * @param {number} from @param {number} to @param {number} k
+ */
+function pieceOf(records, from, to, k){
+    if (!(records instanceof GuestSpan) || RUN.playing > 1)
+    {
+        return records.subarray(from, to);
+    }
+    const span = RUN.spans[k] ??= new GuestSpan(records.guest, 0, 0);
+    span.guest = records.guest;
+    span.address = records.address + from;
+    span.length = to - from;
+    return span;
+}
 
 /**
  * Plays a run of a context's ring as one `commands` call, which a remote context sends whole.
@@ -665,54 +720,90 @@ const ONE_PLAIN = new Uint8Array(1);
  * @returns {number} how many calls were made
  */
 export function playRing(context, records, since, named){
-    const { draws, written } = context.ringMarks(records, since);
-    named.written += written;
-    if (draws.length === 0)
+    RUN.playing++;
+    try
     {
-        return context.commands([records], ONE_PLAIN, null);
+        return ringRun(context, records, since, named);
     }
-    const all = commandWords(records);
-    const words = records.length >>> 2;
+    finally
+    {
+        RUN.playing--;
+        // Nothing of the run is held past it; the list keeps its room.
+        for (let k = 0; RUN.playing === 0 && k < RUN.pieces.length; k++)
+        {
+            RUN.pieces[k] = NO_PIECE;
+        }
+    }
+}
+
+/**
+ * `playRing`'s run.
+ *
+ * @param {any} context @param {import('../internal/guest-span.js').ByteSource} records
+ * @param {number} since @param {{ kept: number, handed: number, written: number }} named
+ */
+function ringRun(context, records, since, named){
+    const marked = context.ringMarks(records, since);
+    named.written += marked.written;
+    const draws = marked.draws;
+    const marks = marked.count;
+    // Its own while it is the only run: a run made inside another (a call that drains a ring)
+    // has lists of its own.
+    const nested = RUN.playing > 1;
     /** @type {import('../internal/guest-span.js').ByteSource[]} */
-    const pieces = [];
-    /** Each kept draw's whole record by its piece: offset, end, in words. @type {number[]} */
-    const whole = [];
+    const pieces = nested ? [] : RUN.pieces;
+    if (marks === 0)
+    {
+        pieces[0] = records;
+        pieces.length = 1;
+        return context.commands(pieces, ONE_PLAIN, null);
+    }
+    const all = recordWords(records);
+    const base = wordBase(records);
+    const words = records.length >>> 2;
+    /** @type {number[]} */
+    const whole = nested ? [] : RUN.whole;
     // At most a piece before each draw, the draw's, and one after the last.
-    const marks = new Uint8Array(draws.length + 1);
+    const kinds = new Uint8Array(marks + 1);
+    let count = 0;
     let from = 0;
-    for (let i = 0; i < draws.length; i += 2)
+    for (let i = 0; i < marks; i += 2)
     {
         const at = draws[i];
         const how = draws[i + 1];
-        const end = at + (commandWord(all, at + 1) >>> 2);
+        const end = at + (commandWord(all, base + at + 1) >>> 2);
         if (at > from)
         {
-            marks[pieces.length] = 0;
-            pieces.push(records.subarray(from * 4, at * 4));
+            kinds[count] = 0;
+            pieces[count] = pieceOf(records, from * 4, at * 4, count);
+            count++;
         }
-        marks[pieces.length] = how;
+        kinds[count] = how;
         if (how === RING_KEPT)
         {
             named.kept++;
             const entry = /** @type {import('../d3d8/commands.js').CommandEntry} */ (
-                ELEMENTS[commandWord(all, at)]);
-            whole[pieces.length * 2] = at;
-            whole[pieces.length * 2 + 1] = end;
-            pieces.push(records.subarray(at * 4, (at + HEADER + entry.args) * 4));
+                ELEMENTS[commandWord(all, base + at)]);
+            whole[count * 2] = at;
+            whole[count * 2 + 1] = end;
+            pieces[count] = pieceOf(records, at * 4, (at + HEADER + entry.args) * 4, count);
         }
         else
         {
             named.handed++;
-            pieces.push(records.subarray(at * 4, end * 4));
+            pieces[count] = pieceOf(records, at * 4, end * 4, count);
         }
+        count++;
         from = end;
     }
     if (from < words)
     {
-        marks[pieces.length] = 0;
-        pieces.push(records.subarray(from * 4));
+        kinds[count] = 0;
+        pieces[count] = pieceOf(records, from * 4, records.length, count);
+        count++;
     }
-    return context.commands(pieces, marks.subarray(0, pieces.length), {
+    pieces.length = count;
+    return context.commands(pieces, kinds.subarray(0, count), {
         /** A kept draw's whole record, for a play that makes it from its copy. @param {number} piece */
         record: piece=>records.subarray(whole[piece * 2] * 4, whole[piece * 2 + 1] * 4),
     });
@@ -739,17 +830,18 @@ export function playPieces(context, pieces, marked, copies, refused){
             made += GL_COMMANDS.runCommands(context, records, NO_OBJECTS, refused);
             continue;
         }
-        const all = commandWords(records);
-        const entry = ELEMENTS[commandWord(all, 0)];
+        const all = recordWords(records);
+        const at = wordBase(records);
+        const entry = ELEMENTS[commandWord(all, at)];
         const elements = entry?.elements;
         if (!entry || !elements || (records.length >>> 2) < HEADER + entry.args)
         {
             refused('commands', 0);
             break;
         }
-        if (!context.ringByAddress(commandWord(all, HEADER) >>> 0,
-            commandWord(all, HEADER + elements.type) >>> 0,
-            commandWord(all, HEADER + elements.indices) >>> 0))
+        if (!context.ringByAddress(commandWord(all, at + HEADER) >>> 0,
+            commandWord(all, at + HEADER + elements.type) >>> 0,
+            commandWord(all, at + HEADER + elements.indices) >>> 0))
         {
             made += GL_COMMANDS.runCommands(context, how === RING_HANDED ? records
                 : /** @type {NonNullable<typeof copies>} */ (copies).record(piece), NO_OBJECTS,
@@ -758,13 +850,14 @@ export function playPieces(context, pieces, marked, copies, refused){
         }
         AT_ADDRESS.records = records;
         AT_ADDRESS.all = all;
-        AT_ADDRESS.at = 0;
+        AT_ADDRESS.at = at;
         AT_ADDRESS.bytes = how === RING_HANDED ? records.length - (HEADER + entry.args) * 4 : 0;
         AT_ADDRESS.arguments = entry.args;
         AT_ADDRESS.handed = how === RING_HANDED;
         entry.make(context, /** @type {any} */ (AT_ADDRESS));
         AT_ADDRESS.records = NO_RECORDS;
         AT_ADDRESS.all = NO_WORDS;
+        AT_INDICES.copy = undefined;
         made++;
     }
     return made;

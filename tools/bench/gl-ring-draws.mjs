@@ -13,8 +13,11 @@
  * glActiveStencilFaceEXT, a shadow vertex program) and twelve interactions (an ARB program
  * pair, fifteen program parameters, a cube map and up to six 2D textures on seven units,
  * arrays out of a buffer object), then two GUI draws a light out of client arrays (blend,
- * texture environment, coordinate generation). Each draw's indices are copied by the
- * routine, unwritten since, so the draw names them by address. The played side runs in the
+ * texture environment, coordinate generation); draws move among entity matrices and the
+ * interactions among six blend stages, alpha test on or off, as a scene's shaders do. Each
+ * draw's indices are copied by the routine, unwritten since, so the draw names them by
+ * address, and the ring is read where the game's is, in guest memory (a GuestSpan, no shared
+ * view at hand). The played side runs in the
  * same thread, on a fake GPU, when the wire to it is full and at each frame's end; its time
  * is left out of the engine's figure and given apart as the worker's.
  * Each frame also redefines two dynamic vertex stores as Doom 3's vertex cache does
@@ -56,6 +59,7 @@ const { playedOpengl, recordedOpengl } = await import(inGraphics('remote/opengl.
 const { sharedGuest } = await import(inGraphics('remote/lending.fixture.js'));
 const { roomy, testScratch } = await import(inGraphics('../cache/testing.fixture.js'));
 const { glRun } = await import(inGraphics('opengl/run.fixture.js'));
+const { GuestSpan } = await import(inGraphics('internal/guest-span.js'));
 
 const args = process.argv.slice(2);
 /** @param {string} name @param {string} fallback */
@@ -341,6 +345,16 @@ async function run(profiler = null){
         write += 8 + words.length * 4;
     };
     const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1].map(floatBits);
+    /** An entity's modelview: each surface of another entity loads its own. @param {number} d */
+    const entity = d=>[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, d % 13, d % 7, -(d % 5), 1]
+        .map(floatBits);
+    /**
+     * The blends of a material's stages: a shader pass's draws change it from stage to stage,
+     * as Doom 3's materials do, an alpha-tested one among them.
+     */
+    const STAGES = [[GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA], [GL.ONE, GL.ONE],
+        [GL.DST_COLOR, GL.ZERO], [GL.ZERO, GL.ONE_MINUS_SRC_COLOR], [GL.ONE, GL.ZERO],
+        [GL.SRC_ALPHA, GL.ONE]];
     /** @param {number} p @param {number} v */
     const envParameter = (p, v)=>record('glProgramEnvParameter4fvARB',
         p < 13 ? GL.VERTEX_PROGRAM_ARB : GL.FRAGMENT_PROGRAM_ARB, p < 13 ? 4 + p : p - 13,
@@ -379,6 +393,7 @@ async function run(profiler = null){
                 record('glDepthMask', 1);
                 record('glDisable', GL.BLEND);
                 record('glDisable', GL.STENCIL_TEST);
+                record('glDisable', GL.ALPHA_TEST);
                 unitCap(0, GL.TEXTURE_2D, true);
                 record('glEnableClientState', GL.TEXTURE_COORD_ARRAY);
             },
@@ -386,7 +401,7 @@ async function run(profiler = null){
             draw: d=>{
                 if (d % 2 === 0)
                 {
-                    record('glLoadMatrixf', 0x3400, ...IDENTITY);
+                    record('glLoadMatrixf', 0x3400, ...(d % 4 === 0 ? IDENTITY : entity(d)));
                 }
                 fixedArrays((d % 1024) * STRIDE, false);
                 record('glColor4f', 0, 0, 0, floatBits(1));
@@ -502,6 +517,14 @@ async function run(profiler = null){
                 record('glColorPointer', 4, GL.UNSIGNED_BYTE, STRIDE, at + 56);
                 record('glBindTexture', GL.TEXTURE_2D, textures[d % TEXTURES_2D]);
                 record('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.MODULATE);
+                const [src, dst] = STAGES[d % STAGES.length];
+                record('glBlendFunc', src, dst);
+                record(src === GL.ONE && dst === GL.ZERO ? 'glEnable' : 'glDisable',
+                    GL.ALPHA_TEST);
+                if (d % 3 === 0)
+                {
+                    record('glLoadMatrixf', 0x3400, ...entity(d));
+                }
             },
         },
         fog: {
@@ -553,7 +576,8 @@ async function run(profiler = null){
             view.setUint32(write - 20, 24 + indexCount * 4, true);
             write += indexCount * 4;
         }
-        const records = bytes.subarray(ringAt, write);
+        // In guest memory, as a game's ring is read where a shared view of it is not at hand.
+        const records = new GuestSpan(shared.guest, ringAt, write - ringAt);
         const now = keptLooks();
         const t0 = performance.now() - workerMs;
         engineSide(()=>opengl.withContext((/** @type {any} */ context)=>playRing(context,

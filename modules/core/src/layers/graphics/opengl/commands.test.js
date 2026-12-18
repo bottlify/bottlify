@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createOpengl } from './exports.js';
-import { GL_COMMANDS } from './commands.js';
+import { GL_COMMANDS, RING_HANDED, playRing } from './commands.js';
 import { GL } from './constants.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -178,4 +178,58 @@ test('a parameter vector reaches the context as the record\'s floats; a list kee
         assert.deepEqual(made.glGetLightfv(GL.LIGHT0, GL.DIFFUSE), [0, 0, 0, 0]);
         made.glCallList(1);
         assert.deepEqual(made.glGetLightfv(GL.LIGHT0, GL.DIFFUSE), [0.25, 0.5, 0.75, 1]);
+    });
+
+test('a ring run\'s pieces are its records while the run is played, a run inside it included',
+    ()=>{
+        const bytes = new Uint8Array(0x1000);
+        const guest = portOver(bytes);
+        /**
+     * Three records at `at`, the middle one a draw: three pieces.
+     *
+     * @param {number} at @param {number} value
+     */
+        const ring = (at, value)=>{
+            const words = new Uint32Array(bytes.buffer, at, 24);
+            for (let k = 0; k < 3; k++)
+            {
+                words.set([GL_COMMANDS.commandSlot('glColor4f'), 24, value, value + 1, value + 2,
+                    value + 3], k * 6);
+            }
+            return new GuestSpan(guest, at, 72);
+        };
+        /** @param {readonly import('../internal/guest-span.js').ByteSource[]} pieces */
+        const read = pieces=>pieces.map(piece=>[...guest.snapshot(
+        /** @type {GuestSpan} */ (piece).address, piece.length)]);
+        /** @type {number[][][]} */
+        const played = [];
+        let inner = /** @type {GuestSpan | null} */ (null);
+        const context = {
+            ringMarks: ()=>({ draws: [6, RING_HANDED], count: 2, written: 0 }),
+            /** @param {readonly import('../internal/guest-span.js').ByteSource[]} pieces */
+            commands(pieces){
+                const before = read(pieces);
+                if (inner)
+                {
+                    const records = inner;
+                    inner = null;
+                    playRing(context, records, 0, { kept: 0, handed: 0, written: 0 });
+                }
+                assert.deepEqual(read(pieces), before,
+                    'a run inside it leaves its pieces as they were');
+                played.push(before);
+                return pieces.length;
+            },
+        };
+        const first = ring(0x100, 1);
+        const second = ring(0x200, 9);
+        const third = ring(0x300, 20);
+        /** The pieces a run would be cut into, read off its bytes. @param {GuestSpan} records */
+        const cut = records=>[[0, 24], [24, 48], [48, 72]].map(([from, to])=>
+            [...guest.snapshot(records.address + from, to - from)]);
+        inner = second;
+        playRing(context, first, 0, { kept: 0, handed: 0, written: 0 });
+        playRing(context, third, 0, { kept: 0, handed: 0, written: 0 });
+        assert.deepEqual(played, [cut(second), cut(first), cut(third)],
+            'each run played its own records, in the order they ran');
     });

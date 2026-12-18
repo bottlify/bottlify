@@ -132,8 +132,33 @@ const BOUND_TARGETS = Object.freeze({
  *     UniformBlockBinding
  */
 
-/** How many recent draws keep their state and key to be named again (`keyOf`). */
-const RECENT_DRAWS = 4;
+/** How many states `keyOf` keeps with their keys before it lets them all go. */
+const KEYED_STATES = 1024;
+/** A hash no state was keyed under has these. @type {readonly any[]} */
+const NO_KEYED = Object.freeze([]);
+
+/**
+ * A hash of the fields of a draw state that differ most between states, a small integer:
+ * states `sameKeyInputs` finds the same give the same one.
+ *
+ * @param {import('./wgsl.js').DrawState} state
+ */
+function keyHash(state){
+    let hash = state.topology.length;
+    hash = Math.imul(hash, 31) + state.colourMask | 0;
+    hash = Math.imul(hash, 31) + (state.alphaFunc ?? 1) | 0;
+    hash = Math.imul(hash, 31) + state.depth.func | 0;
+    hash = Math.imul(hash, 31) + (state.blend ? state.blend.src * 7 + state.blend.dst : 0) | 0;
+    hash = Math.imul(hash, 31) + (state.stencil ? state.stencil.func : 0) | 0;
+    hash = Math.imul(hash, 31) + (state.vertexProgram?.name ?? -1) | 0;
+    hash = Math.imul(hash, 31) + (state.fragmentProgram?.name ?? -1) | 0;
+    hash = Math.imul(hash, 31) + state.attributes.length * 8 + state.units.length | 0;
+    for (let k = 0; k < state.units.length; k++)
+    {
+        hash = Math.imul(hash, 31) + state.units[k].mode | 0;
+    }
+    return hash & 0x3fffffff;
+}
 
 /** @type {readonly UniformBlockBinding[]} */
 const NO_BLOCKS = Object.freeze([]);
@@ -3445,11 +3470,11 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * @typedef {Object} RecordedBinding
-     * @property {number} binding   the texture's binding; the sampler is the next
-     * @property {any} view
-     * @property {any} sampler
-     * @property {import('./objects.js').TextureObject} texture
+     * A draw's textures, four entries each: the texture's binding (the sampler's is the
+     * next), its view, its sampler and the texture. One list a draw, never written once
+     * recorded: a draw that binds what the one before bound names that one's.
+     *
+     * @typedef {readonly any[]} RecordedBindings
      */
 
     /** @param {string} format */
@@ -3474,19 +3499,19 @@ export function createGpuRenderer(services){
         return true;
     };
 
-    /**
-     * @param {readonly RecordedBinding[]} a
-     * @param {readonly RecordedBinding[]} b
-     */
+    /** @param {RecordedBindings} a @param {RecordedBindings} b */
     const sameBindings = (a, b)=>{
+        if (a === b)
+        {
+            return true;
+        }
         if (a.length !== b.length)
         {
             return false;
         }
-        for (let i = 0; i < a.length; i++)
+        for (let i = 0; i < a.length; i += 4)
         {
-            if (a[i].binding !== b[i].binding || a[i].view !== b[i].view
-                || a[i].sampler !== b[i].sampler)
+            if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2])
             {
                 return false;
             }
@@ -3601,43 +3626,62 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * The states and keys of the last few draws: most draws keep the state of
-     * one just before -- a frame alternates a few, an immediate-mode quad and
-     * an array draw, a lit and an unlit -- and the key is a long string to
-     * build. Slots written over in turn, so naming one makes no object.
+     * Every state keyed, by a hash of its plainest fields, with its key: a state a frame
+     * draws again, however many others come between, finds its key without building it.
+     * Let go whole past `KEYED_STATES`, as a program that changes programs without end
+     * would grow it.
      *
-     * @type {{ state: import('./wgsl.js').DrawState | null, key: string }[]}
+     * @type {Map<number, { state: import('./wgsl.js').DrawState, key: string }[]>}
      */
-    const recentDraws = Array.from({ length: RECENT_DRAWS }, ()=>({ state: null, key: '' }));
-    let recentNext = 0;
+    const keyedStates = new Map();
+    let keyedCount = 0;
 
     /**
-     * The key of a draw's state: a recent draw's when the state is the same
-     * (`sameKeyInputs`), otherwise built and remembered.
+     * The key of a draw's state: a state's keyed before when the state is the same
+     * (`sameKeyInputs`), otherwise built and kept.
      *
      * @param {import('./wgsl.js').DrawState} state
      * @returns {string}
      */
     const keyOf = state=>{
-        for (let back = 1; back <= RECENT_DRAWS; back++)
+        const hash = keyHash(state);
+        const known = keyedStates.get(hash) ?? NO_KEYED;
+        for (let k = 0; k < known.length; k++)
         {
-            const recent = recentDraws[(recentNext - back + RECENT_DRAWS) % RECENT_DRAWS];
-            if (recent.state !== null && sameKeyInputs(state, recent.state))
+            if (sameKeyInputs(state, known[k].state))
             {
                 stats.keysReused++;
-                return recent.key;
+                return known[k].key;
             }
         }
         stats.keysBuilt++;
-        const slot = recentDraws[recentNext];
+        const key = drawKey(state);
+        // A combiner is compared with nothing (`sameKeyInputs`): its state is never found.
+        if (state.units.some(unit=>unit.mode === GL.COMBINE))
+        {
+            return key;
+        }
+        if (keyedCount >= KEYED_STATES)
+        {
+            keyedStates.clear();
+            keyedCount = 0;
+        }
         // A copy: the state and its units are the draw's own, filled again by the next.
-        slot.state = { ...state,
+        const entry = { key, state: { ...state,
             units: state.units.map(unit=>({ ...unit, generation: unit.generation.slice() })),
             vertexProgram: state.vertexProgram && { ...state.vertexProgram },
-            fragmentProgram: state.fragmentProgram && { ...state.fragmentProgram } };
-        slot.key = drawKey(state);
-        recentNext = (recentNext + 1) % RECENT_DRAWS;
-        return slot.key;
+            fragmentProgram: state.fragmentProgram && { ...state.fragmentProgram } } };
+        const list = keyedStates.get(hash);
+        if (list)
+        {
+            list.push(entry);
+        }
+        else
+        {
+            keyedStates.set(hash, [entry]);
+        }
+        keyedCount++;
+        return key;
     };
 
     /**
@@ -3879,6 +3923,11 @@ export function createGpuRenderer(services){
     const sampledNow = [];
     /** Each of those bindings' kind of sample (`'f'`, `'u'`), the same way. @type {string[]} */
     const kindsNow = [];
+    /** The draw's bindings as they are made, and the last draw's list (`RecordedBindings`). */
+    /** @type {any[]} */
+    const bindingsNow = [];
+    /** @type {RecordedBindings | null} */
+    let lastBindings = null;
     /**
      * The texture one binding of a draw's plan samples, or the incomplete one where the draw
      * cannot sample it.
@@ -4075,8 +4124,8 @@ export function createGpuRenderer(services){
             return;
         }
         let unfiltered = false;
-        /** @type {RecordedBinding[]} */
-        const bindings = new Array(sampled.length);
+        const now = bindingsNow;
+        now.length = sampled.length * 4;
         for (let k = 0; k < sampled.length; k++)
         {
             const entry = plan.textures[k];
@@ -4093,14 +4142,21 @@ export function createGpuRenderer(services){
             // A unit's sampler object samples in place of the texture's own state.
             const unit = scene.samplers ? unitOf(scene, executable, entry,
                 plan.fragmentBlock) : -1;
-            bindings[k] = {
-                binding: entry.binding,
-                view: sampledView(texture, copy),
-                // A comparison filters a depth texture as any other is.
-                sampler: samplerFor(scene.samplers?.[unit] ?? texture,
-                    kind === 'f' || compared || loaded, compared),
-                texture,
-            };
+            now[k * 4] = entry.binding;
+            now[k * 4 + 1] = sampledView(texture, copy);
+            // A comparison filters a depth texture as any other is.
+            now[k * 4 + 2] = samplerFor(scene.samplers?.[unit] ?? texture,
+                kind === 'f' || compared || loaded, compared);
+            now[k * 4 + 3] = texture;
+        }
+        let bindings = lastBindings;
+        for (let k = 0; k < now.length && bindings !== null; k++)
+        {
+            bindings = bindings[k] === now[k] ? bindings : null;
+        }
+        if (bindings === null || bindings.length !== now.length)
+        {
+            bindings = lastBindings = now.slice();
         }
         // A texture no sampler filters makes the draw a pipeline of its own.
         const kinds = unfiltered ? kindsNow.slice(0, sampled.length).join('') : '';
@@ -5137,14 +5193,15 @@ export function createGpuRenderer(services){
      */
     const keptIndices = request=>{
         const indices = /** @type {NonNullable<DrawRequest['indices']>} */ (request.indices);
-        const { bytes, entry } = /** @type {NonNullable<DrawRequest['keep']>} */ (request.keep)(
+        const entry = /** @type {NonNullable<DrawRequest['keep']>} */ (request.keep)(
             indexKind(indices.type), indices.offset, indices.length ?? 0, indices.ring);
+        const bytes = entry.bytes;
         if (bytes)
         {
             entry.scanned = indexBounds(bytes, indices.type, request.count);
         }
-        const bound = keptCopy(entry, bytes);
-        return bound ? { scanned: entry.scanned, bound } : null;
+        // The range's own record answers: its `scanned` and its `bound` copy.
+        return keptCopy(entry, bytes) ? /** @type {any} */ (entry) : null;
     };
 
     /** The vertices the draw being laid out reaches, and what of client memory it reads. */
@@ -5200,7 +5257,8 @@ export function createGpuRenderer(services){
         }
         if (read && request.keep)
         {
-            const { bytes, entry } = request.keep('v', read.at, read.length);
+            const entry = request.keep('v', read.at, read.length);
+            const bytes = entry.bytes;
             const bound = keptCopy(entry, bytes);
             if (bound)
             {
@@ -6302,10 +6360,10 @@ export function createGpuRenderer(services){
                 let used = 0;
                 used = bindEntry(used, 0, pass.uniforms(command.uniforms, uniformsInto[0]));
                 const bindings = command.bindings;
-                for (let k = 0; k < bindings.length; k++)
+                for (let k = 0; k < bindings.length; k += 4)
                 {
-                    used = bindEntry(used, bindings[k].binding, bindings[k].view);
-                    used = bindEntry(used, bindings[k].binding + 1, bindings[k].sampler);
+                    used = bindEntry(used, bindings[k], bindings[k + 1]);
+                    used = bindEntry(used, bindings[k] + 1, bindings[k + 2]);
                 }
                 if (command.vertexUniforms)
                 {
@@ -6450,8 +6508,8 @@ export function createGpuRenderer(services){
             recording.dump[probe.dump] += ` before=${describeSnapshot(before, probe.rect)}`
                 + (after ? ` after=${describeSnapshot(after, probe.rect)}` : '')
                 + ` census=[${probe.command.bindings
-                    .map((/** @type {RecordedBinding} */ b)=>describeCensus(b.texture))
-                    .join(' ')}]`;
+                    .filter((/** @type {any} */ _, /** @type {number} */ k)=>k % 4 === 3)
+                    .map(describeCensus).join(' ')}]`;
         }
         for (const { command, readBack } of checks)
         {

@@ -208,6 +208,24 @@ function wordsOf(buffer){
     return view;
 }
 
+/**
+ * The words a run's records are read from: their buffer's one view where they lie
+ * aligned in it, from `wordBase`; otherwise their own, from 0. A view made per run was
+ * most of what a played run allocated of its own.
+ *
+ * @param {ByteSource} records @returns {CommandWords}
+ */
+export function recordWords(records){
+    return !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0
+        ? wordsOf(records.buffer) : commandWords(records);
+}
+
+/** Where a run's first word lies in its `recordWords`. @param {ByteSource} records */
+export function wordBase(records){
+    return !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0
+        ? records.byteOffset >>> 2 : 0;
+}
+
 /** What a record that names no objects has of them. @type {readonly any[]} */
 const NO_OBJECTS = Object.freeze([]);
 /** What a run reads between runs: nothing. @type {Uint32Array<ArrayBufferLike>} */
@@ -393,12 +411,8 @@ export function commandSet(slots, table){
      * @param {(name: string, hr: number) => void} refused
      */
     const playRun = (run, device, records, objects, refused)=>{
-        // Bytes are read through their buffer's one view of words, from the
-        // record's word in it: a view made per run was most of what a played
-        // run allocated of its own.
-        const aligned = !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0;
-        const base = aligned ? records.byteOffset >>> 2 : 0;
-        const all = aligned ? wordsOf(records.buffer) : commandWords(records);
+        const base = wordBase(records);
+        const all = recordWords(records);
         run.all = all;
         run.records = records;
         run.objects = objects;

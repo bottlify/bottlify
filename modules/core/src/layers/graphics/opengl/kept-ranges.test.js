@@ -71,7 +71,7 @@ test('past their bytes the least recently drawn ranges go, and only then', ()=>{
     const dropped = [];
     /** @param {number} address */
     const draw = address=>{
-        const { entry } = keep('indices', address, quarter);
+        const entry = keep('indices', address, quarter);
         entry.drop ??= ()=>dropped.push(address);
     };
     for (const address of [0, 1, 2, 3, 0, 1, 2, 3])
@@ -85,4 +85,31 @@ test('past their bytes the least recently drawn ranges go, and only then', ()=>{
     draw(5);
     draw(6);
     assert.deepEqual(dropped, [1, 2, 3]);
+});
+
+test('a range is its kind, address and length: one let go is not found again', ()=>{
+    const keep = createKeptRanges(()=>null);
+    const quarter = KEPT_BYTES / 4;
+    /** @type {string[]} */
+    const dropped = [];
+    /** @param {string} kind @param {number} address @param {number} length */
+    const draw = (kind, address, length)=>{
+        const entry = keep(kind, address, length);
+        entry.drop ??= ()=>dropped.push(`${kind} ${address} ${length}`);
+        return entry;
+    };
+    const indices = draw('indices', 0, quarter);
+    const vertices = draw('v', 0, quarter);
+    assert.notEqual(vertices, indices, 'another kind at the address is its own');
+    assert.equal(draw('indices', 0, quarter), indices);
+    // Two more of a kind at the address, then two elsewhere: the two drawn longest ago go.
+    draw('indices', 0, quarter - 4);
+    draw('indices', 0, quarter - 8);
+    draw('indices', 0x10000, quarter);
+    draw('indices', 0x20000, quarter);
+    assert.deepEqual(dropped, [`v 0 ${quarter}`, `indices 0 ${quarter}`]);
+    assert.notEqual(draw('v', 0, quarter), vertices, 'a range let go is kept anew');
+    assert.notEqual(draw('indices', 0, quarter), indices);
+    assert.deepEqual(dropped.slice(2), [`indices 0 ${quarter - 4}`, `indices 0 ${quarter - 8}`],
+        'each pushing out the next drawn longest ago');
 });

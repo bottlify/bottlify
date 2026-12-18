@@ -43,7 +43,6 @@ export const indexKind = type=>INDEX_KINDS.get(type) ?? `i${type}`;
  * steps over every entry deleted from its front, and each draw deletes and sets its
  * range again, so a walk begun at every draw was most of the draw's cost.
  */
-const NO_RANGES = new Map();
 
 /** The looks at ranges a write watch made, counted: the order `stillAt` compares. */
 let looks = 0;
@@ -59,19 +58,20 @@ export const keptLooks = ()=>looks;
 
 /**
  * @typedef {{ length: number, drop: (() => void) | null, watch?: RangeWatch | null,
- *     from?: number, stale?: boolean, [field: string]: any }} KeptRange
+ *     from?: number, stale?: boolean, bytes: ByteSource | null,
+ *     [field: string]: any }} KeptRange
  *     a kept range: what its side keeps of it, `drop` run when it is let go; `from`,
  *     the look since which its watch has found it unwritten; `stale`, taken again at its
- *     next draw whatever its watch finds
+ *     next draw whatever its watch finds; `bytes`, what the last `keep` of it answered
  */
 
 /**
  * @typedef {{ (kind: string, address: number, length: number, ring?: RingIndices | null):
- *     { bytes: ByteSource | null, entry: KeptRange },
+ *     KeptRange,
  *     stillAt: (kind: string, address: number, length: number, since: number)
  *         => 'kept' | 'handed' | 'written' | null }} Keep
- *     a range a draw reads as `kind`: its bytes where the drawing side is to take them
- *     (always, on the recording), null where it binds its own copy; a ring's draw gives
+ *     a range a draw reads as `kind`, with its `bytes` where the drawing side is to take
+ *     them (always, on the recording), null where it binds its own copy; a ring's draw gives
  *     `ring`, is not looked at, and is answered the copy it hands, if any.
  */
 
@@ -84,35 +84,23 @@ export const keptLooks = ()=>looks;
  * @returns {Keep}
  */
 export function createKeptRanges(take, watchWrites = null){
-    /** Each kind's number in a range's key, by first use. @type {Map<string, number>} */
+    /** Each kind's number, by first use. @type {Map<string, number>} */
     const kinds = new Map();
-    /**
-     * A range's key: a number where its kind's and length's bits fit beside the address,
-     * which makes no string at every draw; a string past them.
-     *
-     * @param {string} kind @param {number} address @param {number} length
-     * @returns {number | string}
-     */
-    const keyOf = (kind, address, length)=>{
+    /** @param {string} kind */
+    const codeOf = kind=>{
         let code = kinds.get(kind);
         if (code === undefined)
         {
             code = kinds.size;
             kinds.set(kind, code);
         }
-        return code < 16 && length >= 0 && length < 1 << 17
-            ? ((code << 17) + length) * 2 ** 32 + (address >>> 0)
-            : `${kind}:${address}:${length}`;
+        return code;
     };
-    /** @type {Map<number | string, KeptRange>} */
-    const kept = new Map();
+    /** The ranges kept, by address, least recently drawn first. */
+    const kept = createRanges();
     let bytes = 0;
-    /**
-     * Ranges `stillAt` watches that no draw keeps yet, least recently asked first.
-     *
-     * @type {Map<number | string, { watch: RangeWatch, from: number, length: number }>}
-     */
-    const watched = new Map();
+    /** Ranges `stillAt` watches that no draw keeps yet, least recently asked first. */
+    const watched = createRanges();
     let watchedBytes = 0;
     /**
      * Whether a copy of the range made after `since` (`keptLooks`) is still its bytes:
@@ -123,9 +111,9 @@ export function createKeptRanges(take, watchWrites = null){
      * @type {Keep['stillAt']}
      */
     const stillAt = (kind, address, length, since)=>{
-        const key = keyOf(kind, address, length);
-        const entry = kept.get(key);
-        const range = entry ?? watched.get(key);
+        const code = codeOf(kind);
+        const entry = kept.find(code, address, length);
+        const range = entry ?? watched.find(code, address, length);
         if (range === undefined)
         {
             const watch = watchWrites?.(address, length) ?? null;
@@ -133,16 +121,12 @@ export function createKeptRanges(take, watchWrites = null){
             {
                 // Looked at from now: what is taken now is what it compares against.
                 watch.take(address, length);
-                watched.set(key, { watch, from: ++looks, length });
+                watched.add(/** @type {any} */ ({ code, address, length, watch, from: ++looks,
+                    drop: null, bytes: null }));
                 watchedBytes += length;
-                for (const [oldest, old] of watchedBytes > KEPT_BYTES ? watched : NO_RANGES)
+                while (watchedBytes > KEPT_BYTES)
                 {
-                    if (watchedBytes <= KEPT_BYTES)
-                    {
-                        break;
-                    }
-                    watched.delete(oldest);
-                    watchedBytes -= old.length;
+                    watchedBytes -= /** @type {KeptRange} */ (watched.dropOldest()).length;
                 }
             }
             return null;
@@ -170,41 +154,39 @@ export function createKeptRanges(take, watchWrites = null){
     /**
      * @param {string} kind @param {number} address @param {number} length
      * @param {RingIndices | null} [ring]
+     * @returns {KeptRange}
      */
     const keep = (kind, address, length, ring)=>{
-        const key = keyOf(kind, address, length);
-        let entry = kept.get(key);
+        const code = codeOf(kind);
+        let entry = kept.find(code, address, length);
         if (entry === undefined)
         {
-            entry = { length, drop: null };
+            entry = /** @type {KeptRange} */ ({ code, address, length, drop: null, bytes: null });
             bytes += length;
+            kept.add(entry);
         }
         else
         {
-            kept.delete(key);
+            kept.touch(entry);
         }
-        kept.set(key, entry);
-        for (const [oldest, old] of bytes > KEPT_BYTES ? kept : NO_RANGES)
+        while (bytes > KEPT_BYTES && kept.oldest() !== entry)
         {
-            if (bytes <= KEPT_BYTES || old === entry)
-            {
-                break;
-            }
-            kept.delete(oldest);
+            const old = /** @type {KeptRange} */ (kept.dropOldest());
             bytes -= old.length;
             old.drop?.();
         }
         if (!ring)
         {
-            return { bytes: take(entry, address, length), entry };
+            entry.bytes = take(entry, address, length);
+            return entry;
         }
         if (ring.copy)
         {
             // The copy is the range's bytes since the watch's `from`: kept from here on.
-            const range = watched.get(key);
+            const range = watched.find(code, address, length);
             if (range)
             {
-                watched.delete(key);
+                watched.remove(range);
                 watchedBytes -= range.length;
                 entry.watch = range.watch;
                 entry.from = range.from;
@@ -212,9 +194,126 @@ export function createKeptRanges(take, watchWrites = null){
             entry.stale = false;
         }
         // A record copies whole dwords: the range is the copy's first `length` bytes.
-        return { bytes: ring.copy?.subarray(0, length) ?? null, entry };
+        entry.bytes = !ring.copy ? null
+            : ring.copy.length === length ? ring.copy : ring.copy.subarray(0, length);
+        return entry;
     };
     return Object.assign(keep, { stillAt });
+}
+
+/**
+ * Ranges found by kind, address and length, in the order they were last drawn: each a
+ * record of its own, chained to the others at its address's dword and to the ones drawn
+ * before and after it, so that finding or moving one makes nothing (a key of all three was
+ * a number past a small integer, made at every look).
+ */
+function createRanges(){
+    /** @type {Map<number, any>} */
+    const byDword = new Map();
+    /** The least recently drawn, and the most. @type {any} */
+    let first = null;
+    /** @type {any} */
+    let last = null;
+    /** @param {any} range */
+    const unlink = range=>{
+        if (range.older)
+        {
+            range.older.newer = range.newer;
+        }
+        else
+        {
+            first = range.newer;
+        }
+        if (range.newer)
+        {
+            range.newer.older = range.older;
+        }
+        else
+        {
+            last = range.older;
+        }
+        range.older = null;
+        range.newer = null;
+    };
+    /** @param {any} range */
+    const append = range=>{
+        range.older = last;
+        range.newer = null;
+        if (last)
+        {
+            last.newer = range;
+        }
+        else
+        {
+            first = range;
+        }
+        last = range;
+    };
+    /** @param {any} range */
+    const remove = range=>{
+        unlink(range);
+        const dword = range.address >>> 2;
+        const head = byDword.get(dword);
+        if (head === range)
+        {
+            if (range.sibling)
+            {
+                byDword.set(dword, range.sibling);
+            }
+            else
+            {
+                byDword.delete(dword);
+            }
+        }
+        else
+        {
+            for (let at = head; at; at = at.sibling)
+            {
+                if (at.sibling === range)
+                {
+                    at.sibling = range.sibling;
+                    break;
+                }
+            }
+        }
+        range.sibling = null;
+    };
+    return {
+        /** @param {number} code @param {number} address @param {number} length */
+        find(code, address, length){
+            for (let at = byDword.get(address >>> 2); at; at = at.sibling)
+            {
+                if (at.code === code && at.address === address && at.length === length)
+                {
+                    return at;
+                }
+            }
+            return undefined;
+        },
+        /** A range new to the list, the most recently drawn. @param {any} range */
+        add(range){
+            const dword = range.address >>> 2;
+            range.sibling = byDword.get(dword) ?? null;
+            byDword.set(dword, range);
+            append(range);
+        },
+        /** @param {any} range */
+        touch(range){
+            if (range !== last)
+            {
+                unlink(range);
+                append(range);
+            }
+        },
+        oldest: ()=>first,
+        remove,
+        /** Lets the least recently drawn go, and answers it. */
+        dropOldest(){
+            const oldest = first;
+            remove(oldest);
+            return oldest;
+        },
+    };
 }
 
 /**
