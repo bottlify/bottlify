@@ -63,6 +63,8 @@ import { describeProfile, profileWorkers, summarise, summariseAllocations } from
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
 import { dumpMemory, memoryLines } from '../lib/memory-dump.mjs';
+import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
+import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBuffers, describeLinks, describeProcesses, describeRunCache }
     from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
@@ -409,6 +411,10 @@ function parse(argv){
         // At SECONDS into the run, what every browser process holds by allocator
         // (`memory-dump.mjs`): the tab's figure in Task Manager, taken apart.
         memoryDump: number('--memory-dump', 0),
+        // At SECONDS into the run, the renderer's live malloc and PartitionAlloc by the
+        // native code that holds it, sampled from the page's load (`native-heap.mjs`); its
+        // frames have names in the Electron build of tools/run/electron-sym.mjs.
+        nativeHeap: number('--native-heap', 0),
         heapProfile: argv.includes('--heap-profile')
             ? argv[argv.indexOf('--heap-profile') + 1] === 'old' ? 'old' : 'all'
             : null,
@@ -2015,6 +2021,17 @@ function describe(result, context, calls, symbols){
         }
     }
 
+    if (result.nativeHeap)
+    {
+        say('');
+        say('native heap of the page\'s renderer, live, by the code that holds it:');
+        for (const line of typeof result.nativeHeap === 'string' ? [result.nativeHeap]
+            : result.nativeHeap)
+        {
+            say(`  ${line}`);
+        }
+    }
+
     for (const one of result.heapWalk ?? [])
     {
         if (one.unavailable)
@@ -2264,6 +2281,11 @@ export async function game(options){
                 reason: `no WebGPU device in this browser: ${gpu.reason}`,
             };
         }
+        // From here, before the engine starts: only what is allocated after it is seen.
+        const nativeHeapStarted = options.nativeHeap > 0
+            ? await startNativeHeap(cdp, sessionId)
+                .then(()=>null, e=>`not measured: ${e?.message ?? e}`)
+            : null;
 
         // Where the bundle is mounted and the program started from: where its
         // installation put it, when the manifest says, as the launcher does.
@@ -2398,6 +2420,15 @@ export async function game(options){
         // Each dump's trace, beside the report, read again by tools/read/memory-dump.mjs.
         const memoryTrace = ()=>join(REPORTS_DIR, `game-${
             new Date().toISOString().replace(/[:.]/g, '-')}-memory.json`);
+        /** @type {Promise<string[] | string> | null} */
+        let nativeHeld = null;
+        const nativeTimer = options.nativeHeap > 0 && nativeHeapStarted === null ? setTimeout(()=>{
+            const raw = join(REPORTS_DIR, `game-${new Date().toISOString().replace(/[:.]/g, '-')}-native-heap.json`);
+            nativeHeld = fetchNativeHeap(/** @type {CdpEndpoint} */ (cdp), sessionId, raw)
+                .then(profile=>nameNativeHeap(profile, SYMBOLS_DIR))
+                .then(named=>[`raw profile: ${raw}`, ...nativeHeapLines(named)])
+                .catch(e=>`not measured: ${e?.message ?? e}`);
+        }, options.nativeHeap * 1000) : null;
         const memoryTimer = options.memoryDump > 0 ? setTimeout(()=>{
             memoryDumped = dumpMemory(cdp, memoryTrace())
                 .catch(e=>`not measured: ${e?.message ?? e}`);
@@ -2757,6 +2788,15 @@ export async function game(options){
                 }
                 result.copies = await copies.collect();
                 result.allocationsCounted = options.allocations;
+            }
+            if (options.nativeHeap > 0)
+            {
+                if (nativeTimer !== null)
+                {
+                    clearTimeout(nativeTimer);
+                }
+                result.nativeHeap = await (nativeHeapStarted ?? nativeHeld
+                    ?? 'not measured: the run ended first');
             }
             if (memoryTimer !== null)
             {

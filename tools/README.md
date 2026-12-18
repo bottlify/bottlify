@@ -44,6 +44,19 @@ errors -- what the engine did not do:
 
 From `tools/cdp_test/reports/game-2026-11-14T03-28-29-645Z.txt (a run of steam-231160 without its .NET runtime; it printed "undefined" for the missing version, which the title line now leaves out)`. The first lines are how the run ended (exit 0xC0000005 here); "errors" and "imports nothing claimed" are what the engine lacked, the first thing to implement. The rest of a report is the address space, the last host calls and, with flags, profiles and frames.
 
+### Where is a Chromium whose native frames have names - the Electron release with public breakpad symbols - and is it fetched?
+
+[`run/electron-sym.mjs`](run/electron-sym.mjs): `node tools/run/electron-sym.mjs [fetch]  (then CDP_TEST_CHROME=tools/lib/electron-sym/chromium-sym.mjs node tools/run/game.mjs <id> --native-heap S ...)`
+
+```
+fetching https://github.com/electron/electron/releases/download/v45.8.1/electron-v45.8.1-darwin-arm64.zip
+fetching https://github.com/electron/electron/releases/download/v45.8.1/electron-v45.8.1-darwin-arm64-symbols.zip
+Electron 45.8.1 (darwin-arm64) in <cache>: ready
+run a game in it:  CDP_TEST_CHROME=<repo>/tools/lib/electron-sym/chromium-sym.mjs node tools/run/game.mjs <id> --native-heap S ...
+```
+
+From `ELECTRON_SYM_DIR=<scratch dir> node tools/run/electron-sym.mjs fetch on an 8 GB Mac (curl's progress lines left out; 995 MB unpacked)`. "ready" is both the binary and its symbols in the cache (ELECTRON_SYM_DIR, or ~/.cache/bottlify/electron-sym-<version>); the last line is the launcher to hand game.mjs. Electron 45.8.1 is Chrome 156: a native heap read there names Chrome's code, not Chrome 159's exact sizes.
+
 ### What does a frame cost once a title is up, and where does the time go?
 
 [`run/frames.mjs`](run/frames.mjs): `npm run cdp:frames -- <bundle-id> [--seconds 60] [--settle 20]`
@@ -261,6 +274,26 @@ Renderer (pid 34981): private footprint 955 MB, allocators 443 MB effective, out
 ```
 
 From `game.mjs 3f84befac918afe335547b36 --route --worker --graphics-worker --coi --memory 512 --graphics-config '{"compressedTextures":true}' --run-seconds 330 --memory-dump 250 (Doom 3 demo in its map, Chrome 159 on an 8 GB Mac); the renderer's block of the report; the span lines that followed were taken before a region counted its compressed pages and are left out`. "effective" is Chrome's effective size (a byte two dumps hold is counted once); "outside every allocator" is the footprint less the top-level effective sizes: memory no dump provider reports - wasm memories (the run's shared memory, each cork machine's) and wasm code. "by tag" is macOS's footprint by the tag Chromium's page allocators give their pages: V8 (heaps, wasm memories, wasm code), PartitionAlloc (malloc, Blink's partitions, array buffers). Here V8's tag holds 642 MB, its heaps 111 MB: some 530 MB of wasm memory and code. "largest spans" groups adjacent regions of one tag: a reservation (V8's 4 GB pointer cage, a wasm memory's 8 GB) with what is held in it, compressed pages included.
+
+### Which native code - Blink, V8, Dawn's wire client, Skia - holds a renderer's live malloc and PartitionAlloc, by function and by whole stack?
+
+[`read/native-heap.mjs`](read/native-heap.mjs): `node tools/read/native-heap.mjs <game-*-native-heap.json> [--syms DIR] [--frames N] [--stacks N]  (game.mjs --native-heap S in the Electron of tools/run/electron-sym.mjs writes it)`
+
+```
+287.4 MB live (sampled estimate) in 2481 samples
+by first frame that is not an allocator (MB, samples):
+  124.1 MB    288  v8::(anonymous namespace)::GetAndCopyFirstArgumentAsBytes(...) (Electron Framework)
+   45.6 MB    712  v8::internal::wasm::ModuleDecoderImpl::DecodeBranchHintsSection() (Electron Framework)
+   18.4 MB    153  blink::StringImpl::Substring(unsigned int, unsigned int) const (Electron Framework)
+   17.6 MB    267  v8::internal::wasm::NativeModule::AddCompiledCode(...) (Electron Framework)
+   15.5 MB    227  v8::internal::MemoryAllocator::AllocatePage(...) (Electron Framework)
+   10.8 MB    100  blink::(anonymous namespace)::ArrayBufferAllocator::Allocate(unsigned long) (Electron Framework)
+by module of that frame:
+  286.9 MB   2476  Electron Framework
+    0.3 MB      1  libsystem_malloc.dylib
+```
+
+From `node tools/read/native-heap.mjs <game-*-native-heap.json> --frames 6 --stacks 0 on the profile of game.mjs 3f84befac918afe335547b36 --route --worker --graphics-worker --coi --memory 512 --graphics-config '{"compressedTextures":true}' --run-seconds 330 --steady-frames 600 --memory-dump 320 --native-heap 310 in Electron 45.8.1 (Chrome 156) on an 8 GB Mac: Doom 3 demo in its map, steady frame 40.8 ms; argument lists shortened to (...)`. Live bytes the sampler estimates (a sample stands for about 64 KiB of allocation) by the first frame below the allocator: GetAndCopyFirstArgumentAsBytes is `new WebAssembly.Module(bytes)` keeping its own copy of the wire bytes for the module's life, DecodeBranchHintsSection the per-function maps V8 builds from a module's branch-hint section, AddCompiledCode and RegisterHandlerData compiled wasm's metadata, ArrayBufferAllocator::Allocate a `new ArrayBuffer` or typed array in JS, dawn::wire::client WebGPU objects. `[jit or unmapped]` frames in a stack are JS or wasm; whole stacks (--stacks) say which thread and event made it. Only what was allocated after sampling started is seen.
 
 ### Where did a person's DevTools trace go, by thread and function?
 
@@ -765,6 +798,8 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 - [`lib/profile.mjs`](lib/profile.mjs) - Sample the engine's workers and fold a CPU profile, for game.mjs and frames.mjs
 - [`lib/copy-probe.mjs`](lib/copy-probe.mjs) - Which lines copy the guest's memory into buffers of their own, and which make buffers at all, by bytes and count, for game.mjs --copies and --allocations
 - [`lib/memory-dump.mjs`](lib/memory-dump.mjs) - What each browser process holds by allocator (malloc, PartitionAlloc, V8 by isolate, Blink GC, the GPU's) and, on macOS, by page tag and span, for game.mjs --memory-dump and its /memory order
+- [`lib/native-heap.mjs`](lib/native-heap.mjs) - A renderer's native heap sampled over CDP (Memory.startSampling), its frames named from breakpad .sym files and atos, and the live bytes by the first frame that is not an allocator, for game.mjs --native-heap and tools/read/native-heap.mjs
+- [`lib/electron-sym/chromium-sym.mjs`](lib/electron-sym/chromium-sym.mjs) - A Chrome-compatible launcher (CDP_TEST_CHROME) for the Electron build whose symbols are public: an Electron app that opens pages in windows (hidden under --headless) and a CDP proxy that adds Target.createTarget; where.mjs says where tools/run/electron-sym.mjs put it
 - [`lib/device-lag.mjs`](lib/device-lag.mjs) - How far the device is behind the engine, for game.mjs
 - [`lib/run-report.mjs`](lib/run-report.mjs) - Which process a game report is of and the run's cache as its keeper stood, for game.mjs
 - [`lib/frame-window.mjs`](lib/frame-window.mjs) - The frames a watched window holds, for frames.mjs
