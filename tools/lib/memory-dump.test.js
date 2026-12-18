@@ -6,8 +6,8 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { account, accountedLines, memoryLines, protections, summariseMemory, systemOf }
-    from './memory-dump.mjs';
+import { account, accountedLines, compact, memoryLines, protections, summariseMemory,
+    systemOf } from './memory-dump.mjs';
 
 const MB = 1 << 20;
 const hex = (/** @type {number} */ n)=>({ units: 'bytes', value: n.toString(16) });
@@ -127,6 +127,15 @@ test('the footprint is split by owner: code by protection, a wasm memory by its 
     });
     // Every region's bytes go to one row.
     assert.equal(accounted.owners.reduce((s, o)=>s + o.bytes, 0), 241 * MB);
+    // A trace that kept what was compressed splits the inaccessible pages by it.
+    const split = account({ footprint: 241 * MB, names, rows: rows.map(r=>[...r,
+        r[4] === '---' && r[2] > 0 ? 3 * MB : 0]) }, allocators, [], null,
+    [{ name: 'the guest\'s', bytes: 64 * MB }]);
+    const parts = Object.fromEntries(split.owners.map(o=>[o.owner, o.bytes / MB]));
+    assert.equal(parts['V8 pages made inaccessible, still held, compressed'], 3);
+    assert.equal(parts['V8 pages made inaccessible, still held, resident'], 2);
+    assert.equal(parts['V8 pages made inaccessible, still held'], undefined);
+    assert.equal(split.owners.reduce((s, o)=>s + o.bytes, 0), 241 * MB);
     const lines = accountedLines(accounted);
     assert.ok(lines.includes('       30 MB  not accounted'), lines.join('\n'));
     assert.ok(lines.includes('       30 of 40 MB ->      10 of 12 MB, buffers 2 MB  /a/worker.js'),
@@ -155,4 +164,12 @@ test('vmmap\'s regions are read by start, end and protection', ()=>{
         'Memory Tag 255     102ba4000-102ba8000    [   16K    16K    16K     0K] rw-/rwx SM=COW',
     ].join('\n')), [{ from: 0x102ba4000, to: 0x102ba8000, prot: 'rw-' },
         { from: 0x10f9e0000, to: 0x1179d0000, prot: '---' }]);
+});
+
+test('a region is kept with its held bytes and, apart, those of them compressed', ()=>{
+    const kept = compact({ footprint: 9, regions: [
+        { addr: 4096, vsize: 8192, dirty: 1, swapped: 3, name: 'app-specific tag 16', prot: '---' },
+        { vsize: 16, dirty: 2, name: 'page table' }] });
+    assert.deepEqual(kept.rows, [[4096, 8192, 4, 0, '---', 3], [-1, 16, 2, 1, '?', 0]]);
+    assert.deepEqual(kept.names, ['app-specific tag 16', 'page table']);
 });

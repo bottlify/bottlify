@@ -44,7 +44,7 @@ import { join } from 'node:path';
  *     allocators: AllocatorMemory[], system: SystemView | string,
  *     accounted: Accounting | null }} ProcessMemory
  * @typedef {{ footprint: number, names: string[],
- *     rows: [number, number, number, number, string][] }} Regions
+ *     rows: [number, number, number, number, string, number?][] }} Regions
  * @typedef {{ usedSize: number, totalSize: number, backingStorageSize?: number }} HeapUsage
  * @typedef {{ label: string, before: HeapUsage | null, after: HeapUsage | null }} Isolate
  * @typedef {{ name: string, bytes: number }} WasmMemory
@@ -322,13 +322,14 @@ function protectionAt(ranges, addr){
 }
 
 /**
- * The regions as the trace keeps them: `[addr, vsize, held, name, prot]`, a name by its
- * index in `names`, a region with no address at -1.
+ * The regions as the trace keeps them: `[addr, vsize, held, name, prot, swapped]`, a name
+ * by its index in `names`, a region with no address at -1; `held` counts `swapped`, the
+ * pages in the compressor or on disk (a trace from before kept no `swapped`).
  *
  * @param {any} one  a process of `footprint -v -j`, protections added
  * @returns {Regions}
  */
-function compact(one){
+export function compact(one){
     /** @type {string[]} */
     const names = [];
     const rows = (one.regions ?? []).map((/** @type {any} */ region)=>{
@@ -338,7 +339,7 @@ function compact(one){
             name = names.push(region.name) - 1;
         }
         return [region.addr ?? -1, region.vsize ?? 0, (region.dirty ?? 0) + (region.swapped ?? 0),
-            name, region.prot ?? '?'];
+            name, region.prot ?? '?', region.swapped ?? 0];
     });
     return { footprint: one.footprint, names, rows };
 }
@@ -575,9 +576,21 @@ export function account(regions, allocators, isolates, collected, memories = [])
         const oilpan = effective(/^blink_gc$/);
         add('V8 heaps but code (old, new, large, trusted)', heaps, 'from the dump');
         add('Oilpan (Blink GC)', oilpan, 'from the dump');
-        // Pages a heap let go and made inaccessible, which the system still counts.
+        // Pages a heap let go and made inaccessible, which the system still counts: those
+        // the system had compressed before (macOS's MADV_FREE_REUSABLE drops a resident
+        // page from the footprint, not its compressed copy), and any still resident.
         const shut = pieces.filter(p=>!p.taken).flatMap(p=>p.rows).filter(r=>r[4] === '---');
-        add('V8 pages made inaccessible, still held', sum(shut), 'measured');
+        if (shut.every(r=>r[5] !== undefined))
+        {
+            const compressed = shut.reduce((total, r)=>total + Number(r[5]), 0);
+            add('V8 pages made inaccessible, still held, compressed', compressed, 'measured');
+            add('V8 pages made inaccessible, still held, resident', sum(shut) - compressed,
+                'measured');
+        }
+        else
+        {
+            add('V8 pages made inaccessible, still held', sum(shut), 'measured');
+        }
         add('V8 tag, rest (no heap or memory counts it)', rest - heaps - oilpan - sum(shut),
             'not accounted');
         byTag.delete(V8_TAG);
