@@ -81,6 +81,7 @@ const I64_NE = 0x52;
 const I64_SHR_U = 0x88;
 const I64_WRAP = 0xa7;
 const I32_REINTERPRET_F32 = 0xbc;
+const I32_EXTEND16_S = 0xc1;
 const I64_REINTERPRET_F64 = 0xbd;
 import { SITE, callsOut, guestOf, inlineReturns, sited } from '../region.js';
 import {
@@ -2311,18 +2312,54 @@ export class RegionEmitter {
                 table[label] = k;
             }
         });
-        b.block(ValType.i32);
-        for (let k = 0; k <= starts.length; k++)
-        {
-            b.block(EMPTY);
-        }
-        b.localGet(Local.label).brTable(table, starts.length);
         // Each start as its distance from the entry: two bytes where an address is four.
         const { entry } = this.region;
-        starts.forEach((start, k)=>{
-            b.end().i32const(guestOf(start) - entry | 0).br(starts.length - k);
-        });
-        b.end().i32const(0).end().i32const(entry).op(I32.add).localSet(Local.eip);
+        const deltas = starts.map(start=>guestOf(start) - entry | 0);
+        const byCase = new Body();
+        byCase.block(ValType.i32);
+        for (let k = 0; k <= starts.length; k++)
+        {
+            byCase.block(EMPTY);
+        }
+        byCase.localGet(Local.label).brTable(table, starts.length);
+        deltas.forEach((delta, k)=>byCase.end().i32const(delta).br(starts.length - k));
+        byCase.end().i32const(0).end();
+        // A big region's distances four to an i64 by label, where each fits 16 bits: a case
+        // of four labels, not one of each start.
+        const packed = deltas.every(delta=>delta === (delta << 16) >> 16) ? new Body() : null;
+        if (packed !== null)
+        {
+            const words = [];
+            for (let at = 0; at < table.length; at += 4)
+            {
+                let word = 0n;
+                for (let lane = 0; lane < 4 && at + lane < table.length; lane++)
+                {
+                    const delta = deltas[table[at + lane]] ?? 0;
+                    word |= BigInt(delta & 0xffff) << BigInt(lane * 16);
+                }
+                words.push(BigInt.asIntN(64, word));
+            }
+            const kept = [...new Set(words.filter(word=>word !== 0n))];
+            packed.block(ValType.i64);
+            for (let k = 0; k <= kept.length; k++)
+            {
+                packed.block(EMPTY);
+            }
+            packed.localGet(Local.label).i32const(2).op(I32.shrU)
+                .brTable(words.map(word=>(word === 0n ? kept.length : kept.indexOf(word))),
+                    kept.length);
+            kept.forEach((word, k)=>packed.end().i64const(word).br(kept.length - k));
+            packed.end().i64const(0n).end();
+            packed.localGet(Local.label).i32const(3).op(I32.and).i32const(4).op(I32.shl)
+                .op(I64_EXTEND_U).op(I64_SHR_U).op(I64_WRAP).op(I32_EXTEND16_S);
+        }
+        const shorter = packed !== null && packed.length < byCase.length ? packed : byCase;
+        b.touch(Local.label, 1);
+        b.insert(b.length, shorter);
+        byCase.release();
+        packed?.release();
+        b.i32const(entry).op(I32.add).localSet(Local.eip);
         this.charge();
         this.exitWithKind(Exit.UNTRANSLATED, vector, ARITH_FLAGS, local < 0 ? undefined : ()=>{
             b.localGet(local).i32const(8).op(I32.shl).i32const(Exit.UNTRANSLATED).op(I32.or);
@@ -4052,12 +4089,15 @@ export class RegionEmitter {
      */
     clearRecord(){
         const { b } = this;
-        b.i32const(0).localSet(Local.kind);
-        for (const { local, wide } of this.recordFields)
+        // By type, so each zero after the first is the one before teed (`teesConstant`).
+        for (const wide of [false, true])
         {
-            if (local !== Local.kind)
+            for (const field of this.recordFields)
             {
-                (wide ? b.i64const(0n) : b.i32const(0)).localSet(local);
+                if (field.wide === wide)
+                {
+                    (wide ? b.i64const(0n) : b.i32const(0)).localSet(field.local);
+                }
             }
         }
     }

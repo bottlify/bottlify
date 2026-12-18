@@ -498,8 +498,14 @@ export function emitCondition(b, l, kind, width, cc){
     const get = l.wide === true ? local=>b.localGet(local).op(I64.wrap) : local=>b.localGet(local);
     /** Both operands sign-extended from their width, for a signed compare. */
     const signedOperands = ()=>{
-        get(l.op1).i32const(shift).op(OP.shl).i32const(shift).op(OP.shrS);
-        get(l.op2).i32const(shift).op(OP.shl).i32const(shift).op(OP.shrS);
+        for (const local of [l.op1, l.op2])
+        {
+            get(local);
+            if (shift > 0)
+            {
+                b.i32const(shift).op(OP.shl).i32const(shift).op(OP.shrS);
+            }
+        }
     };
     if (kind === Kind.SUB && width < 3)
     {

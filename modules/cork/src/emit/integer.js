@@ -2746,6 +2746,18 @@ function arithmetic(e, instruction, flagsLive){
     const [dst, src] = operands;
     const withCarry = op === 'adc' || op === 'sbb';
     const ops = opsOf(size);
+    if (!flagsLive && (op === 'add' || op === 'sub'))
+    {
+        // No flag read: the operands need no place in the record, as `logic`'s.
+        prepare(e, dst.kind === 'mem' ? dst : src);
+        writeOp(e, dst, ()=>{
+            readOp(e, dst);
+            readOp(e, src);
+            b.op(op === 'add' ? ops.add : ops.sub);
+            mask(e, size);
+        });
+        return;
+    }
     if (withCarry)
     {
         e.pushFlag(CF);

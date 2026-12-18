@@ -618,6 +618,39 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.ok(weight < (bits === 32 ? 67 : 76), `${weight.toFixed(1)} wasm bytes a guest byte`);
     });
 
+    test(`a frame miss at the entry leaves at the block entered, of many (${bits})`, ()=>{
+        // The function above, entered at each of its blocks with the stack's window missed:
+        // a table that big has its blocks' distances four to an i64.
+        const pc = 0x10000;
+        const code = [0x8b, 0x04, 0x25, ...le(0x30004)];
+        for (let i = 0; i < 40; i++)
+        {
+            code.push(0x51, 0x5b, 0x85, 0xc0, 0x74, 0x01, 0x90);
+        }
+        code.push(0xf4);
+        const layout = ownLayout({ ramSize: 1 << 20, bits });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const view = new DataView(memory.buffer);
+        new Uint8Array(memory.buffer).set(code, layout.ramBase + pc);
+        // The push lands below the stack's run, on a closed page (as above).
+        const sp = 0x40002;
+        view.setUint32(/** @type {number} */ (layout.stackLo), 0x40000, true);
+        view.setUint32(/** @type {number} */ (layout.stackHi), sp + 0x1000, true);
+        view.setUint8(pageFlagsAt(layout) + 0x3f, PageFlag.INACCESSIBLE);
+        view.setUint32(mmuAt(layout) + 3 * 4, FRAME_CHECK | FRAME_CLOSED, true);
+        const region = formRegion(a=>code[a - pc] ?? 0xf4, pc,
+            bits === 64 ? { mode: MODE_64 } : {});
+        const starts = region.blocks.map(block=>block.start).filter(start=>start !== pc);
+        assert.ok(starts.length > 40);
+        for (const start of starts)
+        {
+            view.setUint32(layout.regs + 4 * (bits / 8), sp, true);
+            const exit = translatedRead(memory, layout, bits, pc, 0, undefined, start)();
+            assert.deepEqual([exit & 0xff, exit >>> 8, view.getUint32(layout.eip, true)],
+                [Exit.UNTRANSLATED, STACK_FRAME_MISS, start]);
+        }
+    });
+
     test(`a read through the frame table weighs little beside its x86 (${bits})`, ()=>{
         // A pointer chase, each load's base the last one's value, so none shares a group:
         // 40 times mov eax, [ecx + 8]; mov ecx, [eax + 4]; and hlt.

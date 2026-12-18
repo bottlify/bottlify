@@ -108,6 +108,10 @@ export function leb128s64(value){
 
 const UTF8 = new TextEncoder();
 
+/** The bytes `leb128u` writes for `value`, below 2^32. @param {number} value */
+const leb128Length = value=>(value < 0x80 ? 1 : value < 0x4000 ? 2 : value < 0x200000 ? 3
+    : value < 0x10000000 ? 4 : 5);
+
 /** @param {string} text @returns {number[]} a name as the format writes one */
 function name(text){
     // A batch names every function and export: ASCII, the names cork makes, is
@@ -291,7 +295,26 @@ export class Body {
         /** @type {Uint8Array} */
         this.buffer = bufferOf(capacity);
         /** Bytes written. */
-        this.length = 0;
+        this.size = 0;
+        /**
+         * Where the last `local.set` ends while it is the body's last instruction and no
+         * one has read the body's length since, else -1: a `local.get` of its local then
+         * makes it a `local.tee` (`localGet`).
+         */
+        this.setEnd = -1;
+        /** That set's local. */
+        this.setLocal = -1;
+        /**
+         * The constant that set stored where a constant pushed just before it was its value
+         * (an i32 a number, an i64 a bigint), else undefined: the same constant pushed
+         * again makes the set a tee (`teesConstant`).
+         * @type {number | bigint | undefined}
+         */
+        this.setConstant = undefined;
+        /** Where the last constant pushed ends, and which it is. */
+        this.constantEnd = -1;
+        /** @type {number | bigint | undefined} */
+        this.constantKey = undefined;
         this.depth = 0;
         /** By local index: 1 when the body reads or writes it, 2 when it writes it; made at
          * the first local touched, as a region makes a body for every way out and most
@@ -357,6 +380,15 @@ export class Body {
         this.memory64 = null;
     }
 
+    /**
+     * Bytes written. Reading it notes a place in the body, which code may later be put
+     * at (`insert`): a `local.set` before it is no longer made a tee by a get after it.
+     */
+    get length(){
+        this.setEnd = -1;
+        return this.size;
+    }
+
     /** Whether the body reads or writes a local. @param {number} index */
     uses(index){
         return index < this.touched.length && (this.touched[index] & 1) !== 0;
@@ -392,13 +424,13 @@ export class Body {
 
     /** The next instruction, an `if` or a `br_if`, is a branch rarely taken. */
     unlikely(){
-        this.hints.push(this.length);
+        this.hints.push(this.size);
         return this;
     }
 
     /** Room for `count` more bytes. @param {number} count */
     reserve(count){
-        if (this.length + count > this.buffer.length)
+        if (this.size + count > this.buffer.length)
         {
             this.grow(count);
         }
@@ -408,12 +440,12 @@ export class Body {
     grow(count){
         // From one byte at least: a released body's buffer is empty.
         let size = Math.max(1, this.buffer.length * 2);
-        while (size < this.length + count)
+        while (size < this.size + count)
         {
             size *= 2;
         }
         const grown = bufferOf(size);
-        grown.set(this.buffer.subarray(0, this.length));
+        grown.set(this.buffer.subarray(0, this.size));
         spare(this.buffer);
         this.buffer = grown;
     }
@@ -426,7 +458,9 @@ export class Body {
     release(){
         spare(this.buffer);
         this.buffer = NONE;
-        this.length = 0;
+        this.size = 0;
+        this.setEnd = -1;
+        this.constantEnd = -1;
         this.hints = [];
         this.ranged = false;
         this.range = -1;
@@ -435,11 +469,11 @@ export class Body {
 
     /** @param {number} value */
     byte(value){
-        if (this.length === this.buffer.length)
+        if (this.size === this.buffer.length)
         {
             this.grow(1);
         }
-        this.buffer[this.length++] = value;
+        this.buffer[this.size++] = value;
         return this;
     }
 
@@ -449,10 +483,10 @@ export class Body {
         let rest = value >>> 0;
         while (rest >= 0x80)
         {
-            this.buffer[this.length++] = rest & 0x7f | 0x80;
+            this.buffer[this.size++] = rest & 0x7f | 0x80;
             rest >>>= 7;
         }
-        this.buffer[this.length++] = rest;
+        this.buffer[this.size++] = rest;
         return this;
     }
 
@@ -466,10 +500,10 @@ export class Body {
             rest >>= 7;
             if ((rest === 0 && (byte & 0x40) === 0) || (rest === -1 && (byte & 0x40) !== 0))
             {
-                this.buffer[this.length++] = byte;
+                this.buffer[this.size++] = byte;
                 return this;
             }
-            this.buffer[this.length++] = byte | 0x80;
+            this.buffer[this.size++] = byte | 0x80;
         }
     }
 
@@ -563,9 +597,9 @@ export class Body {
      */
     insert(at, other){
         this.reserve(other.length);
-        this.buffer.copyWithin(at + other.length, at, this.length);
+        this.buffer.copyWithin(at + other.length, at, this.size);
         this.buffer.set(other.buffer.subarray(0, other.length), at);
-        this.length += other.length;
+        this.size += other.length;
         this.ranged ||= other.ranged;
         if (other.hints.length > 0)
         {
@@ -607,8 +641,8 @@ export class Body {
         this.reserve(added);
         const out = this.buffer;
         const { buffer } = source;
-        let tail = this.length;
-        let to = this.length + added;
+        let tail = this.size;
+        let to = this.size + added;
         for (let i = places.length - 3; i >= 0; i -= 3)
         {
             const at = places[i];
@@ -671,7 +705,7 @@ export class Body {
         {
             hints.push(this.hints[hint] + shift);
         }
-        this.length += added;
+        this.size += added;
         this.hints = hints;
         this.ranged ||= source.ranged;
         return this;
@@ -690,7 +724,7 @@ export class Body {
             this.reserve(immediates.length);
             for (const value of immediates)
             {
-                this.buffer[this.length++] = value;
+                this.buffer[this.size++] = value;
             }
         }
         return this;
@@ -958,16 +992,49 @@ export class Body {
         return this.byte(0x1b);
     }
 
-    /** @param {number} index */
+    /**
+     * A get just after a set of the same local makes the set a tee: two bytes fewer,
+     * the same code.
+     *
+     * @param {number} index
+     */
     localGet(index){
         this.touch(index, 1);
+        if (this.setEnd === this.size && this.setLocal === index)
+        {
+            this.buffer[this.size - leb128Length(index) - 1] = 0x22;
+            this.setEnd = -1;
+            return this;
+        }
         return this.byte(0x20).u32(index);
     }
 
     /** @param {number} index */
     localSet(index){
         this.touch(index, 3);
-        return this.byte(0x21).u32(index);
+        this.setConstant = this.constantEnd === this.size ? this.constantKey : undefined;
+        this.byte(0x21).u32(index);
+        this.setEnd = this.size;
+        this.setLocal = index;
+        return this;
+    }
+
+    /**
+     * Whether a constant pushed now is the one the last instruction, a set, stored: the
+     * set is then made a tee, which leaves it, and nothing is written. Noted as the last
+     * constant either way.
+     *
+     * @param {number | bigint} key  an i32 a number, an i64 a bigint
+     */
+    teesConstant(key){
+        const fused = this.setEnd === this.size && this.setConstant === key;
+        if (fused)
+        {
+            this.buffer[this.size - leb128Length(this.setLocal) - 1] = 0x22;
+            this.setEnd = -1;
+        }
+        this.constantKey = key;
+        return fused;
     }
 
     /** @param {number} index */
@@ -1096,7 +1163,12 @@ export class Body {
     i32const(value){
         if (typeof value === 'number')
         {
-            return this.byte(0x41).s32(value);
+            if (!this.teesConstant(value | 0))
+            {
+                this.byte(0x41).s32(value);
+            }
+            this.constantEnd = this.size;
+            return this;
         }
         if (this.memory64?.ranged === true)
         {
@@ -1113,14 +1185,19 @@ export class Body {
         // with no BigInt made a byte and no array of the bytes.
         if (value >= -0x80000000 && value <= 0x7fffffff)
         {
-            return this.byte(0x42).s32(Number(value));
+            if (!this.teesConstant(value))
+            {
+                this.byte(0x42).s32(Number(value));
+            }
+            this.constantEnd = this.size;
+            return this;
         }
         const bytes = leb128s64(value);
         this.reserve(1 + bytes.length);
-        this.buffer[this.length++] = 0x42;
+        this.buffer[this.size++] = 0x42;
         for (const byte of bytes)
         {
-            this.buffer[this.length++] = byte;
+            this.buffer[this.size++] = byte;
         }
         return this;
     }
@@ -1129,10 +1206,10 @@ export class Body {
     f32const(value){
         FLOAT_VIEW.setFloat32(0, value, true);
         this.reserve(5);
-        this.buffer[this.length++] = 0x43;
+        this.buffer[this.size++] = 0x43;
         for (let i = 0; i < 4; i++)
         {
-            this.buffer[this.length++] = FLOAT_BYTES[i];
+            this.buffer[this.size++] = FLOAT_BYTES[i];
         }
         return this;
     }
@@ -1141,10 +1218,10 @@ export class Body {
     f64const(value){
         FLOAT_VIEW.setFloat64(0, value, true);
         this.reserve(9);
-        this.buffer[this.length++] = 0x44;
+        this.buffer[this.size++] = 0x44;
         for (let i = 0; i < 8; i++)
         {
-            this.buffer[this.length++] = FLOAT_BYTES[i];
+            this.buffer[this.size++] = FLOAT_BYTES[i];
         }
         return this;
     }
@@ -1160,7 +1237,7 @@ export class Body {
 
     /** The bytes written so far, a copy. */
     get bytes(){
-        return this.buffer.slice(0, this.length);
+        return this.buffer.slice(0, this.size);
     }
 
     /** The finished body's instructions, `end` included. @returns {Uint8Array<ArrayBuffer>} */
@@ -1169,9 +1246,9 @@ export class Body {
         {
             throw new Error(`encoder: block left open (${this.depth} deep)`);
         }
-        const out = new Uint8Array(this.length + 1);
-        out.set(this.buffer.subarray(0, this.length));
-        out[this.length] = 0x0b;
+        const out = new Uint8Array(this.size + 1);
+        out.set(this.buffer.subarray(0, this.size));
+        out[this.size] = 0x0b;
         return out;
     }
 }

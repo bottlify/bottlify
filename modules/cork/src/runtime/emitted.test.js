@@ -227,6 +227,9 @@ const EMITTED = {
     208: '09db0ded8b6e1bbd',
     // Only an access's page test is hinted unlikely, and none inside another guard.
     209: 'f1e94e58711f22f6',
+    // Fewer bytes: a set read back is a tee, dead add/sub flags unrecorded, a miss's
+    // block distances packed four to an i64.
+    210: '788980f4b6d29e1f',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

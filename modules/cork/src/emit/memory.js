@@ -369,8 +369,8 @@ function takeFrameEntry(e, size, counted, testPages, whole){
     entryOf(e, entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and);
     if (size > 1)
     {
-        b.localGet(Local.addr).i32const(0xffff).op(I32.and).i32const(0x10000 - size).op(I32.gtU)
-            .op(I32.or);
+        crossesFrame(e, size);
+        b.op(I32.or);
     }
     if (testPages)
     {
@@ -407,6 +407,17 @@ function takeFrameEntry(e, size, counted, testPages, whole){
     // Either way its delta now: a memory64's, the address's high half added.
     addHigh(e, entry, whole);
     frames.armed = entry;
+}
+
+/**
+ * Pushes whether `width` bytes at `addr` run past the end of its 64 KiB frame: its offset
+ * in the frame as the top half, against the last that fits (no mask to write).
+ *
+ * @param {E} e @param {number} width
+ */
+function crossesFrame(e, width){
+    e.b.localGet(Local.addr).i32const(16).op(I32.shl).i32const((0x10000 - width) << 16)
+        .op(I32.gtU);
 }
 
 /**
@@ -3056,10 +3067,11 @@ function checkedWindow(e, width, first, whole = false, pages = 'leave'){
     }
     else
     {
-        // CHECK for any reason but CLOSED alone: paged out, trimmed, not mapped.
+        // CHECK for any reason but CLOSED alone: paged out, trimmed, not mapped. The
+        // compare's 0 or 1 and the entry is CHECK's bit.
         entryOf(e, first).i32const(FRAME_CHECK | FRAME_CLOSED | FRAME_OUT | FRAME_TRIMMED)
             .op(I32.and).i32const(FRAME_CHECK | FRAME_CLOSED).op(I32.ne);
-        entryOf(e, first).i32const(FRAME_CHECK).op(I32.and).op(I32.and);
+        entryOf(e, first).op(I32.and);
         if (pages === 'test')
         {
             closedUnder(e, first, width, whole);
@@ -3068,9 +3080,10 @@ function checkedWindow(e, width, first, whole = false, pages = 'leave'){
     }
     if (width > 1)
     {
-        entryOf(e, first).i32const(1).op(I32.shrU).i32const(1).op(I32.and);
-        b.localGet(Local.addr).i32const(0xffff).op(I32.and).i32const(0x10000 - width)
-            .op(I32.gtU).op(I32.and).op(I32.or);
+        // SEAM's bit, by the compare's 0 or 1.
+        entryOf(e, first).i32const(1).op(I32.shrU);
+        crossesFrame(e, width);
+        b.op(I32.and).op(I32.or);
     }
     maskEntry(e, first);
     b.else().i32const(0).end();
