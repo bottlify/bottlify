@@ -239,10 +239,14 @@ reads, which do not test their page, are not made to test from then on.
     (`relinkedElsewhere`), and relinks only the rest. The module is taken as a store hit's is
     (`takesBatch`). V8 keeps one compiled module for the same bytes alive in another worker of
     the process: in Chrome 159 a second worker compiled them in 18-24 ms rather than 64-69.
-    An executor that does not come to a relink of its own (one that trails the other through
-    the same code takes the other's batches as new code, and is never quiet for `relinkQuiet`)
-    takes up another's all the same: a relink ended and its records in the store moves a count
-    in the shared record (`relinksStored`), and each executor that sees it move moves its regions
+    After `relinkAfter` batch modules, an executor waits for `relinkQuiet` translated
+    instructions without a new module so a load can finish first. A steady trickle of batches,
+    including newly instantiated modules from the store, can restart that wait. After four
+    such intervals from the batch that reached the threshold, the executor tries to claim
+    the relink at its next idle opportunity, even if new modules keep arriving. Hot code
+    still goes first. A zero `relinkAfter` disables the executor's own relinks.
+    Between relinks, even an executor with its own relinks disabled takes up another's work.
+    Once the records are in the store, `relinksStored` advances and each executor moves its regions
     to the modules it covers. The claim is given back once the relink's own chunks are
     published, not once every batch is in: an executor that keeps translating has one out at
     nearly every look.
