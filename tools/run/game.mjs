@@ -978,7 +978,9 @@ function describeCork(cork, say){
         + ` (retired ${cork.retired ?? 0})`
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
             + ` relinks and ${cork.merges ?? 0} merges (${((cork.relinkBytes ?? 0) / 1048576)
-                .toFixed(1)} MB made)` : ''));
+                .toFixed(1)} MB made)` : '')
+        + (cork.adopted ? `, ${cork.adopted} regions moved to modules another executor relinked`
+            : ''));
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).
     const mib = (/** @type {number} */ n)=>(n / 1048576).toFixed(1);
     say(`    held: ${cork.heldModules ?? 0} modules, ${mib(cork.heldBytes ?? 0)} MB of`
