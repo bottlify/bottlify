@@ -11,7 +11,7 @@
  * instruction count; the wider interpreter tier is `cork-host.itest.js`.
  */
 
-import { createMemory } from '@bottlify/cellar';
+import { FRAME_CHECK, createMemory, frameBits } from '@bottlify/cellar';
 import { createHook } from 'node:async_hooks';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -401,6 +401,25 @@ test('a short read into overlapping RAM preserves the source bytes', ()=>{
     const into = h.readPhysical(at, 4);
     h.readInto(at, 3, into, 1);
     assert.deepEqual([...into], [1, 1, 2, 3]);
+});
+
+// A reader holds a frame's delta while the space's layout epoch is unchanged (Cellar's
+// docs/frames.md): a page the program closes or opens changes its frame's CHECK, and the
+// epoch moves.
+test('a page closed or opened in a backed frame of a space moves the layout epoch', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    assert.equal(h.back(0x40000000, 0x40010000), true);
+    const frames = /** @type {NonNullable<ReturnType<typeof h.frames>>} */ (h.frames());
+    const before = frames.layoutEpoch();
+    assert.equal(before % 2, 0, 'no edit under way');
+    assert.equal(h.pageAccess(0x40001000, 0x1000, false), true);
+    const table = new Int32Array(h.wasmMemory().buffer, h.framesAt(), 0x8000);
+    assert.notEqual(frameBits(table, 0x4000) & FRAME_CHECK, 0, 'the frame says to check');
+    const closed = frames.layoutEpoch();
+    assert.notEqual(closed, before, 'a reader holding the delta reads it again');
+    assert.equal(h.pageAccess(0x40001000, 0x1000, true), true);
+    assert.equal(frameBits(table, 0x4000) & FRAME_CHECK, 0, 'open again');
+    assert.notEqual(frames.layoutEpoch(), closed, 'and the epoch moves again');
 });
 
 test('physical snapshots stay independent within and across frames', async()=>{

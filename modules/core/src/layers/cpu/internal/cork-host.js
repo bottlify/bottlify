@@ -1085,19 +1085,32 @@ export function createCorkHost(config){
         {
             return;
         }
+        // Under the frames' lock where a space has them, so the layout epoch moves.
+        if (frames === null)
+        {
+            markClosed(from, to);
+        }
+        else
+        {
+            frames.locked(markClosed, from, to);
+        }
+        runtime.framesWritten?.(frameOf(from), Math.ceil(to / 0x10000));
+    };
+    /** `checkFrames`' entries. @param {number} from @param {number} to */
+    const markClosed = (from, to)=>{
         const table = frameTable();
+        const flagsOf = /** @type {NonNullable<typeof runtime.pages>} */ (runtime.pages);
         for (let frame = frameOf(from); frame < Math.min(spaceFrames, Math.ceil(to / 0x10000));
             frame++)
         {
             let closed = false;
             for (let page = frame * 16; page < frame * 16 + 16 && !closed; page++)
             {
-                const flags = runtime.pages.get(page);
+                const flags = flagsOf.get(page);
                 closed = (flags & PAGE_INACCESSIBLE) !== 0 && (flags & PAGE_HELD) === 0;
             }
             markFrameClosed(table, engine.nullFrameOf(layout), frame, closed);
         }
-        runtime.framesWritten?.(frameOf(from), Math.ceil(to / 0x10000));
     };
     /** The calls of the space's frames refused room (`roomFor`). */
     let roomsRefused = 0;
