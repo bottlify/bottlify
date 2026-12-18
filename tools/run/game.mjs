@@ -109,6 +109,8 @@ const REPO_ROOT = resolve(TOOL_ROOT, '..', '..');
  *   /move?x=&y=              the pointer moved there
  *   /key?code=Enter&hold=MS  a key press, by KeyboardEvent.code
  *   /eval?js=EXPR            an expression's value in the page (window.__bottlify__)
+ *   /memory                  every browser process's memory by allocator (memory-dump.mjs);
+ *                            writes the trace, answers its path and the report's lines
  *   /snapshot                every worker's heap as a snapshot file, one at a time,
  *                            with `--cpu-profile` (which attaches the workers);
  *                            answers the files
@@ -117,7 +119,8 @@ const REPO_ROOT = resolve(TOOL_ROOT, '..', '..');
  * @param {number} port
  * @param {{ shot: () => Promise<string | null>, frames: (count: number) => Promise<string>,
  *     evaluate: (expression: string) => Promise<any>,
- *     snapshots: () => Promise<{ url: string, path: string }[] | string> }} page
+ *     snapshots: () => Promise<{ url: string, path: string }[] | string>,
+ *     memory: () => Promise<{ path: string, lines: string[] }> }} page
  */
 function serveControl(port, page){
     /** @param {any} event */
@@ -152,6 +155,7 @@ function serveControl(port, page){
         eval: query=>page.evaluate(query.get('js') ?? 'null'),
         stop: ()=>page.evaluate('window.__bottlify__.stop()'),
         snapshot: ()=>page.snapshots(),
+        memory: ()=>page.memory(),
     };
     const server = createServer((request, response)=>{
         const url = new URL(request.url ?? '/', 'http://localhost');
@@ -170,7 +174,7 @@ function serveControl(port, page){
     });
     server.listen(port, '127.0.0.1');
     console.log(`  control: http://127.0.0.1:${port}/ (shot frames click move key eval stop`
-        + ' snapshot)');
+        + ' snapshot memory)');
     return server;
 }
 const PACKAGE_DIR = join(REPO_ROOT, 'modules', 'core');
@@ -2391,8 +2395,12 @@ export async function game(options){
             ? setTimeout(()=>{
                 walked = copies.walk();
             }, options.heapWalk * 1000) : null;
+        // Each dump's trace, beside the report, read again by tools/read/memory-dump.mjs.
+        const memoryTrace = ()=>join(REPORTS_DIR, `game-${
+            new Date().toISOString().replace(/[:.]/g, '-')}-memory.json`);
         const memoryTimer = options.memoryDump > 0 ? setTimeout(()=>{
-            memoryDumped = dumpMemory(cdp).catch(e=>`not measured: ${e?.message ?? e}`);
+            memoryDumped = dumpMemory(cdp, memoryTrace())
+                .catch(e=>`not measured: ${e?.message ?? e}`);
         }, options.memoryDump * 1000) : null;
         const deviceWatched = await device.install({ attach: profiler === null });
         let profilingFrom = Date.now();
@@ -2683,6 +2691,10 @@ export async function game(options){
                     const answer = await cdp.send('Runtime.evaluate', { expression,
                         returnByValue: true, awaitPromise: true }, sessionId);
                     return answer?.result?.value ?? answer?.exceptionDetails?.text ?? null;
+                },
+                memory: async()=>{
+                    const path = memoryTrace();
+                    return { path, lines: memoryLines(await dumpMemory(cdp, path)) };
                 },
                 snapshots: async()=>{
                     if (profiler === null)

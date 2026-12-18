@@ -228,6 +228,40 @@ held {eip,fn,label,page,top}: 72892 (3.34 MB shallow), by what keeps them:
 
 From `node tools/read/heap-held.mjs <snapshot-4> --top 3 --held '^(array|object:Array|{eip,fn,label,page,top})$' on a snapshot of the Doom 3 demo's second executor (bundle 3f84befac918afe335547b36, the launcher's configuration, stopped at 55.5 G guest instructions)`. "by kind" is shallow bytes by class or a plain object's first keys; "native" is array buffers and wasm memory, not the JS heap. Each "held" block is one kind the pattern names, by the chain of edges that keeps it (the nearest owner first): here 305 726 small arrays are the live regions' block spans (record.summary.plan.spans) and 72 892 objects the entry hash's slots.
 
+### What is a browser process's footprint made of - by allocator (malloc, PartitionAlloc, V8 heaps by isolate, Blink GC, GPU), what no allocator reports, and on macOS by page tag (V8, PartitionAlloc) and span of address space?
+
+[`read/memory-dump.mjs`](read/memory-dump.mjs): `node tools/read/memory-dump.mjs <game-*-memory.json> [--json] [--under PREFIX] (game.mjs --memory-dump S, or --control PORT then /memory, writes the trace)`
+
+```
+Renderer (pid 34981): private footprint 955 MB, allocators 443 MB effective, outside every allocator 512 MB
+   effective      size  allocator
+      200 MB    203 MB  malloc
+      124 MB    203 MB  malloc/partitions
+       76 MB     79 MB  malloc/allocated_objects
+      111 MB    111 MB  v8
+      108 MB    108 MB  v8/workers
+      102 MB    104 MB  partition_alloc
+       80 MB     81 MB  partition_alloc/allocated_objects
+       22 MB    104 MB  partition_alloc/partitions
+       14 MB     17 MB  blink_gc
+       13 MB     16 MB  blink_gc/workers
+  largest leaves:
+       80 MB     80 MB  partition_alloc/allocated_objects/<unspecified>
+       76 MB     76 MB  malloc/allocated_objects/partitions/<unspecified>
+       54 MB     54 MB  v8/workers/heap/old_space/isolate_0x13C01C50000
+       17 MB     28 MB  malloc/partitions/allocator/buckets/bucket_0000032
+       16 MB     26 MB  malloc/partitions/allocator/buckets/bucket_0010240
+       12 MB     12 MB  v8/workers/heap/code_space/isolate_0x13C01C50000
+       11 MB     11 MB  v8/workers/heap/trusted_space/isolate_0x13C01C50000
+        9 MB      9 MB  v8/workers/heap/old_space/isolate_0x13C07530000
+  by tag (footprint 968 MB):
+      642 MB  app-specific tag 16 (V8)
+      303 MB  app-specific tag 14 (PartitionAlloc)
+       14 MB  untagged (VM_ALLOCATE)
+```
+
+From `game.mjs 3f84befac918afe335547b36 --route --worker --graphics-worker --coi --memory 512 --graphics-config '{"compressedTextures":true}' --run-seconds 330 --memory-dump 250 (Doom 3 demo in its map, Chrome 159 on an 8 GB Mac); the renderer's block of the report; the span lines that followed were taken before a region counted its compressed pages and are left out`. "effective" is Chrome's effective size (a byte two dumps hold is counted once); "outside every allocator" is the footprint less the top-level effective sizes: memory no dump provider reports - wasm memories (the run's shared memory, each cork machine's) and wasm code. "by tag" is macOS's footprint by the tag Chromium's page allocators give their pages: V8 (heaps, wasm memories, wasm code), PartitionAlloc (malloc, Blink's partitions, array buffers). Here V8's tag holds 642 MB, its heaps 111 MB: some 530 MB of wasm memory and code. "largest spans" groups adjacent regions of one tag: a reservation (V8's 4 GB pointer cage, a wasm memory's 8 GB) with what is held in it, compressed pages included.
+
 ### Where did a person's DevTools trace go, by thread and function?
 
 [`read/trace-summary.mjs`](read/trace-summary.mjs): `node tools/read/trace-summary.mjs <Trace-*.json.gz> (a trace the person saved)`
@@ -730,7 +764,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 - [`lib/connect.mjs`](lib/connect.mjs) - Attach to the shared browser and the launcher tab, for live.mjs
 - [`lib/profile.mjs`](lib/profile.mjs) - Sample the engine's workers and fold a CPU profile, for game.mjs and frames.mjs
 - [`lib/copy-probe.mjs`](lib/copy-probe.mjs) - Which lines copy the guest's memory into buffers of their own, and which make buffers at all, by bytes and count, for game.mjs --copies and --allocations
-- [`lib/memory-dump.mjs`](lib/memory-dump.mjs) - What each browser process holds by allocator (V8, array buffers, malloc, GPU), the tab's Task Manager figure taken apart, for game.mjs --memory-dump
+- [`lib/memory-dump.mjs`](lib/memory-dump.mjs) - What each browser process holds by allocator (malloc, PartitionAlloc, V8 by isolate, Blink GC, the GPU's) and, on macOS, by page tag and span, for game.mjs --memory-dump and its /memory order
 - [`lib/device-lag.mjs`](lib/device-lag.mjs) - How far the device is behind the engine, for game.mjs
 - [`lib/run-report.mjs`](lib/run-report.mjs) - Which process a game report is of and the run's cache as its keeper stood, for game.mjs
 - [`lib/frame-window.mjs`](lib/frame-window.mjs) - The frames a watched window holds, for frames.mjs
