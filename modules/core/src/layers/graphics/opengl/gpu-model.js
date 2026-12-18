@@ -57,7 +57,8 @@ export function createModelRenderer(){
             {
                 return false;
             }
-            const layout = planLayout(request.arrays);
+            // The slots alone: what the twin reads is theirs, and this runs every draw.
+            const layout = planLayout(request.arrays, false);
             if (!layout)
             {
                 return false;
@@ -66,9 +67,15 @@ export function createModelRenderer(){
             {
                 return true;
             }
-            if (layout.slots.some(slot=>slot.buffer !== 0 && !request.bufferObject(slot.buffer)))
+            const slots = layout.slots;
+            let client = false;
+            for (const slot of slots)
             {
-                return false;
+                if (slot.buffer !== 0 && !request.bufferObject(slot.buffer))
+                {
+                    return false;
+                }
+                client ||= slot.buffer === 0;
             }
             // Kept indices are taken here, where `gpu.js` takes them: the same ranges
             // in the same order on both sides (`kept-ranges.js`).
@@ -76,7 +83,7 @@ export function createModelRenderer(){
             const bytes = indices && (indices.bytes ?? /** @type {NonNullable<typeof request.keep>} */
                 (request.keep)(`i${indices.type}`, indices.offset, indices.length ?? 0,
                     indices.ring).bytes);
-            if (layout.slots.every(slot=>slot.buffer !== 0) || (request.instances ?? 1) === 0)
+            if (!client || (request.instances ?? 1) === 0)
             {
                 return true;
             }
@@ -84,7 +91,7 @@ export function createModelRenderer(){
                 ? indexBounds(bytes, indices.type, request.count) : null;
             const { min, max } = vertexRange(request, scanned);
             // What a per-instance slot in client memory reads, as `gpu.js` reads it.
-            for (const slot of layout.slots)
+            for (const slot of slots)
             {
                 if (slot.divisor === 0 || slot.buffer !== 0)
                 {
@@ -101,32 +108,34 @@ export function createModelRenderer(){
             }
             const lock = lockedFor(request, min, max);
             const { reads } = lock
-                ? clientReads(layout.slots, lock.first, lock.first + lock.count - 1)
-                : clientReads(layout.slots, min, max);
-            layout.slots.forEach((slot, index)=>{
+                ? clientReads(slots, lock.first, lock.first + lock.count - 1)
+                : clientReads(slots, min, max);
+            for (let index = 0; index < slots.length; index++)
+            {
+                const slot = slots[index];
                 const read = reads[index];
                 if (!read)
                 {
-                    return;
+                    continue;
                 }
                 if (lock)
                 {
                     const key = `${lock.epoch}:${slot.base}:${slot.stride}`;
-                    if (lockedRead.has(key))
+                    if (!lockedRead.has(key))
                     {
-                        return;
+                        lockedRead.add(key);
+                        request.read(read.at, read.length);
                     }
-                    lockedRead.add(key);
-                    request.read(read.at, read.length);
-                    return;
                 }
-                if (request.keep)
+                else if (request.keep)
                 {
                     request.keep('v', read.at, read.length);
-                    return;
                 }
-                request.read(read.at, read.length);
-            });
+                else
+                {
+                    request.read(read.at, read.length);
+                }
+            }
             return true;
         },
 

@@ -68,6 +68,9 @@
  *     memmove in place, optionally checking both spans first.
  * @property {(address: number, count: number, into: Float32Array | number[]) => void}
  *     [readF32sInto]  the memory layer's floats read with one check of their span
+ * @property {(address: number, count: number, into: number[]) => void} [readU32sInto]
+ *     the memory layer's dwords, signed, read with one check of their span (into an
+ *     Int32Array as well)
  * @property {(address: number) => number} [loadU32]  the memory layer's ordered read
  * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
  *     the memory layer's indivisible swap; accessors over memory no other
@@ -93,6 +96,11 @@
  *     fixed-count vector (a matrix, a shader constant) a hot handler reads
  *     into a scratch of its own, its span checked once where the memory
  *     layer can, at a third of the cost of a float at a time.
+ * @property {<T extends Int32Array | number[]>(address: number, count: number, into: T)
+ *     => T} i32s
+ *     `count` dwords, signed, into `into` from its start, which is answered: a
+ *     run of words read in one call. A dword read alone above 2^30 is a number
+ *     the engine makes on the heap; into an Int32Array none is made.
  * @property {(address: number) => number} ptr  a pointer of the process's width, whole
  * @property {(address: number) => number} iptr
  *     A signed value of the process's width (INT_PTR, LONG_PTR, LPARAM,
@@ -242,8 +250,8 @@ function inPlaceMover(fold, put){
  * @returns {Port}
  */
 export function createPort(memory, pointerSize = 4){
-    const { readU8, readU16, readU32, writeU8, writeU16, writeU32, writeBytes, readF32sInto } =
-        memory;
+    const { readU8, readU16, readU32, writeU8, writeU16, writeU32, writeBytes, readF32sInto,
+        readU32sInto } = memory;
     const wide = pointerSize === 8;
     // The graphics mirror is lent by 4 KiB page. Keep each fallback window
     // inside one page even for an unaligned first byte.
@@ -288,6 +296,18 @@ export function createPort(memory, pointerSize = 4){
             word.setUint32(4, readU32(address + 4), true);
             return word.getFloat64(0, true);
         },
+        i32s: readU32sInto
+            ? (address, count, into)=>{
+                readU32sInto(address, count, /** @type {number[]} */ (/** @type {unknown} */ (into)));
+                return into;
+            }
+            : (address, count, into)=>{
+                for (let at = 0; at < count; at++)
+                {
+                    into[at] = readU32(address + at * 4) | 0;
+                }
+                return into;
+            },
         f32s: readF32sInto
             ? (address, count, into)=>{
                 readF32sInto(address, count, into);
@@ -484,6 +504,10 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
         readF32sInto: (address, count, into)=>{
             read(address, count * 4);
             port.f32s(address, count, into);
+        },
+        readU32sInto: (address, count, into)=>{
+            read(address, count * 4);
+            port.i32s(address, count, into);
         },
         loadU32: address=>{
             read(address, 4);

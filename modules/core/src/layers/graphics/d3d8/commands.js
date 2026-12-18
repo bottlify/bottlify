@@ -209,6 +209,8 @@ export function commandSet(slots, table){
     }
     /** @type {Map<CommandEntry, string>} */
     const names = new Map(Object.entries(table).map(([name, entry])=>[entry, name]));
+    /** The most arguments a record of the set carries. */
+    const mostArgs = Math.max(0, ...Object.values(table).map(entry=>entry.args));
 
     /**
      * The objects the records name, in the order `runCommands` takes them:
@@ -326,6 +328,7 @@ export function commandSet(slots, table){
      * Where a run is and the reader its calls get (`CommandArgs`).
      */
     const makeRun = ()=>{
+        const argInts = new Int32Array(mostArgs);
         const run = {
             all: /** @type {CommandWords} */ (EMPTY_WORDS),
             records: /** @type {ByteSource} */ (EMPTY_BYTES),
@@ -333,12 +336,17 @@ export function commandSet(slots, table){
             at: 0,
             data: 0,
             next: 0,
+            /** A record's arguments read from guest memory in one call, and how many. */
+            argInts,
+            argWords: new Uint32Array(argInts.buffer),
+            argsRead: 0,
             /** @type {CommandArgs} */
             call: /** @type {any} */ (null),
         };
         run.call = {
             bytes: 0,
-            arg: index=>commandWord(run.all, run.at + ARGS + index),
+            arg: index=>(index < run.argsRead ? run.argWords[index]
+                : commandWord(run.all, run.at + ARGS + index)),
             object: ()=>run.objects[run.next++],
             words,
             floats,
@@ -365,6 +373,7 @@ export function commandSet(slots, table){
         run.records = records;
         run.objects = objects;
         run.next = 0;
+        run.argsRead = 0;
         const call = run.call;
         let made = 0;
         let at = 0;
@@ -380,21 +389,30 @@ export function commandSet(slots, table){
             }
             const data = at + ARGS + entry.args;
             const copied = length - ARGS - entry.args;
-            // Word by word: a view of the run made per record costs more than
-            // the copy.
             const end = entry.kept ? 0 : Math.min(copied, words.length);
-            if (all instanceof Uint32Array)
+            if (all instanceof GuestSpan)
             {
-                for (let i = 0; i < end; i++)
+                // A run in guest memory is read a record's arguments and copy
+                // at a time into typed scratch: word by word, every dword
+                // above 2^30 came back as a number made on the heap.
+                const from = all.address + (at + ARGS) * 4;
+                if (entry.args > 0)
                 {
-                    words[i] = all[data + i];
+                    all.guest.i32s(from, entry.args, run.argInts);
+                }
+                run.argsRead = entry.args;
+                if (end > 0)
+                {
+                    all.guest.i32s(from + entry.args * 4, end, ints);
                 }
             }
             else
             {
+                // Word by word: a view of the run made per record costs more
+                // than the copy.
                 for (let i = 0; i < end; i++)
                 {
-                    words[i] = commandWord(all, data + i);
+                    words[i] = all[data + i];
                 }
             }
             run.at = at;

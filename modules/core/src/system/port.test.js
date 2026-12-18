@@ -63,6 +63,49 @@ test('a snapshot into existing storage consumes native pieces under one observed
     assert.deepEqual(reads, [[0, 3]]);
 });
 
+test('dwords read as a run are the dwords read alone, signed, under one observed read', ()=>{
+    const bytes = new Uint8Array(16);
+    const words = new DataView(bytes.buffer);
+    const values = [0x3f800000, 0xbf800000, 0x40000000, 0xffffffff];
+    values.forEach((value, at)=>words.setUint32(at * 4, value, true));
+    const plain = {
+        readU8: (/** @type {number} */ at)=>bytes[at], readU16: ()=>0,
+        readU32: (/** @type {number} */ at)=>words.getUint32(at, true),
+        writeU8: ()=>{}, writeU16: ()=>{}, writeU32: ()=>{}, readBytes: ()=>new Uint8Array(0),
+        window: (/** @type {number} */ at, /** @type {number} */ length)=>
+            bytes.subarray(at, at + length),
+        writeBytes: ()=>{}, fillBytes: ()=>{},
+    };
+    /** @type {number[]} */
+    const runs = [];
+    const inOneCall = createPort({ ...plain,
+        readU32: ()=>assert.fail('a dword read alone'),
+        readU32sInto: (/** @type {number} */ address, /** @type {number} */ count,
+            /** @type {Int32Array | number[]} */ into)=>
+        {
+            runs.push(count);
+            for (let word = 0; word < count; word++)
+            {
+                into[word] = words.getInt32(address + word * 4, true);
+            }
+        } });
+    const signed = values.map(value=>value | 0);
+    // Without the memory's own run, the port reads a dword at a time; either way the same.
+    for (const port of [createPort(plain), inOneCall])
+    {
+        const into = new Int32Array(4);
+        assert.equal(port.i32s(0, 4, into), into);
+        assert.deepEqual([...into], signed);
+    }
+    assert.deepEqual(runs, [4]);
+    /** @type {number[][]} */
+    const reads = [];
+    const watched = createPort(observed(inOneCall,
+        { read: (at, length)=>void reads.push([at, length]) }));
+    assert.deepEqual([...watched.i32s(4, 3, new Int32Array(3))], signed.slice(1));
+    assert.deepEqual(reads, [[4, 12]]);
+});
+
 test('copy falls back to native frame runs even when the ranges overlap', ()=>{
     for (const [to, from] of [[3, 0], [0, 3], [0, 12], [0, 0]])
     {

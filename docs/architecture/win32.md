@@ -111,7 +111,8 @@ Every layer reads and writes guest memory through one port, the memory layer's `
 ([`system/port.js`](../../modules/core/src/system/port.js)), made once per width over its checked
 accessors: `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `u64`, `i64`, `f32`, `f64` and `ptr` read a
 value where it lies, `f32s` a fixed count of floats into an array the caller keeps for them (a
-matrix, a shader's constants: their span checked once), `set8` to `setPtr` and `set32s` write
+matrix, a shader's constants: their span checked once) and `i32s` as many dwords, signed (a ring
+record's words, none made a heap number on the way), `set8` to `setPtr` and `set32s` write
 one (a quadword in one store, so one that faults on its second half writes nothing of its
 first), `snapshot` copies a block into a
 buffer it is given or one it makes, `view` is the block in place until anything else runs,

@@ -20,8 +20,11 @@ import { GL } from './constants.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { glRun } from './run.fixture.js';
+import { GuestSpan } from '../internal/guest-span.js';
 
 const DATA = 0x2000;
+/** Where a ring's records are put in guest memory, past what the scratch hands out. */
+const RING = 0x3c000;
 
 /** Context methods that serve a family of entry points under a name of their own. */
 const ENTRY_METHODS = new Set(['uniform', 'uniformMatrix', 'bindFramebuffer']);
@@ -87,6 +90,7 @@ const word = i=>WORDS[i % WORDS.length];
 
 test('every call the ring carries is made as its entry point makes it', ()=>{
     const { bytes, log, table, context } = logged();
+    const guest = portOver(bytes);
     const floats = new Float32Array(160).map((unused, i)=>i * 0.5 + 0.25);
     bytes.set(new Uint8Array(floats.buffer), DATA);
     for (const [name, entry] of Object.entries(GL_COMMANDS.COMMANDS))
@@ -126,6 +130,13 @@ test('every call the ring carries is made as its entry point makes it', ()=>{
                 ()=>{}), 1);
             assert.deepEqual(log.splice(0), direct, `${name}${choice ? ` (${choice})` : ''}`);
             assert.ok(direct.length > 0, `${name} reached the context`);
+            // The same record where a ring leaves it, in guest memory: the same calls.
+            bytes.set(new Uint8Array(record.buffer), RING);
+            assert.equal(GL_COMMANDS.runCommands(context(),
+                new GuestSpan(guest, RING, record.byteLength), [], ()=>{}), 1);
+            assert.deepEqual(log.splice(0).map(made=>made.map(arg=>(arg instanceof GuestSpan
+                ? [...guest.snapshot(arg.address, arg.length)] : arg))), direct,
+            `${name}${choice ? ` (${choice})` : ''} from guest memory`);
         }
     }
 });

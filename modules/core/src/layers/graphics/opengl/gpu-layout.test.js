@@ -51,6 +51,29 @@ test('arrays in different buffers, or at different strides, take slots of their 
     assert.equal(layout.slots[2].stride, 12, 'a stride of zero is the element\'s own size');
 });
 
+test('a plan of the slots alone has the slots of the whole plan, and refuses what it refuses', ()=>{
+    const arrays = [
+        { name: 'position', pointer: pointer({ stride: 60, pointer: 0x1950, buffer: 7 }),
+            normalised: false },
+        { name: 'color', pointer: pointer({ size: 4, type: GL.UNSIGNED_BYTE, stride: 60,
+            pointer: 0x195c, buffer: 7 }), normalised: true },
+        { name: 'normal', pointer: pointer({ stride: 0, pointer: 4096, buffer: 0 }),
+            normalised: true },
+        { name: 'texCoord0', pointer: pointer({ size: 2, stride: 0, pointer: 0, buffer: 3,
+            literalStride: 0 }), normalised: false },
+    ];
+    const whole = planLayout(arrays);
+    const slots = planLayout(arrays, false);
+    assert.ok(whole && slots);
+    assert.equal(whole.attributes.length, 4);
+    assert.deepEqual(slots.slots, whole.slots);
+    assert.deepEqual(slots.attributes, []);
+    const unplaceable = [...arrays, { name: 'attrib6', pointer: pointer({ type: GL.DOUBLE }),
+        normalised: false }];
+    assert.equal(planLayout(unplaceable), null);
+    assert.equal(planLayout(unplaceable, false), null);
+});
+
 test('a generic attribute array a program reads is laid out like a named one', ()=>{
     // vertex.attrib[6] aliases no conventional array, so it arrives under its
     // own canonical name attrib6 (enabled through glVertexAttribPointerARB).

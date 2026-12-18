@@ -204,18 +204,24 @@ function widenedTriple(pointer, normalised){
  * @property {number} [divisor]  glVertexAttribDivisor's, zero or absent per vertex
  */
 
+/** What a plan of the slots alone carries as its attributes. @type {DrawAttribute[]} */
+const NO_ATTRIBUTES = /** @type {any} */ (Object.freeze([]));
+
 /**
  * The slots and attributes a set of enabled arrays becomes, as they lie, or
- * null when one of them cannot be handed to the GPU in place.
+ * null when one of them cannot be handed to the GPU in place. Without
+ * `attributes` the slots alone are made (`attributes` empty): a side that
+ * only reads the slots' memory asks this for every draw.
  *
  * @param {readonly ArrayRequest[]} arrays
+ * @param {boolean} [attributes]
  * @returns {DrawLayout | null}
  */
-export function planLayout(arrays){
+export function planLayout(arrays, attributes = true){
     /** @type {DrawSlot[]} */
     const slots = [];
     /** @type {DrawAttribute[]} */
-    const attributes = [];
+    const placed = attributes ? [] : NO_ATTRIBUTES;
     for (const array of arrays)
     {
         const pointer = array.pointer;
@@ -271,7 +277,11 @@ export function planLayout(arrays){
             slot = slots.push(constant ? { buffer: pointer.buffer, base, stride, divisor, constant }
                 : { buffer: pointer.buffer, base, stride, divisor }) - 1;
         }
-        attributes.push({
+        if (!attributes)
+        {
+            continue;
+        }
+        placed.push({
             name: array.name,
             slot,
             offset: pointer.pointer - slots[slot].base,
@@ -280,7 +290,7 @@ export function planLayout(arrays){
             scalar: format.scalar,
         });
     }
-    return { slots, attributes };
+    return { slots, attributes: placed };
 }
 
 /**
