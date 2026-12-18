@@ -244,24 +244,40 @@ export function createLayoutPlanner(){
     const placed = [];
     /** @type {DrawLayout} */
     const layout = { slots: [], attributes: NO_ATTRIBUTES };
-    /** @type {DrawAttribute[] | null} */
-    let attributes = null;
+    /**
+     * The attribute lists handed out last, the newest first: a frame's draws take turns
+     * between a few (a light's passes and a shadow's), each taken again rather than made.
+     * @type {DrawAttribute[][]}
+     */
+    const lately = [];
     return arrays=>{
         const count = layOut(arrays, slots, placed);
         if (count < 0)
         {
             return null;
         }
-        if (attributes === null || !sameAttributes(attributes, placed))
+        let found = 0;
+        while (found < lately.length && !sameAttributes(lately[found], placed))
         {
-            attributes = placed.map(attribute=>({ ...attribute }));
+            found++;
         }
+        const attributes = found < lately.length ? lately[found]
+            : placed.map(attribute=>({ ...attribute }));
+        // To the front, the ones before it one down; a new one lets the oldest go.
+        for (let k = Math.min(found, LATELY - 1); k > 0; k--)
+        {
+            lately[k] = lately[k - 1];
+        }
+        lately[0] = attributes;
         layout.slots = slotLists[count] ??= /** @type {any} */ (Object.freeze(
             slots.slice(0, count)));
         layout.attributes = attributes;
         return layout;
     };
 }
+
+/** How many attribute lists a layout planner keeps to hand out again. */
+const LATELY = 8;
 
 /** @param {readonly DrawAttribute[]} kept @param {readonly DrawAttribute[]} placed */
 function sameAttributes(kept, placed){
@@ -1030,6 +1046,46 @@ export function clientReads(slots, min, max, into = { from: 0, reads: [] }){
     reads.length = slots.length;
     into.from = from;
     return into;
+}
+
+/**
+ * What a frame read of its locked ranges (`lockedFor`), once a lock per slot: by the slot's
+ * base and stride under the lock's epoch. A context's epochs only grow, so a new one forgets
+ * the last's, and a lookup makes nothing.
+ *
+ * @template T
+ */
+export class LockedReads {
+    constructor(){
+        this.epoch = -1;
+        /** @type {Map<number, number>} */
+        this.strides = new Map();
+        /** @type {Map<number, T>} */
+        this.values = new Map();
+    }
+
+    /** @param {number} epoch @param {number} base @param {number} stride @returns {T | undefined} */
+    get(epoch, base, stride){
+        if (epoch !== this.epoch)
+        {
+            this.clear();
+            this.epoch = epoch;
+            return undefined;
+        }
+        return this.strides.get(base) === stride ? this.values.get(base) : undefined;
+    }
+
+    /** @param {number} base @param {number} stride @param {T} value */
+    set(base, stride, value){
+        this.strides.set(base, stride);
+        this.values.set(base, value);
+    }
+
+    clear(){
+        this.epoch = -1;
+        this.strides.clear();
+        this.values.clear();
+    }
 }
 
 /**

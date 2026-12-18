@@ -485,6 +485,13 @@ const DIRECTED = {
         ['glEnable', GL.TEXTURE_GEN_S], ['glTexGeni', GL.S, GL.TEXTURE_GEN_MODE,
             GL.OBJECT_LINEAR], DRAW, ['glTexGeni', GL.S, GL.TEXTURE_GEN_MODE, GL.EYE_LINEAR],
         DRAW, ['glTexGeni', GL.S, GL.TEXTURE_GEN_MODE, GL.OBJECT_LINEAR], DRAW],
+    // A unit's combiner, the context's record changed in place, under a key a draw before made.
+    'a combiner changed in place': [['glEnable', GL.TEXTURE_2D],
+        ['glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.COMBINE],
+        ['glTexEnvi', GL.TEXTURE_ENV, GL.COMBINE_RGB, GL.REPLACE], DRAW,
+        ['glTexEnvi', GL.TEXTURE_ENV, GL.COMBINE_RGB, GL.MODULATE], DRAW,
+        ['glTexEnvi', GL.TEXTURE_ENV, GL.SOURCE1_RGB, GL.PRIMARY_COLOR], DRAW,
+        ['glTexEnvi', GL.TEXTURE_ENV, GL.COMBINE_RGB, GL.REPLACE], DRAW],
 };
 
 for (const [name, steps] of Object.entries(DIRECTED))

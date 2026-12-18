@@ -365,9 +365,11 @@ export function commandSet(slots, table){
      * @param {ByteSource} records  whole records, aligned to four bytes
      * @param {readonly any[]} objects  what the records' object arguments name, in order
      * @param {(name: string, hr: number) => void} refused  told each call the device refused
+     * @param {number} [from]  where in `records` the run begins, in bytes
+     * @param {number} [to]  and where it ends
      * @returns {number} how many calls were made
      */
-    const runCommands = (device, records, objects, refused)=>{
+    const runCommands = (device, records, objects, refused, from = 0, to = records.length)=>{
         // The run's reader is the set's own, made once: a frame drains its
         // rings many times. A run made from inside another (a call that
         // drains a ring) gets one of its own.
@@ -375,7 +377,7 @@ export function commandSet(slots, table){
         running++;
         try
         {
-            return playRun(run, device, records, objects, refused);
+            return playRun(run, device, records, objects, refused, from, to);
         }
         finally
         {
@@ -429,9 +431,9 @@ export function commandSet(slots, table){
     /**
      * @param {ReturnType<typeof makeRun>} run
      * @param {any} device @param {ByteSource} records @param {readonly any[]} objects
-     * @param {(name: string, hr: number) => void} refused
+     * @param {(name: string, hr: number) => void} refused @param {number} from @param {number} to
      */
-    const playRun = (run, device, records, objects, refused)=>{
+    const playRun = (run, device, records, objects, refused, from, to)=>{
         const base = wordBase(records);
         const all = recordWords(records);
         run.all = all;
@@ -441,8 +443,8 @@ export function commandSet(slots, table){
         run.argsRead = 0;
         const call = run.call;
         let made = 0;
-        let at = base;
-        const last = base + (records.length >>> 2);
+        let at = base + (from >>> 2);
+        const last = base + (Math.min(to, records.length) >>> 2);
         while (at < last)
         {
             const entry = bySlot[commandWord(all, at)];
@@ -460,15 +462,15 @@ export function commandSet(slots, table){
                 // A run in guest memory is read a record's arguments and copy
                 // at a time into typed scratch: word by word, every dword
                 // above 2^30 came back as a number made on the heap.
-                const from = all.address + (at + ARGS) * 4;
+                const argsAt = all.address + (at + ARGS) * 4;
                 if (entry.args > 0)
                 {
-                    all.guest.i32s(from, entry.args, run.argInts);
+                    all.guest.i32s(argsAt, entry.args, run.argInts);
                 }
                 run.argsRead = entry.args;
                 if (end > 0)
                 {
-                    all.guest.i32s(from + entry.args * 4, end, ints);
+                    all.guest.i32s(argsAt + entry.args * 4, end, ints);
                 }
             }
             else

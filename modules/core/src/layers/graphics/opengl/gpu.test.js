@@ -2646,6 +2646,58 @@ test('the passes drawn inside one array lock read the locked range once', async(
     assert.equal(indices, 9, 'every pass drawn, joined or not');
 });
 
+test('each lock of the same arrays reads them again, as the program wrote them between',
+    async()=>{
+        const r = rig();
+        const { context } = r;
+        triangle(r, 0x1000);
+        context.glEnableClientState(GL.VERTEX_ARRAY);
+        context.glVertexPointer(3, GL.FLOAT, STRIDE, 0x1000);
+        r.words(0x2000, [0, 1, 2]);
+        for (const x of [0, 5, 0])
+        {
+            r.floats(0x1000, [x, 0, 0]);
+            context.glLockArraysEXT(0, 3);
+            context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+            context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+            context.glUnlockArraysEXT();
+        }
+        await r.swap();
+        const copies = r.gpu.of('writeBuffer')
+            .filter(w=>/gl-scratch-vertices/.test(w.buffer.descriptor.label));
+        const scratch = copies[0].buffer;
+        const bound = r.gpu.of('setVertexBuffer').filter(call=>call.buffer === scratch)
+            .map(call=>new Float32Array(scratch.bytes.buffer, scratch.bytes.byteOffset
+                + call.offset, 1)[0]);
+        assert.deepEqual(bound, [0, 5, 0], 'each lock\'s passes drew what it found');
+        assert.equal(copies.reduce((sum, w)=>sum + w.size, 0), 3 * 3 * STRIDE, 'a copy a lock');
+    });
+
+test('each lit draw\'s block holds its own material, where the block lies in the ring',
+    async()=>{
+        const r = rig();
+        const { context } = r;
+        context.glEnable(GL.LIGHTING);
+        context.glEnable(GL.LIGHT0);
+        const draw = (/** @type {number} */ red)=>{
+            context.glMaterialfv(GL.FRONT, GL.EMISSION, [red, 0, 0, 1]);
+            context.glBegin(GL.TRIANGLES);
+            context.glNormal3f(0, 0, 1);
+            context.glVertex2f(0, 0);
+            context.glVertex2f(8, 0);
+            context.glVertex2f(8, 8);
+            context.glEnd();
+        };
+        draw(0.25);
+        draw(0.5);
+        draw(0.75);
+        await r.swap();
+        const emissions = uniformBlocks(r).filter(w=>w.size === UNIFORM.floats * 4)
+            .map(w=>new Float32Array(w.bytes.buffer, w.bytes.byteOffset, UNIFORM.floats)[
+                UNIFORM.material]);
+        assert.deepEqual(emissions, [0.25, 0.5, 0.75]);
+    });
+
 test('a user clip plane reaches the uniform block, and the shader cuts by it', async()=>{
     // The GPU path drew everything a plane should have cut away.
     const r = rig();

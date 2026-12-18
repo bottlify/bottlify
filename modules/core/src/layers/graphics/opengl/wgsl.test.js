@@ -176,10 +176,7 @@ test('two states are the same to sameKeyInputs exactly when their keys are equal
     {
         for (const b of states)
         {
-            const combined = a.units.some(u=>u.mode === GL.COMBINE)
-                || b.units.some(u=>u.mode === GL.COMBINE);
-            // A combining unit is never the same: its record changes in place.
-            assert.equal(sameKeyInputs(a, b), !combined && drawKey(a) === drawKey(b),
+            assert.equal(sameKeyInputs(a, b), drawKey(a) === drawKey(b),
                 `${drawKey(a)}\n${drawKey(b)}`);
         }
     }

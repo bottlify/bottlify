@@ -18,7 +18,8 @@
  */
 
 import {
-    clientReads, createSlotPlan, indexBounds, instanceElements, lockedFor, planSlots, vertexRange,
+    clientReads, createSlotPlan, indexBounds, instanceElements, lockedFor, LockedReads, planSlots,
+    vertexRange,
 } from './gpu-layout.js';
 import { indexKind } from './kept-ranges.js';
 
@@ -30,9 +31,9 @@ export function createModelRenderer(){
     /**
      * The locked ranges read this frame, as `gpu.js` keeps their copies: a
      * pass drawn from one reads nothing more, and nothing more is sent.
-     * @type {Set<string>}
+     * @type {LockedReads<boolean>}
      */
-    const lockedRead = new Set();
+    const lockedRead = new LockedReads();
     /** Draws assembled vertex by vertex, as `gpu.js` counts them. */
     const assembled = { draws: 0, vertices: 0, byReason: /** @type {Record<string, number>} */ ({}) };
     /** The draw's slots, planned again by each draw (`planSlots`). */
@@ -123,10 +124,9 @@ export function createModelRenderer(){
                 }
                 if (lock)
                 {
-                    const key = `${lock.epoch}:${slot.base}:${slot.stride}`;
-                    if (!lockedRead.has(key))
+                    if (!lockedRead.get(lock.epoch, slot.base, slot.stride))
                     {
-                        lockedRead.add(key);
+                        lockedRead.set(slot.base, slot.stride, true);
                         request.read(read.at, read.length);
                     }
                 }

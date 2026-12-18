@@ -49,7 +49,7 @@ import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
 import { ValueMap } from '../../../system/value-key.js';
 import { createBufferReads } from './buffer-reads.js';
 import { IDENTITY, invert, multiply, transpose } from './matrix.js';
-import { normalMatrix } from './lighting.js';
+import { writeNormalMatrix } from './lighting.js';
 import {
     FACE_STRIDE, attachedLevelKey, attachmentImage, attachmentLayers, baseLevelOf,
     createTextureObject, isTextureComplete, levelKey, swizzleCode, unionRect,
@@ -63,7 +63,7 @@ import { rootKeyOf } from './texture-views.js';
 import {
     CANONICAL_LAYOUT, clientReads, createLayoutPlanner, drawsGeometryInput, expandIndices,
     geometryOrder, indicesAsTheyLie, instanceElements, isList, lastProvoking, lockedFor,
-    packVertices, indexBounds, scanIndices, topologyOf, vertexRange,
+    LockedReads, packVertices, indexBounds, scanIndices, topologyOf, vertexRange,
 } from './gpu-layout.js';
 import { indexKind } from './kept-ranges.js';
 import { createGlGeometry } from './gpu-geometry.js';
@@ -634,7 +634,7 @@ export const CAPTURED_SHAPES = new Map([
  * @property {readonly number[]} colour    0..1
  * @property {number} depth
  * @property {number} stencil
- * @property {readonly boolean[]} colourMask
+ * @property {readonly (boolean | number)[]} colourMask  each channel written, true or nonzero
  * @property {readonly number[]} [masks]  per draw buffer, the channels cleared (red 1 to
  *     alpha 8) in place of `colourMask`: glClearBuffer's one buffer, or masks set apart
  * @property {boolean} depthMask
@@ -864,7 +864,7 @@ export function createGpuRenderer(services){
      * @property {string[]} dump     the frame's lines, when one was asked for
      * @property {Set<string>} dumped  the program texts the dump already holds
      * @property {number} checked  the bytes of its draws read back (`CHECKED_FRAME_BYTES`)
-     * @property {Map<string, any>} locked  the locked ranges this frame copied
+     * @property {LockedReads<any>} locked  the locked ranges this frame copied
      *     (`lockedFor`), by epoch, slot base and stride
      * @property {{ draws: number, clears: number, copies: number, refused: number,
      *               skipped: number, cut: number, merged: number }} counts
@@ -1221,9 +1221,18 @@ export function createGpuRenderer(services){
                 }),
             };
         })();
+        building.then(value=>outcomes.set(building, { status: 'fulfilled', value }),
+            reason=>outcomes.set(building, { status: 'rejected', reason }));
         pipelines.set(key, building);
         return building;
     };
+
+    /**
+     * Each pipeline's outcome once it is built or refused, as `Promise.allSettled` gives it:
+     * read by every frame that draws with it, where settling them all again was its garbage.
+     * @type {WeakMap<Promise<any>, PromiseSettledResult<any>>}
+     */
+    const outcomes = new WeakMap();
 
     /**
      * The generated source of a draw, by the key its pipeline is cached under.
@@ -2624,8 +2633,7 @@ export function createGpuRenderer(services){
                 commands: [], draws: spareDraws.pop() ?? [], drawn: 0,
                 pipelines: [], slots: new Map(), id: nextFrame++, dump: [],
                 // The locked ranges this frame copied, by epoch, slot base and stride.
-                /** @type {Map<string, any>} */
-                locked: new Map(),
+                locked: new LockedReads(),
                 dumped: new Set(),
                 checked: 0,
                 counts: {
@@ -2735,19 +2743,48 @@ export function createGpuRenderer(services){
      * @param {{ width: number, height: number, flipped?: boolean }} target
      */
     const rectanglesOf = (scene, target)=>{
-        const [x, y, width, height] = scene.viewport;
-        const viewport = clampRect({
-            x, y: target.flipped ? y : target.height - y - height, width, height,
-        }, target);
+        const v = scene.viewport;
+        const viewport = RECTANGLES.viewport;
+        clampInto(viewport, v[0], target.flipped ? v[1] : target.height - v[1] - v[3], v[2],
+            v[3], target);
         const box = scene.scissor;
-        const scissor = clampRect({
-            x: box.x0, y: box.y0, width: box.x1 - box.x0, height: box.y1 - box.y0,
-        }, target);
-        const [near, far] = scene.depthRange;
-        return {
-            viewport: { ...viewport, minDepth: Math.min(near, far), maxDepth: Math.max(near, far) },
-            scissor,
-        };
+        clampInto(RECTANGLES.scissor, box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0, target);
+        const near = scene.depthRange[0];
+        const far = scene.depthRange[1];
+        viewport.minDepth = Math.min(near, far);
+        viewport.maxDepth = Math.max(near, far);
+        return RECTANGLES;
+    };
+
+    /**
+     * `rectanglesOf`'s answer, written again by each: a draw copies its rectangles into its
+     * command's own (`ownRectangles`).
+     */
+    const RECTANGLES = {
+        viewport: { x: 0, y: 0, width: 0, height: 0, minDepth: 0, maxDepth: 1 },
+        scissor: { x: 0, y: 0, width: 0, height: 0 },
+    };
+
+    /**
+     * A draw's rectangles in its command's own records, kept with it until its replay.
+     *
+     * @param {any} command @param {typeof RECTANGLES} rects
+     */
+    const ownRectangles = (command, rects)=>{
+        const viewport = command.ownViewport;
+        viewport.x = rects.viewport.x;
+        viewport.y = rects.viewport.y;
+        viewport.width = rects.viewport.width;
+        viewport.height = rects.viewport.height;
+        viewport.minDepth = rects.viewport.minDepth;
+        viewport.maxDepth = rects.viewport.maxDepth;
+        command.viewport = viewport;
+        const scissor = command.ownScissor;
+        scissor.x = rects.scissor.x;
+        scissor.y = rects.scissor.y;
+        scissor.width = rects.scissor.width;
+        scissor.height = rects.scissor.height;
+        command.scissor = scissor;
     };
 
     /**
@@ -3262,29 +3299,22 @@ export function createGpuRenderer(services){
         }
         stats.uniformsBuilt++;
         const slot = arena.reserve(UNIFORM.floats);
-        const block = slot.floats();
-        block.set(mvp, UNIFORM.modelViewProjection);
-        block.set(scene.modelview, UNIFORM.modelView);
-        const nm = normalMatrix(scene.modelview);
-        const nmAt = UNIFORM.normalMatrix;
-        block[nmAt] = nm[0];
-        block[nmAt + 1] = nm[1];
-        block[nmAt + 2] = nm[2];
-        block[nmAt + 4] = nm[3];
-        block[nmAt + 5] = nm[4];
-        block[nmAt + 6] = nm[5];
-        block[nmAt + 8] = nm[6];
-        block[nmAt + 9] = nm[7];
-        block[nmAt + 10] = nm[8];
-        block[nmAt + 15] = 1;
-        for (const unit of scene.units)
+        // Written where the ring holds it: a view of the block made per draw was garbage.
+        const block = slot.page.floats;
+        const o = slot.dynamicOffset >>> 2;
+        block.set(mvp, o + UNIFORM.modelViewProjection);
+        block.set(scene.modelview, o + UNIFORM.modelView);
+        writeNormalMatrix(scene.modelview, block, o + UNIFORM.normalMatrix, 4);
+        block[o + UNIFORM.normalMatrix + 15] = 1;
+        for (let u = 0; u < scene.units.length; u++)
         {
+            const unit = scene.units[u];
             if (unit.index >= UNITS)
             {
                 continue;
             }
-            block.set(unit.matrix, UNIFORM.textureMatrix + unit.index * 16);
-            block.set(unit.env.colour, UNIFORM.envColor + unit.index * 4);
+            block.set(unit.matrix, o + UNIFORM.textureMatrix + unit.index * 16);
+            block.set(unit.env.colour, o + UNIFORM.envColor + unit.index * 4);
             const generation = unit.generation;
             const modes = generation ? generation.modes : NO_MODES;
             for (let k = 0; k < modes.length; k++)
@@ -3293,14 +3323,14 @@ export function createGpuRenderer(services){
                     : modes[k] === GL.EYE_LINEAR ? generation?.eyePlanes[k] : null;
                 if (plane)
                 {
-                    block.set(plane, UNIFORM.planes + (unit.index * 4 + k) * 4);
+                    block.set(plane, o + UNIFORM.planes + (unit.index * 4 + k) * 4);
                 }
             }
         }
         const current = scene.current;
-        block.set(current.color, UNIFORM.color);
-        block.set(current.secondary, UNIFORM.secondary);
-        const normalAt = UNIFORM.normal;
+        block.set(current.color, o + UNIFORM.color);
+        block.set(current.secondary, o + UNIFORM.secondary);
+        const normalAt = o + UNIFORM.normal;
         block[normalAt] = current.normal[0];
         block[normalAt + 1] = current.normal[1];
         block[normalAt + 2] = current.normal[2];
@@ -3309,7 +3339,7 @@ export function createGpuRenderer(services){
         for (let unit = 0; unit < texCoordCount; unit++)
         {
             const coords = texCoords[unit];
-            const tcAt = UNIFORM.texCoord + unit * 4;
+            const tcAt = o + UNIFORM.texCoord + unit * 4;
             block[tcAt] = coords[0];
             block[tcAt + 1] = coords[1] ?? 0;
             block[tcAt + 2] = coords[2] ?? 0;
@@ -3317,32 +3347,32 @@ export function createGpuRenderer(services){
         }
         if (scene.fog)
         {
-            block.set(scene.fog.colour, UNIFORM.fogColor);
-            const fogAt = UNIFORM.fogParams;
+            block.set(scene.fog.colour, o + UNIFORM.fogColor);
+            const fogAt = o + UNIFORM.fogParams;
             block[fogAt] = scene.fog.density;
             block[fogAt + 1] = scene.fog.start;
             block[fogAt + 2] = scene.fog.end;
             block[fogAt + 3] = current.fogCoord;
         }
-        block[UNIFORM.misc] = scene.alphaTest ? scene.alphaTest.reference : 0;
+        block[o + UNIFORM.misc] = scene.alphaTest ? scene.alphaTest.reference : 0;
         const depthDirection = depthDirectionOf(scene);
-        block[UNIFORM.misc + 2] = ySign;
-        block[UNIFORM.misc + 3] = target.height;
+        block[o + UNIFORM.misc + 2] = ySign;
+        block[o + UNIFORM.misc + 3] = target.height;
         const upperLeft = !!scene.clipControl?.upperLeft;
         const zeroToOne = !!scene.clipControl?.zeroToOne;
         // `CLIP_REMAP`'s factors: GL_ZERO_TO_ONE's z is WebGPU's as it is,
         // run backwards (w - z) for a backwards depth range.
-        block[UNIFORM.clipControl] = upperLeft ? -ySign : ySign;
-        block[UNIFORM.clipControl + 1] = zeroToOne ? depthDirection : depthDirection * 0.5;
-        block[UNIFORM.clipControl + 2] = zeroToOne ? (depthDirection < 0 ? 1 : 0) : 0.5;
+        block[o + UNIFORM.clipControl] = upperLeft ? -ySign : ySign;
+        block[o + UNIFORM.clipControl + 1] = zeroToOne ? depthDirection : depthDirection * 0.5;
+        block[o + UNIFORM.clipControl + 2] = zeroToOne ? (depthDirection < 0 ? 1 : 0) : 0.5;
         if (scene.lighting)
         {
-            writeLighting(block, scene.lighting);
+            writeLighting(block, scene.lighting, o);
         }
         const clipCount = Math.min(scene.clipPlanes.length, CLIP_PLANES);
         for (let plane = 0; plane < clipCount; plane++)
         {
-            block.set(scene.clipPlanes[plane], UNIFORM.clipPlanes + plane * 4);
+            block.set(scene.clipPlanes[plane], o + UNIFORM.clipPlanes + plane * 4);
         }
         // The context's entry, written over: it holds what the scene named, never the scene.
         const kept = cached ?? { matrices: scene.matrices, matrixVersion: 0,
@@ -3711,6 +3741,11 @@ export function createGpuRenderer(services){
     const keyedStates = new Map();
     let keyedCount = 0;
 
+    /** @param {import('./texture.js').CombineState} c */
+    const copyCombine = c=>({ ...c, sourceRgb: c.sourceRgb.slice(),
+        sourceAlpha: c.sourceAlpha.slice(), operandRgb: c.operandRgb.slice(),
+        operandAlpha: c.operandAlpha.slice() });
+
     /**
      * The key of a draw's state: a state's keyed before when the state is the same
      * (`sameKeyInputs`), otherwise built and kept.
@@ -3731,19 +3766,16 @@ export function createGpuRenderer(services){
         }
         stats.keysBuilt++;
         const key = drawKey(state);
-        // A combiner is compared with nothing (`sameKeyInputs`): its state is never found.
-        if (state.units.some(unit=>unit.mode === GL.COMBINE))
-        {
-            return key;
-        }
         if (keyedCount >= KEYED_STATES)
         {
             keyedStates.clear();
             keyedCount = 0;
         }
-        // A copy: the state and its units are the draw's own, filled again by the next.
+        // A copy: the state and its units are the draw's own, filled again by the next, and
+        // a combiner the context's, changed in place by glTexEnv.
         const entry = { key, state: { ...state,
-            units: state.units.map(unit=>({ ...unit, generation: unit.generation.slice() })),
+            units: state.units.map(unit=>({ ...unit, generation: unit.generation.slice(),
+                combine: unit.mode === GL.COMBINE ? copyCombine(unit.combine) : unit.combine })),
             vertexProgram: state.vertexProgram && { ...state.vertexProgram },
             fragmentProgram: state.fragmentProgram && { ...state.fragmentProgram } } };
         const list = keyedStates.get(hash);
@@ -4506,8 +4538,7 @@ export function createGpuRenderer(services){
         command.tessellation = tessellated;
         command.counted = counted;
         command.bindings = bindingsOf(command, now);
-        command.viewport = rects.viewport;
-        command.scissor = rects.scissor;
+        ownRectangles(command, rects);
         command.stencilReference = scene.stencil ? scene.stencil.reference : 0;
         command.target = target;
         command.readsDepth = samplesDepth;
@@ -4536,6 +4567,9 @@ export function createGpuRenderer(services){
             {
                 const routed = viewportAt
                     ? rectangles({ ...scene, ...viewportAt(index) }, target) : null;
+                // Its own records: `rectangles` writes its answer again at the next draw.
+                const own = routed ? { viewport: { ...routed.viewport },
+                    scissor: { ...routed.scissor } } : null;
                 for (let layer = 0; layer < Math.max(1, layers); layer++)
                 {
                     const slot = arena.reserve(UNIFORM.floats);
@@ -4543,7 +4577,7 @@ export function createGpuRenderer(services){
                     block.set(uniforms.floats());
                     block[UNIFORM.route] = viewportAt ? index : -1;
                     block[UNIFORM.route + 1] = layers > 0 ? layer : -1;
-                    recording.commands.push({ ...command, uniforms: slot, ...routed,
+                    recording.commands.push({ ...command, uniforms: slot, ...own,
                         target: layer > 0 ? targetOf(surfaces, scene.target ?? null,
                             recordingOf(context), layer) ?? target : target });
                 }
@@ -5365,15 +5399,14 @@ export function createGpuRenderer(services){
         if (read && lock)
         {
             const copies = recordingOf(context).locked;
-            const key = `${lock.epoch}:${slot.base}:${slot.stride}`;
-            const kept = copies.get(key);
+            const kept = copies.get(lock.epoch, slot.base, slot.stride);
             if (kept)
             {
                 return checks ? checkRange(checks, kept, request.read(read.at, read.length),
                     `${name}(locked)`) : kept;
             }
             const copy = scratchVertices.write(request.read(read.at, read.length));
-            copies.set(key, copy);
+            copies.set(slot.base, slot.stride, copy);
             return checks ? checkRange(checks, copy, request.read(read.at, read.length), name)
                 : copy;
         }
@@ -6045,30 +6078,34 @@ export function createGpuRenderer(services){
             ? (request.colourMask[0] ? 1 : 0) | (request.colourMask[1] ? 2 : 0)
                 | (request.colourMask[2] ? 4 : 0) | (request.colourMask[3] ? 8 : 0)
             : 0;
-        /** @param {number} k @returns {number} draw buffer k's channels cleared */
-        const bufferMask = k=>(mask & GL.COLOR_BUFFER_BIT
-            ? request.masks?.[k] ?? colourMask : 0);
         const hasDepth = target.depthFormat !== '';
         const depth = (mask & GL.DEPTH_BUFFER_BIT) !== 0 && request.depthMask && hasDepth;
         const stencilMask = mask & GL.STENCIL_BUFFER_BIT && hasDepth
             ? request.stencilMask & 0xff : 0;
-        const drawn = target.formats.map((/** @type {string} */ _, /** @type {number} */ k)=>
-            bufferMask(k) & target.masks[k]);
-        if (drawn.every(bits=>bits === 0) && !depth && stencilMask === 0)
+        let drawsColour = false;
+        for (let k = 0; k < target.formats.length && !drawsColour; k++)
+        {
+            drawsColour = (bufferMask(request, colourMask, k) & target.masks[k]) !== 0;
+        }
+        if (!drawsColour && !depth && stencilMask === 0)
         {
             return;
         }
         const state = { targetFormat: target.formats[0] || COLOUR_FORMAT,
-            depthFormat: target.depthFormat, colourMask: bufferMask(0), depth, stencilMask,
+            depthFormat: target.depthFormat, colourMask: bufferMask(request, colourMask, 0),
+            depth, stencilMask,
             targets: target.flipped ? target.formats.map((format, k)=>({ format,
-                mask: drawn[k] })) : undefined };
+                mask: bufferMask(request, colourMask, k) & target.masks[k] })) : undefined };
         // Its source and descriptor only where the key has no pipeline yet, as `record`'s.
         const key = clearKey(state);
         const pipeline = pipelines.get(key) ?? pipelineFor(key,
             generateClear(state.targets?.length ?? 1), clearDescriptor(state), NO_TEXTURE_PLAN);
         const uniforms = recording.uniforms.reserve(CLEAR_UNIFORM_FLOATS);
         const block = uniforms.floats();
-        block.set(request.colour.slice(0, 4), 0);
+        for (let k = 0; k < 4; k++)
+        {
+            block[k] = request.colour[k];
+        }
         block[4] = Math.min(1, Math.max(0, request.depth));
         const box = request.scissor;
         stats.clears++;
@@ -6125,6 +6162,14 @@ export function createGpuRenderer(services){
                 target: targetOf(surfaces, request.target ?? null, recording, layer) ?? target });
         }
     };
+
+    /**
+     * Draw buffer k's channels a clear clears.
+     *
+     * @param {ClearRequest} request @param {number} colourMask @param {number} k
+     */
+    const bufferMask = (request, colourMask, k)=>(request.mask & GL.COLOR_BUFFER_BIT
+        ? request.masks?.[k] ?? colourMask : 0);
 
     /** @type {Promise<void>} replays run one after another, in swap order */
     let chain = Promise.resolve();
@@ -6227,8 +6272,16 @@ export function createGpuRenderer(services){
     const replay = async(recording, target, shown, cut, read)=>{
         const show = shown ? pipelineFor(showKey(COLOUR_FORMAT), generateShow(),
             showDescriptor(COLOUR_FORMAT), SINGLE_TEXTURE_PLAN) : null;
-        const built = await Promise.allSettled(show ? [...recording.pipelines, show]
-            : recording.pipelines);
+        const listed = show ? [...recording.pipelines, show] : recording.pipelines;
+        let waiting = false;
+        for (let k = 0; k < listed.length && !waiting; k++)
+        {
+            waiting = !outcomes.has(listed[k]);
+        }
+        // A pipeline still building, or made elsewhere than `pipelineFor`, is waited for.
+        const built = waiting ? await Promise.allSettled(listed)
+            : listed.map(building=>/** @type {PromiseSettledResult<any>} */ (
+                outcomes.get(building)));
         /** @type {(() => Promise<any>) | null} */
         let copied = null;
         // Occlusion queries: a slot of the frame's set around every draw a

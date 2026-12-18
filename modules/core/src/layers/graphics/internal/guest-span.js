@@ -6,7 +6,7 @@
 
 import { putBytes } from '../../../system/byte-source.js';
 
-export { GuestSpan, sourceAt, sourceFields, putBytes } from '../../../system/byte-source.js';
+export { BytePieces, GuestSpan, sourceAt, sourceFields, putBytes } from '../../../system/byte-source.js';
 
 /** @typedef {import('../../../system/byte-source.js').ByteSource} ByteSource */
 

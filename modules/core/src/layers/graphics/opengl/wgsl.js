@@ -246,28 +246,27 @@ export function lightingStateOf(lighting){
 }
 
 /**
- * The lighting's values into a uniform block: the light model's ambient, the
- * front material and every enabled light. A spot direction goes in unit
- * length, and a light without a cone with a cosine of -2, which no angle
- * reaches, and an exponent of zero, so the shader's one formula gives it the
- * full light the specification does.
+ * The lighting's values into a uniform block: the light model's ambient, the front material
+ * and every enabled light. A spot direction goes in unit length, and a light without a cone
+ * with a cosine of -2, which no angle reaches, and an exponent of zero, so the shader's one
+ * formula gives it the full light the specification does.
  *
- * @param {Float32Array} block
- * @param {import('./pipeline.js').SceneLighting} lighting
+ * @param {Float32Array} block @param {import('./pipeline.js').SceneLighting} lighting
+ * @param {number} [o]  where the block begins in `block`
  */
-export function writeLighting(block, lighting){
-    block.set(lighting.model.ambient, UNIFORM.lightModelAmbient);
+export function writeLighting(block, lighting, o = 0){
+    block.set(lighting.model.ambient, o + UNIFORM.lightModelAmbient);
     const m = lighting.material;
-    block.set(m.emission, UNIFORM.material);
-    block.set(m.ambient, UNIFORM.material + 4);
-    block.set(m.diffuse, UNIFORM.material + 8);
-    block.set(m.specular, UNIFORM.material + 12);
-    block[UNIFORM.material + 16] = m.shininess;
+    block.set(m.emission, o + UNIFORM.material);
+    block.set(m.ambient, o + UNIFORM.material + 4);
+    block.set(m.diffuse, o + UNIFORM.material + 8);
+    block.set(m.specular, o + UNIFORM.material + 12);
+    block[o + UNIFORM.material + 16] = m.shininess;
     const count = Math.min(lighting.lights.length, LIGHTS);
     for (let i = 0; i < count; i++)
     {
         const light = lighting.lights[i];
-        const at = UNIFORM.lights + i * LIGHT_FLOATS;
+        const at = o + UNIFORM.lights + i * LIGHT_FLOATS;
         block.set(light.ambient, at + LIGHT.ambient);
         block.set(light.diffuse, at + LIGHT.diffuse);
         block.set(light.specular, at + LIGHT.specular);
@@ -632,13 +631,25 @@ const sameStencil = (a, b, masks)=>a === b || (!!a && !!b && a.func === b.func
     && (!masks || (a.readMask === b.readMask && a.writeMask === b.writeMask)));
 
 /**
+ * Whether two combiners print the same in `drawKey`.
+ *
+ * @param {import('./texture.js').CombineState} a @param {import('./texture.js').CombineState} b
+ */
+function sameCombine(a, b){
+    return a.rgb === b.rgb && a.alpha === b.alpha && a.rgbScale === b.rgbScale
+        && a.alphaScale === b.alphaScale && sameItems(a.sourceRgb, b.sourceRgb)
+        && sameItems(a.sourceAlpha, b.sourceAlpha) && sameItems(a.operandRgb, b.operandRgb)
+        && sameItems(a.operandAlpha, b.operandAlpha);
+}
+
+/**
  * Whether two states have the same `drawKey`, without building either: every
  * value the key prints, compared as it is printed or more strictly, so a true
  * answer always means equal keys and a false one at worst builds a key that
  * turns out the same. Most draws keep the state of the draw before them, and
  * the key is a string of a hundred-odd characters made on every one. Every
  * object a state holds is made for that state and not changed after, but a
- * unit's combiner, which is why a unit in COMBINE mode is never the same.
+ * unit's combiner, which a state kept to compare with holds a copy of.
  *
  * @param {DrawState} a @param {DrawState} b
  * @returns {boolean}
@@ -678,10 +689,9 @@ export function sameKeyInputs(a, b){
         {
             return false;
         }
-        // A unit's combiner is the context's own record, changed in place by
-        // glTexEnv: the state a previous draw kept may name the very object
-        // this one does, so there is nothing to compare it with.
-        if (x.mode === GL.COMBINE)
+        // A unit's combiner is the context's own record, changed in place by glTexEnv:
+        // compared by value, against the copy a kept state holds (`keyOf` in gpu.js).
+        if (x.mode === GL.COMBINE && !sameCombine(x.combine, y.combine))
         {
             return false;
         }

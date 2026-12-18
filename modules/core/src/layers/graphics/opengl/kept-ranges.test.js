@@ -113,3 +113,23 @@ test('a range is its kind, address and length: one let go is not found again', (
     assert.deepEqual(dropped.slice(2), [`indices 0 ${quarter - 4}`, `indices 0 ${quarter - 8}`],
         'each pushing out the next drawn longest ago');
 });
+
+test('ranges watched past the bytes watched, each new one in a record another let go, are '
+    + 'each watched from their own first ask, by their own watch', ()=>{
+    const length = KEPT_BYTES / 8;
+    const keep = createKeptRanges(()=>null, address=>({
+        take: (/** @type {number} */ at)=>{
+            assert.equal(at, address, 'a range looked at through its own watch');
+            return [];
+        },
+    }));
+    for (let i = 0; i < 40; i++)
+    {
+        const at = AT + i * length;
+        const before = keptLooks();
+        assert.equal(keep.stillAt('indices', at, length, before), null, `range ${i}: new`);
+        assert.equal(keep.stillAt('indices', at, length, before), 'written',
+            `range ${i}: a copy from before its watch began is not its bytes`);
+        assert.equal(keep.stillAt('indices', at, length, keptLooks()), 'handed', `range ${i}`);
+    }
+});

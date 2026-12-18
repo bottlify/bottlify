@@ -519,6 +519,15 @@ export function createGlContext(options = {}){
         }
     };
 
+    /** What a ring's run says of a record its routines could not have written. @param {string} name */
+    const refusedRun = name=>{
+        if (name === 'commands')
+        {
+            options.divergence?.('a command ring held a record its routines could not have'
+                + ' written');
+        }
+    };
+
     /** @param {string} detail */
     const diverge = detail=>{
         if (!diverged.has(detail))
@@ -643,7 +652,7 @@ export function createGlContext(options = {}){
      */
     const clearWith = request=>{
         const box = scissorBox();
-        const colourMask = record(GL.COLOR_WRITEMASK).values.map(value=>value !== 0);
+        const writeMask = record(GL.COLOR_WRITEMASK).values;
         if (gpu && attached)
         {
             gpu.clear(context, {
@@ -652,7 +661,8 @@ export function createGlContext(options = {}){
                 colour: request.colour,
                 depth: request.depth,
                 stencil: request.stencil,
-                colourMask,
+                // Each channel's 0 or 1 as the state holds it, read once.
+                colourMask: writeMask,
                 masks: request.masks,
                 depthMask: record(GL.DEPTH_WRITEMASK).values[0] !== 0,
                 stencilMask: record(GL.STENCIL_WRITEMASK).values[0],
@@ -664,7 +674,7 @@ export function createGlContext(options = {}){
         {
             const first = request.masks?.[0];
             fillBox(framebuffer, request.colour.map(toByte), box, first === undefined
-                ? colourMask : [1, 2, 4, 8].map(bit=>(first & bit) !== 0));
+                ? writeMask.map(value=>value !== 0) : [1, 2, 4, 8].map(bit=>(first & bit) !== 0));
         }
         if ((request.mask & GL.DEPTH_BUFFER_BIT) && record(GL.DEPTH_WRITEMASK).values[0] !== 0)
         {
@@ -927,19 +937,12 @@ export function createGlContext(options = {}){
          * them (`playPieces`). None answers anything, so only a record the routines could
          * not have written is worth saying.
          *
-         * @param {readonly import('../internal/guest-span.js').ByteSource[]} pieces
-         * @param {ArrayLike<number>} marks
-         * @param {Parameters<typeof playPieces>[3]} copies
+         * @param {import('../internal/guest-span.js').BytePieces} pieces
+         * @param {Parameters<typeof playPieces>[2]} copies
          * @returns {number} how many calls were made
          */
-        commands(pieces, marks, copies){
-            return playPieces(context, pieces, marks, copies, name=>{
-                if (name === 'commands')
-                {
-                    options.divergence?.('a command ring held a record its routines could not'
-                        + ' have written');
-                }
-            });
+        commands(pieces, copies){
+            return playPieces(context, pieces, copies, refusedRun);
         },
 
         // --- the error flag ---
@@ -1260,7 +1263,7 @@ export function createGlContext(options = {}){
             setValue(GL.BLEND_DST_RGB, destination);
             setValue(GL.BLEND_SRC_ALPHA, source);
             setValue(GL.BLEND_DST_ALPHA, destination);
-            kernel.side.allBuffers?.(GL.BLEND_SRC_RGB, [source, destination, source, destination]);
+            kernel.side.allBuffers?.(GL.BLEND_SRC_RGB, record(GL.BLEND_SRC_RGB).values);
         },
 
         /** @param {number} func */

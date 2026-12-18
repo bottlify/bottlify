@@ -286,7 +286,9 @@ flowchart TB
   that range, so a graphics worker is sent the copy once and the address after, until the
   program writes the indices again. A run of the ring goes to the worker as one `commands`
   call: its records in pieces, each draw by address a piece of its own, marked kept (its
-  header and arguments only) or handed (the whole record). Where the context's state then
+  header and arguments only) or handed (the whole record). The pieces travel as one run of
+  bytes with the cuts between them and their marks (`BytePieces`), which the worker reads
+  where the batch holds them, with no view made a piece. Where the context's state then
   forbids reading the indices in place, the worker plays the copy instead, a kept draw's
   record coming as the answer the engine's own play of it gave (`playPieces`).
 - **Direct3D 11 over the same device.** Direct3D 10 put the pipeline on the device; 11 moved it

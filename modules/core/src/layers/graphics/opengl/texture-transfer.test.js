@@ -201,9 +201,9 @@ test('guest frames unpack into final storage with skips, layers and byte swappin
     guest.view = ()=>assert.fail('an upload must not join frames');
     guest.contiguous = ()=>null;
     const snapshot = guest.snapshot;
-    guest.snapshot = (address, count, into)=>{
+    guest.snapshot = (address, count, into, offset)=>{
         assert.ok(into);
-        return snapshot(address, count, into);
+        return snapshot(address, count, into, offset);
     };
     for (const [format, type] of [[GL.RGBA, GL.UNSIGNED_BYTE], [GL.RGB, GL.SHORT],
         [GL.BGRA, GL.FLOAT], [GL.RGB, GL.UNSIGNED_SHORT_5_6_5], [GL.LUMINANCE, GL.UNSIGNED_BYTE]])

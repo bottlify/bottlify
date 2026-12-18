@@ -225,6 +225,20 @@ const INDEX_TYPES = new Set([GL.UNSIGNED_BYTE, GL.UNSIGNED_SHORT, GL.UNSIGNED_IN
 const isRingIndices = given=>typeof given?.at === 'number';
 
 /**
+ * What `ringArrays` says, by the draw's name: made once, as a draw says it at every call.
+ * @type {Map<string, string>}
+ */
+const lateArrays = new Map();
+
+/** @param {string} name */
+const lateArraysOf = name=>{
+    const said = `${name} the command ring carried read client arrays when the ring was`
+        + ' played, not when it was made: the routines kept another state';
+    lateArrays.set(name, said);
+    return said;
+};
+
+/**
  * Indices moved by a base vertex. Apart from the draw, whose every call made a context
  * for a closure over its base vertex.
  *
@@ -449,21 +463,28 @@ export function installArrayCalls(context, kernel){
             {
                 return null;
             }
-            return (at, length)=>{
-                const bytes = buffer.data.subarray(at, at + length);
-                if (bytes.length === length)
-                {
-                    return bytes;
-                }
-                // Past the store's end GL leaves what a draw reads undefined:
-                // zeros, rather than a call that throws out of the program's.
-                const whole = new Uint8Array(length);
-                whole.set(bytes);
-                return whole;
-            };
+            return (at, length)=>storeBytes(buffer, at, length);
         }
         const memory = kernel.memory();
         return memory ? (at, length)=>sourceAt(memory.guest, at, length) : null;
+    };
+
+    /**
+     * A buffer object's bytes from `at`, as `readerFor` reads them.
+     *
+     * @param {any} buffer @param {number} at @param {number} length
+     */
+    const storeBytes = (buffer, at, length)=>{
+        const bytes = buffer.data.subarray(at, at + length);
+        if (bytes.length === length)
+        {
+            return bytes;
+        }
+        // Past the store's end GL leaves what a draw reads undefined:
+        // zeros, rather than a call that throws out of the program's.
+        const whole = new Uint8Array(length);
+        whole.set(bytes);
+        return whole;
     };
 
     /**
@@ -752,10 +773,9 @@ export function installArrayCalls(context, kernel){
                     kernel.side.glslExecutable?.()?.linked);
             indices = drawIndices;
             indices.bytes = kept ? null : typeof supplied !== 'number'
-                ? supplied.subarray(0, length) : bound === 0 ? readGuest(base, length)
-                    : /** @type {NonNullable<ReturnType<typeof readerFor>>} */ (readerFor({
-                        size: 1, type: indexed.type, stride: 0, pointer: 0, buffer: bound,
-                    }))(base, length);
+                ? supplied.length === length ? supplied : supplied.subarray(0, length)
+                : bound === 0 ? readGuest(base, length)
+                    : storeBytes(/** @type {any} */ (bufferObject), base, length);
             indices.type = indexed.type;
             indices.buffer = bufferObject;
             indices.offset = offset;
@@ -2046,8 +2066,7 @@ export function installArrayCalls(context, kernel){
             const words = drawSources();
             if ((words[3] & words[4]) !== 0)
             {
-                kernel.diverge(`${name} the command ring carried read client arrays when the`
-                    + ' ring was played, not when it was made: the routines kept another state');
+                kernel.diverge(lateArrays.get(name) ?? lateArraysOf(name));
             }
         },
 

@@ -24,7 +24,7 @@
  */
 
 import { textOf } from '@bottlify/cellar/advanced';
-import { GuestSpan } from '../internal/guest-span.js';
+import { BytePieces, GuestSpan, putBytes } from '../internal/guest-span.js';
 import { wholeAddress } from '../../../system/address.js';
 
 /**
@@ -41,7 +41,7 @@ const INLINE_STRING = 0xfffffffe;
 const TAG = {
     UNDEFINED: 0, NULL: 1, FALSE: 2, TRUE: 3, INT: 4, DOUBLE: 5, STRING: 6, ARRAY: 7,
     OBJECT: 8, BYTES: 9, REF: 10, SERVICE: 11, NEW_SHAPE: 12, SHAPE: 13, FLAT: 14,
-    MAP: 15, SET: 16,
+    MAP: 15, SET: 16, PIECES: 17,
 };
 
 /**
@@ -291,6 +291,47 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
     };
 
     /**
+     * A source's pieces as one run of bytes, each piece's bytes after the one before, with the
+     * cuts between them and each piece's mark: the reader views the three where they lie.
+     *
+     * @param {BytePieces} item
+     */
+    const piecesOf = item=>{
+        const { records, cuts, marks, count } = item;
+        room(16);
+        bytes[at++] = TAG.PIECES;
+        view.setUint32(at, count, true);
+        at += 4;
+        at += -length() & 7;
+        let total = 0;
+        for (let k = 0; k < count; k++)
+        {
+            emit32(total);
+            total += cuts[k * 2 + 1] - cuts[k * 2];
+            emit32(total);
+        }
+        for (let k = 0; k < count; k++)
+        {
+            emit8(marks[k]);
+        }
+        room(8);
+        at += -length() & 7;
+        for (let k = 0; k < count; k++)
+        {
+            const to = cuts[k * 2 + 1];
+            // A part at a time, as a span's bytes go (`typed`): the room is reserved first.
+            for (let offset = cuts[k * 2]; offset < to;)
+            {
+                room(1);
+                const size = Math.min(end - at, to - offset);
+                putBytes(bytes, at, records, offset, size);
+                at += size;
+                offset += size;
+            }
+        }
+    };
+
+    /**
      * @param {any} item @param {RefOf} refOf @param {number} [depth]
      * @param {Site} [site]  where in a call the value is, for a structure's shape
      * @returns {boolean} whether an argument was a service, sent as one
@@ -341,6 +382,11 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
         if (ArrayBuffer.isView(item) || item instanceof GuestSpan)
         {
             typed(item);
+            return false;
+        }
+        if (item instanceof BytePieces)
+        {
+            piecesOf(item);
             return false;
         }
         const ref = refOf(item);
@@ -760,6 +806,20 @@ export function createReader({ ref, service, owned = false }){
         at += length;
         return owned ? array.slice() : array;
     };
+    /** What the writer's `piecesOf` wrote, viewed where it lies. */
+    const pieces = ()=>{
+        const count = emit32();
+        at = (at + 7) & ~7;
+        const cuts = new Uint32Array(/** @type {ArrayBuffer} */ (buffer), base + at, count * 2);
+        at += count * 8;
+        const marks = new Uint8Array(/** @type {ArrayBuffer} */ (buffer), base + at, count);
+        at = (at + count + 7) & ~7;
+        const total = count > 0 ? cuts[count * 2 - 1] : 0;
+        const records = new Uint8Array(/** @type {ArrayBuffer} */ (buffer), base + at, total);
+        at += total;
+        return owned ? new BytePieces(records.slice(), cuts.slice(), marks.slice(), count)
+            : new BytePieces(records, cuts, marks, count);
+    };
     /**
      * @param {{ keys: string[], kinds: number[] | null }} shape
      * @returns {Record<string, any>}
@@ -827,6 +887,7 @@ export function createReader({ ref, service, owned = false }){
                 return out;
             }
             case TAG.BYTES: return typed();
+            case TAG.PIECES: return pieces();
             case TAG.REF: return ref(emit32());
             case TAG.SERVICE: return service();
             case TAG.FLAT: return flat(shapes[emit32()]);

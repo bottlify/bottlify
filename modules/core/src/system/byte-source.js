@@ -30,6 +30,24 @@ export class GuestSpan {
 /** @typedef {GuestSpan | Uint8Array} ByteSource */
 
 /**
+ * One source cut into pieces, each marked: piece `k` is `records`' bytes from `cuts[2k]` to
+ * `cuts[2k + 1]`, its mark `marks[k]`. A run of hundreds of pieces is one source and two
+ * lists rather than a view a piece, on either side of the wire.
+ */
+export class BytePieces {
+    /**
+     * @param {ByteSource} records @param {Uint32Array} cuts @param {Uint8Array} marks
+     * @param {number} count
+     */
+    constructor(records, cuts, marks, count){
+        this.records = records;
+        this.cuts = cuts;
+        this.marks = marks;
+        this.count = count;
+    }
+}
+
+/**
  * Validate the entire input but keep only its address across an allocation.
  * @param {import('./port.js').Port} guest @param {number} address @param {number} length
  */
@@ -68,16 +86,33 @@ export function putBytes(into, at, source, from = 0, length = source.length - fr
         const size = Math.min(length, source.length - from);
         if (size > 0)
         {
-            source.guest.snapshot(source.address + from, size,
-                at === 0 && size === into.length ? into : into.subarray(at, at + size));
+            source.guest.snapshot(source.address + from, size, into, at);
         }
+    }
+    else if (from === 0 && length >= source.length)
+    {
+        writeRange(into, at, source);
     }
     else
     {
-        writeRange(into, at, from === 0 && length >= source.length ? source
-            : source.subarray(from, from + length));
+        const size = Math.min(length, source.length - from);
+        // A short part byte by byte: a view of it made to copy it was most of the cost.
+        if (size <= SHORT_COPY)
+        {
+            for (let k = 0; k < size; k++)
+            {
+                into[at + k] = source[from + k];
+            }
+        }
+        else
+        {
+            writeRange(into, at, source.subarray(from, from + size));
+        }
     }
 }
+
+/** The most bytes `putBytes` copies one at a time rather than through a view. */
+const SHORT_COPY = 64;
 
 /** Read a single byte within a validated source.
  * @param {ByteSource} source @param {number} at

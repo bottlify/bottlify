@@ -5341,9 +5341,9 @@ test('user pointers write split vertices and indices to the draw ring before ret
     guest.contiguous = ()=>null;
     guest.view = ()=>assert.fail('staged a user array');
     const read = guest.snapshot;
-    guest.snapshot = (address, length, into)=>{
+    guest.snapshot = (address, length, into, at)=>{
         assert.ok(into, 'the ring provides the destination');
-        return read(address, length, into);
+        return read(address, length, into, at);
     };
     for (const type of [D3DPT.TRIANGLELIST, D3DPT.TRIANGLEFAN, D3DPT.POINTLIST])
     {

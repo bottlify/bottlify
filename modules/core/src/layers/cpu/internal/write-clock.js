@@ -152,6 +152,9 @@ export function createWriteClock({ take, epochs }){
     };
 }
 
+/** What a look that found nothing written answers. @type {number[]} */
+const NO_PAGES = /** @type {any} */ (Object.freeze([]));
+
 /**
  * A watch's own state, its `take` shared by all: a caller may hold tens of thousands
  * (the GL ranges a draw reads), and a closure, its context and a page array each was
@@ -180,27 +183,28 @@ class Watch {
         const atByte = wholeAddress(from);
         const low = Math.max(first, Math.floor(atByte / PAGE));
         const high = Math.min(last, Math.floor((atByte + Math.max(bytes, 1) - 1) / PAGE));
-        /** @type {number[]} */
-        const changed = [];
         if (high < low)
         {
-            return changed;
+            return NO_PAGES;
         }
         const at = clock.look(low, high);
         const seen = this.seen;
         if (typeof seen === 'number')
         {
-            if ((clock.writtenAt.get(first) ?? 0) > seen)
-            {
-                changed.push(first);
-            }
             this.seen = at;
-            return changed;
+            return (clock.writtenAt.get(first) ?? 0) > seen ? [first] : NO_PAGES;
         }
+        // Most looks find nothing written: those answer the one empty list.
+        /** @type {number[]} */
+        let changed = NO_PAGES;
         for (let page = low; page <= high; page++)
         {
             if ((clock.writtenAt.get(page) ?? 0) > seen[page - first])
             {
+                if (changed === NO_PAGES)
+                {
+                    changed = [];
+                }
                 changed.push(page);
             }
             seen[page - first] = at;

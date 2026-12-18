@@ -198,15 +198,16 @@ test('a ring run\'s pieces are its records while the run is played, a run inside
             }
             return new GuestSpan(guest, at, 72);
         };
-        /** @param {readonly import('../internal/guest-span.js').ByteSource[]} pieces */
-        const read = pieces=>pieces.map(piece=>[...guest.snapshot(
-        /** @type {GuestSpan} */ (piece).address, piece.length)]);
+        /** @param {import('../internal/guest-span.js').BytePieces} pieces */
+        const read = pieces=>Array.from({ length: pieces.count }, (_, k)=>[...guest.snapshot(
+            /** @type {GuestSpan} */ (pieces.records).address + pieces.cuts[k * 2],
+            pieces.cuts[k * 2 + 1] - pieces.cuts[k * 2])]);
         /** @type {number[][][]} */
         const played = [];
         let inner = /** @type {GuestSpan | null} */ (null);
         const context = {
             ringMarks: ()=>({ draws: [6, RING_HANDED], count: 2, written: 0 }),
-            /** @param {readonly import('../internal/guest-span.js').ByteSource[]} pieces */
+            /** @param {import('../internal/guest-span.js').BytePieces} pieces */
             commands(pieces){
                 const before = read(pieces);
                 if (inner)
@@ -218,7 +219,7 @@ test('a ring run\'s pieces are its records while the run is played, a run inside
                 assert.deepEqual(read(pieces), before,
                     'a run inside it leaves its pieces as they were');
                 played.push(before);
-                return pieces.length;
+                return pieces.count;
             },
         };
         const first = ring(0x100, 1);

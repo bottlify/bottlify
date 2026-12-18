@@ -121,20 +121,39 @@ const BLANK_TEXELS = new WeakMap();
  */
 const NO_MATRICES = Object.freeze([]);
 
+/** How many stencil faces a context keeps to hand out again. */
+const FACES = 8;
+
 /**
- * One face's stencil, the `last` one while it reads the same: whatever keeps a face keeps a
- * value that is never written again.
+ * One face's stencil, one of the `faces` handed out lately while it reads the same, the
+ * newest first: a shadow's passes take turns between a few, and whatever keeps a face keeps
+ * a value that is never written again.
  *
- * @param {any} last @param {number} func @param {number} reference @param {number} readMask
+ * @param {any[]} faces @param {number} func @param {number} reference @param {number} readMask
  * @param {number} writeMask @param {number} fail @param {number} zfail @param {number} zpass
  */
-function stencilFace(last, func, reference, readMask, writeMask, fail, zfail, zpass){
+function stencilFace(faces, func, reference, readMask, writeMask, fail, zfail, zpass){
     readMask &= 0xff;
     writeMask &= 0xff;
-    return last && last.func === func && last.reference === reference
-        && last.readMask === readMask && last.writeMask === writeMask && last.fail === fail
-        && last.zfail === zfail && last.zpass === zpass ? last
+    let found = 0;
+    for (; found < faces.length; found++)
+    {
+        const face = faces[found];
+        if (face.func === func && face.reference === reference && face.readMask === readMask
+            && face.writeMask === writeMask && face.fail === fail && face.zfail === zfail
+            && face.zpass === zpass)
+        {
+            break;
+        }
+    }
+    const face = found < faces.length ? faces[found]
         : { func, reference, readMask, writeMask, fail, zfail, zpass };
+    for (let k = Math.min(found, FACES - 1); k > 0; k--)
+    {
+        faces[k] = faces[k - 1];
+    }
+    faces[0] = face;
+    return face;
 }
 
 /** @param {{ width: number, height: number }} level */
@@ -378,6 +397,8 @@ export function createSceneBuilder(kernel){
     let lastStencil = null;
     /** @type {any} */
     let lastStencilBack = null;
+    /** The stencil faces handed out lately, front and back alike (`stencilFace`). @type {any[]} */
+    const stencilFaces = [];
     /** @type {any} */
     let lastCull = null;
     /** @type {any} */
@@ -517,7 +538,7 @@ export function createSceneBuilder(kernel){
         const stencilOn = on(GL.STENCIL_TEST);
         if (stencilOn)
         {
-            lastStencil = stencilFace(lastStencil, record(GL.STENCIL_FUNC).values[0],
+            lastStencil = stencilFace(stencilFaces, record(GL.STENCIL_FUNC).values[0],
                 record(GL.STENCIL_REF).values[0], record(GL.STENCIL_VALUE_MASK).values[0],
                 record(GL.STENCIL_WRITEMASK).values[0], record(GL.STENCIL_FAIL).values[0],
                 record(GL.STENCIL_PASS_DEPTH_FAIL).values[0],
@@ -705,7 +726,7 @@ export function createSceneBuilder(kernel){
      * @param {boolean} twoSide
      */
     function stencilBack(twoSide){
-        lastStencilBack = stencilFace(lastStencilBack, backOf(twoSide, GL.STENCIL_BACK_FUNC),
+        lastStencilBack = stencilFace(stencilFaces, backOf(twoSide, GL.STENCIL_BACK_FUNC),
             backOf(twoSide, GL.STENCIL_BACK_REF), backOf(twoSide, GL.STENCIL_BACK_VALUE_MASK),
             backOf(twoSide, GL.STENCIL_BACK_WRITEMASK), backOf(twoSide, GL.STENCIL_BACK_FAIL),
             backOf(twoSide, GL.STENCIL_BACK_PASS_DEPTH_FAIL),

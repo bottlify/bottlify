@@ -425,6 +425,8 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
 
     /** Scratch for the integer writers, so a dword does not cost an allocation. */
     const scratch = new Uint8Array(8);
+    /** `scratch`'s first so many bytes, by count: one view each, made once. */
+    const scratchViews = Array.from({ length: 9 }, (_, length)=>scratch.subarray(0, length));
 
     /** Scratch for reinterpreting a dword's bits as the float it carries. */
     const floatBits = new DataView(new ArrayBuffer(4));
@@ -587,7 +589,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         {
             scratch[i] = (value >>> (i * 8)) & 0xff;
         }
-        write(address, scratch.subarray(0, length));
+        write(address, scratchViews[length] ?? scratch.subarray(0, length));
     };
 
     /**

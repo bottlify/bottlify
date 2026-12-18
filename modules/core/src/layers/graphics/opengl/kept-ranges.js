@@ -103,6 +103,12 @@ export function createKeptRanges(take, watchWrites = null){
     const watched = createRanges();
     let watchedBytes = 0;
     /**
+     * The records of watched ranges let go, each filled again by the next range watched:
+     * a frame's draws watch hundreds of ranges new to it, a record each.
+     * @type {KeptRange[]}
+     */
+    const spareWatched = [];
+    /**
      * Whether a copy of the range made after `since` (`keptLooks`) is still its bytes:
      * `kept` where both sides keep them, `handed` where the copy is to be handed over,
      * `written` where it may not be; null where the side has no write watch, and for a
@@ -121,12 +127,21 @@ export function createKeptRanges(take, watchWrites = null){
             {
                 // Looked at from now: what is taken now is what it compares against.
                 watch.take(address, length);
-                watched.add(/** @type {any} */ ({ code, address, length, watch, from: ++looks,
-                    drop: null, bytes: null }));
+                const added = spareWatched.pop() ?? /** @type {KeptRange} */ ({ code: 0,
+                    address: 0, length: 0, watch: null, from: 0, drop: null, bytes: null });
+                added.code = code;
+                added.address = address;
+                added.length = length;
+                added.watch = watch;
+                added.from = ++looks;
+                watched.add(added);
                 watchedBytes += length;
                 while (watchedBytes > KEPT_BYTES)
                 {
-                    watchedBytes -= /** @type {KeptRange} */ (watched.dropOldest()).length;
+                    const old = /** @type {KeptRange} */ (watched.dropOldest());
+                    watchedBytes -= old.length;
+                    old.watch = null;
+                    spareWatched.push(old);
                 }
             }
             return null;
@@ -190,6 +205,8 @@ export function createKeptRanges(take, watchWrites = null){
                 watchedBytes -= range.length;
                 entry.watch = range.watch;
                 entry.from = range.from;
+                range.watch = null;
+                spareWatched.push(range);
             }
             entry.stale = false;
         }

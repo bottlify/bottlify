@@ -112,7 +112,7 @@ export function installCoreCalls(context, kernel){
             }
             setValue(GL.BLEND_EQUATION_RGB, rgb);
             setValue(GL.BLEND_EQUATION_ALPHA, alpha);
-            kernel.side.allBuffers?.(GL.BLEND_EQUATION_RGB, [rgb, alpha]);
+            kernel.side.allBuffers?.(GL.BLEND_EQUATION_RGB, record(GL.BLEND_EQUATION_RGB).values);
         },
 
         /**
@@ -136,7 +136,7 @@ export function installCoreCalls(context, kernel){
             setValue(GL.BLEND_DST_RGB, dstRgb);
             setValue(GL.BLEND_SRC_ALPHA, srcAlpha);
             setValue(GL.BLEND_DST_ALPHA, dstAlpha);
-            kernel.side.allBuffers?.(GL.BLEND_SRC_RGB, [srcRgb, dstRgb, srcAlpha, dstAlpha]);
+            kernel.side.allBuffers?.(GL.BLEND_SRC_RGB, record(GL.BLEND_SRC_RGB).values);
         },
 
         // --- stencil, face by face ---

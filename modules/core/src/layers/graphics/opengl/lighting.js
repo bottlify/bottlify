@@ -133,16 +133,55 @@ export function normalMatrix(m){
     lastUpper[6] = g;
     lastUpper[7] = h;
     lastUpper[8] = i;
+    lastNormal = writeNormalMatrix(m, NORMAL_SCRATCH, 0, 3)
+        ? Object.freeze(Array.from(NORMAL_SCRATCH)) : IDENTITY_3;
+    return lastNormal;
+}
+
+/** `normalMatrix`'s nine numbers before they are its answer. */
+const NORMAL_SCRATCH = new Float64Array(9);
+
+/**
+ * `normalMatrix` written into `out` from `at`, each column `stride` apart: for a reader that
+ * takes it at once, as a uniform block does, with nothing made. The identity where the
+ * matrix is singular.
+ *
+ * @param {ArrayLike<number>} m @param {{ [index: number]: number }} out @param {number} at
+ * @param {number} stride
+ * @returns {boolean} whether the matrix had an inverse
+ */
+export function writeNormalMatrix(m, out, at, stride){
+    const a = m[0];
+    const b = m[4];
+    const c = m[8];
+    const d = m[1];
+    const e = m[5];
+    const f = m[9];
+    const g = m[2];
+    const h = m[6];
+    const i = m[10];
     const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    if (det === 0)
+    {
+        for (let k = 0; k < 9; k++)
+        {
+            out[at + Math.floor(k / 3) * stride + k % 3] = IDENTITY_3[k];
+        }
+        return false;
+    }
     // The inverse is the adjugate over the determinant, and the adjugate is
     // the cofactor matrix transposed -- so the inverse transpose is simply
     // the cofactor matrix over the determinant, laid out column by column.
-    lastNormal = det === 0 ? IDENTITY_3 : Object.freeze([
-        (e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det,
-        (f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det,
-        (d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det,
-    ]);
-    return lastNormal;
+    out[at] = (e * i - f * h) / det;
+    out[at + 1] = (c * h - b * i) / det;
+    out[at + 2] = (b * f - c * e) / det;
+    out[at + stride] = (f * g - d * i) / det;
+    out[at + stride + 1] = (a * i - c * g) / det;
+    out[at + stride + 2] = (c * d - a * f) / det;
+    out[at + stride * 2] = (d * h - e * g) / det;
+    out[at + stride * 2 + 1] = (b * g - a * h) / det;
+    out[at + stride * 2 + 2] = (a * e - b * d) / det;
+    return true;
 }
 
 /**
