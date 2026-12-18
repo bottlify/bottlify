@@ -243,25 +243,13 @@ export function createRelink(state){
             transfer: [...copies.values()].map(bytes=>/** @type {ArrayBuffer} */ (bytes.buffer)) };
     };
 
-    // How many quiet intervals a due relink waits at most: a load's burst of new code
-    // passes in one or two, a trickle of modules never lets one go by.
-    const OVERDUE_QUIETS = 4;
-    let modulesSinceRelink = 0;
-    let modulePublishedAt = 0;
-    let dueAt = 0;
-    // A trickle of new modules can keep restarting the quiet interval.
-    // Only the batch that makes the relink due starts its maximum wait.
-    const batchPublished = ()=>{
-        modulePublishedAt = rt.corkRetired;
-        if (++modulesSinceRelink === Math.ceil(settings.relinkAfter))
-        {
-            dueAt = modulePublishedAt;
-        }
-    };
-
     /**
-     * Only one executor relinks at a time. It takes the others' modules first
-     * so the same regions are not compiled twice.
+     * One step of a relink, when the translator is otherwise idle: once enough
+     * batch modules have gathered and none has come for `relinkQuiet` instructions
+     * of translated code, the running regions go in chunks of `relinkRegions` to be
+     * formed again and emitted into one module each -- on the worker if there is one.
+     * One executor of a process relinks at a time (`claimRelink`), each first taking
+     * what the others relinked (`relinkedElsewhere`).
      *
      * @param {any} store @returns {boolean} whether a chunk was taken this call
      */
@@ -272,16 +260,14 @@ export function createRelink(state){
         }
         if (relinkQueue === null)
         {
-            const due = settings.relinkAfter > 0 && modulesSinceRelink >= settings.relinkAfter;
-            const overdue = due && rt.corkRetired - dueAt >= OVERDUE_QUIETS * settings.relinkQuiet;
-            if (!overdue && mergeStep(store))
+            if (mergeStep(store))
             {
                 return true;
             }
             // Another executor's relink is in the store: what it covers here moves to it
             // now, whether or not this one would relink - else each held its own copy.
             const stored = codeShared?.relinksStored() ?? storedSeen;
-            if (!overdue && stored !== storedSeen && store !== null)
+            if (stored !== storedSeen && store !== null)
             {
                 storedSeen = stored;
                 const waiting = [...regions].filter(record=>!record.linked);
@@ -291,12 +277,15 @@ export function createRelink(state){
                     return false;
                 }
             }
-            if (!due)
+            if (settings.relinkAfter <= 0 || rt.modulesSinceRelink < settings.relinkAfter)
             {
                 return false;
             }
-            // Compiling everything again during a load competes with new code.
-            if (!overdue && rt.corkRetired - modulePublishedAt < settings.relinkQuiet)
+            // Not while the program is still reaching new code: every region is
+            // emitted and compiled a second time, and runs in the engine's baseline
+            // code again until that is done - a process that ends soon after pays
+            // it and gets nothing back.
+            if (rt.corkRetired - rt.modulePublishedAt < settings.relinkQuiet)
             {
                 counts.relinkNotQuiet++;
                 return false;
@@ -311,8 +300,6 @@ export function createRelink(state){
                     return false;
                 }
                 claimed = true;
-                // This relink also looks up everything a separate adoption would take.
-                storedSeen = stored;
             }
             // Only what still lives in a batch's own small module: a region
             // relinked once stays in its big one.
@@ -327,7 +314,7 @@ export function createRelink(state){
             const queue = left=>[...chunksOf(hot.filter(left), settings.relinkRegions),
                 ...chunksOf(cold.filter(left),
                     Math.min(settings.relinkCold, settings.relinkRegions))];
-            modulesSinceRelink = 0;
+            rt.modulesSinceRelink = 0;
             counts.relinks++;
             // Two executors running the same code held two relinked copies of it, of
             // different bytes: what another relinked is taken as it made it.
@@ -952,7 +939,6 @@ export function createRelink(state){
     };
     return {
         pagesFor,
-        batchPublished,
         relinkStep,
         relinkEnded,
         relinkPending: ()=>claimed || rt.relinkPuts.length > 0,

@@ -25,10 +25,9 @@ const NO_TAIL_CALLS = 'this host\'s wasm has no tail calls: every region leaves 
     + ' and there is no entry hash';
 
 /** A machine of 4 MiB with cork's own layout and a runtime over it.
- * @param {Record<string, unknown>} config @param {() => number} [now]  the runtime's clock
- * @param {32 | 64} [bits] */
-function machine(config, now = undefined, bits = 32){
-    const layout = ownLayout({ bits, ramSize: 4 << 20, hashSlots: 1 << 16 });
+ * @param {Record<string, unknown>} config @param {() => number} [now]  the runtime's clock */
+function machine(config, now = undefined){
+    const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16 });
     const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
     const bytes = ()=>new Uint8Array(memory.buffer);
     const view = ()=>new DataView(memory.buffer);
@@ -127,40 +126,6 @@ async function runToHalt(m, at, { budget = 1_000_000, held } = {}){
         }
     }
     assert.fail('the program halted');
-}
-
-for (const bits of /** @type {const} */ ([32, 64]))
-{
-    test(`a trickle of new modules cannot keep a relink waiting forever, ${bits}-bit`,
-        async()=>{
-            const m = machine({ batchRegions: 1, maxBatchRegions: 1, relinkQuiet: 32,
-                relinkAfter: 16, mergeAfter: 0 }, undefined, bits);
-            // Load sixteen modules together, then publish one per two instructions.
-            for (let i = 0; i < 80; i++)
-            {
-                const at = 0x2000 + i * 16;
-                m.write(at, [0x05, ...le32(i), 0xf4]);
-                m.runtime.noteHot(at, 0, 64);
-                await m.runtime.translatePending();
-                if (i >= 16)
-                {
-                    assert.equal(m.runtime.run(m.runtime.entryOf(at), 100).kind, 'halt');
-                }
-                await m.runtime.translatePending();
-                if (i === 78)
-                {
-                    assert.equal(diagnostics(m).heldModules, 79);
-                    assert.equal(diagnostics(m).relinks, 0);
-                }
-            }
-            // Hot and cold regions go in separate chunks.
-            await m.runtime.translatePending();
-            const d = diagnostics(m);
-            assert.equal(d.retired, 128);
-            assert.equal(d.relinks, 1);
-            assert.equal(d.relinked, 80);
-            assert.ok(d.heldModules <= 2);
-        });
 }
 
 test('a relink puts the regions entered lately in one module and the rest in small ones',

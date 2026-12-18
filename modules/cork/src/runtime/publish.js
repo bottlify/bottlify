@@ -78,9 +78,14 @@ export function createPublish(state){
             refusedWhy[key] = (refusedWhy[key] ?? 0) + times;
         }
     };
+    /** Batch modules instantiated since the last relink began. */
+    let modulesSinceRelink = 0;
     /** The records of this relink's regions on their way to the store, for the other
      * executors to take once there (`relinksStored`). @type {Promise<void>[]} */
     const relinkPuts = [];
+    // What the translated code had retired when the last of them was published: a
+    // relink waits until none has come for a while (`relinkQuiet`).
+    let modulePublishedAt = 0;
 
     /**
      * Stamps a built or stored region and publishes every block start as an
@@ -449,7 +454,8 @@ export function createPublish(state){
         }
         if (counted)
         {
-            rt.batchPublished();
+            modulesSinceRelink++;
+            modulePublishedAt = rt.corkRetired;
         }
     };
 
@@ -1008,6 +1014,9 @@ export function createPublish(state){
         toPublish,
         get workerRequest(){ return workerRequest; },
         set workerRequest(value){ workerRequest = value; },
+        get modulesSinceRelink(){ return modulesSinceRelink; },
+        set modulesSinceRelink(value){ modulesSinceRelink = value; },
+        get modulePublishedAt(){ return modulePublishedAt; },
         publishBatch,
         applyRelink,
         publishLater,
