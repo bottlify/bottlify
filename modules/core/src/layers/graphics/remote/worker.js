@@ -234,6 +234,8 @@ export function serveGraphics(scope, deps){
     let ledger = null;
     /** What the backend's dynamic buffers hold (`dynamicHeld`). @type {(() => any) | null} */
     let heldBy = null;
+    /** What the backend's bind-group cache holds (`bindGroups`). @type {(() => any) | null} */
+    let groupsBy = null;
     /**
      * The backend's names in the run's cache, once the run hands them
      * (`backend`): an owner of its own, numbered by the keeper, for as long
@@ -726,6 +728,7 @@ export function serveGraphics(scope, deps){
             presentTo: (/** @type {any} */ frame)=>present(device, frame),
             scratches: name=>backendRooms.scratch(name) });
         heldBy = ()=>backend.dynamicHeld();
+        groupsBy = ()=>backend.bindGroups();
         return { device, backend, adapter: {
             vendor: adapter.info?.vendor ?? '',
             architecture: adapter.info?.architecture ?? '',
@@ -961,7 +964,8 @@ export function serveGraphics(scope, deps){
             whileFull: driven?.drain,
             latency: ()=>latency.diagnostics(),
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
-                dynamic: heldBy?.() ?? null, scratch: backendRooms.figures() } : null),
+                dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
+                scratch: backendRooms.figures() } : null),
             times: ()=>latency.times(),
             // A batch sent after the guest's memory grew may use what it gained:
             // it waits for the longer view, which comes by message.

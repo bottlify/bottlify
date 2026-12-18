@@ -35,7 +35,8 @@ test('an identical group is built once and reused inside one pass', ()=>{
 
     assert.equal(first, second);
     assert.equal(gpu.count('createBindGroup'), 1);
-    assert.deepEqual(cache.stats(), { created: 1, reused: 1 });
+    assert.deepEqual(cache.stats(), { created: 1, reused: 1, held: 1, letGo: 0, generations: 0,
+        missedFor: { layout: 1 } });
 });
 
 test('the cache is keyed on buffer identity, not on the binding slot', ()=>{
@@ -340,4 +341,52 @@ test('queued uniform slots survive other submits and expire when their page is r
     third.release();
     pool.release();
     assert.equal(rooms.figures().held, 0);
+});
+
+test('the groups are held two generations: one asked for again moves to the newer, one not'
+    + ' asked for goes, and the held count stays bounded however many are made', ()=>{
+    const gpu = createFakeDevice();
+    const cache = createBindingCache({ device: gpu.device, generation: 2 });
+    const layout = gpu.device.createBindGroupLayout({});
+    const texture = gpu.device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: 4 });
+    const views = Array.from({ length: 4 }, ()=>texture.createView());
+    const bind = (/** @type {number} */ k)=>cache.get(layout, [{ binding: 0, resource: views[k] }]);
+    const a = bind(0);
+    const b = bind(1);
+    bind(2);
+    assert.equal(bind(0), a, 'found in the older generation');
+    assert.equal(gpu.count('createBindGroup'), 3);
+    bind(3);
+    assert.notEqual(bind(1), b, 'b was asked for in neither of the last two: it went, made anew');
+    assert.equal(gpu.count('createBindGroup'), 5);
+    assert.equal(bind(0), a, 'a, moved to the newer, stayed');
+    for (let k = 0; k < 40; k++)
+    {
+        cache.get(layout, [{ binding: 0, resource: texture.createView() }]);
+    }
+    const stats = cache.stats();
+    assert.ok(stats.held <= 4, `held ${stats.held}`);
+    assert.equal(stats.created - stats.held, stats.letGo, 'each group made is held or let go');
+    // The first group met its layout first; b made again met nothing new.
+    assert.deepEqual(stats.missedFor, { layout: 1, view: 43, combination: 1 });
+});
+
+test('a group over a destroyed texture is never found for its successor: another object,'
+    + ' another group, its own view in it', ()=>{
+    const gpu = createFakeDevice();
+    const cache = createBindingCache({ device: gpu.device });
+    const layout = gpu.device.createBindGroupLayout({});
+    const sampler = {};
+    const descriptor = { size: [4, 4], format: 'rgba8unorm', usage: 4 };
+    const first = gpu.device.createTexture(descriptor);
+    const before = cache.get(layout, [{ binding: 0, resource: first.createView() },
+        { binding: 1, resource: sampler }]);
+    first.destroy();
+    const next = gpu.device.createTexture(descriptor);
+    const view = next.createView();
+    const after = cache.get(layout, [{ binding: 0, resource: view },
+        { binding: 1, resource: sampler }]);
+    assert.notEqual(after, before);
+    assert.equal(gpu.of('createBindGroup')[1].descriptor.entries[0].resource, view);
+    assert.equal(cache.stats().missedFor.view, 1, 'the new view is what made it');
 });

@@ -1668,6 +1668,13 @@ function describe(result, context, calls, symbols){
             say(`      heaviest buffer kinds: ${gpuHeld.heaviestBufferKinds.join(', ') || 'none'}`);
             const kinds = gpuHeld.heaviestTextureKinds.join(', ') || 'none';
             say(`      heaviest texture kinds: ${kinds}`);
+            // A held count that only grows is groups kept over objects the program let go of.
+            const groups = gpuHeld.bindGroups;
+            say(groups ? `      bind groups: made ${groups.created}, found again ${groups.reused},`
+                + ` held ${groups.held}, let go ${groups.letGo} in ${groups.generations}`
+                + ` generations; misses by what they met first: ${Object.entries(
+                    groups.missedFor).map(([kind, count])=>`${kind} ${count}`).join(', ')
+                    || 'none'}` : '      bind groups: not measured');
         }
         // How often a present waited for the device, and how far behind the
         // device ever was: a run on a slow adapter goes at the device's pace.

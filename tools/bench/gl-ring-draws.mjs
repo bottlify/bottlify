@@ -28,6 +28,7 @@
  *   node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24]
  *       [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]
  *       [--sites 12] [--profile <file>] [--watch stamps|clock] [--dynamic] [--models 1]
+ *       [--fresh 0]
  *
  * --lights sets the frame's size (23 draws a light: 690 at 30, Doom 3's frame of a lit
  * room). --batch is how many draws the ring holds when the host reads it (a crossing call
@@ -47,6 +48,9 @@
  * a buffer redefined each frame by glBufferSubDataARB before each draw, at rising offsets,
  * and indices written again each frame. --models spreads the static vertices over that many
  * buffer objects, a draw reading its model's, as a level's models each have their own.
+ * --fresh makes that many of the draws' textures anew each frame (deleted, named and
+ * specified again), as a level streamed in or a texture of a video is. Each run prints its
+ * bind groups: made, held and let go of.
  */
 
 import { writeFileSync } from 'node:fs';
@@ -84,6 +88,7 @@ const topSites = Number(flag('--sites', '12'));
 const clockWatch = flag('--watch', 'stamps') === 'clock';
 const dynamicGeometry = args.includes('--dynamic');
 const models = Math.max(1, Number(flag('--models', '1')));
+const fresh = Math.max(0, Number(flag('--fresh', '0')));
 /** The run's cache: the textures, the buffer stores and the backend's scratch rings. */
 const CACHE_BYTES = 192 << 20;
 
@@ -401,6 +406,18 @@ async function run(profiler = null){
     writing(0x200000, DYNAMIC_SIZES[0]);
     /** @param {number} f */
     const redefine = f=>{
+        for (let k = 0; k < Math.min(fresh, textures.length); k++)
+        {
+            writing(0x3080, 4);
+            view.setUint32(0x3080, textures[k], true);
+            gl('glDeleteTextures', 1, 0x3080);
+            gl('glGenTextures', 1, 0x3080);
+            textures[k] = view.getUint32(0x3080, true);
+            gl('glBindTexture', GL.TEXTURE_2D, textures[k]);
+            gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+            gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+                staging);
+        }
         for (const [k, size] of DYNAMIC_SIZES.entries())
         {
             gl('glBindBufferARB', GL.ARRAY_BUFFER, dynamic[(k + f) % 2]);
@@ -763,7 +780,7 @@ async function run(profiler = null){
         end();
     }
     return { perDraw, workerPerDraw, wireBytes: wire / (frames - 3) / draws,
-        holds: holds / (frames - 3), profile };
+        holds: holds / (frames - 3), profile, groups: backend.bindGroups?.() ?? null };
 }
 
 /**
@@ -838,7 +855,7 @@ console.log(`${remote ? 'remote' : 'direct'}, state ${doom ? 'doom' : 'none'}, `
     + `node ${process.versions.node}`);
 for (let r = 0; r < runs; r++)
 {
-    const { perDraw, workerPerDraw, wireBytes, holds } = await run();
+    const { perDraw, workerPerDraw, wireBytes, holds, groups } = await run();
     const sorted = [...perDraw].sort((a, b)=>a - b);
     const worker = [...workerPerDraw].sort((a, b)=>a - b);
     console.log(`run ${r + 1}: ${median(perDraw).toFixed(2)} µs a draw `
@@ -846,6 +863,11 @@ for (let r = 0; r < runs; r++)
         + `wire ${Math.round(wireBytes)} bytes a draw, ${holds.toFixed(1)} holds a frame`
         + (remote ? `; worker ${median(workerPerDraw).toFixed(2)} µs a draw (min ${
             worker[0].toFixed(2)})` : ''));
+    console.log(groups ? `  bind groups: made ${groups.created}, found again ${groups.reused},`
+        + ` held ${groups.held}, let go ${groups.letGo} in ${groups.generations} generations;`
+        + ` misses by what they met first: ${Object.entries(groups.missedFor)
+            .map(([kind, count])=>`${kind} ${count}`).join(', ') || 'none'}`
+        : '  bind groups: not measured');
 }
 const profiler = new Session();
 profiler.connect();

@@ -115,38 +115,77 @@ export function dynamicOffsetsOf(entries, arrays){
 const isDynamic = resource=>resource !== null && typeof resource === 'object'
     && Boolean(resource.buffer) && resource.dynamicOffset !== undefined;
 
+/** How many groups a generation of the bind-group cache makes before the next begins. */
+export const GROUP_GENERATION = 4096;
+
 /**
- * A bind-group cache with the lifetime of one render pass.
+ * What a group binds that the cache met first in it, by kind: what made it a group of its
+ * own. A GPU object of the browser's by its interface, a fake device's by its `kind`.
  *
- * @param {{ device: import('../contract.js').GpuDeviceLike }} options
+ * @param {any} resource @returns {string}
+ */
+const kindOf = resource=>{
+    const browser = /** @type {any} */ (globalThis);
+    /** @param {string} name */
+    const is = name=>typeof browser[name] === 'function' && resource instanceof browser[name];
+    return is('GPUTextureView') ? 'view' : is('GPUSampler') ? 'sampler'
+        : is('GPUExternalTexture') ? 'external'
+            : typeof resource?.kind === 'string' ? resource.kind : 'other';
+};
+
+/**
+ * The bind groups made, in two generations: one asked for again from the older moves to
+ * the newer, and when the newer has made `generation` the older goes. One over a texture
+ * or buffer let go of goes within two: keeping all held each one's GPU objects for the run.
+ * A group is found by the identity of what it binds (`resourceId`): a destroyed texture
+ * or buffer is never handed to bind again, and its successor is another object.
+ *
+ * @param {{ device: import('../contract.js').GpuDeviceLike, generation?: number }} options
  * @returns {any}
  */
 export function createBindingCache(options){
-    /** @type {Map<number, any>} */
-    const groups = new Map();
-    let created = 0;
-    let reused = 0;
+    const generation = options.generation ?? GROUP_GENERATION;
     /**
-     * The groups' keys as words -- the layout, then each entry's binding and
-     * what it binds -- numbered by an FNV-1a hash of them, a hit compared in
-     * full: a key is asked for on every draw, and a string for it was most of
-     * what a draw left on the heap.
+     * The groups by an FNV-1a hash of their keys as words -- the layout, then each
+     * entry's binding and what it binds -- a hit compared in full: a key is asked for on
+     * every draw, and a string for it was most of what a draw left on the heap.
      *
-     * @type {Map<number, { words: Int32Array, key: number }[]>}
+     * @type {Map<number, { words: Int32Array, group: any }[]>}
      */
-    const keys = new Map();
-    let nextKey = 0;
+    let young = new Map();
+    /** @type {Map<number, { words: Int32Array, group: any }[]>} */
+    let old = new Map();
+    let youngCount = 0;
+    let oldCount = 0;
+    const stats = { created: 0, reused: 0, letGo: 0, generations: 0,
+        /** @type {Record<string, number>} what the misses met first, by kind */
+        missedFor: /** @type {Record<string, number>} */ ({}) };
     let words = new Int32Array(64);
+    /** The kind of the first object met for the first time in the key being made. */
+    let fresh = '';
 
-    /** @param {any} layout @param {any[]} entries @returns {number} */
-    const keyOf = (layout, entries)=>{
+    /** @param {any} resource @param {string} [kind] */
+    const idOf = (resource, kind)=>{
+        if (fresh === '' && !identities.has(resource))
+        {
+            fresh = kind ?? kindOf(resource);
+        }
+        return resourceId(resource);
+    };
+
+    /**
+     * The key's words for `layout` and `entries`, how many.
+     * @param {any} layout @param {any[]} entries @returns {number}
+     */
+    const wordsOf = (layout, entries)=>{
         const needed = 1 + entries.length * 5;
         if (needed > words.length)
         {
             words = new Int32Array(Math.max(needed, words.length * 2));
         }
         let at = 0;
-        words[at++] = resourceId(layout);
+        fresh = '';
+        words[at++] = idOf(layout, 'layout');
         for (let i = 0; i < entries.length; i++)
         {
             const resource = entries[i].resource;
@@ -156,39 +195,61 @@ export function createBindingCache(options){
                 // The dynamic offset is not part of the group: it is given at
                 // bind time, which is what lets one group serve every draw.
                 words[at++] = 1;
-                words[at++] = resourceId(resource.buffer);
+                words[at++] = idOf(resource.buffer, 'buffer');
                 words[at++] = resource.offset === undefined ? 0 : resource.offset;
                 words[at++] = resource.size === undefined ? -1 : resource.size;
             }
             else
             {
                 words[at++] = 0;
-                words[at++] = resourceId(resource);
+                words[at++] = idOf(resource);
             }
         }
-        // A small integer, as a map's key: a full 32-bit hash was a number made each draw.
-        const hash = fnv1a(words, FNV_OFFSET, at) & 0x3fffffff;
-        const bucket = keys.get(hash);
+        return at;
+    };
+
+    /**
+     * The index of the entry in `bucket` keyed by the words, or -1.
+     * @param {{ words: Int32Array }[] | undefined} bucket @param {number} count
+     */
+    const found = (bucket, count)=>{
         if (bucket !== undefined)
         {
             for (let i = 0; i < bucket.length; i++)
             {
-                if (sameWords(bucket[i].words, words, at))
+                if (sameWords(bucket[i].words, words, count))
                 {
-                    return bucket[i].key;
+                    return i;
                 }
             }
         }
-        const entry = { words: words.slice(0, at), key: nextKey++ };
+        return -1;
+    };
+
+    /**
+     * @param {Map<number, { words: Int32Array, group: any }[]>} into @param {number} hash
+     * @param {{ words: Int32Array, group: any }} entry
+     */
+    const put = (into, hash, entry)=>{
+        const bucket = into.get(hash);
         if (bucket !== undefined)
         {
             bucket.push(entry);
         }
         else
         {
-            keys.set(hash, [entry]);
+            into.set(hash, [entry]);
         }
-        return entry.key;
+    };
+
+    /** The older generation goes, the newer becomes it. */
+    const turn = ()=>{
+        stats.letGo += oldCount;
+        stats.generations++;
+        old = young;
+        oldCount = youngCount;
+        young = new Map();
+        youngCount = 0;
     };
 
     return {
@@ -202,13 +263,36 @@ export function createBindingCache(options){
             {
                 throw new Error('A bind group needs an explicit layout object');
             }
-            const key = keyOf(layout, entries);
-            const cached = groups.get(key);
-            if (cached)
+            const count = wordsOf(layout, entries);
+            // A small integer, as a map's key: a full 32-bit hash was a number made each draw.
+            const hash = fnv1a(words, FNV_OFFSET, count) & 0x3fffffff;
+            const bucket = young.get(hash);
+            const at = found(bucket, count);
+            if (at >= 0)
             {
-                reused++;
-                return cached;
+                stats.reused++;
+                return /** @type {any[]} */ (bucket)[at].group;
             }
+            const older = old.get(hash);
+            const before = found(older, count);
+            if (before >= 0)
+            {
+                const list = /** @type {{ words: Int32Array, group: any }[]} */ (older);
+                const entry = list[before];
+                list[before] = list[list.length - 1];
+                list.pop();
+                if (list.length === 0)
+                {
+                    old.delete(hash);
+                }
+                oldCount--;
+                put(young, hash, entry);
+                youngCount++;
+                stats.reused++;
+                return entry.group;
+            }
+            const kind = fresh === '' ? 'combination' : fresh;
+            stats.missedFor[kind] = (stats.missedFor[kind] ?? 0) + 1;
             // The entries are the caller's, and may be written over for its
             // next draw, a buffer binding's too: the group is made from a copy
             // of them as they are.
@@ -221,17 +305,27 @@ export function createBindingCache(options){
                         && entry.resource.buffer ? { ...entry.resource } : entry.resource,
                 })),
             });
-            groups.set(key, group);
-            created++;
+            if (youngCount >= generation)
+            {
+                turn();
+            }
+            put(young, hash, { words: words.slice(0, count), group });
+            youngCount++;
+            stats.created++;
             return group;
         },
 
+        /**
+         * Groups made and found again, held now and let go of, the generations turned,
+         * and what each miss met first, by kind (`kindOf`; `combination` where every
+         * object was met before).
+         */
         stats(){
-            return { created, reused };
+            return { ...stats, held: youngCount + oldCount, missedFor: { ...stats.missedFor } };
         },
 
         /** Groups built so far: a number, read around every draw's `get`. */
-        created: ()=>created,
+        created: ()=>stats.created,
     };
 }
 

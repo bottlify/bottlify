@@ -1868,6 +1868,9 @@ export function createBackend(options){
         /** What the shader modules cost: built, reused, and the compiler's time. */
         shaderStats: ()=>shaders.stats(),
 
+        /** The bind groups made, found again, held and let go of (`createBindingCache`). */
+        bindGroups: ()=>cache.stats(),
+
         diagnostics(){
             const snapshot = profiler.snapshot();
             return {
@@ -1875,6 +1878,7 @@ export function createBackend(options){
                 shaders: shaders.stats(),
                 shaderMessages: shaders.messages(),
                 pipelines: pipelines.stats(),
+                bindGroups: cache.stats(),
                 gpuPasses: gpuTimer.stats(),
                 uniforms: uniforms.stats(),
                 buffers: [...dynamicBuffers].map(buffer=>buffer.diagnostics()),
