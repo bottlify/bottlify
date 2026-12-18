@@ -6,6 +6,7 @@
    "host -> guest (writeMemory)": 4,
    "guest read use": 2,
    "guest -> host (readMemory)": 2,
+   "guest -> unverified destination": 1,
    "block into block (.set)": 2,
    "block copied (.slice)": 1
   },
@@ -64,9 +65,15 @@
   "src/layers/audio/dsound/seam.js": {
    "host -> guest (writeMemory)": 9
   },
+  "src/system/laid-image.js": {
+   "block into block (.set)": 1
+  },
+  "src/layers/filesystem/internal/memory-store.js": {
+   "block into block (.set)": 1
+  },
   "src/layers/win32/kernel32/vfs.js": {
+   "host -> guest (writeMemory)": 2,
    "block into block (.set)": 3,
-   "host -> guest (writeMemory)": 1,
    "block copied (.slice)": 1
   },
   "src/layers/audio/dmusic/waves.js": {
@@ -92,11 +99,8 @@
   "src/layers/cpu/internal/context.js": {
    "block into block (.set)": 4
   },
-  "src/system/laid-image.js": {
-   "block into block (.set)": 1
-  },
   "src/layers/cpu/internal/cork-host.js": {
-   "block into block (.set)": 9,
+   "block into block (.set)": 11,
    "block into a JS array (Array.from)": 1,
    "host -> guest (writeMemory)": 1,
    "block copied (.slice)": 1
@@ -123,9 +127,6 @@
   },
   "src/layers/cpu/internal/fpu-image.js": {
    "block into block (.set)": 2
-  },
-  "src/layers/filesystem/internal/memory-store.js": {
-   "block into block (.set)": 1
   },
   "src/layers/filesystem/internal/page-file.js": {
    "block into block (.set)": 3
@@ -191,6 +192,9 @@
   },
   "src/layers/graphics/webgpu/internal/programmable.js": {
    "block into block (.set)": 7
+  },
+  "src/layers/graphics/internal/held-bytes.js": {
+   "block into block (.set)": 1
   },
   "src/layers/graphics/internal/texel-store.js": {
    "block copied (.slice)": 1
@@ -323,7 +327,8 @@
    "block into a JS array ([...])": 1
   },
   "src/layers/graphics/opengl/level-spill.js": {
-   "block into block (.set)": 1
+   "block into block (.set)": 1,
+   "block copied (.slice)": 1
   },
   "src/layers/graphics/opengl/gpu.js": {
    "block into block (.set)": 10,
@@ -335,7 +340,7 @@
   },
   "src/layers/graphics/opengl/context-textures.js": {
    "block into block (.set)": 7,
-   "block copied (.slice)": 3,
+   "block copied (.slice)": 5,
    "guest read use": 1,
    "guest -> host (readMemory)": 1
   },
@@ -591,6 +596,7 @@
    "guest read use": 2
   },
   "src/layers/memory/internal/accessors.js": {
+   "block into block (.set)": 1,
    "host -> guest (writeMemory)": 2
   },
   "src/layers/memory/module.js": {
@@ -747,7 +753,7 @@
   },
   "src/layers/win32/kernel32/files.js": {
    "guest -> host, string": 7,
-   "host -> guest (writeMemory)": 14,
+   "host -> guest (writeMemory)": 10,
    "guest read use": 1,
    "guest -> host (readMemory)": 1,
    "block into block (.set)": 1
@@ -949,9 +955,9 @@
   "src/layers/win32/kernel32/mapping.js": {
    "block into block (.set)": 2,
    "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 2,
    "guest read use": 1,
-   "guest -> host (readMemory)": 1
+   "guest -> host (readMemory)": 1,
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/kernel32/consoleio.js": {
    "guest -> host, string": 1
