@@ -59,7 +59,7 @@ const tooShort = (sizes, parameter, values)=>values.length < (sizes.get(paramete
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installLightingCalls(context, kernel){
-    const { enter, setError, record, setState } = kernel;
+    const { enter, setError, record, setState, setValue } = kernel;
 
     const lights = Array.from({ length: LIGHTS }, (unused, index)=>createLight(index));
     const materials = { front: createMaterial(), back: createMaterial() };
@@ -108,7 +108,7 @@ export function installLightingCalls(context, kernel){
      * @param {number[]} values
      */
     function setLight(name, light, parameter, values){
-        if (!enter(name, [light, parameter, values]))
+        if (!enter(name, light, parameter, values))
         {
             return;
         }
@@ -192,7 +192,7 @@ export function installLightingCalls(context, kernel){
      * @param {number[]} values
      */
     function setMaterial(name, face, parameter, values){
-        if (!enter(name, [face, parameter, values]))
+        if (!enter(name, face, parameter, values))
         {
             return;
         }
@@ -252,7 +252,7 @@ export function installLightingCalls(context, kernel){
      * @param {number[]} values
      */
     function setFog(name, parameter, values){
-        if (!enter(name, [parameter, values]))
+        if (!enter(name, parameter, values))
         {
             return;
         }
@@ -265,7 +265,7 @@ export function installLightingCalls(context, kernel){
                     setError(GL.INVALID_ENUM);
                     return;
                 }
-                setState(GL.FOG_MODE, [value]);
+                setValue(GL.FOG_MODE, value);
                 return;
             case GL.FOG_DENSITY:
                 if (value < 0)
@@ -273,12 +273,12 @@ export function installLightingCalls(context, kernel){
                     setError(GL.INVALID_VALUE);
                     return;
                 }
-                setState(GL.FOG_DENSITY, [value]);
+                setValue(GL.FOG_DENSITY, value);
                 return;
             case GL.FOG_START:
             case GL.FOG_END:
             case GL.FOG_INDEX:
-                setState(parameter, [value]);
+                setValue(parameter, value);
                 return;
             case GL.FOG_COLOR:
                 if (values.length < 4)
@@ -295,7 +295,7 @@ export function installLightingCalls(context, kernel){
                     setError(GL.INVALID_ENUM);
                     return;
                 }
-                setState(GL.FOG_COORDINATE_SOURCE, [value]);
+                setValue(GL.FOG_COORDINATE_SOURCE, value);
                 return;
             default:
                 setError(GL.INVALID_ENUM);
@@ -319,7 +319,7 @@ export function installLightingCalls(context, kernel){
          * @returns {number[] | null}
          */
         glGetLightfv(light, parameter){
-            if (!enter('glGetLightfv', [light, parameter]))
+            if (!enter('glGetLightfv', light, parameter))
             {
                 return null;
             }
@@ -359,7 +359,7 @@ export function installLightingCalls(context, kernel){
 
         /** @param {number} parameter @param {number[]} values */
         glLightModelfv(parameter, values){
-            if (!enter('glLightModelfv', [parameter, values]))
+            if (!enter('glLightModelfv', parameter, values))
             {
                 return;
             }
@@ -375,7 +375,7 @@ export function installLightingCalls(context, kernel){
                     return;
                 case GL.LIGHT_MODEL_LOCAL_VIEWER:
                 case GL.LIGHT_MODEL_TWO_SIDE:
-                    setState(parameter, [values[0] ? 1 : 0]);
+                    setValue(parameter, values[0] ? 1 : 0);
                     return;
                 case GL.LIGHT_MODEL_COLOR_CONTROL:
                     if (values[0] !== GL.SINGLE_COLOR && values[0] !== GL.SEPARATE_SPECULAR_COLOR)
@@ -383,7 +383,7 @@ export function installLightingCalls(context, kernel){
                         setError(GL.INVALID_ENUM);
                         return;
                     }
-                    setState(parameter, [values[0]]);
+                    setValue(parameter, values[0]);
                     return;
                 default:
                     setError(GL.INVALID_ENUM);
@@ -406,7 +406,7 @@ export function installLightingCalls(context, kernel){
          * @returns {number[] | null}
          */
         glGetMaterialfv(face, parameter){
-            if (!enter('glGetMaterialfv', [face, parameter]))
+            if (!enter('glGetMaterialfv', face, parameter))
             {
                 return null;
             }
@@ -436,7 +436,7 @@ export function installLightingCalls(context, kernel){
 
         /** @param {number} face @param {number} mode */
         glColorMaterial(face, mode){
-            if (!enter('glColorMaterial', [face, mode]))
+            if (!enter('glColorMaterial', face, mode))
             {
                 return;
             }
@@ -448,8 +448,8 @@ export function installLightingCalls(context, kernel){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            setState(GL.COLOR_MATERIAL_FACE, [face]);
-            setState(GL.COLOR_MATERIAL_PARAMETER, [mode]);
+            setValue(GL.COLOR_MATERIAL_FACE, face);
+            setValue(GL.COLOR_MATERIAL_PARAMETER, mode);
         },
 
         /** @param {number} parameter @param {number} value */
@@ -464,7 +464,7 @@ export function installLightingCalls(context, kernel){
 
         /** @param {number} plane @param {number[]} equation */
         glClipPlane(plane, equation){
-            if (!enter('glClipPlane', [plane, equation]))
+            if (!enter('glClipPlane', plane, equation))
             {
                 return;
             }
@@ -482,7 +482,7 @@ export function installLightingCalls(context, kernel){
 
         /** @param {number} plane @returns {number[] | null} */
         glGetClipPlane(plane){
-            if (!enter('glGetClipPlane', [plane]))
+            if (!enter('glGetClipPlane', plane))
             {
                 return null;
             }
@@ -499,7 +499,7 @@ export function installLightingCalls(context, kernel){
 
         /** @param {number} red @param {number} green @param {number} blue */
         glSecondaryColor3fEXT(red, green, blue){
-            if (enter('glSecondaryColor3fEXT', [red, green, blue]))
+            if (enter('glSecondaryColor3fEXT', red, green, blue))
             {
                 setState(GL.CURRENT_SECONDARY_COLOR, [red, green, blue, 1]);
             }
@@ -507,9 +507,9 @@ export function installLightingCalls(context, kernel){
 
         /** @param {number} coord */
         glFogCoordfEXT(coord){
-            if (enter('glFogCoordfEXT', [coord]))
+            if (enter('glFogCoordfEXT', coord))
             {
-                setState(GL.CURRENT_FOG_COORDINATE, [coord]);
+                setValue(GL.CURRENT_FOG_COORDINATE, coord);
             }
         },
     });

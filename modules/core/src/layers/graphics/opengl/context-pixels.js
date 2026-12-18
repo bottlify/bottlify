@@ -122,7 +122,7 @@ export function packImage(texels, width, height, format, type, pack){
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installPixelCalls(context, kernel){
-    const { enter, setError, record, setState, diverge } = kernel;
+    const { enter, setError, record, setState, setValue, diverge } = kernel;
 
     /** @returns {PackState} */
     const packState = ()=>({
@@ -232,7 +232,7 @@ export function installPixelCalls(context, kernel){
          * @param {number} w
          */
         glRasterPos4f(x, y, z, w){
-            if (!enter('glRasterPos4f', [x, y, z, w]))
+            if (!enter('glRasterPos4f', x, y, z, w))
             {
                 return;
             }
@@ -240,7 +240,7 @@ export function installPixelCalls(context, kernel){
             const clip = transform(kernel.matrices.projection.current, eye);
             const cw = clip[3];
             const inside = cw > 0 && clip[2] >= -cw && clip[2] <= cw;
-            setState(GL.CURRENT_RASTER_POSITION_VALID, [inside ? 1 : 0]);
+            setValue(GL.CURRENT_RASTER_POSITION_VALID, inside ? 1 : 0);
             if (!inside)
             {
                 return;
@@ -257,7 +257,7 @@ export function installPixelCalls(context, kernel){
             const lit = kernel.side.scene().lit(vertex, eye);
             setState(GL.CURRENT_RASTER_COLOR, lit);
             setState(GL.CURRENT_RASTER_TEXTURE_COORDS, [...vertex.texCoord]);
-            setState(GL.CURRENT_RASTER_DISTANCE, [Math.abs(eye[2] / (eye[3] === 0 ? 1 : eye[3]))]);
+            setValue(GL.CURRENT_RASTER_DISTANCE, Math.abs(eye[2] / (eye[3] === 0 ? 1 : eye[3])));
         },
 
         /** @param {number} x @param {number} y */
@@ -272,10 +272,10 @@ export function installPixelCalls(context, kernel){
 
         /** @param {number} x @param {number} y */
         glPixelZoom(x, y){
-            if (enter('glPixelZoom', [x, y]))
+            if (enter('glPixelZoom', x, y))
             {
-                setState(GL.ZOOM_X, [x]);
-                setState(GL.ZOOM_Y, [y]);
+                setValue(GL.ZOOM_X, x);
+                setValue(GL.ZOOM_Y, y);
             }
         },
 
@@ -288,7 +288,7 @@ export function installPixelCalls(context, kernel){
          * @returns {Uint8Array | Promise<Uint8Array | null> | null}
          */
         glReadnPixels(x, y, width, height, format, type, size){
-            if (!enter('glReadnPixels', [x, y, width, height, format, type, size]))
+            if (!enter('glReadnPixels', x, y, width, height, format, type, size))
             {
                 return null;
             }
@@ -313,7 +313,7 @@ export function installPixelCalls(context, kernel){
          *          promise of them for a framebuffer on the device
          */
         glReadPixels(x, y, width, height, format, type){
-            if (!enter('glReadPixels', [x, y, width, height, format, type]))
+            if (!enter('glReadPixels', x, y, width, height, format, type))
             {
                 return null;
             }
@@ -417,7 +417,7 @@ export function installPixelCalls(context, kernel){
          * @param {Uint8Array | null} texels  already unpacked to RGBA, bottom row first
          */
         glDrawPixels(width, height, format, type, texels){
-            if (!enter('glDrawPixels', [width, height, format, type, texels]))
+            if (!enter('glDrawPixels', width, height, format, type, texels))
             {
                 return;
             }
@@ -447,7 +447,7 @@ export function installPixelCalls(context, kernel){
          * @param {number} type
          */
         glCopyPixels(x, y, width, height, type){
-            if (!enter('glCopyPixels', [x, y, width, height, type]))
+            if (!enter('glCopyPixels', x, y, width, height, type))
             {
                 return;
             }
@@ -504,7 +504,7 @@ export function installPixelCalls(context, kernel){
          * @param {number} ymove
          */
         glBitmap(width, height, xorig, yorig, xmove, ymove){
-            if (!enter('glBitmap', [width, height, xorig, yorig, xmove, ymove]))
+            if (!enter('glBitmap', width, height, xorig, yorig, xmove, ymove))
             {
                 return;
             }
@@ -529,7 +529,7 @@ export function installPixelCalls(context, kernel){
 
         /** @param {number} operation @param {number} value */
         glAccum(operation, value){
-            if (!enter('glAccum', [operation, value]))
+            if (!enter('glAccum', operation, value))
             {
                 return;
             }

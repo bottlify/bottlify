@@ -589,7 +589,7 @@ export function installInterfaceCalls(context, kernel){
          * @returns {number[] | null}
          */
         glGetProgramInterfaceiv(programName, programInterface, pname){
-            if (!enter('glGetProgramInterfaceiv', [programName, programInterface, pname]))
+            if (!enter('glGetProgramInterfaceiv', programName, programInterface, pname))
             {
                 return null;
             }
@@ -635,7 +635,7 @@ export function installInterfaceCalls(context, kernel){
          * @returns {number}
          */
         glGetProgramResourceIndex(programName, programInterface, name){
-            if (!enter('glGetProgramResourceIndex', [programName, programInterface, name]))
+            if (!enter('glGetProgramResourceIndex', programName, programInterface, name))
             {
                 return GL.INVALID_INDEX;
             }
@@ -658,7 +658,7 @@ export function installInterfaceCalls(context, kernel){
          * @returns {string | null}
          */
         glGetProgramResourceName(programName, programInterface, index, size){
-            if (!enter('glGetProgramResourceName', [programName, programInterface, index, size]))
+            if (!enter('glGetProgramResourceName', programName, programInterface, index, size))
             {
                 return null;
             }
@@ -689,8 +689,8 @@ export function installInterfaceCalls(context, kernel){
          * @returns {number[] | null}
          */
         glGetProgramResourceiv(programName, programInterface, index, props, size){
-            if (!enter('glGetProgramResourceiv', [programName, programInterface, index, props,
-                size]))
+            if (!enter('glGetProgramResourceiv', programName, programInterface, index, props,
+                size))
             {
                 return null;
             }
@@ -725,7 +725,7 @@ export function installInterfaceCalls(context, kernel){
          * @returns {number}
          */
         glGetProgramResourceLocation(programName, programInterface, name){
-            if (!enter('glGetProgramResourceLocation', [programName, programInterface, name]))
+            if (!enter('glGetProgramResourceLocation', programName, programInterface, name))
             {
                 return -1;
             }
@@ -737,8 +737,8 @@ export function installInterfaceCalls(context, kernel){
          * @returns {number}
          */
         glGetProgramResourceLocationIndex(programName, programInterface, name){
-            if (!enter('glGetProgramResourceLocationIndex', [programName, programInterface,
-                name]))
+            if (!enter('glGetProgramResourceLocationIndex', programName, programInterface,
+                name))
             {
                 return -1;
             }

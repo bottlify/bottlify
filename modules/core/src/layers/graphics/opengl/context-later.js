@@ -84,7 +84,7 @@ const FORMAT_TARGETS = new Set([GL.TEXTURE_1D, GL.TEXTURE_2D, GL.TEXTURE_3D,
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installLaterCalls(context, kernel){
-    const { enter, setError, setState, record } = kernel;
+    const { enter, setError, setValue, record } = kernel;
 
     /** @param {number} name @returns {import('./objects.js').BufferObject | undefined} */
     const bufferNamed = name=>(name === 0 ? undefined
@@ -99,7 +99,7 @@ export function installLaterCalls(context, kernel){
          * @param {{ width: number, height: number } | null} box
          */
         glInvalidateFramebuffer(target, count, attachments, box){
-            if (!enter('glInvalidateFramebuffer', [target, count, attachments, box]))
+            if (!enter('glInvalidateFramebuffer', target, count, attachments, box))
             {
                 return;
             }
@@ -122,7 +122,7 @@ export function installLaterCalls(context, kernel){
          * @param {number} length
          */
         glInvalidateBufferData(name, offset, length){
-            if (!enter('glInvalidateBufferData', [name, offset, length]))
+            if (!enter('glInvalidateBufferData', name, offset, length))
             {
                 return;
             }
@@ -147,7 +147,7 @@ export function installLaterCalls(context, kernel){
          *     depth: number } | null} box  null for the whole level
          */
         glInvalidateTexImage(name, level, box){
-            if (!enter('glInvalidateTexImage', [name, level, box]))
+            if (!enter('glInvalidateTexImage', name, level, box))
             {
                 return;
             }
@@ -167,7 +167,7 @@ export function installLaterCalls(context, kernel){
          * @param {number} barriers @param {boolean} region
          */
         glMemoryBarrier(barriers, region){
-            if (!enter('glMemoryBarrier', [barriers, region]))
+            if (!enter('glMemoryBarrier', barriers, region))
             {
                 return;
             }
@@ -179,7 +179,7 @@ export function installLaterCalls(context, kernel){
         },
 
         glTextureBarrier(){
-            enter('glTextureBarrier', []);
+            enter('glTextureBarrier');
         },
 
         /**
@@ -189,7 +189,7 @@ export function installLaterCalls(context, kernel){
          * @returns {number}
          */
         glGetGraphicsResetStatus(){
-            return enter('glGetGraphicsResetStatus', []) ? GL.NO_ERROR : GL.NO_ERROR;
+            return enter('glGetGraphicsResetStatus') ? GL.NO_ERROR : GL.NO_ERROR;
         },
 
         /**
@@ -199,7 +199,7 @@ export function installLaterCalls(context, kernel){
          * @param {number} first @param {number} count @param {readonly number[] | null} names
          */
         glBindSamplers(first, count, names){
-            if (!enter('glBindSamplers', [first, count, names]))
+            if (!enter('glBindSamplers', first, count, names))
             {
                 return;
             }
@@ -228,7 +228,7 @@ export function installLaterCalls(context, kernel){
          * @param {number} first @param {number} count @param {readonly number[] | null} names
          */
         glBindImageTextures(first, count, names){
-            if (!enter('glBindImageTextures', [first, count, names]))
+            if (!enter('glBindImageTextures', first, count, names))
             {
                 return;
             }
@@ -270,7 +270,7 @@ export function installLaterCalls(context, kernel){
          * @param {{ offsets: readonly number[], sizes: readonly number[] } | null} ranges
          */
         glBindBuffers(target, first, count, names, ranges){
-            if (!enter('glBindBuffers', [target, first, count, names, ranges]))
+            if (!enter('glBindBuffers', target, first, count, names, ranges))
             {
                 return;
             }
@@ -310,9 +310,9 @@ export function installLaterCalls(context, kernel){
 
         /** @param {number} value */
         glMinSampleShading(value){
-            if (enter('glMinSampleShading', [value]))
+            if (enter('glMinSampleShading', value))
             {
-                setState(GL.MIN_SAMPLE_SHADING_VALUE, [Math.min(1, Math.max(0, value))]);
+                setValue(GL.MIN_SAMPLE_SHADING_VALUE, Math.min(1, Math.max(0, value)));
             }
         },
 
@@ -321,7 +321,7 @@ export function installLaterCalls(context, kernel){
          * @returns {number[] | null}
          */
         glGetInternalformativ(target, internal, pname){
-            if (!enter('glGetInternalformativ', [target, internal, pname]))
+            if (!enter('glGetInternalformativ', target, internal, pname))
             {
                 return null;
             }

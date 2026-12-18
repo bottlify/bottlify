@@ -219,11 +219,11 @@ test('generic attribute current values, arrays and their queries', ()=>{
     assert.deepEqual(context.glGetVertexAttribfvARB(3, GL.VERTEX_ATTRIB_ARRAY_ENABLED_ARB), [1]);
     assert.deepEqual(context.glGetIntegerv(GL.COLOR_ARRAY), [1],
         'attribute 3 enables the primary colour array it aliases');
-    assert.deepEqual(context.side.programs.genericArrays(), [],
+    assert.equal(context.side.programs.genericArray(3), null,
         'an aliased index draws as the conventional array, not as a generic one');
     context.glDisableVertexAttribArrayARB(3);
     assert.deepEqual(context.glGetIntegerv(GL.COLOR_ARRAY), [0]);
-    assert.deepEqual(context.side.programs.genericArrays(), []);
+    assert.equal(context.side.programs.genericArray(3), null);
 
     // A pointer set while a buffer object is bound reads from the buffer,
     // through the conventional record the aliasing table shares.

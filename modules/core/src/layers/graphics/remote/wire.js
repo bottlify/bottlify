@@ -276,7 +276,9 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             }
             return;
         }
-        const run = new Uint8Array(array.buffer, array.byteOffset, byteLength);
+        // Bytes go as they are; another kind is seen as its bytes.
+        const run = array instanceof Uint8Array ? array
+            : new Uint8Array(array.buffer, array.byteOffset, byteLength);
         if (at + byteLength <= end)
         {
             bytes.set(run, at);

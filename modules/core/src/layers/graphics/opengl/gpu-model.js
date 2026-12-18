@@ -18,8 +18,9 @@
  */
 
 import {
-    clientReads, indexBounds, instanceElements, lockedFor, planLayout, vertexRange,
+    clientReads, createSlotPlan, indexBounds, instanceElements, lockedFor, planSlots, vertexRange,
 } from './gpu-layout.js';
+import { indexKind } from './kept-ranges.js';
 
 export function createModelRenderer(){
     /** @type {WeakMap<object, { width: number, height: number }>} */
@@ -34,6 +35,8 @@ export function createModelRenderer(){
     const lockedRead = new Set();
     /** Draws assembled vertex by vertex, as `gpu.js` counts them. */
     const assembled = { draws: 0, vertices: 0, byReason: /** @type {Record<string, number>} */ ({}) };
+    /** The draw's slots, planned again by each draw (`planSlots`). */
+    const plan = createSlotPlan();
 
     return {
         /** @param {object} context @param {{ width: number, height: number }} drawable */
@@ -58,8 +61,7 @@ export function createModelRenderer(){
                 return false;
             }
             // The slots alone: what the twin reads is theirs, and this runs every draw.
-            const layout = planLayout(request.arrays, false);
-            if (!layout)
+            if (!planSlots(request.arrays, plan))
             {
                 return false;
             }
@@ -67,26 +69,27 @@ export function createModelRenderer(){
             {
                 return true;
             }
-            const slots = layout.slots;
             let client = false;
-            for (const slot of slots)
+            for (let index = 0; index < plan.count; index++)
             {
-                if (slot.buffer !== 0 && !request.bufferObject(slot.buffer))
+                const buffer = plan.slots[index].buffer;
+                if (buffer !== 0 && !request.bufferObject(buffer))
                 {
                     return false;
                 }
-                client ||= slot.buffer === 0;
+                client ||= buffer === 0;
             }
             // Kept indices are taken here, where `gpu.js` takes them: the same ranges
             // in the same order on both sides (`kept-ranges.js`).
             const indices = request.indices;
             const bytes = indices && (indices.bytes ?? /** @type {NonNullable<typeof request.keep>} */
-                (request.keep)(`i${indices.type}`, indices.offset, indices.length ?? 0,
+                (request.keep)(indexKind(indices.type), indices.offset, indices.length ?? 0,
                     indices.ring).bytes);
             if (!client || (request.instances ?? 1) === 0)
             {
                 return true;
             }
+            const slots = plan.slots.slice(0, plan.count);
             const scanned = indices && bytes
                 ? indexBounds(bytes, indices.type, request.count) : null;
             const { min, max } = vertexRange(request, scanned);

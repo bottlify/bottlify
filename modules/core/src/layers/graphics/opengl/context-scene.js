@@ -410,54 +410,9 @@ export function createSceneBuilder(kernel){
             target: side.drawTarget?.() ?? null,
             readFramebuffer: side.readFramebuffer?.() ?? null,
             twoSide: on(GL.VERTEX_PROGRAM_TWO_SIDE_ARB),
-            /**
-             * The state a GLSL program's built-in uniforms read, whatever is
-             * enabled: built when a program reads any of it.
-             */
-            glslState: ()=>({
-                lights: side.lights,
-                materials: side.materials,
-                lightModelAmbient: record(GL.LIGHT_MODEL_AMBIENT).values,
-                clipPlanes: side.clipPlanes,
-                fog: {
-                    colour: record(GL.FOG_COLOR).values,
-                    density: record(GL.FOG_DENSITY).values[0],
-                    start: record(GL.FOG_START).values[0],
-                    end: record(GL.FOG_END).values[0],
-                },
-                point: {
-                    size: record(GL.POINT_SIZE).values[0],
-                    min: record(GL.POINT_SIZE_MIN).values[0],
-                    max: record(GL.POINT_SIZE_MAX).values[0],
-                    fade: record(GL.POINT_FADE_THRESHOLD_SIZE).values[0],
-                    attenuation: record(GL.POINT_DISTANCE_ATTENUATION).values,
-                },
-                units: side.units.map((/** @type {any} */ unit)=>({
-                    envColour: unit.env.colour,
-                    eyePlanes: unit.eyePlanes,
-                    objectPlanes: unit.objectPlanes,
-                })),
-            }),
+            glslState,
             stencil: stencilFront,
-            // The back face: GL_EXT_stencil_two_side's own record while
-            // two-sided testing is on, OpenGL 2.0's otherwise -- which the
-            // one-face calls set with the front's and glStencil*Separate on
-            // its own (`setStencilFace`).
-            stencilBack: stencilFront && (()=>{
-                /** @param {number} query */
-                const back = on(GL.STENCIL_TEST_TWO_SIDE_EXT)
-                    ? (/** @type {number} */ query)=>side.extStencilBack.get(query)[0]
-                    : (/** @type {number} */ query)=>record(query).values[0];
-                return {
-                    func: back(GL.STENCIL_BACK_FUNC),
-                    reference: back(GL.STENCIL_BACK_REF),
-                    readMask: back(GL.STENCIL_BACK_VALUE_MASK) & 0xff,
-                    writeMask: back(GL.STENCIL_BACK_WRITEMASK) & 0xff,
-                    fail: back(GL.STENCIL_BACK_FAIL),
-                    zfail: back(GL.STENCIL_BACK_PASS_DEPTH_FAIL),
-                    zpass: back(GL.STENCIL_BACK_PASS_DEPTH_PASS),
-                };
-            })(),
+            stencilBack: stencilFront && stencilBack(on(GL.STENCIL_TEST_TWO_SIDE_EXT)),
             polygonStipple: side.polygonStipple?.() ?? null,
             polygonOffset: on(GL.POLYGON_OFFSET_FILL)
                 ? {
@@ -518,45 +473,102 @@ export function createSceneBuilder(kernel){
             } : null,
             discard: on(GL.RASTERIZER_DISCARD),
 
-            /**
-             * The colour a vertex ends up with: lit, or its own.
-             *
-             * @param {any} vertex
-             * @param {number[]} eye
-             * @returns {number[]}
-             */
-            lit(vertex, eye){
-                if (!lighting)
-                {
-                    return [...vertex.color];
-                }
-                const nm = lighting.normalMatrix;
-                const n = vertex.normal;
-                let normal = [
-                    nm[0] * n[0] + nm[3] * n[1] + nm[6] * n[2],
-                    nm[1] * n[0] + nm[4] * n[1] + nm[7] * n[2],
-                    nm[2] * n[0] + nm[5] * n[1] + nm[8] * n[2],
-                ];
-                if (lighting.normalise)
-                {
-                    normal = normalise(normal);
-                }
-                let material = lighting.material;
-                if (lighting.colourMaterial)
-                {
-                    material = { ...material };
-                    for (const property of lighting.colourMaterial)
-                    {
-                        material[property] = [...vertex.color];
-                    }
-                }
-                return lightVertex({
-                    position: eye, normal, material, model: lighting.model,
-                    lights: lighting.lights,
-                }).primary;
-            },
+            lit,
         };
         return built;
+    }
+
+    /**
+     * The colour a vertex ends up with under a scene's lighting: lit, or its own.
+     *
+     * @this {{ lighting: any }}
+     * @param {any} vertex
+     * @param {number[]} eye
+     * @returns {number[]}
+     */
+    function lit(vertex, eye){
+        const lighting = this.lighting;
+        if (!lighting)
+        {
+            return [...vertex.color];
+        }
+        const nm = lighting.normalMatrix;
+        const n = vertex.normal;
+        let normal = [
+            nm[0] * n[0] + nm[3] * n[1] + nm[6] * n[2],
+            nm[1] * n[0] + nm[4] * n[1] + nm[7] * n[2],
+            nm[2] * n[0] + nm[5] * n[1] + nm[8] * n[2],
+        ];
+        if (lighting.normalise)
+        {
+            normal = normalise(normal);
+        }
+        let material = lighting.material;
+        if (lighting.colourMaterial)
+        {
+            material = { ...material };
+            for (const property of lighting.colourMaterial)
+            {
+                material[property] = [...vertex.color];
+            }
+        }
+        return lightVertex({
+            position: eye, normal, material, model: lighting.model,
+            lights: lighting.lights,
+        }).primary;
+    }
+
+    /**
+     * The state a GLSL program's built-in uniforms read, whatever is enabled: built when a
+     * program reads any of it.
+     */
+    function glslState(){
+        return {
+            lights: side.lights,
+            materials: side.materials,
+            lightModelAmbient: record(GL.LIGHT_MODEL_AMBIENT).values,
+            clipPlanes: side.clipPlanes,
+            fog: {
+                colour: record(GL.FOG_COLOR).values,
+                density: record(GL.FOG_DENSITY).values[0],
+                start: record(GL.FOG_START).values[0],
+                end: record(GL.FOG_END).values[0],
+            },
+            point: {
+                size: record(GL.POINT_SIZE).values[0],
+                min: record(GL.POINT_SIZE_MIN).values[0],
+                max: record(GL.POINT_SIZE_MAX).values[0],
+                fade: record(GL.POINT_FADE_THRESHOLD_SIZE).values[0],
+                attenuation: record(GL.POINT_DISTANCE_ATTENUATION).values,
+            },
+            units: side.units.map((/** @type {any} */ unit)=>({
+                envColour: unit.env.colour,
+                eyePlanes: unit.eyePlanes,
+                objectPlanes: unit.objectPlanes,
+            })),
+        };
+    }
+
+    /**
+     * The back face's stencil: GL_EXT_stencil_two_side's own record while two-sided testing
+     * is on, OpenGL 2.0's otherwise -- which the one-face calls set with the front's and
+     * glStencil*Separate on its own (`setStencilFace`).
+     *
+     * @param {boolean} twoSide
+     */
+    function stencilBack(twoSide){
+        /** @param {number} query */
+        const back = query=>(twoSide ? side.extStencilBack.get(query)[0]
+            : record(query).values[0]);
+        return {
+            func: back(GL.STENCIL_BACK_FUNC),
+            reference: back(GL.STENCIL_BACK_REF),
+            readMask: back(GL.STENCIL_BACK_VALUE_MASK) & 0xff,
+            writeMask: back(GL.STENCIL_BACK_WRITEMASK) & 0xff,
+            fail: back(GL.STENCIL_BACK_FAIL),
+            zfail: back(GL.STENCIL_BACK_PASS_DEPTH_FAIL),
+            zpass: back(GL.STENCIL_BACK_PASS_DEPTH_PASS),
+        };
     }
 
     return {

@@ -223,7 +223,7 @@ export function installDebugCalls(context, kernel){
          * @param {readonly number[]} ids @param {boolean} on
          */
         glDebugMessageControl(source, type, severity, ids, on){
-            if (!enter('glDebugMessageControl', [source, type, severity, ids, on]))
+            if (!enter('glDebugMessageControl', source, type, severity, ids, on))
             {
                 return;
             }
@@ -255,7 +255,7 @@ export function installDebugCalls(context, kernel){
          *     the message for the program's callback, if it goes there
          */
         glDebugMessageInsert(source, type, id, severity, text){
-            if (!enter('glDebugMessageInsert', [source, type, id, severity, text]))
+            if (!enter('glDebugMessageInsert', source, type, id, severity, text))
             {
                 return null;
             }
@@ -279,7 +279,7 @@ export function installDebugCalls(context, kernel){
          * @param {number} entry @param {number} parameter
          */
         debugMessageCallback(entry, parameter){
-            if (enter('debugMessageCallback', [entry, parameter]))
+            if (enter('debugMessageCallback', entry, parameter))
             {
                 callback = { entry, parameter };
             }
@@ -298,7 +298,7 @@ export function installDebugCalls(context, kernel){
          * @returns {DebugMessage[] | null}
          */
         glGetDebugMessageLog(count, room){
-            if (!enter('glGetDebugMessageLog', [count, room]))
+            if (!enter('glGetDebugMessageLog', count, room))
             {
                 return null;
             }
@@ -330,7 +330,7 @@ export function installDebugCalls(context, kernel){
          * @returns {{ message: DebugMessage, entry: number, parameter: number } | null}
          */
         glPushDebugGroup(source, id, text){
-            if (!enter('glPushDebugGroup', [source, id, text]))
+            if (!enter('glPushDebugGroup', source, id, text))
             {
                 return null;
             }
@@ -360,7 +360,7 @@ export function installDebugCalls(context, kernel){
 
         /** @returns {{ message: DebugMessage, entry: number, parameter: number } | null} */
         glPopDebugGroup(){
-            if (!enter('glPopDebugGroup', []))
+            if (!enter('glPopDebugGroup'))
             {
                 return null;
             }
@@ -381,7 +381,7 @@ export function installDebugCalls(context, kernel){
          * @param {number} identifier @param {number} name @param {string | null} text
          */
         glObjectLabel(identifier, name, text){
-            if (!enter('glObjectLabel', [identifier, name, text]))
+            if (!enter('glObjectLabel', identifier, name, text))
             {
                 return;
             }
@@ -431,7 +431,7 @@ export function installDebugCalls(context, kernel){
          * @returns {string | null}  the label, empty for none
          */
         glGetObjectLabel(identifier, name){
-            if (!enter('glGetObjectLabel', [identifier, name]))
+            if (!enter('glGetObjectLabel', identifier, name))
             {
                 return null;
             }

@@ -80,7 +80,7 @@ const TARGETS = new Map([
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installUniformBufferCalls(context, kernel){
-    const { enter, setError, setState } = kernel;
+    const { enterList, setError, setValue } = kernel;
     /** @type {Map<number, (BufferBinding | null)[]>} */
     const tables = new Map([...TARGETS].map(([target, row])=>[target,
         new Array(row.points).fill(null)]));
@@ -110,7 +110,7 @@ export function installUniformBufferCalls(context, kernel){
      * @param {number} offset @param {number | null} size
      */
     const bind = (call, target, index, name, offset, size)=>{
-        if (!enter(call, size === null ? [target, index, name] : [target, index, name, offset,
+        if (!enterList(call, size === null ? [target, index, name] : [target, index, name, offset,
             size]))
         {
             return;
@@ -136,7 +136,7 @@ export function installUniformBufferCalls(context, kernel){
         }
         if (put(target, points, index, name, offset, size, true))
         {
-            setState(/** @type {any} */ (TARGETS.get(target)).general, [name]);
+            setValue(/** @type {any} */ (TARGETS.get(target)).general, name);
         }
     };
 

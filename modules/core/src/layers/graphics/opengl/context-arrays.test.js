@@ -102,13 +102,13 @@ test('enabling through either entry point enables the one array', ()=>{
     context.glEnableVertexAttribArrayARB(8);
     assert.deepEqual(context.glGetIntegerv(GL.TEXTURE_COORD_ARRAY), [1],
         'the generic enable is the conventional array\'s enable');
-    assert.ok(draw().arrays.some((/** @type {any} */ a)=>a.name === 'texCoord0'),
+    assert.ok(draw().arrays.some((/** @type {any} */ a)=>a.name === 'texCoord0' && a.pointer),
         'and the array the generic entry point enabled is drawn');
     context.glDisableClientState(GL.TEXTURE_COORD_ARRAY);
     assert.deepEqual(context.glGetVertexAttribfvARB(8,
         GL.VERTEX_ATTRIB_ARRAY_ENABLED_ARB), [0],
     'the conventional disable is seen through the generic query');
-    assert.ok(!draw().arrays.some((/** @type {any} */ a)=>a.name === 'texCoord0'));
+    assert.ok(!draw().arrays.some((/** @type {any} */ a)=>a.name === 'texCoord0' && a.pointer));
 });
 
 test('the aliasing table\'s other pairs are one array too', ()=>{
@@ -135,8 +135,8 @@ test('the aliasing table\'s other pairs are one array too', ()=>{
     // The indices the table leaves generic keep their own state.
     context.glVertexAttribPointerARB(7, 4, GL.FLOAT, 0, 32, 0x80);
     context.glEnableVertexAttribArrayARB(7);
-    assert.deepEqual(context.side.programs.genericArrays()
-        .map((/** @type {any} */ a)=>a.name), ['attrib7']);
+    assert.deepEqual(Array.from({ length: 16 }, (_, index)=>index)
+        .filter(index=>context.side.programs.genericArray(index)), [7]);
 });
 
 test('a lit draw reaches the device as it is, with the lighting its shader lights it by', ()=>{

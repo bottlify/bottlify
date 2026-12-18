@@ -193,7 +193,7 @@ export const FRAMEBUFFER_CALLS_NOT_COMPILED = Object.freeze([
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installFramebufferCalls(context, kernel){
-    const { enter, setError, setState, diverge } = kernel;
+    const { enter, setError, setValue, diverge } = kernel;
 
     /**
      * The share group's framebuffers, by name; generated names hold null
@@ -351,16 +351,16 @@ export function installFramebufferCalls(context, kernel){
         const buffers = drawFbo ? drawFbo.drawBuffers : defaultDrawBuffers;
         for (let k = 0; k < COLOR_ATTACHMENTS; k++)
         {
-            setState(GL.DRAW_BUFFER0 + k, [buffers[k]]);
+            setValue(GL.DRAW_BUFFER0 + k, buffers[k]);
         }
-        setState(GL.DRAW_BUFFER, [buffers[0]]);
+        setValue(GL.DRAW_BUFFER, buffers[0]);
         if (readFbo)
         {
-            setState(GL.READ_BUFFER, [readFbo.readBuffer]);
+            setValue(GL.READ_BUFFER, readFbo.readBuffer);
         }
-        setState(GL.FRAMEBUFFER_BINDING, [drawFbo?.name ?? 0]);
-        setState(GL.READ_FRAMEBUFFER_BINDING, [readFbo?.name ?? 0]);
-        setState(GL.RENDERBUFFER_BINDING, [boundRenderbuffer?.name ?? 0]);
+        setValue(GL.FRAMEBUFFER_BINDING, drawFbo?.name ?? 0);
+        setValue(GL.READ_FRAMEBUFFER_BINDING, readFbo?.name ?? 0);
+        setValue(GL.RENDERBUFFER_BINDING, boundRenderbuffer?.name ?? 0);
     };
 
     /**
@@ -559,7 +559,7 @@ export function installFramebufferCalls(context, kernel){
         }
         if (!readFbo)
         {
-            setState(GL.READ_BUFFER, [record(GL.DOUBLEBUFFER).values[0] ? GL.BACK : GL.FRONT]);
+            setValue(GL.READ_BUFFER, record(GL.DOUBLEBUFFER).values[0] ? GL.BACK : GL.FRONT);
         }
         publish();
     };
@@ -636,7 +636,7 @@ export function installFramebufferCalls(context, kernel){
     Object.assign(context, {
         /** @param {number} count @returns {number[]} */
         glGenFramebuffers(count){
-            if (!enter('glGenFramebuffers', [count]))
+            if (!enter('glGenFramebuffers', count))
             {
                 return [];
             }
@@ -663,7 +663,7 @@ export function installFramebufferCalls(context, kernel){
 
         /** @param {readonly number[]} names */
         glDeleteFramebuffers(names){
-            if (!enter('glDeleteFramebuffers', [names]))
+            if (!enter('glDeleteFramebuffers', names))
             {
                 return;
             }
@@ -689,7 +689,7 @@ export function installFramebufferCalls(context, kernel){
 
         /** @param {number} name @returns {number} */
         glIsFramebuffer(name){
-            if (!enter('glIsFramebuffer', [name]))
+            if (!enter('glIsFramebuffer', name))
             {
                 return GL.FALSE;
             }
@@ -698,7 +698,7 @@ export function installFramebufferCalls(context, kernel){
 
         /** @param {number} target @param {number} name @param {boolean} ext */
         bindFramebuffer(target, name, ext){
-            if (enter('bindFramebuffer', [target, name, ext]))
+            if (enter('bindFramebuffer', target, name, ext))
             {
                 bindFramebuffer('glBindFramebuffer', target, name, ext);
             }
@@ -706,7 +706,7 @@ export function installFramebufferCalls(context, kernel){
 
         /** @param {number} target @returns {number} */
         glCheckFramebufferStatus(target){
-            if (!enter('glCheckFramebufferStatus', [target]))
+            if (!enter('glCheckFramebufferStatus', target))
             {
                 return 0;
             }
@@ -726,7 +726,7 @@ export function installFramebufferCalls(context, kernel){
          * @param {number} name @param {number} level
          */
         framebufferTexture(target, attachment, textarget, name, level){
-            if (enter('framebufferTexture', [target, attachment, textarget, name, level]))
+            if (enter('framebufferTexture', target, attachment, textarget, name, level))
             {
                 framebufferTexture(target, attachment, textarget, name, level);
             }
@@ -742,7 +742,7 @@ export function installFramebufferCalls(context, kernel){
          * @param {number} level @param {number} layer
          */
         glFramebufferTextureLayer(target, attachment, name, level, layer){
-            if (!enter('glFramebufferTextureLayer', [target, attachment, name, level, layer]))
+            if (!enter('glFramebufferTextureLayer', target, attachment, name, level, layer))
             {
                 return;
             }
@@ -789,7 +789,7 @@ export function installFramebufferCalls(context, kernel){
          * @param {number} name
          */
         glFramebufferRenderbuffer(target, attachment, rbTarget, name){
-            if (!enter('glFramebufferRenderbuffer', [target, attachment, rbTarget, name]))
+            if (!enter('glFramebufferRenderbuffer', target, attachment, rbTarget, name))
             {
                 return;
             }
@@ -824,7 +824,7 @@ export function installFramebufferCalls(context, kernel){
          * @returns {number[] | null}
          */
         glGetFramebufferAttachmentParameteriv(target, attachment, pname){
-            if (!enter('glGetFramebufferAttachmentParameteriv', [target, attachment, pname]))
+            if (!enter('glGetFramebufferAttachmentParameteriv', target, attachment, pname))
             {
                 return null;
             }
@@ -928,7 +928,7 @@ export function installFramebufferCalls(context, kernel){
          * @param {number} pname @param {number} param
          */
         framebufferParameter(call, fbo, pname, param){
-            if (!enter('framebufferParameter', [call, fbo, pname, param]))
+            if (!enter('framebufferParameter', call, fbo, pname, param))
             {
                 return;
             }
@@ -968,7 +968,7 @@ export function installFramebufferCalls(context, kernel){
          * @returns {number[] | null}
          */
         getFramebufferParameter(call, fbo, pname){
-            if (!enter('getFramebufferParameter', [call, fbo, pname]))
+            if (!enter('getFramebufferParameter', call, fbo, pname))
             {
                 return null;
             }
@@ -1023,7 +1023,7 @@ export function installFramebufferCalls(context, kernel){
          * @returns {number[] | null}
          */
         glGetFramebufferParameterivEXT(name, pname){
-            if (!enter('glGetFramebufferParameterivEXT', [name, pname]))
+            if (!enter('glGetFramebufferParameterivEXT', name, pname))
             {
                 return null;
             }
@@ -1068,7 +1068,7 @@ export function installFramebufferCalls(context, kernel){
 
         /** glCreateFramebuffers (4.5): names that are objects at once. @param {number} count */
         glCreateFramebuffers(count){
-            if (!enter('glCreateFramebuffers', [count]))
+            if (!enter('glCreateFramebuffers', count))
             {
                 return [];
             }
@@ -1084,7 +1084,7 @@ export function installFramebufferCalls(context, kernel){
 
         /** glCreateRenderbuffers (4.5): names that are objects at once. @param {number} count */
         glCreateRenderbuffers(count){
-            if (!enter('glCreateRenderbuffers', [count]))
+            if (!enter('glCreateRenderbuffers', count))
             {
                 return [];
             }
@@ -1106,7 +1106,7 @@ export function installFramebufferCalls(context, kernel){
 
         /** @param {number} count @returns {number[]} */
         glGenRenderbuffers(count){
-            if (!enter('glGenRenderbuffers', [count]))
+            if (!enter('glGenRenderbuffers', count))
             {
                 return [];
             }
@@ -1120,7 +1120,7 @@ export function installFramebufferCalls(context, kernel){
 
         /** @param {readonly number[]} names */
         glDeleteRenderbuffers(names){
-            if (!enter('glDeleteRenderbuffers', [names]))
+            if (!enter('glDeleteRenderbuffers', names))
             {
                 return;
             }
@@ -1155,7 +1155,7 @@ export function installFramebufferCalls(context, kernel){
 
         /** @param {number} name @returns {number} */
         glIsRenderbuffer(name){
-            if (!enter('glIsRenderbuffer', [name]))
+            if (!enter('glIsRenderbuffer', name))
             {
                 return GL.FALSE;
             }
@@ -1164,7 +1164,7 @@ export function installFramebufferCalls(context, kernel){
 
         /** @param {number} target @param {number} name @param {boolean} ext */
         bindRenderbuffer(target, name, ext){
-            if (!enter('bindRenderbuffer', [target, name, ext]))
+            if (!enter('bindRenderbuffer', target, name, ext))
             {
                 return;
             }
@@ -1206,7 +1206,7 @@ export function installFramebufferCalls(context, kernel){
          */
         glRenderbufferStorageMultisample(target, samples, internalFormat, width, height){
             if (!enter('glRenderbufferStorageMultisample',
-                [target, samples, internalFormat, width, height]))
+                target, samples, internalFormat, width, height))
             {
                 return;
             }
@@ -1246,7 +1246,7 @@ export function installFramebufferCalls(context, kernel){
 
         /** @param {number} target @param {number} pname @returns {number[] | null} */
         glGetRenderbufferParameteriv(target, pname){
-            if (!enter('glGetRenderbufferParameteriv', [target, pname]))
+            if (!enter('glGetRenderbufferParameteriv', target, pname))
             {
                 return null;
             }
@@ -1297,7 +1297,7 @@ export function installFramebufferCalls(context, kernel){
          * @param {number} target
          */
         glGenerateMipmap(target){
-            if (!enter('glGenerateMipmap', [target]))
+            if (!enter('glGenerateMipmap', target))
             {
                 return;
             }
@@ -1335,8 +1335,8 @@ export function installFramebufferCalls(context, kernel){
          * @param {number} filter
          */
         glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter){
-            if (!enter('glBlitFramebuffer', [srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1,
-                dstY1, mask, filter]))
+            if (!enter('glBlitFramebuffer', srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1,
+                dstY1, mask, filter))
             {
                 return;
             }

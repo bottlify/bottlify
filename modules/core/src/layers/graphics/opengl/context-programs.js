@@ -35,7 +35,7 @@
 
 import { unpackWord } from './arrays.js';
 import { GL } from './constants.js';
-import { PROGRAM_LIMITS, canonicalAttribName, parseProgram } from './arb-program.js';
+import { PROGRAM_LIMITS, parseProgram } from './arb-program.js';
 import { createProgramObject } from './objects.js';
 import { utf8, windows1252 } from '../../../system/text.js';
 
@@ -89,7 +89,7 @@ const INTEGER_ATTRIB_TYPES = new Set([
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installProgramCalls(context, kernel){
-    const { enter, setError, record, setState, diverge } = kernel;
+    const { enter, setError, record, setValue, diverge } = kernel;
 
     /** @type {Map<number, number>} target -> the bound program's name */
     const bindings = new Map([[GL.VERTEX_PROGRAM_ARB, 0], [GL.FRAGMENT_PROGRAM_ARB, 0]]);
@@ -151,37 +151,17 @@ export function installProgramCalls(context, kernel){
             },
 
             /**
-             * The generic attribute arrays a draw reads, as the named arrays
-             * are read: enabled ones only, each under the canonical attribute
-             * name its index aliases to.
+             * The generic attribute array at `index` a draw reads, or null: one off, or one
+             * the aliasing table gives a conventional array, which the draw reads through
+             * the conventional name, last pointer write wins.
              *
-             * @returns {{ index: number, name: string, normalised: boolean,
-             *             pointer: import('./arrays.js').ArrayPointer }[]}
+             * @param {number} index
+             * @returns {GenericAttribArray | null}
              */
-            genericArrays(){
-                /** @type {{ index: number, name: string, normalised: boolean,
-                 *           pointer: import('./arrays.js').ArrayPointer }[]} */
-                const out = [];
-                attribArrays.forEach((array, index)=>{
-                    // An index the aliasing table gives a conventional array
-                    // is that array: the draw reads it through the
-                    // conventional name, last pointer write wins.
-                    if (array.enabled === 0 || kernel.side.arrayAlias?.record(index))
-                    {
-                        return;
-                    }
-                    out.push({
-                        index,
-                        name: canonicalAttribName(index),
-                        normalised: array.normalised !== 0,
-                        pointer: {
-                            size: array.size, type: array.type, stride: array.stride,
-                            pointer: array.pointer, buffer: array.buffer, divisor: array.divisor,
-                            literalStride: array.literalStride,
-                        },
-                    });
-                });
-                return out;
+            genericArray(index){
+                const array = attribArrays[index];
+                return array.enabled === 0 || kernel.side.arrayAlias?.record(index) ? null
+                    : array;
             },
         },
         programErrorString: ()=>errorString,
@@ -239,21 +219,14 @@ export function installProgramCalls(context, kernel){
     });
 
     /**
-     * A parameter setter's shared half: the target and index a four-float
-     * write is refused at.
+     * A parameter setter's shared half, past `enter`: the target and index a
+     * four-float write is refused at.
      *
-     * @param {string} call
-     * @param {any[]} args  the full argument list, which is what a display
-     *        list replays
      * @param {number} index
      * @param {Float32Array | undefined} file
      * @returns {boolean}
      */
-    const checkIndex = (call, args, index, file)=>{
-        if (!enter(call, args))
-        {
-            return false;
-        }
+    const checkIndex = (index, file)=>{
         if (!file)
         {
             setError(GL.INVALID_ENUM);
@@ -268,16 +241,12 @@ export function installProgramCalls(context, kernel){
     };
 
     /**
-     * @param {string} call
-     * @param {any[]} args
+     * An attribute setter's shared half, past `enter`.
+     *
      * @param {number} index
      * @returns {boolean}
      */
-    const checkAttrib = (call, args, index)=>{
-        if (!enter(call, args))
-        {
-            return false;
-        }
+    const checkAttrib = index=>{
         if (!(index >= 0) || index >= GENERIC_ATTRIBS)
         {
             setError(GL.INVALID_VALUE);
@@ -291,7 +260,7 @@ export function installProgramCalls(context, kernel){
 
         /** @param {number} count @returns {number[]} */
         glGenProgramsARB(count){
-            if (!enter('glGenProgramsARB', [count]))
+            if (!enter('glGenProgramsARB', count))
             {
                 return [];
             }
@@ -305,7 +274,7 @@ export function installProgramCalls(context, kernel){
 
         /** @param {number[]} names */
         glDeleteProgramsARB(names){
-            if (!enter('glDeleteProgramsARB', [names]))
+            if (!enter('glDeleteProgramsARB', names))
             {
                 return;
             }
@@ -329,7 +298,7 @@ export function installProgramCalls(context, kernel){
 
         /** @param {number} name @returns {number} */
         glIsProgramARB(name){
-            if (!enter('glIsProgramARB', [name]))
+            if (!enter('glIsProgramARB', name))
             {
                 return GL.FALSE;
             }
@@ -338,7 +307,7 @@ export function installProgramCalls(context, kernel){
 
         /** @param {number} target @param {number} name */
         glBindProgramARB(target, name){
-            if (!enter('glBindProgramARB', [target, name]))
+            if (!enter('glBindProgramARB', target, name))
             {
                 return;
             }
@@ -371,7 +340,7 @@ export function installProgramCalls(context, kernel){
          * @param {number} address
          */
         glProgramStringARB(target, format, length, address){
-            if (!enter('glProgramStringARB', [target, format, length, address]))
+            if (!enter('glProgramStringARB', target, format, length, address))
             {
                 return;
             }
@@ -407,15 +376,15 @@ export function installProgramCalls(context, kernel){
             {
                 errorString = `the program is a ${parsed.kind} program and the target takes`
                     + ` ${kind} programs`;
-                setState(GL.PROGRAM_ERROR_POSITION_ARB, [0]);
+                setValue(GL.PROGRAM_ERROR_POSITION_ARB, 0);
                 setError(GL.INVALID_OPERATION);
                 return;
             }
             if ('error' in parsed)
             {
                 errorString = parsed.error.message;
-                setState(GL.PROGRAM_ERROR_POSITION_ARB,
-                    [Math.min(parsed.error.position, length)]);
+                setValue(GL.PROGRAM_ERROR_POSITION_ARB,
+                    Math.min(parsed.error.position, length));
                 setError(GL.INVALID_OPERATION);
                 return;
             }
@@ -425,7 +394,7 @@ export function installProgramCalls(context, kernel){
                 return;
             }
             errorString = '';
-            setState(GL.PROGRAM_ERROR_POSITION_ARB, [-1]);
+            setValue(GL.PROGRAM_ERROR_POSITION_ARB, -1);
             program.text = text;
             program.parsed = parsed;
             program.format = format;
@@ -441,8 +410,8 @@ export function installProgramCalls(context, kernel){
          */
         glProgramEnvParameter4fARB(target, index, values){
             const file = env.get(target);
-            if (checkIndex('glProgramEnvParameter4fARB', [target, index, values], index, file)
-                && file)
+            if (enter('glProgramEnvParameter4fARB', target, index, values)
+                && checkIndex(index, file) && file)
             {
                 // `values` is already exactly four wide, whether it came from
                 // the four immediate words or the reused vector scratch: the
@@ -469,8 +438,8 @@ export function installProgramCalls(context, kernel){
          */
         glProgramLocalParameter4fARB(target, index, values){
             const program = TARGETS.has(target) ? boundProgram(target) : undefined;
-            if (checkIndex('glProgramLocalParameter4fARB', [target, index, values], index,
-                program?.local))
+            if (enter('glProgramLocalParameter4fARB', target, index, values)
+                && checkIndex(index, program?.local))
             {
                 // `values` is already exactly four wide; see the env
                 // parameter setter above for why the copy is no longer sliced.
@@ -491,7 +460,7 @@ export function installProgramCalls(context, kernel){
          * @returns {number[] | null}
          */
         glGetProgramEnvParameterfvARB(target, index){
-            if (!enter('glGetProgramEnvParameterfvARB', [target, index]))
+            if (!enter('glGetProgramEnvParameterfvARB', target, index))
             {
                 return null;
             }
@@ -515,7 +484,7 @@ export function installProgramCalls(context, kernel){
          * @returns {number[] | null}
          */
         glGetProgramLocalParameterfvARB(target, index){
-            if (!enter('glGetProgramLocalParameterfvARB', [target, index]))
+            if (!enter('glGetProgramLocalParameterfvARB', target, index))
             {
                 return null;
             }
@@ -539,7 +508,7 @@ export function installProgramCalls(context, kernel){
          * @returns {number[] | null}
          */
         glGetProgramivARB(target, pname){
-            if (!enter('glGetProgramivARB', [target, pname]))
+            if (!enter('glGetProgramivARB', target, pname))
             {
                 return null;
             }
@@ -639,7 +608,7 @@ export function installProgramCalls(context, kernel){
          * @returns {Uint8Array | null} the program string, for the caller to write out
          */
         glGetProgramStringARB(target, pname){
-            if (!enter('glGetProgramStringARB', [target, pname]))
+            if (!enter('glGetProgramStringARB', target, pname))
             {
                 return null;
             }
@@ -663,7 +632,7 @@ export function installProgramCalls(context, kernel){
          * @param {number} x @param {number} y @param {number} z @param {number} w
          */
         glVertexAttrib4fARB(index, x, y, z, w){
-            if (checkAttrib('glVertexAttrib4fARB', [index, x, y, z, w], index))
+            if (enter('glVertexAttrib4fARB', index, x, y, z, w) && checkAttrib(index))
             {
                 attribValues[index] = [x, y, z, w];
             }
@@ -679,7 +648,7 @@ export function installProgramCalls(context, kernel){
          */
         glVertexAttribPointerARB(index, size, type, normalised, stride, pointer){
             if (!enter('glVertexAttribPointerARB',
-                [index, size, type, normalised, stride, pointer]))
+                index, size, type, normalised, stride, pointer))
             {
                 return;
             }
@@ -723,7 +692,7 @@ export function installProgramCalls(context, kernel){
          * @param {number} stride @param {number} pointer
          */
         glVertexAttribIPointer(index, size, type, stride, pointer){
-            if (!enter('glVertexAttribIPointer', [index, size, type, stride, pointer]))
+            if (!enter('glVertexAttribIPointer', index, size, type, stride, pointer))
             {
                 return;
             }
@@ -759,7 +728,7 @@ export function installProgramCalls(context, kernel){
          * @param {number} stride @param {number} pointer
          */
         glVertexAttribLPointer(index, size, type, stride, pointer){
-            if (!enter('glVertexAttribLPointer', [index, size, type, stride, pointer]))
+            if (!enter('glVertexAttribLPointer', index, size, type, stride, pointer))
             {
                 return;
             }
@@ -797,7 +766,7 @@ export function installProgramCalls(context, kernel){
          * @param {number} x @param {number} y @param {number} z @param {number} w
          */
         vertexAttribI(index, kind, x, y, z, w){
-            if (checkAttrib('vertexAttribI', [index, kind, x, y, z, w], index))
+            if (enter('vertexAttribI', index, kind, x, y, z, w) && checkAttrib(index))
             {
                 attribValues[index] = kind === 'uint' ? [x >>> 0, y >>> 0, z >>> 0, w >>> 0]
                     : [x | 0, y | 0, z | 0, w | 0];
@@ -820,7 +789,7 @@ export function installProgramCalls(context, kernel){
             if (type !== GL.INT_2_10_10_10_REV && type !== GL.UNSIGNED_INT_2_10_10_10_REV)
             {
                 // The error is the context's own, as the unpacked call's would be.
-                if (enter('packedAttribute', [kind, index, type, normalised, count, word]))
+                if (enter('packedAttribute', kind, index, type, normalised, count, word))
                 {
                     setError(GL.INVALID_ENUM);
                 }
@@ -861,7 +830,7 @@ export function installProgramCalls(context, kernel){
          * @param {number} index @param {number} divisor
          */
         glVertexAttribDivisor(index, divisor){
-            if (!enter('glVertexAttribDivisor', [index, divisor]))
+            if (!enter('glVertexAttribDivisor', index, divisor))
             {
                 return;
             }
@@ -893,7 +862,7 @@ export function installProgramCalls(context, kernel){
          * @returns {number[] | null}
          */
         glGetVertexAttribfvARB(index, pname){
-            if (!enter('glGetVertexAttribfvARB', [index, pname]))
+            if (!enter('glGetVertexAttribfvARB', index, pname))
             {
                 return null;
             }
@@ -944,7 +913,7 @@ export function installProgramCalls(context, kernel){
          * @returns {number[] | null} the pointer, as an address
          */
         glGetVertexAttribPointervARB(index, pname){
-            if (!enter('glGetVertexAttribPointervARB', [index, pname]))
+            if (!enter('glGetVertexAttribPointervARB', index, pname))
             {
                 return null;
             }
@@ -971,7 +940,7 @@ export function installProgramCalls(context, kernel){
      * @param {number} value
      */
     function setAttribEnable(call, index, value){
-        if (!enter(call, [index]))
+        if (!enter(call, index))
         {
             return;
         }

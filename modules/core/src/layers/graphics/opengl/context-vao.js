@@ -49,7 +49,7 @@ const ATTRIBUTE_QUERIES = new Set([
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installVertexArrayCalls(context, kernel){
-    const { enter, setError, setState } = kernel;
+    const { enter, setError, setValue } = kernel;
 
     /** A new object's state: the context's as it was made, before any call. */
     const initial = kernel.side.vertexArrayState();
@@ -89,13 +89,13 @@ export function installVertexArrayCalls(context, kernel){
             objects.set(name, null);
         }
         bound = name;
-        setState(GL.VERTEX_ARRAY_BINDING, [name]);
+        setValue(GL.VERTEX_ARRAY_BINDING, name);
     };
 
     Object.assign(context, {
         /** @param {number} count @returns {number[]} */
         glGenVertexArrays(count){
-            if (!enter('glGenVertexArrays', [count]))
+            if (!enter('glGenVertexArrays', count))
             {
                 return [];
             }
@@ -119,7 +119,7 @@ export function installVertexArrayCalls(context, kernel){
 
         /** @param {number} name */
         glBindVertexArray(name){
-            if (!enter('glBindVertexArray', [name]))
+            if (!enter('glBindVertexArray', name))
             {
                 return;
             }
@@ -133,7 +133,7 @@ export function installVertexArrayCalls(context, kernel){
 
         /** @param {number[]} names */
         glDeleteVertexArrays(names){
-            if (!enter('glDeleteVertexArrays', [names]))
+            if (!enter('glDeleteVertexArrays', names))
             {
                 return;
             }
@@ -159,7 +159,7 @@ export function installVertexArrayCalls(context, kernel){
          * @param {number} count @returns {number[]}
          */
         glCreateVertexArrays(count){
-            if (!enter('glCreateVertexArrays', [count]))
+            if (!enter('glCreateVertexArrays', count))
             {
                 return [];
             }
@@ -191,7 +191,7 @@ export function installVertexArrayCalls(context, kernel){
          * @returns {any}
          */
         namedVertexArray(call, name, args){
-            if (!enter('namedVertexArray', [call, name, args]))
+            if (!enter('namedVertexArray', call, name, args))
             {
                 return null;
             }
@@ -219,7 +219,7 @@ export function installVertexArrayCalls(context, kernel){
          * @param {number} name @param {number} buffer
          */
         glVertexArrayElementBuffer(name, buffer){
-            if (!enter('glVertexArrayElementBuffer', [name, buffer]))
+            if (!enter('glVertexArrayElementBuffer', name, buffer))
             {
                 return;
             }
@@ -239,7 +239,7 @@ export function installVertexArrayCalls(context, kernel){
          * @param {number} name @param {number} pname @returns {number[] | null}
          */
         getVertexArray(name, pname){
-            if (!enter('getVertexArray', [name, pname]))
+            if (!enter('getVertexArray', name, pname))
             {
                 return null;
             }
@@ -260,7 +260,7 @@ export function installVertexArrayCalls(context, kernel){
          * @returns {number[] | null}
          */
         getVertexArrayIndexed(name, index, pname, wide){
-            if (!enter('getVertexArrayIndexed', [name, index, pname, wide]))
+            if (!enter('getVertexArrayIndexed', name, index, pname, wide))
             {
                 return null;
             }
@@ -276,7 +276,7 @@ export function installVertexArrayCalls(context, kernel){
 
         /** @param {number} name @returns {number} */
         glIsVertexArray(name){
-            if (!enter('glIsVertexArray', [name]))
+            if (!enter('glIsVertexArray', name))
             {
                 return GL.FALSE;
             }

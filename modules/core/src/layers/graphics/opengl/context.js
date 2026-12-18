@@ -444,6 +444,28 @@ export function createGlContext(options = {}){
         record(query).values = values;
     };
 
+    /** The one-value lists `setValue` made, which it alone writes again in place. */
+    const ownValues = new WeakSet();
+
+    /**
+     * `setState` of a one-value query, as most calls set it: the list is made once and
+     * written in place after, where a list a frame's calls made each was most of the
+     * garbage they left. A list someone else handed `setState` is replaced, never written.
+     *
+     * @param {number} query @param {number} value
+     */
+    const setValue = (query, value)=>{
+        const entry = record(query);
+        if (ownValues.has(entry.values))
+        {
+            entry.values[0] = value;
+            return;
+        }
+        const values = [value];
+        ownValues.add(values);
+        entry.values = values;
+    };
+
     /** @param {string} detail */
     const diverge = detail=>{
         if (!diverged.has(detail))
@@ -455,49 +477,18 @@ export function createGlContext(options = {}){
     /** @param {string} detail */
     const lose = detail=>options.divergence?.(`lost: ${detail}`, 'loss');
 
-    /**
-     * Argument lists for the calls a frame makes most (a vertex, its colour,
-     * its coordinates), filled again by each: `enter` reads one before it
-     * returns and keeps a copy of it (`map`), never the list itself.
-     */
     /** @type {any[]} */
     const NO_ARGS = [];
-    /** @type {any[]} */
-    const ARGS1 = [0];
-    /** @type {any[]} */
-    const ARGS3 = [0, 0, 0];
-    /** @type {any[]} */
-    const ARGS4 = [0, 0, 0, 0];
-    /** @param {any} a */
-    const args1 = a=>{
-        ARGS1[0] = a;
-        return ARGS1;
-    };
-    /** @param {any} a @param {any} b @param {any} c */
-    const args3 = (a, b, c)=>{
-        ARGS3[0] = a;
-        ARGS3[1] = b;
-        ARGS3[2] = c;
-        return ARGS3;
-    };
-    /** @param {any} a @param {any} b @param {any} c @param {any} d */
-    const args4 = (a, b, c, d)=>{
-        ARGS4[0] = a;
-        ARGS4[1] = b;
-        ARGS4[2] = c;
-        ARGS4[3] = d;
-        return ARGS4;
-    };
 
     /**
      * The one place that decides whether a call runs, is recorded, or is
-     * refused outright.
+     * refused outright, the call's arguments given as a list.
      *
      * @param {string} name
      * @param {any[]} args
      * @returns {boolean} whether the caller should do its work
      */
-    const enter = (name, args)=>{
+    const enterList = (name, args)=>{
         if (core && CORE_REMOVED.has(name))
         {
             // What a core profile removed is still a function a program can
@@ -564,6 +555,31 @@ export function createGlContext(options = {}){
     };
 
     /**
+     * `enterList` with the call's arguments one by one, as most calls have them: the list a
+     * display list keeps is made only while one is compiled, not for every call a frame makes.
+     * Trailing undefined arguments are left out, as a call that did not pass them.
+     *
+     * @param {string} name @param {any} [a] @param {any} [b] @param {any} [c] @param {any} [d]
+     * @param {any} [e] @param {any} [f] @param {any} [g] @param {any} [h] @param {any} [i]
+     * @param {any} [j]
+     * @returns {boolean} whether the caller should do its work
+     */
+    const enter = (name, a, b, c, d, e, f, g, h, i, j)=>{
+        if (!compiling)
+        {
+            return !core && !primitive ? true : enterList(name, NO_ARGS);
+        }
+        const args = [a, b, c, d, e, f, g, h, i, j];
+        let count = args.length;
+        while (count > 0 && args[count - 1] === undefined)
+        {
+            count--;
+        }
+        args.length = count;
+        return enterList(name, args);
+    };
+
+    /**
      * Clears what `request.mask` names within the scissor box, under the
      * write masks: the colour draw buffers each under its own (`masks`, red 1
      * to alpha 8, a zero leaving one alone) or, without them, under
@@ -624,6 +640,7 @@ export function createGlContext(options = {}){
         core,
         clearWith,
         enter,
+        enterList,
         executed: work=>{
             const held = compiling;
             compiling = null;
@@ -639,6 +656,7 @@ export function createGlContext(options = {}){
         setError,
         record,
         setState,
+        setValue,
         diverge,
         lose,
         shareGroup: ()=>shareGroup,
@@ -893,7 +911,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} cap @returns {number} GL_TRUE or GL_FALSE */
         glIsEnabled(cap){
-            if (!enter('glIsEnabled', [cap]))
+            if (!enter('glIsEnabled', cap))
             {
                 return GL.FALSE;
             }
@@ -930,7 +948,7 @@ export function createGlContext(options = {}){
          *          the caller's buffer stays untouched
          */
         getTyped(query, as){
-            if (!enter('glGetIntegerv', [query]))
+            if (!enter('glGetIntegerv', query))
             {
                 return null;
             }
@@ -978,7 +996,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} name @returns {string | null} */
         glGetString(name){
-            if (!enter('glGetString', [name]))
+            if (!enter('glGetString', name))
             {
                 return null;
             }
@@ -1015,7 +1033,7 @@ export function createGlContext(options = {}){
          * @returns {string | null}
          */
         glGetStringi(name, index){
-            if (!enter('glGetStringi', [name, index]))
+            if (!enter('glGetStringi', name, index))
             {
                 return null;
             }
@@ -1067,7 +1085,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} target @param {number} mode */
         glHint(target, mode){
-            if (!enter('glHint', [target, mode]))
+            if (!enter('glHint', target, mode))
             {
                 return;
             }
@@ -1076,7 +1094,7 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            setState(target, [mode]);
+            setValue(target, mode);
         },
 
         // --- the state a program sets before it draws ---
@@ -1088,7 +1106,7 @@ export function createGlContext(options = {}){
          * @param {number} alpha
          */
         glClearColor(red, green, blue, alpha){
-            if (enter('glClearColor', [red, green, blue, alpha]))
+            if (enter('glClearColor', red, green, blue, alpha))
             {
                 setState(GL.COLOR_CLEAR_VALUE, [red, green, blue, alpha].map(clamp01));
             }
@@ -1096,17 +1114,17 @@ export function createGlContext(options = {}){
 
         /** @param {number} depth */
         glClearDepth(depth){
-            if (enter('glClearDepth', [depth]))
+            if (enter('glClearDepth', depth))
             {
-                setState(GL.DEPTH_CLEAR_VALUE, [clamp01(depth)]);
+                setValue(GL.DEPTH_CLEAR_VALUE, clamp01(depth));
             }
         },
 
         /** @param {number} value */
         glClearStencil(value){
-            if (enter('glClearStencil', [value]))
+            if (enter('glClearStencil', value))
             {
-                setState(GL.STENCIL_CLEAR_VALUE, [value | 0]);
+                setValue(GL.STENCIL_CLEAR_VALUE, value | 0);
             }
         },
 
@@ -1117,7 +1135,7 @@ export function createGlContext(options = {}){
          * @param {number} alpha
          */
         glClearAccum(red, green, blue, alpha){
-            if (enter('glClearAccum', [red, green, blue, alpha]))
+            if (enter('glClearAccum', red, green, blue, alpha))
             {
                 setState(GL.ACCUM_CLEAR_VALUE, [red, green, blue, alpha].map(clamp01));
             }
@@ -1132,7 +1150,7 @@ export function createGlContext(options = {}){
          * @param {number} mask
          */
         glClear(mask){
-            if (!enter('glClear', [mask]))
+            if (!enter('glClear', mask))
             {
                 return;
             }
@@ -1161,16 +1179,16 @@ export function createGlContext(options = {}){
          * a frame appear and would otherwise reach a stub.
          */
         glFlush(){
-            enter('glFlush', []);
+            enter('glFlush');
         },
 
         glFinish(){
-            enter('glFinish', []);
+            enter('glFinish');
         },
 
         /** @param {number} source @param {number} destination */
         glBlendFunc(source, destination){
-            if (!enter('glBlendFunc', [source, destination]))
+            if (!enter('glBlendFunc', source, destination))
             {
                 return;
             }
@@ -1183,12 +1201,12 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            setState(GL.BLEND_SRC, [source]);
-            setState(GL.BLEND_DST, [destination]);
-            setState(GL.BLEND_SRC_RGB, [source]);
-            setState(GL.BLEND_DST_RGB, [destination]);
-            setState(GL.BLEND_SRC_ALPHA, [source]);
-            setState(GL.BLEND_DST_ALPHA, [destination]);
+            setValue(GL.BLEND_SRC, source);
+            setValue(GL.BLEND_DST, destination);
+            setValue(GL.BLEND_SRC_RGB, source);
+            setValue(GL.BLEND_DST_RGB, destination);
+            setValue(GL.BLEND_SRC_ALPHA, source);
+            setValue(GL.BLEND_DST_ALPHA, destination);
             kernel.side.allBuffers?.(GL.BLEND_SRC_RGB, [source, destination, source, destination]);
         },
 
@@ -1199,15 +1217,15 @@ export function createGlContext(options = {}){
 
         /** @param {number} flag */
         glDepthMask(flag){
-            if (enter('glDepthMask', [flag]))
+            if (enter('glDepthMask', flag))
             {
-                setState(GL.DEPTH_WRITEMASK, [flag ? 1 : 0]);
+                setValue(GL.DEPTH_WRITEMASK, flag ? 1 : 0);
             }
         },
 
         /** @param {number} near @param {number} far */
         glDepthRange(near, far){
-            if (enter('glDepthRange', [near, far]))
+            if (enter('glDepthRange', near, far))
             {
                 setState(GL.DEPTH_RANGE, [clamp01(near), clamp01(far)]);
                 kernel.side.allViewports?.(GL.DEPTH_RANGE);
@@ -1221,7 +1239,7 @@ export function createGlContext(options = {}){
          * @param {number} alpha
          */
         glColorMask(red, green, blue, alpha){
-            if (enter('glColorMask', [red, green, blue, alpha]))
+            if (enter('glColorMask', red, green, blue, alpha))
             {
                 setState(GL.COLOR_WRITEMASK,
                     [red ? 1 : 0, green ? 1 : 0, blue ? 1 : 0, alpha ? 1 : 0]);
@@ -1257,7 +1275,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} func @param {number} ref */
         glAlphaFunc(func, ref){
-            if (!enter('glAlphaFunc', [func, ref]))
+            if (!enter('glAlphaFunc', func, ref))
             {
                 return;
             }
@@ -1266,13 +1284,13 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            setState(GL.ALPHA_TEST_FUNC, [func]);
-            setState(GL.ALPHA_TEST_REF, [clamp01(ref)]);
+            setValue(GL.ALPHA_TEST_FUNC, func);
+            setValue(GL.ALPHA_TEST_REF, clamp01(ref));
         },
 
         /** @param {number} func @param {number} ref @param {number} mask */
         glStencilFunc(func, ref, mask){
-            if (!enter('glStencilFunc', [func, ref, mask]))
+            if (!enter('glStencilFunc', func, ref, mask))
             {
                 return;
             }
@@ -1288,7 +1306,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} fail @param {number} zfail @param {number} zpass */
         glStencilOp(fail, zfail, zpass){
-            if (!enter('glStencilOp', [fail, zfail, zpass]))
+            if (!enter('glStencilOp', fail, zfail, zpass))
             {
                 return;
             }
@@ -1304,7 +1322,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} mask */
         glStencilMask(mask){
-            if (enter('glStencilMask', [mask]))
+            if (enter('glStencilMask', mask))
             {
                 setStencilFace(GL.STENCIL_WRITEMASK, GL.STENCIL_BACK_WRITEMASK, [mask >>> 0]);
             }
@@ -1317,7 +1335,7 @@ export function createGlContext(options = {}){
          * @param {number} face
          */
         glActiveStencilFaceEXT(face){
-            if (!enter('glActiveStencilFaceEXT', [face]))
+            if (!enter('glActiveStencilFaceEXT', face))
             {
                 return;
             }
@@ -1326,12 +1344,12 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            setState(GL.ACTIVE_STENCIL_FACE_EXT, [face]);
+            setValue(GL.ACTIVE_STENCIL_FACE_EXT, face);
         },
 
         /** @param {number} face @param {number} mode */
         glPolygonMode(face, mode){
-            if (!enter('glPolygonMode', [face, mode]))
+            if (!enter('glPolygonMode', face, mode))
             {
                 return;
             }
@@ -1349,10 +1367,10 @@ export function createGlContext(options = {}){
 
         /** @param {number} factor @param {number} units */
         glPolygonOffset(factor, units){
-            if (enter('glPolygonOffset', [factor, units]))
+            if (enter('glPolygonOffset', factor, units))
             {
-                setState(GL.POLYGON_OFFSET_FACTOR, [factor]);
-                setState(GL.POLYGON_OFFSET_UNITS, [units]);
+                setValue(GL.POLYGON_OFFSET_FACTOR, factor);
+                setValue(GL.POLYGON_OFFSET_UNITS, units);
             }
         },
 
@@ -1363,11 +1381,11 @@ export function createGlContext(options = {}){
          * @param {number} factor @param {number} units @param {number} clamp
          */
         glPolygonOffsetClamp(factor, units, clamp){
-            if (enter('glPolygonOffsetClamp', [factor, units, clamp]))
+            if (enter('glPolygonOffsetClamp', factor, units, clamp))
             {
-                setState(GL.POLYGON_OFFSET_FACTOR, [factor]);
-                setState(GL.POLYGON_OFFSET_UNITS, [units]);
-                setState(GL.POLYGON_OFFSET_CLAMP, [clamp]);
+                setValue(GL.POLYGON_OFFSET_FACTOR, factor);
+                setValue(GL.POLYGON_OFFSET_UNITS, units);
+                setValue(GL.POLYGON_OFFSET_CLAMP, clamp);
             }
         },
 
@@ -1377,7 +1395,7 @@ export function createGlContext(options = {}){
          * @param {number} origin @param {number} depth
          */
         glClipControl(origin, depth){
-            if (!enter('glClipControl', [origin, depth]))
+            if (!enter('glClipControl', origin, depth))
             {
                 return;
             }
@@ -1387,8 +1405,8 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            setState(GL.CLIP_ORIGIN, [origin]);
-            setState(GL.CLIP_DEPTH_MODE, [depth]);
+            setValue(GL.CLIP_ORIGIN, origin);
+            setValue(GL.CLIP_DEPTH_MODE, depth);
         },
 
         /** @param {number} width */
@@ -1403,16 +1421,16 @@ export function createGlContext(options = {}){
 
         /** @param {number} factor @param {number} pattern */
         glLineStipple(factor, pattern){
-            if (enter('glLineStipple', [factor, pattern]))
+            if (enter('glLineStipple', factor, pattern))
             {
-                setState(GL.LINE_STIPPLE_REPEAT, [Math.min(256, Math.max(1, factor | 0))]);
-                setState(GL.LINE_STIPPLE_PATTERN, [pattern & 0xffff]);
+                setValue(GL.LINE_STIPPLE_REPEAT, Math.min(256, Math.max(1, factor | 0)));
+                setValue(GL.LINE_STIPPLE_PATTERN, pattern & 0xffff);
             }
         },
 
         /** @param {number} parameter @param {number} value */
         glPixelStorei(parameter, value){
-            if (!enter('glPixelStorei', [parameter, value]))
+            if (!enter('glPixelStorei', parameter, value))
             {
                 return;
             }
@@ -1468,7 +1486,7 @@ export function createGlContext(options = {}){
         glDrawBuffer(mode){
             if (kernel.side.drawTarget())
             {
-                if (enter('glDrawBuffer', [mode]))
+                if (enter('glDrawBuffer', mode))
                 {
                     kernel.side.setDrawBuffers([mode]);
                 }
@@ -1484,7 +1502,7 @@ export function createGlContext(options = {}){
         glReadBuffer(mode){
             if (kernel.side.readFramebuffer())
             {
-                if (enter('glReadBuffer', [mode]))
+                if (enter('glReadBuffer', mode))
                 {
                     kernel.side.setReadBuffer(mode);
                 }
@@ -1501,7 +1519,7 @@ export function createGlContext(options = {}){
          * @returns {number}
          */
         glRenderMode(mode){
-            if (!enter('glRenderMode', [mode]))
+            if (!enter('glRenderMode', mode))
             {
                 return 0;
             }
@@ -1515,7 +1533,7 @@ export function createGlContext(options = {}){
                 diverge('selection and feedback modes are accepted and record nothing:'
                     + ' a program that picks objects with them finds no hits');
             }
-            setState(GL.RENDER_MODE, [mode]);
+            setValue(GL.RENDER_MODE, mode);
             return 0;
         },
 
@@ -1523,7 +1541,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} mode */
         glMatrixMode(mode){
-            if (!enter('glMatrixMode', [mode]))
+            if (!enter('glMatrixMode', mode))
             {
                 return;
             }
@@ -1533,25 +1551,25 @@ export function createGlContext(options = {}){
                 return;
             }
             matrixMode = mode;
-            setState(GL.MATRIX_MODE, [mode]);
+            setValue(GL.MATRIX_MODE, mode);
         },
 
         glPushMatrix(){
-            if (enter('glPushMatrix', []) && !push(currentStack()))
+            if (enter('glPushMatrix') && !push(currentStack()))
             {
                 setError(GL.STACK_OVERFLOW);
             }
         },
 
         glPopMatrix(){
-            if (enter('glPopMatrix', []) && !pop(matricesOf(), currentStack()))
+            if (enter('glPopMatrix') && !pop(matricesOf(), currentStack()))
             {
                 setError(GL.STACK_UNDERFLOW);
             }
         },
 
         glLoadIdentity(){
-            if (enter('glLoadIdentity', []))
+            if (enter('glLoadIdentity'))
             {
                 const matrices = matricesOf();
                 settle(matrices, currentStack(), identity(matrices.product));
@@ -1560,7 +1578,7 @@ export function createGlContext(options = {}){
 
         /** @param {ArrayLike<number>} m 16 elements, column major */
         glLoadMatrixf(m){
-            if (enter('glLoadMatrixf', args1(m)))
+            if (enter('glLoadMatrixf', m))
             {
                 settle(matricesOf(), currentStack(), m);
             }
@@ -1568,7 +1586,7 @@ export function createGlContext(options = {}){
 
         /** @param {ArrayLike<number>} m */
         glMultMatrixf(m){
-            if (enter('glMultMatrixf', args1(m)))
+            if (enter('glMultMatrixf', m))
             {
                 multiplyIn(m);
             }
@@ -1576,7 +1594,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} x @param {number} y @param {number} z */
         glTranslatef(x, y, z){
-            if (enter('glTranslatef', args3(x, y, z)))
+            if (enter('glTranslatef', x, y, z))
             {
                 multiplyIn(translation(matricesOf().operand, x, y, z));
             }
@@ -1589,7 +1607,7 @@ export function createGlContext(options = {}){
          * @param {number} z
          */
         glRotatef(angle, x, y, z){
-            if (enter('glRotatef', args4(angle, x, y, z)))
+            if (enter('glRotatef', angle, x, y, z))
             {
                 multiplyIn(rotation(matricesOf().operand, angle, x, y, z));
             }
@@ -1597,7 +1615,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} x @param {number} y @param {number} z */
         glScalef(x, y, z){
-            if (enter('glScalef', args3(x, y, z)))
+            if (enter('glScalef', x, y, z))
             {
                 multiplyIn(scaling(matricesOf().operand, x, y, z));
             }
@@ -1612,7 +1630,7 @@ export function createGlContext(options = {}){
          * @param {number} far
          */
         glOrtho(left, right, bottom, top, near, far){
-            if (enter('glOrtho', [left, right, bottom, top, near, far]))
+            if (enter('glOrtho', left, right, bottom, top, near, far))
             {
                 const operand = matricesOf().operand;
                 multiplyMade(ortho(operand, left, right, bottom, top, near, far), operand);
@@ -1628,7 +1646,7 @@ export function createGlContext(options = {}){
          * @param {number} far
          */
         glFrustum(left, right, bottom, top, near, far){
-            if (enter('glFrustum', [left, right, bottom, top, near, far]))
+            if (enter('glFrustum', left, right, bottom, top, near, far))
             {
                 const operand = matricesOf().operand;
                 multiplyMade(frustum(operand, left, right, bottom, top, near, far), operand);
@@ -1639,7 +1657,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} count @returns {number} the first name, or zero */
         glGenLists(count){
-            if (!enter('glGenLists', [count]))
+            if (!enter('glGenLists', count))
             {
                 return 0;
             }
@@ -1663,7 +1681,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} name @param {number} mode */
         glNewList(name, mode){
-            if (!enter('glNewList', [name, mode]))
+            if (!enter('glNewList', name, mode))
             {
                 return;
             }
@@ -1685,12 +1703,12 @@ export function createGlContext(options = {}){
             compiling = { name, commands: [] };
             compileMode = mode;
             shareGroup.used = true;
-            setState(GL.LIST_INDEX, [name]);
-            setState(GL.LIST_MODE, [mode]);
+            setValue(GL.LIST_INDEX, name);
+            setValue(GL.LIST_MODE, mode);
         },
 
         glEndList(){
-            if (!enter('glEndList', []))
+            if (!enter('glEndList'))
             {
                 return;
             }
@@ -1701,13 +1719,13 @@ export function createGlContext(options = {}){
             }
             shareGroup.lists.define(compiling.name, compiling);
             compiling = null;
-            setState(GL.LIST_INDEX, [0]);
-            setState(GL.LIST_MODE, [0]);
+            setValue(GL.LIST_INDEX, 0);
+            setValue(GL.LIST_MODE, 0);
         },
 
         /** @param {number} name */
         glCallList(name){
-            if (enter('glCallList', [name]))
+            if (enter('glCallList', name))
             {
                 callList(name);
             }
@@ -1718,7 +1736,7 @@ export function createGlContext(options = {}){
          * @param {readonly number[]} offsets  already read as the type given
          */
         glCallLists(count, offsets){
-            if (!enter('glCallLists', [count, offsets]))
+            if (!enter('glCallLists', count, offsets))
             {
                 return;
             }
@@ -1736,7 +1754,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} first @param {number} count */
         glDeleteLists(first, count){
-            if (!enter('glDeleteLists', [first, count]))
+            if (!enter('glDeleteLists', first, count))
             {
                 return;
             }
@@ -1753,7 +1771,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} name @returns {number} */
         glIsList(name){
-            if (!enter('glIsList', [name]))
+            if (!enter('glIsList', name))
             {
                 return GL.FALSE;
             }
@@ -1762,9 +1780,9 @@ export function createGlContext(options = {}){
 
         /** @param {number} base */
         glListBase(base){
-            if (enter('glListBase', [base]))
+            if (enter('glListBase', base))
             {
-                setState(GL.LIST_BASE, [base]);
+                setValue(GL.LIST_BASE, base);
             }
         },
 
@@ -1780,7 +1798,7 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_OPERATION);
                 return;
             }
-            if (!enter('glBegin', args1(mode)))
+            if (!enter('glBegin', mode))
             {
                 return;
             }
@@ -1793,7 +1811,7 @@ export function createGlContext(options = {}){
         },
 
         glEnd(){
-            if (!enter('glEnd', NO_ARGS))
+            if (!enter('glEnd'))
             {
                 return;
             }
@@ -1825,7 +1843,7 @@ export function createGlContext(options = {}){
          * @param {number} w
          */
         glVertex4f(x, y, z, w){
-            if (!enter('glVertex4f', args4(x, y, z, w)))
+            if (!enter('glVertex4f', x, y, z, w))
             {
                 return;
             }
@@ -1846,7 +1864,7 @@ export function createGlContext(options = {}){
          * @param {number} alpha
          */
         glColor4f(red, green, blue, alpha){
-            if (enter('glColor4f', args4(red, green, blue, alpha)))
+            if (enter('glColor4f', red, green, blue, alpha))
             {
                 setState(GL.CURRENT_COLOR, [red, green, blue, alpha]);
             }
@@ -1854,7 +1872,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} red @param {number} green @param {number} blue */
         glColor3f(red, green, blue){
-            if (enter('glColor3f', args3(red, green, blue)))
+            if (enter('glColor3f', red, green, blue))
             {
                 setState(GL.CURRENT_COLOR, [red, green, blue, 1]);
             }
@@ -1878,7 +1896,7 @@ export function createGlContext(options = {}){
          * @param {number} alpha
          */
         glColor4ub(red, green, blue, alpha){
-            if (enter('glColor4ub', args4(red, green, blue, alpha)))
+            if (enter('glColor4ub', red, green, blue, alpha))
             {
                 setState(GL.CURRENT_COLOR, [red / 255, green / 255, blue / 255, alpha / 255]);
             }
@@ -1886,15 +1904,15 @@ export function createGlContext(options = {}){
 
         /** @param {number} index */
         glIndexi(index){
-            if (enter('glIndexi', [index]))
+            if (enter('glIndexi', index))
             {
-                setState(GL.CURRENT_INDEX, [index]);
+                setValue(GL.CURRENT_INDEX, index);
             }
         },
 
         /** @param {number} x @param {number} y @param {number} z */
         glNormal3f(x, y, z){
-            if (enter('glNormal3f', args3(x, y, z)))
+            if (enter('glNormal3f', x, y, z))
             {
                 setState(GL.CURRENT_NORMAL, [x, y, z]);
             }
@@ -1917,7 +1935,7 @@ export function createGlContext(options = {}){
          * @param {number} q
          */
         glTexCoord4f(s, t, r, q){
-            if (enter('glTexCoord4f', args4(s, t, r, q)))
+            if (enter('glTexCoord4f', s, t, r, q))
             {
                 kernel.side.texCoords[0] = [s, t, r, q];
             }
@@ -1931,7 +1949,7 @@ export function createGlContext(options = {}){
          * @param {number} flag
          */
         glEdgeFlag(flag){
-            enter('glEdgeFlag', [flag]);
+            enter('glEdgeFlag', flag);
         },
 
         /**
@@ -1941,7 +1959,7 @@ export function createGlContext(options = {}){
          * @param {number} y2
          */
         glRectf(x1, y1, x2, y2){
-            if (!enter('glRectf', [x1, y1, x2, y2]))
+            if (!enter('glRectf', x1, y1, x2, y2))
             {
                 return;
             }
@@ -1957,7 +1975,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} mask */
         glPushAttrib(mask){
-            if (!enter('glPushAttrib', [mask]))
+            if (!enter('glPushAttrib', mask))
             {
                 return;
             }
@@ -1976,11 +1994,11 @@ export function createGlContext(options = {}){
                 others: (kernel.side.attribSavers ?? []).map(
                     (/** @type {{ save: (mask: number) => any }} */ saver)=>saver.save(mask)),
             });
-            setState(GL.ATTRIB_STACK_DEPTH, [attribStack.length]);
+            setValue(GL.ATTRIB_STACK_DEPTH, attribStack.length);
         },
 
         glPopAttrib(){
-            if (!enter('glPopAttrib', []))
+            if (!enter('glPopAttrib'))
             {
                 return;
             }
@@ -1997,7 +2015,7 @@ export function createGlContext(options = {}){
             (kernel.side.attribSavers ?? []).forEach(
                 (/** @type {{ restore: (kept: any) => void }} */ saver, /** @type {number} */ k)=>
                     saver.restore(saved.others[k]));
-            setState(GL.ATTRIB_STACK_DEPTH, [attribStack.length]);
+            setValue(GL.ATTRIB_STACK_DEPTH, attribStack.length);
         },
 
         /**
@@ -2032,7 +2050,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} mask */
         glPushClientAttrib(mask){
-            if (!enter('glPushClientAttrib', [mask]))
+            if (!enter('glPushClientAttrib', mask))
             {
                 return;
             }
@@ -2047,11 +2065,11 @@ export function createGlContext(options = {}){
                 arrays: kernel.side.saveClient(mask),
                 programs: kernel.side.saveClientPrograms(mask),
             });
-            setState(GL.CLIENT_ATTRIB_STACK_DEPTH, [clientAttribStack.length]);
+            setValue(GL.CLIENT_ATTRIB_STACK_DEPTH, clientAttribStack.length);
         },
 
         glPopClientAttrib(){
-            if (!enter('glPopClientAttrib', []))
+            if (!enter('glPopClientAttrib'))
             {
                 return;
             }
@@ -2064,7 +2082,7 @@ export function createGlContext(options = {}){
             restore(saved.values);
             kernel.side.restoreClient(saved.mask, saved.arrays);
             kernel.side.restoreClientPrograms(saved.programs);
-            setState(GL.CLIENT_ATTRIB_STACK_DEPTH, [clientAttribStack.length]);
+            setValue(GL.CLIENT_ATTRIB_STACK_DEPTH, clientAttribStack.length);
         },
 
         // Exposed for the drawing tests, which set up a scene and want to
@@ -2102,7 +2120,7 @@ export function createGlContext(options = {}){
     // section 20.2).
     if ((version.flags & GL.CONTEXT_FLAG_DEBUG_BIT) !== 0)
     {
-        setState(GL.DEBUG_OUTPUT, [1]);
+        setValue(GL.DEBUG_OUTPUT, 1);
     }
     installSyncCalls(context, kernel);
     installEs2Calls(context, kernel);
@@ -2126,7 +2144,7 @@ export function createGlContext(options = {}){
      * @param {number} value
      */
     function setEnabled(name, cap, value){
-        if (!enter(name, [cap]))
+        if (!enter(name, cap))
         {
             return;
         }
@@ -2163,7 +2181,7 @@ export function createGlContext(options = {}){
      * @param {Set<number>} allowed
      */
     function setEnum(name, query, value, allowed){
-        if (!enter(name, [value]))
+        if (!enter(name, value))
         {
             return;
         }
@@ -2172,7 +2190,7 @@ export function createGlContext(options = {}){
             setError(GL.INVALID_ENUM);
             return;
         }
-        setState(query, [value]);
+        setValue(query, value);
     }
 
     /**
@@ -2217,7 +2235,7 @@ export function createGlContext(options = {}){
 
     /** @param {string} name @param {number} query @param {number} value */
     function setPositive(name, query, value){
-        if (!enter(name, [value]))
+        if (!enter(name, value))
         {
             return;
         }
@@ -2226,7 +2244,7 @@ export function createGlContext(options = {}){
             setError(GL.INVALID_VALUE);
             return;
         }
-        setState(query, [value]);
+        setValue(query, value);
     }
 
     /**
@@ -2239,7 +2257,7 @@ export function createGlContext(options = {}){
      * @returns {boolean} whether the box was taken
      */
     function setBox(name, query, x, y, width, height){
-        if (!enter(name, [x, y, width, height]))
+        if (!enter(name, x, y, width, height))
         {
             return false;
         }
@@ -2257,7 +2275,7 @@ export function createGlContext(options = {}){
      * @returns {boolean} whether the mode was taken
      */
     function setBuffer(name, query, mode){
-        if (!enter(name, [mode]))
+        if (!enter(name, mode))
         {
             return false;
         }
@@ -2275,7 +2293,7 @@ export function createGlContext(options = {}){
             setError(GL.INVALID_OPERATION);
             return false;
         }
-        setState(query, [mode]);
+        setValue(query, mode);
         return true;
     }
 
@@ -2461,7 +2479,7 @@ export function createGlContext(options = {}){
      *     (`noteAssembled`), so a program whose draws all take this road shows
      */
     function drawVertices(mode, vertices, assembled = 'immediate'){
-        if (enter('drawVertices', [mode, vertices]))
+        if (enter('drawVertices', mode, vertices))
         {
             kept?.push({ mode, vertices });
             draw(mode, vertices, assembled);

@@ -183,7 +183,7 @@ export function bernstein(n, t){
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installLegacyCalls(context, kernel){
-    const { enter, setError, record, setState, diverge } = kernel;
+    const { enter, setError, record, setState, setValue, diverge } = kernel;
     const on = (/** @type {number} */ cap)=>record(cap).values[0] !== 0;
 
     // --- what the context keeps ---
@@ -473,7 +473,7 @@ export function installLegacyCalls(context, kernel){
         kernel.executed(()=>{
             if (on(LEGACY.MAP1_INDEX + offset))
             {
-                setState(GL.CURRENT_INDEX, [at(LEGACY.MAP1_INDEX + offset).value[0]]);
+                setValue(GL.CURRENT_INDEX, at(LEGACY.MAP1_INDEX + offset).value[0]);
             }
             if (on(LEGACY.MAP1_COLOR_4 + offset))
             {
@@ -664,7 +664,7 @@ export function installLegacyCalls(context, kernel){
                 }
                 words = readPattern(bytes, store);
             }
-            if (enter('glPolygonStipple', [words]))
+            if (enter('glPolygonStipple', words))
             {
                 // Words read from memory are this call's own; the caller's are copied.
                 stipple = { words: words === source ? words.slice() : words,
@@ -680,7 +680,7 @@ export function installLegacyCalls(context, kernel){
          */
         glGetPolygonStipple(address, size){
             if (!enter(size === null ? 'glGetPolygonStipple' : 'glGetnPolygonStipple',
-                [address, size]))
+                address, size))
             {
                 return;
             }
@@ -702,7 +702,7 @@ export function installLegacyCalls(context, kernel){
          * @param {number} pname @param {number} value
          */
         glPixelTransferf(pname, value){
-            if (!enter('glPixelTransferf', [pname, value]))
+            if (!enter('glPixelTransferf', pname, value))
             {
                 return;
             }
@@ -714,7 +714,7 @@ export function installLegacyCalls(context, kernel){
             }
             const kept = kind === 'bool' ? (value !== 0 ? 1 : 0)
                 : kind === 'int' ? Math.trunc(value) : value;
-            setState(pname, [kept]);
+            setValue(pname, kept);
             if ((pname === LEGACY.MAP_STENCIL && kept !== 0)
                 || ((pname === LEGACY.INDEX_SHIFT || pname === LEGACY.INDEX_OFFSET) && kept !== 0)
                 || (pname === LEGACY.DEPTH_SCALE && kept !== 1)
@@ -754,7 +754,7 @@ export function installLegacyCalls(context, kernel){
                         ? view.getUint32(k * 4, true) / (colour ? 0xffffffff : 1)
                         : view.getUint16(k * 2, true) / (colour ? 0xffff : 1)));
             }
-            if (!enter('glPixelMapfv', [map, size, entries ?? []]))
+            if (!enter('glPixelMapfv', map, size, entries ?? []))
             {
                 return;
             }
@@ -771,7 +771,7 @@ export function installLegacyCalls(context, kernel){
             const kept = (entries ?? []).slice(0, size);
             pixelMaps.set(map, INDEX_VALUED.has(map) ? kept
                 : kept.map(value=>Math.min(1, Math.max(0, value))));
-            setState(map + LEGACY.PIXEL_MAP_SIZE, [size]);
+            setValue(map + LEGACY.PIXEL_MAP_SIZE, size);
         },
 
         /**
@@ -783,7 +783,7 @@ export function installLegacyCalls(context, kernel){
          */
         glGetPixelMapfv(map, address, type, size){
             const name = `glGet${size === null ? '' : 'n'}PixelMap${type}v`;
-            if (!enter(name, [map, address, type, size]))
+            if (!enter(name, map, address, type, size))
             {
                 return;
             }
@@ -854,7 +854,7 @@ export function installLegacyCalls(context, kernel){
         glMap1f(target, u1, u2, stride, order, points){
             // A list keeps the points as they were given, not the caller's array.
             const kept = points && [...points];
-            if (enter('glMap1f', [target, u1, u2, stride, order, kept]))
+            if (enter('glMap1f', target, u1, u2, stride, order, kept))
             {
                 defineMap(target, [order], [u1, u2], [stride], kept);
             }
@@ -871,7 +871,7 @@ export function installLegacyCalls(context, kernel){
         glMap2f(target, u1, u2, ustride, uorder, v1, v2, vstride, vorder, points){
             const kept = points && [...points];
             if (enter('glMap2f',
-                [target, u1, u2, ustride, uorder, v1, v2, vstride, vorder, kept]))
+                target, u1, u2, ustride, uorder, v1, v2, vstride, vorder, kept))
             {
                 defineMap(target, [uorder, vorder], [u1, u2, v1, v2], [ustride, vstride],
                     kept);
@@ -887,7 +887,7 @@ export function installLegacyCalls(context, kernel){
          */
         glGetMapfv(target, query, type, address, size){
             const name = `glGet${size === null ? '' : 'n'}Map${type}v`;
-            if (!enter(name, [target, query, type, address, size]))
+            if (!enter(name, target, query, type, address, size))
             {
                 return;
             }
@@ -928,7 +928,7 @@ export function installLegacyCalls(context, kernel){
 
         /** @param {number} n @param {number} u1 @param {number} u2 */
         glMapGrid1f(n, u1, u2){
-            if (!enter('glMapGrid1f', [n, u1, u2]))
+            if (!enter('glMapGrid1f', n, u1, u2))
             {
                 return;
             }
@@ -938,7 +938,7 @@ export function installLegacyCalls(context, kernel){
                 return;
             }
             setState(LEGACY.MAP1_GRID_DOMAIN, [u1, u2]);
-            setState(LEGACY.MAP1_GRID_SEGMENTS, [n]);
+            setValue(LEGACY.MAP1_GRID_SEGMENTS, n);
         },
 
         /**
@@ -946,7 +946,7 @@ export function installLegacyCalls(context, kernel){
          * @param {number} nv @param {number} v1 @param {number} v2
          */
         glMapGrid2f(nu, u1, u2, nv, v1, v2){
-            if (!enter('glMapGrid2f', [nu, u1, u2, nv, v1, v2]))
+            if (!enter('glMapGrid2f', nu, u1, u2, nv, v1, v2))
             {
                 return;
             }
@@ -961,7 +961,7 @@ export function installLegacyCalls(context, kernel){
 
         /** glEvalCoord1f and its d and v forms. @param {number} u */
         glEvalCoord1f(u){
-            if (enter('glEvalCoord1f', [u]))
+            if (enter('glEvalCoord1f', u))
             {
                 evaluateVertex(false, u, 0);
             }
@@ -969,7 +969,7 @@ export function installLegacyCalls(context, kernel){
 
         /** glEvalCoord2f and its d and v forms. @param {number} u @param {number} v */
         glEvalCoord2f(u, v){
-            if (enter('glEvalCoord2f', [u, v]))
+            if (enter('glEvalCoord2f', u, v))
             {
                 evaluateVertex(true, u, v);
             }
@@ -977,7 +977,7 @@ export function installLegacyCalls(context, kernel){
 
         /** @param {number} i */
         glEvalPoint1(i){
-            if (enter('glEvalPoint1', [i]))
+            if (enter('glEvalPoint1', i))
             {
                 evaluateVertex(false, gridU1(i), 0);
             }
@@ -985,7 +985,7 @@ export function installLegacyCalls(context, kernel){
 
         /** @param {number} i @param {number} j */
         glEvalPoint2(i, j){
-            if (enter('glEvalPoint2', [i, j]))
+            if (enter('glEvalPoint2', i, j))
             {
                 evaluateVertex(true, ...gridUV(i, j));
             }
@@ -997,7 +997,7 @@ export function installLegacyCalls(context, kernel){
          * @param {number} mode @param {number} i1 @param {number} i2
          */
         glEvalMesh1(mode, i1, i2){
-            if (!enter('glEvalMesh1', [mode, i1, i2]))
+            if (!enter('glEvalMesh1', mode, i1, i2))
             {
                 return;
             }
@@ -1024,7 +1024,7 @@ export function installLegacyCalls(context, kernel){
          * @param {number} j1 @param {number} j2
          */
         glEvalMesh2(mode, i1, i2, j1, j2){
-            if (!enter('glEvalMesh2', [mode, i1, i2, j1, j2]))
+            if (!enter('glEvalMesh2', mode, i1, i2, j1, j2))
             {
                 return;
             }
@@ -1093,7 +1093,7 @@ export function installLegacyCalls(context, kernel){
          * the imaging subset's, which this context does not have.
          */
         glGetImagingTable(){
-            if (enter('glGetImagingTable', []))
+            if (enter('glGetImagingTable'))
             {
                 setError(GL.INVALID_ENUM);
             }

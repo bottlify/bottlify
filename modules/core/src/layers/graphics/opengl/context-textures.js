@@ -651,7 +651,7 @@ function createUnit(defaults){
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installTextureCalls(context, kernel){
-    const { enter, setError, record, setState, diverge, lose } = kernel;
+    const { enter, enterList, setError, record, setValue, diverge, lose } = kernel;
 
     /**
      * A level's bytes given or changed: marked for the device copy, and the
@@ -1007,7 +1007,7 @@ export function installTextureCalls(context, kernel){
     function texImageMultisample(name, target, samples, internal, width, height, depth, fixed,
         storage)
     {
-        if (!enter(name, [target, samples, internal, width, height, depth, fixed]))
+        if (!enter(name, target, samples, internal, width, height, depth, fixed))
         {
             return;
         }
@@ -1075,7 +1075,7 @@ export function installTextureCalls(context, kernel){
      * @param {number} size
      */
     function texBuffer(name, target, internal, buffer, offset, size){
-        if (!enter(name, [target, internal, buffer, offset, size]))
+        if (!enter(name, target, internal, buffer, offset, size))
         {
             return;
         }
@@ -1175,7 +1175,7 @@ export function installTextureCalls(context, kernel){
         {
             return false;
         }
-        if (enter(name, [target, level]))
+        if (enter(name, target, level))
         {
             setError(GL.INVALID_VALUE);
         }
@@ -1588,7 +1588,7 @@ export function installTextureCalls(context, kernel){
             diverge(`glTexImage2D with format ${format} and type ${type} was accepted and`
                 + ' uploaded nothing: this implementation does not read that layout');
         }
-        if (!enter(name, [...args, texels === 'refused' ? null : legacyLayout ? texels
+        if (!enterList(name, [...args, texels === 'refused' ? null : legacyLayout ? texels
             : texels && { stored: texels }]))
         {
             return;
@@ -1696,7 +1696,7 @@ export function installTextureCalls(context, kernel){
                 + `${hashOf(stored)}`);
             imageTimes.push(Math.round(performance.timeOrigin + performance.now()));
         }
-        if (!enter(name, [target, level, internal, width, height, ...(three ? [depth] : []),
+        if (!enterList(name, [target, level, internal, width, height, ...(three ? [depth] : []),
             border, format, type, stored && { stored }]))
         {
             return;
@@ -1874,7 +1874,7 @@ export function installTextureCalls(context, kernel){
             diverge(`glTexSubImage2D with format ${format} and type ${type} was accepted and`
                 + ' uploaded nothing: this implementation does not read that layout');
         }
-        if (!enter(name, [...args, texels === 'refused' ? null : legacyLayout ? texels
+        if (!enterList(name, [...args, texels === 'refused' ? null : legacyLayout ? texels
             : texels && { stored: texels }]))
         {
             return;
@@ -1927,7 +1927,7 @@ export function installTextureCalls(context, kernel){
             ? [target, level, box.x, box.y, box.z, box.width, box.height, box.depth, format, type]
             : target === GL.TEXTURE_1D ? [target, level, box.x, box.width, format, type]
                 : [target, level, box.x, box.y, box.width, box.height, format, type];
-        if (!enter(name, [...args, stored && { stored }]))
+        if (!enterList(name, [...args, stored && { stored }]))
         {
             return;
         }
@@ -2149,7 +2149,7 @@ export function installTextureCalls(context, kernel){
             setError(GL.INVALID_OPERATION);
             return;
         }
-        if (!enter('glCopyTexImage2D', [...args, null]))
+        if (!enterList('glCopyTexImage2D', [...args, null]))
         {
             return;
         }
@@ -2187,7 +2187,7 @@ export function installTextureCalls(context, kernel){
             setError(GL.INVALID_OPERATION);
             return;
         }
-        if (!enter(name, [...args, null]))
+        if (!enterList(name, [...args, null]))
         {
             return;
         }
@@ -2326,7 +2326,7 @@ export function installTextureCalls(context, kernel){
      * @param {number[]} values
      */
     function texParameter(name, target, parameter, values){
-        if (!enter(name, [target, parameter, values]))
+        if (!enter(name, target, parameter, values))
         {
             return;
         }
@@ -2432,7 +2432,7 @@ export function installTextureCalls(context, kernel){
      * @returns {number[] | null}
      */
     function getTexParameter(name, target, parameter){
-        if (!enter(name, [target, parameter]))
+        if (!enter(name, target, parameter))
         {
             return null;
         }
@@ -2494,7 +2494,7 @@ export function installTextureCalls(context, kernel){
      * @param {number[]} values
      */
     function texEnv(name, target, parameter, values){
-        if (!enter(name, [target, parameter, values]))
+        if (!enter(name, target, parameter, values))
         {
             return;
         }
@@ -2602,7 +2602,7 @@ export function installTextureCalls(context, kernel){
      * @returns {number[] | null}
      */
     function getTexEnv(name, target, parameter){
-        if (!enter(name, [target, parameter]))
+        if (!enter(name, target, parameter))
         {
             return null;
         }
@@ -2658,7 +2658,7 @@ export function installTextureCalls(context, kernel){
      * @param {number[]} values
      */
     function texGen(name, coord, parameter, values){
-        if (!enter(name, [coord, parameter, values]))
+        if (!enter(name, coord, parameter, values))
         {
             return;
         }
@@ -2713,7 +2713,7 @@ export function installTextureCalls(context, kernel){
      * @returns {number[] | null}
      */
     function getTexGen(name, coord, parameter){
-        if (!enter(name, [coord, parameter]))
+        if (!enter(name, coord, parameter))
         {
             return null;
         }
@@ -2786,7 +2786,7 @@ export function installTextureCalls(context, kernel){
         const bytes = guestSource(data, size);
         // A list keeps the blocks, which its replay hands back to this call.
         const args = [target, level, internal, width, height, border, size, bytes];
-        const store = enter(name, args) && !!image && !immutable(image.texture);
+        const store = enterList(name, args) && !!image && !immutable(image.texture);
         const kept = uploadedBlocks(name, level, width, height, data, bytes, store);
         if (!image || kept === false)
         {
@@ -3015,7 +3015,7 @@ export function installTextureCalls(context, kernel){
         const args = [target, level, internal, width, height, ...(three ? [depth] : []),
             border, size, bytes];
         const image = imageTarget(target);
-        const store = enter(name, args) && !!image && !immutable(image.texture);
+        const store = enterList(name, args) && !!image && !immutable(image.texture);
         const kept = uploadedBlocks(name, level, width, height, data, bytes, store);
         if (!image || kept === false)
         {
@@ -3060,7 +3060,7 @@ export function installTextureCalls(context, kernel){
             return;
         }
         const bytes = blockSource(data, size);
-        if (!enter(name, [...args, bytes]))
+        if (!enterList(name, [...args, bytes]))
         {
             return;
         }
@@ -3145,7 +3145,7 @@ export function installTextureCalls(context, kernel){
      * @param {number} width @param {number} height @param {number} depth
      */
     function texStorage(name, dimensions, target, levels, internal, width, height, depth){
-        if (!enter(name, [target, levels, internal, width, height, depth]))
+        if (!enter(name, target, levels, internal, width, height, depth))
         {
             return;
         }
@@ -3447,7 +3447,7 @@ export function installTextureCalls(context, kernel){
      * @param {number[]} args  the call's fifteen arguments
      */
     function copyImageSubData(args){
-        if (!enter('glCopyImageSubData', args))
+        if (!enterList('glCopyImageSubData', args))
         {
             return;
         }
@@ -3581,7 +3581,7 @@ export function installTextureCalls(context, kernel){
         const pixel = data instanceof Uint8Array ? data
             : data && memory && transferError(RGBA8, format, type) !== GL.INVALID_ENUM
                 ? memory.guest.snapshot(data, clientBytes(1, 1, 1, format, type, tight)) : null;
-        if (!enter(name, [textureName, level, box, format, type, pixel]))
+        if (!enter(name, textureName, level, box, format, type, pixel))
         {
             return;
         }
@@ -3671,7 +3671,7 @@ export function installTextureCalls(context, kernel){
     function getTextureSubImage(name, textureName, level, box, format, type, bufSize,
         missing = GL.INVALID_VALUE)
     {
-        if (!enter(name, [textureName, level, box, format, type, bufSize]))
+        if (!enter(name, textureName, level, box, format, type, bufSize))
         {
             return null;
         }
@@ -3751,7 +3751,7 @@ export function installTextureCalls(context, kernel){
     function getCompressedTextureSubImage(name, textureName, level, box, bufSize,
         missing = GL.INVALID_VALUE)
     {
-        if (!enter(name, [textureName, level, box, bufSize]))
+        if (!enter(name, textureName, level, box, bufSize))
         {
             return null;
         }
@@ -3815,7 +3815,7 @@ export function installTextureCalls(context, kernel){
      * @returns {number[] | null}
      */
     function getTexLevelParameter(name, target, level, parameter){
-        if (!enter(name, [target, level, parameter]))
+        if (!enter(name, target, level, parameter))
         {
             return null;
         }
@@ -3959,7 +3959,7 @@ export function installTextureCalls(context, kernel){
             // The copy lands on the device, into the level as it already
             // stands there. Not marked dirty, or the next draw would upload
             // the processor's texels over what the copy wrote.
-            if (!enter(name, [...args, null]))
+            if (!enterList(name, [...args, null]))
             {
                 return;
             }
@@ -3969,7 +3969,7 @@ export function installTextureCalls(context, kernel){
             return;
         }
         const texels = framebufferTexels(x, y, width, height);
-        if (!enter(name, [...args, texels]))
+        if (!enterList(name, [...args, texels]))
         {
             return;
         }
@@ -3997,14 +3997,14 @@ export function installTextureCalls(context, kernel){
             ? imageTarget(target) : null;
         if (!image)
         {
-            enter(name, args);
+            enterList(name, args);
             setError(GL.INVALID_ENUM);
             return;
         }
         const existing = image.texture.levels.get(levelKey(level, image.face));
         if (!existing?.sized)
         {
-            enter(name, args);
+            enterList(name, args);
             setError(GL.INVALID_OPERATION);
             return;
         }
@@ -4059,7 +4059,7 @@ export function installTextureCalls(context, kernel){
         // A list keeps the blocks, which it replays through this call again:
         // the decoded texels are four to eight times their bytes, and a
         // replay would take them for blocks.
-        if (!enter(name, [target, level, x0, y0, width, height, format, size, bytes]))
+        if (!enter(name, target, level, x0, y0, width, height, format, size, bytes))
         {
             return;
         }
@@ -4120,7 +4120,7 @@ export function installTextureCalls(context, kernel){
         const existing = image?.texture.levels.get(levelKey(level, image.face));
         if (!image || !existing?.sized?.compressed)
         {
-            enter(name, [target]);
+            enter(name, target);
             setError(image ? GL.INVALID_OPERATION : GL.INVALID_ENUM);
             return;
         }
@@ -4143,7 +4143,7 @@ export function installTextureCalls(context, kernel){
             texParameter(name, target, parameter, values);
             return;
         }
-        if (!enter(name, [target, parameter, values]))
+        if (!enter(name, target, parameter, values))
         {
             return;
         }
@@ -4236,7 +4236,7 @@ export function installTextureCalls(context, kernel){
          * @param {number} index @param {number} mask
          */
         glSampleMaski(index, mask){
-            if (!enter('glSampleMaski', [index, mask]))
+            if (!enter('glSampleMaski', index, mask))
             {
                 return;
             }
@@ -4245,7 +4245,7 @@ export function installTextureCalls(context, kernel){
                 setError(GL.INVALID_VALUE);
                 return;
             }
-            setState(GL.SAMPLE_MASK_VALUE, [mask | 0]);
+            setValue(GL.SAMPLE_MASK_VALUE, mask | 0);
             if ((mask & 1) === 0)
             {
                 diverge('a sample mask (glSampleMaski) left out the first sample: every'
@@ -4260,7 +4260,7 @@ export function installTextureCalls(context, kernel){
          * @param {number} pname @param {number} index @returns {number[] | null}
          */
         glGetMultisamplefv(pname, index){
-            if (!enter('glGetMultisamplefv', [pname, index]))
+            if (!enter('glGetMultisamplefv', pname, index))
             {
                 return null;
             }
@@ -4322,7 +4322,7 @@ export function installTextureCalls(context, kernel){
         glTexStorage2D(target, levels, internal, width, height){
             if (RECTANGLES.has(target) && levels !== 1)
             {
-                enter('glTexStorage2D', [target]);
+                enter('glTexStorage2D', target);
                 setError(GL.INVALID_VALUE);
                 return;
             }
@@ -4392,7 +4392,7 @@ export function installTextureCalls(context, kernel){
 
         /** @param {number} count @returns {number[]} */
         glGenTextures(count){
-            if (!enter('glGenTextures', [count]))
+            if (!enter('glGenTextures', count))
             {
                 return [];
             }
@@ -4406,7 +4406,7 @@ export function installTextureCalls(context, kernel){
 
         /** @param {number} target @param {number} name */
         glBindTexture(target, name){
-            if (!enter('glBindTexture', [target, name]))
+            if (!enter('glBindTexture', target, name))
             {
                 return;
             }
@@ -4455,8 +4455,8 @@ export function installTextureCalls(context, kernel){
         glTextureView(name, target, original, internal, minLevel, numLevels, minLayer,
             numLayers)
         {
-            if (!enter('glTextureView', [name, target, original, internal, minLevel, numLevels,
-                minLayer, numLayers]))
+            if (!enter('glTextureView', name, target, original, internal, minLevel, numLevels,
+                minLayer, numLayers))
             {
                 return;
             }
@@ -4544,7 +4544,7 @@ export function installTextureCalls(context, kernel){
 
         /** @param {number[]} names */
         glDeleteTextures(names){
-            if (!enter('glDeleteTextures', [names]))
+            if (!enter('glDeleteTextures', names))
             {
                 return;
             }
@@ -4585,7 +4585,7 @@ export function installTextureCalls(context, kernel){
 
         /** @param {number} name @returns {number} */
         glIsTexture(name){
-            if (!enter('glIsTexture', [name]))
+            if (!enter('glIsTexture', name))
             {
                 return GL.FALSE;
             }
@@ -4599,7 +4599,7 @@ export function installTextureCalls(context, kernel){
          * @returns {number} GL_TRUE: everything here is always resident
          */
         glAreTexturesResident(names){
-            if (!enter('glAreTexturesResident', [names]))
+            if (!enter('glAreTexturesResident', names))
             {
                 return GL.FALSE;
             }
@@ -4614,7 +4614,7 @@ export function installTextureCalls(context, kernel){
 
         /** @param {number[]} names @param {number[]} priorities */
         glPrioritizeTextures(names, priorities){
-            if (!enter('glPrioritizeTextures', [names, priorities]))
+            if (!enter('glPrioritizeTextures', names, priorities))
             {
                 return;
             }
@@ -4684,7 +4684,7 @@ export function installTextureCalls(context, kernel){
         glTexImage2D(target, level, internal, width, height, border, format, type, pixels){
             if (!IMAGE_TARGETS[2].has(target))
             {
-                enter('glTexImage2D', [target]);
+                enter('glTexImage2D', target);
                 setError(GL.INVALID_ENUM);
                 return;
             }
@@ -4713,7 +4713,7 @@ export function installTextureCalls(context, kernel){
         {
             if (!IMAGE_TARGETS[3].has(target))
             {
-                enter('glTexImage3D', [target]);
+                enter('glTexImage3D', target);
                 setError(GL.INVALID_ENUM);
                 return;
             }
@@ -4731,7 +4731,7 @@ export function installTextureCalls(context, kernel){
         glTexSubImage3D(target, level, x0, y0, z0, width, height, depth, format, type, pixels){
             if (!IMAGE_TARGETS[3].has(target) || PROXIES.has(target))
             {
-                enter('glTexSubImage3D', [target]);
+                enter('glTexSubImage3D', target);
                 setError(GL.INVALID_ENUM);
                 return;
             }
@@ -4865,7 +4865,7 @@ export function installTextureCalls(context, kernel){
                 // The level's pixels live on the device, so it is given a shape
                 // with no texels and copied there. Marking it dirty would have
                 // the next draw upload these absent texels over the copy.
-                if (!enter('glCopyTexImage2D', [...args, null]))
+                if (!enterList('glCopyTexImage2D', [...args, null]))
                 {
                     return;
                 }
@@ -4878,7 +4878,7 @@ export function installTextureCalls(context, kernel){
                 return;
             }
             const texels = framebufferTexels(x, y, width, height);
-            if (!enter('glCopyTexImage2D', [...args, texels]))
+            if (!enterList('glCopyTexImage2D', [...args, texels]))
             {
                 return;
             }
@@ -4920,7 +4920,7 @@ export function installTextureCalls(context, kernel){
          *          promise of it where the device holds the level alone
          */
         glGetTexImage(target, level, format, type){
-            if (!enter('glGetTexImage', [target, level, format, type]))
+            if (!enter('glGetTexImage', target, level, format, type))
             {
                 return null;
             }
@@ -5029,7 +5029,7 @@ export function installTextureCalls(context, kernel){
 
         /** @param {number} unit */
         glActiveTextureARB(unit){
-            if (!enter('glActiveTextureARB', [unit]))
+            if (!enter('glActiveTextureARB', unit))
             {
                 return;
             }
@@ -5039,7 +5039,7 @@ export function installTextureCalls(context, kernel){
                 return;
             }
             active = unit - GL.TEXTURE0;
-            setState(GL.ACTIVE_TEXTURE, [unit]);
+            setValue(GL.ACTIVE_TEXTURE, unit);
         },
 
         /**
@@ -5050,7 +5050,7 @@ export function installTextureCalls(context, kernel){
          * @param {number} q
          */
         glMultiTexCoord4fARB(unit, s, t, r, q){
-            if (!enter('glMultiTexCoord4fARB', [unit, s, t, r, q]))
+            if (!enter('glMultiTexCoord4fARB', unit, s, t, r, q))
             {
                 return;
             }
@@ -5078,7 +5078,7 @@ export function installTextureCalls(context, kernel){
             if (RECTANGLES.has(target))
             {
                 // No compressed format is a rectangle's (3.1 section 3.8.3).
-                enter('glCompressedTexImage2DARB', [target]);
+                enter('glCompressedTexImage2DARB', target);
                 setError(GL.INVALID_ENUM);
                 return;
             }
@@ -5116,7 +5116,7 @@ export function installTextureCalls(context, kernel){
          * @returns {Uint8Array | Promise<Uint8Array> | null}
          */
         glGetCompressedTexImageARB(target, level){
-            if (!enter('glGetCompressedTexImageARB', [target, level]))
+            if (!enter('glGetCompressedTexImageARB', target, level))
             {
                 return null;
             }
@@ -5181,7 +5181,7 @@ export function installTextureCalls(context, kernel){
          * @param {number} target
          */
         glCompressedTexImage1DARB(target){
-            enter('glCompressedTexImage1DARB', [target]);
+            enter('glCompressedTexImage1DARB', target);
             setError(GL.INVALID_ENUM);
         },
 
@@ -5201,7 +5201,7 @@ export function installTextureCalls(context, kernel){
             const layered = target === TEX.TEXTURE_2D_ARRAY || CUBE_ARRAYS.has(target);
             if (!layered || !sized?.compressed)
             {
-                enter('glCompressedTexImage3DARB', [target]);
+                enter('glCompressedTexImage3DARB', target);
                 setError(layered || target === GL.TEXTURE_3D
                     ? GL.INVALID_OPERATION : GL.INVALID_ENUM);
                 return;
@@ -5212,7 +5212,7 @@ export function installTextureCalls(context, kernel){
 
         /** @param {number} target */
         glCompressedTexSubImage1DARB(target){
-            enter('glCompressedTexSubImage1DARB', [target]);
+            enter('glCompressedTexSubImage1DARB', target);
             setError(GL.INVALID_ENUM);
         },
 

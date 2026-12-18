@@ -51,7 +51,7 @@ export const INDEXED_CALLS_NOT_COMPILED = Object.freeze([
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installIndexedCalls(context, kernel){
-    const { enter, setError, setState, record } = kernel;
+    const { enter, setError, setState, setValue, record } = kernel;
 
     /** Each draw buffer's blending, the first mirrored in GL_BLEND. */
     const blend = new Array(BUFFERS).fill(false);
@@ -191,7 +191,7 @@ export function installIndexedCalls(context, kernel){
      * @returns {{ kind: string, values: number[] } | null}
      */
     const lookUp = (name, target, index)=>{
-        if (!enter(name, [target, index]))
+        if (!enter(name, target, index))
         {
             return null;
         }
@@ -245,14 +245,14 @@ export function installIndexedCalls(context, kernel){
         blend[index] = on;
         if (index === 0)
         {
-            setState(GL.BLEND, [on ? 1 : 0]);
+            setValue(GL.BLEND, on ? 1 : 0);
         }
     };
 
     Object.assign(context, {
         /** @param {number} cap @param {number} index */
         glEnablei(cap, index){
-            if (enter('glEnablei', [cap, index]))
+            if (enter('glEnablei', cap, index))
             {
                 enableAt(cap, index, true);
             }
@@ -260,7 +260,7 @@ export function installIndexedCalls(context, kernel){
 
         /** @param {number} cap @param {number} index */
         glDisablei(cap, index){
-            if (enter('glDisablei', [cap, index]))
+            if (enter('glDisablei', cap, index))
             {
                 enableAt(cap, index, false);
             }
@@ -268,7 +268,7 @@ export function installIndexedCalls(context, kernel){
 
         /** @param {number} cap @param {number} index @returns {number} */
         glIsEnabledi(cap, index){
-            if (!enter('glIsEnabledi', [cap, index]))
+            if (!enter('glIsEnabledi', cap, index))
             {
                 return GL.FALSE;
             }
@@ -300,7 +300,7 @@ export function installIndexedCalls(context, kernel){
          * @param {number} red @param {number} green @param {number} blue @param {number} alpha
          */
         glColorMaski(index, red, green, blue, alpha){
-            if (!enter('glColorMaski', [index, red, green, blue, alpha]))
+            if (!enter('glColorMaski', index, red, green, blue, alpha))
             {
                 return;
             }
@@ -325,7 +325,7 @@ export function installIndexedCalls(context, kernel){
          * @param {number} srcAlpha @param {number} dstAlpha
          */
         glBlendFuncSeparatei(buffer, srcRgb, dstRgb, srcAlpha, dstAlpha){
-            if (!enter('glBlendFuncSeparatei', [buffer, srcRgb, dstRgb, srcAlpha, dstAlpha]))
+            if (!enter('glBlendFuncSeparatei', buffer, srcRgb, dstRgb, srcAlpha, dstAlpha))
             {
                 return;
             }
@@ -350,9 +350,9 @@ export function installIndexedCalls(context, kernel){
                     }
                 });
                 [GL.BLEND_SRC_RGB, GL.BLEND_DST_RGB, GL.BLEND_SRC_ALPHA, GL.BLEND_DST_ALPHA]
-                    .forEach((query, k)=>setState(query, [values[k]]));
-                setState(GL.BLEND_SRC, [srcRgb]);
-                setState(GL.BLEND_DST, [dstRgb]);
+                    .forEach((query, k)=>setValue(query, values[k]));
+                setValue(GL.BLEND_SRC, srcRgb);
+                setValue(GL.BLEND_DST, dstRgb);
                 return;
             }
             apart[buffer].factors = values;
@@ -365,7 +365,7 @@ export function installIndexedCalls(context, kernel){
          * @param {number} buffer @param {number} rgb @param {number} alpha
          */
         glBlendEquationSeparatei(buffer, rgb, alpha){
-            if (!enter('glBlendEquationSeparatei', [buffer, rgb, alpha]))
+            if (!enter('glBlendEquationSeparatei', buffer, rgb, alpha))
             {
                 return;
             }
@@ -387,8 +387,8 @@ export function installIndexedCalls(context, kernel){
                         one.equations = now;
                     }
                 });
-                setState(GL.BLEND_EQUATION_RGB, [rgb]);
-                setState(GL.BLEND_EQUATION_ALPHA, [alpha]);
+                setValue(GL.BLEND_EQUATION_RGB, rgb);
+                setValue(GL.BLEND_EQUATION_ALPHA, alpha);
                 return;
             }
             apart[buffer].equations = [rgb, alpha];
@@ -433,7 +433,7 @@ export function installIndexedCalls(context, kernel){
             const wide = kernel.side.int64?.get(query);
             if (wide)
             {
-                return enter('glGetInteger64v', [query]) ? wide() : null;
+                return enter('glGetInteger64v', query) ? wide() : null;
             }
             return context.glGetIntegerv(query);
         },
@@ -447,7 +447,7 @@ export function installIndexedCalls(context, kernel){
          * @param {'int' | 'uint' | 'float'} kind
          */
         clearBuffer(buffer, drawBuffer, value, kind){
-            if (!enter('clearBuffer', [buffer, drawBuffer, value, kind]))
+            if (!enter('clearBuffer', buffer, drawBuffer, value, kind))
             {
                 return;
             }
@@ -473,7 +473,7 @@ export function installIndexedCalls(context, kernel){
          * @param {number} depth @param {number} stencil
          */
         glClearBufferfi(buffer, drawBuffer, depth, stencil){
-            if (!enter('glClearBufferfi', [buffer, drawBuffer, depth, stencil]))
+            if (!enter('glClearBufferfi', buffer, drawBuffer, depth, stencil))
             {
                 return;
             }

@@ -199,7 +199,7 @@ function widenedTriple(pointer, normalised){
 /**
  * @typedef {Object} ArrayRequest
  * @property {string} name
- * @property {import('./arrays.js').ArrayPointer} pointer
+ * @property {import('./arrays.js').ArrayPointer | null} pointer  null: the array is off
  * @property {boolean} normalised
  * @property {number} [divisor]  glVertexAttribDivisor's, zero or absent per vertex
  */
@@ -210,8 +210,7 @@ const NO_ATTRIBUTES = /** @type {any} */ (Object.freeze([]));
 /**
  * The slots and attributes a set of enabled arrays becomes, as they lie, or
  * null when one of them cannot be handed to the GPU in place. Without
- * `attributes` the slots alone are made (`attributes` empty): a side that
- * only reads the slots' memory asks this for every draw.
+ * `attributes` the slots alone are made (`attributes` empty).
  *
  * @param {readonly ArrayRequest[]} arrays
  * @param {boolean} [attributes]
@@ -222,14 +221,54 @@ export function planLayout(arrays, attributes = true){
     const slots = [];
     /** @type {DrawAttribute[]} */
     const placed = attributes ? [] : NO_ATTRIBUTES;
-    for (const array of arrays)
+    return layOut(arrays, slots, attributes ? placed : null) < 0 ? null
+        : { slots, attributes: placed };
+}
+
+/**
+ * The slots alone, as `planLayout` makes them, written in place into the first `count` of
+ * a plan's slots: a side that only checks the slots asks this for every draw, and makes
+ * nothing for it.
+ *
+ * @typedef {{ slots: DrawSlot[], count: number }} SlotPlan
+ */
+
+/** @returns {SlotPlan} a plan `planSlots` fills */
+export const createSlotPlan = ()=>({ count: 0, slots: Array.from({ length: MAX_SLOTS },
+    ()=>({ buffer: 0, base: 0, stride: 0, divisor: 0, constant: false })) });
+
+/**
+ * @param {readonly ArrayRequest[]} arrays @param {SlotPlan} plan
+ * @returns {boolean} whether the arrays can be handed over as they lie (`planLayout`)
+ */
+export function planSlots(arrays, plan){
+    plan.count = layOut(arrays, plan.slots, null);
+    return plan.count >= 0;
+}
+
+/**
+ * `planLayout`'s work: the slots opened at `slots`' end, or written over those it holds
+ * (`planSlots`), and the attributes pushed to `placed` when it is given.
+ *
+ * @param {readonly ArrayRequest[]} arrays @param {DrawSlot[]} slots
+ * @param {DrawAttribute[] | null} placed
+ * @returns {number} how many slots, -1 where the arrays cannot be laid out
+ */
+function layOut(arrays, slots, placed){
+    let count = 0;
+    for (let k = 0; k < arrays.length; k++)
     {
+        const array = arrays[k];
         const pointer = array.pointer;
+        if (!pointer)
+        {
+            continue;
+        }
         const format = vertexFormatOf(pointer.type, pointer.size, array.normalised)
             ?? widenedTriple(pointer, array.normalised);
         if (!format)
         {
-            return null;
+            return -1;
         }
         // A stride of zero (a binding point's, 4.3) is one element for every
         // vertex: its slot is a per-instance one wide enough for the element,
@@ -240,7 +279,7 @@ export function planLayout(arrays, attributes = true){
         const divisor = constant ? CONSTANT_DIVISOR : array.divisor ?? pointer.divisor ?? 0;
         if (stride % 4 !== 0 || stride > 2048)
         {
-            return null;
+            return -1;
         }
         // An attribute's offset must be a multiple of the smaller of four and
         // its own size, and a slot's base a multiple of four; a slot is
@@ -248,7 +287,7 @@ export function planLayout(arrays, attributes = true){
         // offset takes up the remainder.
         const align = Math.min(4, format.bytes);
         let slot = -1;
-        for (let index = 0; index < slots.length; index++)
+        for (let index = 0; index < count; index++)
         {
             const candidate = slots[index];
             if (!constant && !candidate.constant
@@ -264,24 +303,33 @@ export function planLayout(arrays, attributes = true){
         }
         if (slot < 0)
         {
-            if (slots.length === MAX_SLOTS)
+            if (count === MAX_SLOTS)
             {
-                return null;
+                return -1;
             }
             const base = pointer.pointer - (pointer.pointer % 4);
             if (pointer.pointer - base + format.bytes > stride
                 || (pointer.pointer - base) % align !== 0)
             {
-                return null;
+                return -1;
             }
-            slot = slots.push(constant ? { buffer: pointer.buffer, base, stride, divisor, constant }
-                : { buffer: pointer.buffer, base, stride, divisor }) - 1;
+            slot = count++;
+            if (slot < slots.length)
+            {
+                const kept = slots[slot];
+                kept.buffer = pointer.buffer;
+                kept.base = base;
+                kept.stride = stride;
+                kept.divisor = divisor;
+                kept.constant = constant;
+            }
+            else
+            {
+                slots.push(constant ? { buffer: pointer.buffer, base, stride, divisor, constant }
+                    : { buffer: pointer.buffer, base, stride, divisor });
+            }
         }
-        if (!attributes)
-        {
-            continue;
-        }
-        placed.push({
+        placed?.push({
             name: array.name,
             slot,
             offset: pointer.pointer - slots[slot].base,
@@ -290,7 +338,7 @@ export function planLayout(arrays, attributes = true){
             scalar: format.scalar,
         });
     }
-    return { slots, attributes: placed };
+    return count;
 }
 
 /**

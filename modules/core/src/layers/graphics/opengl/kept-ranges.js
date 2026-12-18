@@ -16,6 +16,7 @@
  */
 
 import { GuestSpan } from '../internal/guest-span.js';
+import { GL } from './constants.js';
 
 /** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
 
@@ -29,6 +30,13 @@ import { GuestSpan } from '../internal/guest-span.js';
 
 /** The bytes of client ranges each side keeps, past which the least recently drawn go. */
 export const KEPT_BYTES = 32 << 20;
+
+/** @type {Map<number, string>} the kinds the three index types are kept under, named once */
+const INDEX_KINDS = new Map([GL.UNSIGNED_BYTE, GL.UNSIGNED_SHORT, GL.UNSIGNED_INT]
+    .map(type=>[type, `i${type}`]));
+
+/** @param {number} type  an index type @returns {string} the kind its ranges are kept under */
+export const indexKind = type=>INDEX_KINDS.get(type) ?? `i${type}`;
 
 /**
  * What the eviction walks while the ranges fit their bytes: none. A map's walk first

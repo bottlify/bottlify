@@ -266,7 +266,7 @@ export function installAttribBindingCalls(context, kernel){
          * @param {'float' | 'int' | 'long'} kind
          */
         vertexAttribFormat(index, size, type, normalised, relative, kind){
-            if (!enter('vertexAttribFormat', [index, size, type, normalised, relative, kind]))
+            if (!enter('vertexAttribFormat', index, size, type, normalised, relative, kind))
             {
                 return;
             }
@@ -304,7 +304,7 @@ export function installAttribBindingCalls(context, kernel){
 
         /** @param {number} index @param {number} point */
         glVertexAttribBinding(index, point){
-            if (!enter('glVertexAttribBinding', [index, point]))
+            if (!enter('glVertexAttribBinding', index, point))
             {
                 return;
             }
@@ -326,7 +326,7 @@ export function installAttribBindingCalls(context, kernel){
          * @param {number} stride
          */
         glBindVertexBuffer(point, buffer, offset, stride){
-            if (!enter('glBindVertexBuffer', [point, buffer, offset, stride]) || !knownPoint(point))
+            if (!enter('glBindVertexBuffer', point, buffer, offset, stride) || !knownPoint(point))
             {
                 return;
             }
@@ -347,7 +347,7 @@ export function installAttribBindingCalls(context, kernel){
          * @param {readonly number[]} strides
          */
         glBindVertexBuffers(first, count, buffers, offsets, strides){
-            if (!enter('glBindVertexBuffers', [first, count, buffers, offsets, strides]))
+            if (!enter('glBindVertexBuffers', first, count, buffers, offsets, strides))
             {
                 return;
             }
@@ -370,7 +370,7 @@ export function installAttribBindingCalls(context, kernel){
 
         /** @param {number} point @param {number} divisor */
         glVertexBindingDivisor(point, divisor){
-            if (!enter('glVertexBindingDivisor', [point, divisor]) || !knownPoint(point))
+            if (!enter('glVertexBindingDivisor', point, divisor) || !knownPoint(point))
             {
                 return;
             }

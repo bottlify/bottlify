@@ -126,19 +126,20 @@ export const TESSELLATION_QUERIES = Object.freeze(TESSELLATION_STATE.map(entry=>
 
 /**
  * @param {any} context
- * @param {{ enter: (name: string, args: unknown[]) => boolean,
+ * @param {{ enter: (name: string, ...args: unknown[]) => boolean,
  *     setError: (error: number) => void,
- *     setState: (query: number, values: number[]) => void }} kernel
+ *     setState: (query: number, values: number[]) => void,
+ *     setValue: (query: number, value: number) => void }} kernel
  *     the context's (`kernel.js`), named by its parts: the state table imports
  *     this file, and the kernel the state table
  */
 export function installTessellationCalls(context, kernel){
-    const { enter, setError, setState } = kernel;
+    const { enter, setError, setState, setValue } = kernel;
 
     Object.assign(context, {
         /** @param {number} pname @param {number} value */
         glPatchParameteri(pname, value){
-            if (!enter('glPatchParameteri', [pname, value]))
+            if (!enter('glPatchParameteri', pname, value))
             {
                 return;
             }
@@ -152,12 +153,12 @@ export function installTessellationCalls(context, kernel){
                 setError(GL.INVALID_VALUE);
                 return;
             }
-            setState(TESS.PATCH_VERTICES, [value | 0]);
+            setValue(TESS.PATCH_VERTICES, value | 0);
         },
 
         /** @param {number} pname @param {readonly number[]} values */
         glPatchParameterfv(pname, values){
-            if (!enter('glPatchParameterfv', [pname, values]))
+            if (!enter('glPatchParameterfv', pname, values))
             {
                 return;
             }

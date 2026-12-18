@@ -192,7 +192,7 @@ export function installComputeCalls(context, kernel, gpu){
          * @param {number} format
          */
         glBindImageTexture(unit, name, level, layered, layer, access, format){
-            if (!enter('glBindImageTexture', [unit, name, level, layered, layer, access, format]))
+            if (!enter('glBindImageTexture', unit, name, level, layered, layer, access, format))
             {
                 return;
             }
@@ -218,7 +218,7 @@ export function installComputeCalls(context, kernel, gpu){
          * @returns {number[] | null}
          */
         glGetActiveAtomicCounterBufferiv(programName, index, pname){
-            if (!enter('glGetActiveAtomicCounterBufferiv', [programName, index, pname]))
+            if (!enter('glGetActiveAtomicCounterBufferiv', programName, index, pname))
             {
                 return null;
             }
@@ -275,7 +275,7 @@ export function installComputeCalls(context, kernel, gpu){
          * @param {number} programName @param {number} index @param {number} binding
          */
         glShaderStorageBlockBinding(programName, index, binding){
-            if (!enter('glShaderStorageBlockBinding', [programName, index, binding]))
+            if (!enter('glShaderStorageBlockBinding', programName, index, binding))
             {
                 return;
             }
@@ -297,7 +297,7 @@ export function installComputeCalls(context, kernel, gpu){
 
         /** @param {number} x @param {number} y @param {number} z */
         glDispatchCompute(x, y, z){
-            if (!enter('glDispatchCompute', [x, y, z]) || !computing())
+            if (!enter('glDispatchCompute', x, y, z) || !computing())
             {
                 return;
             }
@@ -316,7 +316,7 @@ export function installComputeCalls(context, kernel, gpu){
 
         /** @param {number} offset  into the DISPATCH_INDIRECT_BUFFER */
         glDispatchComputeIndirect(offset){
-            if (!enter('glDispatchComputeIndirect', [offset]))
+            if (!enter('glDispatchComputeIndirect', offset))
             {
                 return;
             }

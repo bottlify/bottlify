@@ -26,8 +26,14 @@
  * --batch is how many draws the ring holds when the host reads it (a crossing call reads
  * it). --resident is how many other ranges the level drew before and the kept ranges still
  * hold. Prints µs a draw on the engine's side and on the worker's, the median over the
- * frames after the first three, a line a run.
+ * frames after the first three, a line a run; then a run more under V8's sampling heap
+ * profiler, garbage included, for the bytes a frame allocates on each side: the worker's
+ * is what is made while it plays (and while the played frame ends after the swap), the
+ * engine's what is made in the calls into the context, the bench's own writing of the
+ * ring left out.
  */
+
+import { Session } from 'node:inspector/promises';
 
 const graphics = new URL('../../modules/core/src/layers/graphics/', import.meta.url);
 const at = (/** @type {string} */ path)=>new URL(path, graphics).href;
@@ -63,8 +69,52 @@ const floatBits = value=>{
     return bits.getUint32(0, true);
 };
 
-/** One run: µs a draw for each frame measured, and the wire's bytes a draw. */
-async function run(){
+/**
+ * Where a side's work begins and ends, marked in a profile by an array of a length nothing
+ * else makes, large enough to be sampled for certain: a profile's stacks lose what V8
+ * inlined, the order of its samples does not. Each mark opens or closes its side.
+ */
+const MARKS = { engine: 1531, worker: 1543 };
+/**
+ * Whether a sample is a mark of `length` elements: its elements' store, alone or made in
+ * one piece by optimised code with the array (32 bytes more) and its memento (48).
+ * @param {number} size @param {number} length
+ */
+const isMark = (size, length)=>{
+    const extra = size - (16 + 8 * length);
+    return extra === 0 || extra === 32 || extra === 48;
+};
+/** Where a mark is kept, so that it is made. */
+const kept = { mark: /** @type {unknown} */ (null) };
+/** Marks while a run is profiled. */
+let marking = false;
+/** @param {number} length */
+const mark = length=>{
+    if (marking)
+    {
+        kept.mark = new Array(length);
+    }
+};
+
+/** The engine's work, marked. @template T @param {(value?: any) => T} work */
+function engineSide(work, value = undefined){
+    mark(MARKS.engine);
+    try
+    {
+        return work(value);
+    }
+    finally
+    {
+        mark(MARKS.engine);
+    }
+}
+
+/**
+ * One run: µs a draw for each frame measured, and the wire's bytes a draw; profiled, the
+ * frames measured are sampled for what they allocate (`allocatedBySide`).
+ * @param {Session | null} [profiler]
+ */
+async function run(profiler = null){
     const shared = await sharedGuest({ ramBytes: 64 << 20, lost: detail=>{
         throw new Error(detail);
     } });
@@ -112,7 +162,9 @@ async function run(){
             const receiver = createReceiver({ played, rings, run: shared.run });
             take = ()=>{
                 const t0 = performance.now();
+                mark(MARKS.worker);
                 receiver.take();
+                mark(MARKS.worker);
                 workerMs += performance.now() - t0;
             };
             sender = createSender({ rings, run: shared.run, lending: shared.lent,
@@ -132,7 +184,7 @@ async function run(){
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         opengl.table);
     /** @param {string} name @param {number[]} values */
-    const gl = (name, ...values)=>table[name].handler(values);
+    const gl = (name, ...values)=>engineSide(table[name].handler, values);
     gl('wglSetPixelFormat', 0x900d, 1, 0);
     gl('wglMakeCurrent', 0x900d, gl('wglCreateContext', 0x900d));
 
@@ -266,8 +318,8 @@ async function run(){
         const records = bytes.subarray(ringAt, write);
         const now = keptLooks();
         const t0 = performance.now() - workerMs;
-        opengl.withContext((/** @type {any} */ context)=>playRing(context, records, since,
-            { kept: 0, handed: 0, written: 0 }));
+        engineSide(()=>opengl.withContext((/** @type {any} */ context)=>playRing(context,
+            records, since, { kept: 0, handed: 0, written: 0 })));
         since = now;
         return performance.now() - workerMs - t0;
     };
@@ -282,10 +334,17 @@ async function run(){
     {
         play(d, Math.min(batch, ranges - d));
     }
+    const flush = ()=>sender?.flush();
     for (let f = 0; f < frames; f++)
     {
+        if (f === 3 && profiler)
+        {
+            await profiler.post('HeapProfiler.startSampling', { samplingInterval: 256,
+                includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+            marking = true;
+        }
         gl('glClear', GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
-        sender?.flush();
+        engineSide(flush);
         take?.();
         const wireBefore = sender?.sent().bytes ?? 0;
         const workerBefore = workerMs;
@@ -296,7 +355,7 @@ async function run(){
         {
             ms += play(d, Math.min(batch, draws - d));
         }
-        sender?.flush();
+        engineSide(flush);
         take?.();
         if (f >= 3)
         {
@@ -305,20 +364,79 @@ async function run(){
             wire += (sender?.sent().bytes ?? 0) - wireBefore;
             holds += holdsAsked - holdsBefore;
         }
-        await gl('wglSwapBuffers', 0x900d);
+        const swapped = gl('wglSwapBuffers', 0x900d);
+        // The played frame ends here, on its own: the worker's.
+        mark(MARKS.worker);
+        await swapped;
         while (queued.length <= f)
         {
             await new Promise(resolve=>setTimeout(resolve, 0));
         }
         await queued[f];
+        mark(MARKS.worker);
     }
+    marking = false;
+    const profile = profiler ? (await profiler.post('HeapProfiler.stopSampling')).profile : null;
     gl('wglMakeCurrent', 0, 0);
     for (const end of ends)
     {
         end();
     }
     return { perDraw, workerPerDraw, wireBytes: wire / (frames - 3) / draws,
-        holds: holds / (frames - 3) };
+        holds: holds / (frames - 3), profile };
+}
+
+/**
+ * The bytes a sampled profile says each side allocated, its samples taken in order between
+ * the marks (`MARKS`): the worker's while it is open, else the engine's while that is open,
+ * else the bench's own. Each node's samples are scaled to the bytes V8 gives the node.
+ * @param {any} profile
+ * @returns {{ engine: number, worker: number }}
+ */
+function allocatedBySide(profile){
+    /** @type {Map<number, number>} */
+    const selfBytes = new Map();
+    /** @param {any} node */
+    const walk = node=>{
+        selfBytes.set(node.id, node.selfSize);
+        for (const child of node.children)
+        {
+            walk(child);
+        }
+    };
+    walk(profile.head);
+    /** @type {Map<number, number>} */
+    const sampled = new Map();
+    for (const sample of profile.samples)
+    {
+        sampled.set(sample.nodeId, (sampled.get(sample.nodeId) ?? 0) + sample.size);
+    }
+    const samples = [...profile.samples].sort((a, b)=>a.ordinal - b.ordinal);
+    const sides = { engine: 0, worker: 0 };
+    let engine = false;
+    let worker = false;
+    for (const sample of samples)
+    {
+        if (isMark(sample.size, MARKS.engine))
+        {
+            engine = !engine;
+        }
+        else if (isMark(sample.size, MARKS.worker))
+        {
+            worker = !worker;
+        }
+        else if (worker || engine)
+        {
+            sides[worker ? 'worker' : 'engine'] += sample.size
+                * /** @type {number} */ (selfBytes.get(sample.nodeId))
+                / /** @type {number} */ (sampled.get(sample.nodeId));
+        }
+    }
+    if (engine || worker)
+    {
+        throw new Error('a mark was not sampled: the sides cannot be told apart');
+    }
+    return sides;
 }
 
 /** @param {number[]} values */
@@ -338,4 +456,12 @@ for (let r = 0; r < runs; r++)
         + (remote ? `; worker ${median(workerPerDraw).toFixed(2)} µs a draw (min ${
             worker[0].toFixed(2)})` : ''));
 }
+const profiler = new Session();
+profiler.connect();
+await profiler.post('HeapProfiler.enable');
+const { profile } = await run(profiler);
+const { engine, worker } = allocatedBySide(profile);
+const kb = (/** @type {number} */ bytes)=>`${Math.round(bytes / (frames - 3) / 1024)} KB`;
+console.log(`allocated a frame, sampled: engine ${kb(engine)}`
+    + (remote ? `, worker ${kb(worker)}` : ''));
 process.exit(0);

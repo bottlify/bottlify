@@ -828,7 +828,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} type @returns {number} */
         glCreateShader(type){
-            if (!enter('glCreateShader', [type]))
+            if (!enter('glCreateShader', type))
             {
                 return 0;
             }
@@ -848,7 +848,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} name @param {readonly string[] | null} sources  null for a count below zero */
         glShaderSource(name, sources){
-            if (!enter('glShaderSource', [name, sources]))
+            if (!enter('glShaderSource', name, sources))
             {
                 return;
             }
@@ -868,7 +868,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} name */
         glCompileShader(name){
-            if (!enter('glCompileShader', [name]))
+            if (!enter('glCompileShader', name))
             {
                 return;
             }
@@ -892,7 +892,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} name */
         glDeleteShader(name){
-            if (!enter('glDeleteShader', [name]) || name === 0)
+            if (!enter('glDeleteShader', name) || name === 0)
             {
                 return;
             }
@@ -906,7 +906,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} name @returns {number} */
         glIsShader(name){
-            if (!enter('glIsShader', [name]))
+            if (!enter('glIsShader', name))
             {
                 return GL.FALSE;
             }
@@ -915,7 +915,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} name @param {number} pname @returns {number[] | null} */
         glGetShaderiv(name, pname){
-            if (!enter('glGetShaderiv', [name, pname]))
+            if (!enter('glGetShaderiv', name, pname))
             {
                 return null;
             }
@@ -948,7 +948,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} name @returns {string | null} */
         glGetShaderInfoLog(name){
-            if (!enter('glGetShaderInfoLog', [name]))
+            if (!enter('glGetShaderInfoLog', name))
             {
                 return null;
             }
@@ -957,7 +957,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} name @returns {string | null} */
         glGetShaderSource(name){
-            if (!enter('glGetShaderSource', [name]))
+            if (!enter('glGetShaderSource', name))
             {
                 return null;
             }
@@ -969,7 +969,7 @@ export function installShaderCalls(context, kernel){
 
         /** @returns {number} */
         glCreateProgram(){
-            if (!enter('glCreateProgram', []))
+            if (!enter('glCreateProgram'))
             {
                 return 0;
             }
@@ -985,7 +985,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} programName @param {number} shaderName */
         glAttachShader(programName, shaderName){
-            if (!enter('glAttachShader', [programName, shaderName]))
+            if (!enter('glAttachShader', programName, shaderName))
             {
                 return;
             }
@@ -1006,7 +1006,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} programName @param {number} shaderName */
         glDetachShader(programName, shaderName){
-            if (!enter('glDetachShader', [programName, shaderName]))
+            if (!enter('glDetachShader', programName, shaderName))
             {
                 return;
             }
@@ -1029,7 +1029,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} programName @param {number} index @param {string} name */
         glBindAttribLocation(programName, index, name){
-            if (!enter('glBindAttribLocation', [programName, index, name]))
+            if (!enter('glBindAttribLocation', programName, index, name))
             {
                 return;
             }
@@ -1053,7 +1053,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} programName */
         glLinkProgram(programName){
-            if (!enter('glLinkProgram', [programName]))
+            if (!enter('glLinkProgram', programName))
             {
                 return;
             }
@@ -1114,7 +1114,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} programName */
         glUseProgram(programName){
-            if (!enter('glUseProgram', [programName]))
+            if (!enter('glUseProgram', programName))
             {
                 return;
             }
@@ -1161,7 +1161,7 @@ export function installShaderCalls(context, kernel){
          * @returns {number[]}
          */
         genProgramPipelines(count, made){
-            if (!enter('genProgramPipelines', [count, made]))
+            if (!enter('genProgramPipelines', count, made))
             {
                 return [];
             }
@@ -1185,7 +1185,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {readonly number[]} names */
         glDeleteProgramPipelines(names){
-            if (!enter('glDeleteProgramPipelines', [names]))
+            if (!enter('glDeleteProgramPipelines', names))
             {
                 return;
             }
@@ -1201,7 +1201,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} name @returns {number} */
         glIsProgramPipeline(name){
-            if (!enter('glIsProgramPipeline', [name]))
+            if (!enter('glIsProgramPipeline', name))
             {
                 return GL.FALSE;
             }
@@ -1210,7 +1210,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} name */
         glBindProgramPipeline(name){
-            if (!enter('glBindProgramPipeline', [name]))
+            if (!enter('glBindProgramPipeline', name))
             {
                 return;
             }
@@ -1236,7 +1236,7 @@ export function installShaderCalls(context, kernel){
          * @param {number} programName  zero to take the stages away
          */
         glUseProgramStages(name, stages, programName){
-            if (!enter('glUseProgramStages', [name, stages, programName]))
+            if (!enter('glUseProgramStages', name, stages, programName))
             {
                 return;
             }
@@ -1274,7 +1274,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} name @param {number} programName */
         glActiveShaderProgram(name, programName){
-            if (!enter('glActiveShaderProgram', [name, programName]))
+            if (!enter('glActiveShaderProgram', name, programName))
             {
                 return;
             }
@@ -1297,7 +1297,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} name */
         glValidateProgramPipeline(name){
-            if (!enter('glValidateProgramPipeline', [name]))
+            if (!enter('glValidateProgramPipeline', name))
             {
                 return;
             }
@@ -1320,7 +1320,7 @@ export function installShaderCalls(context, kernel){
          * @returns {number[] | null}
          */
         glGetProgramPipelineiv(name, pname){
-            if (!enter('glGetProgramPipelineiv', [name, pname]))
+            if (!enter('glGetProgramPipelineiv', name, pname))
             {
                 return null;
             }
@@ -1346,7 +1346,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} name @returns {string | null} */
         glGetProgramPipelineInfoLog(name){
-            if (!enter('glGetProgramPipelineInfoLog', [name]))
+            if (!enter('glGetProgramPipelineInfoLog', name))
             {
                 return null;
             }
@@ -1361,7 +1361,7 @@ export function installShaderCalls(context, kernel){
          * @param {number} type @param {readonly string[]} strings @returns {number}
          */
         glCreateShaderProgramv(type, strings){
-            if (!enter('glCreateShaderProgramv', [type, strings]))
+            if (!enter('glCreateShaderProgramv', type, strings))
             {
                 return 0;
             }
@@ -1395,7 +1395,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} programName */
         glValidateProgram(programName){
-            if (!enter('glValidateProgram', [programName]))
+            if (!enter('glValidateProgram', programName))
             {
                 return;
             }
@@ -1433,7 +1433,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} programName */
         glDeleteProgram(programName){
-            if (!enter('glDeleteProgram', [programName]) || programName === 0)
+            if (!enter('glDeleteProgram', programName) || programName === 0)
             {
                 return;
             }
@@ -1447,7 +1447,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} name @returns {number} */
         glIsProgram(name){
-            if (!enter('glIsProgram', [name]))
+            if (!enter('glIsProgram', name))
             {
                 return GL.FALSE;
             }
@@ -1456,7 +1456,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} programName @param {number} pname @returns {number[] | null} */
         glGetProgramiv(programName, pname){
-            if (!enter('glGetProgramiv', [programName, pname]))
+            if (!enter('glGetProgramiv', programName, pname))
             {
                 return null;
             }
@@ -1559,7 +1559,7 @@ export function installShaderCalls(context, kernel){
          * @param {number} programName @param {number} pname @param {number} value
          */
         glProgramParameteri(programName, pname, value){
-            if (!enter('glProgramParameteri', [programName, pname, value]))
+            if (!enter('glProgramParameteri', programName, pname, value))
             {
                 return;
             }
@@ -1589,7 +1589,7 @@ export function installShaderCalls(context, kernel){
          * @param {number} programName
          */
         glGetProgramBinary(programName){
-            if (!enter('glGetProgramBinary', [programName]))
+            if (!enter('glGetProgramBinary', programName))
             {
                 return;
             }
@@ -1606,7 +1606,7 @@ export function installShaderCalls(context, kernel){
          * @param {number} programName @param {number} format
          */
         glProgramBinary(programName, format){
-            if (!enter('glProgramBinary', [programName, format]))
+            if (!enter('glProgramBinary', programName, format))
             {
                 return;
             }
@@ -1618,7 +1618,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} programName @returns {string | null} */
         glGetProgramInfoLog(programName){
-            if (!enter('glGetProgramInfoLog', [programName]))
+            if (!enter('glGetProgramInfoLog', programName))
             {
                 return null;
             }
@@ -1627,7 +1627,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} programName @returns {number[] | null} */
         glGetAttachedShaders(programName){
-            if (!enter('glGetAttachedShaders', [programName]))
+            if (!enter('glGetAttachedShaders', programName))
             {
                 return null;
             }
@@ -1644,7 +1644,7 @@ export function installShaderCalls(context, kernel){
          * @param {number} name @param {number} pname @returns {number[] | null}
          */
         getObjectParameterARB(name, pname){
-            if (!enter('glGetObjectParameterivARB', [name, pname]))
+            if (!enter('glGetObjectParameterivARB', name, pname))
             {
                 return null;
             }
@@ -1673,7 +1673,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} pname @returns {number} glGetHandleARB */
         getHandleARB(pname){
-            if (!enter('glGetHandleARB', [pname]))
+            if (!enter('glGetHandleARB', pname))
             {
                 return 0;
             }
@@ -1687,7 +1687,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} name glDeleteObjectARB: either kind, by its handle */
         deleteObjectARB(name){
-            if (!enter('glDeleteObjectARB', [name]) || name === 0)
+            if (!enter('glDeleteObjectARB', name) || name === 0)
             {
                 return;
             }
@@ -1708,7 +1708,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} name @returns {string | null} glGetInfoLogARB */
         getInfoLogARB(name){
-            if (!enter('glGetInfoLogARB', [name]))
+            if (!enter('glGetInfoLogARB', name))
             {
                 return null;
             }
@@ -1726,7 +1726,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} programName @param {string} name @returns {number} */
         glGetAttribLocation(programName, name){
-            if (!enter('glGetAttribLocation', [programName, name]))
+            if (!enter('glGetAttribLocation', programName, name))
             {
                 return -1;
             }
@@ -1748,7 +1748,7 @@ export function installShaderCalls(context, kernel){
          * @returns {{ name: string, size: number, type: number } | null}
          */
         glGetActiveAttrib(programName, index){
-            if (!enter('glGetActiveAttrib', [programName, index]))
+            if (!enter('glGetActiveAttrib', programName, index))
             {
                 return null;
             }
@@ -1773,7 +1773,7 @@ export function installShaderCalls(context, kernel){
          * @param {number} programName @param {readonly string[]} names @param {number} mode
          */
         glTransformFeedbackVaryings(programName, names, mode){
-            if (!enter('glTransformFeedbackVaryings', [programName, names, mode]))
+            if (!enter('glTransformFeedbackVaryings', programName, names, mode))
             {
                 return;
             }
@@ -1801,7 +1801,7 @@ export function installShaderCalls(context, kernel){
          * @returns {{ name: string, size: number, type: number } | null}
          */
         glGetTransformFeedbackVarying(programName, index){
-            if (!enter('glGetTransformFeedbackVarying', [programName, index]))
+            if (!enter('glGetTransformFeedbackVarying', programName, index))
             {
                 return null;
             }
@@ -1825,7 +1825,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} programName @param {string} name @returns {number} */
         glGetUniformLocation(programName, name){
-            if (!enter('glGetUniformLocation', [programName, name]))
+            if (!enter('glGetUniformLocation', programName, name))
             {
                 return -1;
             }
@@ -1862,7 +1862,7 @@ export function installShaderCalls(context, kernel){
          * @returns {{ name: string, size: number, type: number } | null}
          */
         glGetActiveUniform(programName, index){
-            if (!enter('glGetActiveUniform', [programName, index]))
+            if (!enter('glGetActiveUniform', programName, index))
             {
                 return null;
             }
@@ -1890,7 +1890,7 @@ export function installShaderCalls(context, kernel){
          * @param {string} name
          */
         bindFragData(programName, location, index, name){
-            if (!enter('bindFragData', [programName, location, index, name]))
+            if (!enter('bindFragData', programName, location, index, name))
             {
                 return;
             }
@@ -1921,7 +1921,7 @@ export function installShaderCalls(context, kernel){
          * @returns {number}
          */
         fragData(programName, name, what){
-            if (!enter('fragData', [programName, name, what]))
+            if (!enter('fragData', programName, name, what))
             {
                 return -1;
             }
@@ -1954,7 +1954,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} programName @param {string} name @returns {number} */
         glGetUniformBlockIndex(programName, name){
-            if (!enter('glGetUniformBlockIndex', [programName, name]))
+            if (!enter('glGetUniformBlockIndex', programName, name))
             {
                 return GL.INVALID_INDEX;
             }
@@ -1974,7 +1974,7 @@ export function installShaderCalls(context, kernel){
          * @returns {number[] | null}
          */
         glGetActiveUniformBlockiv(programName, index, pname){
-            if (!enter('glGetActiveUniformBlockiv', [programName, index, pname]))
+            if (!enter('glGetActiveUniformBlockiv', programName, index, pname))
             {
                 return null;
             }
@@ -2026,7 +2026,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} programName @param {number} index @returns {string | null} */
         glGetActiveUniformBlockName(programName, index){
-            if (!enter('glGetActiveUniformBlockName', [programName, index]))
+            if (!enter('glGetActiveUniformBlockName', programName, index))
             {
                 return null;
             }
@@ -2037,7 +2037,7 @@ export function installShaderCalls(context, kernel){
          * @param {number} programName @param {number} index @param {number} binding
          */
         glUniformBlockBinding(programName, index, binding){
-            if (!enter('glUniformBlockBinding', [programName, index, binding]))
+            if (!enter('glUniformBlockBinding', programName, index, binding))
             {
                 return;
             }
@@ -2060,7 +2060,7 @@ export function installShaderCalls(context, kernel){
          *     INVALID_INDEX
          */
         glGetUniformIndices(programName, names){
-            if (!enter('glGetUniformIndices', [programName, names]))
+            if (!enter('glGetUniformIndices', programName, names))
             {
                 return null;
             }
@@ -2082,7 +2082,7 @@ export function installShaderCalls(context, kernel){
          * @returns {number[] | null}
          */
         glGetActiveUniformsiv(programName, indices, pname){
-            if (!enter('glGetActiveUniformsiv', [programName, indices, pname]))
+            if (!enter('glGetActiveUniformsiv', programName, indices, pname))
             {
                 return null;
             }
@@ -2123,7 +2123,7 @@ export function installShaderCalls(context, kernel){
 
         /** @param {number} programName @param {number} index @returns {string | null} */
         glGetActiveUniformName(programName, index){
-            if (!enter('glGetActiveUniformName', [programName, index]))
+            if (!enter('glGetActiveUniformName', programName, index))
             {
                 return null;
             }
@@ -2151,7 +2151,7 @@ export function installShaderCalls(context, kernel){
          */
         uniform(location, count, values, kind, components){
             // A list replays the values, not the program's memory they came from.
-            if (enter('uniform', [location, count, Array.from(values), kind, components]))
+            if (enter('uniform', location, count, Array.from(values), kind, components))
             {
                 writeUniform(`glUniform${components}${kind}`, location, count, values, kind,
                     components, null);
@@ -2166,8 +2166,8 @@ export function installShaderCalls(context, kernel){
          * @param {'f' | 'd'} [kind]
          */
         uniformMatrix(location, count, transpose, values, cols, rows, kind = 'f'){
-            if (enter('uniformMatrix', [location, count, transpose, Array.from(values), cols,
-                rows, kind]))
+            if (enter('uniformMatrix', location, count, transpose, Array.from(values), cols,
+                rows, kind))
             {
                 writeUniform(`glUniformMatrix${cols}x${rows}${kind}v`, location, count, values,
                     kind, cols * rows, { cols, rows, transpose: transpose !== 0 });
@@ -2185,8 +2185,8 @@ export function installShaderCalls(context, kernel){
          * @param {{ cols: number, rows: number, transpose: boolean } | null} matrix
          */
         programUniform(programName, location, count, values, kind, components, matrix){
-            if (!enter('programUniform', [programName, location, count, Array.from(values), kind,
-                components, matrix]))
+            if (!enter('programUniform', programName, location, count, Array.from(values), kind,
+                components, matrix))
             {
                 return;
             }
@@ -2208,7 +2208,7 @@ export function installShaderCalls(context, kernel){
          * @returns {{ values: ArrayLike<number>, float: boolean, unsigned?: boolean } | null}
          */
         getnUniform(programName, location, size){
-            if (!enter('getnUniform', [programName, location, size]))
+            if (!enter('getnUniform', programName, location, size))
             {
                 return null;
             }
@@ -2228,7 +2228,7 @@ export function installShaderCalls(context, kernel){
          *     reads before the next call, and whether it holds floats or unsigned integers
          */
         getUniform(programName, location){
-            if (!enter('getUniform', [programName, location]))
+            if (!enter('getUniform', programName, location))
             {
                 return null;
             }
@@ -2381,7 +2381,7 @@ function installSubroutineCalls(context, kernel, objectOf, running){
     Object.assign(context, {
         /** @param {number} programName @param {number} type @param {string} name */
         glGetSubroutineUniformLocation(programName, type, name){
-            if (!enter('glGetSubroutineUniformLocation', [programName, type, name]))
+            if (!enter('glGetSubroutineUniformLocation', programName, type, name))
             {
                 return -1;
             }
@@ -2391,7 +2391,7 @@ function installSubroutineCalls(context, kernel, objectOf, running){
 
         /** @param {number} programName @param {number} type @param {string} name */
         glGetSubroutineIndex(programName, type, name){
-            if (!enter('glGetSubroutineIndex', [programName, type, name]))
+            if (!enter('glGetSubroutineIndex', programName, type, name))
             {
                 return GL.INVALID_INDEX;
             }
@@ -2407,7 +2407,7 @@ function installSubroutineCalls(context, kernel, objectOf, running){
          * @param {number} pname @returns {number[] | null}
          */
         glGetActiveSubroutineUniformiv(programName, type, index, pname){
-            if (!enter('glGetActiveSubroutineUniformiv', [programName, type, index, pname]))
+            if (!enter('glGetActiveSubroutineUniformiv', programName, type, index, pname))
             {
                 return null;
             }
@@ -2443,7 +2443,7 @@ function installSubroutineCalls(context, kernel, objectOf, running){
          * @returns {string | null}
          */
         glGetActiveSubroutineUniformName(programName, type, index){
-            if (!enter('glGetActiveSubroutineUniformName', [programName, type, index]))
+            if (!enter('glGetActiveSubroutineUniformName', programName, type, index))
             {
                 return null;
             }
@@ -2466,7 +2466,7 @@ function installSubroutineCalls(context, kernel, objectOf, running){
          * @returns {string | null}
          */
         glGetActiveSubroutineName(programName, type, index){
-            if (!enter('glGetActiveSubroutineName', [programName, type, index]))
+            if (!enter('glGetActiveSubroutineName', programName, type, index))
             {
                 return null;
             }
@@ -2491,7 +2491,7 @@ function installSubroutineCalls(context, kernel, objectOf, running){
          * @param {number} type @param {readonly number[]} indices
          */
         glUniformSubroutinesuiv(type, indices){
-            if (!enter('glUniformSubroutinesuiv', [type, [...indices]]))
+            if (!enter('glUniformSubroutinesuiv', type, [...indices]))
             {
                 return;
             }
@@ -2527,7 +2527,7 @@ function installSubroutineCalls(context, kernel, objectOf, running){
          * @returns {number[] | null}
          */
         glGetUniformSubroutineuiv(type, location){
-            if (!enter('glGetUniformSubroutineuiv', [type, location]))
+            if (!enter('glGetUniformSubroutineuiv', type, location))
             {
                 return null;
             }
@@ -2561,7 +2561,7 @@ function installSubroutineCalls(context, kernel, objectOf, running){
          * @returns {number[] | null}
          */
         glGetProgramStageiv(programName, type, pname){
-            if (!enter('glGetProgramStageiv', [programName, type, pname]))
+            if (!enter('glGetProgramStageiv', programName, type, pname))
             {
                 return null;
             }

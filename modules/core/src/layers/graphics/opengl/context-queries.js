@@ -216,7 +216,7 @@ export function installQueryCalls(context, kernel){
          * @param {number} target @param {number} index @param {number} name
          */
         glBeginQueryIndexed(target, index, name){
-            if (!enter('glBeginQueryIndexed', [target, index, name])
+            if (!enter('glBeginQueryIndexed', target, index, name)
                 || !indexAllowed(target, index))
             {
                 return;
@@ -241,7 +241,7 @@ export function installQueryCalls(context, kernel){
 
         /** @param {number} target @param {number} index */
         glEndQueryIndexed(target, index){
-            if (!enter('glEndQueryIndexed', [target, index]) || !indexAllowed(target, index))
+            if (!enter('glEndQueryIndexed', target, index) || !indexAllowed(target, index))
             {
                 return;
             }
@@ -266,7 +266,7 @@ export function installQueryCalls(context, kernel){
          * @returns {number[] | null}
          */
         glGetQueryIndexediv(target, index, pname){
-            if (!enter('glGetQueryIndexediv', [target, index, pname])
+            if (!enter('glGetQueryIndexediv', target, index, pname)
                 || !indexAllowed(target, index))
             {
                 return null;
@@ -285,7 +285,7 @@ export function installQueryCalls(context, kernel){
          * @param {number} target @param {number} count @returns {number[]}
          */
         glCreateQueries(target, count){
-            if (!enter('glCreateQueries', [target, count]))
+            if (!enter('glCreateQueries', target, count))
             {
                 return [];
             }
@@ -326,7 +326,7 @@ export function installQueryCalls(context, kernel){
          * @param {number | null} bufferName  null: the bound GL_QUERY_BUFFER
          */
         queryIntoBuffer(name, pname, offset, wide, signed, bufferName){
-            if (!enter('queryIntoBuffer', [name, pname, offset, wide, signed, bufferName]))
+            if (!enter('queryIntoBuffer', name, pname, offset, wide, signed, bufferName))
             {
                 return;
             }
@@ -387,7 +387,7 @@ export function installQueryCalls(context, kernel){
 
         /** @param {number} count @returns {number[]} */
         glGenQueries(count){
-            if (!enter('glGenQueries', [count]))
+            if (!enter('glGenQueries', count))
             {
                 return [];
             }
@@ -411,7 +411,7 @@ export function installQueryCalls(context, kernel){
 
         /** @param {readonly number[]} names */
         glDeleteQueries(names){
-            if (!enter('glDeleteQueries', [names]))
+            if (!enter('glDeleteQueries', names))
             {
                 return;
             }
@@ -439,7 +439,7 @@ export function installQueryCalls(context, kernel){
 
         /** @param {number} name @returns {number} */
         glIsQuery(name){
-            if (!enter('glIsQuery', [name]))
+            if (!enter('glIsQuery', name))
             {
                 return GL.FALSE;
             }
@@ -448,7 +448,7 @@ export function installQueryCalls(context, kernel){
 
         /** @param {number} target @param {number} name */
         glBeginQuery(target, name){
-            if (!enter('glBeginQuery', [target, name]))
+            if (!enter('glBeginQuery', target, name))
             {
                 return;
             }
@@ -498,7 +498,7 @@ export function installQueryCalls(context, kernel){
 
         /** @param {number} target */
         glEndQuery(target){
-            if (!enter('glEndQuery', [target]))
+            if (!enter('glEndQuery', target))
             {
                 return;
             }
@@ -545,7 +545,7 @@ export function installQueryCalls(context, kernel){
 
         /** @param {number} name @param {number} target */
         glQueryCounter(name, target){
-            if (!enter('glQueryCounter', [name, target]))
+            if (!enter('glQueryCounter', name, target))
             {
                 return;
             }
@@ -569,7 +569,7 @@ export function installQueryCalls(context, kernel){
 
         /** @param {number} target @param {number} pname @returns {number[] | null} */
         glGetQueryiv(target, pname){
-            if (!enter('glGetQueryiv', [target, pname]))
+            if (!enter('glGetQueryiv', target, pname))
             {
                 return null;
             }
@@ -599,7 +599,7 @@ export function installQueryCalls(context, kernel){
          * @returns {number[] | Promise<number[]> | null}
          */
         glGetQueryObject(name, pname){
-            if (!enter('glGetQueryObject', [name, pname]))
+            if (!enter('glGetQueryObject', name, pname))
             {
                 return null;
             }
@@ -630,7 +630,7 @@ export function installQueryCalls(context, kernel){
 
         /** @param {number} name @param {number} mode */
         glBeginConditionalRender(name, mode){
-            if (!enter('glBeginConditionalRender', [name, mode]))
+            if (!enter('glBeginConditionalRender', name, mode))
             {
                 return;
             }
@@ -655,7 +655,7 @@ export function installQueryCalls(context, kernel){
         },
 
         glEndConditionalRender(){
-            if (!enter('glEndConditionalRender', []))
+            if (!enter('glEndConditionalRender'))
             {
                 return;
             }

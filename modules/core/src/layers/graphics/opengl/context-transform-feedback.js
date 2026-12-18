@@ -105,7 +105,7 @@ const GEOMETRY_CAPTURED = Object.freeze(/** @type {Record<string, number>} */ ({
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installTransformFeedbackCalls(context, kernel){
-    const { enter, setError, setState, diverge } = kernel;
+    const { enter, enterList, setError, setValue, diverge } = kernel;
     /** The points every object's are made by: the uniform buffer calls own the targets. */
     const pointsOf = ()=>kernel.side.feedbackPoints;
     /** @type {FeedbackObject} */
@@ -123,9 +123,9 @@ export function installTransformFeedbackCalls(context, kernel){
     let current = fallback;
 
     const publish = ()=>{
-        setState(GL.TRANSFORM_FEEDBACK_BINDING, [current.name]);
-        setState(GL.TRANSFORM_FEEDBACK_ACTIVE, [current.active ? 1 : 0]);
-        setState(GL.TRANSFORM_FEEDBACK_PAUSED, [current.paused ? 1 : 0]);
+        setValue(GL.TRANSFORM_FEEDBACK_BINDING, current.name);
+        setValue(GL.TRANSFORM_FEEDBACK_ACTIVE, current.active ? 1 : 0);
+        setValue(GL.TRANSFORM_FEEDBACK_PAUSED, current.paused ? 1 : 0);
     };
 
     Object.assign(kernel.side, {
@@ -153,7 +153,7 @@ export function installTransformFeedbackCalls(context, kernel){
     Object.assign(context, {
         /** @param {number} primitive */
         glBeginTransformFeedback(primitive){
-            if (!enter('glBeginTransformFeedback', [primitive]))
+            if (!enter('glBeginTransformFeedback', primitive))
             {
                 return;
             }
@@ -199,7 +199,7 @@ export function installTransformFeedbackCalls(context, kernel){
         },
 
         glEndTransformFeedback(){
-            if (!enter('glEndTransformFeedback', []))
+            if (!enter('glEndTransformFeedback'))
             {
                 return;
             }
@@ -222,7 +222,7 @@ export function installTransformFeedbackCalls(context, kernel){
         },
 
         glPauseTransformFeedback(){
-            if (!enter('glPauseTransformFeedback', []))
+            if (!enter('glPauseTransformFeedback'))
             {
                 return;
             }
@@ -236,7 +236,7 @@ export function installTransformFeedbackCalls(context, kernel){
         },
 
         glResumeTransformFeedback(){
-            if (!enter('glResumeTransformFeedback', []))
+            if (!enter('glResumeTransformFeedback'))
             {
                 return;
             }
@@ -251,7 +251,7 @@ export function installTransformFeedbackCalls(context, kernel){
 
         /** @param {number} count @returns {number[]} */
         glGenTransformFeedbacks(count){
-            if (!enter('glGenTransformFeedbacks', [count]))
+            if (!enter('glGenTransformFeedbacks', count))
             {
                 return [];
             }
@@ -275,7 +275,7 @@ export function installTransformFeedbackCalls(context, kernel){
 
         /** @param {readonly number[]} names */
         glDeleteTransformFeedbacks(names){
-            if (!enter('glDeleteTransformFeedbacks', [names]))
+            if (!enter('glDeleteTransformFeedbacks', names))
             {
                 return;
             }
@@ -302,7 +302,7 @@ export function installTransformFeedbackCalls(context, kernel){
 
         /** @param {number} name @returns {number} */
         glIsTransformFeedback(name){
-            if (!enter('glIsTransformFeedback', [name]))
+            if (!enter('glIsTransformFeedback', name))
             {
                 return GL.FALSE;
             }
@@ -311,7 +311,7 @@ export function installTransformFeedbackCalls(context, kernel){
 
         /** @param {number} target @param {number} name */
         glBindTransformFeedback(target, name){
-            if (!enter('glBindTransformFeedback', [target, name]))
+            if (!enter('glBindTransformFeedback', target, name))
             {
                 return;
             }
@@ -340,7 +340,7 @@ export function installTransformFeedbackCalls(context, kernel){
 
         /** @param {number} count @returns {number[]} */
         glCreateTransformFeedbacks(count){
-            if (!enter('glCreateTransformFeedbacks', [count]))
+            if (!enter('glCreateTransformFeedbacks', count))
             {
                 return [];
             }
@@ -371,7 +371,7 @@ export function installTransformFeedbackCalls(context, kernel){
         transformFeedbackBuffer(name, index, buffer, offset, size){
             const call = size === null ? 'glTransformFeedbackBufferBase'
                 : 'glTransformFeedbackBufferRange';
-            if (!enter(call, size === null ? [name, index, buffer]
+            if (!enterList(call, size === null ? [name, index, buffer]
                 : [name, index, buffer, offset, size]))
             {
                 return;
@@ -391,7 +391,7 @@ export function installTransformFeedbackCalls(context, kernel){
          * @param {number} name @param {number} pname @returns {number[] | null}
          */
         glGetTransformFeedbackiv(name, pname){
-            if (!enter('glGetTransformFeedbackiv', [name, pname]))
+            if (!enter('glGetTransformFeedbackiv', name, pname))
             {
                 return null;
             }
@@ -423,7 +423,7 @@ export function installTransformFeedbackCalls(context, kernel){
          */
         transformFeedbackIndexed(name, pname, index, wide){
             if (!enter(wide ? 'glGetTransformFeedbacki64_v' : 'glGetTransformFeedbacki_v',
-                [name, pname, index]))
+                name, pname, index))
             {
                 return null;
             }

@@ -204,7 +204,7 @@ export function installViewportCalls(context, kernel){
          * @param {number} first @param {number} count @param {readonly number[]} values
          */
         glViewportArrayv(first, count, values){
-            if (!enter('glViewportArrayv', [first, count, [...values]]) || !inRange(first, count))
+            if (!enter('glViewportArrayv', first, count, [...values]) || !inRange(first, count))
             {
                 return;
             }
@@ -217,7 +217,7 @@ export function installViewportCalls(context, kernel){
          * @param {number} first @param {number} count @param {readonly number[]} values
          */
         glScissorArrayv(first, count, values){
-            if (!enter('glScissorArrayv', [first, count, [...values]]) || !inRange(first, count))
+            if (!enter('glScissorArrayv', first, count, [...values]) || !inRange(first, count))
             {
                 return;
             }
@@ -230,7 +230,7 @@ export function installViewportCalls(context, kernel){
          * @param {number} first @param {number} count @param {readonly number[]} values
          */
         glDepthRangeArrayv(first, count, values){
-            if (!enter('glDepthRangeArrayv', [first, count, [...values]])
+            if (!enter('glDepthRangeArrayv', first, count, [...values])
                 || !inRange(first, count))
             {
                 return;

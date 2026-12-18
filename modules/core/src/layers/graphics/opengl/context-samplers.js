@@ -84,7 +84,7 @@ export function installSamplerCalls(context, kernel){
     Object.assign(context, {
         /** @param {number} count @returns {number[]} */
         glGenSamplers(count){
-            if (!enter('glGenSamplers', [count]))
+            if (!enter('glGenSamplers', count))
             {
                 return [];
             }
@@ -111,7 +111,7 @@ export function installSamplerCalls(context, kernel){
 
         /** @param {readonly number[]} names */
         glDeleteSamplers(names){
-            if (!enter('glDeleteSamplers', [names]))
+            if (!enter('glDeleteSamplers', names))
             {
                 return;
             }
@@ -134,7 +134,7 @@ export function installSamplerCalls(context, kernel){
 
         /** @param {number} name @returns {number} */
         glIsSampler(name){
-            if (!enter('glIsSampler', [name]))
+            if (!enter('glIsSampler', name))
             {
                 return GL.FALSE;
             }
@@ -143,7 +143,7 @@ export function installSamplerCalls(context, kernel){
 
         /** @param {number} unit @param {number} name */
         glBindSampler(unit, name){
-            if (!enter('glBindSampler', [unit, name]))
+            if (!enter('glBindSampler', unit, name))
             {
                 return;
             }
@@ -167,7 +167,7 @@ export function installSamplerCalls(context, kernel){
          * @param {number} name @param {number} parameter @param {readonly number[]} values
          */
         samplerParameter(name, parameter, values){
-            if (!enter('samplerParameter', [name, parameter, values]))
+            if (!enter('samplerParameter', name, parameter, values))
             {
                 return;
             }
@@ -209,7 +209,7 @@ export function installSamplerCalls(context, kernel){
          * @returns {number[] | null}
          */
         getSamplerParameter(name, parameter){
-            if (!enter('getSamplerParameter', [name, parameter]))
+            if (!enter('getSamplerParameter', name, parameter))
             {
                 return null;
             }

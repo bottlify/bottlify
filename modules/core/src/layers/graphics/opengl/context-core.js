@@ -74,7 +74,7 @@ const WINDOW_BUFFERS = new Set([GL.NONE, GL.FRONT_LEFT, GL.FRONT_RIGHT, GL.BACK_
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installCoreCalls(context, kernel){
-    const { enter, setError, setState, record } = kernel;
+    const { enter, setError, setState, setValue, record } = kernel;
 
     /** @param {number} face @returns {StencilQueries[] | null} */
     const facesOf = face=>(face === GL.FRONT ? [FRONT] : face === GL.BACK ? [BACK]
@@ -88,7 +88,7 @@ export function installCoreCalls(context, kernel){
 
         /** @param {number} r @param {number} g @param {number} b @param {number} a */
         glBlendColor(r, g, b, a){
-            if (enter('glBlendColor', [r, g, b, a]))
+            if (enter('glBlendColor', r, g, b, a))
             {
                 setState(GL.BLEND_COLOR, [r, g, b, a].map(clamp01));
             }
@@ -101,7 +101,7 @@ export function installCoreCalls(context, kernel){
 
         /** @param {number} rgb @param {number} alpha */
         glBlendEquationSeparate(rgb, alpha){
-            if (!enter('glBlendEquationSeparate', [rgb, alpha]))
+            if (!enter('glBlendEquationSeparate', rgb, alpha))
             {
                 return;
             }
@@ -110,8 +110,8 @@ export function installCoreCalls(context, kernel){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            setState(GL.BLEND_EQUATION_RGB, [rgb]);
-            setState(GL.BLEND_EQUATION_ALPHA, [alpha]);
+            setValue(GL.BLEND_EQUATION_RGB, rgb);
+            setValue(GL.BLEND_EQUATION_ALPHA, alpha);
             kernel.side.allBuffers?.(GL.BLEND_EQUATION_RGB, [rgb, alpha]);
         },
 
@@ -120,7 +120,7 @@ export function installCoreCalls(context, kernel){
          * @param {number} dstAlpha
          */
         glBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha){
-            if (!enter('glBlendFuncSeparate', [srcRgb, dstRgb, srcAlpha, dstAlpha]))
+            if (!enter('glBlendFuncSeparate', srcRgb, dstRgb, srcAlpha, dstAlpha))
             {
                 return;
             }
@@ -130,12 +130,12 @@ export function installCoreCalls(context, kernel){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            setState(GL.BLEND_SRC, [srcRgb]);
-            setState(GL.BLEND_DST, [dstRgb]);
-            setState(GL.BLEND_SRC_RGB, [srcRgb]);
-            setState(GL.BLEND_DST_RGB, [dstRgb]);
-            setState(GL.BLEND_SRC_ALPHA, [srcAlpha]);
-            setState(GL.BLEND_DST_ALPHA, [dstAlpha]);
+            setValue(GL.BLEND_SRC, srcRgb);
+            setValue(GL.BLEND_DST, dstRgb);
+            setValue(GL.BLEND_SRC_RGB, srcRgb);
+            setValue(GL.BLEND_DST_RGB, dstRgb);
+            setValue(GL.BLEND_SRC_ALPHA, srcAlpha);
+            setValue(GL.BLEND_DST_ALPHA, dstAlpha);
             kernel.side.allBuffers?.(GL.BLEND_SRC_RGB, [srcRgb, dstRgb, srcAlpha, dstAlpha]);
         },
 
@@ -143,7 +143,7 @@ export function installCoreCalls(context, kernel){
 
         /** @param {number} face @param {number} func @param {number} ref @param {number} mask */
         glStencilFuncSeparate(face, func, ref, mask){
-            if (!enter('glStencilFuncSeparate', [face, func, ref, mask]))
+            if (!enter('glStencilFuncSeparate', face, func, ref, mask))
             {
                 return;
             }
@@ -155,9 +155,9 @@ export function installCoreCalls(context, kernel){
             }
             for (const q of faces)
             {
-                setState(q.func, [func]);
-                setState(q.ref, [ref | 0]);
-                setState(q.mask, [mask >>> 0]);
+                setValue(q.func, func);
+                setValue(q.ref, ref | 0);
+                setValue(q.mask, mask >>> 0);
             }
         },
 
@@ -166,7 +166,7 @@ export function installCoreCalls(context, kernel){
          * @param {number} zpass
          */
         glStencilOpSeparate(face, fail, zfail, zpass){
-            if (!enter('glStencilOpSeparate', [face, fail, zfail, zpass]))
+            if (!enter('glStencilOpSeparate', face, fail, zfail, zpass))
             {
                 return;
             }
@@ -178,15 +178,15 @@ export function installCoreCalls(context, kernel){
             }
             for (const q of faces)
             {
-                setState(q.fail, [fail]);
-                setState(q.zfail, [zfail]);
-                setState(q.zpass, [zpass]);
+                setValue(q.fail, fail);
+                setValue(q.zfail, zfail);
+                setValue(q.zpass, zpass);
             }
         },
 
         /** @param {number} face @param {number} mask */
         glStencilMaskSeparate(face, mask){
-            if (!enter('glStencilMaskSeparate', [face, mask]))
+            if (!enter('glStencilMaskSeparate', face, mask))
             {
                 return;
             }
@@ -198,7 +198,7 @@ export function installCoreCalls(context, kernel){
             }
             for (const q of faces)
             {
-                setState(q.write, [mask >>> 0]);
+                setValue(q.write, mask >>> 0);
             }
         },
 
@@ -214,7 +214,7 @@ export function installCoreCalls(context, kernel){
          * @param {number} target @param {number} clamp
          */
         glClampColor(target, clamp){
-            if (!enter('glClampColor', [target, clamp]))
+            if (!enter('glClampColor', target, clamp))
             {
                 return;
             }
@@ -236,14 +236,14 @@ export function installCoreCalls(context, kernel){
                     + ` 0x${clamp.toString(16)}, kept and not done: colours are clamped as by`
                     + ` default`);
             }
-            setState(target, [clamp]);
+            setValue(target, clamp);
         },
 
         // --- draw buffers ---
 
         /** @param {readonly number[]} buffers */
         glDrawBuffers(buffers){
-            if (!enter('glDrawBuffers', [buffers]))
+            if (!enter('glDrawBuffers', buffers))
             {
                 return;
             }
@@ -277,7 +277,7 @@ export function installCoreCalls(context, kernel){
 
         /** @param {number} pname @param {readonly number[]} values */
         glPointParameterfv(pname, values){
-            if (!enter('glPointParameterfv', [pname, values]))
+            if (!enter('glPointParameterfv', pname, values))
             {
                 return;
             }
@@ -291,7 +291,7 @@ export function installCoreCalls(context, kernel){
                         setError(GL.INVALID_VALUE);
                         return;
                     }
-                    setState(pname, [values[0]]);
+                    setValue(pname, values[0]);
                     return;
                 case GL.POINT_DISTANCE_ATTENUATION:
                     setState(pname, [values[0], values[1], values[2]]);
@@ -302,7 +302,7 @@ export function installCoreCalls(context, kernel){
                         setError(GL.INVALID_ENUM);
                         return;
                     }
-                    setState(pname, [values[0]]);
+                    setValue(pname, values[0]);
                     return;
                 default:
                     setError(GL.INVALID_ENUM);
@@ -311,10 +311,10 @@ export function installCoreCalls(context, kernel){
 
         /** @param {number} value @param {number} invert */
         glSampleCoverage(value, invert){
-            if (enter('glSampleCoverage', [value, invert]))
+            if (enter('glSampleCoverage', value, invert))
             {
-                setState(GL.SAMPLE_COVERAGE_VALUE, [clamp01(value)]);
-                setState(GL.SAMPLE_COVERAGE_INVERT, [invert ? 1 : 0]);
+                setValue(GL.SAMPLE_COVERAGE_VALUE, clamp01(value));
+                setValue(GL.SAMPLE_COVERAGE_INVERT, invert ? 1 : 0);
             }
         },
 
@@ -334,17 +334,17 @@ export function installCoreCalls(context, kernel){
 
         /** @param {number} x @param {number} y @param {number} z */
         glWindowPos3f(x, y, z){
-            if (!enter('glWindowPos3f', [x, y, z]))
+            if (!enter('glWindowPos3f', x, y, z))
             {
                 return;
             }
             const [near, far] = record(GL.DEPTH_RANGE).values;
             const current = kernel.currentAttributes();
             setState(GL.CURRENT_RASTER_POSITION, [x, y, near + clamp01(z) * (far - near), 1]);
-            setState(GL.CURRENT_RASTER_POSITION_VALID, [1]);
+            setValue(GL.CURRENT_RASTER_POSITION_VALID, 1);
             setState(GL.CURRENT_RASTER_COLOR, [...current.color]);
             setState(GL.CURRENT_RASTER_TEXTURE_COORDS, [...current.texCoords[0]]);
-            setState(GL.CURRENT_RASTER_DISTANCE, [current.fogCoord]);
+            setValue(GL.CURRENT_RASTER_DISTANCE, current.fogCoord);
         },
 
 

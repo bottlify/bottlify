@@ -59,7 +59,7 @@ export function installSpirvCalls(context, kernel){
                 otherBinary.call(context, shaders, format, length);
                 return;
             }
-            if (!enter('glShaderBinary', [shaders, format, length]))
+            if (!enter('glShaderBinary', shaders, format, length))
             {
                 return;
             }
@@ -102,7 +102,7 @@ export function installSpirvCalls(context, kernel){
          * @param {readonly number[]} values  each one's 32 bits
          */
         glSpecializeShader(name, entryPoint, indices, values){
-            if (!enter('glSpecializeShader', [name, entryPoint, indices, values]))
+            if (!enter('glSpecializeShader', name, entryPoint, indices, values))
             {
                 return;
             }

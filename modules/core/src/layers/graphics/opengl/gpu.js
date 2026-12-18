@@ -65,6 +65,7 @@ import {
     indicesAsTheyLie, instanceElements, isList, lastProvoking, lockedFor, packVertices, planLayout,
     indexBounds, scanIndices, topologyOf, vertexRange,
 } from './gpu-layout.js';
+import { indexKind } from './kept-ranges.js';
 import { createGlGeometry } from './gpu-geometry.js';
 import { TESS_DRAW_ENTRIES, createGlTessellation } from './gpu-tessellation.js';
 import { createGlCompute, createGlMemory } from './gpu-compute.js';
@@ -546,6 +547,19 @@ function describeCensus(texture){
  *     (glDrawTransformFeedback, `context-transform-feedback.js` Captured): `count` is the
  *     most it may draw, and the device counts how many it does
  */
+
+/**
+ * Four floats of a parameter file into a uniform block, element by element: a view of the
+ * four made for each parameter of each draw was much of what a frame allocated.
+ *
+ * @param {Float32Array} to @param {number} at @param {Float32Array} from @param {number} start
+ */
+const copyFour = (to, at, from, start)=>{
+    to[at] = from[start];
+    to[at + 1] = from[start + 1];
+    to[at + 2] = from[start + 2];
+    to[at + 3] = from[start + 3];
+};
 
 /** A draw's numbers where nothing names them: an immediate-mode draw's. */
 const NO_DRAW_NUMBERS = Object.freeze({ baseVertex: 0, baseInstance: 0, drawID: 0 });
@@ -3190,39 +3204,44 @@ export function createGpuRenderer(services){
         stats.programUniformsBuilt++;
         const parameterCount = Math.max(1, needs.params.length);
         const placed = arena.reserve((parameterCount + needs.genericFallbacks.length) * 4);
-        const block = placed.floats();
-        needs.params.forEach((slot, index)=>{
+        // Written where the slot lies in its page, rather than through a view made for it.
+        const block = placed.page.floats;
+        const base = placed.dynamicOffset >>> 2;
+        for (let index = 0; index < needs.params.length; index++)
+        {
+            const slot = needs.params[index];
             const at = (/** @type {number} */ (slot.index)) * 4;
             switch (slot.source)
             {
                 case 'local':
-                    block.set(program.local.subarray(at, at + 4), index * 4);
+                    copyFour(block, base + index * 4, program.local, at);
                     break;
                 case 'env':
-                    block.set(program.env.subarray(at, at + 4), index * 4);
+                    copyFour(block, base + index * 4, program.env, at);
                     break;
                 case 'constant':
-                    block.set(/** @type {readonly number[]} */ (slot.values), index * 4);
+                    block.set(/** @type {readonly number[]} */ (slot.values), base + index * 4);
                     break;
                 case 'matrix':
-                    writeStateMatrixRow(scene, slot, mvp, block, index * 4);
+                    writeStateMatrixRow(scene, slot, mvp, block, base + index * 4);
                     break;
                 default:
                     break;
             }
-        });
+        }
         /** @type {(readonly number[] | null)[]} */
         const generic = needs.genericFallbacks.map(attrib=>{
             const value = scene.genericAttribs[attrib];
             return value ? [...value] : null;
         });
-        needs.genericFallbacks.forEach((attrib, k)=>{
-            const value = scene.genericAttribs[attrib];
+        for (let k = 0; k < needs.genericFallbacks.length; k++)
+        {
+            const value = scene.genericAttribs[needs.genericFallbacks[k]];
             if (value)
             {
-                block.set(value, (parameterCount + k) * 4);
+                block.set(value, base + (parameterCount + k) * 4);
             }
-        });
+        }
         programUniformsCache.set(needs, {
             programName: program.name, programVersion: program.version,
             envVersion: program.envVersion, localVersion: program.localVersion,
@@ -3395,6 +3414,8 @@ export function createGpuRenderer(services){
      */
     /** @type {{ baseVertex: number, baseInstance: number, drawID: number }} */
     let drawNumbers = NO_DRAW_NUMBERS;
+    /** The numbers of the draw being made, filled again by each. */
+    const numbersDrawn = { baseVertex: 0, baseInstance: 0, drawID: 0 };
 
     /**
      * The first vertex of an immediate-mode draw, for the dump line: what the
@@ -4767,7 +4788,7 @@ export function createGpuRenderer(services){
     const keptIndices = request=>{
         const indices = /** @type {NonNullable<DrawRequest['indices']>} */ (request.indices);
         const { bytes, entry } = /** @type {NonNullable<DrawRequest['keep']>} */ (request.keep)(
-            `i${indices.type}`, indices.offset, indices.length ?? 0, indices.ring);
+            indexKind(indices.type), indices.offset, indices.length ?? 0, indices.ring);
         if (bytes)
         {
             entry.scanned = indexBounds(bytes, indices.type, request.count);
@@ -4786,8 +4807,10 @@ export function createGpuRenderer(services){
         {
             return false;
         }
-        drawNumbers = { baseVertex: request.indices ? request.baseVertex ?? 0 : 0,
-            baseInstance: request.baseInstance ?? 0, drawID: request.drawID ?? 0 };
+        numbersDrawn.baseVertex = request.indices ? request.baseVertex ?? 0 : 0;
+        numbersDrawn.baseInstance = request.baseInstance ?? 0;
+        numbersDrawn.drawID = request.drawID ?? 0;
+        drawNumbers = numbersDrawn;
         try
         {
             return drawArraysNumbered(context, request, scene);
@@ -4814,9 +4837,12 @@ export function createGpuRenderer(services){
         {
             return true;
         }
-        if (layout.slots.some(slot=>slot.buffer !== 0 && !request.bufferObject(slot.buffer)))
+        for (const slot of layout.slots)
         {
-            return false;
+            if (slot.buffer !== 0 && !request.bufferObject(slot.buffer))
+            {
+                return false;
+            }
         }
         const drawn = scene();
         // Past the refusals, as the model takes them (`gpu-model.js`): both sides keep

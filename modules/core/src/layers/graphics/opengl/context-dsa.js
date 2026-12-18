@@ -89,7 +89,7 @@ export const DSA_CALLS_NOT_COMPILED = Object.freeze([
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installDirectStateCalls(context, kernel){
-    const { enter, setError, record, setState, diverge } = kernel;
+    const { enter, enterList, setError, record, setValue, diverge } = kernel;
     const side = kernel.side;
 
     /** The texture calls' own work, installed before this file. */
@@ -134,7 +134,7 @@ export function installDirectStateCalls(context, kernel){
      * @returns {T | null}
      */
     const onTexture = (call, args, name, targets, body)=>{
-        if (!enter(call, args))
+        if (!enterList(call, args))
         {
             return null;
         }
@@ -177,14 +177,14 @@ export function installDirectStateCalls(context, kernel){
      */
     const boundBuffer = (target, name, body)=>{
         const was = record(target).values[0];
-        setState(target, [name]);
+        setValue(target, name);
         try
         {
             return body();
         }
         finally
         {
-            setState(target, [was]);
+            setValue(target, was);
         }
     };
 
@@ -219,7 +219,7 @@ export function installDirectStateCalls(context, kernel){
             context.bindFramebuffer(GL.READ_FRAMEBUFFER, read, false);
             if (read === 0)
             {
-                setState(GL.READ_BUFFER, [windowRead]);
+                setValue(GL.READ_BUFFER, windowRead);
             }
         }
     };
@@ -235,7 +235,7 @@ export function installDirectStateCalls(context, kernel){
          * @returns {number[]} names that are textures of `target` at once
          */
         glCreateTextures(target, count){
-            if (!enter('glCreateTextures', [target, count]))
+            if (!enter('glCreateTextures', target, count))
             {
                 return [];
             }
@@ -483,7 +483,7 @@ export function installDirectStateCalls(context, kernel){
          * @param {number} count
          */
         glBindTextures(first, count, names){
-            if (!enter('glBindTextures', [first, count, names]))
+            if (!enter('glBindTextures', first, count, names))
             {
                 return;
             }
@@ -511,7 +511,7 @@ export function installDirectStateCalls(context, kernel){
          * @param {number} unit @param {number} name
          */
         glBindTextureUnit(unit, name){
-            if (!enter('glBindTextureUnit', [unit, name]))
+            if (!enter('glBindTextureUnit', unit, name))
             {
                 return;
             }
@@ -542,7 +542,7 @@ export function installDirectStateCalls(context, kernel){
          * @returns {Uint8Array | null | Promise<Uint8Array | null>} the client image
          */
         glGetTextureImage(name, level, format, type, bufSize){
-            if (!enter('glGetTextureImage', [name, level, format, type, bufSize]))
+            if (!enter('glGetTextureImage', name, level, format, type, bufSize))
             {
                 return null;
             }
@@ -555,7 +555,7 @@ export function installDirectStateCalls(context, kernel){
          * @returns {Uint8Array | null} the blocks
          */
         glGetCompressedTextureImage(name, level, bufSize){
-            if (!enter('glGetCompressedTextureImage', [name, level, bufSize]))
+            if (!enter('glGetCompressedTextureImage', name, level, bufSize))
             {
                 return null;
             }
@@ -573,7 +573,7 @@ export function installDirectStateCalls(context, kernel){
          * @returns {Uint8Array | null | Promise<Uint8Array | null>}
          */
         getnTexImage(compressed, target, level, format, type, bufSize){
-            if (!enter('getnTexImage', [compressed, target, level, format, type, bufSize]))
+            if (!enter('getnTexImage', compressed, target, level, format, type, bufSize))
             {
                 return null;
             }
@@ -607,7 +607,7 @@ export function installDirectStateCalls(context, kernel){
 
         /** @param {number} count @returns {number[]} names that are buffers at once */
         glCreateBuffers(count){
-            if (!enter('glCreateBuffers', [count]))
+            if (!enter('glCreateBuffers', count))
             {
                 return [];
             }
@@ -635,7 +635,7 @@ export function installDirectStateCalls(context, kernel){
          * @returns {any}
          */
         namedBuffer(call, name, rest){
-            if (!enter('namedBuffer', [call, name, rest]))
+            if (!enter('namedBuffer', call, name, rest))
             {
                 return null;
             }
@@ -653,7 +653,7 @@ export function installDirectStateCalls(context, kernel){
          * @param {number} writeOffset @param {number} size
          */
         glCopyNamedBufferSubData(read, write, readOffset, writeOffset, size){
-            if (!enter('glCopyNamedBufferSubData', [read, write, readOffset, writeOffset, size]))
+            if (!enter('glCopyNamedBufferSubData', read, write, readOffset, writeOffset, size))
             {
                 return;
             }
@@ -682,7 +682,7 @@ export function installDirectStateCalls(context, kernel){
          * @returns {any}
          */
         namedFramebuffer(call, name, read, targeted, rest){
-            if (!enter('namedFramebuffer', [call, name, read, targeted, rest]))
+            if (!enter('namedFramebuffer', call, name, read, targeted, rest))
             {
                 return null;
             }
@@ -712,7 +712,7 @@ export function installDirectStateCalls(context, kernel){
          * @param {number} level @param {number | null} layer  null: the whole texture
          */
         namedFramebufferTexture(name, attachment, texture, level, layer){
-            if (!enter('namedFramebufferTexture', [name, attachment, texture, level, layer]))
+            if (!enter('namedFramebufferTexture', name, attachment, texture, level, layer))
             {
                 return;
             }
@@ -788,7 +788,7 @@ export function installDirectStateCalls(context, kernel){
          * @param {number} level
          */
         glFramebufferTexture(target, attachment, texture, level){
-            if (!enter('glFramebufferTexture', [target, attachment, texture, level]))
+            if (!enter('glFramebufferTexture', target, attachment, texture, level))
             {
                 return;
             }
@@ -814,7 +814,7 @@ export function installDirectStateCalls(context, kernel){
          * @param {number[]} rest  glBlitFramebuffer's ten arguments
          */
         glBlitNamedFramebuffer(read, draw, rest){
-            if (!enter('glBlitNamedFramebuffer', [read, draw, rest]))
+            if (!enter('glBlitNamedFramebuffer', read, draw, rest))
             {
                 return;
             }
@@ -831,7 +831,7 @@ export function installDirectStateCalls(context, kernel){
          * @returns {number}
          */
         glCheckNamedFramebufferStatus(name, target){
-            if (!enter('glCheckNamedFramebufferStatus', [name, target]))
+            if (!enter('glCheckNamedFramebufferStatus', name, target))
             {
                 return 0;
             }
@@ -862,7 +862,7 @@ export function installDirectStateCalls(context, kernel){
          * @param {{ width: number, height: number } | null} box  null: the whole
          */
         glInvalidateNamedFramebuffer(name, count, attachments, box){
-            if (!enter('glInvalidateNamedFramebuffer', [name, count, attachments, box]))
+            if (!enter('glInvalidateNamedFramebuffer', name, count, attachments, box))
             {
                 return;
             }
@@ -908,7 +908,7 @@ export function installDirectStateCalls(context, kernel){
          * @returns {any}
          */
         namedRenderbuffer(call, name, rest){
-            if (!enter('namedRenderbuffer', [call, name, rest]))
+            if (!enter('namedRenderbuffer', call, name, rest))
             {
                 return null;
             }
@@ -933,7 +933,7 @@ export function installDirectStateCalls(context, kernel){
 
         /** @param {number} count @returns {number[]} names that are samplers at once */
         glCreateSamplers(count){
-            if (!enter('glCreateSamplers', [count]))
+            if (!enter('glCreateSamplers', count))
             {
                 return [];
             }

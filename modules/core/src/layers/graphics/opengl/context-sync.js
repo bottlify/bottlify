@@ -139,7 +139,7 @@ export function installSyncCalls(context, kernel){
          * @returns {number} the sync's name, zero when none was made
          */
         glFenceSync(condition, flags){
-            if (!enter('glFenceSync', [condition, flags]))
+            if (!enter('glFenceSync', condition, flags))
             {
                 return 0;
             }
@@ -167,7 +167,7 @@ export function installSyncCalls(context, kernel){
 
         /** @param {number} sync @returns {number} */
         glIsSync(sync){
-            if (!enter('glIsSync', [sync]))
+            if (!enter('glIsSync', sync))
             {
                 return GL.FALSE;
             }
@@ -176,7 +176,7 @@ export function installSyncCalls(context, kernel){
 
         /** @param {number} sync */
         glDeleteSync(sync){
-            if (!enter('glDeleteSync', [sync]) || sync === 0)
+            if (!enter('glDeleteSync', sync) || sync === 0)
             {
                 return;
             }
@@ -193,7 +193,7 @@ export function installSyncCalls(context, kernel){
          *     while it waits
          */
         glClientWaitSync(sync, flags, timeout){
-            if (!enter('glClientWaitSync', [sync, flags, timeout]))
+            if (!enter('glClientWaitSync', sync, flags, timeout))
             {
                 return SYNC.WAIT_FAILED;
             }
@@ -223,7 +223,7 @@ export function installSyncCalls(context, kernel){
          * @param {number} timeout  must be GL_TIMEOUT_IGNORED
          */
         glWaitSync(sync, flags, timeout){
-            if (!enter('glWaitSync', [sync, flags, timeout]))
+            if (!enter('glWaitSync', sync, flags, timeout))
             {
                 return;
             }
@@ -238,7 +238,7 @@ export function installSyncCalls(context, kernel){
          * @returns {number[] | null}
          */
         glGetSynciv(sync, pname){
-            if (!enter('glGetSynciv', [sync, pname]))
+            if (!enter('glGetSynciv', sync, pname))
             {
                 return null;
             }

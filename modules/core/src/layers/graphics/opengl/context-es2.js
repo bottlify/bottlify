@@ -48,7 +48,7 @@ export function installEs2Calls(context, kernel){
 
     Object.assign(context, {
         glReleaseShaderCompiler(){
-            enter('glReleaseShaderCompiler', []);
+            enter('glReleaseShaderCompiler');
         },
 
         /**
@@ -56,7 +56,7 @@ export function installEs2Calls(context, kernel){
          * @param {number} length  the binary's bytes
          */
         glShaderBinary(shaders, format, length){
-            if (!enter('glShaderBinary', [shaders, format, length]))
+            if (!enter('glShaderBinary', shaders, format, length))
             {
                 return;
             }
@@ -69,7 +69,7 @@ export function installEs2Calls(context, kernel){
          * @returns {{ range: [number, number], precision: number } | null}
          */
         glGetShaderPrecisionFormat(shaderType, precisionType){
-            if (!enter('glGetShaderPrecisionFormat', [shaderType, precisionType]))
+            if (!enter('glGetShaderPrecisionFormat', shaderType, precisionType))
             {
                 return null;
             }

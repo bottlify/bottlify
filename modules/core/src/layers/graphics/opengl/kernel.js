@@ -32,12 +32,14 @@
  * @typedef {Object} ContextKernel
  * @property {boolean} core  a core profile (or a forward-compatible 3.0 or 3.1):
  *     what the compatibility profile adds is refused
- * @property {(name: string, args: any[]) => boolean} enter
+ * @property {(name: string, ...args: any[]) => boolean} enter  the call's arguments one by one
+ * @property {(name: string, args: any[]) => boolean} enterList  the same, given as a list
  * @property {(work: () => void) => void} executed  runs `work` as made outside any
  *     list being compiled: for a call a list does not hold, whose draws are made now
  * @property {(code: number) => void} setError
  * @property {(query: number) => import('./state.js').StateRecord} record
  * @property {(query: number, values: number[]) => void} setState
+ * @property {(query: number, value: number) => void} setValue  `setState` of one value
  * @property {(detail: string) => void} diverge
  * @property {(detail: string) => void} lose  what a program made that did not happen -- a draw,
  *     data -- said as a loss each time

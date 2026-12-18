@@ -44,6 +44,7 @@ import { COMMAND } from '../seam/block.js';
 import { GL_MIRRORS } from '../seam/routines/command.js';
 import { GL } from './constants.js';
 import { indicesAsTheyLie } from './gpu-layout.js';
+import { indexKind } from './kept-ranges.js';
 
 const bits = new DataView(new ArrayBuffer(8));
 
@@ -635,7 +636,7 @@ export function markRing(records, since, keep){
             const bytes = count > 0 ? count * (type === GL.UNSIGNED_INT ? 4 : 2) : 0;
             const how = indicesAsTheyLie(commandWord(all, args) >>> 0, type, address, false,
                 false, null) && bytes > 0 && (length - HEADER - entry.args) * 4 >= bytes
-                ? keep.stillAt(`i${type}`, address, bytes, since) : null;
+                ? keep.stillAt(indexKind(type), address, bytes, since) : null;
             if (how === 'written')
             {
                 written++;
