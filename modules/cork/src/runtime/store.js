@@ -353,7 +353,8 @@ export function createStore(state){
      * @returns {import('../region.js').Region}
      */
     const formNew = (eip, entryTop, shared)=>{
-        const region = formAt(eip, {}, shared, liveBase);
+        const seam = rt.seamStops.get(keyOf(eip, entryTop));
+        const region = formAt(eip, seam === undefined ? {} : { stops: [seam] }, shared, liveBase);
         counts.formedBlocks += region.blocks.length;
         counts.formedHeld += region.blocks.filter(block=>block.start !== eip
             && holderAt(block.start, entryTop) !== null).length;
@@ -365,7 +366,7 @@ export function createStore(state){
         }
         counts.onceStops += held.length;
         counts.unrunStops += unrun.length;
-        const stops = [...new Set([...held, ...unrun])].sort((a, b)=>a - b);
+        const stops = [...new Set([...held, ...unrun, ...region.stops ?? []])].sort((a, b)=>a - b);
         const stopped = formAt(eip, { stops, bases: region.bases }, shared);
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && unrun.length > 0)
         {
@@ -490,6 +491,13 @@ export function createStore(state){
             cached = beside;
             shape = beside.shape;
             one.byHash = true;
+        }
+        if (rt.spansSeam(region.entry, one.entryTop, shape.stops))
+        {
+            counts.missChanged++;
+            one.storedOther = true;
+            one.byHash = true;
+            return null;
         }
         if (region.hash !== shape.hash && one.formedAs !== undefined
             && one.formedAs === regionKey(one))
@@ -1140,7 +1148,7 @@ export function createStore(state){
             catch {
                 // A failed early read can be tried again once the region is formed.
             }
-            if (shape !== undefined)
+            if (shape !== undefined && !rt.spansSeam(eip, entryTop, shape.stops))
             {
                 return { key, shape };
             }

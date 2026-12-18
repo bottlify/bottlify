@@ -192,7 +192,9 @@ reads, which do not test their page, are not made to test from then on.
   in the RAM; a frame nothing is mapped to, or holding a page the program or the engine closed,
   has its CHECK bit up, so a read there tests its page and faults on a closed one, and one
   whose next frame lies elsewhere has its SEAM bit up, so an access across its end goes to the
-  interpreter. The format is Cellar's (`frame-table.js`): an entry with CHECK says why in its low
+  interpreter. A block whose one window of accesses spans such a seam (an x87 structure across a
+  frame's end) left at its entry each time; after `HELD_OWN` such leaves its region ends before
+  the first access on the other side, and each side runs translated (`heldWindow`). The format is Cellar's (`frame-table.js`): an entry with CHECK says why in its low
   half (a closed page, paged out, trimmed), so every path takes its delta as `deltaOf`, the entry
   less its low 16 bits. A closed page keeps the rest of its frame translated: a block's window
   or an address the code fixes in such a frame tests its own pages, and leaves only where one of

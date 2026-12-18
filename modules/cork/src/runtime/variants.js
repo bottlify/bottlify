@@ -14,8 +14,10 @@
  * or the whole program, to the variant that holds; the old code goes.
  */
 
+import { FRAME_SEAM, frameBits } from '@bottlify/cellar';
+import { planRegion } from '../emit/memory.js';
 import { keyOf } from './entries.js';
-import { flatAddressing } from './layout.js';
+import { flatAddressing, frameTableOf } from './layout.js';
 import { GUEST_PAGE } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
 import { throughStack, usesX87 } from './summary.js';
@@ -328,33 +330,101 @@ export function createVariants(state, onStackChecks){
         }
     };
 
-    /**
-     * A region left to the host on purpose (`HELD`): a window of its accesses would
-     * fault, or a store of it would land in code. The window is tested where the first
-     * block that reaches it is entered, for every access of it in the blocks after -
-     * the ones behind a branch too. A sort that swaps a second array only where the
-     * caller gave one (`test ebp, ebp; je`) keeps a null in the register it would
-     * index, and left at the test of a window it never touches: a thousand times a
-     * second, each to the interpreter. A region that keeps leaving so goes, its entry
-     * translated again with each block testing only its own windows (`ownKeys`); one
-     * that is so already leaves for a store it does make.
-     *
-     * @param {number} eip  where it left
-     */
+    /** A window needs one frame delta. End the region before the first access
+     * needing another, so each side can run translated.
+     * @type {Map<number, number>} */
+    const seamStops = new Map();
+    /** A cached or pending translation may still span the whole window.
+     * @param {number} entry @param {number} top @param {number[]} [stops] */
+    const spansSeam = (entry, top, stops)=>{
+        const stop = seamStops.get(keyOf(entry, top));
+        return stop !== undefined && !stops?.includes(stop);
+    };
+    /** @param {RegionRecord} record */
+    const heldWindow = record=>{
+        if (record.flat || (record.entryMisses = (record.entryMisses ?? 0) + 1) !== HELD_OWN)
+        {
+            return;
+        }
+        const region = rt.formAt(record.entry, record);
+        const block = region.blocks.find(one=>one.start === record.entry);
+        if (!block || region.hash !== record.hash)
+        {
+            return;
+        }
+        const long = layout.bits === 64;
+        const plan = planRegion([block], { reach: false, frames: true, long,
+            masked: record.wrapped, codeBase: layout.codeBase ?? 0 });
+        const first = plan.blocks[0].get(0);
+        if (!first)
+        {
+            return;
+        }
+        const table = frameTableOf(memory, layout);
+        /** @param {number} index */
+        const reg = index=>index < 0 ? 0 : long
+            ? Number(view().getBigInt64(layout.regs + index * 8, true))
+            : view().getUint32(layout.regs + index * 4, true);
+        for (const group of first.checks)
+        {
+            const base = reg(group.base) + reg(group.index) * group.scale;
+            const start = long ? base + group.lo : (base + group.lo) >>> 0;
+            const frame = Math.floor(start / 65536);
+            if (frame < 0 || frame >= table.length
+                || !(frameBits(table, frame) & FRAME_SEAM))
+            {
+                continue;
+            }
+            const boundary = (frame + 1) * 65536 - start + group.lo;
+            const below = group.list[0].off < boundary;
+            for (const access of group.list)
+            {
+                if (access.off < boundary && access.off + access.size > boundary)
+                {
+                    // One instruction itself needs both frames.
+                    break;
+                }
+                if ((access.off < boundary) !== below && access.i > 0)
+                {
+                    seamStops.set(keyOf(record.entry, record.entryTop),
+                        block.instructions[access.i].eip);
+                    unpublish([record]);
+                    return record;
+                }
+            }
+        }
+    };
+    // Set.forEach needs no iterator. Finish the scan before removing any records.
+    let heldAddress = 0;
+    /** @type {RegionRecord[]} */
+    let leaving = [];
+    /** @param {RegionRecord} record */
+    const countHeld = record=>{
+        if (!record.ownWindows && !ownKeys.has(keyOf(record.entry, record.entryTop))
+            && spansHold(record.spans, heldAddress)
+            && (record.heldMisses = (record.heldMisses ?? 0) + 1) >= HELD_OWN)
+        {
+            leaving.push(record);
+        }
+    };
+    /** A window behind a branch can fail even when the branch is never taken.
+     * Rebuild frequent misses with each block testing only its own windows.
+     * @param {number} eip */
     const heldMissed = eip=>{
-        const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>record.ownWindows !== true
-            && !ownKeys.has(keyOf(record.entry, record.entryTop))
-            && spansHold(record.spans, eip)
-            && (record.heldMisses = (record.heldMisses ?? 0) + 1) >= HELD_OWN);
+        heldAddress = eip;
+        byPage.get(eip >>> 12)?.forEach(countHeld);
+        if (leaving.length === 0)
+        {
+            return;
+        }
+        const going = leaving;
+        leaving = [];
         for (const record of going)
         {
             ownKeys.add(keyOf(record.entry, record.entryTop));
             counts.windowsOwn++;
         }
-        if (going.length > 0)
-        {
-            unpublish(going);
-        }
+        unpublish(going);
     };
 
     /**
@@ -462,7 +532,7 @@ export function createVariants(state, onStackChecks){
         readsFaulted,
         precisionMissed,
         floatMissed,
-        heldMissed,
+        heldMissed, heldWindow, seamStops, spansSeam,
         ownKeys, frameFallbacks, frameMissed,
         shapeMissed,
         shapeTargets,

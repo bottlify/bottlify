@@ -12,6 +12,7 @@
  */
 
 import { test } from 'node:test';
+import { bytesPerCall } from '../../../tools/fixtures/allocation.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { Fault, interpret, blockState } from './interp.js';
@@ -520,3 +521,24 @@ test('a run is reported once, at its start, and a fetch from an inaccessible pag
         assert.deepEqual(seen, ['1000', '1005*']);
         assert.equal(state.reg[1], 0);
     });
+
+test('cached integer and x87 steps reuse their scratch space', async()=>{
+    const { state, ram } = machine();
+    // fld, fmul, fadd, fld1, faddp, fstp, inc eax, inc ecx.
+    ram.set([0xd9, 3, 0xd8, 0x4b, 4, 0xdc, 0x43, 8, 0xd9, 0xe8, 0xde, 0xc1,
+        0xd9, 0x5b, 16, 0x40, 0x41], 0x1000);
+    const view = new DataView(ram.buffer);
+    state.reg[3] = 512;
+    view.setFloat32(512, 1.125, true);
+    view.setFloat32(516, 2, true);
+    view.setFloat64(520, 2.25, true);
+    const options = {};
+    const bytes = await bytesPerCall(()=>{
+        state.eip = 0x1000;
+        interpret(state, 8, options);
+    });
+    assert.equal(view.getFloat32(528, true), 5.5);
+    assert.equal(state.top, 0);
+    assert.equal(state.reg[0], state.retired / 8);
+    assert.ok(bytes < 16, `${bytes.toFixed(1)} bytes per block`);
+});

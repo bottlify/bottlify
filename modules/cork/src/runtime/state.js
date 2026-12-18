@@ -309,6 +309,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {number} [merged]  the merges that built it again (`MERGES_A_REGION`)
  * @property {number} [frameFallback]  Disabled MMU assumptions (stack or fixed frames).
  * @property {boolean} [ownWindows]  each block tests its own windows (`heldMissed`)
+ * @property {number} [entryMisses]  held before the first instruction
  * @property {number} [heldMisses]  the times it left held
  * @property {number} [floatMisses]  its float results that were not the processor's
  * @property {number} [shapeMisses]  its entries' tests that failed

@@ -185,40 +185,65 @@ export const QUICK_BYTES = 16;
  * @param {readonly number[]} masks
  */
 export function maskedFingerprint(read, address, spans, masks){
-    const [high, low] = maskedHash(read, address, spans, masks);
+    maskedHash(read, address, spans, masks);
+    const high = lanes[0];
+    const low = lanes[1];
     return high.toString(16).padStart(8, '0') + low.toString(16).padStart(8, '0');
 }
 
+const lanes = new Uint32Array(2);
+const EMPTY_MASKS = Object.freeze(/** @type {number[]} */ ([]));
+
+/** Compare the lanes directly to avoid building a string for each candidate.
+ * @param {string} hash */
+function matches(hash){
+    if (hash.length !== 16)
+    {
+        return false;
+    }
+    for (let i = 0; i < 16; i++)
+    {
+        const digit = lanes[i >>> 3] >>> (28 - (i & 7) * 4) & 15;
+        if (hash.charCodeAt(i) !== (digit < 10 ? 48 : 87) + digit)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 /**
- * `maskedFingerprint`'s two lanes as numbers, high first: what a lookup that
- * compares many keys takes, without a string made for each.
- *
  * @param {(address: number) => number} read
  * @param {number} address
- * @param {readonly (readonly number[])[]} spans
+ * @param {readonly (readonly number[])[] | number} spans  a number for one span at zero
  * @param {readonly number[]} masks
- * @returns {[number, number]}
  */
 function maskedHash(read, address, spans, masks){
-    let low = FNV_OFFSET;
     let high = POSITION_OFFSET;
+    let low = FNV_OFFSET;
     let at = 0;
     let mask = 0;
-    for (const [offset, length] of spans)
+    let next = masks.at(0);
+    const count = typeof spans === 'number' ? 1 : spans.length;
+    for (let i = 0; i < count; i++)
     {
+        const offset = typeof spans === 'number' ? 0 : spans[i][0];
+        const length = typeof spans === 'number' ? spans : spans[i][1];
         for (let k = 0; k < length; k++, at++)
         {
             const where = offset + k;
-            while (mask < masks.length && masks[mask] < where)
+            while (next !== undefined && next < where)
             {
                 mask++;
+                next = masks.at(mask);
             }
-            const byte = mask < masks.length && masks[mask] === where ? 0 : read(address + where);
+            const byte = next === where ? 0 : read(address + where);
             low = fnv1aStep(low, byte);
             high = positionStep(high, byte, at);
         }
     }
-    return [high >>> 0, low >>> 0];
+    lanes[0] = high;
+    lanes[1] = low;
 }
 
 /**
@@ -229,19 +254,32 @@ function maskedHash(read, address, spans, masks){
  * @returns {boolean}
  */
 function isAt(read, target, helper){
-    const { spans, masks = [], quick } = helper;
+    const { spans, masks = EMPTY_MASKS, quick, via } = helper;
     if (spans === undefined)
     {
-        return fingerprint(read, target, helper.length) === helper.hash;
+        maskedHash(read, target, helper.length, EMPTY_MASKS);
+        return matches(helper.hash);
     }
-    return (quick === undefined
-        || maskedFingerprint(read, target, [[0, Math.min(QUICK_BYTES, spans[0][1])]], masks)
-            === quick)
-        && maskedFingerprint(read, target, spans, masks) === helper.hash
-        && (helper.via === undefined || isAt(read, target + helper.via.at + 4
-            + ([0, 1, 2, 3].reduce((word, k)=>word
-                + read(target + /** @type {any} */ (helper.via).at + k) * 2 ** (8 * k), 0) | 0)
-            + (helper.via.offset ?? 0), helper.via));
+    if (quick !== undefined)
+    {
+        maskedHash(read, target, Math.min(QUICK_BYTES, spans[0][1]), masks);
+        if (!matches(quick))
+        {
+            return false;
+        }
+    }
+    maskedHash(read, target, spans, masks);
+    if (!matches(helper.hash))
+    {
+        return false;
+    }
+    if (via === undefined)
+    {
+        return true;
+    }
+    const at = target + via.at;
+    const displacement = read(at) | read(at + 1) << 8 | read(at + 2) << 16 | read(at + 3) << 24;
+    return isAt(read, at + 4 + displacement + (via.offset ?? 0), via);
 }
 
 /**
@@ -254,15 +292,20 @@ function isAt(read, target, helper){
  * @returns {RuntimeHelper | null}
  */
 export function helperAt(read, target, helpers = RUNTIME_HELPERS, bits = 32){
-    const { looks, heads, always } = lookupOf(helpers)[bits];
-    for (const at of heads)
+    const { looks, heads, always, candidates } = (lookups.get(helpers) ?? lookupOf(helpers))[bits];
+    for (let i = 0; i < heads.length; i++)
     {
+        const at = heads[i];
         head[at] = read(target + at);
     }
-    /** @type {number[]} */
-    let candidates = always;
-    for (const { length, masks, helpers: keyed } of looks)
+    let count = 0;
+    for (let i = 0; i < always.length; i++)
     {
+        candidates[count++] = always[i];
+    }
+    for (let k = 0; k < looks.length; k++)
+    {
+        const { length, masks, helpers: keyed } = looks[k];
         // `maskedHash` of the head under this look's masks, from the bytes read once.
         let low = FNV_OFFSET;
         let high = POSITION_OFFSET;
@@ -281,18 +324,22 @@ export function helperAt(read, target, helpers = RUNTIME_HELPERS, bits = 32){
         const found = keyed.get(keyOf(high >>> 0, low >>> 0));
         if (found !== undefined)
         {
-            candidates = candidates.length === 0 ? found : [...candidates, ...found];
+            // Each helper belongs to just one look. Keep matches in dictionary order.
+            for (let i = 0; i < found.length; i++)
+            {
+                let j = count++;
+                while (j > 0 && candidates[j - 1] > found[i])
+                {
+                    candidates[j] = candidates[j - 1];
+                    j--;
+                }
+                candidates[j] = found[i];
+            }
         }
     }
-    if (candidates.length === 0)
+    for (let i = 0; i < count; i++)
     {
-        return null;
-    }
-    // The first in the list's order that lies here whole, as looking at each in turn finds.
-    const ordered = candidates === always ? always
-        : [...new Set(candidates)].sort((a, b)=>a - b);
-    for (const index of ordered)
-    {
+        const index = candidates[i];
         if (isAt(read, target, helpers[index]))
         {
             return helpers[index];
@@ -338,26 +385,20 @@ export function routineHelper({ name, does, code, bits }){
  * target (`always`).
  *
  * @typedef {{ length: number, masks: number[], helpers: Map<number, number[]> }} Look
- * @typedef {{ looks: Look[], heads: number[], always: number[] }} Lookup
+ * @typedef {{ looks: Look[], heads: number[], always: number[], candidates: number[] }} Lookup
  * @type {WeakMap<readonly RuntimeHelper[], { 32: Lookup, 64: Lookup }>}
  */
 const lookups = new WeakMap();
 
 /**
- * A quick key as one number for a map: the high lane and the low lane's top
- * bits. Two keys can meet in it; a helper found by it is looked at whole.
+ * A small integer keeps the map lookup unboxed. A hit checks both lanes in full.
  *
  * @param {number} high @param {number} low
  */
-const keyOf = (high, low)=>high * 0x200000 + (low >>> 11);
+const keyOf = (high, low)=>(high ^ low >>> 16) & 0x3fffffff;
 
 /** @param {readonly RuntimeHelper[]} helpers */
 function lookupOf(helpers){
-    let made = lookups.get(helpers);
-    if (made)
-    {
-        return made;
-    }
     /** @param {32 | 64} bits @returns {Lookup} */
     const widthOf = bits=>{
         /** @type {Look[]} */
@@ -406,9 +447,9 @@ function lookupOf(helpers){
                 found.push(index);
             }
         });
-        return { looks, heads: [...heads].sort((a, b)=>a - b), always };
+        return { looks, heads: [...heads].sort((a, b)=>a - b), always, candidates: [] };
     };
-    made = { 32: widthOf(32), 64: widthOf(64) };
+    const made = { 32: widthOf(32), 64: widthOf(64) };
     lookups.set(helpers, made);
     return made;
 }

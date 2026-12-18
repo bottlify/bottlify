@@ -362,7 +362,7 @@ const addresses = new WeakMap();
 
 /** The floating point models share an address reader for each machine.
  * @param {EvalState} state */
-function addressOf(state){
+export function addressOf(state){
     let address = addresses.get(state);
     if (!address)
     {

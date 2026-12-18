@@ -274,7 +274,11 @@ export function createCorkRuntime(env){
             {
                 if (code >>> 8 === HELD && retired === 0)
                 {
-                    heldOnEntry(entry, one);
+                    const split = heldOnEntry(entry, one);
+                    if (split)
+                    {
+                        this.noteHot(split.entry, split.entryTop, 256);
+                    }
                 }
                 if (code >>> 8 === HELD)
                 {

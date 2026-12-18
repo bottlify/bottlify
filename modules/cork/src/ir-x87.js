@@ -286,6 +286,8 @@ const copyReg = (state, from, to)=>{
 /** An operation's two operands' words, for `putResult` and the signalling tests. */
 const left = new Uint32Array(2);
 const right = new Uint32Array(2);
+const leftFloat = new Float64Array(left.buffer);
+const rightFloat = new Float64Array(right.buffer);
 
 /**
  * A number's two words, into `into`: for an operand that is no register, which
@@ -319,11 +321,10 @@ const copyExactOf = (state, from, to)=>{
     }
 };
 
-/** The sources `guard` is given, made once: none, ST(i), and ST(i) with ST(j). */
-const NO_SOURCE = Object.freeze(/** @type {number[]} */ ([]));
-const ONE_SOURCE = Object.freeze(Array.from({ length: 8 }, (_, i)=>Object.freeze([i])));
-const TWO_SOURCES = Object.freeze(Array.from({ length: 8 }, (_, i)=>
-    Object.freeze(Array.from({ length: 8 }, (__, j)=>Object.freeze([i, j])))));
+// Relative masks rotate with TOP, so the guard needs no list of sources.
+const NO_SOURCE = 0;
+const ONE_SOURCE = Array.from({ length: 8 }, (_, i)=>1 << i);
+const TWO_SOURCES = ONE_SOURCE.map(a=>ONE_SOURCE.map(b=>a | b));
 
 /** What each constant load pushes. @type {Readonly<Record<string, number>>} */
 const CONSTANTS = Object.freeze({
@@ -374,15 +375,11 @@ function logOperands(state, log){
  * also sets C1; an underflow otherwise clears it.
  *
  * @param {import('./ir.js').EvalState} state
- * @param {readonly number[]} sources @param {boolean} pushes
+ * @param {number} sources @param {boolean} pushes
  * @returns {number}
  */
 function guard(state, sources, pushes){
-    let read = 0;
-    for (const i of sources)
-    {
-        read |= 1 << ((state.top + i) & 7);
-    }
+    const read = (sources << state.top | sources >>> (8 - state.top)) & 0xff;
     let t1 = read !== 0 && (state.empty & read) !== 0 ? 1 : 0;
     if (pushes && ((state.empty >>> ((state.top - 1) & 7)) & 1) === 0)
     {
@@ -802,7 +799,8 @@ function statusWord(state){
     return (state.status & ~0x3800 | state.top << 11) & 0xffff;
 }
 
-/** @param {import('./ir.js').EvalState} state @param {number} address @param {number} size */
+/** Leave the double in scratchF so a load need not box its result.
+ * @param {import('./ir.js').EvalState} state @param {number} address @param {number} size */
 function loadFloat(state, address, size){
     if (size === 10)
     {
@@ -811,7 +809,12 @@ function loadFloat(state, address, size){
         const high = state.memory.read(address + 8, 2);
         const lo = state.memory.read(address, 4) >>> 0;
         const hi = state.memory.read(address + 4, 4) >>> 0;
-        return f80ToF64(lo, hi, high);
+        const value = f80ToF64(lo, hi, high);
+        if (!Number.isNaN(value))
+        {
+            scratchF[0] = value;
+        }
+        return;
     }
     // A signalling NaN raises IE and loads quieted.
     if (size === 4)
@@ -823,7 +826,8 @@ function loadFloat(state, address, size){
             word |= 0x400000;
         }
         scratchU32[0] = word;
-        return scratchF32[0];
+        scratchF[0] = scratchF32[0];
+        return;
     }
     readWords(state, address);
     const high = scratchU32[1] & 0x7fffffff;
@@ -833,7 +837,6 @@ function loadFloat(state, address, size){
         state.status |= Status.IE;
         scratchU32[1] |= 0x80000;
     }
-    return scratchF[0];
 }
 
 /**
@@ -1059,7 +1062,8 @@ function stepX87(instruction, state, address){
             }
             else
             {
-                const value = loadFloat(state, address(src), src.size);
+                loadFloat(state, address(src), src.size);
+                const value = scratchF[0];
                 const t1 = guard(state, NO_SOURCE, true);
                 if (t1 === 0 && src.size === 10 && Number.isNaN(value))
                 {
@@ -1456,20 +1460,22 @@ function stepX87(instruction, state, address){
             const target = dst.kind === 'x87' ? Number(dst.reg) : 0;
             const t1 = guard(state, src.kind === 'x87'
                 ? TWO_SOURCES[target][Number(src.reg)] : ONE_SOURCE[target], false);
-            const a0 = stOf(state, target);
             regWords(state, (state.top + target) & 7, left);
-            let c0;
             if (src.kind === 'x87')
             {
-                c0 = stOf(state, Number(src.reg));
                 regWords(state, (state.top + Number(src.reg)) & 7, right);
+            }
+            else if (integer)
+            {
+                rightFloat[0] = readInt(state, address(src), src.size);
             }
             else
             {
-                c0 = integer ? readInt(state, address(src), src.size)
-                    : loadFloat(state, address(src), src.size);
-                numberWords(c0, right);
+                loadFloat(state, address(src), src.size);
+                rightFloat[0] = scratchF[0];
             }
+            const a0 = leftFloat[0];
+            const c0 = rightFloat[0];
             const a = reversed ? c0 : a0;
             const c = reversed ? a0 : c0;
             let result;
@@ -1539,7 +1545,8 @@ function stepX87(instruction, state, address){
             else
             {
                 t1 = guard(state, ONE_SOURCE[0], false);
-                c0 = loadFloat(state, address(src), src.size);
+                loadFloat(state, address(src), src.size);
+                c0 = scratchF[0];
             }
             regWords(state, state.top, left);
             if (op === 'fcompp' || op === 'fucompp' || src?.kind === 'x87')

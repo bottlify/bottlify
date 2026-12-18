@@ -5,6 +5,7 @@
  */
 
 import { test } from 'node:test';
+import { bytesPerCall } from '../../../tools/fixtures/allocation.mjs';
 import assert from 'node:assert/strict';
 import { FTOL2, QUICK_BYTES, RUNTIME_HELPERS, fingerprint, helperAt, helperInstructions,
     maskedFingerprint } from './helpers.js';
@@ -183,4 +184,21 @@ test('the helper lookup answers as every helper looked at in turn does: seeded m
     }
     const found = planted.filter((helper, n)=>helperAt(read, 0x100 + n * 0x400, all) === helper);
     assert.equal(found.length, planted.length, 'every planted helper is found where it lies');
+});
+
+test('matching a masked helper reuses the hash and candidates', async()=>{
+    const memory = new Uint8Array(64).fill(33);
+    const read = (/** @type {number} */ at)=>memory[at];
+    const spans = [[0, 21], [25, 7]];
+    const masks = [2, 7];
+    const helper = { name: 'masked', length: 32, spans, masks,
+        quick: maskedFingerprint(read, 0, [[0, 16]], masks),
+        hash: maskedFingerprint(read, 0, spans, masks) };
+    const helpers = [helper];
+    let found;
+    const bytes = await bytesPerCall(()=>{
+        found = helperAt(read, 0, helpers);
+    });
+    assert.equal(found, helper);
+    assert.ok(bytes < 8, `${bytes.toFixed(1)} bytes per lookup`);
 });

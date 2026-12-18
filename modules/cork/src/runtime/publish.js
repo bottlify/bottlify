@@ -138,6 +138,7 @@ export function createPublish(state){
             || (one.loose && !rt.loose)
             || (one.wrapped && rt.readsChecked)
             || (one.flat && rt.mapped)
+            || rt.spansSeam(region.entry, one.entryTop, region.stops)
             || (one.checked !== true && checkedAt(region, one.entryTop))
             || (((one.frameFallback ?? 0)
                 & (rt.frameFallbacks.get(keyOf(region.entry, one.entryTop)) ?? 0))

@@ -20,8 +20,8 @@
 
 import { AF, CF, OF, PF, SF, ZF } from './decode/table.js';
 import {
-    MASK, Unsupported, addFlags, condition, imulTruncated, logicFlags, operandAddress, shift,
-    subFlags,
+    MASK, Unsupported, addFlags, addressOf as stateAddress, condition, imulTruncated, logicFlags,
+    shift, subFlags,
 } from './ir.js';
 import { evaluateX87, isX87Op } from './ir-x87.js';
 
@@ -175,7 +175,7 @@ export function compileFast(instruction){
         // The x87 model itself, without `evaluate`'s integer closures and its
         // classification of the instruction on every step.
         return state=>{
-            if (!evaluateX87(instruction, state, operand=>operandAddress(state, operand)))
+            if (!evaluateX87(instruction, state, stateAddress(state)))
             {
                 throw new Unsupported(op);
             }

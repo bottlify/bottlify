@@ -45,24 +45,19 @@ export function createRegions(state){
      */
     const heldStarts = new Set();
     /**
-     * A region entered at one of its inner blocks left held there, nothing run: the
-     * windows the block takes from the blocks before it are tested at its start, and a
-     * callee formed into its caller takes the caller's -- a store through a register
-     * after the call returns. Another caller entering the callee there, with that
-     * register holding something else (a loop index of 0), leaves on every call for a
-     * store it never makes, its `ret` going elsewhere. The entry goes, and the block is
-     * a start of a region of its own (`noteStart`), which tests only its own windows.
-     * One that leaves at its own region's entry is left as it is: formed again, it would
-     * test the same windows (`missAt`).
-     *
+     * An inner entry can inherit a window its caller never uses. Give it its
+     * own region. A region's own entry may need a split at a frame seam.
      * @param {number} index  the entry run @param {import('./entries.js').Entry} one
      */
     const heldOnEntry = (index, one)=>{
         const record = recordOf.get(index);
-        if (record === undefined || record.entry === one.eip
-            || view().getUint32(layout.eip, true) !== one.eip)
+        if (record === undefined || view().getUint32(layout.eip, true) !== one.eip)
         {
             return;
+        }
+        if (record.entry === one.eip)
+        {
+            return rt.heldWindow(record);
         }
         heldStarts.add(one.eip * 16 + one.top);
         entries.remove(index);
