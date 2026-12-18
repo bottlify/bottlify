@@ -6,7 +6,8 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { memoryLines, summariseMemory, systemOf } from './memory-dump.mjs';
+import { account, accountedLines, memoryLines, protections, summariseMemory, systemOf }
+    from './memory-dump.mjs';
 
 const MB = 1 << 20;
 const hex = (/** @type {number} */ n)=>({ units: 'bytes', value: n.toString(16) });
@@ -77,4 +78,70 @@ test('a process without the system\'s view says so; allocators past it are not "
     const lines = memoryLines([gpu]);
     assert.match(lines[0], /allocators past the footprint by 50 MB$/);
     assert.ok(lines.includes('  by tag: not measured: no system view was taken'));
+});
+
+test('the footprint is split by owner: code by protection, a wasm memory by its size', ()=>{
+    const names = ['app-specific tag 16', 'app-specific tag 14', 'stack'];
+    /** @type {[number, number, number, number, string][]} */
+    const rows = [
+        // Executable: JS code (the dump's code space, 20 MB) and wasm code.
+        [0x100000000, 128 * MB, 30 * MB, 0, 'rwx'],
+        // A 64 MiB wasm memory and its guard, 8 GiB as V8 reserves one, then another
+        // reservation's pages beside it.
+        [0x200000000, 64 * MB, 40 * MB, 0, 'rw-'],
+        [0x204000000, 8 * 1024 * MB - 64 * MB, 0, 0, '---'],
+        [0x400000000, 32 * MB, 65 * MB, 0, 'rw-'],
+        // Pages a heap let go: inaccessible, still held.
+        [0x402000000, 16 * MB, 5 * MB, 0, '---'],
+        [0x500000000, 512 * MB, 100 * MB, 1, 'rw-'],
+        [0x600000000, 1 * MB, 1 * MB, 2, 'rw-'],
+    ];
+    const allocators = [['v8', 60], ['v8/workers/heap/code_space', 20], ['blink_gc', 5],
+        ['malloc', 70], ['malloc/allocated_objects', 50], ['partition_alloc', 20],
+        ['partition_alloc/allocated_objects', 15]]
+        .map(([name, mb])=>({ name: String(name), size: Number(mb) * MB,
+            effective: Number(mb) * MB }));
+    const accounted = account({ footprint: 241 * MB, names, rows }, allocators,
+        [{ label: '/a/worker.js', before: { usedSize: 30 * MB, totalSize: 40 * MB,
+            backingStorageSize: 2 * MB }, after: { usedSize: 10 * MB, totalSize: 12 * MB } }],
+        null, [{ name: 'the guest\'s', bytes: 64 * MB }, { name: 'another', bytes: 8 * MB }]);
+    const of = Object.fromEntries(accounted.owners.map(o=>[o.owner, o.bytes / MB]));
+    assert.deepEqual(of, {
+        'JS code (V8 code space)': 20,
+        'wasm code (executable pages past JS code)': 10,
+        'wasm memory: the guest\'s': 40,
+        'wasm memory: another, no reservation of its size': 0,
+        'V8 heaps but code (old, new, large, trusted)': 40,
+        'Oilpan (Blink GC)': 5,
+        'V8 pages made inaccessible, still held': 5,
+        'V8 tag, rest (no heap or memory counts it)': 20,
+        'malloc, live': 50,
+        'malloc, allocator overhead (free slots, metadata)': 20,
+        'Blink partitions (buffers, array buffers, strings), live': 15,
+        'Blink partitions, allocator overhead': 5,
+        'PartitionAlloc tag, rest (no allocator counts it)': 10,
+        'system: the rest (libraries\' data, stacks, page tables, smaller tags)': 1,
+    });
+    // Every region's bytes go to one row.
+    assert.equal(accounted.owners.reduce((s, o)=>s + o.bytes, 0), 241 * MB);
+    const lines = accountedLines(accounted);
+    assert.ok(lines.includes('       30 MB  not accounted'), lines.join('\n'));
+    assert.ok(lines.includes('       30 of 40 MB ->      10 of 12 MB, buffers 2 MB  /a/worker.js'),
+        lines.join('\n'));
+    // Once collected, each owner beside its figure in play; one gone entirely reads 0.
+    const after = account({ footprint: 236 * MB, names, rows: rows.filter(r=>r[2] !== 5 * MB
+        || r[4] !== '---') }, allocators, [], null);
+    const both = accountedLines({ ...accounted, collected: after });
+    assert.ok(both.includes('      241 MB     236 MB  footprint'), both.join('\n'));
+    assert.ok(both.includes('        5 MB       0 MB  V8 pages made inaccessible, still held'
+        + ' (measured)'), both.join('\n'));
+});
+
+test('vmmap\'s regions are read by start, end and protection', ()=>{
+    assert.deepEqual(protections([
+        'REGION TYPE                    START - END         [ VSIZE  RSDNT  DIRTY   SWAP] PRT/MAX',
+        'Memory Tag 255     10f9e0000-1179d0000    [127.9M     0K     0K     0K] ---/rwx SM=NUL',
+        'Memory Tag 255     102ba4000-102ba8000    [   16K    16K    16K     0K] rw-/rwx SM=COW',
+    ].join('\n')), [{ from: 0x102ba4000, to: 0x102ba8000, prot: 'rw-' },
+        { from: 0x10f9e0000, to: 0x1179d0000, prot: '---' }]);
 });

@@ -62,7 +62,7 @@ import { serveStatic } from '../lib/server.mjs';
 import { describeProfile, profileWorkers, summarise, summariseAllocations } from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
-import { dumpMemory, memoryLines } from '../lib/memory-dump.mjs';
+import { dumpMemory, followWorkers, memoryLines } from '../lib/memory-dump.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBuffers, describeLinks, describeProcesses, describeRunCache }
@@ -409,7 +409,8 @@ function parse(argv){
         // And every buffer the workers make, whatever its bytes are (`copy-probe.mjs`).
         allocations: argv.includes('--allocations') || argv.includes('--heap-walk'),
         // At SECONDS into the run, what every browser process holds by allocator
-        // (`memory-dump.mjs`): the tab's figure in Task Manager, taken apart.
+        // (`memory-dump.mjs`): the tab's figure in Task Manager, taken apart by owner, and
+        // each of the page's isolates collected after it to tell its garbage from the live.
         memoryDump: number('--memory-dump', 0),
         // At SECONDS into the run, the renderer's live malloc and PartitionAlloc by the
         // native code that holds it, sampled from the page's load (`native-heap.mjs`); its
@@ -2406,6 +2407,10 @@ export async function game(options){
         // Made before the profiler asks for the page's workers, so the engine
         // worker is seen whichever request attaches it.
         const device = watchDevice(cdp, sessionId, { worker: options.worker });
+        // Every isolate of the page, for a memory dump to measure each, and the guest's
+        // memory, a wasm memory of the bottle's size, for it to find among the regions.
+        const page = { session: sessionId, workers: followWorkers(cdp),
+            memories: [{ name: 'the guest\'s memory', bytes: options.memory * 1048576 }] };
         /** @type {Awaited<ReturnType<typeof profileWorkers>> | null} */
         const profiler = options.cpuProfile > 0 && options.worker
             ? await profileWorkers(cdp, sessionId, { heap: options.heapProfile }) : null;
@@ -2432,7 +2437,7 @@ export async function game(options){
                 .catch(e=>`not measured: ${e?.message ?? e}`);
         }, options.nativeHeap * 1000) : null;
         const memoryTimer = options.memoryDump > 0 ? setTimeout(()=>{
-            memoryDumped = dumpMemory(cdp, memoryTrace())
+            memoryDumped = dumpMemory(cdp, memoryTrace(), page)
                 .catch(e=>`not measured: ${e?.message ?? e}`);
         }, options.memoryDump * 1000) : null;
         const deviceWatched = await device.install({ attach: profiler === null });
@@ -2727,7 +2732,7 @@ export async function game(options){
                 },
                 memory: async()=>{
                     const path = memoryTrace();
-                    return { path, lines: memoryLines(await dumpMemory(cdp, path)) };
+                    return { path, lines: memoryLines(await dumpMemory(cdp, path, page)) };
                 },
                 snapshots: async()=>{
                     if (profiler === null)

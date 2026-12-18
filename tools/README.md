@@ -241,39 +241,38 @@ held {eip,fn,label,page,top}: 72892 (3.34 MB shallow), by what keeps them:
 
 From `node tools/read/heap-held.mjs <snapshot-4> --top 3 --held '^(array|object:Array|{eip,fn,label,page,top})$' on a snapshot of the Doom 3 demo's second executor (bundle 3f84befac918afe335547b36, the launcher's configuration, stopped at 55.5 G guest instructions)`. "by kind" is shallow bytes by class or a plain object's first keys; "native" is array buffers and wasm memory, not the JS heap. Each "held" block is one kind the pattern names, by the chain of edges that keeps it (the nearest owner first): here 305 726 small arrays are the live regions' block spans (record.summary.plan.spans) and 72 892 objects the entry hash's slots.
 
-### What is a browser process's footprint made of - by allocator (malloc, PartitionAlloc, V8 heaps by isolate, Blink GC, GPU), what no allocator reports, and on macOS by page tag (V8, PartitionAlloc) and span of address space?
+### What is a browser process's footprint made of - every byte by owner (the guest's wasm memory, wasm and JS code, V8 heaps, malloc and Blink's partitions live and overhead, the system's), what of it was garbage, each of the page's isolates in play and collected, and by allocator, page tag and span of address space?
 
 [`read/memory-dump.mjs`](read/memory-dump.mjs): `node tools/read/memory-dump.mjs <game-*-memory.json> [--json] [--under PREFIX] (game.mjs --memory-dump S, or --control PORT then /memory, writes the trace)`
 
 ```
-Renderer (pid 34981): private footprint 955 MB, allocators 443 MB effective, outside every allocator 512 MB
-   effective      size  allocator
-      200 MB    203 MB  malloc
-      124 MB    203 MB  malloc/partitions
-       76 MB     79 MB  malloc/allocated_objects
-      111 MB    111 MB  v8
-      108 MB    108 MB  v8/workers
-      102 MB    104 MB  partition_alloc
-       80 MB     81 MB  partition_alloc/allocated_objects
-       22 MB    104 MB  partition_alloc/partitions
-       14 MB     17 MB  blink_gc
-       13 MB     16 MB  blink_gc/workers
-  largest leaves:
-       80 MB     80 MB  partition_alloc/allocated_objects/<unspecified>
-       76 MB     76 MB  malloc/allocated_objects/partitions/<unspecified>
-       54 MB     54 MB  v8/workers/heap/old_space/isolate_0x13C01C50000
-       17 MB     28 MB  malloc/partitions/allocator/buckets/bucket_0000032
-       16 MB     26 MB  malloc/partitions/allocator/buckets/bucket_0010240
-       12 MB     12 MB  v8/workers/heap/code_space/isolate_0x13C01C50000
-       11 MB     11 MB  v8/workers/heap/trusted_space/isolate_0x13C01C50000
-        9 MB      9 MB  v8/workers/heap/old_space/isolate_0x13C07530000
-  by tag (footprint 968 MB):
-      642 MB  app-specific tag 16 (V8)
-      303 MB  app-specific tag 14 (PartitionAlloc)
-       14 MB  untagged (VM_ALLOCATE)
+  accounted, by owner (MB in play; "from the dump" is the allocator's own figure, "derived" the region total less it):
+     2010 MB  footprint
+      618 MB  V8 heaps but code (old, new, large, trusted) (from the dump)
+      399 MB  malloc, live (from the dump)
+      365 MB  wasm memory: the guest's memory (measured)
+      222 MB  wasm code (executable pages past JS code) (derived)
+      172 MB  Blink partitions (buffers, array buffers, strings), live (from the dump)
+      127 MB  V8 pages made inaccessible, still held (measured)
+       51 MB  JS code (V8 code space) (from the dump)
+       51 MB  malloc, allocator overhead (free slots, metadata) (from the dump)
+       43 MB  Oilpan (Blink GC) (from the dump)
+       21 MB  Blink partitions, allocator overhead (from the dump)
+       12 MB  system: untagged (VM_ALLOCATE) (measured)
+        9 MB  system: the rest (libraries' data, stacks, page tables, smaller tags) (measured)
+      -39 MB  V8 tag, rest (no heap or memory counts it): the dumps count more than the pages hold
+      -41 MB  PartitionAlloc tag, rest (no allocator counts it): the dumps count more than the pages hold
+        0 MB  not accounted
+  isolates: heap used of committed in play, then after its own full collection; array buffers outside the heap
+        2 of 5 MB ->       1 of 2 MB, buffers 2 MB  page
+      141 of 221 MB ->     109 of 112 MB, buffers 105 MB  /sandbox/test/page/game/worker.js
+        5 of 5 MB ->   not measured, buffers 4 MB  /cork/src/runtime/translator.worker.js
+       97 of 186 MB ->      36 of 39 MB, buffers 9 MB  /sandbox/src/host/graphics.worker.js
+       43 of 104 MB ->       6 of 7 MB, buffers 9 MB  /cork/src/runtime/translator.worker.js
+       60 of 134 MB ->      33 of 35 MB, buffers 11 MB  /sandbox/src/layers/cpu/internal/executor.worker.js
 ```
 
-From `game.mjs 3f84befac918afe335547b36 --route --worker --graphics-worker --coi --memory 512 --graphics-config '{"compressedTextures":true}' --run-seconds 330 --memory-dump 250 (Doom 3 demo in its map, Chrome 159 on an 8 GB Mac); the renderer's block of the report; the span lines that followed were taken before a region counted its compressed pages and are left out`. "effective" is Chrome's effective size (a byte two dumps hold is counted once); "outside every allocator" is the footprint less the top-level effective sizes: memory no dump provider reports - wasm memories (the run's shared memory, each cork machine's) and wasm code. "by tag" is macOS's footprint by the tag Chromium's page allocators give their pages: V8 (heaps, wasm memories, wasm code), PartitionAlloc (malloc, Blink's partitions, array buffers). Here V8's tag holds 642 MB, its heaps 111 MB: some 530 MB of wasm memory and code. "largest spans" groups adjacent regions of one tag: a reservation (V8's 4 GB pointer cage, a wasm memory's 8 GB) with what is held in it, compressed pages included.
+From `game.mjs 3f84befac918afe335547b36 --route --worker --graphics-worker --coi --memory 512 --graphics-config '{"compressedTextures":true}' --wait 330 --run-seconds 330 --steady-frames 600 --memory-dump 290 (Doom 3 demo in its map, median frame 48.1 ms, Chrome 159 headless on an 8 GB Mac); the renderer's accounted block, read again from its trace. That trace was taken before game.mjs named the guest's memory and before the second dump once collected (so no second column here): the guest's memory (512 MiB) was added to the trace as game.mjs now passes it`. Each row is an owner and what of the footprint it holds; the rows sum to the footprint (macOS's `footprint -v`, compressed pages included). "measured" is the regions' own bytes: a wasm memory is the reservation accessible from its start for the memory's length; "made inaccessible, still held" is pages V8 made inaccessible that the system still counts. "from the dump" is the allocator's own figure (V8's committed spaces, malloc's and Blink's partitions' live objects and the rest of their pages). "derived" is a region total less an allocator's figure: executable V8 pages less V8's code space are wasm code. A "rest" row is what no owner takes: positive is not accounted, negative is the dumps counting committed pages the system does not hold (a new space never touched). With a second column every isolate collected its garbage first: an owner's drop is its garbage. The isolates block is each of the page's isolates, heap used of committed in play and after its own full collection, and its array buffers outside the heap. Here, past the guest's memory, 618 MB of V8 heaps (259 MB of it four 64 MB new spaces) and 222 MB of wasm code are the largest.
 
 ### Which native code - Blink, V8, Dawn's wire client, Skia - holds a renderer's live malloc and PartitionAlloc, by function and by whole stack?
 
@@ -810,7 +809,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 - [`lib/connect.mjs`](lib/connect.mjs) - Attach to the shared browser and the launcher tab, for live.mjs
 - [`lib/profile.mjs`](lib/profile.mjs) - Sample the engine's workers and fold a CPU profile, for game.mjs and frames.mjs
 - [`lib/copy-probe.mjs`](lib/copy-probe.mjs) - Which lines copy the guest's memory into buffers of their own, and which make buffers at all, by bytes and count, for game.mjs --copies and --allocations
-- [`lib/memory-dump.mjs`](lib/memory-dump.mjs) - What each browser process holds by allocator (malloc, PartitionAlloc, V8 by isolate, Blink GC, the GPU's) and, on macOS, by page tag and span, for game.mjs --memory-dump and its /memory order
+- [`lib/memory-dump.mjs`](lib/memory-dump.mjs) - What each browser process holds by allocator (malloc, PartitionAlloc, V8 by isolate, Blink GC, the GPU's) and, on macOS, by page tag, span and owner (regions with vmmap's protections), the page's isolates measured in play and collected, for game.mjs --memory-dump and its /memory order
 - [`lib/native-heap.mjs`](lib/native-heap.mjs) - A renderer's native heap sampled over CDP (Memory.startSampling), its frames named from breakpad .sym files and atos, and the live bytes by the first frame that is not an allocator, for game.mjs --native-heap and tools/read/native-heap.mjs
 - [`lib/electron-sym/chromium-sym.mjs`](lib/electron-sym/chromium-sym.mjs) - A Chrome-compatible launcher (CDP_TEST_CHROME) for the Electron build whose symbols are public: an Electron app that opens pages in windows (hidden under --headless) and a CDP proxy that adds Target.createTarget; where.mjs says where tools/run/electron-sym.mjs put it
 - [`lib/device-lag.mjs`](lib/device-lag.mjs) - How far the device is behind the engine, for game.mjs
