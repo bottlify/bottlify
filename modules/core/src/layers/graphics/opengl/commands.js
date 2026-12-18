@@ -43,6 +43,7 @@ import { commandSet, commandWord, commandWords } from '../d3d8/commands.js';
 import { COMMAND } from '../seam/block.js';
 import { GL_MIRRORS } from '../seam/routines/command.js';
 import { GL } from './constants.js';
+import { indicesAsTheyLie } from './gpu-layout.js';
 
 const bits = new DataView(new ArrayBuffer(8));
 
@@ -266,6 +267,9 @@ const BUFFER_BYTES = 16 * 1024;
 
 /** And the most of a draw's indices: no more than the ring's slack (`COMMAND_SLACK`). */
 const ELEMENT_BYTES = 16 * 1024;
+
+/** What a ring's records name of objects: nothing, OpenGL's names being numbers. */
+const NO_OBJECTS = /** @type {readonly any[]} */ (Object.freeze([]));
 
 /** What `AT_ADDRESS` holds of the records between draws: nothing. */
 const NO_RECORDS = new Uint8Array(0);
@@ -588,70 +592,192 @@ for (const [name, entry] of Object.entries(TABLE))
     }
 }
 
+/** How a ring's elements draw names its indices by the program's address (`markRing`). */
+export const RING_KEPT = 1;
+export const RING_HANDED = 2;
+
 /**
- * Plays a run of a context's ring (`commands`), but for each elements draw whose
- * copied indices are still the bytes at the program's address (`ringIndicesAt`):
- * that one is made naming them by the address, so the renderer takes them as a
- * range it keeps (`kept-ranges.js`) and a remote context sends the address, with the
- * copy only where the range is not kept yet. The runs between go to `commands`.
+ * The elements draws of a ring's run whose copied indices are still the bytes at the
+ * program's address, by the side's write watch since `since` (`kept-ranges.js` stillAt):
+ * each one's word offset and how it names them, `RING_KEPT` where both sides keep the
+ * range and `RING_HANDED` where the copy goes with the address; and how many were found
+ * written since their copy. Only a draw whose indices may go to the device as they lie
+ * whatever the state is is asked: what the state says is the play's (`ringByAddress`).
+ *
+ * @param {import('../internal/guest-span.js').ByteSource} records  whole records
+ * @param {number} since
+ * @param {import('./kept-ranges.js').Keep | null | undefined} keep
+ * @returns {{ draws: number[], written: number }}
+ */
+export function markRing(records, since, keep){
+    /** @type {number[]} */
+    const draws = [];
+    let written = 0;
+    if (!keep)
+    {
+        return { draws, written };
+    }
+    const all = commandWords(records);
+    const words = records.length >>> 2;
+    for (let at = 0; at < words;)
+    {
+        const length = commandWord(all, at + 1) >>> 2;
+        if (length === 0 || at + length > words)
+        {
+            break;
+        }
+        const entry = ELEMENTS[commandWord(all, at)];
+        const elements = entry?.elements;
+        if (entry && elements)
+        {
+            const args = at + HEADER;
+            const count = commandWord(all, args + elements.count) | 0;
+            const type = commandWord(all, args + elements.type) >>> 0;
+            const address = commandWord(all, args + elements.indices) >>> 0;
+            // 16- or 32-bit indices, by `indicesAsTheyLie`.
+            const bytes = count > 0 ? count * (type === GL.UNSIGNED_INT ? 4 : 2) : 0;
+            const how = indicesAsTheyLie(commandWord(all, args) >>> 0, type, address, false,
+                false, null) && bytes > 0 && (length - HEADER - entry.args) * 4 >= bytes
+                ? keep.stillAt(`i${type}`, address, bytes, since) : null;
+            if (how === 'written')
+            {
+                written++;
+            }
+            else if (how)
+            {
+                draws.push(at, how === 'kept' ? RING_KEPT : RING_HANDED);
+            }
+        }
+        at += length;
+    }
+    return { draws, written };
+}
+
+/** A run with no draw by address: one piece, unmarked. */
+const ONE_PLAIN = new Uint8Array(1);
+
+/**
+ * Plays a run of a context's ring. Each elements draw whose copied indices are still the
+ * bytes at the program's address (`markRing`) names them by the address, so the renderer
+ * takes them as a range it keeps (`kept-ranges.js`). The run goes to the context's
+ * `commands` in one call, which a remote context sends whole: as pieces, each such draw
+ * a piece of its own, marked, its copy left out where both sides keep the range. A draw
+ * the state at its turn keeps from naming its indices so (`ringByAddress`) is made from
+ * its record, which `copies` answers where it was left out.
  *
  * @param {any} context
  * @param {import('../internal/guest-span.js').ByteSource} records  whole records
  * @param {number} since  the kept ranges' count of looks (`keptLooks`) before the ring
  *     was last read: every record here was written after it
  * @param {{ kept: number, handed: number, written: number }} named  counts the draws
- *     made by address, and those whose indices may have been written since the copy
+ *     named by address, and those whose indices may have been written since the copy
  * @returns {number} how many calls were made
  */
 export function playRing(context, records, since, named){
+    const { draws, written } = context.ringMarks(records, since);
+    named.written += written;
+    if (draws.length === 0)
+    {
+        return context.commands([records], ONE_PLAIN, null);
+    }
     const all = commandWords(records);
     const words = records.length >>> 2;
-    let made = 0;
+    /** @type {import('../internal/guest-span.js').ByteSource[]} */
+    const pieces = [];
+    /** Each kept draw's whole record by its piece: offset, end, in words. @type {number[]} */
+    const whole = [];
+    // At most a piece before each draw, the draw's, and one after the last.
+    const marks = new Uint8Array(draws.length + 1);
     let from = 0;
-    for (let at = 0; at < words;)
+    for (let i = 0; i < draws.length; i += 2)
     {
-        const length = commandWord(all, at + 1) >>> 2;
-        if (length === 0 || at + length > words)
+        const at = draws[i];
+        const how = draws[i + 1];
+        const end = at + (commandWord(all, at + 1) >>> 2);
+        if (at > from)
         {
-            // `commands` says what is wrong with it.
+            marks[pieces.length] = 0;
+            pieces.push(records.subarray(from * 4, at * 4));
+        }
+        marks[pieces.length] = how;
+        if (how === RING_KEPT)
+        {
+            named.kept++;
+            const entry = /** @type {import('../d3d8/commands.js').CommandEntry} */ (
+                ELEMENTS[commandWord(all, at)]);
+            whole[pieces.length * 2] = at;
+            whole[pieces.length * 2 + 1] = end;
+            pieces.push(records.subarray(at * 4, (at + HEADER + entry.args) * 4));
+        }
+        else
+        {
+            named.handed++;
+            pieces.push(records.subarray(at * 4, end * 4));
+        }
+        from = end;
+    }
+    if (from < words)
+    {
+        marks[pieces.length] = 0;
+        pieces.push(records.subarray(from * 4));
+    }
+    return context.commands(pieces, marks.subarray(0, pieces.length), {
+        /** A kept draw's whole record, for a play that makes it from its copy. @param {number} piece */
+        record: piece=>records.subarray(whole[piece * 2] * 4, whole[piece * 2 + 1] * 4),
+    });
+}
+
+/**
+ * Makes a ring's run as `playRing` gives it, on either side: an unmarked piece's records
+ * in order, a marked draw by the program's address where the state lets its indices go as
+ * they lie (`ringByAddress`), else from its record.
+ *
+ * @param {any} context
+ * @param {readonly import('../internal/guest-span.js').ByteSource[]} pieces
+ * @param {ArrayLike<number>} marked  each piece's mark: 0, `RING_KEPT` or `RING_HANDED`
+ * @param {{ record: (piece: number) => import('../internal/guest-span.js').ByteSource } | null}
+ *     copies  a kept draw's whole record
+ * @param {(name: string, hr: number) => void} refused
+ * @returns {number} how many calls were made
+ */
+export function playPieces(context, pieces, marked, copies, refused){
+    let made = 0;
+    for (let piece = 0; piece < pieces.length; piece++)
+    {
+        const records = pieces[piece];
+        const how = marked[piece];
+        if (how !== RING_KEPT && how !== RING_HANDED)
+        {
+            made += GL_COMMANDS.runCommands(context, records, NO_OBJECTS, refused);
+            continue;
+        }
+        const all = commandWords(records);
+        const entry = ELEMENTS[commandWord(all, 0)];
+        const elements = entry?.elements;
+        if (!entry || !elements || (records.length >>> 2) < HEADER + entry.args)
+        {
+            refused('commands', 0);
             break;
         }
-        const entry = ELEMENTS[commandWord(all, at)];
-        const elements = entry?.elements;
-        const copied = entry ? (length - HEADER - entry.args) * 4 : 0;
-        const args = at + HEADER;
-        /** @type {'kept' | 'handed' | 'written' | null} */
-        const how = entry && elements && copied > 0 ? context.ringIndicesAt(
-            commandWord(all, args) >>> 0, commandWord(all, args + elements.count) | 0,
-            commandWord(all, args + elements.type) >>> 0,
-            commandWord(all, args + elements.indices) >>> 0, copied, since) : null;
-        if (how)
+        if (!context.ringByAddress(commandWord(all, HEADER) >>> 0,
+            commandWord(all, HEADER + elements.type) >>> 0,
+            commandWord(all, HEADER + elements.indices) >>> 0))
         {
-            named[how]++;
+            made += GL_COMMANDS.runCommands(context, how === RING_HANDED ? records
+                : /** @type {NonNullable<typeof copies>} */ (copies).record(piece), NO_OBJECTS,
+            refused);
+            continue;
         }
-        if (entry && (how === 'kept' || how === 'handed'))
-        {
-            if (at > from)
-            {
-                made += context.commands(records.subarray(from * 4, at * 4));
-            }
-            AT_ADDRESS.records = records;
-            AT_ADDRESS.all = all;
-            AT_ADDRESS.at = at;
-            AT_ADDRESS.bytes = copied;
-            AT_ADDRESS.arguments = entry.args;
-            AT_ADDRESS.handed = how === 'handed';
-            entry.make(context, /** @type {any} */ (AT_ADDRESS));
-            AT_ADDRESS.records = NO_RECORDS;
-            AT_ADDRESS.all = NO_WORDS;
-            made++;
-            from = at + length;
-        }
-        at += length;
+        AT_ADDRESS.records = records;
+        AT_ADDRESS.all = all;
+        AT_ADDRESS.at = 0;
+        AT_ADDRESS.bytes = how === RING_HANDED ? records.length - (HEADER + entry.args) * 4 : 0;
+        AT_ADDRESS.arguments = entry.args;
+        AT_ADDRESS.handed = how === RING_HANDED;
+        entry.make(context, /** @type {any} */ (AT_ADDRESS));
+        AT_ADDRESS.records = NO_RECORDS;
+        AT_ADDRESS.all = NO_WORDS;
+        made++;
     }
-    if (from === 0)
-    {
-        return context.commands(records);
-    }
-    return from < words ? made + context.commands(records.subarray(from * 4)) : made;
+    return made;
 }

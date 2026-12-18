@@ -84,7 +84,7 @@ import {
     LEGACY_CALLS_IN_BEGIN, LEGACY_CALLS_NOT_COMPILED, installLegacyCalls,
 } from './context-legacy.js';
 import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
-import { GL_COMMANDS } from './commands.js';
+import { playPieces } from './commands.js';
 
 /**
  * What this implementation answers glGetString with, but for the versions,
@@ -852,15 +852,18 @@ export function createGlContext(options = {}){
         },
 
         /**
-         * The calls a run of the command ring carried, made in order
-         * (`commands.js`). None of them answers anything, so only a record
-         * the routines could not have written is worth saying.
+         * The calls a run of the command ring carried, made in order, as `playRing`
+         * gives them: in pieces, its draws by address marked (`playPieces`). None of
+         * them answers anything, so only a record the routines could not have written
+         * is worth saying.
          *
-         * @param {import('../internal/guest-span.js').ByteSource} records
+         * @param {readonly import('../internal/guest-span.js').ByteSource[]} pieces
+         * @param {ArrayLike<number>} marks
+         * @param {Parameters<typeof playPieces>[3]} copies
          * @returns {number} how many calls were made
          */
-        commands(records){
-            return GL_COMMANDS.runCommands(context, records, [], name=>{
+        commands(pieces, marks, copies){
+            return playPieces(context, pieces, marks, copies, name=>{
                 if (name === 'commands')
                 {
                     options.divergence?.('a command ring held a record its routines could not'

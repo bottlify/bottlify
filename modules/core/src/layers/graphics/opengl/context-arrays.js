@@ -30,6 +30,7 @@ import { GL_ARRAY_BIT } from '../seam/block.js';
 import { CLIENT_BITS, queriesSavedBy } from './attributes.js';
 import { drawsGeometryInput, expandMode, indicesAsTheyLie } from './gpu-layout.js';
 import { TESS, tessellationTakes } from './context-tessellation.js';
+import { markRing } from './commands.js';
 
 /** @typedef {import('../../../system/byte-source.js').ByteSource} ByteSource */
 
@@ -1995,34 +1996,33 @@ export function installArrayCalls(context, kernel){
         },
 
         /**
-         * How an elements draw a ring's record carries may name the indices it copied by
-         * the program's address (`playRing`): `kept` where both sides keep that range and
-         * its bytes are still the copy's, `handed` where they are still the copy's and
-         * the copy is to be handed over with the address; `written` or null where the
-         * record goes as it is, `written` where the range may have been written since.
-         * Only a draw `ringIndices` would take the copy for, that reads no client array,
-         * and whose indices the renderer keeps as they lie. Made on this side alone
-         * (a pure getter): it asks this side's write watch, since `since`, a count of
-         * looks (`keptLooks`) taken before the routine made the copy.
+         * The draws of a ring's run whose copied indices are still the bytes at the
+         * program's address, by this side's write watch since `since` (`markRing`): made
+         * on this side alone (a pure getter), before the run is.
          *
-         * @param {number} mode @param {number} count @param {number} type
-         * @param {number} address @param {number} copied  the bytes the record copied
-         * @param {number} since
-         * @returns {'kept' | 'handed' | 'written' | null}
+         * @param {import('../internal/guest-span.js').ByteSource} records
+         * @param {number} since  a count of looks (`keptLooks`) taken before the routines
+         *     made the copies
          */
-        ringIndicesAt(mode, count, type, address, copied, since){
-            const bytes = INDEX_TYPES.has(type) && count > 0 ? count * componentBytes(type) : 0;
+        ringMarks(records, since){
+            return markRing(records, since, kernel.keep);
+        },
+
+        /**
+         * Whether a ring's elements draw marked by `markRing` names its indices by the
+         * program's address at its turn in the run: it reads no client array, no element
+         * buffer is bound, and its indices go to the device as they lie under this state.
+         *
+         * @param {number} mode @param {number} type @param {number} address
+         */
+        ringByAddress(mode, type, address){
             const words = drawSources();
-            if (kernel.keep === null || bytes === 0 || copied < bytes || (words[3] & words[4]) !== 0
-                || record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0] !== 0
-                || !indicesAsTheyLie(mode, type, address,
+            return (words[3] & words[4]) === 0
+                && record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0] === 0
+                && indicesAsTheyLie(mode, type, address,
                     record(GL.SHADE_MODEL).values[0] === GL.FLAT,
                     record(GL.PROVOKING_VERTEX).values[0] === GL.LAST_VERTEX_CONVENTION,
-                    kernel.side.glslExecutable?.()?.linked))
-            {
-                return null;
-            }
-            return kernel.keep.stillAt(`i${type}`, address, bytes, since);
+                    kernel.side.glslExecutable?.()?.linked);
         },
 
         /**

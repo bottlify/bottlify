@@ -125,12 +125,13 @@ export function installAttribBindingCalls(context, kernel){
 
     /** Every attribute reading through a point, after the point changed. @param {number} point */
     const resyncPoint = point=>{
-        places.forEach((place, index)=>{
-            if (place.binding === point)
+        for (let index = 0; index < places.length; index++)
+        {
+            if (places[index].binding === point)
             {
                 resync(index);
             }
-        });
+        }
     };
 
     const indexed = kernel.side.indexed ??= new Map();
@@ -151,12 +152,23 @@ export function installAttribBindingCalls(context, kernel){
          * @param {number} index
          */
         fromPointer(index){
-            places[index] = { binding: index, relative: 0, long: 0, viaBinding: false };
             const record = recordOf(index);
             record.literalStride = undefined;
-            record.divisor = points[index].divisor;
-            points[index] = { buffer: record.buffer, offset: record.pointer,
-                stride: effectiveStride(record), divisor: points[index].divisor };
+            const point = points[index];
+            record.divisor = point.divisor;
+            const place = places[index];
+            const stride = effectiveStride(record);
+            // A program sets its pointers before nearly every draw, mostly as they were:
+            // then the point, and every attribute reading through it, is as it was.
+            if (place.binding === index && place.relative === 0 && place.long === 0
+                && !place.viaBinding && point.buffer === record.buffer
+                && point.offset === record.pointer && point.stride === stride)
+            {
+                return;
+            }
+            places[index] = { binding: index, relative: 0, long: 0, viaBinding: false };
+            points[index] = { buffer: record.buffer, offset: record.pointer, stride,
+                divisor: point.divisor };
             resyncPoint(index);
         },
 

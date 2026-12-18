@@ -284,7 +284,11 @@ flowchart TB
   indices the engine's write watch finds unwritten since before the ring was last read names
   them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the renderer keeps
   that range, so a graphics worker is sent the copy once and the address after, until the
-  program writes the indices again.
+  program writes the indices again. A run of the ring goes to the worker as one `commands`
+  call: its records in pieces, each draw by address a piece of its own, marked kept (its
+  header and arguments only) or handed (the whole record). Where the context's state then
+  forbids reading the indices in place, the worker plays the copy instead, a kept draw's
+  record coming as the answer the engine's own play of it gave (`playPieces`).
 - **Direct3D 11 over the same device.** Direct3D 10 put the pipeline on the device; 11 moved it
   to a context. Here one device serves both (`d3d10/device.js`): Direct3D 11's immediate context
   is the device's own pipeline under another interface (`d3d11/context.js`), so a call through

@@ -64,9 +64,9 @@ const PURE_GETTERS = new Set([
     // hands one out, and whether a map waits for a copy into the resource --
     // never, on a device with no renderer, whose map is the played one's.
     'supports', 'pendingReadback',
-    // OpenGL's: whether a ring draw's copied indices still lie at their address, by
-    // this side's write watch (`playRing`); the draw made then is what is sent.
-    'ringIndicesAt',
+    // OpenGL's: which of a ring run's draws' copied indices still lie at their address, by
+    // this side's write watch (`playRing`); the run made then is what is sent.
+    'ringMarks',
 ]);
 
 /**

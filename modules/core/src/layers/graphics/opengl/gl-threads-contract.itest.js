@@ -859,6 +859,12 @@ function generate(seed, length, shared, indices = false){
         {
             steps.push({ on, write: KEPT_INDICES[on], data: indexBytes(below(1000), 6) });
         }
+        else if (below(6) === 0)
+        {
+            // Flat under the last vertex's convention: the draws after it take their copied
+            // indices from their record, those found unwritten too, in the same run.
+            ring(on, 'glShadeModel', [pick([GL.FLAT, GL.SMOOTH])]);
+        }
         else
         {
             ring(on, 'glDrawElements', [GL.TRIANGLES, pick([3, 6]), GL.UNSIGNED_SHORT,
