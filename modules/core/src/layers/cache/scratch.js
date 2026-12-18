@@ -62,8 +62,13 @@ const URGENT = Object.freeze({ urgent: true });
 /**
  * Memory one object keeps for its life (`hold`): `bytes` until `release`,
  * after which it is not touched again, or until `until`'s object is collected.
+ * `again`, where the room is the cache's, is the same room for a new length, zero, where
+ * it holds it and no more than twice over, else null: an object that makes its memory
+ * anew at about the size it had (a GL buffer's store, every frame) keeps its room rather
+ * than asking the cache, whose keeper may be a busy thread another one waits on.
  *
- * @typedef {{ bytes: Uint8Array, release: () => void, until: (owner: object) => void }} Held
+ * @typedef {{ bytes: Uint8Array, release: () => void, until: (owner: object) => void,
+ *     again?: (length: number) => Uint8Array | null }} Held
  */
 
 /**
@@ -226,7 +231,13 @@ export function createScratches(hold){
                 }
             };
             holding.add(release);
-            return { bytes, release, until: owner=>owned.register(owner, release, release) };
+            return {
+                bytes,
+                release,
+                until: owner=>owned.register(owner, release, release),
+                again: next=>(next <= size && next * 2 >= size && holding.has(release)
+                    ? got.bytes.subarray(0, next).fill(0) : null),
+            };
         },
         /** @returns {ScratchFigures} */
         figures: ()=>({ ...counts, byName: Object.fromEntries([...byName]

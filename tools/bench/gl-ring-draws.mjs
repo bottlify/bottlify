@@ -15,6 +15,10 @@
  * in the same thread, on a fake GPU, when the wire to it is full and at each frame's end;
  * its time is left out of the engine's figure and given apart as the worker's: a game's
  * engine waits for ring room when the worker is the slower of the two.
+ * Each frame also redefines two dynamic vertex stores as Doom 3's vertex cache does
+ * (glBufferDataARB of 65640 and 35008 bytes, the buffers handed out from its free list
+ * the other way round each frame), and the run counts the holds a frame asks the run's
+ * cache for on both sides: a graphics worker's hold waits for the engine's thread.
  *
  *   node tools/bench/gl-ring-draws.mjs [--draws 1100] [--indices 300] [--frames 24]
  *       [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]
@@ -77,10 +81,15 @@ async function run(){
     /** @type {(() => void)[]} */
     const ends = [];
     let workerMs = 0;
+    let holdsAsked = 0;
     /** The worker's side, played in this thread. @type {(() => void) | null} */
     let take = null;
     const opengl = createOpengl({
-        run: glRun, guest: shared.guest, watchWrites: shared.watchWrites, holds: roomy.api.hold,
+        run: glRun, guest: shared.guest, watchWrites: shared.watchWrites,
+        holds: (/** @type {string} */ name, /** @type {number} */ length)=>{
+            holdsAsked++;
+            return roomy.api.hold(name, length);
+        },
         scratch: { allocate: (/** @type {number} */ length)=>{
             const place = next;
             next += length + 15 & ~15;
@@ -188,6 +197,20 @@ async function run(){
         gl('glEnableVertexAttribArrayARB', index);
     }
     gl('glVertexPointer', 3, GL.FLOAT, STRIDE, 0);
+    // Two dynamic stores, their sizes and the buffers they go to as Doom 3's frames give them.
+    gl('glGenBuffersARB', 2, 0x3810);
+    const dynamic = [view.getUint32(0x3810, true), view.getUint32(0x3814, true)];
+    const DYNAMIC_SIZES = [65640, 35008];
+    shared.writing(0x200000, DYNAMIC_SIZES[0]);
+    /** @param {number} f */
+    const redefine = f=>{
+        for (const [k, size] of DYNAMIC_SIZES.entries())
+        {
+            gl('glBindBufferARB', GL.ARRAY_BUFFER, dynamic[(k + f) % 2]);
+            gl('glBufferDataARB', GL.ARRAY_BUFFER, size, 0x200000, GL.STATIC_DRAW);
+        }
+        gl('glBindBufferARB', GL.ARRAY_BUFFER, vbo);
+    };
 
     // The ring's records as the routines write them: slot, length, arguments, what is copied.
     const ringAt = 0x2000000;
@@ -254,6 +277,7 @@ async function run(){
     /** @type {number[]} */
     const workerPerDraw = [];
     let wire = 0;
+    let holds = 0;
     for (let d = draws; d < ranges; d += batch)
     {
         play(d, Math.min(batch, ranges - d));
@@ -265,6 +289,8 @@ async function run(){
         take?.();
         const wireBefore = sender?.sent().bytes ?? 0;
         const workerBefore = workerMs;
+        const holdsBefore = holdsAsked;
+        redefine(f);
         let ms = 0;
         for (let d = 0; d < draws; d += batch)
         {
@@ -277,6 +303,7 @@ async function run(){
             perDraw.push(ms / draws * 1000);
             workerPerDraw.push((workerMs - workerBefore) / draws * 1000);
             wire += (sender?.sent().bytes ?? 0) - wireBefore;
+            holds += holdsAsked - holdsBefore;
         }
         await gl('wglSwapBuffers', 0x900d);
         while (queued.length <= f)
@@ -290,7 +317,8 @@ async function run(){
     {
         end();
     }
-    return { perDraw, workerPerDraw, wireBytes: wire / (frames - 3) / draws };
+    return { perDraw, workerPerDraw, wireBytes: wire / (frames - 3) / draws,
+        holds: holds / (frames - 3) };
 }
 
 /** @param {number[]} values */
@@ -301,12 +329,12 @@ console.log(`${remote ? 'remote' : 'direct'}, state ${doom ? 'doom' : 'none'}, `
     + `node ${process.versions.node}`);
 for (let r = 0; r < runs; r++)
 {
-    const { perDraw, workerPerDraw, wireBytes } = await run();
+    const { perDraw, workerPerDraw, wireBytes, holds } = await run();
     const sorted = [...perDraw].sort((a, b)=>a - b);
     const worker = [...workerPerDraw].sort((a, b)=>a - b);
     console.log(`run ${r + 1}: ${median(perDraw).toFixed(2)} µs a draw `
         + `(min ${sorted[0].toFixed(2)}, max ${sorted[sorted.length - 1].toFixed(2)}), `
-        + `wire ${Math.round(wireBytes)} bytes a draw`
+        + `wire ${Math.round(wireBytes)} bytes a draw, ${holds.toFixed(1)} holds a frame`
         + (remote ? `; worker ${median(workerPerDraw).toFixed(2)} µs a draw (min ${
             worker[0].toFixed(2)})` : ''));
 }

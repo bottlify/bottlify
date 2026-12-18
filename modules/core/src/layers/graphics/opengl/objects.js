@@ -95,6 +95,39 @@ const MIPMAP_FILTERS = new Set([
  */
 
 /**
+ * Every change to any texture's levels or parameters made through a `TextureMap`, counted:
+ * a texture's completeness is asked of every bound texture on every draw, and is
+ * found again only after some texture changed (`isTextureComplete`).
+ */
+let textureEdits = 0;
+
+/**
+ * A texture's levels or parameters: a map whose every change is counted (`textureEdits`).
+ *
+ * @template K, V
+ * @extends {Map<K, V>}
+ */
+export class TextureMap extends Map
+{
+    /** @param {K} key @param {V} value */
+    set(key, value){
+        textureEdits++;
+        return super.set(key, value);
+    }
+
+    /** @param {K} key */
+    delete(key){
+        textureEdits++;
+        return super.delete(key);
+    }
+
+    clear(){
+        textureEdits++;
+        super.clear();
+    }
+}
+
+/**
  * @typedef {Object} TextureObject
  * @property {number} name
  * @property {number} target
@@ -104,6 +137,8 @@ const MIPMAP_FILTERS = new Set([
  *           current one without re-deriving it
  * @property {number[]} borderColour
  * @property {Map<number, TextureLevel>} levels  keyed by `levelKey`
+ * @property {number} [completeAt]  the count of texture edits its completeness was found at
+ * @property {boolean} [complete]  what it was found
  * @property {{ buffer: number, internal: number, offset: number, size: number | null,
  *     version: number }} [store]  a buffer texture's (3.1): the buffer object its texels
  *           are, in which format, over which range (null: to its end), and the
@@ -311,14 +346,16 @@ export function createTextureObject(name, target){
     return {
         name,
         target,
-        parameters: new Map(target === GL.TEXTURE_RECTANGLE ? RECTANGLE_PARAMETERS
+        parameters: new TextureMap(target === GL.TEXTURE_RECTANGLE ? RECTANGLE_PARAMETERS
             : target === GL.TEXTURE_BUFFER || target === GL.TEXTURE_2D_MULTISAMPLE
                 || target === GL.TEXTURE_2D_MULTISAMPLE_ARRAY ? BUFFER_PARAMETERS
                 : DEFAULT_TEXTURE_PARAMETERS),
         parametersVersion: 0,
         borderColour: [0, 0, 0, 0],
-        levels: new Map(),
+        levels: new TextureMap(),
         dirty: new Map(),
+        completeAt: -1,
+        complete: false,
     };
 }
 
@@ -410,6 +447,25 @@ export function createBufferObject(name){
  * @returns {boolean}
  */
 export function isTextureComplete(texture){
+    // Kept where every change to what it reads is counted: its own maps, or a view's
+    // levels, which are its root's.
+    const counted = texture.parameters instanceof TextureMap
+        && (texture.levels instanceof TextureMap || texture.view !== undefined);
+    if (counted && texture.completeAt === textureEdits)
+    {
+        return /** @type {boolean} */ (texture.complete);
+    }
+    const complete = completeNow(texture);
+    if (counted)
+    {
+        texture.completeAt = textureEdits;
+        texture.complete = complete;
+    }
+    return complete;
+}
+
+/** @param {TextureObject} texture */
+function completeNow(texture){
     const target = texture.target;
     const faces = target === GL.TEXTURE_CUBE_MAP ? 6 : 1;
     const first = texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0;

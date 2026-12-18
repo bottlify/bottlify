@@ -594,18 +594,18 @@ geometric mean, 64-bit: 1839 MIPS
 
 From `node tools/bench/stand.mjs --only vm,vcall,calls512-scatter on cork 94512c08 with the stand, Node 22.22.0, a 4-core Xeon VM at 2.10 GHz, 2026-11-14`. Each workload runs on the guest's own clock, so its work (instructions, regions, every way between regions) is the same on any machine: "as recorded" is the translator doing what expected.json says; DIFFERS is the code, never the machine. MIPS is this machine's speed, the median of 7 rounds; noise is how far those rounds part (half their interquartile range): a difference inside it is not one this machine shows, and a second run can land outside it when the engine optimises otherwise (lua-x87 1290 and 2069 MIPS in two runs here). With --roots A,B a ratio column gives B against A round by round.
 
-### What does a draw cost the engine's thread, and the graphics worker, when an OpenGL context's command ring is played for the worker?
+### What does a draw cost the engine's thread, and the graphics worker, when an OpenGL context's command ring is played for the worker, and how many holds of the run's cache does a frame ask for?
 
 [`bench/gl-ring-draws.mjs`](bench/gl-ring-draws.mjs): `node tools/bench/gl-ring-draws.mjs [--draws 1100] [--indices 300] [--frames 24] [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]`
 
 ```
 remote, state doom, 1100 draws a frame of 300 indices, 64 a ring run, 3000 other ranges kept, 24 frames (median of the last 21); node 26.15.0
-run 1: 11.93 µs a draw (min 6.53, max 88.41), wire 891 bytes a draw; worker 44.32 µs a draw (min 24.34)
-run 2: 11.63 µs a draw (min 5.95, max 17.17), wire 891 bytes a draw; worker 41.53 µs a draw (min 22.25)
-run 3: 15.82 µs a draw (min 5.49, max 32.60), wire 891 bytes a draw; worker 41.48 µs a draw (min 19.82)
+run 1: 8.58 µs a draw (min 5.31, max 55.96), wire 891 bytes a draw, 0.0 holds a frame; worker 19.28 µs a draw (min 10.72)
+run 2: 9.71 µs a draw (min 5.03, max 42.69), wire 891 bytes a draw, 0.0 holds a frame; worker 23.40 µs a draw (min 10.86)
+run 3: 7.76 µs a draw (min 5.03, max 26.95), wire 891 bytes a draw, 0.0 holds a frame; worker 26.24 µs a draw (min 10.18)
 ```
 
-From `node tools/bench/gl-ring-draws.mjs --runs 3 on core e9a8caf93 with the per-record cuts after it, an 8 GB M-series Mac at load average 11 (other agents' runs), 2026-12-18`. A line a run: the median over the frames of the engine's time a draw in playRing, its fastest and slowest frame, the wire's bytes a draw, then the played side's time a draw, measured apart. Each draw follows the state an ARB-program renderer sets for it (arrays out of a buffer object, fifteen program parameters, five textures), as Doom 3's interactions do; about 900 bytes a draw is that state, its indices go by address. On a loaded machine the min is the steadier figure. Here the worker, at 20-24 us a draw against the engine's 5.5-6.5, is the slower side: a game's engine then waits for ring room, and its 'playing the ring' (tools/run/game.mjs) holds that wait.
+From `node tools/bench/gl-ring-draws.mjs --runs 3 on core 6c57f934d with the hold kept by a store made anew at about its size, an 8 GB M-series Mac at load average 23 (other agents' runs), 2026-12-18`. A line a run: the median over the frames of the engine's time a draw in playRing, its fastest and slowest frame, the wire's bytes a draw, the holds a frame asks the run's cache for on both sides (Doom 3's two vertex stores made anew every frame; a graphics worker's hold waits for the engine's thread, so it should be 0), then the played side's time a draw, measured apart. Each draw follows the state an ARB-program renderer sets for it (arrays out of a buffer object, fifteen program parameters, five textures), as Doom 3's interactions do; about 900 bytes a draw is that state, its indices go by address. On a loaded machine the min is the steadier figure. Here the worker, at 20-24 us a draw against the engine's 5.5-6.5, is the slower side: a game's engine then waits for ring room, and its 'playing the ring' (tools/run/game.mjs) holds that wait.
 
 ### How fast is cork on this device, in its own browser, and is one build of cork faster than another there, over several runs?
 

@@ -27,7 +27,8 @@ import { ownedBytes } from '../internal/held-bytes.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
 import {
-    BUFFER_ROW, createTextureObject, isTextureComplete, levelKey, markDirty as markLevelDirty,
+    BUFFER_ROW, TextureMap, createTextureObject, isTextureComplete, levelKey,
+    markDirty as markLevelDirty,
 } from './objects.js';
 import { CONVENTIONAL_UNITS, TEXTURE_UNITS } from './state.js';
 import {
@@ -4525,7 +4526,7 @@ export function installTextureCalls(context, kernel){
             };
             const texture = createTextureObject(name, target);
             // The original's state is the view's, but for what makes it a view.
-            texture.parameters = new Map(from.parameters);
+            texture.parameters = new TextureMap(from.parameters);
             texture.borderColour = [...from.borderColour];
             texture.view = range;
             texture.levels = /** @type {any} */ (new ViewLevels(target, range));

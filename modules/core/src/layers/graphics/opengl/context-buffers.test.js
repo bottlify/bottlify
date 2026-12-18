@@ -286,3 +286,31 @@ test('buffer uploads own their split ring bytes when the next command replaces t
     assert.deepEqual([...gl.glGetBufferSubDataARB(GL.ARRAY_BUFFER, 0, 24)], [...values]);
     assert.equal(gl.glGetError(), GL.NO_ERROR);
 });
+
+test('a store made anew at about its size keeps its room, holds what was given or zero, and a '
+    + 'larger one asks the cache', ()=>{
+    let asked = 0;
+    /** @param {string} name @param {number} length */
+    const holds = (name, length)=>{
+        asked++;
+        return roomy.api.hold(name, length);
+    };
+    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds }));
+    gl.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });
+    const [name] = gl.glGenBuffersARB(1);
+    gl.glBindBufferARB(GL.ARRAY_BUFFER, name);
+    gl.glBufferDataARB(GL.ARRAY_BUFFER, 4000, new Uint8Array(4000).fill(9), GL.STATIC_DRAW);
+    const read = (/** @type {number} */ size)=>Uint8Array.from(
+        gl.glGetBufferSubDataARB(GL.ARRAY_BUFFER, 0, size));
+    gl.glBufferDataARB(GL.ARRAY_BUFFER, 3000, Uint8Array.from({ length: 3000 }, (_, i)=>i),
+        GL.STATIC_DRAW);
+    assert.equal(asked, 1, 'the same room');
+    assert.deepEqual(read(3000), Uint8Array.from({ length: 3000 }, (_, i)=>i));
+    gl.glBufferDataARB(GL.ARRAY_BUFFER, 2500, null, GL.STATIC_DRAW);
+    assert.equal(asked, 1);
+    assert.ok(read(2500).every(byte=>byte === 0), 'a store given no data is zero, as before');
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+    gl.glBufferDataARB(GL.ARRAY_BUFFER, 8000, null, GL.STATIC_DRAW);
+    gl.glBufferDataARB(GL.ARRAY_BUFFER, 100, null, GL.STATIC_DRAW);
+    assert.equal(asked, 3, 'more than the room, and far less than it: held anew');
+});

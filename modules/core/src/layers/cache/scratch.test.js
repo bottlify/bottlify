@@ -184,6 +184,33 @@ test('a hold is memory of its own length for an object\'s life: held in a block 
     assert.equal(scratches.figures().held, 0);
 });
 
+test('a hold made anew at about its length is its own room again, zero, asking the cache nothing',
+    async()=>{
+        const cache = await testCache();
+        let asked = 0;
+        const hold = cache.space('scratch').hold;
+        const scratches = createScratches((key, length, options)=>{
+            asked++;
+            return hold(key, length, options);
+        });
+        const held = scratches.hold('gl/buffer', 65_640);
+        held.bytes.fill(7);
+        const again = /** @type {NonNullable<typeof held.again>} */ (held.again);
+        const smaller = again(35_008);
+        assert.ok(smaller);
+        assert.equal(smaller.length, 35_008);
+        assert.equal(smaller.byteOffset, held.bytes.byteOffset, 'the same room');
+        assert.ok(smaller.every(byte=>byte === 0), 'zero, as a new store is');
+        assert.equal(again(grainsOf(65_640))?.length, grainsOf(65_640), 'all of its room');
+        assert.equal(again(grainsOf(65_640) + 1), null, 'more than it holds');
+        assert.equal(again(1000), null, 'less than half of it: the room would be wasted');
+        assert.equal(asked, 1);
+        assert.deepEqual(scratches.figures().byName, { 'gl/buffer': { held: 1,
+            bytes: grainsOf(65_640) } });
+        held.release();
+        assert.equal(again(35_008), null, 'let go of: nothing to keep');
+    });
+
 test('a hold with no room in the cache is refused, counted', async()=>{
     const cache = await testCache({ budget: MIB, segmentBytes: MIB });
     const scratches = createScratches(cache.space('scratch').hold);

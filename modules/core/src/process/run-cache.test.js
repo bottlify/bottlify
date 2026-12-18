@@ -231,6 +231,8 @@ const PROCESS = `
             const { word } = await next();
             Atomics.store(word, 0, await root.ask('c', 4096) ? 1 : 2);
             Atomics.notify(word, 0);
+            const { word: busy } = await next();
+            Atomics.store(busy, 0, await root.ask('d', 4096) ? 1 : 2);
             await next();
             const released = { texels: await texels.close(), root: await root.close() };
             await module.dispose();
@@ -301,11 +303,21 @@ test('a process in a worker of its own is served names of its own: its scratches
         worker.postMessage({ word });
         assert.notEqual(waitFor(word, 0, 0, 1, deadlineOf(10_000)), 'timed-out');
         assert.equal(word[0], 1, 'answered');
+        // A thread busy with turns of its own, neither waiting nor at its event loop,
+        // answers it between them: the worker waits a turn, not a yield.
+        const busy = new Int32Array(new SharedArrayBuffer(8));
+        worker.postMessage({ word: busy });
+        const until = Date.now() + 10_000;
+        while (Atomics.load(busy, 0) === 0 && Date.now() < until)
+        {
+            run.answerAsked();
+        }
+        assert.equal(busy[0], 1, 'answered between turns');
 
         worker.postMessage('go');
         const gone = await nextSaid();
         assert.deepEqual(gone.released, { texels: { bodies: 1, bytes: 8192, waiting: 0 },
-            root: { bodies: 2, bytes: 8192, waiting: 0 } }, 'b and c');
+            root: { bodies: 3, bytes: 12288, waiting: 0 } }, 'b, c and d');
         for (let turns = 0; turns < 100 && run.figures().served > 0; turns++)
         {
             await new Promise(resolve=>setTimeout(resolve, 0));

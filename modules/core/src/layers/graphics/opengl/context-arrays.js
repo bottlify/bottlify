@@ -1145,6 +1145,14 @@ export function installArrayCalls(context, kernel){
      * @param {string} call
      */
     const storeFor = (buffer, size, call)=>{
+        // A store made anew at about its size keeps its room: a graphics worker's hold
+        // waits for the engine's thread, and a program redefines its buffers every frame.
+        const again = buffer.held?.again?.(size);
+        if (again)
+        {
+            buffer.data = again;
+            return true;
+        }
         /** @type {import('../../cache/scratch.js').Held} */
         let held;
         try

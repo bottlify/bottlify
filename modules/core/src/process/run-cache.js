@@ -280,14 +280,16 @@ export async function openRunCache(opened = {}){
      * @type {Set<ReturnType<typeof serveChannel>>}
      */
     const served = new Set();
-    // A wait of this thread's on another, which its event loop cannot reach,
-    // answers them too: the thread waited for may be waiting on the keeper.
-    const stop = serveWhileWaiting(()=>{
+    /** Whatever the channels have asked, answered now, none waited for. */
+    const answerAsked = ()=>{
         for (const one of served)
         {
             one.now();
         }
-    });
+    };
+    // A wait of this thread's on another, which its event loop cannot reach,
+    // answers them too: the thread waited for may be waiting on the keeper.
+    const stop = serveWhileWaiting(answerAsked);
     /** Owners given names of their own, a number each, over every channel. */
     let owners = 0;
     /**
@@ -579,6 +581,12 @@ export async function openRunCache(opened = {}){
 
         /** Why the store refused a body for room, once it has: the store is full. */
         full: ()=>full,
+
+        /**
+         * What the channels asked the keeper, answered now: a run's turns call it, so a
+         * graphics worker that holds memory waits a turn of this thread, not its event loop.
+         */
+        answerAsked,
 
         /**
          * A scratch of the run's own (its presenter's), held under names of

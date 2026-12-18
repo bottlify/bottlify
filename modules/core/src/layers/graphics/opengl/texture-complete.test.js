@@ -178,3 +178,51 @@ test('completeness, asked of a bound texture on every draw, makes nothing for th
         // closure and extent arrays it made before came to 2 KB a check.
         assert.ok(bytes < 100000, `${bytes} bytes for 100000 checks`);
     });
+
+test('completeness kept between edits answers as specified after each: a level set, deleted or '
+    + 'cleared, a parameter set or deleted, on this texture or another', ()=>{
+    const pick = random(0xc0de);
+    const textures = Array.from({ length: 4 }, ()=>randomTexture(pick));
+    for (let n = 0; n < 20000; n++)
+    {
+        const texture = textures[pick(textures.length)];
+        const edit = pick(8);
+        const key = levelKey(pick(6), texture.target === GL.TEXTURE_CUBE_MAP ? pick(6) : 0);
+        if (edit === 0)
+        {
+            texture.levels.delete(key);
+        }
+        else if (edit === 1 && pick(10) === 0)
+        {
+            texture.levels.clear();
+        }
+        else if (edit === 2)
+        {
+            const base = texture.levels.get(levelKey(0)) ?? { width: 64, height: 64, depth: 1 };
+            const step = key % 16;
+            texture.levels.set(key, { ...base, width: Math.max(1, base.width >> step),
+                height: Math.max(1, base.height >> step), internalFormat: GL.RGBA, border: 0,
+                baseFormat: GL.RGBA, texels: null });
+        }
+        else if (edit === 3)
+        {
+            texture.parameters.set(GL.TEXTURE_MIN_FILTER, FILTERS[pick(FILTERS.length)]);
+        }
+        else if (edit === 4)
+        {
+            texture.parameters.set(GL.TEXTURE_BASE_LEVEL, pick(3));
+        }
+        else if (edit === 5)
+        {
+            texture.parameters.delete(GL.TEXTURE_MAX_LEVEL);
+        }
+        else if (edit === 6)
+        {
+            textures[pick(textures.length)] = randomTexture(pick);
+        }
+        for (const one of textures)
+        {
+            assert.equal(isTextureComplete(one), completeAsSpecified(one), `step ${n}`);
+        }
+    }
+});

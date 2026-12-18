@@ -354,9 +354,25 @@ function gpuReads(gpu){
                 textures, joins });
         };
         const calls = gpu.calls;
+        // The copies of a command buffer submitted ahead of the last (a frame's carries)
+        // land before its draws read, though they were recorded after them.
+        const ahead = new Set(buffers.slice(0, -1).map(buffer=>buffer.encoder));
         for (let i = from; i < calls.length; i++)
         {
             const call = calls[i];
+            if (call.op === 'copyBufferToBuffer' && ahead.has(call.encoder))
+            {
+                bytesOf(call.destination).set(bytesOf(call.source).subarray(call.sourceOffset,
+                    call.sourceOffset + call.size), call.destinationOffset);
+            }
+        }
+        for (let i = from; i < calls.length; i++)
+        {
+            const call = calls[i];
+            if (call.op === 'copyBufferToBuffer' && ahead.has(call.encoder))
+            {
+                continue;
+            }
             if (call.op === 'createRenderPipeline')
             {
                 pipelines.set(call.createRenderPipeline, call.descriptor);
@@ -1470,6 +1486,7 @@ async function play(steps, shared, mode){
         }
     }
     return { wrong, taken, trapped, stops: processor.stops, draws: ring.reads.length,
+        reads: ring.reads,
         named: /** @type {Record<string, number>} */ (ring.opengl.diagnostics().ringIndices),
         presented: ring.presented.length };
 }
@@ -1546,6 +1563,87 @@ for (const mode of /** @type {const} */ (['device', 'worker']))
         // indices written after the call went whole.
         assert.ok(named.kept > 0 && named.handed > 0 && named.written > 0,
             `ring draws by their indices' address: ${JSON.stringify(named)}`);
+    });
+}
+
+/**
+ * glBufferData orphans the store it replaces: a draw made before it reads the old
+ * contents, though the GPU has not read them yet and the new store may be the old one's
+ * room again (`Held.again`, a size within half of it). One frame and one ring run draw
+ * from a vertex and an index buffer, redefine each at the same size, at half of it (the
+ * edge the room is kept at) and just under (made anew), and rewrite part of it; every
+ * draw is given, at its submit, the bytes a program of that draw alone is given.
+ */
+for (const mode of /** @type {const} */ (['device', 'worker']))
+{
+    test(`a draw before glBufferData reads the store it replaced, the room kept or not, `
+        + `${mode === 'device' ? 'on a device' : 'through a graphics worker'}`, async()=>{
+        const SIZE = VERTICES * VERTEX_BYTES;
+        /** @param {number} size @param {number} fill @returns {Step} */
+        const vertices = (size, fill)=>({ on: 0, ring: 'glBufferDataARB',
+            args: [GL.ARRAY_BUFFER, size, DATA[0], GL.DYNAMIC_DRAW], budget: WHOLE,
+            data: vertexBytes(fill).subarray(0, size) });
+        /** @param {number} fill @returns {Step} */
+        const indices = fill=>({ on: 0, ring: 'glBufferDataARB',
+            args: [GL.ELEMENT_ARRAY_BUFFER, INDICES * 2, DATA[0], GL.STATIC_DRAW],
+            budget: WHOLE, data: indexBytes(fill, INDICES) });
+        /** @param {string} name @param {number[]} args @returns {Step} */
+        const ring = (name, args)=>({ on: 0, ring: name, args, budget: WHOLE });
+        const setup = [
+            ring('glBindBufferARB', [GL.ARRAY_BUFFER, 1]),
+            ring('glBindBufferARB', [GL.ELEMENT_ARRAY_BUFFER, 2]),
+            ring('glVertexPointer', [2, GL.FLOAT, VERTEX_BYTES, 0]),
+            ring('glColorPointer', [4, GL.UNSIGNED_BYTE, VERTEX_BYTES, 12]),
+            ring('glEnableClientState', [GL.VERTEX_ARRAY]),
+            ring('glEnableClientState', [GL.COLOR_ARRAY]),
+            indices(7),
+        ];
+        const drawArrays = ring('glDrawArrays', [GL.TRIANGLES, 0, 6]);
+        const drawElements = ring('glDrawElements', [GL.TRIANGLES, 6, GL.UNSIGNED_SHORT, 0]);
+        /** @type {Step} */
+        const rewrite = { on: 0, ring: 'glBufferSubDataARB',
+            args: [GL.ARRAY_BUFFER, 0, 3 * VERTEX_BYTES, DATA[0]], budget: WHOLE,
+            data: vertexBytes(40).subarray(0, 3 * VERTEX_BYTES) };
+        // Each draw after the state it is made under, in order: the program's sequence.
+        const draws = [
+            [vertices(SIZE, 1), drawArrays],
+            [vertices(SIZE, 2), drawElements, drawArrays],
+            [indices(9), drawElements],
+            [rewrite, drawArrays],
+            [vertices(SIZE / 2, 3), drawArrays],
+            [rewrite, drawArrays],
+            [vertices(SIZE, 4), drawArrays],
+            [vertices(SIZE / 2 - 32, 5), drawArrays],
+            [vertices(SIZE, 6), indices(11), drawElements],
+        ];
+        /** @type {Step[]} */
+        const whole = [...setup];
+        /** @type {Step[][]} */
+        const state = [];
+        for (const steps of draws)
+        {
+            whole.push(...steps);
+            state.push([...whole]);
+        }
+        // The program's draws, the quads each present draws left out.
+        const programDraws = (/** @type {string[]} */ reads)=>reads.filter(line=>
+            !/^draw +uniforms/.test(line));
+        const outcome = await play(whole, false, mode);
+        assert.deepEqual(outcome.wrong, []);
+        // What each draw is given alone: the program up to it, the draws before it left out.
+        /** @type {string[]} */
+        const alone = [];
+        for (const [k, upTo] of state.entries())
+        {
+            const last = draws[k];
+            const only = await play(upTo.filter((step, at)=>at >= upTo.length - last.length
+                || (step !== drawArrays && step !== drawElements)), false, mode);
+            alone.push(...programDraws(only.reads));
+        }
+        assert.equal(alone.length, 10, 'a draw a line, ten draws');
+        assert.deepEqual(programDraws(outcome.reads), alone);
+        // Not vacuous: the stores differ, so a draw that read a later one would show.
+        assert.equal(new Set(alone).size, alone.length, 'each draw read bytes of its own');
     });
 }
 

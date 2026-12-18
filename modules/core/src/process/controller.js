@@ -65,6 +65,8 @@ export function processController(deps){
     } = deps;
     // Asked for: set after this controller is made.
     const { blocks, fetched, fetching, mainModule, mountedBlocks, paused } = deps;
+    /** The run cache's channels answered between turns (`run-cache.js` answerAsked). */
+    const cacheAsked = options.cache?.answerAsked ?? null;
     /** The graphics layer's rings played between turns, where the build has the layer. */
     const drainRings = core.modules.some((/** @type {{ name: string }} */ module)=>
         module.name === 'graphics') ? core.api('graphics').drainRings ?? null : null;
@@ -292,6 +294,11 @@ export function processController(deps){
                     showVideoFrame(win32.videoTick?.(clockSource(), filmSoundOwedMs(),
                         filmAudio?.play));
                     journal.end('videoTick');
+
+                    // And what the run's cache was asked from another thread is answered:
+                    // a graphics worker's hold waits for it, and this thread reaches its
+                    // event loop only between turns that yield.
+                    cacheAsked?.();
 
                     // And a device's command ring holding much is played now, as
                     // a host call would play it, so a frame reaches the graphics
