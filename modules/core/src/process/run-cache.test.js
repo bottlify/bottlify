@@ -5,6 +5,7 @@
  */
 
 import { test } from 'node:test';
+import { Worker } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import {
     createLinkMemory, createReader, deadlineOf, grainsOf, linkCarrier, openAccount,
@@ -239,7 +240,6 @@ const PROCESS = `
 test('a process in a worker of its own is served names of its own: its scratches, holds and '
     + 'roots are the run\'s, counted under each owner, read in place, and gone with it, no tail',
 { timeout: 60_000 }, async()=>{
-    const { Worker } = await import('node:worker_threads');
     /** @type {import('../layers/cache/module.js').OwnerTail[]} */
     const tails = [];
     const run = await openRunCache({ onTail: tail=>tails.push(tail) });
@@ -388,66 +388,57 @@ test('a take of the run\'s account that does not fit lets the cache\'s bodies go
     }
 });
 
-test('a frame of a space short of pages the cache\'s blocks hold is given one while the keeper\'s '
-    + 'thread waits for it: the account has room, so only the pages\' demand can ask the cache',
-async()=>{
-    const { createMemory, framesBytes, mapFrame, openFrames, openQuiet, quietBytes } =
-        await import('@bottlify/cellar');
-    const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
-    const { createRunAccount } = await import('../layers/cache/account.js');
-    const run = await createMemory({ memory: { hot: 16 << 20 }, threads: 4 });
-    // The machine's account past the pages, as the run's is: its own words, a
-    // process's tables and the run's rings are pages it does not count.
-    const accounts = createRunAccount(run, { machineMemory: 64 << 20, cacheBytes: Infinity });
-    const home = await openRunCache({ memory: run.arena, pages: run.pages,
-        account: accounts.machine, store: fakeOpfs().root, sweepMs: 20 });
+/** @type {['frame' | 'range' | 'place', string][]} */
+const SHORT_TAKES = [['frame', 'a frame\'s page (a fault)'],
+    ['range', 'the frames of a heap\'s 4 MiB grow (a run, HeapAlloc\'s reach)'],
+    ['place', 'a range of the run\'s own']];
+for (const [what, taker] of SHORT_TAKES)
+{
+    for (const keepers of [true, false])
+    {
+        test(`${taker} asked where the pages are short and the account is not, on ${keepers
+            ? 'the keeper\'s thread, waiting' : 'another thread, the keeper\'s idle'}, is given`
+            + ' the cache\'s blocks at once, no sweep coming', async()=>{
+            const { shortOfPages, takeShort } = await import('./short-of-pages.fixture.js');
+            const short = await shortOfPages();
+            try
+            {
+                const ended = keepers
+                    ? await takeShort(short.run, what, short.frame, short.space)
+                    : await new Promise((resolve, reject)=>{
+                        const worker = new Worker(new URL('./short-of-pages.worker.fixture.js',
+                            import.meta.url), { workerData: { memory: short.run.memory, what,
+                            frame: short.frame } });
+                        worker.once('message', resolve);
+                        worker.once('error', reject);
+                    });
+                assert.equal(ended.refused, undefined, ended.refused);
+                assert.equal(ended.answer, 'ok');
+                // Well inside the taker's second: given as it asked, not at a bound.
+                assert.ok(ended.ms < 500, `${ended.ms} ms`);
+                assert.ok(short.home.figures().gaveForDemand > 0, 'the blocks left for it');
+            }
+            finally
+            {
+                short.close();
+            }
+        });
+    }
+}
+
+test('a scratch held where the pages are short and the account is not is given the room of the '
+    + 'cache\'s blocks: the keeper makes it of its own, no want waited for', async()=>{
+    const { shortOfPages } = await import('./short-of-pages.fixture.js');
+    const short = await shortOfPages();
     try
     {
-        const count = 256;
-        const nullFrame = run.place(65536);
-        const table = new Uint32Array(run.memory.buffer, run.place(count * 4), count);
-        for (let frame = 0; frame < count; frame++)
-        {
-            mapFrame(table, nullFrame, frame, -1);
-        }
-        const quiet = openQuiet({ memory: run.memory, at: run.place(quietBytes({ slots: 8 })),
-            slots: 8, identity: run.identity });
-        // No page file: its frames cannot go, as frames lent or pinned cannot.
-        const space = openFrames({ memory: run.memory, table, nullFrame, pages: run.pages, quiet,
-            at: run.place(framesBytes({ count, pageCount: run.pages.count })), pageFile: null });
-        let frame = 0;
-        for (; frame < 8; frame++)
-        {
-            assert.equal(space.map(frame * 65536, 65536), 'ok');
-        }
-        // The rest of the pages a bundle's blocks, which can leave to the disk.
-        for (let n = 0; n < 400 && run.pages.free() > 0; n++)
-        {
-            assert.ok(home.reader.put(`blocks/game/${n}`, new Uint8Array(256 << 10).fill(n), 0));
-        }
-        // A sweep says what the keeper may give; none runs from here on, the thread waiting.
-        await new Promise(resolve=>setTimeout(resolve, 100));
-        assert.ok(run.pages.spare() > 0, 'the keeper said it may give');
-        let answer = 'ok';
-        for (; frame < count && answer === 'ok'; frame++)
-        {
-            answer = space.map(frame * 65536, 65536);
-        }
-        assert.equal(answer, 'later', 'the pages are the blocks\'');
-        const asked = frame - 1;
-        // cork-host's `roomFor`: the frame asked again each time the room bell rings.
-        const given = run.pages.withRoom(1, (/** @type {number} */ at)=>{
-            space.settle();
-            const again = space.map(at * 65536, 65536);
-            return again === 'later' ? null : again;
-        }, ()=>'no page for the frame', asked);
-        assert.equal(given, 'ok', 'a block left for the frame');
-        assert.ok(home.figures().gaveForDemand > 0);
+        const room = short.home.reader.hold('scratch/1/frame', 4 << 20, { urgent: true });
+        assert.ok(room !== null && room.byteLength === 4 << 20, 'held');
+        assert.equal(short.run.pages.demand(), 0, 'nothing left wanted');
     }
     finally
     {
-        home.close();
-        run.close();
+        short.close();
     }
 });
 
