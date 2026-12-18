@@ -20,7 +20,7 @@ import { createMemory } from '@bottlify/cellar';
 import * as engine from '../../../cork/src/index.js';
 import { createCorkHost } from '../layers/cpu/internal/cork-host.js';
 import { createWriteClock } from '../layers/cpu/internal/write-clock.js';
-import { testAccount } from '../layers/cpu/testing.fixture.js';
+import { backDisjoint, testAccount } from '../layers/cpu/testing.fixture.js';
 import { createHandleTable } from '../layers/kernel/internal/handles.js';
 import { createAccessors } from '../layers/memory/internal/accessors.js';
 import { Access, RegionKind, createRegionMap } from '../layers/memory/internal/regions.js';
@@ -782,7 +782,7 @@ test('device ReadFile writes guest frames directly and falls back at protected p
         assert.equal(error, 998);
         assert.deepEqual(held, []);
 
-        assert.ok(cpu.back(end, end + 0x10000));
+        backDisjoint(cpu, end);
         assert.equal(guest.contiguous(end - 8, 16), null);
         assert.equal(read(end - 8, 16), 1);
         assert.deepEqual(held, [1]);

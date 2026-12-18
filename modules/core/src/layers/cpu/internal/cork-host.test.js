@@ -20,7 +20,7 @@ import { CORK_TSC_MHZ, cacheShare, createCorkHost, halveCounts } from './cork-ho
 import { freshThreadFpu } from './context.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testLog } from '../../log/testing.fixture.js';
-import { testAccount, testRun } from '../testing.fixture.js';
+import { backDisjoint, testAccount, testRun } from '../testing.fixture.js';
 import { staleMemory } from '../../../system/memory-reach.fixture.js';
 import { readPlaced, placeFrames, scrambleFrames }
     from '../../../../../cork/src/testing/frames.js';
@@ -314,8 +314,7 @@ for (const wasmInterpreter of [false, true])
 
 test('a fold borrows disjoint frames in order and leaves the section on failure', async()=>{
     const h = spaceHost({ run: await spaceRun() });
-    assert.equal(h.back(0x40010000, 0x40020000), true);
-    assert.equal(h.back(0x40000000, 0x40010000), true);
+    backDisjoint(h, 0x40010000);
     const at = 0x4000fffe;
     h.writePhysical(at, Uint8Array.of(1, 2, 3, 4));
     const first = h.readPhysical(at, 2);
@@ -342,8 +341,7 @@ test('a fold borrows disjoint frames in order and leaves the section on failure'
 test('bytes read into a buffer at an offset are the fold\'s, across disjoint frames, short'
     + ' pieces and long', async()=>{
     const h = spaceHost({ run: await spaceRun() });
-    assert.equal(h.back(0x40010000, 0x40020000), true);
-    assert.equal(h.back(0x40000000, 0x40010000), true);
+    backDisjoint(h, 0x40010000);
     const data = Uint8Array.from({ length: 0x900 }, (_, i)=>i * 7 + 3);
     for (const [at, length] of [[0x4000fffe, 4], [0x4000f800, 0x900], [0x40010010, 3]])
     {
@@ -407,8 +405,7 @@ test('a short read into overlapping RAM preserves the source bytes', ()=>{
 
 test('physical snapshots stay independent within and across frames', async()=>{
     const h = spaceHost({ run: await spaceRun() });
-    assert.equal(h.back(0x40010000, 0x40020000), true);
-    assert.equal(h.back(0x40000000, 0x40010000), true);
+    backDisjoint(h, 0x40010000);
     const at = 0x4000fffe;
     h.writePhysical(at, Uint8Array.of(1, 2, 3, 4));
     const first = h.readPhysical(at, 2, true);
@@ -431,13 +428,8 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
         // mov ebx, 0x40000000; mov ecx, 400000;
         // L: mov [ebx+0x100], ecx; mov eax, [ebx+0x100]; dec ecx; jnz L;
         // mov eax, 0x11223344; mov [ebx+0xfffe], eax; mov edx, [ebx+0xfffe];
-        // mov [ebx+0x20000], eax; hlt - a loop in one frame, a dword across the backed
-        // frames' line, then a store to a frame not backed. The second frame backed
-        // first, so the RAM's frames behind them do not follow one another: the dword
-        // crosses a seam.
-        assert.equal(h.back(0x40010000, 0x40020000), true);
-        assert.equal(h.back(0x40000000, 0x40010000), true);
-        assert.notEqual(h.placed(0x40010000), h.placed(0x40000000) + 0x10000, 'apart');
+        // mov [ebx+0x20000], eax; hlt - the store in the third frame must fault.
+        backDisjoint(h, 0x40010000);
         // The code's frame and the entry vector's declared before the host writes
         // them, as every region is.
         assert.equal(h.back(0x20000, 0x30000), true);
@@ -2410,8 +2402,7 @@ test('flat and single-frame stores consume the original view, preserving its bou
 
 test('split scalar reads need no host snapshot for any word alignment', async()=>{
     const h = spaceHost({ run: await spaceRun() });
-    assert.equal(h.back(0x40010000, 0x40020000), true);
-    assert.equal(h.back(0x40000000, 0x40010000), true);
+    backDisjoint(h, 0x40010000);
     h.readPhysical = ()=>assert.fail('unexpected physical snapshot');
     const data = new Uint8Array(4);
     const view = new DataView(data.buffer);
@@ -2746,8 +2737,7 @@ test('a refused guest charge aborts startup and only refuses the allocation afte
 
 test('a range producer writes into disjoint guest frames and releases them on failure', async()=>{
     const h = spaceHost({ run: await spaceRun() });
-    assert.equal(h.back(0x40010000, 0x40020000), true);
-    assert.equal(h.back(0x40000000, 0x40010000), true);
+    backDisjoint(h, 0x40010000);
     const at = 0x4000fffe;
     const first = h.readPhysical(at, 2);
     const second = h.readPhysical(at + 2, 2);
