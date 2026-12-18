@@ -444,28 +444,35 @@ export function createSceneBuilder(kernel){
 
     /** The scene's scissor box, filled again by every draw. */
     const sceneBox = { x0: 0, y0: 0, x1: 0, y1: 0 };
+    /** The scene's lighting, fog and clip planes while on, filled again by every draw. */
+    const lightingBox = /** @type {import('./pipeline.js').SceneLighting} */ (/** @type {any} */ ({
+        material: null, model: { ambient: null, localViewer: false, separateSpecular: false },
+        lights: null, normalMatrix: null, normalise: false, colourMaterial: null }));
+    const fogBox = { mode: 0, density: 0, start: 0, end: 0,
+        colour: /** @type {readonly number[]} */ (NO_PLANES), fromCoordinate: false };
+    /** @type {(readonly number[])[]} */
+    const planesBox = [];
 
     /** @returns {typeof built} */
     function scene(){
         const matrices = kernel.matrices;
         const modelview = matrices.modelview.current;
-        const lighting = on(GL.LIGHTING)
-            ? {
-                material: side.materials.front,
-                model: {
-                    ambient: record(GL.LIGHT_MODEL_AMBIENT).values,
-                    localViewer: on(GL.LIGHT_MODEL_LOCAL_VIEWER),
-                    separateSpecular: record(GL.LIGHT_MODEL_COLOR_CONTROL).values[0]
-                        === GL.SEPARATE_SPECULAR_COLOR,
-                },
-                lights: side.enabledLights(),
-                normalMatrix: normalMatrix(modelview),
-                normalise: on(GL.NORMALIZE) || on(GL.RESCALE_NORMAL),
-                colourMaterial: on(GL.COLOR_MATERIAL)
-                    ? colourMaterialTargets(record(GL.COLOR_MATERIAL_PARAMETER).values[0])
-                    : null,
-            }
-            : null;
+        const lighting = on(GL.LIGHTING) ? lightingBox : null;
+        if (lighting)
+        {
+            lighting.material = side.materials.front;
+            const model = /** @type {any} */ (lighting.model);
+            model.ambient = record(GL.LIGHT_MODEL_AMBIENT).values;
+            model.localViewer = on(GL.LIGHT_MODEL_LOCAL_VIEWER);
+            model.separateSpecular = record(GL.LIGHT_MODEL_COLOR_CONTROL).values[0]
+                === GL.SEPARATE_SPECULAR_COLOR;
+            lighting.lights = side.enabledLights();
+            lighting.normalMatrix = normalMatrix(modelview);
+            lighting.normalise = on(GL.NORMALIZE) || on(GL.RESCALE_NORMAL);
+            lighting.colourMaterial = on(GL.COLOR_MATERIAL)
+                ? colourMaterialTargets(record(GL.COLOR_MATERIAL_PARAMETER).values[0])
+                : null;
+        }
         if (lighting && on(GL.LIGHT_MODEL_TWO_SIDE))
         {
             kernel.diverge('two-sided lighting was enabled and back faces are lit as front'
@@ -473,16 +480,16 @@ export function createSceneBuilder(kernel){
                 + ' front colour on both');
         }
 
-        const fog = on(GL.FOG)
-            ? {
-                mode: record(GL.FOG_MODE).values[0],
-                density: record(GL.FOG_DENSITY).values[0],
-                start: record(GL.FOG_START).values[0],
-                end: record(GL.FOG_END).values[0],
-                colour: record(GL.FOG_COLOR).values,
-                fromCoordinate: record(GL.FOG_COORDINATE_SOURCE).values[0] === GL.FOG_COORDINATE,
-            }
-            : null;
+        const fog = on(GL.FOG) ? fogBox : null;
+        if (fog)
+        {
+            fog.mode = record(GL.FOG_MODE).values[0];
+            fog.density = record(GL.FOG_DENSITY).values[0];
+            fog.start = record(GL.FOG_START).values[0];
+            fog.end = record(GL.FOG_END).values[0];
+            fog.colour = record(GL.FOG_COLOR).values;
+            fog.fromCoordinate = record(GL.FOG_COORDINATE_SOURCE).values[0] === GL.FOG_COORDINATE;
+        }
 
         const active = side.activeTextures();
         for (let k = 0; k < active.length; k++)
@@ -499,9 +506,10 @@ export function createSceneBuilder(kernel){
             {
                 if (clipPlanes === NO_PLANES)
                 {
-                    clipPlanes = [];
+                    planesBox.length = 0;
+                    clipPlanes = planesBox;
                 }
-                /** @type {(readonly number[])[]} */ (clipPlanes).push(side.clipPlanes[i]);
+                planesBox.push(side.clipPlanes[i]);
             }
         }
 

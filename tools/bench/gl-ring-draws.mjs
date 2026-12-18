@@ -72,6 +72,9 @@ const { testCache } = await import(inGraphics('../cache/testing.fixture.js'));
 const { glRun } = await import(inGraphics('opengl/run.fixture.js'));
 const { GuestSpan } = await import(inGraphics('internal/guest-span.js'));
 const { createWriteClock } = await import(inGraphics('../cpu/internal/write-clock.js'));
+/** `putBytes`' copies each way, where the tree counts them. */
+const copyFigures = (await import(inGraphics('../../system/byte-source.js'))).copyFigures
+    ?? (()=>null);
 
 const args = process.argv.slice(2);
 /** @param {string} name @param {string} fallback */
@@ -91,6 +94,8 @@ const models = Math.max(1, Number(flag('--models', '1')));
 const fresh = Math.max(0, Number(flag('--fresh', '0')));
 /** The run's cache: the textures, the buffer stores and the backend's scratch rings. */
 const CACHE_BYTES = 192 << 20;
+/** What the bench places in the run's memory halfway, to grow it under the views made before. */
+const GROW_BYTES = 64 << 20;
 
 /**
  * A frame's draws in order, by pass (`KINDS` in `run`): the depth fill, each light's shadow
@@ -172,6 +177,7 @@ function engineSide(work, value = undefined){
  */
 async function run(profiler = null){
     const shared = await sharedGuest({ ramBytes: 64 << 20, cacheBytes: CACHE_BYTES,
+        reserve: GROW_BYTES,
         lost: detail=>{
             throw new Error(detail);
         } });
@@ -732,8 +738,18 @@ async function run(profiler = null){
         play(d, Math.min(batch, ranges - d));
     }
     const flush = ()=>sender?.flush();
+    const copiesBefore = copyFigures();
+    let grown = { from: 0, to: 0 };
     for (let f = 0; f < frames; f++)
     {
+        if (f === frames >> 1)
+        {
+            // The memory grown mid-run, as a level's load grows it, under the views made
+            // before: the copies line says which way `putBytes` went across it.
+            const from = shared.run.memory.buffer.byteLength;
+            shared.run.place(GROW_BYTES, { reaching: true });
+            grown = { from, to: shared.run.memory.buffer.byteLength };
+        }
         if (f === 3 && profiler)
         {
             await profiler.post('HeapProfiler.startSampling', { samplingInterval: 256,
@@ -779,8 +795,12 @@ async function run(profiler = null){
     {
         end();
     }
+    const copiesNow = copyFigures();
+    const copies = copiesNow && copiesBefore ? { within: copiesNow.within - copiesBefore.within,
+        viewed: copiesNow.viewed - copiesBefore.viewed } : null;
     return { perDraw, workerPerDraw, wireBytes: wire / (frames - 3) / draws,
-        holds: holds / (frames - 3), profile, groups: backend.bindGroups?.() ?? null };
+        holds: holds / (frames - 3), profile, groups: backend.bindGroups?.() ?? null, grown,
+        copies };
 }
 
 /**
@@ -855,7 +875,7 @@ console.log(`${remote ? 'remote' : 'direct'}, state ${doom ? 'doom' : 'none'}, `
     + `node ${process.versions.node}`);
 for (let r = 0; r < runs; r++)
 {
-    const { perDraw, workerPerDraw, wireBytes, holds, groups } = await run();
+    const { perDraw, workerPerDraw, wireBytes, holds, groups, grown, copies } = await run();
     const sorted = [...perDraw].sort((a, b)=>a - b);
     const worker = [...workerPerDraw].sort((a, b)=>a - b);
     console.log(`run ${r + 1}: ${median(perDraw).toFixed(2)} µs a draw `
@@ -868,6 +888,9 @@ for (let r = 0; r < runs; r++)
         + ` misses by what they met first: ${Object.entries(groups.missedFor)
             .map(([kind, count])=>`${kind} ${count}`).join(', ') || 'none'}`
         : '  bind groups: not measured');
+    console.log(`  memory grown mid-run from ${grown.from >> 20} to ${grown.to >> 20} MiB;`
+        + (copies ? ` copies past 64 bytes: ${copies.within} within one buffer,`
+            + ` ${copies.viewed} through a view` : ' copies: not measured'));
 }
 const profiler = new Session();
 profiler.connect();

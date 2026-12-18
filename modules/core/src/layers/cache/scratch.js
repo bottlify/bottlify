@@ -65,6 +65,7 @@ const URGENT = Object.freeze({ urgent: true });
  * `again` (a cache room only, still held) is the same room zeroed for a new
  * length it holds at most twice over, else null: memory remade at about its size
  * (a GL buffer's store, every frame) skips the cache, whose keeper may be busy.
+ * `release` may be handed on alone; `until` and `again` are called on the hold.
  * @typedef {{ bytes: Uint8Array, release: () => void, until: (owner: object) => void,
  *     again?: (length: number) => Uint8Array | null }} Held
  */
@@ -78,6 +79,47 @@ const URGENT = Object.freeze({ urgent: true });
  * @property {number} grows  rooms made larger
  * @property {number} refused  rooms the cache had no room for (`NoRoom`)
  * @property {Record<string, { held: number, bytes: number }>} byName  held now, by name
+ */
+
+/**
+ * A hold's room: one record with `until` and `again` on the class, where a hold made a
+ * closure for each. `rooms` is its holder's (`createScratches`).
+ */
+class HeldRoom {
+    /**
+     * @param {HeldRooms} rooms @param {string} name @param {number} size
+     * @param {{ bytes: Uint8Array, release: () => void }} got @param {number} length
+     */
+    constructor(rooms, name, size, got, length){
+        this.rooms = rooms;
+        this.name = name;
+        this.size = size;
+        this.got = got;
+        // A block of the cache holds what its last holder left in it.
+        this.bytes = got.bytes.subarray(0, length).fill(0);
+        // Its own: holders hand it on alone, as a brush's or a frame's `free`.
+        this.release = ()=>rooms.letGo(this);
+    }
+
+    /** @param {object} owner */
+    until(owner){
+        this.rooms.owned.register(owner, this, this);
+    }
+
+    /** @param {number} next */
+    again(next){
+        return next <= this.size && next * 2 >= this.size && this.rooms.holding.has(this)
+            ? this.got.bytes.subarray(0, next).fill(0) : null;
+    }
+}
+
+/**
+ * What a holder's rooms answer to: the rooms held now, the holds let go of as their owners
+ * are collected, and a hold's letting go.
+ *
+ * @typedef {{ holding: Set<{ release: () => void }>,
+ *     owned: FinalizationRegistry<{ release: () => void }>,
+ *     letGo: (held: HeldRoom) => void }} HeldRooms
  */
 
 /**
@@ -122,13 +164,30 @@ export function createScratches(hold){
         one.held += sign;
         one.bytes += sign * size;
     };
-    /** The scratches and holds holding a room now, for `releaseAll`. @type {Set<() => void>} */
+    /**
+     * The scratches and holds holding a room now, for `releaseAll`.
+     * @type {Set<{ release: () => void }>}
+     */
     const holding = new Set();
     /**
      * Holds let go of as their owners are collected (`Held.until`). This holder's own,
      * so it goes with the run: one a module kept would hold every run's cache.
      */
-    const owned = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
+    const owned = new FinalizationRegistry((/** @type {{ release: () => void }} */ held)=>
+        held.release());
+    /** @type {HeldRooms} */
+    const rooms = {
+        holding,
+        owned,
+        letGo(held){
+            if (holding.delete(held))
+            {
+                owned.unregister(held);
+                counted(held.name, held.size, -1);
+                held.got.release();
+            }
+        },
+    };
     /** @param {string} name @param {string} key @param {number} size */
     const take = (name, key, size)=>{
         /** @type {ReturnType<Hold>} */
@@ -179,9 +238,10 @@ export function createScratches(hold){
                 letGo = null;
                 room = new Uint8Array(0);
                 view = room;
-                holding.delete(release);
+                holding.delete(scratch);
             };
-            return {
+            /** @type {Scratch} */
+            const scratch = {
                 bytes(length){
                     if (length > room.length)
                     {
@@ -194,7 +254,7 @@ export function createScratches(hold){
                         room = got.bytes;
                         view = room;
                         letGo = got.release;
-                        holding.add(release);
+                        holding.add(scratch);
                     }
                     if (view.length !== length)
                     {
@@ -204,6 +264,7 @@ export function createScratches(hold){
                 },
                 release,
             };
+            return scratch;
         },
         /**
          * Memory of `length` bytes, zero, kept until `release`: held in the
@@ -216,34 +277,19 @@ export function createScratches(hold){
         hold(name, length){
             const number = ++counts.holds;
             const size = roomFor(length);
-            const got = take(name, `${name}/${number}`, size);
-            // A block of the cache holds what its last holder left in it.
-            const bytes = got.bytes.subarray(0, length).fill(0);
-            const release = ()=>{
-                if (holding.delete(release))
-                {
-                    owned.unregister(release);
-                    counted(name, size, -1);
-                    got.release();
-                }
-            };
-            holding.add(release);
-            return {
-                bytes,
-                release,
-                until: owner=>owned.register(owner, release, release),
-                again: next=>(next <= size && next * 2 >= size && holding.has(release)
-                    ? got.bytes.subarray(0, next).fill(0) : null),
-            };
+            const held = new HeldRoom(rooms, name, size, take(name, `${name}/${number}`, size),
+                length);
+            holding.add(held);
+            return held;
         },
         /** @returns {ScratchFigures} */
         figures: ()=>({ ...counts, byName: Object.fromEntries([...byName]
             .filter(([, one])=>one.held > 0).map(([name, one])=>[name, { ...one }])) }),
         /** Every room still held let go: the holder goes. */
         releaseAll(){
-            for (const release of [...holding])
+            for (const one of [...holding])
             {
-                release();
+                one.release();
             }
         },
     };

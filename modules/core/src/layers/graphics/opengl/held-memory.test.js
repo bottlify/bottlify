@@ -62,7 +62,8 @@ function fixture(guest = portOver(new Uint8Array(0x10000))){
             return { bytes: held.bytes, release: ()=>{
                 assert.ok(live.delete(number), 'let go of once');
                 held.release();
-            }, until: held.until, again: held.again };
+            }, until: (/** @type {object} */ owner)=>held.until(owner),
+            again: (/** @type {number} */ size)=>held.again?.(size) ?? null };
         },
     });
     gl.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });

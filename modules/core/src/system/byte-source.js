@@ -128,16 +128,29 @@ export function putBytes(into, at, source, from = 0, length = source.length - fr
             }
             const start = source.byteOffset + from;
             whole.copyWithin(into.byteOffset + at, start, start + size);
+            copies.within++;
         }
         else
         {
             writeRange(into, at, source.subarray(from, from + size));
+            copies.viewed++;
         }
     }
 }
 
 /** The most bytes `putBytes` copies one at a time rather than through a view. */
 const SHORT_COPY = 64;
+
+/**
+ * The parts `putBytes` copied past `SHORT_COPY`: within the one buffer both lie in, or
+ * through a view of the part made for the copy. Views of the run's memory made before and
+ * after it grew lie in two buffers; one buffer that grows in place (Cellar's `bytes`) would
+ * join them, but a WebGPU queue refuses its views and every upload would be staged (A299).
+ */
+const copies = { within: 0, viewed: 0 };
+
+/** What `putBytes` copied each way on this thread, so far. */
+export const copyFigures = ()=>({ ...copies });
 
 /** The whole of the buffer `putBytes` last copied within, made again for another. */
 let whole = /** @type {Uint8Array<ArrayBufferLike>} */ (new Uint8Array(0));

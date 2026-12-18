@@ -36,10 +36,13 @@ const atOnceRing = run=>placeRings(run, { calls: AT_ONCE_BYTES, replies: 64 }).c
  * @param {number} [tableAt]  where in the RAM a frame table lies, -1 for none
  * @param {number} [more]  the lendings it has room for beside its own
  * @param {number} [cacheBytes]  room beside them for a cache opened in the run, as a run's is
+ * @param {number} [reserve]  address room past the RAM, which a place reaching grows into
  */
-export async function lendingOver(ramBytes = 1 << 16, tableAt = -1, more = 1, cacheBytes = 0){
+export async function lendingOver(ramBytes = 1 << 16, tableAt = -1, more = 1, cacheBytes = 0,
+    reserve = 0)
+{
     const run = await createMemory({ memory: { hot: ramBytes + (1 + more) * STASH_BYTES
-        + (1 + more) * (AT_ONCE_BYTES + 4096) + (8 << 20) + cacheBytes } });
+        + (1 + more) * (AT_ONCE_BYTES + 4096) + (8 << 20) + cacheBytes, reserve } });
     const at = run.place(ramBytes);
     const lending = placeLending(run);
     const ram = new Uint8Array(run.memory.buffer, at, ramBytes);
@@ -68,15 +71,16 @@ export async function lendingOver(ramBytes = 1 << 16, tableAt = -1, more = 1, ca
  * @param {4 | 8} [options.pointerSize]
  * @param {number} [options.more]  lendings it has room for beside its own
  * @param {number} [options.cacheBytes]  room for a cache in the run (`lendingOver`)
+ * @param {number} [options.reserve]  address room past the RAM (`lendingOver`)
  * @param {(detail: string) => void} [options.lost]  a store that waited for a read that
  *     did not end in time; absent, the test fails
  */
 export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize = 4, more = 1,
-    cacheBytes = 0, lost = detail=>{
+    cacheBytes = 0, reserve = 0, lost = detail=>{
         throw new Error(detail);
     } } = {})
 {
-    const over = await lendingOver(ramBytes, -1, more, cacheBytes);
+    const over = await lendingOver(ramBytes, -1, more, cacheBytes, reserve);
     const { ram, run, lending } = over;
     const holds = createPageHolds({ close: ()=>true, open: ()=>{}, lost });
     const raw = portOver(ram, {}, pointerSize, base);

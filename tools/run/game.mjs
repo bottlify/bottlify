@@ -1675,6 +1675,10 @@ function describe(result, context, calls, symbols){
                 + ` generations; misses by what they met first: ${Object.entries(
                     groups.missedFor).map(([kind, count])=>`${kind} ${count}`).join(', ')
                     || 'none'}` : '      bind groups: not measured');
+            // Copies through a view mean the run's memory was not opted into one buffer.
+            const copies = gpuHeld.copies;
+            say(copies ? `      copies past 64 bytes: ${copies.within} within one buffer,`
+                + ` ${copies.viewed} through a view` : '      copies: not measured');
         }
         // How often a present waited for the device, and how far behind the
         // device ever was: a run on a slow adapter goes at the device's pace.

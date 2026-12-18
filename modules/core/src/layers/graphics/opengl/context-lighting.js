@@ -516,9 +516,24 @@ export function installLightingCalls(context, kernel){
         },
     });
 
+    /** The one list of the enabled lights, filled again by each `enabledLights`. @type {any[]} */
+    const enabled = [];
     /** Whether lighting is on, and with which material. */
     Object.assign(kernel.side, {
-        /** @returns {readonly import('./lighting.js').Light[]} */
-        enabledLights: ()=>lights.filter((light, i)=>record(GL.LIGHT0 + i).values[0] !== 0),
+        /**
+         * The lights enabled now, in a list the next call fills again: a draw reads it.
+         * @returns {readonly import('./lighting.js').Light[]}
+         */
+        enabledLights: ()=>{
+            enabled.length = 0;
+            for (let i = 0; i < lights.length; i++)
+            {
+                if (record(GL.LIGHT0 + i).values[0] !== 0)
+                {
+                    enabled.push(lights[i]);
+                }
+            }
+            return enabled;
+        },
     });
 }

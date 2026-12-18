@@ -33,6 +33,9 @@ import { wholeAddress } from '../../../system/address.js';
 
 const PAGE = 4096;
 
+/** The snapshots of the executors' counts kept, a ring: a page keeps its snapshot's number. */
+const SNAPSHOTS = 64;
+
 /**
  * A watch over a range: the pages of it that may differ from what the caller
  * last looked at.
@@ -59,50 +62,66 @@ export function createWriteClock({ take, epochs }){
     /** The tick each page was last found written at. @type {Map<number, number>} */
     const writtenAt = new Map();
     /**
-     * The pages armed while another executor ran guest code, with the counts
-     * then: found written at every look until each odd one has moved on.
+     * The pages armed while another executor ran guest code, with the number of the
+     * counts' snapshot then: found written at every look until each odd one has moved on.
      *
-     * @type {Map<number, number[]>}
+     * @type {Map<number, number>}
      */
     const unsettled = new Map();
+    /**
+     * The counts' snapshots, snapshot `n` in `snapshots[n % SNAPSHOTS]`, each list filled
+     * again when the ring comes round to it; `newest` is the last one's number.
+     */
+    const snapshots = Array.from({ length: SNAPSHOTS }, ()=>/** @type {number[]} */ ([]));
+    let newest = -1;
 
     /**
-     * The counts now, as the pages armed while an executor runs keep them, if any executor
-     * runs guest code; null if none does. @param {ArrayLike<number | undefined>} now
+     * The number of the counts' snapshot now, as the pages armed while an executor runs
+     * keep it, if any executor runs guest code; -1 if none does.
+     * @param {ArrayLike<number | undefined>} now
      */
     const running = now=>{
         for (let index = 0; index < now.length; index++)
         {
             if (((now[index] ?? 0) & 1) !== 0)
             {
-                return countsOf(now);
+                return snapshotOf(now);
             }
         }
-        return null;
+        return -1;
     };
     /**
-     * The counts as a list the pages keep, never written once made: the last one again
-     * while they are the same, as they are at every look within one run of guest code.
+     * The newest snapshot again while the counts are the same, as they are at every look
+     * within one run of guest code; else a new one. @param {ArrayLike<number | undefined>} now
      */
-    let lastCounts = /** @type {number[]} */ ([]);
-    /** @param {ArrayLike<number | undefined>} now */
-    const countsOf = now=>{
-        let same = lastCounts.length === now.length;
+    const snapshotOf = now=>{
+        const last = newest < 0 ? null : snapshots[newest % SNAPSHOTS];
+        let same = last !== null && last.length === now.length;
         for (let index = 0; same && index < now.length; index++)
         {
-            same = lastCounts[index] === (now[index] ?? 0);
+            same = /** @type {number[]} */ (last)[index] === (now[index] ?? 0);
         }
         if (!same)
         {
-            lastCounts = Array.from(now, count=>count ?? 0);
+            newest++;
+            const into = snapshots[newest % SNAPSHOTS];
+            into.length = now.length;
+            for (let index = 0; index < now.length; index++)
+            {
+                into[index] = now[index] ?? 0;
+            }
         }
-        return lastCounts;
+        return newest;
     };
     /**
-     * Whether every executor that ran guest code at `then` has ended that run.
-     * @param {number[]} then @param {ArrayLike<number | undefined>} now
+     * Whether every executor that ran guest code at snapshot `number` has ended that run.
+     * A snapshot the ring came round to reads as the later one in its place, which waits
+     * for every run that one saw: never settled sooner, at most a look or two later.
+     *
+     * @param {number} number @param {ArrayLike<number | undefined>} now
      */
-    const settled = (then, now)=>{
+    const settled = (number, now)=>{
+        const then = snapshots[number % SNAPSHOTS];
         for (let index = 0; index < then.length; index++)
         {
             if ((then[index] & 1) !== 0 && now[index] === then[index])
@@ -127,11 +146,11 @@ export function createWriteClock({ take, epochs }){
         // before it.
         // The counts read once a look: a page's are read at once, and running keeps a copy.
         const now = written.length > 0 || unsettled.size > 0 ? epochs() : null;
-        const during = written.length > 0 ? running(/** @type {any} */ (now)) : null;
+        const during = written.length > 0 ? running(/** @type {any} */ (now)) : -1;
         for (const page of written)
         {
             writtenAt.set(page, tick);
-            if (during !== null)
+            if (during >= 0)
             {
                 unsettled.set(page, during);
             }

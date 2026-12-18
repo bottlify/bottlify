@@ -3361,11 +3361,12 @@ export function createGpuRenderer(services){
      *           unitIndices: number[], unitColours: any[], unitsGenerate: boolean,
      *           current: import('./pipeline.js').Scene['current'],
      *           fog: import('./pipeline.js').Scene['fog'],
+     *           fogValues: NonNullable<import('./pipeline.js').Scene['fog']>,
      *           alphaTest: import('./pipeline.js').Scene['alphaTest'],
      *           depthDirection: number, ySign: number, height: number,
      *           upperLeft: boolean, zeroToOne: boolean,
      *           block: UniformSlot, lit: boolean,
-     *           clipPlanes: readonly (readonly number[])[] }>}
+     *           clipPlanes: (readonly number[])[] }>}
      */
     const fixedUniformsCache = new WeakMap();
 
@@ -3383,9 +3384,7 @@ export function createGpuRenderer(services){
     const uniformsOf = (arena, context, scene, mvp, target)=>{
         const ySign = target.flipped ? -1 : 1;
         const cached = fixedUniformsCache.get(context);
-        // ponytail: a lit draw's block is built anew -- the scene's lighting is
-        // a fresh record each draw; compare its values if lit draws ever
-        // need to join one another.
+        // A lit draw's block is built anew: the lighting's values are not compared.
         if (cached && !scene.lighting && !cached.lit
             && sameClipPlanes(cached.clipPlanes, scene.clipPlanes)
             && cached.matrices === scene.matrices
@@ -3478,21 +3477,27 @@ export function createGpuRenderer(services){
         {
             block.set(scene.clipPlanes[plane], o + UNIFORM.clipPlanes + plane * 4);
         }
-        // The context's entry, written over: it holds what the scene named, never the scene.
+        // The context's entry, written over: it holds what the scene named, never the scene
+        // nor its records, which the next draw fills again.
         const kept = cached ?? { matrices: scene.matrices, matrixVersion: 0,
             unitIndices: [], unitColours: [], unitsGenerate: false, current: scene.current,
-            fog: null, alphaTest: null, depthDirection, block: slot,
-            lit: false, clipPlanes: scene.clipPlanes, ySign, height: 0, upperLeft, zeroToOne };
+            fog: null, fogValues: { mode: 0, density: 0, start: 0, end: 0, colour: [],
+                fromCoordinate: false }, alphaTest: null, depthDirection, block: slot,
+            lit: false, clipPlanes: [], ySign, height: 0, upperLeft, zeroToOne };
         kept.matrices = scene.matrices;
         kept.matrixVersion = scene.matrices.version;
         keepUnits(kept, scene.units);
         kept.current = scene.current;
-        kept.fog = scene.fog;
+        kept.fog = scene.fog === null ? null : Object.assign(kept.fogValues, scene.fog);
         kept.alphaTest = scene.alphaTest;
         kept.depthDirection = depthDirection;
         kept.block = slot;
         kept.lit = scene.lighting !== null;
-        kept.clipPlanes = scene.clipPlanes;
+        kept.clipPlanes.length = 0;
+        for (const plane of scene.clipPlanes)
+        {
+            kept.clipPlanes.push(plane);
+        }
         kept.ySign = ySign;
         kept.height = target.height;
         kept.upperLeft = upperLeft;

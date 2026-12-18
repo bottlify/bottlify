@@ -195,7 +195,7 @@ test('a hold made anew at about its length is its own room again, zero, asking t
         });
         const held = scratches.hold('gl/buffer', 65_640);
         held.bytes.fill(7);
-        const again = /** @type {NonNullable<typeof held.again>} */ (held.again);
+        const again = (/** @type {number} */ length)=>held.again?.(length) ?? null;
         const smaller = again(35_008);
         assert.ok(smaller);
         assert.equal(smaller.length, 35_008);

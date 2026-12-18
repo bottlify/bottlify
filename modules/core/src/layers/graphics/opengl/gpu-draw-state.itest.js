@@ -147,7 +147,8 @@ function program(random, length){
     const caps = [GL.BLEND, GL.DEPTH_TEST, GL.STENCIL_TEST, GL.CULL_FACE, GL.ALPHA_TEST,
         GL.POLYGON_OFFSET_FILL, GL.SCISSOR_TEST, GL.FOG, GL.CLIP_PLANE0, GL.TEXTURE_2D,
         GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB, GL.STENCIL_TEST_TWO_SIDE_EXT,
-        GL.TEXTURE_CUBE_MAP, GL.TEXTURE_GEN_S, GL.TEXTURE_GEN_T];
+        GL.TEXTURE_CUBE_MAP, GL.TEXTURE_GEN_S, GL.TEXTURE_GEN_T, GL.LIGHTING, GL.LIGHT0,
+        GL.LIGHT1, GL.COLOR_MATERIAL, GL.CLIP_PLANE1];
     const factors = [GL.ONE, GL.ZERO, GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA, GL.DST_COLOR,
         GL.CONSTANT_COLOR];
     const funcs = [GL.LESS, GL.LEQUAL, GL.EQUAL, GL.ALWAYS, GL.GREATER, GL.NOTEQUAL];
@@ -180,7 +181,12 @@ function program(random, length){
         viewport: ()=>['glViewport', pick([0, 8]), 0, pick([48, 64]), 32],
         fog: ()=>['glFogf', GL.FOG_MODE, pick([GL.LINEAR, GL.EXP])],
         fogColour: ()=>['glFogfv', GL.FOG_COLOR, [small(), small(), small(), 1]],
-        clip: ()=>['glClipPlane', GL.CLIP_PLANE0, [small(), 1, 0, small()]],
+        clip: ()=>['glClipPlane', pick([GL.CLIP_PLANE0, GL.CLIP_PLANE1]),
+            [small(), 1, 0, small()]],
+        light: ()=>['glLightfv', pick([GL.LIGHT0, GL.LIGHT1]), pick([GL.DIFFUSE, GL.AMBIENT]),
+            [small(), small(), small(), 1]],
+        colourMaterial: ()=>['glColorMaterial', GL.FRONT_AND_BACK,
+            pick([GL.AMBIENT, GL.DIFFUSE, GL.AMBIENT_AND_DIFFUSE])],
         colour: ()=>['glColor4f', small(), small(), small(), small()],
         coords: ()=>['glTexCoord4f', small(), small(), 0, 1],
         unit: ()=>['glActiveTextureARB', GL.TEXTURE0 + pick([0, 1, 2, 3])],
@@ -492,6 +498,14 @@ const DIRECTED = {
         ['glTexEnvi', GL.TEXTURE_ENV, GL.COMBINE_RGB, GL.MODULATE], DRAW,
         ['glTexEnvi', GL.TEXTURE_ENV, GL.SOURCE1_RGB, GL.PRIMARY_COLOR], DRAW,
         ['glTexEnvi', GL.TEXTURE_ENV, GL.COMBINE_RGB, GL.REPLACE], DRAW],
+    // The planes and the fog, lists and records the scene fills again, under a uniform
+    // block a draw before kept.
+    'a clip plane moved': [['glEnable', GL.CLIP_PLANE0],
+        ['glClipPlane', GL.CLIP_PLANE0, [1, 0, 0, 0.25]], DRAW,
+        ['glClipPlane', GL.CLIP_PLANE0, [0, 1, 0, 0.5]], DRAW],
+    'a fog coloured otherwise': [['glEnable', GL.FOG],
+        ['glFogfv', GL.FOG_COLOR, [1, 0, 0, 1]], DRAW, ['glFogfv', GL.FOG_COLOR, [0, 0, 1, 1]],
+        DRAW],
 };
 
 for (const [name, steps] of Object.entries(DIRECTED))

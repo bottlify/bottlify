@@ -145,6 +145,29 @@ test('a page armed in another run is kept by that run\'s counts, not the last ar
     assert.deepEqual(watch.take(0x51000, 4096), []);
 });
 
+test('a page whose counts the ring of snapshots came round to is not settled sooner', ()=>{
+    const engine = marks();
+    const clock = clockOver(engine);
+    const watch = clock.watch(0x60000, 2 * 4096);
+    engine.epochs[2] = 7;
+    engine.tested(0x60);
+    assert.deepEqual(watch.take(0x60000, 4096), [0x60], 'armed while executor 2 ran');
+    // Executor 1's runs, each arming page 0x61, make a snapshot a run: the ring goes round
+    // more than once over the snapshot page 0x60 keeps, executor 2 in its run all along.
+    for (let run = 0; run < 150; run++)
+    {
+        engine.epochs[1] = 2 * run + 1;
+        engine.tested(0x61);
+        watch.take(0x61000, 4096);
+        assert.deepEqual(watch.take(0x60000, 4096), [0x60], `executor 2 still runs (${run})`);
+    }
+    engine.epochs[1] = 400;
+    assert.deepEqual(watch.take(0x60000, 4096), [0x60], 'executor 2 still runs');
+    engine.epochs[2] = 8;
+    assert.deepEqual(watch.take(0x60000, 4096), [0x60], 'its run over: one last look');
+    assert.deepEqual(watch.take(0x60000, 4096), []);
+});
+
 test('with no executor running at the arming, a page is taken once', ()=>{
     const engine = marks();
     const clock = clockOver(engine);

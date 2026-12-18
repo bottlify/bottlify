@@ -310,14 +310,23 @@ export function colourMaterialTargets(mode){
     switch (mode)
     {
         case GL.AMBIENT:
-            return ['ambient'];
+            return COLOUR_TARGETS.ambient;
         case GL.DIFFUSE:
-            return ['diffuse'];
+            return COLOUR_TARGETS.diffuse;
         case GL.SPECULAR:
-            return ['specular'];
+            return COLOUR_TARGETS.specular;
         case GL.EMISSION:
-            return ['emission'];
+            return COLOUR_TARGETS.emission;
         default:
-            return ['ambient', 'diffuse'];
+            return COLOUR_TARGETS.ambientAndDiffuse;
     }
 }
+
+/** `colourMaterialTargets`' answers, one list a mode: a lit draw asks for one. */
+const COLOUR_TARGETS = Object.freeze({
+    ambient: Object.freeze(/** @type {const} */ (['ambient'])),
+    diffuse: Object.freeze(/** @type {const} */ (['diffuse'])),
+    specular: Object.freeze(/** @type {const} */ (['specular'])),
+    emission: Object.freeze(/** @type {const} */ (['emission'])),
+    ambientAndDiffuse: Object.freeze(/** @type {const} */ (['ambient', 'diffuse'])),
+});
