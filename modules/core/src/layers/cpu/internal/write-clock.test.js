@@ -127,3 +127,29 @@ test('a page the engine cannot watch is taken at every look', ()=>{
     assert.deepEqual(watch.take(0x50000, 2 * 4096), [0x51]);
     assert.deepEqual(watch.take(0x50000, 2 * 4096), [0x51]);
 });
+
+test('a watch of a page costs a few words, not a closure and a page array', async()=>{
+    const { setFlagsFromString } = await import('node:v8');
+    const { runInNewContext } = await import('node:vm');
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc');
+    const clock = clockOver(marks());
+    const used = ()=>{
+        gc();
+        gc();
+        return process.memoryUsage().heapUsed;
+    };
+    const count = 20000;
+    /** @type {any[]} */
+    const watches = [];
+    const before = used();
+    for (let at = 0; at < count; at++)
+    {
+        // Over a few pages: the clock's per-page marks are not the watches' cost.
+        watches.push(clock.watch((at % 16) * 4096 + 64, 64));
+    }
+    const each = (used() - before) / count;
+    // The GL renderer holds one per range a draw reads: tens of thousands in a game.
+    assert.ok(each < 120, `${each.toFixed(0)} bytes a watch`);
+    assert.equal(watches.length, count);
+});

@@ -59,7 +59,8 @@ import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
-import { describeProfile, profileWorkers, summarise, summariseAllocations } from '../lib/profile.mjs';
+import { describeProfile, heapSnapshot, profileWorkers, summarise, summariseAllocations }
+    from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
 import { dumpMemory, followWorkers, memoryLines } from '../lib/memory-dump.mjs';
@@ -412,6 +413,10 @@ function parse(argv){
         // (`memory-dump.mjs`): the tab's figure in Task Manager, taken apart by owner, and
         // each of the page's isolates collected after it to tell its garbage from the live.
         memoryDump: number('--memory-dump', 0),
+        // At each of these seconds into the run, the engine worker's heap as a snapshot
+        // (collected first), for tools/read/heap-held.mjs: what holds its live heap.
+        heapSnapshots: argv.includes('--heap-snapshot')
+            ? argv[argv.indexOf('--heap-snapshot') + 1].split(',').map(Number) : [],
         memoryPressure: argv.includes('--memory-pressure'),
         // At SECONDS into the run, the renderer's live malloc and PartitionAlloc by the
         // native code that holds it, sampled from the page's load (`native-heap.mjs`); its
@@ -2025,6 +2030,14 @@ function describe(result, context, calls, symbols){
         say(`  [page] ${line}`);
     }
 
+    if (result.heapSnapshots)
+    {
+        say('engine heap snapshots (read with tools/read/heap-held.mjs):');
+        for (const line of result.heapSnapshots)
+        {
+            say(`  ${line}`);
+        }
+    }
     if (result.memoryDump)
     {
         say('');
@@ -2449,6 +2462,17 @@ export async function game(options){
                 .then(named=>[`raw profile: ${raw}`, ...nativeHeapLines(named)])
                 .catch(e=>`not measured: ${e?.message ?? e}`);
         }, options.nativeHeap * 1000) : null;
+        /** @type {Promise<string>[]} */
+        const heapSnapshots = [];
+        const snapshotTimers = options.heapSnapshots.map(at=>setTimeout(()=>{
+            const engine = [...page.workers].find(([, url])=>url.endsWith('/game/worker.js'));
+            const path = join(REPORTS_DIR, `game-${
+                new Date().toISOString().replace(/[:.]/g, '-')}-engine-${at}s.heapsnapshot`);
+            heapSnapshots.push(engine === undefined
+                ? Promise.resolve(`at ${at} s: not taken, no engine worker`)
+                : heapSnapshot(cdp, engine[0], path).then(taken=>(taken
+                    ? `at ${at} s: ${path}` : `at ${at} s: not taken, the worker went away`)));
+        }, at * 1000));
         const memoryTimer = options.memoryDump > 0 ? setTimeout(()=>{
             memoryDumped = dumpMemory(cdp, memoryTrace(), page)
                 .catch(e=>`not measured: ${e?.message ?? e}`);
@@ -2817,6 +2841,11 @@ export async function game(options){
                 }
                 result.nativeHeap = await (nativeHeapStarted ?? nativeHeld
                     ?? 'not measured: the run ended first');
+            }
+            snapshotTimers.forEach(clearTimeout);
+            if (options.heapSnapshots.length > 0)
+            {
+                result.heapSnapshots = await Promise.all(heapSnapshots);
             }
             if (memoryTimer !== null)
             {

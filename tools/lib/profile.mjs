@@ -157,6 +157,39 @@ const ANCHOR = '(function __bottlifyAnchor__(){const at=performance.now();'
     + 'while(performance.now()-at<4){}return at;})()';
 
 /**
+ * One isolate's heap as a snapshot (`HeapProfiler.takeHeapSnapshot`, which collects
+ * first), written to `path` as it comes: what it holds and what holds it. The chunks
+ * the browser sends carry no session, so only one snapshot may be in flight.
+ *
+ * @param {import('./cdp.mjs').CdpEndpoint} cdp
+ * @param {string} session
+ * @param {string} path
+ * @returns {Promise<boolean>} false when the isolate went away meanwhile
+ */
+export async function heapSnapshot(cdp, session, path){
+    const { createWriteStream } = await import('node:fs');
+    const file = createWriteStream(path);
+    const off = cdp.on('HeapProfiler.addHeapSnapshotChunk', params=>{
+        file.write(/** @type {any} */ (params).chunk);
+    });
+    try
+    {
+        await cdp.send('HeapProfiler.enable', {}, session);
+        await cdp.send('HeapProfiler.takeHeapSnapshot', { reportProgress: false }, session,
+            600_000);
+        return true;
+    }
+    catch {
+        return false;
+    }
+    finally
+    {
+        off();
+        await new Promise(done=>file.end(done));
+    }
+}
+
+/**
  * Profiles every worker a page creates from now on (and the workers those
  * create), each caught at its first instruction. `stop` answers one profile
  * per worker that was still alive, labelled by its script URL.
@@ -287,30 +320,14 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
          * @returns {Promise<{ url: string, path: string }[]>}
          */
         async snapshots(pathFor){
-            const { createWriteStream } = await import('node:fs');
             const out = [];
             let index = 0;
             for (const [worker, { url }] of sessions)
             {
                 const path = pathFor(index++);
-                const file = createWriteStream(path);
-                const off = cdp.on('HeapProfiler.addHeapSnapshotChunk', params=>{
-                    file.write(/** @type {any} */ (params).chunk);
-                });
-                try
+                if (await heapSnapshot(cdp, worker, path))
                 {
-                    await cdp.send('HeapProfiler.enable', {}, worker);
-                    await cdp.send('HeapProfiler.takeHeapSnapshot', { reportProgress: false },
-                        worker, 600_000);
                     out.push({ url, path });
-                }
-                catch {
-                    // Gone meanwhile: no snapshot of it.
-                }
-                finally
-                {
-                    off();
-                    await new Promise(done=>file.end(done));
                 }
             }
             return out;

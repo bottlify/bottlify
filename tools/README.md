@@ -223,23 +223,55 @@ process 3600: the engine's own nudges in the window - every few ms off or not me
 
 From `live.mjs phases, profile and memory gc attached read-only to the shared launcher: Doom 3 (OpenGL) in its demo map on two executors, Chrome on the Parallels VM, 2026-12-03`. Attached commands need the shared browser; profile --file and diff read files. phases: frames are the presents the screen showed (by the device that owns the surface or by the presenter); e0 is the process's own executor, e1.. the others over their own clocks. Here main runs on e2, which spends a third of its slices waiting for answers, while e0 spends half the window waiting for e2: the thread crosses back about 7000 times a second, nearly all glDrawElements. profile: a line a worker, shares of its sampled time that overlap (a host call that waits is both); executors are executor-eN with their threads where the build names its workers, executor#n in attach order where it does not. memory gc: each thread by its worker; the engine's low memory notification collections are the ones the command asked for. In a view, self time is the function itself, inclusive with what it called; a stretch is time outside translated code.
 
-### What does a worker's heap hold at a moment, and what keeps it - not what was allocated?
+### What does a worker's heap hold at a moment, what owns it (what would be freed with each owner), what grew between two moments, and what keeps a kind alive - not what was allocated?
 
-[`read/heap-held.mjs`](read/heap-held.mjs): `node tools/read/heap-held.mjs <file.heapsnapshot> [--held PATTERN] [--top N] (game.mjs --cpu-profile N --control PORT, then /snapshot)`
+[`read/heap-held.mjs`](read/heap-held.mjs): `node tools/read/heap-held.mjs <file.heapsnapshot> [--held PATTERN] [--top N] [--tree MB] [--diff <earlier.heapsnapshot>] (game.mjs --heap-snapshot S[,S...] writes the engine worker's; --cpu-profile N --control PORT then /snapshot every worker's)`
 
 ```
-game-...-snapshot-4.heapsnapshot: 1376065 objects, 1008.25 MB shallow
+game-2026-12-18T04-45-24-741Z-engine-255s.heapsnapshot: 2585824 objects, 738.18 MB shallow
 by kind (shallow MB, count):
-    967.27     40875  native
-     17.80    305726  array
-      7.92     55779  code
-held array: 305726 (17.80 MB shallow), by what keeps them:
-     3112  elements<object:Array spans<{spans,named,tables,helpers} plan<{plan,bytes,pages,reads,formable} summary<{entry,pages,reads,formable,slots} 5<array table<object:Set
-held {eip,fn,label,page,top}: 72892 (3.34 MB shallow), by what keeps them:
-    72891  slots<object:system / Context / scope @270195 context<closure:view view<...
+    633.08    148915  native
+     23.62    170901  array
+     13.71    621306  string
+     13.36      9271  code:InstructionStream
+      6.49     12062  code:BytecodeArray
+top-level owners by kind (retained MB, count):
+    602.65     21091  native
+     20.68      3301  object:system / Context / scope
+      5.95         1  {textures,lists,buffers,programs,glsl}
+      5.71        70  object:Map
+      5.51      2029  code:Code
+owners (retained MB, the edge that first holds each: its kind), from 3.5 MB:
+    738.18  : synthetic
+    738.18    : synthetic
+    506.00      backing_store: native
+      5.95      9: {textures,lists,buffers,programs,glsl}
+      5.56        textures: {objects,reserved,reserve,reserveRange,define}
+      5.56          objects: object:Map
+      5.56            table: array
+      5.16      keep: closure:keep
+      5.14        context: object:system / Context / scope @1525905
+      4.44          watched: object:Map
+      4.44            table: array
+      3.94      entries: {add,entryOf,isSpecialised,noteStart,isBlocked}
+      3.92        context: object:system / Context / scope @2472219
+      3.65      1 / part of key (BlockState @1001095) -> value (Map @1001097) pair in WeakMap (table @1000215): object:Map
+      3.65        table: array
+      3.54      context: object:system / Context / scope @648181
+      3.52        traced: object:Map
+      3.52          table: array
+grown since the earlier snapshot (shallow MB, count):
+     -5.52       800  native
+      1.24      4513  array
+      0.20      3429  object:Float64Array
+      0.19        90  code:InstructionStream
+      0.17      3442  object:ArrayBuffer
+held {watch,from,length}: 17618 (0.40 MB shallow), by what keeps them:
+    17617  table<object:Map watched<object:system / Context / scope @1525905 context<closure:keyOf keyOf<object:system / Context / scope @1525905 context<closure:keyOf keyOf<object:system / Context / scope @1525905
+        1  transition_info<code:AllocationSite value<code:FeedbackCell value<code:FeedbackCell value<code:FeedbackCell feedback_cell<closure: constructor<object shape
 ```
 
-From `node tools/read/heap-held.mjs <snapshot-4> --top 3 --held '^(array|object:Array|{eip,fn,label,page,top})$' on a snapshot of the Doom 3 demo's second executor (bundle 3f84befac918afe335547b36, the launcher's configuration, stopped at 55.5 G guest instructions)`. "by kind" is shallow bytes by class or a plain object's first keys; "native" is array buffers and wasm memory, not the JS heap. Each "held" block is one kind the pattern names, by the chain of edges that keeps it (the nearest owner first): here 305 726 small arrays are the live regions' block spans (record.summary.plan.spans) and 72 892 objects the entry hash's slots.
+From `node tools/read/heap-held.mjs <engine-255s> --top 5 --tree 3.5 --diff <engine-190s> --held '^\{watch,from,length\}$' on two snapshots of the Doom 3 demo's engine worker in its level (bundle 3f84befac918afe335547b36, game.mjs --route --worker --graphics-worker --coi --memory 512 --heap-snapshot 190,255, dev 6c57f934d, Chrome headless on an 8 GB Mac, 2026-12-18)`. "by kind" is shallow bytes by class or a plain object's first keys (V8's own code by its kind, `code:BytecodeArray`); "native" is array buffers and wasm memory, not the JS heap, so the JS heap is the total less it. "top-level owners" adds up, by kind, what the roots alone hold and all it keeps; "owners" is the dominator tree from the roots down to owners retaining the threshold, each by the edge that first holds it (a context's variable, an object's property): here the GL model's textures, the GL ranges' write watches (`watched`), cork's entry hash. "grown" is by kind against the earlier snapshot: what keeps growing in play. Each "held" block is one kind the pattern names, by the chain of edges that keeps it (the nearest owner first).
 
 ### What is a browser process's footprint made of - every byte by owner (the guest's wasm memory, wasm and JS code, V8 heaps, malloc and Blink's partitions live and overhead, the system's), what of it was garbage, each of the page's isolates in play and collected, and by allocator, page tag and span of address space?
 

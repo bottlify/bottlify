@@ -130,6 +130,7 @@ export function createWriteClock({ take, epochs }){
         return tick;
     };
 
+    const clock = { look, writtenAt };
     return {
         /**
          * Watches `[address, address + length)`: the caller reads the bytes
@@ -144,33 +145,66 @@ export function createWriteClock({ take, epochs }){
             const last = Math.floor((start + Math.max(length, 1) - 1) / PAGE);
             // A look, not an arming of its own: that would wipe a mark another
             // watch of the page has not taken yet.
-            const seen = new Float64Array(last - first + 1).fill(look(first, last));
-            return {
-                take(from, bytes){
-                    const atByte = wholeAddress(from);
-                    const low = Math.max(first, Math.floor(atByte / PAGE));
-                    const high = Math.min(last, Math.floor((atByte + Math.max(bytes, 1) - 1)
-                        / PAGE));
-                    /** @type {number[]} */
-                    const changed = [];
-                    if (high < low)
-                    {
-                        return changed;
-                    }
-                    const at = look(low, high);
-                    for (let page = low; page <= high; page++)
-                    {
-                        if ((writtenAt.get(page) ?? 0) > seen[page - first])
-                        {
-                            changed.push(page);
-                        }
-                        seen[page - first] = at;
-                    }
-                    return changed;
-                },
-            };
+            return new Watch(clock, first, last, look(first, last));
         },
         /** Pages whose last arming may still be crossed by a store in flight. */
         unsettled: ()=>unsettled.size,
     };
+}
+
+/**
+ * A watch's own state, its `take` shared by all: a caller may hold tens of thousands
+ * (the GL ranges a draw reads), and a closure, its context and a page array each was
+ * most of the bytes they cost. A watch of one page keeps its tick as a number.
+ *
+ * @implements {WriteWatch}
+ */
+class Watch {
+    /**
+     * @param {{ look: (first: number, last: number) => number,
+     *     writtenAt: Map<number, number> }} clock
+     * @param {number} first @param {number} last  pages
+     * @param {number} at  the tick of the look it began with
+     */
+    constructor(clock, first, last, at){
+        this.clock = clock;
+        this.first = first;
+        this.last = last;
+        /** The tick each page was last looked at. @type {number | Float64Array} */
+        this.seen = first === last ? at : new Float64Array(last - first + 1).fill(at);
+    }
+
+    /** @param {number} from @param {number} bytes @returns {number[]} */
+    take(from, bytes){
+        const { clock, first, last } = this;
+        const atByte = wholeAddress(from);
+        const low = Math.max(first, Math.floor(atByte / PAGE));
+        const high = Math.min(last, Math.floor((atByte + Math.max(bytes, 1) - 1) / PAGE));
+        /** @type {number[]} */
+        const changed = [];
+        if (high < low)
+        {
+            return changed;
+        }
+        const at = clock.look(low, high);
+        const seen = this.seen;
+        if (typeof seen === 'number')
+        {
+            if ((clock.writtenAt.get(first) ?? 0) > seen)
+            {
+                changed.push(first);
+            }
+            this.seen = at;
+            return changed;
+        }
+        for (let page = low; page <= high; page++)
+        {
+            if ((clock.writtenAt.get(page) ?? 0) > seen[page - first])
+            {
+                changed.push(page);
+            }
+            seen[page - first] = at;
+        }
+        return changed;
+    }
 }
