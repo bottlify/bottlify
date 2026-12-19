@@ -14,6 +14,30 @@
 const mib = bytes=>(bytes / (1024 * 1024)).toFixed(1);
 
 /**
+ * The functions the translator kept in the run's cache, in one line: of a batch's regions
+ * how many were kept, taken, or not kept and why; of a relink's or merge's how many were
+ * taken, or emitted again and why; and the puts the cache refused for room (cork's
+ * `keptBatch`, `keptRelink`, `keptNotStored`).
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeKept(cork){
+    if (cork?.keptBatch === undefined)
+    {
+        return 'kept functions: not measured';
+    }
+    /** @param {Record<string, number>} counted */
+    const parts = counted=>{
+        const all = Object.values(counted).reduce((sum, n)=>sum + n, 0);
+        return all === 0 ? 'none' : `${all}: ${Object.entries(counted)
+            .sort((a, b)=>b[1] - a[1]).map(([why, n])=>`${why} ${n}`).join(', ')}`;
+    };
+    return `kept functions: batches ${parts(cork.keptBatch)}; relinks ${parts(cork.keptRelink)}`
+        + `; puts refused for room ${cork.keptNotStored ?? 'not measured'}`;
+}
+
+/**
  * The run's cache in one line: its budget, the segments and bytes placed now
  * and at most, hot and cold bodies, what went to the run's folder and back.
  *

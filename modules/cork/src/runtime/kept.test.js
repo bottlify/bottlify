@@ -389,6 +389,42 @@ test('a runtime\'s translation worker hands what it emitted to the run\'s cache,
     }
 });
 
+test('a relink of regions a translation worker emitted takes every function it kept, and'
+    + ' says so', async()=>{
+    const run = await cellarOf();
+    /** @type {import('./kept.js').KeptStore} */
+    const store = { space: run.space, prefix: PREFIX, join: ()=>run.join() };
+    const m = machine({ worker: true, translators: 1, kept: store, batchRegions: 1,
+        maxBatchRegions: 1, relinkAfter: 2, relinkQuiet: 0 });
+    try
+    {
+        await untilTranslatorsLoaded(m, 1);
+        const starts = [0x2000, 0x3000, 0x4000, 0x5000];
+        for (const [i, at] of starts.entries())
+        {
+            m.write(at, piece(i, 50, 3).code);
+            m.runtime.noteHot(at, 0, 2);
+            await translateUntil(m, ()=>m.runtime.entryOf(at) >= 0);
+        }
+        const report = ()=>/** @type {any} */ (m.runtime.diagnostics());
+        await translateUntil(m, ()=>{
+            for (const at of starts)
+            {
+                m.runtime.run(m.runtime.entryOf(at), 1000);
+            }
+            return report().relinked >= starts.length;
+        });
+        const { keptBatch, keptRelink, relinked } = report();
+        assert.equal(keptBatch.kept, starts.length, JSON.stringify(keptBatch));
+        assert.deepEqual(keptRelink, { taken: relinked });
+    }
+    finally
+    {
+        await m.runtime.flush();
+        run.close();
+    }
+});
+
 test('the owner fills an entry in place, keeping identical entries and replacing changed ones',
     async()=>{
         const run = await cellarOf();

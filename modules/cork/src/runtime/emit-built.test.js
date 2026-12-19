@@ -127,6 +127,41 @@ test('a region with copies is taken again as its two functions, renumbered where
     }
 });
 
+test('a relink says of every region whether its function was taken from the run\'s cache,'
+    + ' and why not', ()=>{
+    const relink = relinkOf('sort-x87', 12);
+    const count = relink.jobs.length;
+    /** @param {string[]} how */
+    const only = how=>[...new Set(how)];
+    const cache = roomyCache();
+    const first = relinkBatch(relink, layout, FEATURES, OPTIONS, cache);
+    assert.deepEqual(only(first.keptHow), ['emitted: never emitted in this run']);
+    assert.ok(first.keptAs.every(as=>/^\S+ \S+$/.test(as)), first.keptAs.join());
+    const kept = first.keptAs;
+    assert.deepEqual(relinkBatch({ ...relink, kept }, layout, FEATURES, OPTIONS, cache).keptHow,
+        new Array(count).fill('taken'));
+    const wide = relinkBatch({ ...relink, kept }, layout, FEATURES, { ...OPTIONS, wide: true },
+        cache);
+    assert.deepEqual(only(wide.keptHow), ['emitted: context differs']);
+    const checked = { ...relink, kept, jobs: relink.jobs.map(job=>({ ...job, checked: true })) };
+    assert.deepEqual(only(relinkBatch(checked, layout, FEATURES, OPTIONS, cache).keptHow),
+        ['emitted: job differs']);
+    assert.deepEqual(only(relinkBatch({ ...relink, kept }, layout, FEATURES, OPTIONS,
+        roomyCache()).keptHow), ['emitted: gone from the run\'s cache']);
+    const bare = relinkBatch(relink, layout, FEATURES, OPTIONS);
+    assert.deepEqual(only(bare.keptAs), ['!no run cache']);
+    assert.deepEqual(only(bare.keptHow), ['emitted: no run cache']);
+    assert.deepEqual(only(relinkBatch({ ...relink, kept: bare.keptAs }, layout, FEATURES, OPTIONS,
+        roomyCache()).keptHow), ['emitted: not kept: no run cache']);
+    // A region whose bytes changed is answered so, and keeps where its function was.
+    const pages = relink.pages.map(([page, bytes])=>
+        /** @type {[number, Uint8Array]} */ ([page, bytes.slice()]));
+    pages[0][1][BASE & 0xfff] = 0x90;
+    const changed = relinkBatch({ ...relink, pages, kept }, layout, FEATURES, OPTIONS, cache);
+    assert.equal(changed.keptHow[0], 'emitted: changed');
+    assert.equal(changed.keptAs[0], kept[0]);
+});
+
 test('a job that asks the emitter for anything else takes no other job\'s function', ()=>{
     const relink = relinkOf('game-x87', 6);
     const cache = roomyCache();

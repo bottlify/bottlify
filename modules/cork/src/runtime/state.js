@@ -288,6 +288,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {string} labels    its block starts and labels, which a relinked function
  *     must keep for the entries to stand
  * @property {boolean} [linked]  its function is in a relinked module already
+ * @property {string} [kept]  where its function is in the run's cache, or why not, as its
+ *     last emitting said (`BuiltBatch.keptAs`): a relink names why it emits it again
  * @property {boolean} [wide]  an x87 region compiled for the wide precision controls
  * @property {boolean} [narrow]  an x87 region compiled for single precision
  * @property {boolean} [floats]  of those, one computing on floats in f32 (`floatSingles`)

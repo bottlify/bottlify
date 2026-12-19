@@ -245,6 +245,11 @@ export function createDiagnostics(state){
         // always agree.
         relinks: 0, relinked: 0, adopted: 0, adoptions: 0, relinkNotQuiet: 0, relinkElsewhere: 0,
         relinkBytes: 0, merges: 0, merged: 0, reforms: 0, copied: 0,
+        // The run's cache of emitted functions (`kept.js`): of a batch's regions, kept,
+        // taken, or why not kept (`keptAs`); of a relink's or merge's, taken, or why
+        // emitted again (`keptHow`).
+        /** @type {Record<string, number>} */ keptBatch: {},
+        /** @type {Record<string, number>} */ keptRelink: {},
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
@@ -591,6 +596,11 @@ export function createDiagnostics(state){
             relinkElsewhere: counts.relinkElsewhere,
             // Of `moduleBytes`, the modules relinks and merges built again.
             relinkBytes: counts.relinkBytes,
+            // Of a batch's regions and of a relink's: where their functions came from or
+            // went (`keptAs`, `keptHow`), and the puts the run's cache refused for room.
+            keptBatch: { ...counts.keptBatch },
+            keptRelink: { ...counts.keptRelink },
+            keptNotStored: rt.keptCounts.notStored,
             merges: counts.merges,
             // The regions those merges built again, of `relinked`.
             merged: counts.merged,

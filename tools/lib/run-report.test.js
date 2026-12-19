@@ -6,8 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeBuffers, describeFrames, describeLinks, describeProcesses, describeRunCache }
-    from './run-report.mjs';
+import { describeBuffers, describeFrames, describeKept, describeLinks, describeProcesses,
+    describeRunCache } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
 
@@ -124,3 +124,15 @@ test('frame lines separate the current runs from backing over time', ()=>{
     assert.ok(line.includes('host map/unmap by caller: heap 3/2'));
     assert.match(describeFrames(runs), /backing not measured/);
 });
+
+test('the kept functions line counts a batch\'s and a relink\'s regions by what became of them',
+    ()=>{
+        assert.equal(describeKept({}), 'kept functions: not measured');
+        const counted = { keptBatch: { kept: 7, 'not kept: adds more to the module': 1 },
+            keptRelink: { 'emitted: gone from the run\'s cache': 2, taken: 5 }, keptNotStored: 2 };
+        assert.equal(describeKept(counted), 'kept functions: batches 8: kept 7, not kept: adds'
+            + ' more to the module 1; relinks 7: taken 5, emitted: gone from the run\'s cache 2;'
+            + ' puts refused for room 2');
+        assert.equal(describeKept({ keptBatch: {}, keptRelink: {}, keptNotStored: 0 }),
+            'kept functions: batches none; relinks none; puts refused for room 0');
+    });

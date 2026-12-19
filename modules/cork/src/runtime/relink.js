@@ -918,6 +918,7 @@ export function createRelink(state){
             translator === null);
         const relink = {
             jobs: chunk.map(record=>relinkJob(record, record, precisionJob(record))),
+            kept: chunk.map(record=>record.kept),
             ...given,
             form: formOptions,
         };

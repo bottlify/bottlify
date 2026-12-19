@@ -31,6 +31,11 @@ import { flatSpans } from './spans.js';
 /** @typedef {import('./state.js').Waiting} Waiting */
 /** @typedef {import('./state.js').Publishing} Publishing */
 
+/** @param {Record<string, number>} counted @param {string} label */
+const tally = (counted, label)=>{
+    counted[label] = (counted[label] ?? 0) + 1;
+};
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
@@ -99,10 +104,11 @@ export function createPublish(state){
      *     loose?: boolean, wrapped?: boolean, flat?: boolean, anyTop?: boolean,
      *     byHash?: boolean,
      *     replaces?: RegionRecord, targets?: [number, number[]][], copying?: boolean,
-     *     sites?: number[], waited?: boolean }} one
-     *     replaces: the region it is formed again from, with the callees of its indirect calls
-     *     (`targets`), or with copies of the blocks inside its loops (`copying`); sites: the
-     *     indirect calls it was formed again for, each spending one of its own reforms;
+     *     sites?: number[], waited?: boolean, kept?: string }} one
+     *     kept: its batch's `keptAs`; replaces: the region it is formed again from, with
+     *     the callees of its indirect calls (`targets`), or with copies of the blocks inside
+     *     its loops (`copying`); sites: the indirect calls it was formed again for, each
+     *     spending one of its own reforms;
      *     waited: the guest ran between its forming and now
      * @param {{ labels: [number, number][], cut: number[], closed?: number[], entryTop: number,
      *     exportName?: string, linked?: boolean }} built
@@ -229,6 +235,7 @@ export function createPublish(state){
             narrow: one.narrow === true, floats: one.floats === true,
             frameFallback: one.frameFallback, checked: one.checked === true,
             ownWindows: one.ownWindows === true,
+            ...(one.kept === undefined ? {} : { kept: one.kept }),
             copies: one.copies === true, closed, blocks: built.labels.length,
             anyTop: one.anyTop ?? !usesX87(region),
             ...((one.byHash ?? one.replaces?.byHash) === true ? { byHash: true } : {}),
@@ -476,6 +483,13 @@ export function createPublish(state){
      */
     const publishBatch = (metas, batch, compiled, store, later = false, covers = [])=>{
         const built = batch.results.filter(result=>result.ok);
+        for (let i = 0; i < metas.length && batch.keptAs !== undefined; i++)
+        {
+            const as = batch.keptAs[i];
+            metas[i].kept = as;
+            tally(counts.keptBatch, batch.keptHow[i] === 'taken' ? 'taken'
+                : as.startsWith('!') ? `not kept: ${as.slice(1)}` : 'kept');
+        }
         /** @type {any[]} */
         const apart = [];
         for (let i = 0; i < metas.length; i++)
@@ -575,6 +589,12 @@ export function createPublish(state){
      *     (`publishOn`) rather than in this one
      */
     const applyRelink = (records, batch, compiled, store, later = false)=>{
+        // Absent from a module another runtime relinked, taken from the store.
+        for (let i = 0; i < records.length && batch.keptAs !== undefined; i++)
+        {
+            records[i].kept = batch.keptAs[i];
+            tally(counts.keptRelink, batch.keptHow[i]);
+        }
         if (!batch.results.some(result=>result.ok))
         {
             return;

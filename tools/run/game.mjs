@@ -66,8 +66,8 @@ import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
 import { diffLines, dumpMemory, followWorkers, memoryLines } from '../lib/memory-dump.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
-import { describeBuffers, describeFrameAudit, describeFrames, describeLinks, describeProcesses,
-    describeRunCache } from '../lib/run-report.mjs';
+import { describeBuffers, describeFrameAudit, describeFrames, describeKept, describeLinks,
+    describeProcesses, describeRunCache } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -987,6 +987,8 @@ function describeCork(cork, say){
         + (cork.relinkNotQuiet || cork.relinkElsewhere ? `; a relink due waited`
             + ` ${cork.relinkNotQuiet ?? 0} looks for no new code, ${cork.relinkElsewhere ?? 0}`
             + ' for another executor\'s' : ''));
+    // Where a relink's functions came from: the run's cache, or emitted again and why.
+    say(`    ${describeKept(cork)}`);
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).
     const mib = (/** @type {number} */ n)=>(n / 1048576).toFixed(1);
     say(`    held: ${cork.heldModules ?? 0} modules, ${mib(cork.heldBytes ?? 0)} MB of`

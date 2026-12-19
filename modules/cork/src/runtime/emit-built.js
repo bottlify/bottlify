@@ -58,7 +58,7 @@ import { RECORD_ROOM } from './cache.js';
  */
 
 /**
- * @typedef {Object} BuiltBatch
+ * @typedef {Object} BuiltModule
  * @property {Uint8Array} module   every region of the batch, one function each
  * @property {({ ok: true, region: BatchRegion } | { ok: false, message: string })[]} results
  *     one per job, in order: a region the emitter failed on is left out of the module
@@ -66,6 +66,13 @@ import { RECORD_ROOM } from './cache.js';
  * @property {number} encodeMs
  * @property {string} [digest]  `moduleDigest` of `module`, taken by a translation worker
  * @property {Uint8Array} [packed]  and the store's record of `module` (`packRegion`)
+ */
+
+/**
+ * Per job, where its function is in the run's cache (`keptAs`: its context's and key's
+ * names, or `!` and why it is not kept) and whence it came (`keptHow`: `taken`, or
+ * `emitted: ` and why, `missedWhy`).
+ * @typedef {BuiltModule & { keptAs: string[], keptHow: string[] }} BuiltBatch
  */
 
 /**
@@ -97,6 +104,9 @@ import { RECORD_ROOM } from './cache.js';
  * @property {(key: string, shape: ArrayLike<number>, kept: KeptFunction) => void} keep  `kept.body`
  *     may be the module builder's, read during the call only
  * @property {number} hits  the functions this cache handed back
+ * @property {string} missed  why the last lookup found nothing: `absent`, `other key` (its
+ *     name holds another key's function) or `shape`; '' after a hit
+ * @property {(key: string) => string} nameOf  the name a key's function is kept under
  */
 
 /**
@@ -264,14 +274,13 @@ function installKept(m, { functions, own, calls, body, region }){
 }
 
 /**
- * What a region emitted as `first` and the functions after it is kept as, or null where it
- * cannot be put into another module: its functions name a function of the module that is
- * neither one prepared alike in every module (below `prepared`) nor one of them.
+ * What a region emitted as `first` and the functions after it is kept as, or why it
+ * cannot go into another module: they name a function neither prepared alike in every
+ * module (below `prepared`) nor theirs, or an instruction `functionReferences` cannot step over.
  *
  * @param {ModuleBuilder} m @param {number} first @param {number} own  the region's function
  * @param {number} prepared  the module's functions before its first region's
- * @param {any} region
- * @returns {KeptFunction | null}
+ * @param {any} region @returns {KeptFunction | string}
  */
 function keptOf(m, first, own, prepared, region){
     const count = m.importedFunctions + m.functions.length - first;
@@ -293,7 +302,7 @@ function keptOf(m, first, own, prepared, region){
             found.length = 0;
             if (!functionReferences(body, found))
             {
-                return null;
+                return 'unknown instruction';
             }
             for (let k = 0; k < found.length; k += 3)
             {
@@ -304,7 +313,7 @@ function keptOf(m, first, own, prepared, region){
                 }
                 else if (named >= prepared)
                 {
-                    return null;
+                    return 'names another region\'s function';
                 }
             }
         }
@@ -373,13 +382,13 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
  * `emitBatch` over `count` jobs, each asked for as its emitting begins: a relink forms its
  * region then, so one formed region is held at a time rather than a chunk's hundreds. A job
  * answered null is a region whose bytes changed: answered `changed`, its arm left empty.
- *
+ * `before`: a relink's, each job's last `keptAs`, which says why its function is not taken.
  * @param {number} count @param {(index: number) => EmitJob | null} jobAt
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {Parameters<typeof emitBatch>[2]} features @param {EmitCache | undefined} cache
- * @param {NonNullable<Parameters<typeof emitBatch>[3]>} options @returns {BuiltBatch}
- */
-function emitJobs(count, jobAt, layout, features, options, cache){
+ * @param {NonNullable<Parameters<typeof emitBatch>[3]>} options
+ * @param {(string | undefined)[]} [before] @returns {BuiltBatch} */
+function emitJobs(count, jobAt, layout, features, options, cache, before = undefined){
     const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && options.timings === true
         ? ()=>performance.now() : ()=>0;
     const leaveOut = options.leaveOut instanceof Set
@@ -411,6 +420,11 @@ function emitJobs(count, jobAt, layout, features, options, cache){
     const preparedFunctions = m.importedFunctions + m.functions.length;
     const prepared = cache === undefined ? ''
         : cache.context(contextKey(layout, features, options, leaveOut));
+    const contextName = cache === undefined ? '' : cache.nameOf(prepared);
+    /** @type {string[]} */
+    const keptAs = new Array(count).fill('!emit failed');
+    /** @type {string[]} */
+    const keptHow = new Array(count).fill('emitted: failed');
     /** Each job's function, for the dispatcher. @type {(number | null)[]} */
     const functions = new Array(count).fill(null);
     /** @param {KeptFunction} kept */
@@ -421,6 +435,8 @@ function emitJobs(count, jobAt, layout, features, options, cache){
         const job = jobAt(index);
         if (job === null)
         {
+            keptAs[index] = before?.[index] ?? '!changed';
+            keptHow[index] = 'emitted: changed';
             return { ok: false, message: 'changed' };
         }
         const { region, entryTop, checked, copies, precision, floats, ownWindows,
@@ -435,16 +451,22 @@ function emitJobs(count, jobAt, layout, features, options, cache){
             let copiesIndex = -1;
             /** @type {Omit<BatchRegion, 'exportName'>} */
             let built;
+            const here = shape === null ? '' : `${contextName} ${cache?.nameOf(key)}`;
             if (kept !== undefined)
             {
                 functionIndex = kept.index;
                 copiesIndex = kept.copies;
                 built = kept.region;
+                keptAs[index] = here;
+                keptHow[index] = 'taken';
             }
             else
             {
+                keptHow[index] = `emitted: ${cache === undefined ? 'no run cache'
+                    : shape === null ? 'shape unknown'
+                        : missedWhy(before?.[index], here, cache.missed)}`;
                 const { functions: made, types, globals, imports } = m;
-                const before = [made.length, types.length, globals.length, imports.length];
+                const had = [made.length, types.length, globals.length, imports.length];
                 // The emitter adds the function only once the region is written,
                 // so a region it fails on leaves the module as it was.
                 const translation = emitRegion(context, region,
@@ -470,16 +492,23 @@ function emitJobs(count, jobAt, layout, features, options, cache){
                 // when it has them, and nothing else to the module: what they name
                 // of it is then what `prepareModule` hands out alike in every
                 // module, and each other.
-                const first = m.importedFunctions + before[0];
-                const keeping = cache !== undefined && shape !== null
-                    && made.length === before[0] + (copiesIndex >= 0 ? 2 : 1)
-                    && functionIndex >= first
-                    && types.length === before[1] && globals.length === before[2]
-                    && imports.length === before[3]
-                    ? keptOf(m, first, functionIndex, preparedFunctions, built) : null;
-                if (keeping !== null)
+                const first = m.importedFunctions + had[0];
+                const keeping = cache === undefined ? 'no run cache'
+                    : shape === null ? 'shape unknown'
+                        : made.length === had[0] + (copiesIndex >= 0 ? 2 : 1)
+                            && functionIndex >= first
+                            && types.length === had[1] && globals.length === had[2]
+                            && imports.length === had[3]
+                            ? keptOf(m, first, functionIndex, preparedFunctions, built)
+                            : 'adds more to the module';
+                if (typeof keeping === 'string')
+                {
+                    keptAs[index] = `!${keeping}`;
+                }
+                else
                 {
                     cache?.keep(key, /** @type {Float64Array} */ (shape), keeping);
+                    keptAs[index] = here;
                 }
             }
             const exportName = `r${index}`;
@@ -505,7 +534,36 @@ function emitJobs(count, jobAt, layout, features, options, cache){
     const encodedAt = clock();
     // Room before the bytes for the record the store keeps them as (`packRegion`).
     const module = m.toBytes(RECORD_ROOM);
-    return { module, results, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt };
+    return { module, results, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
+        keptAs, keptHow };
+}
+
+/**
+ * Why a function emitted again was not taken from the run's cache, by where it was the
+ * last time (`keptAs`, undefined for a job no relink asked of) and where it is asked now.
+ *
+ * @param {string | undefined} last @param {string} here
+ * @param {string} missed  the cache's `missed`
+ */
+function missedWhy(last, here, missed){
+    if (last === undefined || last === '')
+    {
+        return 'never emitted in this run';
+    }
+    if (last.startsWith('!'))
+    {
+        return `not kept: ${last.slice(1)}`;
+    }
+    if (last.slice(0, last.indexOf(' ')) !== here.slice(0, here.indexOf(' ')))
+    {
+        return 'context differs';
+    }
+    if (last !== here)
+    {
+        return 'job differs';
+    }
+    return missed === 'absent' ? 'gone from the run\'s cache'
+        : missed === 'other key' ? 'its name holds another key' : 'shape differs';
 }
 
 /**
@@ -567,9 +625,11 @@ export function relinkJob(region, one, precision){
  * @param {{ jobs: RelinkJob[],
  *     pages?: [number, Uint8Array][], ram?: RelinkPages, formable?: number[],
  *     form: { maxBlocks: number, leafCalls?: boolean,
- *         helpers?: boolean | readonly import('../helpers.js').RuntimeHelper[] } }} relink
+ *         helpers?: boolean | readonly import('../helpers.js').RuntimeHelper[] },
+ *     kept?: (string | undefined)[] }} relink
  *     `pages` copies of every page forming read, or `ram` those pages where they lie,
- *     `formable` the ones a job without its own may span (all of the given when absent)
+ *     `formable` the ones a job without its own may span (all of the given when absent),
+ *     `kept` each running region's `keptAs` (`emitJobs`)
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
  *     armHost?: boolean }} features
@@ -577,8 +637,8 @@ export function relinkJob(region, one, precision){
  * @param {EmitCache} [cache]
  * @returns {BuiltBatch}
  */
-export function relinkBatch({ jobs, pages, ram, form, formable }, layout, features, options = {},
-    cache = undefined)
+export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, features,
+    options = {}, cache = undefined)
 {
     // The pages formed over: copies of them by page, or their numbers, read
     // where they lie in the guest's memory (`RelinkPages`).
@@ -646,7 +706,7 @@ export function relinkBatch({ jobs, pages, ram, form, formable }, layout, featur
                 ...(job.frameFallback ? { frameFallback: job.frameFallback } : {}),
                 ...(job.ownWindows === true ? { ownWindows: true } : {}) } : null;
     };
-    return emitJobs(jobs.length, formAt, layout, features, options, cache);
+    return emitJobs(jobs.length, formAt, layout, features, options, cache, kept);
 }
 
 /**

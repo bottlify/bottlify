@@ -95,6 +95,10 @@ reads, which do not test their page, are not made to test from then on.
   them: a runtime given no run's cache (`kept`) keeps none, and its diagnostics' `kept` says so.
   Without them a relink emits again what was emitted: a translation thread was busy 23.3 s
   instead of 14.6 s while a game loaded.
+  A runtime's diagnostics count, of a batch's regions, those kept, taken or not kept and why
+  (`keptBatch`), and of a relink's, those taken and why each other was emitted again
+  (`keptRelink`: never emitted in this run, not kept, context or job differs, gone from the
+  run's cache); a game report prints both.
 - **A translation's working tables lie in the run's memory.** Forming and emitting a region
   works in typed tables a translating thread takes from one range of the run's memory
   ([`emit/workspace.js`](../../modules/cork/src/emit/workspace.js)), opened and closed as

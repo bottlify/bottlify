@@ -295,15 +295,20 @@ export function keptEmitCache(space, counts){
     /** @type {import('./emit-built.js').EmitCache} */
     const cache = {
         hits: 0,
+        missed: '',
         context: signature=>signature,
+        nameOf,
         take: (key, shape)=>cache.withFunction(key, shape, ownFunction),
         withFunction(key, shape, consume){
+            cache.missed = 'absent';
             return space.with(nameOf(key), bytes=>{
                 const kept = entryView(bytes, key, shape);
                 if (!kept)
                 {
+                    cache.missed = holdsKey(bytes, key) ? 'shape' : 'other key';
                     return undefined;
                 }
+                cache.missed = '';
                 cache.hits++;
                 return consume(kept);
             });
