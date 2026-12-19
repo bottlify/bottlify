@@ -16,6 +16,7 @@ import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
 import { ByteWindow } from '../internal/guest-span.js';
+import { bytesAllocatedBy } from './allocation.fixture.js';
 
 /**
  * A context over one memory whose every read is logged, on the renderer
@@ -161,3 +162,34 @@ test('the model renderer presents the drawable\'s size, and nothing before attac
     model.attach(context, { width: 0, height: 20 });
     assert.deepEqual(model.present(context), { width: 1, height: 20 });
 });
+
+test('a client-array draw on the model renderer makes no record of its slots, bounds or reads',
+    async()=>{
+        const bytes = memory();
+        const context = /** @type {any} */ (createGlContext({ run: glRun,
+            holds: roomy.api.hold, memory: { guest: portOver(bytes) },
+            gpu: /** @type {any} */ (createModelRenderer()) }));
+        context.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24 });
+        context.glEnableClientState(GL.VERTEX_ARRAY);
+        context.glVertexPointer(3, GL.FLOAT, 12, 0x100);
+        context.glEnableClientState(GL.COLOR_ARRAY);
+        context.glColorPointer(4, GL.UNSIGNED_BYTE, 4, 0x800);
+        const drawMany = ()=>{
+            for (let n = 0; n < 2000; n++)
+            {
+                context.glDrawElements(GL.TRIANGLES, 6, GL.UNSIGNED_INT, 0x1000);
+            }
+        };
+        // Warm: what compiling and tiering the loop makes is not the draws'.
+        for (let round = 0; round < 3; round++)
+        {
+            drawMany();
+        }
+        let made = 0;
+        for (const within of ['opengl/gpu-model.js', 'opengl/gpu-layout.js'])
+        {
+            made += await bytesAllocatedBy(drawMany, { within });
+        }
+        // A copy of the slots, the range, the reads and the bounds, each draw's own: 480 KB.
+        assert.ok(made < 16384, `${made} bytes for 2000 draws`);
+    });

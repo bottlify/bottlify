@@ -23,6 +23,25 @@ import {
 } from './gpu-layout.js';
 import { indexKind } from './kept-ranges.js';
 
+/**
+ * What a per-instance slot in client memory reads, as `gpu.js` reads it: apart from the draw,
+ * whose slot loop a closure over the slot gave a context at every slot.
+ *
+ * @param {import('./gpu.js').DrawRequest} request @param {any} slot
+ */
+const readInstances = (request, slot)=>{
+    const elements = instanceElements(slot, request.instances ?? 1, request.baseInstance ?? 0);
+    if (!Array.isArray(elements))
+    {
+        request.read(elements.at, elements.length);
+        return;
+    }
+    for (let k = 0; k < elements.length; k++)
+    {
+        request.read(slot.base + elements[k], slot.stride);
+    }
+};
+
 export function createModelRenderer(){
     /** @type {WeakMap<object, { width: number, height: number }>} */
     const drawables = new WeakMap();
@@ -38,6 +57,11 @@ export function createModelRenderer(){
     const assembled = { draws: 0, vertices: 0, byReason: /** @type {Record<string, number>} */ ({}) };
     /** The draw's slots, planned again by each draw (`planSlots`). */
     const plan = createSlotPlan();
+    /** A draw's index bounds, vertex range and client reads, written over by the next. */
+    const boundsNow = { min: 0, max: 0, format: /** @type {'uint16' | 'uint32'} */ ('uint16') };
+    const rangeNow = { min: 0, max: 0 };
+    /** @type {{ from: number, reads: ({ at: number, length: number } | null)[] }} */
+    const readsNow = { from: 0, reads: [] };
 
     return {
         /** @param {object} context @param {{ width: number, height: number }} drawable */
@@ -93,31 +117,26 @@ export function createModelRenderer(){
             {
                 return true;
             }
-            const slots = plan.slots.slice(0, plan.count);
+            // The plan's slots and the scan's records, written over by the next draw.
+            const slots = plan.slots;
             const scanned = indices && bytes
-                ? indexBounds(bytes, indices.type, request.count, start) : null;
-            const { min, max } = vertexRange(request, scanned);
+                ? indexBounds(bytes, indices.type, request.count, start, boundsNow) : null;
+            const { min, max } = vertexRange(request, scanned, rangeNow);
             // What a per-instance slot in client memory reads, as `gpu.js` reads it.
-            for (const slot of slots)
+            for (let index = 0; index < plan.count; index++)
             {
+                const slot = slots[index];
                 if (slot.divisor === 0 || slot.buffer !== 0)
                 {
                     continue;
                 }
-                const elements = instanceElements(slot, request.instances ?? 1,
-                    request.baseInstance ?? 0);
-                for (const read of Array.isArray(elements)
-                    ? elements.map(at=>({ at: slot.base + at, length: slot.stride }))
-                    : [elements])
-                {
-                    request.read(read.at, read.length);
-                }
+                readInstances(request, slot);
             }
             const lock = lockedFor(request, min, max);
             const { reads } = lock
-                ? clientReads(slots, lock.first, lock.first + lock.count - 1)
-                : clientReads(slots, min, max);
-            for (let index = 0; index < slots.length; index++)
+                ? clientReads(slots, lock.first, lock.first + lock.count - 1, readsNow, plan.count)
+                : clientReads(slots, min, max, readsNow, plan.count);
+            for (let index = 0; index < plan.count; index++)
             {
                 const slot = slots[index];
                 const read = reads[index];

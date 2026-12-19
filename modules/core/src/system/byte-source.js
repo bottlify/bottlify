@@ -190,37 +190,66 @@ export function visitRecordRanges(fold, address, count, size, take, scratch){
     {
         throw new RangeError('a split record needs exactly one record of scratch');
     }
-    fold(address, count * size, (pending, offset, bytes)=>{
-        let at = 0;
-        const held = offset % size;
-        if (held)
-        {
-            const carry = /** @type {Uint8Array} */ (pending);
-            at = Math.min(size - held, bytes.length);
-            // A record's few bytes, copied one by one: no view of them made.
-            for (let k = 0; k < at; k++)
-            {
-                carry[held + k] = bytes[k];
-            }
-            if (held + at < size)
-            {
-                return carry;
-            }
-            take(carry, 0, size, (offset - held) / size);
-        }
-        const end = bytes.length - (bytes.length - at) % size;
-        if (end > at)
-        {
-            take(bytes, at, end - at, (offset + at) / size);
-        }
-        if (end < bytes.length)
-        {
-            pending ??= new Uint8Array(size);
-            for (let k = end; k < bytes.length; k++)
-            {
-                pending[k - end] = bytes[k];
-            }
-        }
-        return pending;
-    }, scratch);
+    // The visit's size and taker where the one fold callback reads them, put back after: a
+    // closure made at each visit was a draw's garbage.
+    const outerSize = visitSize;
+    const outerTake = visitTake;
+    visitSize = size;
+    visitTake = take;
+    try
+    {
+        fold(address, count * size, visitPart, scratch);
+    }
+    finally
+    {
+        visitSize = outerSize;
+        visitTake = outerTake;
+    }
 }
+
+let visitSize = 0;
+/** @type {(bytes: Uint8Array, from: number, length: number, first: number) => void} */
+let visitTake = ()=>{};
+
+/**
+ * One piece of a `visitRecordRanges` fold: whole records taken where they lie, one split
+ * across the piece's end carried to the next.
+ *
+ * @param {Uint8Array | undefined} pending @param {number} offset @param {Uint8Array} bytes
+ * @returns {Uint8Array | undefined}
+ */
+const visitPart = (pending, offset, bytes)=>{
+    const size = visitSize;
+    const take = visitTake;
+    let at = 0;
+    const held = offset % size;
+    if (held)
+    {
+        const carry = /** @type {Uint8Array} */ (pending);
+        at = Math.min(size - held, bytes.length);
+        // A record's few bytes, copied one by one: no view of them made.
+        for (let k = 0; k < at; k++)
+        {
+            carry[held + k] = bytes[k];
+        }
+        if (held + at < size)
+        {
+            return carry;
+        }
+        take(carry, 0, size, (offset - held) / size);
+    }
+    const end = bytes.length - (bytes.length - at) % size;
+    if (end > at)
+    {
+        take(bytes, at, end - at, (offset + at) / size);
+    }
+    if (end < bytes.length)
+    {
+        pending ??= new Uint8Array(size);
+        for (let k = end; k < bytes.length; k++)
+        {
+            pending[k - end] = bytes[k];
+        }
+    }
+    return pending;
+};

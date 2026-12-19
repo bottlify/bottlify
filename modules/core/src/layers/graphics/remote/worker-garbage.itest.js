@@ -27,36 +27,53 @@ const BENCH = fileURLToPath(new URL('../../../../../../tools/bench/gl-ring-draws
  */
 const FRAME_KB = 78;
 
+/**
+ * The engine's, in the GL calls: 89 to 93 KB, 59 of them Cellar's write stamps answering
+ * each look with a list of its own (the tree made 119 to 125, the twin renderer copying its
+ * slots and reads and scanning bounds into records of their own at every draw).
+ */
+const ENGINE_KB = 100;
+
 const REALTIME = process.env.BOTTLIFY_REALTIME === '1';
 const ALONE = 'runs alone, where nothing else takes the processor: npm run test:realtime';
 
 /**
  * Sites a draw once allocated at, and the most each makes a frame now: `uniformsOf` made
  * 12 KB and its iterator 8, `slotsOf`, `allBuffers`, `clearWith`, `noteWritten` 4 to 6 each,
- * `lentWhole` 3 and `setBindings` 5. One sample alone reads as 1 KB, so a site that makes
- * nothing is held under 2.
- * @type {[RegExp, number][]}
+ * `lentWhole` 3 and `setBindings` 5; on the engine's side the twin's `drawArrays` 4 and its
+ * iterator 4, `clientReads` 9, `indexBounds` 6, `claimWritten`'s iterator 2. One sample alone
+ * reads as 1 KB, so a site that makes nothing is held under 2.
+ * @type {Record<'worker' | 'engine', [RegExp, number][]>}
  */
-const CUT = [[/^uniformsOf /, 6], [/^next :0 <- uniformsOf /, 2], [/^next :0 <- allBuffers /, 2],
-    [/^slotsOf /, 2], [/^clearWith /, 2], [/^noteWritten /, 2], [/^keepUnits /, 2],
-    [/^lentWhole /, 2], [/^setBindings /, 2], [/^colourAttachmentsOf /, 2]];
+const CUT = {
+    worker: [[/^uniformsOf /, 6], [/^next :0 <- uniformsOf /, 2],
+        [/^next :0 <- allBuffers /, 2], [/^slotsOf /, 2], [/^clearWith /, 2],
+        [/^noteWritten /, 2], [/^keepUnits /, 2], [/^lentWhole /, 2], [/^setBindings /, 2],
+        [/^colourAttachmentsOf /, 2]],
+    engine: [[/^drawArrays gpu-model/, 2], [/^next :0 <- drawArrays gpu-model/, 2],
+        [/^clientReads /, 2], [/^indexBounds /, 2], [/^next :0 <- claimWritten /, 2]],
+};
 
-test('a graphics worker plays a frame of Doom 3\'s shape leaving under a bound of garbage',
-    { skip: REALTIME ? false : ALONE }, ()=>{
-        const out = execFileSync(process.execPath, [BENCH, '--runs', '0', '--frames', '36',
-            '--warm', '12', '--sites', '400', '--dynamic', '--models', '8'],
-        { encoding: 'utf8' });
-        const total = /allocated a frame, sampled: engine \d+ KB, worker (\d+) KB/.exec(out);
-        assert.ok(total, `the bench said what the worker allocated:\n${out.slice(-2000)}`);
-        assert.ok(Number(total[1]) <= FRAME_KB,
-            `the worker made ${total[1]} KB a frame, past ${FRAME_KB}`);
-        /** @type {[string, number][]} */
-        const sites = [...out.matchAll(/^ {2}worker +(\d+) KB {2}(.+)$/gm)]
-            .map(match=>[match[2], Number(match[1])]);
-        assert.ok(sites.length > 0, 'the bench listed the worker\'s sites');
+test('a frame of Doom 3\'s shape leaves under a bound of garbage on the graphics worker and in'
+    + ' the engine\'s GL calls', { skip: REALTIME ? false : ALONE }, ()=>{
+    const out = execFileSync(process.execPath, [BENCH, '--runs', '0', '--frames', '36',
+        '--warm', '12', '--sites', '400', '--dynamic', '--models', '8'],
+    { encoding: 'utf8' });
+    const total = /allocated a frame, sampled: engine (\d+) KB, worker (\d+) KB/.exec(out);
+    assert.ok(total, `the bench said what each side allocated:\n${out.slice(-2000)}`);
+    assert.ok(Number(total[2]) <= FRAME_KB,
+        `the worker made ${total[2]} KB a frame, past ${FRAME_KB}`);
+    assert.ok(Number(total[1]) <= ENGINE_KB,
+        `the engine made ${total[1]} KB a frame, past ${ENGINE_KB}`);
+    for (const side of /** @type {const} */ (['worker', 'engine']))
+    {
+        const sites = [...out.matchAll(new RegExp(`^ {2}${side} +(\\d+) KB {2}(.+)$`, 'gm'))]
+            .map(match=>/** @type {[string, number]} */ ([match[2], Number(match[1])]));
+        assert.ok(sites.length > 0, `the bench listed the ${side}'s sites`);
         for (const [site, kb] of sites)
         {
-            const most = CUT.find(([pattern])=>pattern.test(site))?.[1] ?? Infinity;
-            assert.ok(kb < most, `${site}: ${kb} KB a frame, ${most} at most`);
+            const most = CUT[side].find(([pattern])=>pattern.test(site))?.[1] ?? Infinity;
+            assert.ok(kb < most, `${side} ${site}: ${kb} KB a frame, ${most} at most`);
         }
-    });
+    }
+});

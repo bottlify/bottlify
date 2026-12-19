@@ -854,26 +854,40 @@ const boundsOf = (bytes, from, size, count, into)=>{
     into.max = max;
 };
 
+/** What `boundsOfRun` scans for: one scan at a time, as the runs come in order. */
+const BOUNDS_RUN = { size: 0, into: { min: -1, max: 0 } };
+/** @param {Uint8Array} part @param {number} at @param {number} run */
+const boundsOfRun = (part, at, run)=>boundsOf(part, at, BOUNDS_RUN.size, run / BOUNDS_RUN.size,
+    BOUNDS_RUN.into);
+
 /**
  * A recorded draw and a kept index buffer need only the bounds. Read whole
  * runs of indices in place, carrying a split word across a page boundary.
  * @param {import('../internal/guest-span.js').ByteSource} bytes
  * @param {number} type @param {number} count @param {number} [from]  where they begin
+ * @param {{ min: number, max: number, format: 'uint16' | 'uint32' }} [into]  written over,
+ *     for a caller that reads it at once
  * @returns {{ min: number, max: number, format: 'uint16' | 'uint32' }}
  */
-export function indexBounds(bytes, type, count, from = 0){
+export function indexBounds(bytes, type, count, from = 0,
+    into = { min: 0, max: 0, format: 'uint16' })
+{
     const size = componentBytes(type);
     const length = count * size;
     if (!size || from + length > bytes.length)
     {
         throw new RangeError('The draw needs more indices than it was given');
     }
-    const bounds = { min: -1, max: 0,
-        format: /** @type {'uint16' | 'uint32'} */ (size === 4 ? 'uint32' : 'uint16') };
+    const bounds = into;
+    bounds.min = -1;
+    bounds.max = 0;
+    bounds.format = size === 4 ? 'uint32' : 'uint16';
     if (bytes instanceof GuestSpan)
     {
+        BOUNDS_RUN.size = size;
+        BOUNDS_RUN.into = bounds;
         visitRecordRanges(bytes.guest.foldBytes, bytes.address + from, count, size,
-            (part, at, run)=>boundsOf(part, at, size, run / size, bounds));
+            boundsOfRun);
     }
     else
     {
@@ -1021,14 +1035,17 @@ export function instanceElements(slot, instances, baseInstance){
  * @param {number} min @param {number} max  the vertices the draw reaches
  * @param {{ from: number, reads: ({ at: number, length: number } | null)[] }} [into]
  *     written over, its ranges too, for a caller that reads it at once
+ * @param {number} [count]  how many of `slots` the draw has
  * @returns {{ from: number, reads: ({ at: number, length: number } | null)[] }}
  *     `from` the vertex the client ranges begin at
  */
-export function clientReads(slots, min, max, into = { from: 0, reads: [] }){
+export function clientReads(slots, min, max, into = { from: 0, reads: [] },
+    count = slots.length)
+{
     // A per-instance slot is read by instance (`instanceElements`), not here.
     // Loops, not callbacks: this is asked for every draw, on both sides.
     let from = min;
-    for (let index = 0; index < slots.length; index++)
+    for (let index = 0; index < count; index++)
     {
         if (slots[index].buffer !== 0 && !(slots[index].divisor > 0))
         {
@@ -1037,7 +1054,7 @@ export function clientReads(slots, min, max, into = { from: 0, reads: [] }){
         }
     }
     const reads = into.reads;
-    for (let index = 0; index < slots.length; index++)
+    for (let index = 0; index < count; index++)
     {
         const slot = slots[index];
         if (slot.buffer !== 0 || slot.divisor > 0)
@@ -1058,7 +1075,10 @@ export function clientReads(slots, min, max, into = { from: 0, reads: [] }){
             reads[index] = { at, length };
         }
     }
-    reads.length = slots.length;
+    if (reads.length !== count)
+    {
+        reads.length = count;
+    }
     into.from = from;
     return into;
 }

@@ -83,7 +83,37 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
     const over = await lendingOver(ramBytes, -1, more, cacheBytes, reserve);
     const { ram, run, lending } = over;
     const holds = createPageHolds({ close: ()=>true, open: ()=>{}, lost });
-    const raw = portOver(ram, {}, pointerSize, base);
+    // The RAM is the run's memory from `ram`'s start, as a space's is (`cork-host.js`): a
+    // read into the run's memory, a ring's, copies within it, and makes no view.
+    /** @type {WeakSet<ArrayBufferLike>} */
+    const seen = new WeakSet([ram.buffer]);
+    let whole = new Uint8Array(run.memory.buffer);
+    // Each buffer the memory had as a place was made in it, a ring's view among them: the
+    // engine's RAM took a view at each size too.
+    const place = /** @type {(...args: any[]) => number} */ (run.place.bind(run));
+    run.place = (/** @type {any[]} */ ...args)=>{
+        const at = place(...args);
+        seen.add(run.memory.buffer);
+        return at;
+    };
+    /** @param {number} address @param {number} length @param {Uint8Array} into @param {number} at */
+    const readInto = (address, length, into, at = 0)=>{
+        if (whole.buffer !== run.memory.buffer)
+        {
+            whole = new Uint8Array(run.memory.buffer);
+            seen.add(whole.buffer);
+        }
+        const from = ram.byteOffset + address - base;
+        if (seen.has(into.buffer))
+        {
+            whole.copyWithin(into.byteOffset + at, from, from + length);
+        }
+        else
+        {
+            into.set(whole.subarray(from, from + length), at);
+        }
+    };
+    const raw = portOver(ram, { readInto }, pointerSize, base);
     const stamps = createWriteStamps(run);
     /** A store: after the holds over it, and seen by the watch. @param {number} address @param {number} length */
     const writing = (address, length)=>{

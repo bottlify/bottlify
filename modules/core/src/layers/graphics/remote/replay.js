@@ -1272,15 +1272,17 @@ export function createRecording(options){
         {
             claim(target.base, null);
         }
-        for (const arg of args)
+        // Loops by index: every call comes here, and an iterator a loop was its garbage.
+        for (let index = 0; index < args.length; index++)
         {
-            const moves = arg?.moves;
+            const moves = args[index]?.moves;
             if (!Array.isArray(moves))
             {
                 continue;
             }
-            for (const move of moves)
+            for (let k = 0; k < moves.length; k++)
             {
+                const move = moves[k];
                 if (move.rows > 0)
                 {
                     claim(move.to, (move.rows - 1) * move.toPitch + move.rowBytes);

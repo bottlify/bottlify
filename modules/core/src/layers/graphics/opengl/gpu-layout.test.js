@@ -491,3 +491,21 @@ test('a scan names the indices\' own bytes from where they begin, and makes a li
     assert.throws(()=>scanIndices(store, GL.UNSIGNED_INT, 6, undefined, 4), RangeError,
         'past the bytes is refused, not read as zeros');
 });
+
+test('the bounds of indices in guest memory are scanned into the caller\'s record, a word'
+    + ' split by a page\'s edge among them', ()=>{
+    const bytes = new Uint8Array(0x3000);
+    const view = new DataView(bytes.buffer);
+    for (let i = 0; i < 600; i++)
+    {
+        view.setUint32(0xfff + i * 4, (i * 37) % 500 + 3, true);
+    }
+    const span = new GuestSpan(portOver(bytes), 0xfff, 2400);
+    const into = { min: 0, max: 0, format: /** @type {'uint16' | 'uint32'} */ ('uint16') };
+    assert.equal(indexBounds(span, GL.UNSIGNED_INT, 600, 0, into), into);
+    assert.deepEqual(into, { min: 3, max: 502, format: 'uint32' });
+    // As the same bytes read where they lie in one piece.
+    const whole = bytes.subarray(0xfff, 0xfff + 2400);
+    assert.equal(indexBounds(span, GL.UNSIGNED_SHORT, 1100, 2, into), into);
+    assert.deepEqual({ ...into }, indexBounds(whole, GL.UNSIGNED_SHORT, 1100, 2));
+});
