@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decode } from './decoder.js';
+import { MODE_64, decode, decodeScratch } from './decoder.js';
 import { AF, ARITH_FLAGS, CF, OF, PF, SF, ZF } from './table.js';
 
 /** Decodes the bytes as if at `eip`. @param {number[]} bytes @param {number} [eip] */
@@ -389,4 +389,25 @@ test('segment registers, the string forms, prefixes that stack, and hlt', ()=>{
     assert.equal(pushf.flagsRead, ARITH_FLAGS | 1 << 10);
     const xlat = at([0xd7]);
     assert.deepEqual([xlat.operands[0].base, xlat.operands[0].index], [3, 0]);
+});
+
+test('decodeScratch answers what decode does, in one record rewritten each time', ()=>{
+    const cases = [
+        [[0x8b, 0x43, 0x10], undefined], [[0x74, 0x05], undefined], [[0xff, 0x15, 4, 3, 2, 1],
+            undefined], [[0xf3, 0xa5], undefined], [[0x0f, 0x84, 1, 0, 0, 0], undefined],
+        [[0x48, 0x8b, 0x05, 1, 0, 0, 0], MODE_64], [[0xc3], undefined], [[0x0f, 0x0b], undefined],
+    ];
+    /** @type {any} */
+    let first = null;
+    for (const [bytes, mode] of /** @type {[number[], any][]} */ (cases))
+    {
+        /** @param {number} address */
+        const read = address=>bytes[address - 0x1000] ?? 0;
+        const kept = /** @type {any} */ (decode(read, 0x1000, mode));
+        const scratch = /** @type {any} */ (decodeScratch(read, 0x1000, mode));
+        assert.deepEqual({ ...scratch, operands: [...scratch.operands] },
+            { cc: undefined, ...kept }, bytes.join(' '));
+        first ??= scratch;
+        assert.equal(scratch, first, 'the same record');
+    }
 });

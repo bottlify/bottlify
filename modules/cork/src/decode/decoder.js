@@ -292,6 +292,40 @@ export function decode(read, eip, mode = MODE_32){
     }
 }
 
+/** Whether the instruction goes into `SCRATCH` (`decodeScratch`) rather than a record of
+ * its own. */
+let scratch = false;
+/** The one instruction `decodeScratch` answers, and its operands' array: rewritten by each.
+ * @type {Instruction} */
+const SCRATCH = { eip: 0, length: 0, op: '', operands: [], size: 0, flagsRead: 0,
+    flagsWritten: 0, flagsUndefined: 0, faults: 'none', memory: false,
+    prefixes: { lock: false, rep: false, repne: false, segment: -1, operand: false,
+        address: false }, opcode: '', cc: undefined };
+/** @type {Operand[]} */
+const SCRATCH_OPERANDS = [];
+
+/**
+ * `decode` for a caller that keeps nothing of the answer past its next `decodeScratch`: the
+ * instruction's record and its operands' array are one rewritten each time (its operands
+ * are still its own), where a record each was most of what a callee's test made.
+ *
+ * @param {(address: number) => number} read @param {number} eip
+ * @param {{ bits: 32 | 64 }} [mode]
+ * @returns {Instruction | Refusal}
+ */
+export function decodeScratch(read, eip, mode = MODE_32){
+    const outer = scratch;
+    scratch = true;
+    try
+    {
+        return decode(read, eip, mode);
+    }
+    finally
+    {
+        scratch = outer;
+    }
+}
+
 class TooLong extends Error {}
 
 /** @param {number} eip @param {string} opcode @param {string} reason @returns {Refusal} */
@@ -545,7 +579,16 @@ function decodeAt(eip){
     // come before any immediate whichever operand names them first, so the
     // modrm-bearing forms are resolved in a first pass.
     /** @type {Operand[]} */
-    const operands = new Array(entry.forms.length);
+    let operands;
+    if (scratch)
+    {
+        operands = SCRATCH_OPERANDS;
+        operands.length = entry.forms.length;
+    }
+    else
+    {
+        operands = new Array(entry.forms.length);
+    }
     let memory = false;
     let mainSize = 0;
     const plan = planOf(entry);
@@ -733,6 +776,25 @@ function decodeAt(eip){
     }
 
     const flags = entry.flags;
+    if (scratch)
+    {
+        const one = SCRATCH;
+        one.eip = eip;
+        one.length = length;
+        one.op = entry.op;
+        one.operands = operands;
+        one.size = mainSize || operandSize;
+        one.flagsRead = flags.r | (plan.string ? DF : 0);
+        one.flagsWritten = flags.w;
+        one.flagsUndefined = flags.u;
+        one.faults = entry.faults;
+        one.memory = memory;
+        one.prefixes = prefixesOf(lockPrefix, repPrefix, repnePrefix, segment, operandPrefix,
+            addressPrefix, long ? rexByte : -1);
+        one.opcode = opcodeText;
+        one.cc = entry.cc;
+        return one;
+    }
     const instruction = {
         eip,
         length,

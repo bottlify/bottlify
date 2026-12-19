@@ -20,7 +20,7 @@
 
 import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
 import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
-import { decode } from './decode/decoder.js';
+import { decode, decodeScratch } from './decode/decoder.js';
 import { switchTable64 } from './region-switch64.js';
 import { translatesLong } from './emit/long-ops.js';
 
@@ -1144,9 +1144,9 @@ function switchTable(read, block, blocks, most = SWITCH_ENTRIES){
 /**
  * What forming learns of bytes that stay as they are while several regions are
  * formed over them -- a batch on the engine thread, a relink over its copy of
- * the pages -- so each instruction is decoded, and each callee's leaf test
- * made, once for all of them: a loading phase's regions call the same small
- * functions, and each region decoded every callee again to test it.
+ * the pages -- so each callee's leaf test is made once for all of them: a
+ * loading phase's regions call the same small functions, and each region
+ * tested every callee again.
  *
  * A leaf test's answer is kept with what the test read and where it asked
  * `translatable` (`reads`, `asked`): a region that takes the answer read and
@@ -1154,10 +1154,8 @@ function switchTable(read, block, blocks, most = SWITCH_ENTRIES){
  * again from and what tells whether it would be formed the same later
  * (`sources`), its pages asked what a worker answers alike.
  *
- * @typedef {{ decoded: Map<number, import('./decode/decoder.js').Instruction
- *     | import('./decode/decoder.js').Refusal>,
- *     leaves: Map<number, { leaf: Apart | number[], far: [number, number][],
- *         reads: [number, number][], asked: number[] }> }} FormShared
+ * @typedef {{ leaves: Map<number, { leaf: Apart | number[], far: [number, number][],
+ *         reads: number[], asked: number[] }> }} FormShared
  */
 
 const NO_FORMATION = Object.freeze({});
@@ -1200,7 +1198,7 @@ export function formedWith({ targets, stops, bases }){
 
 /** @returns {FormShared} */
 export function formShared(){
-    return { decoded: new Map(), leaves: new Map() };
+    return { leaves: new Map() };
 }
 
 /**
@@ -1305,7 +1303,7 @@ export function formRegion(read, entry,
     const asked = translatable;
     /** What the leaf test being made reads and asks, for the regions that take its
      * answer from `shared`; null outside one.
-     * @type {{ reads: [number, number][], asked: number[] } | null} */
+     * @type {{ reads: number[], asked: number[] } | null} */
     let noting = null;
     translatable = address=>{
         noting?.asked.push(address);
@@ -1317,17 +1315,18 @@ export function formRegion(read, entry,
         return yes;
     };
     const source = read;
-    /** The bytes read, as `[start, end)` spans in the order met. @type {[number, number][]} */
+    /** The bytes read, as `[start, end)` spans in the order met, two numbers each: a pair
+     * each was an array for every jump forming followed. @type {number[]} */
     const spans = [];
-    /** @param {[number, number][]} into @param {number} address @param {number} length */
+    /** @param {number[]} into @param {number} address @param {number} length */
     const extend = (into, address, length)=>{
-        const last = into[into.length - 1];
-        if (last !== undefined && address >= last[0] && address <= last[1])
+        const at = into.length - 2;
+        if (at >= 0 && address >= into[at] && address <= into[at + 1])
         {
-            last[1] = Math.max(last[1], address + length);
+            into[at + 1] = Math.max(into[at + 1], address + length);
             return;
         }
-        into.push([address, address + length]);
+        into.push(address, address + length);
     };
     /** @param {number} address @param {number} length */
     const noteRead = (address, length)=>{
@@ -1347,29 +1346,14 @@ export function formRegion(read, entry,
         noteRead(address, 1);
         return source(address);
     };
+    // Each region decodes its own: a cache of the instructions for the regions told the same
+    // pages took more, its map over every one, than decoding again what two regions share.
     /** @param {number} address */
-    const decodeAt = shared === undefined
-        ? (/** @type {number} */ address)=>decode(read, address, mode)
-        : (/** @type {number} */ address)=>{
-            let decoded = shared.decoded.get(address);
-            if (decoded === undefined)
-            {
-                decoded = decode(read, address, mode);
-                shared.decoded.set(address, decoded);
-            }
-            else
-            {
-                // Decoded for another region: its bytes are read here all the same.
-                noteRead(address, 'length' in decoded ? Math.max(decoded.length, 1) : 1);
-                for (let page = address >>> 12;
-                    page <= (address + ('length' in decoded ? Math.max(decoded.length, 1) : 1)
-                        - 1) >>> 12; page++)
-                {
-                    touched.add(page);
-                }
-            }
-            return decoded;
-        };
+    const decodeAt = address=>decode(read, address, mode);
+    // A callee's test keeps nothing it decodes: what is formed in is decoded again for its
+    // block, and the rest, a quarter of what forming decoded, made no record at all.
+    /** @param {number} address */
+    const leafDecodeAt = address=>decodeScratch(read, address, mode);
     /** @param {number} at */
     const dword = at=>(read(at) | read(at + 1) << 8 | read(at + 2) << 16
         | read(at + 3) << 24) >>> 0;
@@ -1428,10 +1412,10 @@ export function formRegion(read, entry,
             /** @type {[number, number][]} */
             const far = [];
             const outer = noting;
-            const noted = { reads: /** @type {[number, number][]} */ ([]),
+            const noted = { reads: /** @type {number[]} */ ([]),
                 asked: /** @type {number[]} */ ([]) };
             noting = noted;
-            const leaf = isLeaf(decodeAt, target, translatable, calls, leafLimits, translates,
+            const leaf = isLeaf(leafDecodeAt, target, translatable, calls, leafLimits, translates,
                 wide, coldReach, undefined, far);
             noting = outer;
             found = { leaf, far, ...noted };
@@ -1440,8 +1424,11 @@ export function formRegion(read, entry,
         else if (shared !== undefined)
         {
             // Tested for another region: read and asked here all the same.
-            for (const [start, end] of found.reads)
+            const { reads } = found;
+            for (let k = 0; k < reads.length; k += 2)
             {
+                const start = reads[k];
+                const end = reads[k + 1];
                 noteRead(start, end - start);
                 for (let page = start >>> 12; page <= (end - 1) >>> 12; page++)
                 {
@@ -1460,7 +1447,7 @@ export function formRegion(read, entry,
         let leaf = heated.get(key);
         if (leaf === undefined)
         {
-            leaf = isLeaf(decodeAt, target, translatable, calls, leafLimits, translates, wide,
+            leaf = isLeaf(leafDecodeAt, target, translatable, calls, leafLimits, translates, wide,
                 coldReach, hot);
             heated.set(key, leaf);
         }
@@ -1979,12 +1966,18 @@ export function formRegion(read, entry,
  * at once by `bytesOf` where the host has it -- a byte at a time, a call each,
  * was a third of forming a region.
  *
- * @param {(address: number) => number} read @param {[number, number][]} spans
+ * @param {(address: number) => number} read @param {number[]} spans  two numbers each
  * @param {((start: number, end: number) => Uint8Array) | undefined} bytesOf
  * @returns {{ start: number, bytes: Uint8Array }[]}
  */
 function copiesOf(read, spans, bytesOf){
-    const sorted = [...spans].sort((a, b)=>a[0] - b[0]);
+    /** @type {[number, number][]} */
+    const sorted = [];
+    for (let k = 0; k < spans.length; k += 2)
+    {
+        sorted.push([spans[k], spans[k + 1]]);
+    }
+    sorted.sort((a, b)=>a[0] - b[0]);
     /** @type {[number, number][]} */
     const merged = [];
     for (const [start, end] of sorted)
