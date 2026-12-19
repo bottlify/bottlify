@@ -29,6 +29,12 @@ export function createWriteStamps(run){
             return {
                 /** @param {number} from @param {number} bytes */
                 take: (from, bytes)=>watch.take(wholeAddress(from), Math.max(bytes, 1)),
+                /**
+                 * What `take` does, answering how many pages it found and making no list: for a
+                 * caller that asks only whether the bytes were written.
+                 * @param {number} from @param {number} bytes
+                 */
+                changed: (from, bytes)=>watch.changed(wholeAddress(from), Math.max(bytes, 1)),
             };
         },
         close: stamps.close,

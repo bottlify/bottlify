@@ -18,6 +18,7 @@ import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { carriedTo, nothingWrittenBack } from './ring-fixtures.js';
 import { writerOverRing } from './wire.fixture.js';
 import { sharedGuest } from './lending.fixture.js';
+import { bytesAllocatedBy } from '../opengl/allocation.fixture.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK } from '../d3d9/constants.js';
 import { D3DCLEAR, D3DFMT_INDEX, D3DPT, D3DRS, D3DSBT, D3DTS } from '../d3d8/constants.js';
 import { D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
@@ -1654,4 +1655,45 @@ test('recorded indexed UP draws own both source arrays by the time the guest ret
     assert.equal(out.device.EndScene(), D3D_OK);
     sender.flush();
     assert.deepEqual(seen, [indices, vertices]);
+});
+
+test('a service handed again and again is one stand-in, and each call\'s answers reach the played'
+    + ' call that made them', async()=>{
+    /** @type {number[]} */
+    const recorded = [];
+    /** @type {number[]} */
+    const played = [];
+    // The played side's device is made first.
+    const into = [played, recorded];
+    const { d3d, sender } = await carried(()=>{
+        const seen = /** @type {number[]} */ (into.shift());
+        return {
+            /** @param {{ value: () => number }} service */
+            Ask(service){
+                seen.push(service.value());
+                return D3D_OK;
+            },
+        };
+    });
+    const service = { n: 0, value(){
+        return ++this.n;
+    } };
+    const asks = ()=>{
+        for (let n = 0; n < 500; n++)
+        {
+            d3d.Ask(service);
+        }
+        sender.flush();
+    };
+    // Warm: what compiling and tiering the loop makes is not the calls'.
+    for (let round = 0; round < 3; round++)
+    {
+        asks();
+    }
+    const bytes = await bytesAllocatedBy(asks, { within: 'remote/replay.js' });
+    // The call's own lists come to about 240 KB here; a stand-in and a closure a function of
+    // it, made at every call as well, to 380.
+    assert.ok(bytes < 320 * 1024, `${bytes} bytes for 500 calls`);
+    assert.equal(recorded.length, 2000);
+    assert.deepEqual(played, recorded, 'each played call is given what its recording was');
 });

@@ -1559,22 +1559,38 @@ export function createRecording(options){
      * @param {Record<string, any>} service @param {any[]} replies
      */
     const serviceOf = (service, replies)=>{
-        /** @type {Record<string, any>} */
-        const standIn = {};
-        for (const key of Object.keys(service))
+        // One stand-in a service, its answers going to the call being made: a ring's run
+        // hands the same one at every run, and a stand-in made each time was a run's garbage.
+        let held = standIns.get(service);
+        if (held === undefined)
         {
-            const value = service[key];
-            standIn[key] = typeof value === 'function'
-                ? (/** @type {any[]} */ ...args)=>{
-                    const answer = value.apply(service, args);
-                    replies.push(answer);
-                    return answer;
-                }
-                : value;
+            const holder = { replies };
+            /** @type {Record<string, any>} */
+            const standIn = {};
+            for (const key of Object.keys(service))
+            {
+                const value = service[key];
+                standIn[key] = typeof value === 'function'
+                    ? (/** @type {any[]} */ ...args)=>{
+                        // Read at the call: what the service holds then is what answers.
+                        const answer = service[key].apply(service, args);
+                        holder.replies.push(answer);
+                        return answer;
+                    }
+                    : value;
+            }
+            services.add(standIn);
+            held = { standIn, holder };
+            standIns.set(service, held);
         }
-        services.add(standIn);
-        return standIn;
+        held.holder.replies = replies;
+        return held.standIn;
     };
+    /**
+     * Each service's stand-in and where its answers go now (`serviceOf`).
+     * @type {WeakMap<object, { standIn: Record<string, any>, holder: { replies: any[] } }>}
+     */
+    const standIns = new WeakMap();
 
     /**
      * `applied` with the argument at `index` as the device takes it, copied

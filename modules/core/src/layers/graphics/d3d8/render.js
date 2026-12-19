@@ -3347,8 +3347,8 @@ const CLEAR_STRIDE = 20;
  * @property {import('../../../system/port.js').Port} guest
  *     The program's memory: a copy (`snapshot`) where the bytes are kept, in
  *     place (`view`) where they are uploaded before the guest runs again.
- * @property {(address: number, length: number) => ({ take: (address: number, length: number)
- *     => number[] } | null)} [watchWrites]
+ * @property {(address: number, length: number) =>
+ *     (import('../opengl/kept-ranges.js').RangeWatch | null)} [watchWrites]
  *     Which pages of a range were written since a look: what a dynamic buffer
  *     uploads, compared against nothing. Absent where nothing can say.
  *     The same bytes without the copy, for a reader that is done with them
@@ -3542,7 +3542,15 @@ export function createRenderer(options){
         const dynamic = ((buffer.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0;
         if (dynamic)
         {
-            watch.take(buffer.base, buffer.length);
+            // Looked at from now: only the look, not the pages, is wanted.
+            if (watch.changed)
+            {
+                watch.changed(buffer.base, buffer.length);
+            }
+            else
+            {
+                watch.take(buffer.base, buffer.length);
+            }
         }
         const tracked = { base: buffer.base, gpu, watch,
             dirty: pageMarksOf(buffer.base, buffer.length, !dynamic),

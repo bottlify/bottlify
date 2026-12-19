@@ -27,7 +27,7 @@
  *
  *   node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24]
  *       [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]
- *       [--sites 12] [--profile <file>] [--watch stamps|clock] [--dynamic] [--models 1]
+ *       [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--models 1]
  *       [--fresh 0] [--warm 3]
  *
  * --lights sets the frame's size (23 draws a light: 690 at 30, Doom 3's frame of a lit
@@ -42,10 +42,11 @@
  * a side (a function's own bytes, a built-in's named with its caller; run node with
  * --no-turbo-inlining --no-maglev-inlining for the exact site),
  * --profile writes the profile for DevTools.
- * --watch clock watches the program's writes as the processor's write clock does
- * (`cpu/internal/write-clock.js`) over page marks the bench keeps as the translator's are
- * kept, another executor running guest code at every other ring read; `stamps` is Cellar's
- * stamps. --dynamic gives the shadow draws Doom 3's frame-temporary geometry: vertices put in
+ * --watch clock (the default, what a run watches the program's writes by) is the processor's
+ * write clock (`cpu/internal/write-clock.js`) over page marks the bench keeps as the
+ * translator's are kept, another executor running guest code at every other ring read;
+ * `cellar-stamps` is Cellar's write stamps, which no run's engine watches by.
+ * --dynamic gives the shadow draws Doom 3's frame-temporary geometry: vertices put in
  * a buffer redefined each frame by glBufferSubDataARB before each draw, at rising offsets,
  * and indices written again each frame. --models spreads the static vertices over that many
  * buffer objects, a draw reading its model's, as a level's models each have their own.
@@ -90,7 +91,7 @@ const remote = flag('--mode', 'remote') === 'remote';
 const runs = Number(flag('--runs', '3'));
 const resident = Number(flag('--resident', '3000'));
 const topSites = Number(flag('--sites', '12'));
-const clockWatch = flag('--watch', 'stamps') === 'clock';
+const clockWatch = flag('--watch', 'clock') === 'clock';
 const dynamicGeometry = args.includes('--dynamic');
 const models = Math.max(1, Number(flag('--models', '1')));
 const fresh = Math.max(0, Number(flag('--fresh', '0')));
@@ -188,9 +189,10 @@ async function run(profiler = null){
     const cache = await testCache({ budget: CACHE_BYTES - (16 << 20), segmentBytes: 16 << 20,
         memory: shared.run.arena });
     // The pages written since each was last taken, and those ever taken (armed), as the
-    // translator keeps its marks (`takeWrites`); the other executor's count of its runs.
-    const dirty = new Set();
-    const armed = new Set();
+    // translator keeps its marks (`takeWrites`), a byte a page as its page flags are; the
+    // other executor's count of its runs.
+    const dirty = new Uint8Array((64 << 20) >>> 12);
+    const armed = new Uint8Array(dirty.length);
     let epoch = 0;
     const epochs = [0];
     /** @param {number} address @param {number} length */
@@ -198,23 +200,24 @@ async function run(profiler = null){
         shared.writing(address, length);
         for (let page = address >>> 12; page <= (address + length - 1) >>> 12; page++)
         {
-            dirty.add(page);
+            dirty[page] = 1;
         }
     };
     const clock = createWriteClock({
-        take: (from, length)=>{
-            /** @type {number[]} */
-            const written = [];
+        // Into the clock's list, as the engine's `takeWrites` fills it.
+        take: (from, length, out)=>{
+            let n = 0;
             for (let page = from >>> 12; page <= (from + length - 1) >>> 12; page++)
             {
-                if (!armed.has(page) || dirty.has(page))
+                if (!armed[page] || dirty[page])
                 {
-                    written.push(page);
-                    armed.add(page);
-                    dirty.delete(page);
+                    out[n++] = page;
+                    armed[page] = 1;
+                    dirty[page] = 0;
                 }
             }
-            return written;
+            out.length = n;
+            return out;
         },
         epochs: ()=>{
             epochs[0] = epoch;
@@ -723,12 +726,20 @@ async function run(profiler = null){
         const records = new GuestSpan(shared.guest, ringAt, write - ringAt);
         const now = keptLooks();
         const t0 = performance.now() - workerMs;
-        engineSide(()=>opengl.withContext((/** @type {any} */ context)=>playRing(context,
-            records, since, { kept: 0, handed: 0, written: 0 })));
+        ringNow.records = records;
+        ringNow.since = since;
+        engineSide(playNow);
         since = now;
         return performance.now() - workerMs - t0;
     };
     let since = 0;
+    // The ring a read plays, and its play: made once, so the engine's side counts the
+    // engine's garbage and not the bench's.
+    const ringNow = { records: /** @type {any} */ (null), since: 0,
+        named: { kept: 0, handed: 0, written: 0 } };
+    /** @param {any} context */
+    const playOn = context=>playRing(context, ringNow.records, ringNow.since, ringNow.named);
+    const playNow = ()=>opengl.withContext(playOn);
     /** @type {number[]} */
     const perDraw = [];
     /** @type {number[]} */

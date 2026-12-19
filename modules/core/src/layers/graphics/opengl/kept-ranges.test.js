@@ -7,7 +7,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { KEPT_BYTES, WATCHED_RANGES, createKeptRanges, keptLooks } from './kept-ranges.js';
+import {
+    KEPT_BYTES, WATCHED_RANGES, createKeptRanges, keptLooks, recordedKeep,
+} from './kept-ranges.js';
+import { GuestSpan } from '../internal/guest-span.js';
+import { portOver } from '../../memory/pointers.fixture.js';
+import { bytesAllocatedBy } from './allocation.fixture.js';
+import { lendingOver } from '../remote/lending.fixture.js';
+import { createWriteStamps } from '../remote/write-stamps.js';
 
 const AT = 0x4000;
 const LENGTH = 12;
@@ -175,3 +182,64 @@ test('a watched range kept from its copy no longer counts among the ranges watch
     assert.equal(keep.stillAt('indices', AT - 16, LENGTH, keptLooks()), 'handed',
         'two ranges watched, far fewer than the most, and neither let go');
 });
+
+test('a range written and asked about again through Cellar\'s write stamps makes no list of'
+    + ' pages, and still finds a write', async()=>{
+    const { run, ram } = await lendingOver(1 << 20);
+    const stamps = createWriteStamps(run);
+    const keep = createKeptRanges(()=>null, stamps.watch);
+    const at = 0x10000;
+    keep.stillAt('indices', at, 0x8000, keptLooks());
+    const asks = ()=>{
+        for (let n = 0; n < 2000; n++)
+        {
+            stamps.mark(at + (n & 7) * 0x1000, 4);
+            keep.stillAt('indices', at, 0x8000, keptLooks());
+        }
+    };
+    // Warm: what compiling and tiering the loop makes is not the asks'.
+    for (let round = 0; round < 3; round++)
+    {
+        asks();
+    }
+    const bytes = await bytesAllocatedBy(asks, { within: 'stamps.js' });
+    // A list of the pages written made at every look: 100 KB and more here.
+    assert.ok(bytes < 8192, `${bytes} bytes for 2000 asks`);
+    ram[at + 0x4000] = 1;
+    stamps.mark(at + 0x4000, 1);
+    assert.equal(keep.stillAt('indices', at, 0x8000, keptLooks()), 'written');
+    assert.equal(keep.stillAt('indices', at, 0x8000, keptLooks()), 'handed');
+    stamps.close();
+    run.close();
+});
+
+test('a range kept again is handed the span it was handed before, and lent only once written',
+    async()=>{
+        /** @type {number[]} */
+        const lent = [];
+        let written = 0;
+        const guest = portOver(new Uint8Array(0x20000));
+        const keep = recordedKeep(guest, ()=>({ take: ()=>(written-- > 0 ? [1] : []) }),
+            address=>lent.push(address));
+        const first = keep('indices', 0x10000, 0x400).bytes;
+        assert.ok(first instanceof GuestSpan);
+        const keeps = ()=>{
+            for (let n = 0; n < 2000; n++)
+            {
+                keep('indices', 0x10000, 0x400);
+            }
+        };
+        // Warm: what compiling and tiering the loop makes is not the keeps'.
+        for (let round = 0; round < 3; round++)
+        {
+            keeps();
+        }
+        const bytes = await bytesAllocatedBy(keeps, { within: 'opengl/kept-ranges.js' });
+        // A span made at every keep came to 170 KB here.
+        assert.ok(bytes < 8192, `${bytes} bytes for 2000 keeps`);
+        assert.equal(keep('indices', 0x10000, 0x400).bytes, first);
+        assert.deepEqual(lent, [0x10000]);
+        written = 1;
+        keep('indices', 0x10000, 0x400);
+        assert.deepEqual(lent, [0x10000, 0x10000], 'lent again once written');
+    });

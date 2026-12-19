@@ -28,11 +28,12 @@ const BENCH = fileURLToPath(new URL('../../../../../../tools/bench/gl-ring-draws
 const FRAME_KB = 78;
 
 /**
- * The engine's, in the GL calls: 89 to 93 KB, 59 of them Cellar's write stamps answering
- * each look with a list of its own (the tree made 119 to 125, the twin renderer copying its
- * slots and reads and scanning bounds into records of their own at every draw).
+ * The engine's, in the GL calls, watching the program's writes by the processor's write
+ * clock as a run does: 33 to 39 KB over 48 frames (the tree made 42 to 44, a stand-in for
+ * the ring's service and a span for each kept range made every time; 119 to 125 before the
+ * twin renderer stopped copying its slots and reads at every draw).
  */
-const ENGINE_KB = 100;
+const ENGINE_KB = 40;
 
 const REALTIME = process.env.BOTTLIFY_REALTIME === '1';
 const ALONE = 'runs alone, where nothing else takes the processor: npm run test:realtime';
@@ -41,7 +42,8 @@ const ALONE = 'runs alone, where nothing else takes the processor: npm run test:
  * Sites a draw once allocated at, and the most each makes a frame now: `uniformsOf` made
  * 12 KB and its iterator 8, `slotsOf`, `allBuffers`, `clearWith`, `noteWritten` 4 to 6 each,
  * `lentWhole` 3 and `setBindings` 5; on the engine's side the twin's `drawArrays` 4 and its
- * iterator 4, `clientReads` 9, `indexBounds` 6, `claimWritten`'s iterator 2. One sample alone
+ * iterator 4, `clientReads` 9, `indexBounds` 6, `claimWritten`'s iterator 2, `serviceOf` 4
+ * and the kept range's span 2. One sample alone
  * reads as 1 KB, so a site that makes nothing is held under 2.
  * @type {Record<'worker' | 'engine', [RegExp, number][]>}
  */
@@ -51,12 +53,13 @@ const CUT = {
         [/^noteWritten /, 2], [/^keepUnits /, 2], [/^lentWhole /, 2], [/^setBindings /, 2],
         [/^colourAttachmentsOf /, 2]],
     engine: [[/^drawArrays gpu-model/, 2], [/^next :0 <- drawArrays gpu-model/, 2],
-        [/^clientReads /, 2], [/^indexBounds /, 2], [/^next :0 <- claimWritten /, 2]],
+        [/^clientReads /, 2], [/^indexBounds /, 2], [/^next :0 <- claimWritten /, 2],
+        [/^serviceOf /, 2], [/^\(anonymous\) kept-ranges/, 2]],
 };
 
 test('a frame of Doom 3\'s shape leaves under a bound of garbage on the graphics worker and in'
     + ' the engine\'s GL calls', { skip: REALTIME ? false : ALONE }, ()=>{
-    const out = execFileSync(process.execPath, [BENCH, '--runs', '0', '--frames', '36',
+    const out = execFileSync(process.execPath, [BENCH, '--runs', '0', '--frames', '60',
         '--warm', '12', '--sites', '400', '--dynamic', '--models', '8'],
     { encoding: 'utf8' });
     const total = /allocated a frame, sampled: engine (\d+) KB, worker (\d+) KB/.exec(out);

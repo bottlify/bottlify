@@ -5,6 +5,7 @@
  */
 
 import { D3DFMT_INDEX } from './constants.js';
+import { wroteSince } from '../opengl/kept-ranges.js';
 
 /** D3DUSAGE_DYNAMIC: a buffer the program may write while the GPU reads it. */
 const DYNAMIC = 0x200;
@@ -190,7 +191,7 @@ function namedRange(streams, count, indices, startIndex, indexCount, indexed){
  *     what a read after `named` found
  *
  * @param {((address: number, length: number) =>
- *     ({ take: (address: number, length: number) => number[] } | null)) | undefined} watchWrites
+ *     (import('../opengl/kept-ranges.js').RangeWatch | null)) | undefined} watchWrites
  * @returns {IndexRanges | null}
  */
 export function createIndexRanges(watchWrites){
@@ -202,8 +203,8 @@ export function createIndexRanges(watchWrites){
      * Each buffer's watch, over the storage it had when watched, and its ranges
      * by their first index's address.
      *
-     * @type {WeakMap<object, { base: number, watch: { take: (address: number,
-     *     length: number) => number[] } | null, ranges: Map<number,
+     * @type {WeakMap<object, { base: number,
+     *     watch: import('../opengl/kept-ranges.js').RangeWatch | null, ranges: Map<number,
      *     { bytes: number, low: number, high: number }> }>}
      */
     const buffers = new WeakMap();
@@ -223,7 +224,7 @@ export function createIndexRanges(watchWrites){
             {
                 return null;
             }
-            if (kept.watch.take(at, bytes).length > 0)
+            if (wroteSince(kept.watch, at, bytes))
             {
                 kept.ranges.clear();
                 return null;

@@ -58,7 +58,9 @@ let looks = 0;
 export const keptLooks = ()=>looks;
 
 /**
- * @typedef {{ take: (address: number, length: number) => number[] }} RangeWatch
+ * @typedef {{ take: (address: number, length: number) => number[],
+ *     changed?: (address: number, length: number) => number }} RangeWatch
+ *     `changed` where the watch can answer how many pages without a list of them
  * @typedef {((address: number, length: number) => RangeWatch | null) | null | undefined}
  *     WatchWrites  the engine's write watch (`watchWrites`)
  */
@@ -135,7 +137,7 @@ export function createKeptRanges(take, watchWrites = null){
             if (watch)
             {
                 // Looked at from now: what is taken now is what it compares against.
-                watch.take(address, length);
+                wroteSince(watch, address, length);
                 const added = spareWatched.pop() ?? /** @type {KeptRange} */ ({ code: 0,
                     address: 0, length: 0, watch: null, from: 0, drop: null, bytes: null,
                     at: 0 });
@@ -166,7 +168,7 @@ export function createKeptRanges(take, watchWrites = null){
         {
             watched.touch(range);
         }
-        if (range.watch.take(address, length).length > 0)
+        if (wroteSince(range.watch, address, length))
         {
             // Taken here, the write is the next draw's: it takes the range again.
             range.from = ++looks;
@@ -353,6 +355,15 @@ function createRanges(){
 }
 
 /**
+ * Whether the watch found the range written since its last look, the look taken: by its
+ * count where it has one, which makes nothing.
+ *
+ * @param {RangeWatch} watch @param {number} address @param {number} length
+ */
+export const wroteSince = (watch, address, length)=>
+    (watch.changed ? watch.changed(address, length) : watch.take(address, length).length) > 0;
+
+/**
  * Whether a range is new or written since its side last took it, by the engine's
  * write watch (`watchWrites`); always, without one.
  *
@@ -365,11 +376,14 @@ const written = (entry, address, length, watchWrites)=>{
     {
         entry.watch = watchWrites?.(address, length) ?? null;
         // Looked at from now: what is taken now is what it compares against.
-        entry.watch?.take(address, length);
+        if (entry.watch)
+        {
+            wroteSince(entry.watch, address, length);
+        }
         entry.from = looks;
         return true;
     }
-    if (entry.watch === null || entry.watch.take(address, length).length > 0 || entry.stale)
+    if (entry.watch === null || wroteSince(entry.watch, address, length) || entry.stale)
     {
         entry.stale = false;
         entry.from = looks;
@@ -392,6 +406,15 @@ export function localKeep(guest, watchWrites){
 }
 
 /**
+ * A kept range's bytes in the program's memory: the span it was handed last where that is
+ * one, as its address and length never change; one made at every draw was a draw's garbage.
+ *
+ * @param {KeptRange} entry @param {import('../../../system/port.js').Port} guest
+ */
+const spanOf = (entry, guest)=>(entry.bytes instanceof GuestSpan && entry.bytes.guest === guest
+    ? entry.bytes : new GuestSpan(guest, entry.address, entry.length));
+
+/**
  * The recording's side: a range is lent (`lend`, the recording's `read`) where it is
  * new or written since; its bytes are always answered, for the model to read.
  *
@@ -407,7 +430,7 @@ export function recordedKeep(guest, watchWrites, lend){
         {
             lend(address, length);
         }
-        return new GuestSpan(guest, address, length);
+        return spanOf(entry, guest);
     }, watchWrites);
 }
 
@@ -420,6 +443,6 @@ export function recordedKeep(guest, watchWrites, lend){
  * @returns {Keep}
  */
 export function playedKeep(guest, lent){
-    return createKeptRanges((_, address, length)=>(lent(address, length)
-        ? new GuestSpan(guest, address, length) : null));
+    return createKeptRanges((entry, address, length)=>(lent(address, length)
+        ? spanOf(entry, guest) : null));
 }
