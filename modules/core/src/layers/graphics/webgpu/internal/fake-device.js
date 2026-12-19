@@ -275,6 +275,14 @@ export function pipelineRefusal(descriptor, features){
     return null;
 }
 
+/** @type {readonly any[]} */
+const NO_ENTRIES = Object.freeze([]);
+
+/** @param {any} face  whether a stencil face's operations write the stencil */
+const writesFace = face=>!!face && ((face.failOp !== undefined && face.failOp !== 'keep')
+    || (face.depthFailOp !== undefined && face.depthFailOp !== 'keep')
+    || (face.passOp !== undefined && face.passOp !== 'keep'));
+
 /**
  * @param {{ compilationMessages?: Record<string, any[]>,
  *           refusePipeline?: (descriptor: any) => string | null | undefined,
@@ -600,9 +608,7 @@ export function createFakeDevice(options = {}){
             bound = pipeline;
             const stencil = pipeline?.descriptor?.depthStencil;
             const writesStencil = (stencil?.stencilWriteMask ?? 0xffffffff) !== 0
-                && [stencil?.stencilFront, stencil?.stencilBack].some(face=>face
-                    && [face.failOp, face.depthFailOp, face.passOp]
-                        .some(op=>op !== undefined && op !== 'keep'));
+                && (writesFace(stencil?.stencilFront) || writesFace(stencil?.stencilBack));
             if (((depthReadOnly && stencil?.depthWriteEnabled)
                 || (stencilReadOnly && writesStencil)) && !encoder.invalid)
             {
@@ -625,6 +631,34 @@ export function createFakeDevice(options = {}){
                 }
             }
         };
+        /**
+         * The entry of a group that samples a view this pass writes, if any: loops, so that
+         * a quiet device makes nothing a draw (`quiet`).
+         * @param {any} group
+         */
+        const sampledWritten = group=>{
+            const entries = group?.entries ?? NO_ENTRIES;
+            for (let e = 0; e < entries.length; e++)
+            {
+                const resource = entries[e].resource;
+                if (!resource?.texture)
+                {
+                    continue;
+                }
+                for (let w = 0; w < written.length; w++)
+                {
+                    const view = written[w];
+                    if (overlaps(view, resource) && !(view === depthAttachment?.view
+                        && ((depthReadOnly && resource.viewDescriptor?.aspect === 'depth-only')
+                            || (stencilReadOnly
+                                && resource.viewDescriptor?.aspect === 'stencil-only'))))
+                    {
+                        return entries[e];
+                    }
+                }
+            }
+            return undefined;
+        };
         // A dynamic binding resolves to the byte range the shader would read:
         // the offsets arrive in binding order, and the resource names the
         // buffer and the block's declared size. Recording that, not only the
@@ -637,13 +671,7 @@ export function createFakeDevice(options = {}){
          */
         pass.setBindGroup = (index, group, offsets)=>{
             stats.bindGroups++;
-            const both =/** @type {any[]} */ (group?.entries ?? [])
-                .find(entry=>entry.resource?.texture && written.some(view=>
-                    overlaps(view, entry.resource) && !(view === depthAttachment?.view
-                        && ((depthReadOnly
-                            && entry.resource.viewDescriptor?.aspect === 'depth-only')
-                            || (stencilReadOnly
-                                && entry.resource.viewDescriptor?.aspect === 'stencil-only')))));
+            const both = sampledWritten(group);
             if (both && !encoder.invalid)
             {
                 encoder.invalid = true;
@@ -705,6 +733,24 @@ export function createFakeDevice(options = {}){
             record('drawIndexedIndirect', { buffer, offset });
         };
         pass.end = ()=>record('endPass', {});
+        if (quiet)
+        {
+            // What a draw sets, checked as above and logged nowhere: a run measuring the
+            // engine's garbage over this device sees none of the device's.
+            pass.setViewport = ()=>{};
+            pass.setScissorRect = ()=>{};
+            pass.setStencilReference = ()=>{};
+            pass.setBlendConstant = ()=>{};
+            pass.setVertexBuffer = (/** @type {number} */ slot)=>{
+                vertexSlots.add(slot);
+            };
+            pass.setIndexBuffer = ()=>{};
+            pass.draw = ()=>{
+                stats.draws++;
+                slotsSet();
+            };
+            pass.drawIndexed = pass.draw;
+        }
         calls.push({ op: 'beginRenderPass', pass, descriptor });
         return pass;
     };

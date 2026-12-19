@@ -53,6 +53,7 @@ import { writeNormalMatrix } from './lighting.js';
 import {
     FACE_STRIDE, Level, attachedLevelKey, attachmentImage, attachmentLayers, baseLevelOf,
     createTextureObject, isTextureComplete, levelKey, ownBytes, swizzleCode, unionRect,
+    widenWritten,
 } from './objects.js';
 import { dxt1ToAstc, dxt1Transcodes } from '../webgpu/internal/astc.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
@@ -2702,7 +2703,14 @@ export function createGpuRenderer(services){
         };
         buffers.set(buffer, record);
         // A fresh backing has the whole store to receive.
-        buffer.written = buffer.size > 0 ? { start: 0, end: buffer.size } : null;
+        if (buffer.size > 0)
+        {
+            widenWritten(buffer, 0, buffer.size, true);
+        }
+        else
+        {
+            buffer.written = null;
+        }
         return record;
     };
 
@@ -3031,6 +3039,7 @@ export function createGpuRenderer(services){
      * @returns {import('./wgsl.js').DrawState}
      */
     const drawStateOf = (scene, layout, topology, target)=>{
+        // The state's GLSL program and fog are its own records too, copied by `keyOf`.
         const unitCount = Math.min(scene.units.length, UNITS);
         for (let k = 0; k < unitCount; k++)
         {
@@ -3068,15 +3077,23 @@ export function createGpuRenderer(services){
         state.depthFormat = target.depthFormat;
         state.targets = target.flipped || scene.perBuffer
             ? targetsOf(scene, target, colourMask) : undefined;
-        state.glsl = glsl ? { id: glsl.id, program: glsl.linked,
-            subroutines: scene.subroutines ?? null } : null;
+        if (glsl)
+        {
+            DRAW_GLSL.id = glsl.id;
+            DRAW_GLSL.program = glsl.linked;
+            DRAW_GLSL.subroutines = scene.subroutines ?? null;
+        }
+        state.glsl = glsl ? DRAW_GLSL : null;
         state.samplerSwizzles = glsl ? samplerSwizzlesOf(scene, glsl) : '';
         state.twoSide = glsl ? scene.twoSide : false;
         state.units = units;
         state.colourSum = scene.colourSum;
-        state.fog = scene.fog
-            ? { mode: scene.fog.mode, fromCoordinate: scene.fog.fromCoordinate }
-            : null;
+        if (scene.fog)
+        {
+            DRAW_FOG.mode = scene.fog.mode;
+            DRAW_FOG.fromCoordinate = scene.fog.fromCoordinate;
+        }
+        state.fog = scene.fog ? DRAW_FOG : null;
         state.alphaFunc = scene.alphaTest ? scene.alphaTest.func : null;
         // The stipple cuts filled primitives only (OpenGL 2.1 section 3.5.2).
         state.stipple = topology === 'triangle-list' ? scene.polygonStipple?.key ?? '' : '';
@@ -3104,6 +3121,10 @@ export function createGpuRenderer(services){
         state.clip = vertexShader ? null : clipStateOf(scene);
         return state;
     };
+
+    /** `drawStateOf`'s GLSL program and fog, filled again by each draw. */
+    const DRAW_GLSL = /** @type {any} */ ({ id: 0, program: null, subroutines: null });
+    const DRAW_FOG = /** @type {any} */ ({ mode: 0, fromCoordinate: false });
 
     /**
      * A draw state's colour targets where they are not the window's one alike: apart, since
@@ -3157,32 +3178,52 @@ export function createGpuRenderer(services){
     });
 
     /**
-     * A layout's strides and steps: the last answer while its slots step alike, never
-     * written again, since a draw state's key keeps them.
+     * Each layout's strides and steps met so far, never written again, since a draw state's
+     * key keeps them: a frame's draws move among a few layouts, and one made at each change
+     * was garbage. Past `SLOTS_KEPT` a layout's is made for its draw alone.
      *
-     * @type {{ strides: number[], steps: string }}
+     * @type {{ strides: number[], steps: string }[]}
      */
-    let lastSlots = { strides: [], steps: '' };
-    /** @param {import('./gpu-layout.js').DrawLayout} layout */
-    const slotsOf = layout=>{
-        const slots = layout.slots;
-        const known = lastSlots;
-        let same = known.strides.length === slots.length;
-        let instanced = false;
+    const knownSlots = [];
+    const SLOTS_KEPT = 64;
+    /**
+     * @param {{ strides: number[], steps: string }} known
+     * @param {import('./gpu-layout.js').DrawLayout['slots']} slots
+     */
+    const sameLayoutSlots = (known, slots)=>{
+        if (known.strides.length !== slots.length)
+        {
+            return false;
+        }
         for (let k = 0; k < slots.length; k++)
         {
             const stepped = slots[k].divisor > 0;
-            instanced ||= stepped;
-            same &&= known.strides[k] === slots[k].stride
-                && (known.steps === '' ? !stepped : (known.steps[k] === 'i') === stepped);
+            if (known.strides[k] !== slots[k].stride
+                || (known.steps === '' ? stepped : (known.steps[k] === 'i') !== stepped))
+            {
+                return false;
+            }
         }
-        if (!same)
+        return true;
+    };
+    /** @param {import('./gpu-layout.js').DrawLayout} layout */
+    const slotsOf = layout=>{
+        const slots = layout.slots;
+        for (let at = 0; at < knownSlots.length; at++)
         {
-            lastSlots = { strides: slots.map(slot=>slot.stride),
-                steps: instanced ? slots.map(slot=>(slot.divisor > 0 ? 'i' : 'v')).join('')
-                    : '' };
+            if (sameLayoutSlots(knownSlots[at], slots))
+            {
+                return knownSlots[at];
+            }
         }
-        return lastSlots;
+        const instanced = slots.some(slot=>slot.divisor > 0);
+        const made = { strides: slots.map(slot=>slot.stride),
+            steps: instanced ? slots.map(slot=>(slot.divisor > 0 ? 'i' : 'v')).join('') : '' };
+        if (knownSlots.length < SLOTS_KEPT)
+        {
+            knownSlots.push(made);
+        }
+        return made;
     };
 
     /** Each depth state, made once. @type {Map<number, { test: boolean, func: number, write: boolean }>} */
@@ -3309,15 +3350,15 @@ export function createGpuRenderer(services){
     /**
      * Whether a scene's active units read into the fixed block what the cache's units did
      * but for their matrices, which the matrices' version answers for: the same units, in
-     * the same order, each with the same environment colour reference - replaced whole on a
-     * change (`env.colour = [...]` in `context-textures.js`), so identity means unchanged.
-     * A unit generating coordinates is always read as changed, which is rare enough.
+     * the same order, each with the same environment colour (replaced whole on a change in
+     * `context-textures.js`); a unit generating coordinates is always read as changed.
      *
-     * @param {{ unitIndices: number[], unitColours: any[], unitsGenerate: boolean }} kept
+     * @param {{ unitIndices: number[], unitColours: any[], unitCount: number,
+     *     unitsGenerate: boolean }} kept
      * @param {readonly import('./pipeline.js').SceneUnit[]} units
      */
     const sameUnits = (kept, units)=>{
-        if (kept.unitsGenerate || kept.unitIndices.length !== units.length)
+        if (kept.unitsGenerate || kept.unitCount !== units.length)
         {
             return false;
         }
@@ -3335,14 +3376,15 @@ export function createGpuRenderer(services){
 
     /**
      * What `sameUnits` compares of a scene's units, kept in the cache's own lists: the
-     * scene's units are filled again by the next draw.
+     * scene's units are filled again by the next draw. The lists keep their room; the count
+     * says how much of them is the draw's (a length set each draw made their store again).
      *
-     * @param {{ unitIndices: number[], unitColours: any[], unitsGenerate: boolean }} kept
+     * @param {{ unitIndices: number[], unitColours: any[], unitCount: number,
+     *     unitsGenerate: boolean }} kept
      * @param {readonly import('./pipeline.js').SceneUnit[]} units
      */
     const keepUnits = (kept, units)=>{
-        kept.unitIndices.length = units.length;
-        kept.unitColours.length = units.length;
+        kept.unitCount = units.length;
         kept.unitsGenerate = false;
         for (let i = 0; i < units.length; i++)
         {
@@ -3378,14 +3420,16 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * @param {readonly (readonly number[])[]} a @param {readonly (readonly number[])[]} b
+     * @param {{ clipPlanes: readonly (readonly number[])[], clipCount: number }} kept
+     * @param {readonly (readonly number[])[]} b
      */
-    const sameClipPlanes = (a, b)=>{
-        if (a.length !== b.length)
+    const sameClipPlanes = (kept, b)=>{
+        const a = kept.clipPlanes;
+        if (kept.clipCount !== b.length)
         {
             return false;
         }
-        for (let i = 0; i < a.length; i++)
+        for (let i = 0; i < b.length; i++)
         {
             if (a[i][0] !== b[i][0] || a[i][1] !== b[i][1] || a[i][2] !== b[i][2]
                 || a[i][3] !== b[i][3])
@@ -3444,7 +3488,8 @@ export function createGpuRenderer(services){
      * to be reused when nothing it was built from has moved.
      *
      * @type {WeakMap<object, { matrices: object, matrixVersion: number,
-     *           unitIndices: number[], unitColours: any[], unitsGenerate: boolean,
+     *           unitIndices: number[], unitColours: any[], unitCount: number,
+     *           unitsGenerate: boolean,
      *           current: import('./pipeline.js').Scene['current'],
      *           fog: import('./pipeline.js').Scene['fog'],
      *           fogValues: NonNullable<import('./pipeline.js').Scene['fog']>,
@@ -3452,7 +3497,7 @@ export function createGpuRenderer(services){
      *           depthDirection: number, ySign: number, height: number,
      *           upperLeft: boolean, zeroToOne: boolean,
      *           block: UniformSlot, lit: boolean,
-     *           clipPlanes: (readonly number[])[] }>}
+     *           clipPlanes: (readonly number[])[], clipCount: number }>}
      */
     const fixedUniformsCache = new WeakMap();
 
@@ -3472,7 +3517,7 @@ export function createGpuRenderer(services){
         const cached = fixedUniformsCache.get(context);
         // A lit draw's block is built anew: the lighting's values are not compared.
         if (cached && !scene.lighting && !cached.lit
-            && sameClipPlanes(cached.clipPlanes, scene.clipPlanes)
+            && sameClipPlanes(cached, scene.clipPlanes)
             && cached.matrices === scene.matrices
             && cached.matrixVersion === scene.matrices.version
             && sameUnits(cached, scene.units)
@@ -3566,10 +3611,11 @@ export function createGpuRenderer(services){
         // The context's entry, written over: it holds what the scene named, never the scene
         // nor its records, which the next draw fills again.
         const kept = cached ?? { matrices: scene.matrices, matrixVersion: 0,
-            unitIndices: [], unitColours: [], unitsGenerate: false, current: scene.current,
+            unitIndices: [], unitColours: [], unitCount: 0, unitsGenerate: false,
+            current: scene.current,
             fog: null, fogValues: { mode: 0, density: 0, start: 0, end: 0, colour: [],
                 fromCoordinate: false }, alphaTest: null, depthDirection, block: slot,
-            lit: false, clipPlanes: [], ySign, height: 0, upperLeft, zeroToOne };
+            lit: false, clipPlanes: [], clipCount: 0, ySign, height: 0, upperLeft, zeroToOne };
         kept.matrices = scene.matrices;
         kept.matrixVersion = scene.matrices.version;
         keepUnits(kept, scene.units);
@@ -3579,10 +3625,10 @@ export function createGpuRenderer(services){
         kept.depthDirection = depthDirection;
         kept.block = slot;
         kept.lit = scene.lighting !== null;
-        kept.clipPlanes.length = 0;
-        for (const plane of scene.clipPlanes)
+        kept.clipCount = scene.clipPlanes.length;
+        for (let plane = 0; plane < kept.clipCount; plane++)
         {
-            kept.clipPlanes.push(plane);
+            kept.clipPlanes[plane] = scene.clipPlanes[plane];
         }
         kept.ySign = ySign;
         kept.height = target.height;
@@ -3972,6 +4018,7 @@ export function createGpuRenderer(services){
         const entry = { key, state: { ...state,
             units: state.units.map(unit=>({ ...unit, generation: unit.generation.slice(),
                 combine: unit.mode === GL.COMBINE ? copyCombine(unit.combine) : unit.combine })),
+            fog: state.fog && { ...state.fog }, glsl: state.glsl && { ...state.glsl },
             vertexProgram: state.vertexProgram && { ...state.vertexProgram },
             fragmentProgram: state.fragmentProgram && { ...state.fragmentProgram } } };
         const list = keyedStates.get(hash);

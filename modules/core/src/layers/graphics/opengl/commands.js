@@ -259,6 +259,18 @@ const programParameterVector = method=>({
     make: (context, c)=>context[method](c.arg(0) >>> 0, c.arg(1) >>> 0, filled(VECTOR, c.floats)),
 });
 
+/**
+ * A four-float call's words 2 to 5 as `VECTOR`, the one the vector forms hand on.
+ * @param {import('../d3d8/commands.js').CommandArgs} c
+ */
+const immediateVector = c=>{
+    VECTOR[0] = asFloat(c.arg(2));
+    VECTOR[1] = asFloat(c.arg(3));
+    VECTOR[2] = asFloat(c.arg(4));
+    VECTOR[3] = asFloat(c.arg(5));
+    return VECTOR;
+};
+
 /** @param {string} method @returns {import('../d3d8/commands.js').CommandEntry} */
 const matrix = method=>({
     args: 1, pointer: 0, bytes: 64,
@@ -447,12 +459,10 @@ const TABLE = {
     glProgramLocalParameter4fvARB: programParameterVector('glProgramLocalParameter4fARB'),
     glProgramEnvParameter4fARB: { args: 6,
         make: (context, c)=>context.glProgramEnvParameter4fARB(c.arg(0) >>> 0, c.arg(1) >>> 0,
-            Float32Array.of(asFloat(c.arg(2)), asFloat(c.arg(3)), asFloat(c.arg(4)),
-                asFloat(c.arg(5)))) },
+            immediateVector(c)) },
     glProgramLocalParameter4fARB: { args: 6,
         make: (context, c)=>context.glProgramLocalParameter4fARB(c.arg(0) >>> 0, c.arg(1) >>> 0,
-            Float32Array.of(asFloat(c.arg(2)), asFloat(c.arg(3)), asFloat(c.arg(4)),
-                asFloat(c.arg(5)))) },
+            immediateVector(c)) },
     // --- lights and fog: a frame sets them per object ---
     glLightfv: sizedVector(2, 'glLightfv', new Map([...COLOURED, GL.POSITION]
         .map(name=>/** @type {[number, number]} */ ([name, 4])).concat([[GL.SPOT_DIRECTION, 3]]))),

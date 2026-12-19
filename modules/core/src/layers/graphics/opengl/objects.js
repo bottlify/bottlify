@@ -310,6 +310,9 @@ export class TextureMap extends Map
  *           flushed map written back so far, relative to the store
  * @property {{ start: number, end: number } | null} written   the bytes the
  *           program has rewritten since a copy kept elsewhere last read them
+ *           (`widenWritten`), null once that copy took them
+ * @property {{ start: number, end: number }} [writtenRange]  the record `written` is when
+ *           not null, the buffer's own, filled again
  * @property {number} version  raised on every glBufferDataARB, glBufferSubDataARB
  *           or write-back unmap, so a reader of its bytes elsewhere -- the
  *           index scan cache in gpu.js -- can tell a redefined or rewritten
@@ -966,4 +969,27 @@ export function attachmentImage(attachment){
         ? 'depthStencil' : base === GL.STENCIL_INDEX ? 'stencil' : 'colour';
     return { holds, width: level.width, height: level.height,
         internalFormat: level.internalFormat };
+}
+
+/**
+ * Widens the bytes of a buffer's store written since a copy kept elsewhere last took them
+ * (`written`), or begins them anew (`fresh`, a store redefined whole). The buffer's own
+ * record, filled again: a range made at every write was a frame's garbage, a dynamic vertex
+ * store being written before most draws.
+ *
+ * @param {BufferObject} buffer @param {number} start @param {number} end
+ * @param {boolean} [fresh]
+ */
+export function widenWritten(buffer, start, end, fresh = false){
+    const written = fresh ? null : buffer.written;
+    if (written)
+    {
+        written.start = Math.min(written.start, start);
+        written.end = Math.max(written.end, end);
+        return;
+    }
+    const range = buffer.writtenRange ??= { start, end };
+    range.start = start;
+    range.end = end;
+    buffer.written = range;
 }

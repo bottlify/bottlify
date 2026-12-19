@@ -22,7 +22,7 @@ import { GL } from './constants.js';
 import {
     INTERLEAVED_LAYOUTS, componentBytes, isPacked, readElement, readIndex,
 } from './arrays.js';
-import { createBufferObject } from './objects.js';
+import { createBufferObject, widenWritten } from './objects.js';
 import { SIZED_FORMATS, TEX } from './formats.js';
 import { clientBytes, transferError, unpackToStorage } from './texture-transfer.js';
 import { TEXTURE_COORDS } from './state.js';
@@ -1038,10 +1038,7 @@ export function installArrayCalls(context, kernel){
      * @param {number} size
      */
     const noteWritten = (buffer, offset, size)=>{
-        buffer.written = buffer.written
-            ? { start: Math.min(buffer.written.start, offset),
-                end: Math.max(buffer.written.end, offset + size) }
-            : { start: offset, end: offset + size };
+        widenWritten(buffer, offset, offset + size);
         buffer.version++;
     };
 
@@ -2550,7 +2547,14 @@ export function installArrayCalls(context, kernel){
             buffer.size = size;
             buffer.captured = false;
             buffer.usage = usage;
-            buffer.written = size > 0 ? { start: 0, end: size } : null;
+            if (size > 0)
+            {
+                widenWritten(buffer, 0, size, true);
+            }
+            else
+            {
+                buffer.written = null;
+            }
             buffer.version++;
             if (data !== null && typeof data !== 'number')
             {
@@ -2607,7 +2611,7 @@ export function installArrayCalls(context, kernel){
             buffer.size = size;
             buffer.captured = false;
             buffer.usage = GL.DYNAMIC_DRAW;
-            buffer.written = { start: 0, end: size };
+            widenWritten(buffer, 0, size, true);
             buffer.version++;
             const memory = kernel.memory();
             if (data !== null && typeof data !== 'number')
@@ -2734,10 +2738,7 @@ export function installArrayCalls(context, kernel){
             mirrorToMap(buffer, start, length);
             if (length > 0)
             {
-                buffer.written = buffer.written
-                    ? { start: Math.min(buffer.written.start, start),
-                        end: Math.max(buffer.written.end, start + length) }
-                    : { start, end: start + length };
+                widenWritten(buffer, start, start + length);
                 buffer.version++;
             }
         },

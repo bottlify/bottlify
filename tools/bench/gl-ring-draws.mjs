@@ -38,8 +38,9 @@
  * profiler, garbage included, for the bytes a frame allocates on each side: the worker's
  * is what is made while it plays (and while the played frame ends after the swap), the
  * engine's what is made in the calls into the context, the bench's own writing of the
- * ring left out. --sites lists that many top allocating functions a side (a function's
- * own bytes; run node with --no-turbo-inlining --no-maglev-inlining for the exact site),
+ * ring and the fake GPU's work left out. --sites lists that many top allocating functions
+ * a side (a function's own bytes, a built-in's named with its caller; run node with
+ * --no-turbo-inlining --no-maglev-inlining for the exact site),
  * --profile writes the profile for DevTools.
  * --watch clock watches the program's writes as the processor's write clock does
  * (`cpu/internal/write-clock.js`) over page marks the bench keeps as the translator's are
@@ -806,7 +807,7 @@ async function run(profiler = null){
 /**
  * The bytes a sampled profile says each side allocated, its samples taken in order between
  * the marks (`MARKS`): the worker's while it is open, else the engine's while that is open,
- * else the bench's own. Each node's samples are scaled to the bytes V8 gives the node.
+ * else the bench's own; what the fake device makes, and what it calls makes, is no side's.
  * @param {any} profile
  * @returns {{ engine: number, worker: number,
  *     sites: { engine: Map<string, number>, worker: Map<string, number> } }}
@@ -816,18 +817,31 @@ function allocatedBySide(profile){
     const selfBytes = new Map();
     /** @type {Map<number, string>} */
     const siteOf = new Map();
-    /** @param {any} node */
-    const walk = node=>{
+    /** What the fake device made, and what it called made: the bench's GPU, not ours. */
+    const device = new Set();
+    /** @param {any} frame */
+    const named = frame=>`${frame.functionName || '(anonymous)'} `
+        + `${frame.url.slice(frame.url.lastIndexOf('/') + 1)}:${frame.lineNumber + 1}`;
+    /**
+     * A built-in's site is named with its caller's (`next :0 <- uniformsOf gpu.js:3470`).
+     * @param {any} node @param {boolean} inDevice @param {string} caller
+     */
+    const walk = (node, inDevice, caller)=>{
         selfBytes.set(node.id, node.selfSize);
         const frame = node.callFrame;
-        siteOf.set(node.id, `${frame.functionName || '(anonymous)'} `
-            + `${frame.url.slice(frame.url.lastIndexOf('/') + 1)}:${frame.lineNumber + 1}`);
+        const here = inDevice || frame.url.endsWith('/fake-device.js');
+        if (here)
+        {
+            device.add(node.id);
+        }
+        const name = named(frame);
+        siteOf.set(node.id, frame.url === '' && caller ? `${name} <- ${caller}` : name);
         for (const child of node.children)
         {
-            walk(child);
+            walk(child, here, name);
         }
     };
-    walk(profile.head);
+    walk(profile.head, false, '');
     /** @type {Map<number, number>} */
     const sampled = new Map();
     for (const sample of profile.samples)
@@ -850,7 +864,7 @@ function allocatedBySide(profile){
         {
             worker = !worker;
         }
-        else if (worker || engine)
+        else if ((worker || engine) && !device.has(sample.nodeId))
         {
             const side = worker ? 'worker' : 'engine';
             const size = sample.size * /** @type {number} */ (selfBytes.get(sample.nodeId))

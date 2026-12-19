@@ -125,25 +125,28 @@ export function installIndexedCalls(context, kernel){
             }
             else if (cap === GL.COLOR_WRITEMASK)
             {
-                for (const mask of masks)
+                // Loops, not iterators or closures: glColorMask and glEnable run every draw.
+                for (let i = 0; i < masks.length; i++)
                 {
                     for (let k = 0; k < 4; k++)
                     {
-                        mask[k] = values[k];
+                        masks[i][k] = values[k];
                     }
                 }
             }
             else if (cap === GL.BLEND_SRC_RGB)
             {
-                apart.forEach(one=>{
-                    one.factors = null;
-                });
+                for (let i = 0; i < apart.length; i++)
+                {
+                    apart[i].factors = null;
+                }
             }
             else if (cap === GL.BLEND_EQUATION_RGB)
             {
-                apart.forEach(one=>{
-                    one.equations = null;
-                });
+                for (let i = 0; i < apart.length; i++)
+                {
+                    apart[i].equations = null;
+                }
             }
         },
         /** @returns {PerBuffer} */

@@ -30,6 +30,7 @@
  */
 
 import { GL } from './constants.js';
+import { widenWritten } from './objects.js';
 
 export const QUERY = Object.freeze({
     SAMPLES_PASSED: 0x8914,
@@ -364,10 +365,7 @@ export function installQueryCalls(context, kernel){
             /** @param {number} value */
             const put = value=>{
                 buffer.data.set(resultBytes(value, wide, signed), offset);
-                buffer.written = buffer.written
-                    ? { start: Math.min(buffer.written.start, offset),
-                        end: Math.max(buffer.written.end, offset + size) }
-                    : { start: offset, end: offset + size };
+                widenWritten(buffer, offset, offset + size);
                 buffer.version++;
             };
             if (pname === QUERY.QUERY_RESULT_AVAILABLE)

@@ -640,6 +640,14 @@ export function createGlContext(options = {}){
         return enterList(name, args);
     };
 
+    /** glClear's request, the clear's scissor box and what the device is asked: filled again. */
+    const CLEAR_REQUEST = /** @type {Parameters<typeof clearWith>[0]} */ ({ mask: 0,
+        colour: [0, 0, 0, 0], depth: 0, stencil: 0, masks: undefined });
+    const CLEAR_BOX = { x0: 0, y0: 0, x1: 0, y1: 0 };
+    const GPU_CLEAR = /** @type {any} */ ({ target: null, mask: 0, colour: CLEAR_REQUEST.colour,
+        depth: 0, stencil: 0, colourMask: null, masks: undefined, depthMask: false,
+        stencilMask: 0, scissor: CLEAR_BOX });
+
     /**
      * Clears what `request.mask` names within the scissor box, under the
      * write masks: the colour draw buffers each under its own (`masks`, red 1
@@ -650,23 +658,25 @@ export function createGlContext(options = {}){
      *     masks?: readonly number[] }} request
      */
     const clearWith = request=>{
-        const box = scissorBox();
+        const box = scissorBox(undefined, undefined, CLEAR_BOX);
         const writeMask = record(GL.COLOR_WRITEMASK).values;
         if (gpu && attached)
         {
-            gpu.clear(context, {
-                target: kernel.side.drawTarget(),
-                mask: request.mask,
-                colour: request.colour,
-                depth: request.depth,
-                stencil: request.stencil,
-                // Each channel's 0 or 1 as the state holds it, read once.
-                colourMask: writeMask,
-                masks: request.masks,
-                depthMask: record(GL.DEPTH_WRITEMASK).values[0] !== 0,
-                stencilMask: record(GL.STENCIL_WRITEMASK).values[0],
-                scissor: box,
-            });
+            // The context's own request, filled again by each clear: the device reads it
+            // before it answers.
+            const asked = GPU_CLEAR;
+            asked.target = kernel.side.drawTarget();
+            asked.mask = request.mask;
+            asked.colour = request.colour;
+            asked.depth = request.depth;
+            asked.stencil = request.stencil;
+            // Each channel's 0 or 1 as the state holds it, read once.
+            asked.colourMask = writeMask;
+            asked.masks = request.masks;
+            asked.depthMask = record(GL.DEPTH_WRITEMASK).values[0] !== 0;
+            asked.stencilMask = record(GL.STENCIL_WRITEMASK).values[0];
+            asked.scissor = box;
+            gpu.clear(context, asked);
             return;
         }
         if (request.mask & GL.COLOR_BUFFER_BIT)
@@ -1219,13 +1229,13 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_FRAMEBUFFER_OPERATION);
                 return;
             }
-            clearWith({
-                mask,
-                colour: record(GL.COLOR_CLEAR_VALUE).values,
-                depth: record(GL.DEPTH_CLEAR_VALUE).values[0],
-                stencil: record(GL.STENCIL_CLEAR_VALUE).values[0],
-                masks: kernel.side.perBuffer?.()?.masks,
-            });
+            const request = CLEAR_REQUEST;
+            request.mask = mask;
+            request.colour = record(GL.COLOR_CLEAR_VALUE).values;
+            request.depth = record(GL.DEPTH_CLEAR_VALUE).values[0];
+            request.stencil = record(GL.STENCIL_CLEAR_VALUE).values[0];
+            request.masks = kernel.side.perBuffer?.()?.masks;
+            clearWith(request);
         },
 
         /**
