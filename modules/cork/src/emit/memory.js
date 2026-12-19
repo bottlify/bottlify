@@ -32,6 +32,7 @@ import { FRAME_CHECK, FRAME_CLOSED, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRA
 import { I32, I64 } from './flags.js';
 import { Exit, Local } from './region.js';
 import { guestOf } from '../region.js';
+import { closeTables, f64Table, i32Table, openTables, u8Table } from './workspace.js';
 import {
     atTables, codeRangesAt, deltaType, fixedAt, intoRange, memory64Of, mmuAt, offsetPast,
     pageFlagsAt, scratchLocals, staleSpanAt,
@@ -1053,8 +1054,8 @@ const SAVED_RBP = /** @type {import('../decode/decoder.js').Operand} */ ({
 
 /**
  * @typedef {{ block: number, i: number, off: number, size: number, store: boolean,
- *     group?: Growing }} Access
- *     group: the group the walk joined it to (`planRegion`)
+ *     group?: Growing, n?: number }} Access
+ *     group: the group the walk joined it to (`planRegion`), n: its place in the walk's order
  *     the access of instruction `i` of a block: `off` from the values the
  *     group's registers held where the group began
  * @typedef {{ base: number, index: number, scale: number, db: number, di: number,
@@ -1066,9 +1067,9 @@ const SAVED_RBP = /** @type {import('../decode/decoder.js').Operand} */ ({
  *     a frame table needs (`framesOnly`, reads where reads go untested) tests
  *     no page flags
  * @typedef {Group & { block: number, depth: number, baseSym: number, indexSym: number,
- *     hi: number }} Growing
+ *     hi: number, n: number }} Growing
  *     a group being planned: the block it begins in, that block's depth in
- *     the tree of blocks taking windows, and the values it follows
+ *     the tree of blocks taking windows, the values it follows, and its number
  * @typedef {{ checks: Group[], access: Access | null, size: number, store: boolean,
  *     used: boolean, group: Group | null, loose?: boolean, stream?: Stream | null }} Planned
  *     `group`: the one group all the instruction's accesses joined, whose frame's
@@ -1085,8 +1086,6 @@ const SAVED_RBP = /** @type {import('../decode/decoder.js').Operand} */ ({
  *     (`passersBy`)
  * @typedef {{ base: number, index: number, scale: number, disp: number, size: number,
  *     store: boolean }} Place
- * @typedef {Map<number, Access[]>} Joined
- *     a block's accesses by instruction, each with the group it joined
  * @typedef {{ sym: number[], delta: number[], next: { n: number }, isym?: number[],
  *     iscale?: number[], cuts?: Cut[] }} Values
  *     what each register holds: a value the planner cannot see into (`sym`),
@@ -1240,49 +1239,72 @@ export function readsOnly(ins){
  *
  * @param {import('../decode/decoder.js').Instruction} ins @param {4 | 8} [word]  (`accessOf`)
  * @param {number} [codeBase]  (`placeOf`)
- * @returns {Place[]}
+ * @returns {number}  how many, in `PLACES` from its first slot
  */
 function groupAccessesOf(ins, word = 4, codeBase = 0){
     const { op, operands, prefixes } = ins;
     if (!ins.memory && !STACK_OPS.has(op))
     {
-        return NO_PLACES;
+        return 0;
     }
     const dst = operands[0];
     if ((op === 'push' || op === 'call' || op === 'jmp') && dst?.kind === 'mem'
         && dst.size === word && !prefixes.operand && dst.addressSize !== (word === 8 ? 32 : 16)
         && dst.segment !== 4 && dst.segment !== 5)
     {
-        const read = placeOf(dst, word, false, 0, codeBase);
-        return op === 'jmp' ? [read] : [read, placeOf(null, word, true, -word, codeBase)];
+        placeOf(0, dst, word, false, 0, codeBase);
+        if (op === 'jmp')
+        {
+            return 1;
+        }
+        placeOf(1, null, word, true, -word, codeBase);
+        return 2;
     }
     const access = accessOf(ins, word);
-    return access === null ? NO_PLACES
-        : [placeOf(access.operand, access.size, access.store, access.stack, codeBase)];
+    if (access === null)
+    {
+        return 0;
+    }
+    placeOf(0, access.operand, access.size, access.store, access.stack, codeBase);
+    return 1;
 }
 
 /** The operations that reach the stack with no memory operand. */
 const STACK_OPS = new Set(['push', 'pop', 'call', 'ret', 'leave']);
-/** @type {Place[]} */
-const NO_PLACES = [];
 
 /**
- * Where an access lies: its registers, scale and displacement.
+ * `groupAccessesOf`'s answer, overwritten by each call, as columns of its (at most two)
+ * places: a caller reads them before asking again. `disp` in doubles, as some are.
+ */
+const PLACES = { base: new Int32Array(2), index: new Int32Array(2), scale: new Int32Array(2),
+    disp: new Float64Array(2), size: new Int32Array(2), store: new Uint8Array(2) };
+
+/**
+ * Where an access lies, into slot `k` of `PLACES`: its registers, scale and displacement.
  *
+ * @param {number} k
  * @param {import('../decode/decoder.js').Operand | null} operand  null: the stack's slot
  * @param {number} size @param {boolean} store @param {number} stack  (`accessOf`)
  * @param {number} codeBase  the code block's (`spaceLayout`): a RIP-relative operand's
  *     displacement is its offset in it, its window's place in the space past it
- * @returns {Place}
  */
-function placeOf(operand, size, store, stack, codeBase){
-    if (operand === null)
-    {
-        return { base: 4, index: -1, scale: 1, disp: stack, size, store };
-    }
-    const index = operand.index ?? -1;
-    return { base: operand.base ?? -1, index, scale: index < 0 ? 1 : operand.scale ?? 1,
-        disp: smallOf((operand.disp ?? 0) + (operand.rip ? codeBase : 0)), size, store };
+function placeOf(k, operand, size, store, stack, codeBase){
+    const index = operand === null ? -1 : operand.index ?? -1;
+    PLACES.base[k] = operand === null ? 4 : operand.base ?? -1;
+    PLACES.index[k] = index;
+    PLACES.scale[k] = index < 0 ? 1 : /** @type {import('../decode/decoder.js').Operand} */ (operand).scale ?? 1;
+    PLACES.disp[k] = operand === null ? stack : (operand.disp ?? 0) + (operand.rip ? codeBase : 0);
+    PLACES.size[k] = size;
+    PLACES.store[k] = store ? 1 : 0;
+}
+
+/**
+ * `PLACES`' slot `k` as a place of its own, for the few callers that keep them.
+ * @param {number} k @returns {Place}
+ */
+function placeAt(k){
+    return { base: PLACES.base[k], index: PLACES.index[k], scale: PLACES.scale[k],
+        disp: smallOf(PLACES.disp[k]), size: PLACES.size[k], store: PLACES.store[k] === 1 };
 }
 
 /**
@@ -1306,11 +1328,33 @@ function placeOf(operand, size, store, stack, codeBase){
  * @returns {RegionPlan}
  */
 export function planRegion(blocks, options = {}){
+    openTables();
+    try
+    {
+        return planInTables(blocks, options);
+    }
+    finally
+    {
+        closeTables();
+    }
+}
+
+/**
+ * `planRegion` in a scope of tables. The walk makes each instruction's accesses
+ * together, so by instruction (numbered from its block's `startOf`) its first in
+ * `accesses` and how many say which they are.
+ *
+ * @param {import('../region.js').Block[]} blocks
+ * @param {NonNullable<Parameters<typeof planRegion>[1]>} options
+ * @returns {RegionPlan}
+ */
+function planInTables(blocks, options){
     const { entry = blocks[0]?.start ?? 0, heads = new Set(),
         returns = new Map(), reach = true, masked = false, long = false, frames = false,
         codeBase = 0 } = options;
-    const word = long ? 8 : 4;
+    const word = /** @type {4 | 8} */ (long ? 8 : 4);
     const regs = long ? 16 : 8;
+    const count = blocks.length;
     /** @type {{ into?: number[][] }} */
     const ways = {};
     const inherit = reach ? inheritance(blocks, entry, heads, returns, ways)
@@ -1319,20 +1363,25 @@ export function planRegion(blocks, options = {}){
     // only when it has something to keep.
     /** @type {(number[] | undefined)[]} */
     const children = [];
-    inherit.forEach((p, s)=>{
-        if (p >= 0)
+    for (let s = 0; s < count; s++)
+    {
+        if (inherit[s] >= 0)
         {
-            (children[p] ??= []).push(s);
+            (children[inherit[s]] ??= []).push(s);
         }
-    });
+    }
+    const startOf = i32Table(count + 1);
+    for (let s = 0; s < count; s++)
+    {
+        startOf[s + 1] = startOf[s] + blocks[s].instructions.length;
+    }
+    const firstOf = i32Table(startOf[count]);
+    const countOf = u8Table(startOf[count]);
+    /** @type {Access[]} in the walk's order */
+    const accesses = [];
     const next = { n: 0 };
     /** @type {Growing[]} */
     const groups = [];
-    /** @type {(Joined | undefined)[]} by block: each instruction's accesses and their groups */
-    const joined = [];
-    /** @type {(Place[][] | undefined)[]} by block and instruction: `groupAccessesOf`, which
-     * the entry tests ask again for every block below one that has them */
-    const placesOf = [];
     /**
      * Values split off at a block's start (`split`): the value each was, the
      * amount it was moved by, and that block's depth.
@@ -1365,9 +1414,11 @@ export function planRegion(blocks, options = {}){
         }
     };
     /** By block, its depth in the tree of blocks taking windows. */
-    const depths = new Array(blocks.length).fill(0);
-    /** @type {Values[]} by block, what the registers hold at its end */
-    const ends = [];
+    const depths = i32Table(count);
+    /** By block, whether it was walked, and what the registers hold at its end. */
+    const walked = u8Table(count);
+    const endSym = i32Table(count * regs);
+    const endDelta = f64Table(count * regs);
     /**
      * @param {number} s @param {Values} values @param {Map<number, Growing>} open
      * @param {number} depth
@@ -1379,16 +1430,20 @@ export function planRegion(blocks, options = {}){
             split(values, depth);
         }
         const { instructions } = blocks[s];
-        /** @type {Place[][]} */
-        const blockPlaces = placesOf[s] = [];
         for (let i = 0; i < instructions.length; i++)
         {
             const ins = instructions[i];
-            const places = groupAccessesOf(ins, word, codeBase);
-            blockPlaces.push(places);
-            for (let k = 0; k < places.length; k++)
+            const made = groupAccessesOf(ins, word, codeBase);
+            firstOf[startOf[s] + i] = accesses.length;
+            countOf[startOf[s] + i] = made;
+            for (let k = 0; k < made; k++)
             {
-                const { base, index, scale, disp, size, store } = places[k];
+                const base = PLACES.base[k];
+                const index = PLACES.index[k];
+                const scale = PLACES.scale[k];
+                const disp = smallOf(PLACES.disp[k]);
+                const size = PLACES.size[k];
+                const store = PLACES.store[k] === 1;
                 const baseSym = base < 0 ? -1 : values.sym[base];
                 const indexSym = index < 0 ? -1 : values.sym[index];
                 const db = base < 0 ? 0 : values.delta[base];
@@ -1418,28 +1473,24 @@ export function planRegion(blocks, options = {}){
                 {
                     off = disp + db + di * scale;
                     group = { base, index, scale, db, di, first: i, block: s, depth, baseSym,
-                        indexSym, list: [], lo: off, hi: off + size, width: 0 };
+                        indexSym, list: [], lo: off, hi: off + size, width: 0, n: groups.length };
                     groups.push(group);
                     open.set(key, group);
                 }
                 group.lo = Math.min(group.lo, off);
                 group.hi = Math.max(group.hi, off + size);
-                const access = { block: s, i, off, size, store, group };
+                const access = { block: s, i, off, size, store, group, n: accesses.length };
                 group.list.push(access);
-                const rows = joined[s] ??= new Map();
-                const row = rows.get(i);
-                if (row === undefined)
-                {
-                    rows.set(i, [access]);
-                }
-                else
-                {
-                    row.push(access);
-                }
+                accesses.push(access);
             }
             effect(ins, values, false, word);
         }
-        ends[s] = copyValues(values);
+        walked[s] = 1;
+        for (let r = 0; r < regs; r++)
+        {
+            endSym[s * regs + r] = values.sym[r];
+            endDelta[s * regs + r] = values.delta[r];
+        }
         // The last child goes on with the values and groups themselves:
         // nothing after it needs them.
         const kids = children[s] ?? NO_TARGETS;
@@ -1450,12 +1501,13 @@ export function planRegion(blocks, options = {}){
                 depth + 1);
         }
     };
-    inherit.forEach((p, s)=>{
-        if (p < 0)
+    for (let s = 0; s < count; s++)
+    {
+        if (inherit[s] < 0)
         {
             walk(s, freshValues(next, regs), new Map(), 0);
         }
-    });
+    }
     // A window's test costs what one access's does, where its exit is the
     // block's one and its slow test out of line; a single access's own test
     // carries its fault's exit and its code note inline, and the `stale` exit
@@ -1463,36 +1515,46 @@ export function planRegion(blocks, options = {}){
     // window is a store's, even of one access, and a read is never one.
     // Under a frame table (`frames`) a window of reads is one too: its frame
     // found once, its accesses adding the delta, where each would look it up.
-    const kept = new Set(groups.filter(group=>(masked
-        ? group.list.some(access=>access.store) || (frames && group.list.length >= 2)
-        : group.list.length >= 2)));
-    for (const group of kept)
+    const kept = u8Table(groups.length);
+    for (let g = 0; g < groups.length; g++)
     {
-        group.framesOnly = masked && !group.list.some(access=>access.store);
+        const { list } = groups[g];
+        let stores = false;
+        for (let a = 0; a < list.length && !stores; a++)
+        {
+            stores = list[a].store;
+        }
+        if (masked ? stores || (frames && list.length >= 2) : list.length >= 2)
+        {
+            kept[g] = 1;
+            groups[g].framesOnly = masked && !stores;
+        }
     }
     // What each block's entry test covers: every access of a kept group in
-    // the block or after it whose window was opened before it.
-    /** @type {(Set<Access> | undefined)[]} */
-    const reached = [];
-    for (const group of kept)
+    // the block or after it whose window was opened before it (`reaches`).
+    const reached = u8Table(count);
+    for (let a = 0; a < accesses.length; a++)
     {
-        for (let n = 0; n < group.list.length; n++)
+        const { block, group } = accesses[a];
+        if (kept[/** @type {Growing} */ (group).n] === 1)
         {
-            const access = group.list[n];
-            for (let s = access.block; s !== group.block && s >= 0; s = inherit[s])
+            for (let s = block; s !== /** @type {Growing} */ (group).block && s >= 0;
+                s = inherit[s])
             {
-                (reached[s] ??= new Set()).add(access);
+                reached[s] = 1;
             }
         }
     }
-    /** @type {Set<Access>} accesses left to their own test (`entryTests`) */
-    const dropped = new Set();
-    const entries = blocks.map((_, s)=>{
-        const covered = reached[s];
-        return covered === undefined ? NO_TESTS
-            : entryTests({ blocks, children, joined, placesOf, next, word, codeBase }, s, covered,
-                dropped);
-    });
+    /** Accesses left to their own test, by `n` (`entryTests`). */
+    const dropped = u8Table(accesses.length);
+    const planning = { blocks, children, inherit, accesses, startOf, firstOf, countOf, kept,
+        next, word, codeBase };
+    /** @type {Group[][]} */
+    const entries = [];
+    for (let s = 0; s < count; s++)
+    {
+        entries.push(reached[s] === 0 ? NO_TESTS : entryTests(planning, s, dropped));
+    }
     /** @type {(Map<number, Planned> | undefined)[]} */
     const plans = [];
     /** @param {number} s @param {number} i */
@@ -1507,33 +1569,67 @@ export function planRegion(blocks, options = {}){
         }
         return slot;
     };
-    for (const group of kept)
+    for (let g = 0; g < groups.length; g++)
     {
-        group.width = group.hi - group.lo;
-        at(group.block, group.first).checks.push(group);
-    }
-    joined.forEach((rows, s)=>rows?.forEach((pairs, i)=>{
-        // Every access of the instruction in a kept group, of one size: the
-        // plan cannot tell two of them apart, so it takes all or none.
-        if (pairs.every(access=>kept.has(/** @type {Growing} */ (access.group))
-            && !dropped.has(access) && access.size === pairs[0].size))
+        if (kept[g] === 1)
         {
-            const slot = at(s, i);
-            slot.access = pairs[0];
-            slot.size = pairs[0].size;
-            slot.store = pairs.some(access=>access.store);
-            // A delta only for an instruction whose one access is the plan's: one that
-            // also reads or writes the stack (`push [m]`, `pop [m]`, `call [m]`)
-            // checks that access through the plan too, and must not take its delta.
-            const group = /** @type {Growing} */ (pairs[0].group);
-            slot.group = pairs.every(access=>access.group === group)
-                && !STACK_TOO.has(blocks[s].instructions[i].op) ? group : null;
-            slot.loose = pairs.some(access=>access.group?.framesOnly === true);
+            const group = groups[g];
+            group.width = group.hi - group.lo;
+            at(group.block, group.first).checks.push(group);
         }
-    }));
+    }
+    for (let s = 0; s < count; s++)
+    {
+        const { instructions } = blocks[s];
+        for (let i = 0; i < instructions.length; i++)
+        {
+            const made = countOf[startOf[s] + i];
+            if (made === 0)
+            {
+                continue;
+            }
+            // Every access of the instruction in a kept group, of one size: the
+            // plan cannot tell two of them apart, so it takes all or none.
+            const first = firstOf[startOf[s] + i];
+            const one = accesses[first];
+            const group = /** @type {Growing} */ (one.group);
+            let all = true;
+            let stores = false;
+            let same = true;
+            let loose = false;
+            for (let a = first; a < first + made && all; a++)
+            {
+                const access = accesses[a];
+                const joined = /** @type {Growing} */ (access.group);
+                all = kept[joined.n] === 1 && dropped[a] === 0 && access.size === one.size;
+                stores ||= access.store;
+                same &&= joined === group;
+                loose ||= joined.framesOnly === true;
+            }
+            if (all)
+            {
+                const slot = at(s, i);
+                slot.access = one;
+                slot.size = one.size;
+                slot.store = stores;
+                // A delta only for an instruction whose one access is the plan's: one that
+                // also reads or writes the stack (`push [m]`, `pop [m]`, `call [m]`)
+                // checks that access through the plan too, and must not take its delta.
+                slot.group = same && !STACK_TOO.has(instructions[i].op) ? group : null;
+                slot.loose = loose;
+            }
+        }
+    }
     const skips = ways.into === undefined ? []
-        : passersBy({ blocks, inherit, into: ways.into, entries, depths, ends, joined, kept });
-    return { blocks: blocks.map((_, s)=>plans[s] ?? NO_PLAN), entry: entries, inherit, skips };
+        : passersBy({ blocks, inherit, into: ways.into, entries, depths, walked, endSym, endDelta,
+            regs, accesses, startOf, firstOf, countOf, kept });
+    /** @type {Map<number, Planned>[]} */
+    const byBlock = [];
+    for (let s = 0; s < count; s++)
+    {
+        byBlock.push(plans[s] ?? NO_PLAN);
+    }
+    return { blocks: byBlock, entry: entries, inherit, skips };
 }
 
 /**
@@ -1560,12 +1656,16 @@ export const HOST_OPS = new Set(['call', 'out', 'outs', 'in', 'ins', 'int', 'int
  * stack's shape is the chain's at the block's start).
  *
  * @param {{ blocks: import('../region.js').Block[], inherit: number[], into: number[][],
- *     entries: Group[][], depths: number[], ends: Values[], joined: (Joined | undefined)[],
- *     kept: Set<Growing> }} plan
+ *     entries: Group[][], depths: Int32Array, walked: Uint8Array, endSym: Int32Array,
+ *     endDelta: Float64Array, regs: number, accesses: Access[], startOf: Int32Array,
+ *     firstOf: Int32Array, countOf: Uint8Array, kept: Uint8Array }} plan
+ *     `planInTables`' tables: by block, its depth, whether it was walked and the registers'
+ *     values at its end; by instruction, its accesses; by group, whether it is kept
  * @returns {(Set<number> | undefined)[]}
  */
 function passersBy(plan){
-    const { blocks, inherit, into, entries, depths, ends, joined, kept } = plan;
+    const { blocks, inherit, into, entries, depths, walked, endSym, endDelta, regs, accesses,
+        startOf, firstOf, countOf, kept } = plan;
     /** @type {(Set<number> | undefined)[]} */
     const skips = [];
     /** @type {(boolean | undefined)[]} */
@@ -1579,30 +1679,44 @@ function passersBy(plan){
      * @param {Group} window @param {number} p
      */
     const covered = (window, p)=>{
-        const at = ends[p];
-        if (at === undefined || window.index >= 0 || window.base < 0)
+        if (walked[p] === 0 || window.index >= 0 || window.base < 0)
         {
             return false;
         }
-        const sym = at.sym[window.base];
-        const moved = at.delta[window.base];
-        return window.list.every(({ block, i, off, size })=>{
-            const pairs = joined[block]?.get(i);
-            return pairs !== undefined && pairs.some(({ group })=>group !== undefined
-                && kept.has(group) && group.index < 0 && group.baseSym === sym
-                && group.depth <= depths[p]
-                && moved + off >= group.lo && moved + off + size <= group.hi);
-        });
+        const sym = endSym[p * regs + window.base];
+        const moved = endDelta[p * regs + window.base];
+        const { list } = window;
+        for (let w = 0; w < list.length; w++)
+        {
+            const { block, i, off, size } = list[w];
+            const first = firstOf[startOf[block] + i];
+            let inside = false;
+            for (let a = first; a < first + countOf[startOf[block] + i] && !inside; a++)
+            {
+                const group = /** @type {Growing} */ (accesses[a].group);
+                inside = kept[group.n] === 1 && group.index < 0 && group.baseSym === sym
+                    && group.depth <= depths[p]
+                    && moved + off >= group.lo && moved + off + size <= group.hi;
+            }
+            if (!inside)
+            {
+                return false;
+            }
+        }
+        return true;
     };
-    entries.forEach((windows, t)=>{
+    for (let t = 0; t < entries.length; t++)
+    {
+        const windows = entries[t];
         if (windows.length === 0 || inherit[t] < 0)
         {
-            return;
+            continue;
         }
-        for (const way of into[t])
+        const ways = into[t];
+        for (let w = 0; w < ways.length; w++)
         {
-            const p = way >> 1;
-            if ((way & 1) === 0 || p === inherit[t] || p === t || loopsOnto(blocks[p])
+            const p = ways[w] >> 1;
+            if ((ways[w] & 1) === 0 || p === inherit[t] || p === t || loopsOnto(blocks[p])
                 || p > t)
             {
                 continue;
@@ -1612,12 +1726,17 @@ function passersBy(plan){
             {
                 c = inherit[c];
             }
-            if (c === p && windows.every(window=>covered(window, p)))
+            let all = c === p;
+            for (let k = 0; k < windows.length && all; k++)
+            {
+                all = covered(windows[k], p);
+            }
+            if (all)
             {
                 (skips[t] ??= new Set()).add(p);
             }
         }
-    });
+    }
     return skips;
 }
 
@@ -1830,7 +1949,7 @@ function loopsOnto(block){
 }
 
 /**
- * A block's entry test: windows over the accesses `reached` names, in the
+ * A block's entry test: windows over the accesses it reaches (`reaches`), in the
  * block and the blocks that take their windows from it, each placed from
  * what a register holds at the block's start -- found by following the code
  * from that start alone, never from what the block's way in from the one it
@@ -1839,20 +1958,43 @@ function loopsOnto(block){
  * own test.
  *
  * @param {{ blocks: import('../region.js').Block[], children: (number[] | undefined)[],
- *     joined: (Joined | undefined)[], placesOf: (Place[][] | undefined)[],
- *     next: { n: number }, word: 4 | 8, codeBase: number }} planning
- *     the region's blocks, which take from which, the group of each access, and each
- *     instruction's accesses, the stack's slot (`planRegion`'s `long`) and the code block
- * @param {number} s @param {Set<Access>} reached @param {Set<Access>} dropped
+ *     inherit: number[], accesses: Access[], startOf: Int32Array, firstOf: Int32Array,
+ *     countOf: Uint8Array, kept: Uint8Array, next: { n: number }, word: 4 | 8,
+ *     codeBase: number }} planning
+ *     the region's blocks, which take from which, each instruction's accesses and
+ *     whether their groups are kept (`planInTables`), the stack's slot (`planRegion`'s
+ *     `long`) and the code block
+ * @param {number} s @param {Uint8Array} dropped  by access
  * @returns {Group[]}
  */
-function entryTests(planning, s, reached, dropped){
-    const { blocks, children, joined, placesOf, next, word, codeBase } = planning;
+function entryTests(planning, s, dropped){
+    const { blocks, children, inherit, accesses, startOf, firstOf, countOf, kept, next, word,
+        codeBase } = planning;
     const regs = word === 8 ? 16 : 8;
     const values = freshValues(next, regs);
     const first = values.sym[0];
     /** The register a value was in at the start, or -1. @param {number} sym */
     const held = sym=>(sym >= first && sym < first + regs ? sym - first : -1);
+    /**
+     * Whether the test covers an access: one of a kept group, in this block or below it,
+     * whose window was opened above it.
+     * @param {Access} access
+     */
+    const reaches = access=>{
+        const group = /** @type {Growing} */ (access.group);
+        if (kept[group.n] === 0)
+        {
+            return false;
+        }
+        for (let t = access.block; t !== group.block && t >= 0; t = inherit[t])
+        {
+            if (t === s)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /** One window per group and register: each within its group's 4096 bytes, by
      * `(base + 1, index + 1, scale)`. */
     /** @type {Map<Growing, Map<number, Group & { hi: number }>>} */
@@ -1861,19 +2003,19 @@ function entryTests(planning, s, reached, dropped){
     // ways down to them, are followed: nothing else adds a window or drops an
     // access, and a region's chain of blocks each taking from the one before
     // was followed to its end from every block of it.
-    /** @type {Set<number>} */
-    const holding = new Set();
-    for (const access of reached)
-    {
-        holding.add(access.block);
-    }
     /** 1: the block or one below it holds such an access, 2: none does. */
-    const leads = new Uint8Array(blocks.length);
+    const leads = u8Table(blocks.length);
     /** @param {number} t @returns {boolean} */
     const needed = t=>{
         if (leads[t] === 0)
         {
-            leads[t] = holding.has(t) || children[t]?.some(needed) === true ? 1 : 2;
+            let holds = false;
+            for (let a = firstOf[startOf[t]]; a < accesses.length && accesses[a].block === t
+                && !holds; a++)
+            {
+                holds = reaches(accesses[a]);
+            }
+            leads[t] = holds || children[t]?.some(needed) === true ? 1 : 2;
         }
         return leads[t] === 1;
     };
@@ -1883,26 +2025,31 @@ function entryTests(planning, s, reached, dropped){
         for (let i = 0; i < instructions.length; i++)
         {
             const ins = instructions[i];
-            const places = placesOf[t]?.[i] ?? groupAccessesOf(ins, word, codeBase);
-            for (let k = 0; k < places.length; k++)
+            const made = countOf[startOf[t] + i];
+            if (made > 0)
             {
-                const { base, index, scale, disp, size, store } = places[k];
-                // The walk joined every access of every block to a group.
-                const access = /** @type {Access[]} */ (/** @type {Joined} */ (joined[t])
-                    .get(i))[k];
-                const group = /** @type {Growing} */ (access.group);
-                if (!reached.has(access))
+                groupAccessesOf(ins, word, codeBase);
+            }
+            for (let k = 0; k < made; k++)
+            {
+                const access = accesses[firstOf[startOf[t] + i] + k];
+                if (!reaches(access))
                 {
                     continue;
                 }
+                const base = PLACES.base[k];
+                const index = PLACES.index[k];
+                const scale = PLACES.scale[k];
+                const { size, store } = access;
+                const group = /** @type {Growing} */ (access.group);
                 const from = base < 0 ? -1 : held(at.sym[base]);
                 const by = index < 0 ? -1 : held(at.sym[index]);
                 if ((base >= 0 && from < 0) || (index >= 0 && by < 0))
                 {
-                    dropped.add(access);
+                    dropped[/** @type {number} */ (access.n)] = 1;
                     continue;
                 }
-                const off = disp + (base < 0 ? 0 : at.delta[base])
+                const off = smallOf(PLACES.disp[k]) + (base < 0 ? 0 : at.delta[base])
                     + (index < 0 ? 0 : at.delta[index] * scale);
                 let own = windows.get(group);
                 if (own === undefined)
@@ -1936,7 +2083,10 @@ function entryTests(planning, s, reached, dropped){
         }
     };
     visit(s, values);
-    return [...windows.values()].flatMap(own=>[...own.values()]);
+    /** @type {Group[]} */
+    const tests = [];
+    windows.forEach(own=>own.forEach(window=>tests.push(window)));
+    return tests;
 }
 
 /**
@@ -2896,7 +3046,8 @@ function loopAccessesOf(ins, forward, word = 4, codeBase = 0){
         return strings.map(([base, store])=>({ base, index: -1, scale: 1, disp: 0,
             size: ins.size, store }));
     }
-    return groupAccessesOf(ins, word, codeBase);
+    const count = groupAccessesOf(ins, word, codeBase);
+    return count === 0 ? [] : count === 1 ? [placeAt(0)] : [placeAt(0), placeAt(1)];
 }
 
 /**

@@ -9,8 +9,8 @@ import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import {
-    closeTables, f64Table, i32Table, openTables, placeWorkspace, placeWorkspaceIn,
-    releaseWorkspace, u8Table, workspaceMost, workspacePlaced,
+    closeTables, f64Table, i32Table, lastingI32Table, openTables, placeWorkspace, placeWorkspaceIn,
+    releaseWorkspace, u8Table, workspaceMost, workspacePlaced, workspaceTranslation,
 } from './workspace.js';
 
 test('a thread with no workspace placed refuses to translate, naming the thread', async()=>{
@@ -102,6 +102,43 @@ test('a translation past its range goes on in a larger one, the first given back
         assert.deepEqual(given, [0, 4096], 'released, the range it holds goes back');
         assert.equal(workspacePlaced(), false);
     });
+
+test('a lasting table outlives the inner scopes, until the translation ends', ()=>{
+    const memory = new SharedArrayBuffer(1 << 16);
+    /** @type {number[]} */
+    const given = [];
+    let grown = 0;
+    placeWorkspace(memory, 0, 256, bytes=>{
+        grown = bytes;
+        return { buffer: memory, offset: 4096, bytes };
+    }, offset=>given.push(offset));
+    try
+    {
+        openTables();
+        const translation = workspaceTranslation();
+        openTables();
+        assert.equal(workspaceTranslation(), translation, 'an inner scope is the same translation');
+        const lasting = lastingI32Table(8);
+        assert.equal(lasting.byteOffset, 256 - 32, 'taken from the range\'s end');
+        lasting.fill(9);
+        closeTables();
+        const scoped = i32Table(50);
+        assert.equal(scoped.byteOffset, 0, 'the inner scope gave back only its own');
+        assert.deepEqual([...lasting.subarray(0, 2)], [9, 9], 'the inner close kept it');
+        const past = lastingI32Table(8);
+        assert.equal(past.byteOffset, 4096 + grown - 32, 'one past the range goes on in a larger');
+        closeTables();
+        assert.deepEqual(given, [0]);
+        openTables();
+        assert.notEqual(workspaceTranslation(), translation);
+        assert.equal(lastingI32Table(8).byteOffset, 4096 + grown - 32, 'the next starts over');
+        closeTables();
+    }
+    finally
+    {
+        releaseWorkspace();
+    }
+});
 
 test('a workspace placed in a run lies in its memory, and goes back to it', async()=>{
     const run = await createMemory({ memory: { hot: 4 << 20 } });

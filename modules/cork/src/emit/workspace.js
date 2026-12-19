@@ -29,6 +29,8 @@ let buffer = null;
 let base = 0;
 let size = 0;
 let used = 0;
+/** Where the lasting tables begin (`lastingI32Table`): they are taken from the range's end down. */
+let top = 0;
 /** @type {Grow | null} */
 let growRange = null;
 /** @type {Give | null} */
@@ -86,6 +88,7 @@ export function placeWorkspace(at, offset, bytes, grow, give){
     base = offset;
     size = bytes;
     used = 0;
+    top = bytes;
     growRange = grow;
     giveRange = give;
 }
@@ -123,6 +126,8 @@ const SCOPES = new Int32Array(2 * 64);
 /** Counts the ranges a translation went on in (`take`): a scope begun in an earlier one
  * keeps what was taken after it, until the outermost closes. */
 let epoch = 0;
+/** Counts the outermost scopes opened: a lasting table is valid within the one it was taken in. */
+let translation = 0;
 
 /**
  * Opens a scope of tables: every table taken inside is invalid once it closes
@@ -147,7 +152,20 @@ export function openTables(){
     }
     SCOPES[2 * depth] = used;
     SCOPES[2 * depth + 1] = epoch;
+    if (depth === 0)
+    {
+        translation++;
+    }
     depth++;
+}
+
+/**
+ * Which translation (outermost scope) is open: what holds lasting tables (`lastingI32Table`)
+ * takes new ones when it changes.
+ * @returns {number}
+ */
+export function workspaceTranslation(){
+    return translation;
 }
 
 /** Closes the scope `openTables` opened last. */
@@ -166,6 +184,7 @@ export function closeTables(){
     high = 0;
     spent = 0;
     used = 0;
+    top = size;
     for (const offset of outgrown.splice(0))
     {
         /** @type {Give} */ (giveRange)(offset);
@@ -182,36 +201,44 @@ export function workspaceMost(){
 }
 
 /**
- * `bytes` more of the workspace, at their offset in `buffer`.
- * @param {number} bytes
+ * `bytes` more of the workspace, at their offset in `buffer`: from the bottom, given back
+ * when its scope closes, or `lasting` from the top, given back when the translation ends.
+ * @param {number} bytes @param {boolean} [lasting]
  * @returns {number}
  */
-function take(bytes){
+function take(bytes, lasting = false){
     if (depth === 0)
     {
         throw new Error('cork: a table taken outside a scope of tables (openTables)');
     }
-    const at = used;
-    const end = at + bytes + (ALIGN - 1) & ~(ALIGN - 1);
-    if (end <= size)
+    const whole = bytes + (ALIGN - 1) & ~(ALIGN - 1);
+    if (used + whole <= top)
     {
-        used = end;
-        high = Math.max(high, spent + end);
-        return base + at;
+        if (lasting)
+        {
+            top -= whole;
+        }
+        else
+        {
+            used += whole;
+        }
+        high = Math.max(high, spent + used + size - top);
+        return base + (lasting ? top : used - whole);
     }
     // The rest of this translation in a range twice the most one took: the
     // tables before stay where they lie until the next translation starts.
-    const wanted = Math.max(2 * Math.max(most, size), bytes + ALIGN);
+    const wanted = Math.max(2 * Math.max(most, size), whole);
     const range = /** @type {Grow} */ (growRange)(wanted);
     outgrown.push(base);
-    spent += used;
-    high = Math.max(high, spent + bytes);
+    spent += used + size - top;
+    high = Math.max(high, spent + whole);
     epoch++;
     buffer = range.buffer;
     base = range.offset;
     size = range.bytes;
-    used = bytes + (ALIGN - 1) & ~(ALIGN - 1);
-    return base;
+    used = lasting ? 0 : whole;
+    top = lasting ? size - whole : size;
+    return base + (lasting ? top : 0);
 }
 
 /** @param {number} length @returns {Int32Array} */
@@ -220,6 +247,16 @@ export function i32Table(length){
     const view = new Int32Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
     view.fill(0);
     return view;
+}
+
+/**
+ * A table valid until the translation ends rather than its scope: what a region's emitting
+ * keeps across the analyses inside it that open scopes of their own (`LocalSet`'s rows).
+ * Not zeroed. @param {number} length @returns {Int32Array}
+ */
+export function lastingI32Table(length){
+    const at = take(length * 4, true);
+    return new Int32Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
 }
 
 /** @param {number} length @returns {Uint32Array} */

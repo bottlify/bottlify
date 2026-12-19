@@ -1140,6 +1140,5 @@
  "modules/cork/src/testing/translated-corpus.js": 2,
  "modules/cork/src/testing/x86-corpus.js": 5,
  "modules/cork/src/testing/x87-underflow.js": 2,
- "modules/cork/src/wasm/encoder.js": 6,
- "modules/cork/src/wasm/local-set.js": 1
+ "modules/cork/src/wasm/encoder.js": 6
 }

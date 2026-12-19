@@ -7,6 +7,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LocalSet } from './local-set.js';
+import { closeTables, openTables } from '../emit/workspace.js';
+
+// A set's words are rows of a translation's workspace.
+test.beforeEach(openTables);
+test.afterEach(closeTables);
 
 /** A seeded xorshift, so a failing sequence is the same again. @param {number} seed */
 const random = seed=>{
@@ -94,14 +99,14 @@ test('a set given its locals holds them, and none killed stays out', ()=>{
 test('two sets joined into each other again and again grow to the larger, not without end', ()=>{
     // Four words and five, as a block's writes and the next block's on a loop: each join
     // doubled the set it grew (to 8, 10, 16, 20, ... 65536 words in a region of 312 blocks).
-    const a = new LocalSet(undefined, [1, 0, 0, 0]);
-    const b = new LocalSet(undefined, [0, 0, 0, 0, 2]);
+    const a = new LocalSet([0], 4);
+    const b = new LocalSet([129], 5);
     for (let turn = 0; turn < 32; turn++)
     {
         a.addAll(b);
         b.addAll(a);
     }
-    assert.equal(a.words.length, 5);
-    assert.equal(b.words.length, 5);
+    assert.equal(a.words, 5);
+    assert.equal(b.words, 5);
     assert.ok(a.has(129) && b.has(0));
 });

@@ -4,22 +4,51 @@
  * See LICENSE for details
  */
 
+import { lastingI32Table, workspaceTranslation } from '../emit/workspace.js';
+
+/** Words a chunk of rows holds: a region's sets take a few each. */
+const CHUNK_WORDS = 2048;
+/** The chunk rows are taken from, valid in the translation `chunkOf` names. */
+/** @type {Int32Array<ArrayBufferLike>} */
+let chunk = new Int32Array(0);
+let chunkUsed = 0;
+let chunkOf = -1;
+
+/**
+ * `length` zeroed words in the workspace for a set's row.
+ * @param {number} length
+ * @returns {number}  where they begin in `chunk`
+ */
+function row(length){
+    if (chunkOf !== workspaceTranslation() || chunkUsed + length > chunk.length)
+    {
+        chunk = lastingI32Table(Math.max(CHUNK_WORDS, length));
+        chunkUsed = 0;
+        chunkOf = workspaceTranslation();
+    }
+    const at = chunkUsed;
+    chunkUsed += length;
+    chunk.fill(0, at, at + length);
+    return at;
+}
+
 /**
  * A set of a function's locals, by index, as bits. The region emitter keeps
  * one per block, call and way out of what the code wrote, read first and
  * wrote on every way (`Body.touch`, `planPaths`), and joins them along the
- * region's edges until nothing changes: as `Set`s of numbers that was a
- * fifth of the time translating took and much of what it left the collector,
- * where a word of bits joins thirty-two locals at once and a copy is a few
- * words. The words are an array of 32-bit patterns (signed, as `|` leaves them),
- * not a typed array: a region makes thousands of sets, and a typed array is a view and
- * a buffer of its own besides its bytes, three times the array's size.
+ * region's edges until nothing changes: a word of bits joins thirty-two locals
+ * at once. The words are a row of the translation's workspace (`lastingI32Table`),
+ * valid until the translation ends: a region makes thousands of sets, and as arrays
+ * of their own they were much of what emitting left the collector.
  */
 export class LocalSet {
-    /** @param {Iterable<number>} [locals] @param {number[]} [words]  taken as they are */
-    constructor(locals, words = [0, 0]){
-        /** @type {number[]} */
-        this.words = words;
+    /** @param {Iterable<number>} [locals] @param {number} [length]  words to start with */
+    constructor(locals, length = 2){
+        const at = row(length);
+        /** The chunk the row lies in, where it begins, and its words. */
+        this.rows = chunk;
+        this.at = at;
+        this.length = length;
         if (locals !== undefined)
         {
             for (const local of locals)
@@ -32,18 +61,18 @@ export class LocalSet {
     /** @param {number} local */
     add(local){
         const word = local >>> 5;
-        if (word >= this.words.length)
+        if (word >= this.length)
         {
             this.grow(word + 1);
         }
-        this.words[word] |= 1 << (local & 31);
+        this.rows[this.at + word] |= 1 << (local & 31);
         return this;
     }
 
     /** @param {number} local */
     has(local){
         const word = local >>> 5;
-        return word < this.words.length && (this.words[word] & 1 << (local & 31)) !== 0;
+        return word < this.length && (this.rows[this.at + word] & 1 << (local & 31)) !== 0;
     }
 
     /**
@@ -53,20 +82,7 @@ export class LocalSet {
      * @returns {boolean}  whether this set grew
      */
     addAll(other){
-        const from = other.words;
-        if (from.length > this.words.length)
-        {
-            this.grow(from.length, true);
-        }
-        const into = this.words;
-        let grew = 0;
-        for (let i = 0; i < from.length; i++)
-        {
-            const before = into[i];
-            into[i] = before | from[i];
-            grew |= into[i] ^ before;
-        }
-        return grew !== 0;
+        return this.addAllBut(other, undefined);
     }
 
     /**
@@ -76,40 +92,49 @@ export class LocalSet {
      * @returns {boolean}  whether this set grew
      */
     addAllBut(other, kill){
-        if (kill === undefined)
+        const count = other.length;
+        if (count > this.length)
         {
-            return this.addAll(other);
+            this.grow(count, true);
         }
-        const from = other.words;
-        if (from.length > this.words.length)
-        {
-            this.grow(from.length, true);
-        }
-        const into = this.words;
-        const killed = kill.words;
+        const into = this.rows;
+        const to = this.at;
+        const from = other.rows;
+        const by = other.at;
+        const killed = kill === undefined ? 0 : kill.length;
+        const kills = kill === undefined ? from : kill.rows;
+        const at = kill === undefined ? 0 : kill.at;
         let grew = 0;
-        for (let i = 0; i < from.length; i++)
+        for (let i = 0; i < count; i++)
         {
-            const before = into[i];
-            into[i] = before | from[i] & ~(i < killed.length ? killed[i] : 0);
-            grew |= into[i] ^ before;
+            const before = into[to + i];
+            const after = before | from[by + i] & ~(i < killed ? kills[at + i] : 0);
+            into[to + i] = after;
+            grew |= after ^ before;
         }
         return grew !== 0;
     }
 
     /** Only the locals another set holds too kept. @param {LocalSet} other */
     retainAll(other){
-        const into = this.words;
-        const from = other.words;
-        for (let i = 0; i < into.length; i++)
+        const into = this.rows;
+        const from = other.rows;
+        for (let i = 0; i < this.length; i++)
         {
-            into[i] &= i < from.length ? from[i] : 0;
+            into[this.at + i] &= i < other.length ? from[other.at + i] : 0;
         }
         return this;
     }
 
     copy(){
-        return new LocalSet(undefined, this.words.slice());
+        const copy = new LocalSet(undefined, this.length);
+        copy.addAll(this);
+        return copy;
+    }
+
+    /** How many words the set holds, for tests. */
+    get words(){
+        return this.length;
     }
 
     /**
@@ -119,10 +144,10 @@ export class LocalSet {
      * @param {number} from
      */
     after(from){
-        const { words } = this;
-        for (let i = from >>> 5; i < words.length; i++)
+        const { rows, at } = this;
+        for (let i = from >>> 5; i < this.length; i++)
         {
-            const bits = i === from >>> 5 ? words[i] & -1 << (from & 31) : words[i];
+            const bits = i === from >>> 5 ? rows[at + i] & -1 << (from & 31) : rows[at + i];
             if (bits !== 0)
             {
                 return i << 5 | 31 - Math.clz32(bits & -bits);
@@ -137,20 +162,25 @@ export class LocalSet {
     }
 
     /**
-     * At least `length` words: twice its own where a local is added (`add`),
-     * amortizing a set that grows a local at a time; just the other's where a set
-     * is joined (`addAll`), so two sets joined into each other along a loop's
-     * edges do not double each other without end.
+     * At least `length` words, in a row of their own: twice its own where a local is
+     * added (`add`), amortizing a set that grows a local at a time; just the other's
+     * where a set is joined (`addAll`), so two sets joined into each other along a
+     * loop's edges do not double each other without end.
      *
      * @param {number} length  in words @param {boolean} [exact]
      */
     grow(length, exact = false){
-        const { words } = this;
-        for (let i = words.length, to = exact ? length : Math.max(length, words.length * 2);
-            i < to; i++)
+        const to = exact ? length : Math.max(length, this.length * 2);
+        const from = this.rows;
+        const by = this.at;
+        const at = row(to);
+        for (let i = 0; i < this.length; i++)
         {
-            words.push(0);
+            chunk[at + i] = from[by + i];
         }
+        this.rows = chunk;
+        this.at = at;
+        this.length = to;
     }
 }
 
