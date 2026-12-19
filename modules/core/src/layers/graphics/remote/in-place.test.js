@@ -12,7 +12,7 @@ import { bytesAllocatedBy } from '../opengl/allocation.fixture.js';
 import { createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { createWriteStamps } from './write-stamps.js';
-import { createPort } from '../../../system/port.js';
+import { createPort, verifyGuestRange } from '../../../system/port.js';
 
 /**
  * A RAM of `length` bytes whose first byte is guest address `base` in a run's memory,
@@ -57,6 +57,18 @@ test('the played memory is the RAM itself to the port: every width read where it
         0xee]);
     ram[edge - base] = 9;
     assert.equal(port.u8(edge), 9, 'what the RAM holds now');
+});
+
+test('a range the played memory is asked to check is answered with no window made', async t=>{
+    const base = 0x10000;
+    const { memory } = await inPlaceOver(base);
+    const port = createPort(memory, 4);
+    const windows = t.mock.method(memory, 'window');
+    // A kept index range a draw uploads is checked first: before, one view a page.
+    verifyGuestRange(port, base + 0x0ffc, 0x2008);
+    verifyGuestRange(port, base + 0x20000, 16, 'write');
+    assert.equal(windows.mock.callCount(), 0);
+    assert.deepEqual([...port.snapshot(base + 0x20000, 2)], [0, 0], 'past the RAM: zeros');
 });
 
 test('the device\'s own writes outside a call are handed on and watched; during one they go'

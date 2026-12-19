@@ -100,12 +100,35 @@ const bytes = least;
 console.log(bytes, cache.stats().created);
 `;
 
-test('a group found again makes nothing: its key\'s hash is a small integer', async()=>{
+/**
+ * `FINDS_PROGRAM` run by `binary` (with `env`): the bytes 2000 finds made, the groups made.
+ * @param {string} binary @param {Record<string, string>} [env]
+ */
+const findsBy = async(binary, env = {})=>{
     const { execFileSync } = await import('node:child_process');
-    const out = execFileSync(process.execPath, ['--max-inlined-bytecode-size=0',
-        '--input-type=module', '-e', FINDS_PROGRAM], { encoding: 'utf8' });
-    const [bytes, created] = out.trim().split('\n').at(-1)?.split(' ').map(Number) ?? [];
+    const out = execFileSync(binary, ['--max-inlined-bytecode-size=0', '--input-type=module',
+        '-e', FINDS_PROGRAM], { encoding: 'utf8', env: { ...process.env, ...env } });
+    return out.trim().split('\n').at(-1)?.split(' ').map(Number) ?? [];
+};
+
+test('a group found again makes nothing: its key\'s hash is a small integer', async()=>{
+    const [bytes, created] = await findsBy(process.execPath);
     // A full 32-bit hash answered from a call was a number made at every find: 20 KB here.
+    assert.ok(bytes < 2048, `${bytes} bytes for 2000 finds`);
+    assert.equal(created, 16);
+});
+
+test('a group found again makes nothing in the browser\'s engine too', async t=>{
+    const { existsSync } = await import('node:fs');
+    const { ELECTRON_BINARY } = await import('../../../../../../../tools/lib/electron-sym/where.mjs');
+    if (!existsSync(ELECTRON_BINARY))
+    {
+        t.skip(`no Electron at ${ELECTRON_BINARY} (tools/run/electron-sym.mjs fetch)`);
+        return;
+    }
+    // Electron's V8, the one a game runs on: a hash begun from the offset basis as written,
+    // above 2^31, was a number made at every step, 60 bytes a find here; node's V8 made none.
+    const [bytes, created] = await findsBy(ELECTRON_BINARY, { ELECTRON_RUN_AS_NODE: '1' });
     assert.ok(bytes < 2048, `${bytes} bytes for 2000 finds`);
     assert.equal(created, 16);
 });

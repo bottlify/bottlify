@@ -747,9 +747,14 @@ export function createSceneBuilder(kernel){
             backOf(twoSide, GL.STENCIL_BACK_PASS_DEPTH_PASS));
     }
 
-    /** @param {boolean} twoSide @param {number} query */
+    /**
+     * A 32-bit integer, as every stencil value is: a mask of all ones read as itself is no
+     * small integer, and answered from a call was a number made at every scene (`| 0` reads
+     * it as -1, which `& 0xff` takes the same).
+     * @param {boolean} twoSide @param {number} query
+     */
     function backOf(twoSide, query){
-        return twoSide ? side.extStencilBack.get(query)[0] : record(query).values[0];
+        return (twoSide ? side.extStencilBack.get(query)[0] : record(query).values[0]) | 0;
     }
 
     return {

@@ -446,6 +446,9 @@ export function createInPlace({ borrower, forward }){
         readBytes: (address, length)=>copyOf(wholeAddress(address), length),
         readInto,
         window,
+        // Every range here may be read and written: one where no RAM lies reads as zeros,
+        // and a write goes on. A check that read its pieces made a view of each.
+        assert: ()=>{},
         writeBytes: ownWrite,
         /** @param {number} address @param {number} value */
         writeU8: (address, value)=>writeScalar(address, value, 1),

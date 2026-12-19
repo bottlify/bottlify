@@ -3586,3 +3586,82 @@ test('rectangles written apart in a level held here go up as one around them', a
     assert.deepEqual(rows.slice(0, 4), [5, 5, 5, 5]);
     assert.deepEqual(rows.slice(-4), [6, 6, 6, 6]);
 });
+
+/**
+ * Draws under two-sided stencil testing in a process that inlines no call, as a scene's
+ * builder is too large to be: the least the back face's reads made in four windows.
+ */
+const BACK_FACE_PROGRAM = `
+import { Session } from 'node:inspector/promises';
+const at = path=>import(new URL(path, ${JSON.stringify(import.meta.url)}).href);
+const { GL } = await at('./constants.js');
+const { createGlContext } = await at('./context.js');
+const { createGpuRenderer } = await at('./gpu.js');
+const { glRun } = await at('./run.fixture.js');
+const { createBackend } = await at('../webgpu/backend.js');
+const { createFakeDevice } = await at('../webgpu/internal/fake-device.js');
+const { roomy, testScratch } = await at('../../cache/testing.fixture.js');
+const { portOver } = await at('../../memory/pointers.fixture.js');
+const gpu = createFakeDevice({ quiet: true });
+const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+    presentTo: ()=>{} });
+const renderer = createGpuRenderer({ backend, createSampler: descriptor=>({ descriptor }),
+    texelCache: roomy.api.owner('texels'), divergence: ()=>{} });
+const context = createGlContext({ run: glRun, holds: roomy.api.hold,
+    memory: { guest: portOver(new Uint8Array(0x10000)) }, gpu: renderer, divergence: ()=>{} });
+context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+context.glEnableClientState(GL.VERTEX_ARRAY);
+context.glVertexPointer(3, GL.FLOAT, 12, 0x1000);
+context.glEnable(GL.STENCIL_TEST);
+context.glEnable(GL.STENCIL_TEST_TWO_SIDE_EXT);
+context.glActiveStencilFaceEXT(GL.BACK);
+context.glStencilOp(GL.KEEP, GL.INCR_WRAP, GL.KEEP);
+context.glActiveStencilFaceEXT(GL.FRONT);
+context.glStencilOp(GL.KEEP, GL.DECR_WRAP, GL.KEEP);
+const draws = ()=>{
+    for (let n = 0; n < 500; n++)
+    {
+        context.glColor4f(n & 1, 0, 0, 1);
+        context.glDrawArrays(GL.TRIANGLES, 0, 3);
+    }
+};
+const frame = async()=>{
+    draws();
+    renderer.present(context);
+    await renderer.settled();
+};
+for (let round = 0; round < 10; round++) await frame();
+const session = new Session();
+session.connect();
+await session.post('HeapProfiler.enable');
+let least = Infinity;
+for (let window = 0; window < 4; window++)
+{
+    await session.post('HeapProfiler.startSampling', { samplingInterval: 256,
+        includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+    draws();
+    const { profile } = await session.post('HeapProfiler.stopSampling');
+    renderer.present(context);
+    await renderer.settled();
+    let bytes = 0;
+    const walk = node=>{
+        bytes += node.callFrame.url.endsWith('/context-scene.js')
+            && ['backOf', 'stencilBack'].includes(node.callFrame.functionName) ? node.selfSize : 0;
+        node.children.forEach(walk);
+    };
+    walk(profile.head);
+    least = Math.min(least, bytes);
+}
+console.log(least);
+`;
+
+test('the back face of two-sided stencil testing is read at every scene with no number boxed',
+    async()=>{
+        const { execFileSync } = await import('node:child_process');
+        const out = execFileSync(process.execPath, ['--max-inlined-bytecode-size=0',
+            '--input-type=module', '-e', BACK_FACE_PROGRAM], { encoding: 'utf8' });
+        const bytes = Number(out.trim().split('\n').at(-1));
+        // A mask of all ones is no small integer: read as itself and answered from a call,
+        // it was a number made at every scene, 14 to 18 KB here in every window.
+        assert.ok(bytes < 4096, `${bytes} bytes for 500 scenes`);
+    });

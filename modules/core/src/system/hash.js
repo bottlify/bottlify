@@ -17,7 +17,11 @@
  * to the vectors and to the code they replaced.
  */
 
-/** FNV-1a's offset basis, 32 bits: the hash of nothing. */
+/**
+ * FNV-1a's offset basis, 32 bits: the hash of nothing. Above 2^31, it is no 32-bit integer
+ * as written; each hash here starts from its `| 0`, as a hash that began as a double was a
+ * number made on the heap at every step (V8 15).
+ */
 export const FNV_OFFSET = 0x811c9dc5;
 /** FNV-1a's prime, 32 bits. */
 export const FNV_PRIME = 0x01000193;
@@ -33,7 +37,7 @@ export const FNV_PRIME = 0x01000193;
  * @returns {number} unsigned
  */
 export function fnv1a(units, hash = FNV_OFFSET, end = units.length){
-    let h = hash;
+    let h = hash | 0;
     for (let at = 0; at < end; at++)
     {
         h = Math.imul(h ^ units[at], FNV_PRIME);
@@ -49,7 +53,7 @@ export function fnv1a(units, hash = FNV_OFFSET, end = units.length){
  * @param {ArrayLike<number>} units @param {number} end @returns {number}
  */
 export function fnv1aKey(units, end){
-    let h = FNV_OFFSET;
+    let h = FNV_OFFSET | 0;
     for (let at = 0; at < end; at++)
     {
         h = Math.imul(h ^ units[at], FNV_PRIME);
@@ -91,7 +95,7 @@ export function x65599Step(hash, unit){
  * @returns {number} unsigned
  */
 export function fnv1aString(text, hash = FNV_OFFSET){
-    let h = hash;
+    let h = hash | 0;
     for (let at = 0; at < text.length; at++)
     {
         h = Math.imul(h ^ text.charCodeAt(at), FNV_PRIME);
@@ -108,7 +112,7 @@ export function fnv1aString(text, hash = FNV_OFFSET){
  * @returns {number} unsigned
  */
 export function fnv1aLowBytes(text, hash = FNV_OFFSET){
-    let h = hash;
+    let h = hash | 0;
     for (let at = 0; at < text.length; at++)
     {
         h = Math.imul(h ^ (text.charCodeAt(at) & 0xff), FNV_PRIME);
@@ -124,7 +128,7 @@ export function fnv1aLowBytes(text, hash = FNV_OFFSET){
  * @returns {number} unsigned
  */
 export function fnv1aWord(word, hash = FNV_OFFSET){
-    let h = hash;
+    let h = hash | 0;
     for (let shift = 0; shift < 32; shift += 8)
     {
         h = Math.imul(h ^ (word >>> shift & 0xff), FNV_PRIME);
@@ -148,7 +152,7 @@ export const FOLDED_OFFSET = 0x050c5d1f;
  * @returns {number} unsigned
  */
 export function folded(units, hash = FOLDED_OFFSET){
-    let h = hash;
+    let h = hash | 0;
     if (typeof units === 'string')
     {
         for (let at = 0; at < units.length; at++)
