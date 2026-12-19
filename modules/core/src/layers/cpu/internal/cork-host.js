@@ -3520,6 +3520,8 @@ export function createCorkHost(config){
             ...runtime.diagnostics(frames?.kindOf),
             frameBacking: frames ? { ...frames.figures(), callers: callerTotals() }
                 : undefined,
+            // Entries that read a page not their frame's, or one paged out: none in a sound table.
+            frameAudit: frames?.audit(),
             translationMemory: translationMemory(),
             // Whether it runs in the run's one memory, its frames from the run's account.
             inRunMemory: spaced,

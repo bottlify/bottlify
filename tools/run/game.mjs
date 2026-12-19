@@ -66,8 +66,8 @@ import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
 import { diffLines, dumpMemory, followWorkers, memoryLines } from '../lib/memory-dump.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
-import { describeBuffers, describeFrames, describeLinks, describeProcesses, describeRunCache }
-    from '../lib/run-report.mjs';
+import { describeBuffers, describeFrameAudit, describeFrames, describeLinks, describeProcesses,
+    describeRunCache } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -1026,6 +1026,10 @@ function describeCork(cork, say){
     if (cork.frameRuns)
     {
         say(`    ${describeFrames(cork.frameRuns, cork.frameBacking)}`);
+    }
+    if (cork.frameAudit)
+    {
+        say(`    ${describeFrameAudit(cork.frameAudit)}`);
     }
     if (cork.heldGuestBytes !== undefined)
     {

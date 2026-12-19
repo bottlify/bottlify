@@ -165,6 +165,18 @@ export function describeLinks(result){
 }
 
 /**
+ * The frames whose entry disagrees with Cellar's account of them (`frames.audit`).
+ * @param {{ checked: number, wrong: number, first: any[] }} audit
+ */
+export function describeFrameAudit(audit){
+    const named = audit.first.map((/** @type {any} */ one)=>`frame 0x${one.frame.toString(16)}`
+        + ` kind ${one.kind} bits 0x${one.bits.toString(16)} at ${one.place < 0 ? 'null'
+            : `0x${(one.place >>> 0).toString(16)}`} page ${one.page} owned by ${one.owner}`);
+    return `frame audit: ${audit.wrong} of ${audit.checked} entries disagree with their frame`
+        + (named.length ? `: ${named.join('; ')}` : '');
+}
+
+/**
  * A run can cross kinds. Backing counts include pages since evicted.
  * @param {any} runs @param {any} [backing]
  */

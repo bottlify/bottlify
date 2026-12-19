@@ -82,7 +82,19 @@ for spec in sys.argv[2:]:
             break
         print(f'  {ins.address:08x}  {ins.bytes.hex():<20} {ins.mnemonic:8} {ins.op_str}')
 `;
-const run = spawnSync('python', ['-P', '-c', program, image, ...offsets], { encoding: 'utf8' });
+// macOS ships python3 only, Windows names it python. Run in the scratch directory, which
+// holds only the image, so no module beside the caller is imported (`-P` needs 3.11).
+const python = (/** @type {string} */ name)=>spawnSync(name, ['-c', program, image, ...offsets],
+    { encoding: 'utf8', cwd: scratch });
+let run = python('python3');
+if (run.error)
+{
+    run = python('python');
+}
+if (run.error)
+{
+    console.error(`no Python to run capstone: ${run.error.message}`);
+}
 process.stdout.write(run.stdout ?? '');
 process.stderr.write(run.stderr ?? '');
 rmSync(scratch, { recursive: true, force: true });
