@@ -49,8 +49,8 @@ export const TRANSLATION_ZONE_BYTES = 256 * 1024 * 1024;
 /**
  * The run's cache as the translator is given it (`KeptStore`): its emitted
  * functions under `cork/`, bodies that stay however long idle - one is read
- * again only at a relink, long after it was written - and leave when their
- * room is wanted, never to a disk (one is made again by emitting it).
+ * again only at a relink, long after it was written - and go cold to the
+ * run's disk when their room is wanted (`KEPT_OPTIONS`).
  *
  * @param {any} cache  the cache layer's api
  * @returns {import('./engine.js').KeptStore}

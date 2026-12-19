@@ -10,6 +10,9 @@ import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { createReader, openKeeper, reserveFlags } from '@bottlify/cellar';
 import { cacheSpace } from '../../../core/src/layers/cache/module.js';
+import { KEPT_OPTIONS, KEPT_SPACE } from '../../../core/src/layers/cpu/internal/store-relay.js';
+import { opfsDisk } from '../../../core/src/layers/filesystem/internal/opfs-disk.js';
+import { fakeOpfs } from '../../../core/src/layers/filesystem/internal/opfs.fixture.js';
 import { formRegion } from '../region.js';
 import { relinkBatch } from './emit-built.js';
 import { entryOf, keptEmitCache, keptName, putAll, readEntry, readingSpace } from './kept.js';
@@ -422,6 +425,61 @@ test('a relink of regions a translation worker emitted takes every function it k
     {
         await m.runtime.flush();
         run.close();
+    }
+});
+
+test('a relink takes the functions the run\'s cache put out to its disk for room, not emits them'
+    + ' again', async()=>{
+    // The run's cache as a game's: a disk, a budget the bottle bounds, the functions kept as
+    // the cpu layer keeps them (`KEPT_OPTIONS`).
+    const keeper = await openKeeper({ budget: 2 << 20, segmentBytes: 1 << 20,
+        disk: opfsDisk(fakeOpfs().root) });
+    await keeper.ready();
+    const reader = createReader({ shared: keeper.shared, keeper: { ownThread: true,
+        reserve: keeper.reserve, raise: name=>keeper.raise(name),
+        raiseLater: name=>{
+            keeper.raise(name);
+        },
+        drop: name=>{
+            keeper.drop(name);
+        } } });
+    /** @type {import('./kept.js').KeptStore} */
+    const store = { space: cacheSpace(reader, KEPT_SPACE, KEPT_OPTIONS), prefix: `${KEPT_SPACE}/`,
+        join: ()=>({ shared: keeper.shared }) };
+    const starts = [0x2000, 0x3000, 0x4000, 0x5000];
+    const m = machine({ worker: true, translators: 1, kept: store, batchRegions: 1,
+        maxBatchRegions: 1, relinkAfter: starts.length, relinkQuiet: 0 });
+    try
+    {
+        await untilTranslatorsLoaded(m, 1);
+        for (const [i, at] of starts.entries())
+        {
+            m.write(at, piece(i, 50, 3).code);
+            m.runtime.noteHot(at, 0, 2);
+            await translateUntil(m, ()=>m.runtime.entryOf(at) >= 0);
+        }
+        // Other bodies of the run take the room: the functions leave it.
+        const other = cacheSpace(reader, 'other');
+        for (let n = 0; n < 16; n++)
+        {
+            assert.ok(other.put(`b${n}`, new Uint8Array(256 << 10).fill(n)));
+        }
+        const report = ()=>/** @type {any} */ (m.runtime.diagnostics());
+        await translateUntil(m, ()=>{
+            for (const at of starts)
+            {
+                assert.equal(m.runtime.run(m.runtime.entryOf(at), 1000).kind, 'halt');
+            }
+            return report().relinked >= starts.length;
+        });
+        const { keptBatch, keptRelink, relinked } = report();
+        assert.equal(keptBatch.kept, starts.length, JSON.stringify(keptBatch));
+        assert.deepEqual(keptRelink, { taken: relinked });
+    }
+    finally
+    {
+        await m.runtime.flush();
+        keeper.close();
     }
 });
 

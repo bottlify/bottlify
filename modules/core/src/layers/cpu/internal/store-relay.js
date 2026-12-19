@@ -29,14 +29,16 @@ export const STORE_SPACE = 'translations';
 /**
  * The names of the run's cache the translator's emitted functions are kept
  * under (`KeptStore`), and how: they stay however long idle - one is read
- * again only at a relink, long after it was written - and leave when their
- * room is wanted, never to a disk, since one is made again by emitting it.
+ * again only at a relink, long after it was written - and when their room is
+ * wanted they go cold to the run's disk, not away: made again, each cost the
+ * translator its emitting and its garbage at every relink. This run's only.
  */
 export const KEPT_SPACE = 'cork';
 /** A room asked for a record whose room another executor holds: its write is under way. */
 export const UNDER_WAY = -2;
 
-export const KEPT_OPTIONS = Object.freeze({ idle: /** @type {const} */ ('stay') });
+export const KEPT_OPTIONS = Object.freeze({ idle: /** @type {const} */ ('stay'),
+    disk: /** @type {const} */ ('run') });
 
 /**
  * The process's side: the link's handlers (target `store`) that answer one

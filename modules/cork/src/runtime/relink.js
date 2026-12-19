@@ -111,7 +111,7 @@ export function createRelink(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { codeBase, codeShared, emitLayout, entries, formHere, formOptions, found, layout,
         ramOf, read, settings, table, view } = /** @type {import('./state.js').Base} */ (state);
-    const { CALL_SITES_CAP, applyRelink, byPage, copiesWanted, counts, emitCache, emitOptions,
+    const { CALL_SITES_CAP, applyRelink, byPage, copiesWanted, counts, emitCache, emitOptions, kept,
         finishBatch, forgetClosed, formableFrom, freeTranslator, logOf, placedLive,
         precisionFlags, precisionJob, recordAt, regions, stamp, storeVersionFor, translatorReady
     } = rt;
@@ -244,6 +244,25 @@ export function createRelink(state){
     };
 
     /**
+     * The functions a chunk's regions were kept as, asked back where the run's cache put
+     * them out to its disk for room: a miss on a cold body brings it back
+     * (`KeptSpace.with`), so the translator that relinks them, which only reads, finds it.
+     * @param {RegionRecord[] | undefined} chunk @returns {number} those not in memory now
+     */
+    const askBack = chunk=>{
+        let away = 0;
+        for (const { kept: as } of kept === null ? [] : chunk ?? [])
+        {
+            if (as !== undefined && !as.startsWith('!')
+                && kept?.space.with(as.slice(as.indexOf(' ') + 1), ()=>true) === undefined)
+            {
+                away++;
+            }
+        }
+        return away;
+    };
+
+    /**
      * One step of a relink, when the translator is otherwise idle: once enough
      * batch modules have gathered and none has come for `relinkQuiet` instructions
      * of translated code, the running regions go in chunks of `relinkRegions` to be
@@ -318,17 +337,25 @@ export function createRelink(state){
             if (adopt(waiting, store, left=>{
                 const rest = new Set(left);
                 relinkQueue = queue(record=>rest.has(record));
+                askBack(relinkQueue[0]);
             }))
             {
                 return false;
             }
             relinkQueue = queue(()=>true);
+            // Its first chunk waits a look where some of its functions are on the disk.
+            if (askBack(relinkQueue[0]) > 0)
+            {
+                return false;
+            }
         }
         const chunk = (relinkQueue.shift() ?? []).filter(record=>regions.has(record));
         if (relinkQueue.length === 0)
         {
             relinkQueue = null;
         }
+        // The next chunk's functions come back while this one is relinked.
+        askBack(relinkQueue?.[0]);
         return relinkChunk(chunk, store);
     };
 

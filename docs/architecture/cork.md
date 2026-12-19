@@ -89,7 +89,12 @@ reads, which do not test their page, are not made to test from then on.
   and are renumbered where they land ([`wasm/calls.js`](../../modules/cork/src/wasm/calls.js)
   finds those indices): emitted again at every relink, they were 86 % of the garbage a relink
   of the stand's images left. They stay
-  however long idle and leave when the cache's room is wanted, under its one budget. The thread
+  however long idle and, when the cache's room is wanted under its one budget, go cold to the
+  run's disk (`disk: 'run'`, this run's only) rather than away: a relink asks a chunk's functions
+  back before it hands the chunk over (`askBack` in
+  [`runtime/relink.js`](../../modules/cork/src/runtime/relink.js)), the next chunk's while one is
+  relinked, and its translator reads them in place. Dropped instead, every one was emitted again:
+  in a 512 MB bottle Doom 3's relinks emitted 2955 of 4309 regions for that. The thread
   that writes the run's cache keeps them; a translation thread or an executor in a worker reads
   them in place and hands what it emitted to that thread with its answer. Nothing else keeps
   them: a runtime given no run's cache (`kept`) keeps none, and its diagnostics' `kept` says so.
