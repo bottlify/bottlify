@@ -525,11 +525,12 @@ export function createFakeDevice(options = {}){
     };
 
     /**
-     * @param {any} descriptor
+     * @param {any} given  read at the call, as WebGPU reads it: the caller may write it over
      * @param {(() => void)[]} deferred  the encoder's, run at submit
      * @param {any} encoder
      */
-    const beginRenderPass = (descriptor, deferred, encoder)=>{
+    const beginRenderPass = (given, deferred, encoder)=>{
+        const descriptor = quiet ? given : passDictionary(given);
         const pass = object('pass', { descriptor });
         // The levels and layers this pass writes: a bind group whose view
         // reaches one of them uses it both ways in one synchronisation scope.
@@ -753,6 +754,41 @@ export function createFakeDevice(options = {}){
         }
         calls.push({ op: 'beginRenderPass', pass, descriptor });
         return pass;
+    };
+
+    /**
+     * A pass descriptor as WebGPU converts it at the call: a copy, its attachments copied,
+     * a member given as `undefined` not given.
+     * @param {any} given
+     */
+    const passDictionary = given=>{
+        /** @param {any} from */
+        const members = from=>{
+            if (!from || typeof from !== 'object')
+            {
+                return from;
+            }
+            /** @type {any} */
+            const into = {};
+            for (const [key, value] of Object.entries(from))
+            {
+                if (value !== undefined)
+                {
+                    into[key] = value;
+                }
+            }
+            return into;
+        };
+        const descriptor = members(given);
+        if (Array.isArray(given.colorAttachments))
+        {
+            descriptor.colorAttachments = given.colorAttachments.map(members);
+        }
+        if (given.depthStencilAttachment)
+        {
+            descriptor.depthStencilAttachment = members(given.depthStencilAttachment);
+        }
+        return descriptor;
     };
 
     /** @param {any} descriptor */

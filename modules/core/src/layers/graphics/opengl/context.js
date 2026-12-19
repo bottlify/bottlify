@@ -2507,14 +2507,13 @@ export function createGlContext(options = {}){
     }
 
     /**
-     * The current attributes for a draw's state, read where they are kept:
-     * each record's values and each unit's coordinates are replaced whole on
-     * a change and never written in place, so a reader may keep what it is
-     * handed. A vertex to fill in is `currentVertex`'s, which is a copy.
+     * The current attributes for a draw's state, read where they are kept: the parts are
+     * replaced whole, never written in place. The record is the context's own, written over
+     * where a part moved and its `version` raised, which a reader that keeps it compares.
      *
      * @returns {{ color: readonly number[], secondary: readonly number[],
      *     normal: readonly number[], texCoords: readonly (readonly number[])[],
-     *     fogCoord: number }}
+     *     fogCoord: number, version: number }}
      */
     function currentAttributes(){
         const color = record(GL.CURRENT_COLOR).values;
@@ -2522,19 +2521,23 @@ export function createGlContext(options = {}){
         const normal = record(GL.CURRENT_NORMAL).values;
         const texCoords = texCoordsNow();
         const fogCoord = record(GL.CURRENT_FOG_COORDINATE).values[0];
-        const last = keptCurrent;
-        // Its parts are never written in place, so the last one handed out stands while they do.
-        if (last === null || last.color !== color || last.secondary !== secondary
-            || last.normal !== normal || last.texCoords !== texCoords
-            || last.fogCoord !== fogCoord)
+        const now = keptCurrent;
+        if (now.color !== color || now.secondary !== secondary || now.normal !== normal
+            || now.texCoords !== texCoords || now.fogCoord !== fogCoord)
         {
-            keptCurrent = { color, secondary, normal, texCoords, fogCoord };
+            now.color = color;
+            now.secondary = secondary;
+            now.normal = normal;
+            now.texCoords = texCoords;
+            now.fogCoord = fogCoord;
+            now.version++;
         }
-        return keptCurrent;
+        return now;
     }
 
-    /** What `currentAttributes` handed out last. @type {any} */
-    let keptCurrent = null;
+    /** What `currentAttributes` hands out, the context's own. @type {any} */
+    const keptCurrent = { color: null, secondary: null, normal: null, texCoords: null,
+        fogCoord: 0, version: 0 };
 
     /**
      * A primitive assembled by a draw call rather than glBegin. Recorded

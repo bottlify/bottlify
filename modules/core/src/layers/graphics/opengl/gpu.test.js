@@ -21,6 +21,7 @@ import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
 import { localKeep } from './kept-ranges.js';
+import { bytesAllocatedBy } from './allocation.fixture.js';
 
 /**
  * A context on a renderer on a backend on a recording device: what the
@@ -109,6 +110,62 @@ function triangle(r, at){
         r.floats(at + i * STRIDE + 12, [i * 0.5, 0]);
     }
 }
+
+test('a current colour taking turns between draws rebuilds each block and makes no record of'
+    + ' the current attributes', async()=>{
+    const r = rig();
+    const { context } = r;
+    triangle(r, 0x1000);
+    context.glGenBuffersARB(1);
+    context.glBindBufferARB(GL.ARRAY_BUFFER, 1);
+    context.glBufferDataARB(GL.ARRAY_BUFFER, 3 * STRIDE, 0x1000, GL.STATIC_DRAW);
+    context.glEnableClientState(GL.VERTEX_ARRAY);
+    context.glVertexPointer(3, GL.FLOAT, STRIDE, 0);
+    const draws = ()=>{
+        for (let n = 0; n < 500; n++)
+        {
+            context.glColor4f(n & 1, 0.5, 0.25, 1);
+            context.glDrawArrays(GL.TRIANGLES, 0, 3);
+        }
+    };
+    // Warm: what compiling and tiering the loop makes is not the draws'.
+    for (let round = 0; round < 3; round++)
+    {
+        draws();
+        await r.swap();
+    }
+    const before = r.renderer.diagnostics().uniformsBuilt;
+    // Only the colour's list is new at a change (about 70 bytes): a record of the current
+    // attributes made at each as well came to 150 bytes a draw.
+    const bytes = await bytesAllocatedBy(draws, { within: 'opengl/context.js' });
+    assert.ok(bytes < 500 * 112, `${bytes} bytes for 500 draws`);
+    await r.swap();
+    assert.equal(r.renderer.diagnostics().uniformsBuilt - before, 500,
+        'each colour reaches its draw\'s block');
+});
+
+test('clears taking turns between masks make no key again', async()=>{
+    const r = rig();
+    const { context } = r;
+    const clears = ()=>{
+        for (let n = 0; n < 500; n++)
+        {
+            context.glClear(GL.COLOR_BUFFER_BIT);
+            context.glClear(GL.DEPTH_BUFFER_BIT);
+            context.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
+        }
+    };
+    for (let round = 0; round < 3; round++)
+    {
+        clears();
+        await r.swap();
+    }
+    // Only the last clear's key was kept: three masks in turn made one at every clear.
+    const bytes = await bytesAllocatedBy(clears, { within: 'opengl/wgsl.js' });
+    assert.ok(bytes < 4096, `${bytes} bytes of keys for 1500 clears`);
+    await r.swap();
+    assert.equal(r.divergences.length, 0, r.divergences.join('; '));
+});
 
 test('a draw from a buffer object binds the buffer as it lies, unread here', async()=>{
     const r = rig();

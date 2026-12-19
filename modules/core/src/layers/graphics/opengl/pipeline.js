@@ -52,6 +52,7 @@ import { stippleKeeps } from './legacy-state.js';
  * @property {readonly number[]} normal
  * @property {readonly (readonly number[])[]} texCoords  s, t, r, q per unit
  * @property {number} fogCoord
+ * @property {number} [version]  raised where a part moved (`currentAttributes`)
  */
 
 /**

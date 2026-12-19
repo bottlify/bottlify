@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { createInPlace } from './in-place.js';
+import { bytesAllocatedBy } from '../opengl/allocation.fixture.js';
 import { createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { createWriteStamps } from './write-stamps.js';
@@ -595,3 +596,25 @@ test('a refused stamp leaves no call ranges or pending loans on the played side'
     memory.unlend();
     assert.equal(lender.settled(valid), true);
 });
+
+test('a call read in place and asked whether it was handed its range makes nothing',
+    async()=>{
+        const { memory } = await inPlaceOver(0);
+        const calls = ()=>{
+            for (let n = 0; n < 2000; n++)
+            {
+                memory.inPlace(0x100, 0x40);
+                memory.inPlace(0x140, 0x40);
+                assert.equal(memory.lentWhole(0x100, 0x80), true);
+                memory.unlend();
+            }
+        };
+        // Warm: what compiling and tiering the loop makes is not the calls'.
+        for (let round = 0; round < 5; round++)
+        {
+            calls();
+        }
+        // Lists emptied by their length grew their storage again at each call: 1 MB here.
+        const bytes = await bytesAllocatedBy(calls, { within: 'remote/in-place.js' });
+        assert.ok(bytes < 8192, `${bytes} bytes for 2000 calls`);
+    });

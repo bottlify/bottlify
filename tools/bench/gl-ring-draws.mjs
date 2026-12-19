@@ -28,13 +28,13 @@
  *   node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24]
  *       [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]
  *       [--sites 12] [--profile <file>] [--watch stamps|clock] [--dynamic] [--models 1]
- *       [--fresh 0]
+ *       [--fresh 0] [--warm 3]
  *
  * --lights sets the frame's size (23 draws a light: 690 at 30, Doom 3's frame of a lit
  * room). --batch is how many draws the ring holds when the host reads it (a crossing call
  * reads it). --resident is how many other ranges the level drew before and the kept ranges
  * still hold. Prints µs a draw on the engine's side and on the worker's, the median over the
- * frames after the first three, a line a run; then a run more under V8's sampling heap
+ * frames after the first `--warm` (three), a line a run; then a run more under V8's sampling heap
  * profiler, garbage included, for the bytes a frame allocates on each side: the worker's
  * is what is made while it plays (and while the played frame ends after the swap), the
  * engine's what is made in the calls into the context, the bench's own writing of the
@@ -83,6 +83,7 @@ const flag = (name, fallback)=>(args.includes(name) ? args[args.indexOf(name) + 
 const lights = Number(flag('--lights', '30'));
 const indexCount = Number(flag('--indices', '300'));
 const frames = Number(flag('--frames', '24'));
+const warm = Number(flag('--warm', '3'));
 const batch = Number(flag('--batch', '64'));
 const doom = flag('--state', 'doom') === 'doom';
 const remote = flag('--mode', 'remote') === 'remote';
@@ -751,7 +752,7 @@ async function run(profiler = null){
             shared.run.place(GROW_BYTES, { reaching: true });
             grown = { from, to: shared.run.memory.buffer.byteLength };
         }
-        if (f === 3 && profiler)
+        if (f === warm && profiler)
         {
             await profiler.post('HeapProfiler.startSampling', { samplingInterval: 256,
                 includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
@@ -771,7 +772,7 @@ async function run(profiler = null){
         }
         engineSide(flush);
         take?.();
-        if (f >= 3)
+        if (f >= warm)
         {
             perDraw.push(ms / draws * 1000);
             workerPerDraw.push((workerMs - workerBefore) / draws * 1000);
@@ -799,8 +800,8 @@ async function run(profiler = null){
     const copiesNow = copyFigures();
     const copies = copiesNow && copiesBefore ? { within: copiesNow.within - copiesBefore.within,
         viewed: copiesNow.viewed - copiesBefore.viewed } : null;
-    return { perDraw, workerPerDraw, wireBytes: wire / (frames - 3) / draws,
-        holds: holds / (frames - 3), profile, groups: backend.bindGroups?.() ?? null, grown,
+    return { perDraw, workerPerDraw, wireBytes: wire / (frames - warm) / draws,
+        holds: holds / (frames - warm), profile, groups: backend.bindGroups?.() ?? null, grown,
         copies };
 }
 
@@ -885,7 +886,7 @@ function allocatedBySide(profile){
 const median = values=>[...values].sort((a, b)=>a - b)[values.length >> 1];
 console.log(`${remote ? 'remote' : 'direct'}, state ${doom ? 'doom' : 'none'}, `
     + `${draws} draws a frame of ${indexCount} indices, ${batch} a ring run, `
-    + `${resident} other ranges kept, ${frames} frames (median of the last ${frames - 3}); `
+    + `${resident} other ranges kept, ${frames} frames (median of the last ${frames - warm}); `
     + `node ${process.versions.node}`);
 for (let r = 0; r < runs; r++)
 {
@@ -915,7 +916,7 @@ if (args.includes('--profile'))
     writeFileSync(flag('--profile', ''), JSON.stringify(profile));
 }
 const { engine, worker, sites } = allocatedBySide(profile);
-const kb = (/** @type {number} */ bytes)=>`${Math.round(bytes / (frames - 3) / 1024)} KB`;
+const kb = (/** @type {number} */ bytes)=>`${Math.round(bytes / (frames - warm) / 1024)} KB`;
 console.log(`allocated a frame, sampled: engine ${kb(engine)}`
     + (remote ? `, worker ${kb(worker)}` : ''));
 for (const side of /** @type {const} */ (['engine', 'worker']))

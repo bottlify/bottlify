@@ -104,6 +104,9 @@ const TextureUsage = {
  */
 const OPAQUE_BLACK = { r: 0, g: 0, b: 0, a: 1 };
 
+/** A group bound with no dynamic offsets. @type {number[]} */
+const NO_OFFSETS = /** @type {any} */ (Object.freeze([]));
+
 /**
  * Whether a group's dynamic offsets are the ones it is bound at.
  *
@@ -307,6 +310,12 @@ export function createBackend(options){
      * @type {number[][]}
      */
     const bindOffsets = [];
+    /**
+     * The offsets a pass bound last at each slot, by slot and count: one list of each, the
+     * open pass's, written over (`Pass.setBindings`).
+     * @type {number[][][]}
+     */
+    const keptOffsets = [];
 
     /**
      * A pipeline per distinct state, built once.
@@ -592,46 +601,68 @@ export function createBackend(options){
      * common case; `targets` lists several by location, a null leaving that
      * location empty, with `clearValues` saying per target whether it is
      * cleared, and to what. A pass with no colour target at all draws depth
-     * alone and takes its size from `depthTarget`.
-     *
+     * alone and takes its size from `depthTarget`. Written into `PASS`, read as it begins.
      * @param {any} descriptor
-     * @returns {{ sizing: any, attachments: any[] }}
+     * @returns {any}  the target the pass is sized by
      */
     const colourAttachmentsOf = descriptor=>{
-        /** @type {any[]} */
-        const targets = descriptor.targets ?? [descriptor.target];
-        const present = targets.filter(target=>target);
-        const sizing = present[0] ?? descriptor.depthTarget;
+        const many = descriptor.targets !== undefined;
+        const count = many ? descriptor.targets.length : 1;
+        let sizing = null;
+        for (let index = 0; index < count; index++)
+        {
+            const target = many ? descriptor.targets[index] : descriptor.target;
+            if (target && !sizing)
+            {
+                sizing = target;
+            }
+            else if (target && (target.width !== sizing.width
+                || target.height !== sizing.height))
+            {
+                throw new Error('The colour targets of one pass must be one size');
+            }
+        }
+        sizing ??= descriptor.depthTarget;
         if (!sizing)
         {
             throw new Error('A pass with no target cannot be sized');
         }
-        if (present.some(target=>target.width !== sizing.width
-            || target.height !== sizing.height))
+        const attachments = PASS.colorAttachments;
+        attachments.length = count;
+        for (let index = 0; index < count; index++)
         {
-            throw new Error('The colour targets of one pass must be one size');
-        }
-        const attachments = targets.map((target, index)=>{
+            const target = many ? descriptor.targets[index] : descriptor.target;
             if (!target)
             {
-                return null;
+                attachments[index] = null;
+                continue;
             }
-            const clearValue = descriptor.targets
+            const clearValue = many
                 ? descriptor.clearValues?.[index] ?? null
                 : descriptor.clear
                     ? descriptor.clearValue ?? OPAQUE_BLACK
                     : null;
-            return {
-                view: target.view,
-                // A slice of a volume is drawn into through a view of it whole.
-                ...(target.depthSlice !== undefined ? { depthSlice: target.depthSlice } : {}),
-                loadOp: clearValue ? 'clear' : 'load',
-                storeOp: 'store',
-                clearValue: clearValue ?? descriptor.clearValue ?? OPAQUE_BLACK,
-            };
-        });
-        return { sizing, attachments };
+            const attachment = attachments[index] = passAttachments[index] ??= {
+                view: null, depthSlice: undefined, loadOp: '', storeOp: 'store',
+                clearValue: OPAQUE_BLACK };
+            attachment.view = target.view;
+            // A slice of a volume is drawn into through a view of it whole.
+            attachment.depthSlice = target.depthSlice;
+            attachment.loadOp = clearValue ? 'clear' : 'load';
+            attachment.clearValue = clearValue ?? descriptor.clearValue ?? OPAQUE_BLACK;
+        }
+        return sizing;
     };
+    /** Each location's colour attachment, written over by the next pass. @type {any[]} */
+    const passAttachments = [];
+    /**
+     * The pass descriptor the encoder is handed, written over by the next: an absent
+     * member is `undefined`, which WebGPU reads as not given.
+     * @type {any}
+     */
+    const PASS = { label: '', colorAttachments: /** @type {any[]} */ ([]),
+        depthStencilAttachment: undefined, occlusionQuerySet: undefined,
+        timestampWrites: undefined };
 
     /**
      * An open pass: what each slot and group holds now, so that the same set again is no
@@ -776,7 +807,7 @@ export function createBackend(options){
             profiler.countBindGroup(cache.created() > before);
             // setBindGroup copies the offsets it is handed.
             const offsets = dynamicOffsetsOf(entries, bindOffsets);
-            const held = this.groupOffsets[index] ??= [];
+            const held = this.groupOffsets[index] ?? NO_OFFSETS;
             if (this.groupsBound[index] === group && sameOffsets(held, offsets))
             {
                 return group;
@@ -784,25 +815,20 @@ export function createBackend(options){
             this.groupsBound[index] = group;
             if (offsets)
             {
-                // Written over where the count is the same, as a group's
-                // always is: emptied and filled, the array was given new
-                // elements at every draw.
-                if (held.length !== offsets.length)
+                // The backend's own list of the slot and count, written over: draws that
+                // take turns between counts on one slot made a copy at every change.
+                const kept = (keptOffsets[index] ??= [])[offsets.length]
+                    ??= new Array(offsets.length).fill(0);
+                for (let at = 0; at < offsets.length; at++)
                 {
-                    this.groupOffsets[index] = offsets.slice();
+                    kept[at] = offsets[at];
                 }
-                else
-                {
-                    for (let at = 0; at < offsets.length; at++)
-                    {
-                        held[at] = offsets[at];
-                    }
-                }
+                this.groupOffsets[index] = kept;
                 this.raw.setBindGroup(index, group, offsets);
             }
             else
             {
-                held.length = 0;
+                this.groupOffsets[index] = NO_OFFSETS;
                 this.raw.setBindGroup(index, group);
             }
             return group;
@@ -942,7 +968,7 @@ export function createBackend(options){
      * @returns {any}
      */
     function beginPass(encoder, descriptor, occlusion = null, timing = null){
-        const { sizing: target, attachments } = colourAttachmentsOf(descriptor);
+        const target = colourAttachmentsOf(descriptor);
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
         {
             for (const written of descriptor.targets ?? [descriptor.target])
@@ -959,13 +985,11 @@ export function createBackend(options){
         // Named by its surface and size, which is what tells a shadow map
         // from the scene and a downsample from the picture.
         const timestampWrites = timing?.pass(`${passLabel} ${target.width}x${target.height}`);
-        const raw = encoder.beginRenderPass({
-            label: passLabel,
-            colorAttachments: attachments,
-            depthStencilAttachment: descriptor.depthStencilAttachment,
-            ...(occlusion ? { occlusionQuerySet: occlusion.set } : {}),
-            ...(timestampWrites ? { timestampWrites } : {}),
-        });
+        PASS.label = passLabel;
+        PASS.depthStencilAttachment = descriptor.depthStencilAttachment;
+        PASS.occlusionQuerySet = occlusion ? occlusion.set : undefined;
+        PASS.timestampWrites = timestampWrites ?? undefined;
+        const raw = encoder.beginRenderPass(PASS);
         profiler.count('passes');
 
         const pass = new Pass(raw, target, occlusion);

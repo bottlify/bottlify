@@ -121,8 +121,12 @@ const BLANK_TEXELS = new WeakMap();
  */
 const NO_MATRICES = Object.freeze([]);
 
-/** How many values of a kind a context keeps to hand out again. */
-const RECENT = 8;
+/**
+ * How many values of a kind a context keeps to hand out again. The stencil faces' pool holds
+ * front and back alike: a shadow pass taking turns among more than this many made a face at
+ * every draw, so it is a few frames' worth of states, each found by a compare or seven.
+ */
+const RECENT = 32;
 
 /**
  * @typedef {(value: any, a: number, b: number, c: number, d: number, e: number, f: number,

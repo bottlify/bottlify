@@ -3333,6 +3333,10 @@ export function createGpuRenderer(services){
 
     /** @param {readonly number[]} a @param {readonly number[]} b */
     const sameNumbers = (a, b)=>{
+        if (a === b)
+        {
+            return true;
+        }
         if (a.length !== b.length)
         {
             return false;
@@ -3395,11 +3399,13 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * @param {import('./pipeline.js').Scene['current']} a
+     * Whether the current attributes read as the cache's parts did: the context's record
+     * (`currentAttributes`) at the version they were taken at, or the same values.
+     * @param {import('./pipeline.js').Scene['current']} a  the cache's own record of the parts
      * @param {import('./pipeline.js').Scene['current']} b
      */
     const sameCurrent = (a, b)=>{
-        if (a === b)
+        if (b.version !== undefined && a.version === b.version)
         {
             return true;
         }
@@ -3612,14 +3618,21 @@ export function createGpuRenderer(services){
         // nor its records, which the next draw fills again.
         const kept = cached ?? { matrices: scene.matrices, matrixVersion: 0,
             unitIndices: [], unitColours: [], unitCount: 0, unitsGenerate: false,
-            current: scene.current,
+            current: { ...scene.current },
             fog: null, fogValues: { mode: 0, density: 0, start: 0, end: 0, colour: [],
                 fromCoordinate: false }, alphaTest: null, depthDirection, block: slot,
             lit: false, clipPlanes: [], clipCount: 0, ySign, height: 0, upperLeft, zeroToOne };
         kept.matrices = scene.matrices;
         kept.matrixVersion = scene.matrices.version;
         keepUnits(kept, scene.units);
-        kept.current = scene.current;
+        // The parts, which are never written in place, not the context's record, which is.
+        const parts = kept.current;
+        parts.color = current.color;
+        parts.secondary = current.secondary;
+        parts.normal = current.normal;
+        parts.texCoords = current.texCoords;
+        parts.fogCoord = current.fogCoord;
+        parts.version = current.version;
         kept.fog = scene.fog === null ? null : Object.assign(kept.fogValues, scene.fog);
         kept.alphaTest = scene.alphaTest;
         kept.depthDirection = depthDirection;
@@ -6322,9 +6335,13 @@ export function createGpuRenderer(services){
         return linearSampler;
     };
 
-    /** The last clear of one target: what its key was made of, and the key. */
-    const lastClear = { key: '', targetFormat: '', depthFormat: '', colourMask: 0, depth: false,
-        stencilMask: 0 };
+    /**
+     * The keys of the clears made, by their target's formats and then by mask, depth and
+     * stencil mask as one number: a frame's clears take turns between targets, and only the
+     * last one's key kept made a key again at each turn.
+     * @type {Map<string, Map<string, Map<number, string>>>}
+     */
+    const clearKeys = new Map();
     /**
      * @param {object} context
      * @param {ClearRequest} request
@@ -6361,25 +6378,28 @@ export function createGpuRenderer(services){
         }
         const targetFormat = target.formats[0] || COLOUR_FORMAT;
         const firstMask = bufferMask(request, colourMask, 0);
-        // A clear of one target as the last one cleared has its key, not one made again.
-        const last = lastClear;
-        const again = !target.flipped && last.key !== '' && last.targetFormat === targetFormat
-            && last.depthFormat === target.depthFormat && last.colourMask === firstMask
-            && last.depth === depth && last.stencilMask === stencilMask;
-        const state = again && pipelines.has(last.key) ? null : { targetFormat,
+        // A clear made before has its key, not one made again; one of several targets is
+        // keyed by each target's mask, and made each time.
+        let byFormat = target.flipped ? undefined : clearKeys.get(targetFormat);
+        if (!target.flipped && byFormat === undefined)
+        {
+            byFormat = new Map();
+            clearKeys.set(targetFormat, byFormat);
+        }
+        let byMask = byFormat?.get(target.depthFormat);
+        if (byFormat !== undefined && byMask === undefined)
+        {
+            byMask = new Map();
+            byFormat.set(target.depthFormat, byMask);
+        }
+        const code = firstMask | (depth ? 16 : 0) | stencilMask << 5;
+        const known = byMask?.get(code);
+        const state = known !== undefined && pipelines.has(known) ? null : { targetFormat,
             depthFormat: target.depthFormat, colourMask: firstMask, depth, stencilMask,
             targets: target.flipped ? target.formats.map((format, k)=>({ format,
                 mask: bufferMask(request, colourMask, k) & target.masks[k] })) : undefined };
-        const key = again ? last.key : clearKey(/** @type {any} */ (state));
-        if (!again && !target.flipped)
-        {
-            last.key = key;
-            last.targetFormat = targetFormat;
-            last.depthFormat = target.depthFormat;
-            last.colourMask = firstMask;
-            last.depth = depth;
-            last.stencilMask = stencilMask;
-        }
+        const key = known ?? clearKey(/** @type {any} */ (state));
+        byMask?.set(code, key);
         // Its source and descriptor only where the key has no pipeline yet, as `record`'s.
         const pipeline = pipelines.get(key) ?? pipelineFor(key,
             generateClear(state?.targets?.length ?? 1), clearDescriptor(/** @type {any} */ (state)),
@@ -6556,6 +6576,38 @@ export function createGpuRenderer(services){
     const groupsOf = (pipeline, groups)=>groups.map((entries, index)=>({
         layout: pipeline.layouts[index], entries }));
 
+    // A draw's bindings, written over for the next: the backend binds them at once and keeps
+    // none (`setBindings`, `uniforms`), and a replay's loop of draws runs whole between its
+    // awaits, so every replay shares them (made at each frame, they were its garbage).
+    /** @type {any[]} */
+    const groupEntries = [];
+    /** Each count of them handed in a list of that many: a list cut and grown is made again. */
+    /** @type {any[][]} */
+    const groupLists = [];
+    /** @type {{ binding: number, resource: any }[]} */
+    const ownEntries = [];
+    const uniformsInto = [0, 1, 2].map(()=>({ buffer: null, offset: 0, size: 0,
+        dynamicOffset: 0 }));
+    const fragmentEntries = [{ binding: FRAGMENT_PROGRAM_BINDING,
+        resource: /** @type {any} */ (null) }];
+    /** A pass of draws as `replay` opens it, written over by the next (the backend keeps none). */
+    const DRAWS_PASS = { targets: /** @type {any} */ (null), clear: false, occlusion: false,
+        depthTarget: /** @type {any} */ (undefined), depthStencilAttachment: /** @type {any} */ (
+            undefined) };
+    /** Its depth attachment read-only, and written. */
+    const DEPTH_READ = { view: /** @type {any} */ (null), depthReadOnly: true,
+        stencilLoadOp: 'load', stencilStoreOp: 'store' };
+    const DEPTH_WRITE = { view: /** @type {any} */ (null), depthLoadOp: 'load',
+        depthStoreOp: 'store', stencilLoadOp: 'load', stencilStoreOp: 'store' };
+    /** @param {number} at @param {number} binding @param {any} resource */
+    const bindEntry = (at, binding, resource)=>{
+        const entry = ownEntries[at] ??= { binding, resource };
+        entry.binding = binding;
+        entry.resource = resource;
+        groupEntries[at] = entry;
+        return at + 1;
+    };
+
     /**
      * @param {Recording} recording
      * @param {DrawableSurfaces} target
@@ -6652,26 +6704,6 @@ export function createGpuRenderer(services){
          *           after: (() => Promise<any>) | null }[]}
          */
         const probes = [];
-        // A draw's bindings, written over for the next: the backend binds them at once and
-        // keeps none (`setBindings`, `uniforms`).
-        /** @type {any[]} */
-        const groupEntries = [];
-        /** Each count of them handed in a list of that many: a list cut and grown is made again. */
-        /** @type {any[][]} */
-        const groupLists = [];
-        /** @type {{ binding: number, resource: any }[]} */
-        const ownEntries = [];
-        const uniformsInto = [0, 1, 2].map(()=>({ buffer: null, offset: 0, size: 0,
-            dynamicOffset: 0 }));
-        const fragmentEntries = [{ binding: FRAGMENT_PROGRAM_BINDING, resource: /** @type {any} */ (null) }];
-        /** @param {number} at @param {number} binding @param {any} resource */
-        const bindEntry = (at, binding, resource)=>{
-            const entry = ownEntries[at] ??= { binding, resource };
-            entry.binding = binding;
-            entry.resource = resource;
-            groupEntries[at] = entry;
-            return at + 1;
-        };
         try
         {
             /** @type {any} */
@@ -6702,24 +6734,15 @@ export function createGpuRenderer(services){
                 }
                 passTarget = drawn;
                 passReadsDepth = readsDepth;
-                pass = frame.beginPass({
-                    targets: drawn.colours,
-                    clear: false,
-                    occlusion: counting,
-                    depthTarget: drawn.depth ?? undefined,
-                    depthStencilAttachment: !drawn.depth ? undefined
-                        // The stencil is another aspect, written still: a light
-                        // marks in it the pixels it reached while reading the depth.
-                        : readsDepth ? { view: drawn.depth.view, depthReadOnly: true,
-                            stencilLoadOp: 'load', stencilStoreOp: 'store' }
-                            : {
-                                view: drawn.depth.view,
-                                depthLoadOp: 'load',
-                                depthStoreOp: 'store',
-                                stencilLoadOp: 'load',
-                                stencilStoreOp: 'store',
-                            },
-                });
+                // The stencil is another aspect, written still: a light marks in it the
+                // pixels it reached while reading the depth.
+                const depth = readsDepth ? DEPTH_READ : DEPTH_WRITE;
+                depth.view = drawn.depth?.view ?? null;
+                DRAWS_PASS.targets = drawn.colours;
+                DRAWS_PASS.occlusion = counting;
+                DRAWS_PASS.depthTarget = drawn.depth ?? undefined;
+                DRAWS_PASS.depthStencilAttachment = drawn.depth ? depth : undefined;
+                pass = frame.beginPass(DRAWS_PASS);
                 viewport = null;
                 scissor = null;
                 stencilReference = -1;

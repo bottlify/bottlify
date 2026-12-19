@@ -35,10 +35,14 @@ export function createInPlace({ borrower, forward }){
      * @type {{ lend: number, address: number, length: number, where: number }[]}
      */
     const taken = [];
+    // The two lists below are written over with a count: an array emptied by its length
+    // gives its storage back, and grew a new one at the next call.
     /** Ranges the call being played reads in place, not lent: a start and an end each. @type {number[]} */
     const unlent = [];
+    let unlentCount = 0;
     /** What reaches the range `lentWhole` looks at: a start and an end each. @type {number[]} */
     const reach = [];
+    let reachCount = 0;
     /** The guest address of the range `lentWhole` looks at, for `reachRun`. */
     let reachFrom = 0;
     /**
@@ -59,7 +63,8 @@ export function createInPlace({ borrower, forward }){
         for (let k = 0; k < count; k++)
         {
             const from = reachFrom + offset + over[3 * k + 1] - place;
-            reach.push(from, from + over[3 * k + 2]);
+            reach[reachCount++] = from;
+            reach[reachCount++] = from + over[3 * k + 2];
         }
     };
     /** Whether a call is being played: what it writes, the recorded one wrote too. */
@@ -138,8 +143,9 @@ export function createInPlace({ borrower, forward }){
      * @param {number} from
      */
     const overTaken = (address, length, out, from)=>{
-        for (const one of taken)
+        for (let t = 0; t < taken.length; t++)
         {
+            const one = taken[t];
             const to = Math.min(address + length, one.address + one.length);
             for (let at = Math.max(address, one.address); at < to;)
             {
@@ -162,8 +168,9 @@ export function createInPlace({ borrower, forward }){
 
     /** Whether a lend the call was given reaches `[address, address + length)`. @param {number} address @param {number} length */
     const reachesTaken = (address, length)=>{
-        for (const one of taken)
+        for (let t = 0; t < taken.length; t++)
         {
+            const one = taken[t];
             if (one.address < address + length && one.address + one.length > address)
             {
                 return true;
@@ -228,8 +235,9 @@ export function createInPlace({ borrower, forward }){
         {
             // Newest of all: one given that holds the range reads it alone.
             let newest = null;
-            for (const one of taken)
+            for (let t = 0; t < taken.length; t++)
             {
+                const one = taken[t];
                 newest = one.address < address + length && one.address + one.length > address
                     ? one : newest;
             }
@@ -351,7 +359,8 @@ export function createInPlace({ borrower, forward }){
         inPlace(address, length){
             const at = wholeAddress(address);
             stamps.mark(at, length);
-            unlent.push(at, at + length);
+            unlent[unlentCount++] = at;
+            unlent[unlentCount++] = at + length;
         },
         /**
          * Whether the call being played was handed all of a range: lent, in pieces or
@@ -361,21 +370,24 @@ export function createInPlace({ borrower, forward }){
          */
         lentWhole(signed, length){
             const address = wholeAddress(signed);
-            reach.length = 0;
-            for (let k = 0; k < unlent.length; k += 2)
+            reachCount = 0;
+            for (let k = 0; k < unlentCount; k += 2)
             {
                 if (unlent[k] < address + length && unlent[k + 1] > address)
                 {
-                    reach.push(unlent[k], unlent[k + 1]);
+                    reach[reachCount++] = unlent[k];
+                    reach[reachCount++] = unlent[k + 1];
                 }
             }
             reachFrom = address;
             eachRun(address, length, reachRun);
-            for (const one of taken)
+            for (let t = 0; t < taken.length; t++)
             {
+                const one = taken[t];
                 if (one.address < address + length && one.address + one.length > address)
                 {
-                    reach.push(one.address, one.address + one.length);
+                    reach[reachCount++] = one.address;
+                    reach[reachCount++] = one.address + one.length;
                 }
             }
             // Each range that holds the next byte not yet found carries it on.
@@ -383,7 +395,7 @@ export function createInPlace({ borrower, forward }){
             for (let moved = true; moved && at < address + length;)
             {
                 moved = false;
-                for (let k = 0; k < reach.length; k += 2)
+                for (let k = 0; k < reachCount; k += 2)
                 {
                     if (reach[k] <= at && reach[k + 1] > at)
                     {
@@ -400,8 +412,9 @@ export function createInPlace({ borrower, forward }){
          */
         unlend(){
             lends.finish();
-            for (const one of taken)
+            for (let t = 0; t < taken.length; t++)
             {
+                const one = taken[t];
                 if (one.where === NOT_BEGUN)
                 {
                     lends.release(one.lend);
@@ -412,7 +425,7 @@ export function createInPlace({ borrower, forward }){
                 }
             }
             taken.length = 0;
-            unlent.length = 0;
+            unlentCount = 0;
         },
         /** @param {boolean} now  whether a call is being played */
         playing(now){
