@@ -18,9 +18,11 @@
  */
 
 /**
- * FNV-1a's offset basis, 32 bits: the hash of nothing. Above 2^31, it is no 32-bit integer
- * as written; each hash here starts from its `| 0`, as a hash that began as a double was a
- * number made on the heap at every step (V8 15).
+ * FNV-1a's offset basis, 32 bits: the hash of nothing. Each loop here starts from its
+ * `| 0`, as one begun as a double made a number on the heap at every step. The browser's
+ * small integers are 31 bits, so a 32-bit hash handed across a call is such a number,
+ * signed or not: one carried on at every draw lives in a typed array (value-key's `LANE`),
+ * and a table's key is its low 30 bits (`fnv1aKey`).
  */
 export const FNV_OFFSET = 0x811c9dc5;
 /** FNV-1a's prime, 32 bits. */

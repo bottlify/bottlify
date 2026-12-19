@@ -19,7 +19,7 @@
  * `null`, a number that is not finite equal to `null`, and -0 equal to 0.
  */
 
-import { FNV_OFFSET, fnv1aStep, fnv1aString } from './hash.js';
+import { FNV_OFFSET, FNV_PRIME } from './hash.js';
 
 /** The two halves of a number's bits, read without a buffer per call. */
 const FLOAT = new Float64Array(1);
@@ -39,63 +39,112 @@ const omitted = value=>value === undefined || typeof value === 'function'
     || typeof value === 'symbol';
 
 /**
+ * The hash being made, carried here rather than passed and answered: the browser's small
+ * integers are 31 bits, so a 32-bit hash handed across a call was a number made on the heap
+ * at every part, signed or not.
+ */
+const LANE = new Int32Array(1);
+
+/** @param {number} unit */
+const mix = unit=>{
+    LANE[0] = Math.imul(LANE[0] ^ unit, FNV_PRIME);
+};
+
+/** @param {string} text */
+const mixText = text=>{
+    let h = LANE[0];
+    for (let at = 0; at < text.length; at++)
+    {
+        h = Math.imul(h ^ text.charCodeAt(at), FNV_PRIME);
+    }
+    LANE[0] = h;
+};
+
+/**
  * The value's hash: equal values (`sameValue`) hash the same.
  *
  * @param {unknown} value
  * @returns {number} unsigned
  */
 export function hashOf(value){
-    // Alone, a value JSON leaves out has no text at all, which is not "null".
-    return omitted(value) ? fnv1aStep(FNV_OFFSET, TAG.NONE) >>> 0 : hashPart(value, FNV_OFFSET);
+    hashInto(value);
+    return LANE[0] >>> 0;
 }
 
 /**
- * A value's hash inside another, where JSON writes one it leaves out as null.
+ * `hashOf`'s low 30 bits, a small integer: the key of a bucket.
+ * @param {unknown} value
+ */
+const bucketOf = value=>{
+    hashInto(value);
+    return LANE[0] & 0x3fffffff;
+};
+
+/** The value's hash, into `LANE`. @param {unknown} value */
+const hashInto = value=>{
+    LANE[0] = FNV_OFFSET;
+    // Alone, a value JSON leaves out has no text at all, which is not "null".
+    if (omitted(value))
+    {
+        mix(TAG.NONE);
+        return;
+    }
+    mixPart(value);
+};
+
+/**
+ * A value's part of the hash, mixed into `LANE`, where JSON writes one it leaves out as null.
  *
  * @param {unknown} value
- * @param {number} hash  the hash this continues from
- * @returns {number} unsigned
  */
-function hashPart(value, hash){
+function mixPart(value){
     if (value === null || omitted(value) || (typeof value === 'number' && !Number.isFinite(value)))
     {
-        return fnv1aStep(hash, TAG.NULL) >>> 0;
+        mix(TAG.NULL);
+        return;
     }
     switch (typeof value)
     {
         case 'boolean':
-            return fnv1aStep(hash, value ? TAG.TRUE : TAG.FALSE) >>> 0;
+            mix(value ? TAG.TRUE : TAG.FALSE);
+            return;
         case 'number':
             // 0 and -0 are one value, as JSON writes both "0".
             FLOAT[0] = value === 0 ? 0 : value;
-            return fnv1aStep(fnv1aStep(fnv1aStep(hash, TAG.NUMBER), HALVES[0]), HALVES[1]) >>> 0;
+            mix(TAG.NUMBER);
+            mix(HALVES[0]);
+            mix(HALVES[1]);
+            return;
         case 'string':
-            return fnv1aString(value, fnv1aStep(hash, TAG.STRING));
+            mix(TAG.STRING);
+            mixText(value);
+            return;
         case 'bigint':
             throw new TypeError('a BigInt has no JSON value to key a table by');
         default:
             break;
     }
-    let h = hash;
     if (Array.isArray(value))
     {
-        h = fnv1aStep(h, TAG.ARRAY);
+        mix(TAG.ARRAY);
         for (let at = 0; at < value.length; at++)
         {
-            h = hashPart(value[at], h);
+            mixPart(value[at]);
         }
-        return fnv1aStep(h, TAG.END) >>> 0;
+        mix(TAG.END);
+        return;
     }
-    h = fnv1aStep(h, TAG.OBJECT);
+    mix(TAG.OBJECT);
     const object = /** @type {Record<string, unknown>} */ (value);
     for (const name in object)
     {
         if (Object.hasOwn(object, name) && !omitted(object[name]))
         {
-            h = hashPart(object[name], fnv1aString(name, h));
+            mixText(name);
+            mixPart(object[name]);
         }
     }
-    return fnv1aStep(h, TAG.END) >>> 0;
+    mix(TAG.END);
 }
 
 /**
@@ -213,7 +262,7 @@ export class ValueMap {
 
     /** @param {unknown} key @returns {V | undefined} */
     get(key){
-        const bucket = this.#buckets.get(hashOf(key));
+        const bucket = this.#buckets.get(bucketOf(key));
         if (bucket)
         {
             for (let at = 0; at < bucket.length; at += 2)
@@ -229,7 +278,7 @@ export class ValueMap {
 
     /** @param {unknown} key @param {V} value */
     set(key, value){
-        const hash = hashOf(key);
+        const hash = bucketOf(key);
         const bucket = this.#buckets.get(hash);
         if (!bucket)
         {
@@ -252,7 +301,7 @@ export class ValueMap {
 
     /** @param {unknown} key @returns {boolean} whether it was there */
     delete(key){
-        const hash = hashOf(key);
+        const hash = bucketOf(key);
         const bucket = this.#buckets.get(hash);
         if (!bucket)
         {
