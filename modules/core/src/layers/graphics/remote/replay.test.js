@@ -18,7 +18,6 @@ import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { carriedTo, nothingWrittenBack } from './ring-fixtures.js';
 import { writerOverRing } from './wire.fixture.js';
 import { sharedGuest } from './lending.fixture.js';
-import { bytesAllocatedBy } from '../opengl/allocation.fixture.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK } from '../d3d9/constants.js';
 import { D3DCLEAR, D3DFMT_INDEX, D3DPT, D3DRS, D3DSBT, D3DTS } from '../d3d8/constants.js';
 import { D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
@@ -1663,13 +1662,18 @@ test('a service handed again and again is one stand-in, and each call\'s answers
     const recorded = [];
     /** @type {number[]} */
     const played = [];
+    /** The services each side's device was handed, the played side's first. */
+    const handed = [new Set(), new Set()];
     // The played side's device is made first.
     const into = [played, recorded];
+    let made = 0;
     const { d3d, sender } = await carried(()=>{
         const seen = /** @type {number[]} */ (into.shift());
+        const services = handed[made++];
         return {
             /** @param {{ value: () => number }} service */
             Ask(service){
+                services.add(service);
                 seen.push(service.value());
                 return D3D_OK;
             },
@@ -1685,16 +1689,13 @@ test('a service handed again and again is one stand-in, and each call\'s answers
         }
         sender.flush();
     };
-    // Warm: what compiling and tiering the loop makes is not the calls'.
-    for (let round = 0; round < 3; round++)
+    for (let round = 0; round < 4; round++)
     {
         asks();
     }
-    const bytes = await bytesAllocatedBy(asks, { within: 'remote/replay.js', windows: 5 });
-    // The call's own lists come to 210 to 230 KB here; a stand-in and a closure a function of
-    // it, made at every call as well, to 295 to 310.
-    assert.ok(bytes < 248 * 1024, `${bytes} bytes for 500 calls`);
-    assert.equal(recorded.length % 500, 0);
-    assert.ok(recorded.length >= 2000);
+    // A stand-in made at every call, with a closure for each of its functions, was a
+    // ring run's garbage: 2000 calls, one stand-in.
+    assert.deepEqual(handed.map(services=>services.size), [1, 1]);
+    assert.equal(recorded.length, 2000);
     assert.deepEqual(played, recorded, 'each played call is given what its recording was');
 });

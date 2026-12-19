@@ -1059,13 +1059,15 @@ test('a pass begun makes its pass and nothing for its label, its viewport or its
         const { backend } = harness();
         const a = target(backend, 256);
         const b = target(backend, 128);
+        /** The viewport each pass was begun with, by its target. @type {Set<any>[]} */
+        const viewports = [new Set(), new Set()];
         const frames = ()=>{
             for (let f = 0; f < 50; f++)
             {
                 const frame = backend.beginFrame();
                 for (let p = 0; p < 20; p++)
                 {
-                    frame.beginPass({ target: p & 1 ? a : b });
+                    viewports[p & 1].add(frame.beginPass({ target: p & 1 ? a : b }).viewport);
                 }
                 frame.end();
             }
@@ -1077,9 +1079,11 @@ test('a pass begun makes its pass and nothing for its label, its viewport or its
         }
         const bytes = await bytesAllocatedBy(frames, { within: 'webgpu/backend.js', windows: 5 })
             + await bytesAllocatedBy(frames, { within: 'internal/viewport.js', windows: 5 });
+        // A target's whole viewport is made once, not twice at every pass.
+        assert.deepEqual(viewports.map(made=>made.size), [1, 1]);
         // Its label, two viewports with their rectangles and lists, and a record of the
         // write, made at every pass, came to 530 to 550 bytes with its frame's share; the
-        // pass and the frame's are about 200.
-        assert.ok(bytes / 2000 < 320, `${(bytes / 2000).toFixed(0)} bytes a pass`);
+        // pass and the frame's are about 200 quiet, 385 at the most under load.
+        assert.ok(bytes / 2000 < 470, `${(bytes / 2000).toFixed(0)} bytes a pass`);
         assert.equal(backend.diagnostics().surfaceWrites.length, 600);
     });
