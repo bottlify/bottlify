@@ -529,6 +529,24 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/bench/emit-stages.mjs",
+   "category": "bench",
+   "browser": false,
+   "question": "How much JS heap and time does each translation stage cost per region, and how much of a kept relink still goes to forming?",
+   "command": "node tools/bench/emit-stages.mjs [--runs 3] [--json FILE] [--check | --write]",
+   "tests": [
+    "tools/bench/emit-stages.test.js"
+   ],
+   "parts": [
+    "tools/bench/emit-probes.mjs",
+    "tools/bench/emit-stages.json"
+   ],
+   "kind": "instrument",
+   "sample": "Median of 3 sweeps after warmup, JS heap budget +6%\nbits stage         regions   us/region    B/region   hits   form share\n32   decode           6486       38.35     24450.3\n32   form             6486      157.58     90016.0\n32   emit             6486      550.22    479913.5\n32   encode           6486       11.09     35599.9\n32   compile          6486       52.72       288.9\n32   fresh             681     1166.99    814424.4      0   18.6%\n32   replay            681      212.67    157553.2    675   82.3%\n32   fresh+copies      681     1081.95    846387.3      0   17.7%\n32   replay+copies     681      217.75    158285.5    675   82.1%\n64   decode           3258       76.12     37379.9\n64   form             3258      238.30    113631.5\n64   emit             3258      654.74    616560.3\n64   encode           3258       11.70     44160.8\n64   compile          3258       62.86       282.3\n64   fresh             543      834.18    716546.9      0   20.0%\n64   replay            543      189.87    132190.4    541   77.5%\n64   fresh+copies      543      872.78    743459.8      0   17.8%\n64   replay+copies     543      181.19    132705.2    541   82.8%",
+   "source": "node --max-old-space-size=512 tools/bench/emit-stages.mjs --write --json FILE on e640a6594, Node 26.15.0, shared 8 GB arm64 Mac, 2026-12-19",
+   "read": "The digest walk uses six configurations per entry and adds seeded sequences only at 32 bits. Decode replays recorded regular and scratch calls on a plain reader. Form includes decoding, so the two rows overlap. Emit includes module setup and finish, encode is toBytes, and compile constructs a WebAssembly.Module. Time is the median sweep divided by its region count. A separate V8 sampling pass uses markers in allocation order and includes collected objects. Bytes cover the JS heap only, excluding native compiler memory and external backing stores. Relink uses image jobs in batches of up to 32, first with an empty store and then with the same store. +copies requests all function copies. Hits count reused functions and form share is the median fraction of relink time spent inside formRegion, including any misses and excluding compilation. JSON includes sweep totals in ms, sampled byte estimates and wasm digests. --check gates bytes alone against emit-stages.json. Use --write to replace the budget after verifying a change."
+  },
+  {
    "path": "tools/bench/heap-frames.mjs",
    "category": "bench",
    "browser": false,
@@ -1358,6 +1376,17 @@
    "command": "run by .github/workflows/publish.yml",
    "tests": [
     "tools/ci/readme-links.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/emit-corpus.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The image walk, seeded sequences and host options shared by the emit digest and translation benchmark",
+   "command": "",
+   "tests": [
+    "tools/lib/emit-corpus.test.js"
    ]
   },
   {

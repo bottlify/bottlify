@@ -650,6 +650,35 @@ allocated a frame, sampled: engine 493 KB, worker 2018 KB
 
 From `node tools/bench/gl-ring-draws.mjs --runs 3 (the sites from a run more under --no-turbo-inlining --no-maglev-inlining) on core 052a1f213 with the ring's pieces, marks and kept ranges reused and the draw's state key and bindings found without being made, an 8 GB M-series Mac shared with other jobs (load average above 20), 2026-12-18`. A line a run: the median over the frames of the engine's time a draw in playRing, its fastest and slowest frame, the wire's bytes a draw, the holds a frame asks the run's cache for on both sides (Doom 3's two vertex stores made anew every frame; a graphics worker's hold waits for the engine's thread, so it should be 0), then the played side's time a draw, measured apart. Then one run more under V8's sampling heap profiler: the bytes each side allocates a frame, garbage included, which is what fills a worker's young generation, and the functions that allocate most of them on each side (a function's own bytes; a profile's stacks lose what V8 inlined, so run node with --no-turbo-inlining --no-maglev-inlining for the exact site). A side is told by marks in the samples' order. The frame is Doom 3's lit room (30 lights, 690 draws: depth, stencil shadows, interactions, GUI). The processor's write clock watches the ranges, as a run's engine does, with another executor running at every other ring read (--watch cellar-stamps watches by Cellar's write stamps instead); --dynamic gives it what a Doom 3 run has besides: the shadow volumes' vertices put by glBufferSubDataARB and their indices written again each frame. Doom 3's run on 052a1f213 allocated 1.3 MB a frame in the graphics worker and 0.55 MB in the engine; the bench on 052a1f213 gives 2.4 MB and 0.8 MB, of which the fake GPU's own (fake-device.js, about 0.65 MB) and the test port's reads of guest memory (subarray, about 0.3 MB on the engine) are the bench's, not the engine's. On a loaded machine the min is the steadier figure. Here the worker's 2 MB a frame is mostly the fake GPU, the recorded draw itself (record), which lives until the replay, and the wire's typed views. The run's cache lies in the run's memory, as a run's does. --models spreads the static vertices over that many buffer objects; --fresh makes that many textures anew each frame, and each run's bind groups line says what the backend's bind-group cache made, found again, holds and let go of: with --fresh 4 it made about 16 groups a frame, 9822 in 600 frames, holding 5756 of them (two generations of 4096 at most); before the cache had generations it held every one it made.
 
+### How much JS heap and time does each translation stage cost per region, and how much of a kept relink still goes to forming?
+
+[`bench/emit-stages.mjs`](bench/emit-stages.mjs): `node tools/bench/emit-stages.mjs [--runs 3] [--json FILE] [--check | --write]`
+
+```
+Median of 3 sweeps after warmup, JS heap budget +6%
+bits stage         regions   us/region    B/region   hits   form share
+32   decode           6486       38.35     24450.3
+32   form             6486      157.58     90016.0
+32   emit             6486      550.22    479913.5
+32   encode           6486       11.09     35599.9
+32   compile          6486       52.72       288.9
+32   fresh             681     1166.99    814424.4      0   18.6%
+32   replay            681      212.67    157553.2    675   82.3%
+32   fresh+copies      681     1081.95    846387.3      0   17.7%
+32   replay+copies     681      217.75    158285.5    675   82.1%
+64   decode           3258       76.12     37379.9
+64   form             3258      238.30    113631.5
+64   emit             3258      654.74    616560.3
+64   encode           3258       11.70     44160.8
+64   compile          3258       62.86       282.3
+64   fresh             543      834.18    716546.9      0   20.0%
+64   replay            543      189.87    132190.4    541   77.5%
+64   fresh+copies      543      872.78    743459.8      0   17.8%
+64   replay+copies     543      181.19    132705.2    541   82.8%
+```
+
+From `node --max-old-space-size=512 tools/bench/emit-stages.mjs --write --json FILE on e640a6594, Node 26.15.0, shared 8 GB arm64 Mac, 2026-12-19`. The digest walk uses six configurations per entry and adds seeded sequences only at 32 bits. Decode replays recorded regular and scratch calls on a plain reader. Form includes decoding, so the two rows overlap. Emit includes module setup and finish, encode is toBytes, and compile constructs a WebAssembly.Module. Time is the median sweep divided by its region count. A separate V8 sampling pass uses markers in allocation order and includes collected objects. Bytes cover the JS heap only, excluding native compiler memory and external backing stores. Relink uses image jobs in batches of up to 32, first with an empty store and then with the same store. +copies requests all function copies. Hits count reused functions and form share is the median fraction of relink time spent inside formRegion, including any misses and excluding compilation. JSON includes sweep totals in ms, sampled byte estimates and wasm digests. --check gates bytes alone against emit-stages.json. Use --write to replace the budget after verifying a change.
+
 ### How many 64 KiB frames does a heap map and give back while a load's temporaries come and go, by the caller the space's frames line names, with and without the frames a heap keeps backed?
 
 [`bench/heap-frames.mjs`](bench/heap-frames.mjs): `node tools/bench/heap-frames.mjs [--rounds 2000] [--burst 20] [--live 2000] [--keep <frames>]`
@@ -881,6 +910,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 - [`lib/test-run.mjs`](lib/test-run.mjs) - A set of test files run to its end under the progress reporter: a failing test is said with its place and the run goes on; a file whose process or runner dies is said as failed with that cause and the files left are run
 - [`lib/test-progress.mjs`](lib/test-progress.mjs) - A node test reporter: files done of all, tests passed and failed, the files running now and for how long; a test past its limit (30 s) has its file's process ended and is said as failed - written to a status file every few seconds
 - [`lib/copy-guard.mjs`](lib/copy-guard.mjs) - In a node test run (node --import), which core functions copy the bytes of memories marked as the program's, or write host bytes into them - for copy-guard.mjs
+- [`lib/emit-corpus.mjs`](lib/emit-corpus.mjs) - The image walk, seeded sequences and host options shared by the emit digest and translation benchmark
 - [`lib/common.mjs`](lib/common.mjs) - isMain, options, a median, where bundles lie (BOTTLIFY_BUNDLES)
 - [`lib/closed-clock.mjs`](lib/closed-clock.mjs) - the machine's time taken out of a counted run: the clock and the timers moved by what the program does
 - [`lib/thread-profile.mjs`](lib/thread-profile.mjs) - a V8 CPU profile of the Node thread a tool runs the engine on, over a window of the run (install-watch and launch-probe --cpu-profile FILE:FROM:FOR)
