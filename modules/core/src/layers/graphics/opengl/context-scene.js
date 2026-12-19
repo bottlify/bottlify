@@ -121,40 +121,69 @@ const BLANK_TEXELS = new WeakMap();
  */
 const NO_MATRICES = Object.freeze([]);
 
-/** How many stencil faces a context keeps to hand out again. */
-const FACES = 8;
+/** How many values of a kind a context keeps to hand out again. */
+const RECENT = 8;
 
 /**
- * One face's stencil, one of the `faces` handed out lately while it reads the same, the
- * newest first: a shadow's passes take turns between a few, and whatever keeps a face keeps
- * a value that is never written again.
- *
- * @param {any[]} faces @param {number} func @param {number} reference @param {number} readMask
- * @param {number} writeMask @param {number} fail @param {number} zfail @param {number} zpass
+ * @typedef {(value: any, a: number, b: number, c: number, d: number, e: number, f: number,
+ *     g: number) => boolean} Same  whether a value of a kind reads these numbers
  */
-function stencilFace(faces, func, reference, readMask, writeMask, fail, zfail, zpass){
-    readMask &= 0xff;
-    writeMask &= 0xff;
+/**
+ * A value of a kind (a stencil face, a blend, a polygon offset, a cull, an alpha test): one
+ * in `pool` handed out lately while it reads the same, the newest first. A shadow's passes
+ * take turns between a few, and what keeps one (a pipeline's key) keeps a value never
+ * written again. `same` and `make` are the kind's, of up to seven numbers.
+ * @template T
+ * @param {T[]} pool @param {Same} same @param {(...n: number[]) => T} make
+ * @param {number} a @param {number} [b] @param {number} [c] @param {number} [d]
+ * @param {number} [e] @param {number} [f] @param {number} [g] @returns {T}
+ */
+function recent(pool, same, make, a, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0){
     let found = 0;
-    for (; found < faces.length; found++)
+    while (found < pool.length && !same(pool[found], a, b, c, d, e, f, g))
     {
-        const face = faces[found];
-        if (face.func === func && face.reference === reference && face.readMask === readMask
-            && face.writeMask === writeMask && face.fail === fail && face.zfail === zfail
-            && face.zpass === zpass)
-        {
-            break;
-        }
+        found++;
     }
-    const face = found < faces.length ? faces[found]
-        : { func, reference, readMask, writeMask, fail, zfail, zpass };
-    for (let k = Math.min(found, FACES - 1); k > 0; k--)
+    const value = found < pool.length ? pool[found] : make(a, b, c, d, e, f, g);
+    for (let k = Math.min(found, RECENT - 1); k > 0; k--)
     {
-        faces[k] = faces[k - 1];
+        pool[k] = pool[k - 1];
     }
-    faces[0] = face;
-    return face;
+    pool[0] = value;
+    return value;
 }
+
+/** @param {any} v @param {number} func @param {number} reference @param {number} readMask
+ * @param {number} writeMask @param {number} fail @param {number} zfail @param {number} zpass */
+const sameFace = (v, func, reference, readMask, writeMask, fail, zfail, zpass)=>v.func === func
+    && v.reference === reference && v.readMask === readMask && v.writeMask === writeMask
+    && v.fail === fail && v.zfail === zfail && v.zpass === zpass;
+/** @param {number} func @param {number} reference @param {number} readMask
+ * @param {number} writeMask @param {number} fail @param {number} zfail @param {number} zpass */
+const makeFace = (func, reference, readMask, writeMask, fail, zfail, zpass)=>
+    ({ func, reference, readMask, writeMask, fail, zfail, zpass });
+/** @param {any} v @param {number} src @param {number} dst @param {number} srcAlpha
+ * @param {number} dstAlpha @param {number} equation @param {number} equationAlpha */
+const sameBlend = (v, src, dst, srcAlpha, dstAlpha, equation, equationAlpha)=>v.src === src
+    && v.dst === dst && v.srcAlpha === srcAlpha && v.dstAlpha === dstAlpha
+    && v.equation === equation && v.equationAlpha === equationAlpha;
+/** @param {number} src @param {number} dst @param {number} srcAlpha @param {number} dstAlpha
+ * @param {number} equation @param {number} equationAlpha */
+const makeBlend = (src, dst, srcAlpha, dstAlpha, equation, equationAlpha)=>
+    ({ src, dst, srcAlpha, dstAlpha, equation, equationAlpha });
+/** @param {any} v @param {number} factor @param {number} units @param {number} clamp */
+const sameOffset = (v, factor, units, clamp)=>v.factor === factor && v.units === units
+    && v.clamp === clamp;
+/** @param {number} factor @param {number} units @param {number} clamp */
+const makeOffset = (factor, units, clamp)=>({ factor, units, clamp });
+/** @param {any} v @param {number} mode */
+const sameCull = (v, mode)=>v.mode === mode;
+/** @param {number} mode */
+const makeCull = mode=>({ mode, frontIsCcw: true });
+/** @param {any} v @param {number} func @param {number} reference */
+const sameAlphaTest = (v, func, reference)=>v.func === func && v.reference === reference;
+/** @param {number} func @param {number} reference */
+const makeAlphaTest = (func, reference)=>({ func, reference });
 
 /** @param {{ width: number, height: number }} level */
 function blankTexels(level){
@@ -389,22 +418,18 @@ export function createSceneBuilder(kernel){
     let boundUnits = null;
 
     // What a scene names is the context's own or, where a renderer keeps it past the draw
-    // (the fixed block's cache, a draw state's key), a value never written again: a blend
-    // or a stencil equal to the last draw's is that one.
-    /** @type {import('./pipeline.js').SceneBlend | null} */
-    let lastBlend = null;
-    /** @type {any} */
-    let lastStencil = null;
-    /** @type {any} */
-    let lastStencilBack = null;
-    /** The stencil faces handed out lately, front and back alike (`stencilFace`). @type {any[]} */
+    // (the fixed block's cache, a draw state's key), a value never written again: one of the
+    // kind's handed out lately that reads the same (`recent`).
+    /** The stencil faces handed out lately, front and back alike. @type {any[]} */
     const stencilFaces = [];
-    /** @type {any} */
-    let lastCull = null;
-    /** @type {any} */
-    let lastOffset = null;
-    /** @type {any} */
-    let lastAlphaTest = null;
+    /** @type {import('./pipeline.js').SceneBlend[]} */
+    const blends = [];
+    /** @type {any[]} */
+    const offsets = [];
+    /** @type {any[]} */
+    const culls = [];
+    /** @type {any[]} */
+    const alphaTests = [];
     /** @type {number} */
     let blendSrc = GL.ONE;
     /** @type {number} */
@@ -544,45 +569,10 @@ export function createSceneBuilder(kernel){
         const depthOn = on(GL.DEPTH_TEST);
         const depthFunc = record(GL.DEPTH_FUNC).values[0];
         const stencilOn = on(GL.STENCIL_TEST);
-        if (stencilOn)
-        {
-            lastStencil = stencilFace(stencilFaces, record(GL.STENCIL_FUNC).values[0],
-                record(GL.STENCIL_REF).values[0], record(GL.STENCIL_VALUE_MASK).values[0],
-                record(GL.STENCIL_WRITEMASK).values[0], record(GL.STENCIL_FAIL).values[0],
-                record(GL.STENCIL_PASS_DEPTH_FAIL).values[0],
-                record(GL.STENCIL_PASS_DEPTH_PASS).values[0]);
-        }
-        const blends = blendOn || perBuffer?.blend.some((/** @type {boolean} */ b)=>b);
-        if (blends && (!lastBlend || lastBlend.src !== src || lastBlend.dst !== dst
-            || lastBlend.srcAlpha !== srcAlpha || lastBlend.dstAlpha !== dstAlpha
-            || lastBlend.equation !== equation || lastBlend.equationAlpha !== equationAlpha))
-        {
-            lastBlend = { src, dst, srcAlpha, dstAlpha, equation, equationAlpha };
-        }
+        const blending = blendOn || perBuffer?.blend.some((/** @type {boolean} */ b)=>b);
         const offsetOn = on(GL.POLYGON_OFFSET_FILL);
-        if (offsetOn)
-        {
-            const factor = record(GL.POLYGON_OFFSET_FACTOR).values[0];
-            const bias = record(GL.POLYGON_OFFSET_UNITS).values[0];
-            const clamp = record(GL.POLYGON_OFFSET_CLAMP).values[0];
-            if (!lastOffset || lastOffset.factor !== factor || lastOffset.units !== bias
-                || lastOffset.clamp !== clamp)
-            {
-                lastOffset = { factor, units: bias, clamp };
-            }
-        }
         const cullOn = on(GL.CULL_FACE);
-        if (cullOn && lastCull?.mode !== record(GL.CULL_FACE_MODE).values[0])
-        {
-            lastCull = { mode: record(GL.CULL_FACE_MODE).values[0], frontIsCcw: true };
-        }
         const alphaOn = on(GL.ALPHA_TEST);
-        if (alphaOn && (lastAlphaTest?.func !== record(GL.ALPHA_TEST_FUNC).values[0]
-            || lastAlphaTest?.reference !== record(GL.ALPHA_TEST_REF).values[0]))
-        {
-            lastAlphaTest = { func: record(GL.ALPHA_TEST_FUNC).values[0],
-                reference: record(GL.ALPHA_TEST_REF).values[0] };
-        }
 
         built.modelview = modelview;
         built.projection = matrices.projection.current;
@@ -601,7 +591,8 @@ export function createSceneBuilder(kernel){
         built.fog = fog;
         built.units = units;
         built.current = kernel.currentAttributes();
-        built.blend = blends ? lastBlend : null;
+        built.blend = blending ? recent(blends, sameBlend, makeBlend, src, dst, srcAlpha,
+            dstAlpha, equation, equationAlpha) : null;
         built.blendColor = record(GL.BLEND_COLOR).values;
         built.perBuffer = perBuffer;
         // Each unit's sampler object (3.3), when a unit has one.
@@ -610,19 +601,28 @@ export function createSceneBuilder(kernel){
         built.target = side.drawTarget?.() ?? null;
         built.readFramebuffer = side.readFramebuffer?.() ?? null;
         built.twoSide = on(GL.VERTEX_PROGRAM_TWO_SIDE_ARB);
-        built.stencil = stencilOn ? lastStencil : null;
+        built.stencil = stencilOn ? recent(stencilFaces, sameFace, makeFace,
+            record(GL.STENCIL_FUNC).values[0], record(GL.STENCIL_REF).values[0],
+            record(GL.STENCIL_VALUE_MASK).values[0] & 0xff,
+            record(GL.STENCIL_WRITEMASK).values[0] & 0xff, record(GL.STENCIL_FAIL).values[0],
+            record(GL.STENCIL_PASS_DEPTH_FAIL).values[0],
+            record(GL.STENCIL_PASS_DEPTH_PASS).values[0]) : null;
         built.stencilBack = stencilOn ? stencilBack(on(GL.STENCIL_TEST_TWO_SIDE_EXT)) : null;
         built.polygonStipple = side.polygonStipple?.() ?? null;
-        built.polygonOffset = offsetOn ? lastOffset : null;
+        built.polygonOffset = offsetOn ? recent(offsets, sameOffset, makeOffset,
+            record(GL.POLYGON_OFFSET_FACTOR).values[0], record(GL.POLYGON_OFFSET_UNITS).values[0],
+            record(GL.POLYGON_OFFSET_CLAMP).values[0]) : null;
         built.colourSum = on(GL.COLOR_SUM)
             || (lighting !== null && lighting.model.separateSpecular);
-        built.cull = cullOn ? lastCull : null;
+        built.cull = cullOn ? recent(culls, sameCull, makeCull,
+            record(GL.CULL_FACE_MODE).values[0]) : null;
         built.frontIsCcw = record(GL.FRONT_FACE).values[0] === GL.CCW;
         built.flat = record(GL.SHADE_MODEL).values[0] === GL.FLAT;
         built.lastProvokes = record(GL.PROVOKING_VERTEX).values[0] === GL.LAST_VERTEX_CONVENTION;
         built.polygonMode = record(GL.POLYGON_MODE).values;
         built.pointSize = record(GL.POINT_SIZE).values[0];
-        built.alphaTest = alphaOn ? lastAlphaTest : null;
+        built.alphaTest = alphaOn ? recent(alphaTests, sameAlphaTest, makeAlphaTest,
+            record(GL.ALPHA_TEST_FUNC).values[0], record(GL.ALPHA_TEST_REF).values[0]) : null;
         const operations = built.operations;
         operations.depthTest = depthOn ? compare : undefined;
         operations.depthFunc = depthFunc;
@@ -734,12 +734,13 @@ export function createSceneBuilder(kernel){
      * @param {boolean} twoSide
      */
     function stencilBack(twoSide){
-        lastStencilBack = stencilFace(stencilFaces, backOf(twoSide, GL.STENCIL_BACK_FUNC),
-            backOf(twoSide, GL.STENCIL_BACK_REF), backOf(twoSide, GL.STENCIL_BACK_VALUE_MASK),
-            backOf(twoSide, GL.STENCIL_BACK_WRITEMASK), backOf(twoSide, GL.STENCIL_BACK_FAIL),
+        return recent(stencilFaces, sameFace, makeFace, backOf(twoSide, GL.STENCIL_BACK_FUNC),
+            backOf(twoSide, GL.STENCIL_BACK_REF),
+            backOf(twoSide, GL.STENCIL_BACK_VALUE_MASK) & 0xff,
+            backOf(twoSide, GL.STENCIL_BACK_WRITEMASK) & 0xff,
+            backOf(twoSide, GL.STENCIL_BACK_FAIL),
             backOf(twoSide, GL.STENCIL_BACK_PASS_DEPTH_FAIL),
             backOf(twoSide, GL.STENCIL_BACK_PASS_DEPTH_PASS));
-        return lastStencilBack;
     }
 
     /** @param {boolean} twoSide @param {number} query */

@@ -133,3 +133,65 @@ test('a fixed-function draw of a textured, lit, fogged triangle list leaves at m
         `${(bytes / 1000).toFixed(0).padStart(7)} B a draw  ${site}`);
     assert.ok(perDraw <= 11000, `${perDraw.toFixed(0)} bytes a draw:\n${top.join('\n')}`);
 });
+
+// A level load writes rectangles of textures between draws: the rectangle's way to the device
+// (the levels written, their areas, the request a part) fills records again, made once.
+test('a sub-image written between frames goes to the device making nothing on its way', async()=>{
+    const fake = createFakeDevice({ quiet: true });
+    const backend = createBackend({ scratches: testScratch, device: fake.device,
+        queue: fake.queue, presentTo: ()=>{} });
+    const renderer = createGpuRenderer({ backend,
+        createSampler: (/** @type {any} */ descriptor)=>({ descriptor }),
+        texelCache: roomy.api.owner('texels'), divergence: ()=>{} });
+    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold,
+        memory: { guest: portOver(new Uint8Array(0x10000)) }, gpu: renderer }));
+    gl.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24 });
+    gl.glGenTextures(1);
+    gl.glBindTexture(GL.TEXTURE_2D, 1);
+    gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+    gl.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 64, 64, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+        new Uint8Array(64 * 64 * 4));
+    gl.glEnable(GL.TEXTURE_2D);
+    const texels = new Uint8Array(8 * 8 * 4);
+    const frame = async(/** @type {number} */ n)=>{
+        gl.glTexSubImage2D(GL.TEXTURE_2D, 0, n & 31, 8, 8, 8, GL.RGBA, GL.UNSIGNED_BYTE, texels);
+        gl.glBegin(GL.TRIANGLES);
+        gl.glVertex2f(0, 0);
+        gl.glVertex2f(8, 0);
+        gl.glVertex2f(8, 8);
+        gl.glEnd();
+        renderer.present(gl);
+        await renderer.settled();
+    };
+    for (let n = 0; n < 200; n++)
+    {
+        await frame(n);
+    }
+    const uploads = fake.stats.textureWrites;
+    const session = new Session();
+    session.connect();
+    await session.post('HeapProfiler.enable');
+    await session.post('HeapProfiler.startSampling', { samplingInterval: 32,
+        includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+    const frames = 500;
+    for (let n = 0; n < frames; n++)
+    {
+        await frame(n);
+    }
+    const { profile } = await session.post('HeapProfiler.stopSampling');
+    session.disconnect();
+    assert.ok(fake.stats.textureWrites - uploads >= frames, 'a rectangle a frame went up');
+    const way = new Set(['uploadDirty', 'uploadRows', 'uploadWritten', 'uploadAreas',
+        'areasOf', 'areaRequest', 'send']);
+    let bytes = 0;
+    /** @param {any} node */
+    const walk = node=>{
+        if (node.callFrame.url.endsWith('/opengl/gpu.js') && way.has(node.callFrame.functionName))
+        {
+            bytes += node.selfSize;
+        }
+        node.children.forEach(walk);
+    };
+    walk(profile.head);
+    assert.ok(bytes / frames < 16, `${(bytes / frames).toFixed(1)} bytes a rectangle`);
+});

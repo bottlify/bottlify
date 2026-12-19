@@ -87,12 +87,14 @@ const URGENT = Object.freeze({ urgent: true });
  */
 class HeldRoom {
     /**
-     * @param {HeldRooms} rooms @param {string} name @param {number} size
-     * @param {{ bytes: Uint8Array, release: () => void }} got @param {number} length
+     * @param {HeldRooms} rooms @param {string} name @param {string} key  the cache's name
+     * @param {number} size @param {{ bytes: Uint8Array, release: () => void }} got
+     * @param {number} length
      */
-    constructor(rooms, name, size, got, length){
+    constructor(rooms, name, key, size, got, length){
         this.rooms = rooms;
         this.name = name;
+        this.key = key;
         this.size = size;
         this.got = got;
         // A block of the cache holds what its last holder left in it; shared memory, so
@@ -181,6 +183,12 @@ export function createScratches(hold){
      */
     const owned = new FinalizationRegistry((/** @type {{ release: () => void }} */ held)=>
         held.release());
+    /**
+     * The cache's names of holds let go, by a hold's name: the next hold takes one again,
+     * a hold a frame making no name of its own, as the cache has none held under it.
+     * @type {Map<string, string[]>}
+     */
+    const freeKeys = new Map();
     /** @type {HeldRooms} */
     const rooms = {
         holding,
@@ -191,6 +199,13 @@ export function createScratches(hold){
                 owned.unregister(held);
                 counted(held.name, held.size, -1);
                 held.got.release();
+                let free = freeKeys.get(held.name);
+                if (free === undefined)
+                {
+                    free = [];
+                    freeKeys.set(held.name, free);
+                }
+                free.push(held.key);
             }
         },
     };
@@ -283,8 +298,8 @@ export function createScratches(hold){
         hold(name, length){
             const number = ++counts.holds;
             const size = roomFor(length);
-            const held = new HeldRoom(rooms, name, size, take(name, `${name}/${number}`, size),
-                length);
+            const key = freeKeys.get(name)?.pop() ?? `${name}/${number}`;
+            const held = new HeldRoom(rooms, name, key, size, take(name, key, size), length);
             holding.add(held);
             return held;
         },

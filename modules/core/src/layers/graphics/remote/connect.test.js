@@ -916,3 +916,33 @@ test('the backend joins the cache by place on the graphics link', async t=>{
     assert.deepEqual(await opened, { prefix });
     assert.deepEqual(linked.said, [['backend', { root: 1234, at, length: 4096, prefix }]]);
 });
+
+// A frame a time: what a copy into the frame texture is handed is made with the texture, and
+// the queue reads it before it returns - nothing made for a frame on its way.
+test('frames of one size hand the queue the same records, the source and layout filled again',
+    ()=>{
+        const worker = fakeWorker();
+        const device = fakeDevice();
+        /** @type {any[][]} */
+        const seen = [];
+        device.queue.copyExternalImageToTexture = (/** @type {any[]} */ ...args)=>
+            seen.push([args[0].source, ...args]);
+        device.queue.writeTexture = (/** @type {any[]} */ ...args)=>
+            seen.push([args[2].bytesPerRow, ...args]);
+        const end = connectIn({ worker, device, presentTo: ()=>{} });
+        const bitmaps = [1, 2].map(n=>({ width: 2, height: 2, n, close: ()=>{} }));
+        for (const bitmap of bitmaps)
+        {
+            worker.answer({ type: 'frame', bitmap, frameIndex: bitmap.n, format: 'bgra8unorm' });
+        }
+        worker.answer({ type: 'frame', pixels: new Uint8Array(512), bytesPerRow: 256, width: 2,
+            height: 2, frameIndex: 3, format: 'bgra8unorm' });
+        assert.deepEqual(seen.map(call=>call[0]), [bitmaps[0], bitmaps[1], 256],
+            'each copy its own source, the write its pitch');
+        assert.equal(seen[0][1], seen[1][1], 'one source record');
+        assert.equal(seen[0][2], seen[1][2], 'one destination');
+        assert.equal(seen[0][3], seen[1][3], 'one extent');
+        assert.equal(seen[2][1], seen[0][2], 'the write\'s destination is the copy\'s');
+        assert.deepEqual([...seen[0][3]], [2, 2]);
+        end.dispose();
+    });

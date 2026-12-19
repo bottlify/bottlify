@@ -30,7 +30,7 @@
  *   the indices reach and not by whatever the program allocated.
  */
 
-import { visitRecords } from '../internal/guest-records.js';
+import { visitRecordRanges } from '../internal/guest-records.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { GL } from './constants.js';
 import { componentBytes, effectiveStride } from './arrays.js';
@@ -872,8 +872,8 @@ export function indexBounds(bytes, type, count, from = 0){
         format: /** @type {'uint16' | 'uint32'} */ (size === 4 ? 'uint32' : 'uint16') };
     if (bytes instanceof GuestSpan)
     {
-        visitRecords(bytes.guest.foldBytes, bytes.address + from, count, size,
-            part=>boundsOf(part, 0, size, part.length / size, bounds));
+        visitRecordRanges(bytes.guest.foldBytes, bytes.address + from, count, size,
+            (part, at, run)=>boundsOf(part, at, size, run / size, bounds));
     }
     else
     {

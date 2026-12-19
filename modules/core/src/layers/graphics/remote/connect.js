@@ -266,9 +266,18 @@ export async function attachGraphicsWorker(run, worker, said = console.error, ti
  * @param {any} device @param {Present | undefined} presentTo @param {() => void} refused
  */
 function framePresenter(device, presentTo, refused){
-    /** @type {{ texture: any, view: any, width: number, height: number, format: string } | null} */
+    /**
+     * The one texture frames go into, with what a copy into it is handed, made with it.
+     * @type {{ texture: any, view: any, width: number, height: number, format: string,
+     *     destination: { texture: any }, extent: number[] } | null}
+     */
     let surface = null;
     let frames = 0;
+    // A copy's source and a write's layout, filled again a frame: the queue reads them
+    // before it returns.
+    /** @type {{ source: any }} */
+    const external = { source: null };
+    const layout = { bytesPerRow: 0 };
     /**
      * @param {{ bitmap?: any, pixels?: Uint8Array, bytesPerRow?: number, width?: number,
      *     height?: number, frameIndex: number, format: string, source?: number }} frame
@@ -301,7 +310,8 @@ function framePresenter(device, presentTo, refused){
                 usage: USAGE.COPY_SRC | USAGE.COPY_DST | USAGE.TEXTURE_BINDING
                     | USAGE.RENDER_ATTACHMENT,
             });
-            surface = { texture, view: texture.createView(), width, height, format };
+            surface = { texture, view: texture.createView(), width, height, format,
+                destination: { texture }, extent: [width, height] };
         }
         // The queue keeps the copy behind the presenter's use of the last
         // frame, so one texture serves every frame.
@@ -309,8 +319,10 @@ function framePresenter(device, presentTo, refused){
         {
             try
             {
-                device.queue.copyExternalImageToTexture({ source: bitmap },
-                    { texture: surface.texture }, [width, height]);
+                external.source = bitmap;
+                device.queue.copyExternalImageToTexture(external, surface.destination,
+                    surface.extent);
+                external.source = null;
             }
             catch (e){
                 // Safari refuses a picture taken from the worker's WebGPU
@@ -330,9 +342,9 @@ function framePresenter(device, presentTo, refused){
         else
         {
             // Held where there is no bitmap: a frame of neither is not presented.
-            writeTextureFrom(device.queue, { texture: surface.texture },
-                /** @type {Uint8Array} */ (pixels), { bytesPerRow: bytesPerRow ?? width * 4 },
-                [width, height]);
+            layout.bytesPerRow = bytesPerRow ?? width * 4;
+            writeTextureFrom(device.queue, surface.destination, /** @type {Uint8Array} */ (pixels),
+                layout, surface.extent);
         }
         frames++;
         presentTo(drewFor === undefined ? { surface, frameIndex }

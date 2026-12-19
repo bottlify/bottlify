@@ -171,6 +171,21 @@ export function byteOf(source, at){
  * @param {Uint8Array} [scratch] One reusable record for split frames.
  */
 export function visitRecords(fold, address, count, size, take, scratch){
+    visitRecordRanges(fold, address, count, size, (bytes, from, length, first)=>
+        take(from === 0 && length === bytes.length ? bytes : bytes.subarray(from, from + length),
+            first), scratch);
+}
+
+/**
+ * `visitRecords` with each run handed as a place in the bytes it lies in, `length` bytes
+ * from `from`: a caller that hands it on by offsets (a queue's write) makes no view a run.
+ *
+ * @param {import('./port.js').FoldBytes} fold
+ * @param {number} address @param {number} count @param {number} size
+ * @param {(bytes: Uint8Array, from: number, length: number, first: number) => void} take
+ * @param {Uint8Array} [scratch] One reusable record for split frames.
+ */
+export function visitRecordRanges(fold, address, count, size, take, scratch){
     if (scratch && scratch.length !== size)
     {
         throw new RangeError('a split record needs exactly one record of scratch');
@@ -182,23 +197,29 @@ export function visitRecords(fold, address, count, size, take, scratch){
         {
             const carry = /** @type {Uint8Array} */ (pending);
             at = Math.min(size - held, bytes.length);
-            writeRange(carry, held, bytes.subarray(0, at));
+            // A record's few bytes, copied one by one: no view of them made.
+            for (let k = 0; k < at; k++)
+            {
+                carry[held + k] = bytes[k];
+            }
             if (held + at < size)
             {
                 return carry;
             }
-            take(carry, (offset - held) / size);
+            take(carry, 0, size, (offset - held) / size);
         }
         const end = bytes.length - (bytes.length - at) % size;
         if (end > at)
         {
-            const run = at || end !== bytes.length ? bytes.subarray(at, end) : bytes;
-            take(run, (offset + at) / size);
+            take(bytes, at, end - at, (offset + at) / size);
         }
         if (end < bytes.length)
         {
             pending ??= new Uint8Array(size);
-            writeRange(pending, 0, bytes.subarray(end));
+            for (let k = end; k < bytes.length; k++)
+            {
+                pending[k - end] = bytes[k];
+            }
         }
         return pending;
     }, scratch);

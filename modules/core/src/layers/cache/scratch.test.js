@@ -258,3 +258,27 @@ test('a hold is room that must be had: the run\'s memory full of cold frames, th
         ram.close();
     }
 });
+
+// A frame holds and lets go of the same rooms: the cache's name of a hold let go is taken
+// again, not a string made for each hold.
+test('a hold takes again the cache\'s name of a hold of its name let go', ()=>{
+    /** @type {string[]} */
+    const asked = [];
+    const scratches = createScratches((key, size)=>{
+        asked.push(key);
+        return { bytes: new Uint8Array(size), release: ()=>{} };
+    });
+    const first = scratches.hold('frame', 64);
+    const second = scratches.hold('frame', 64);
+    assert.notEqual(asked[0], asked[1], 'two held at once, two names');
+    first.release();
+    second.release();
+    for (let k = 0; k < 4; k++)
+    {
+        scratches.hold('frame', 64).release();
+        scratches.hold('other', 64).release();
+    }
+    assert.deepEqual(new Set(asked.filter(key=>key.startsWith('frame/'))).size, 2);
+    assert.equal(new Set(asked.filter(key=>key.startsWith('other/'))).size, 1);
+    assert.equal(scratches.figures().holds, 10, 'every hold counted');
+});

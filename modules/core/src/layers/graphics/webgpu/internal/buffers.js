@@ -41,7 +41,7 @@
 
 import { verifyGuestRange } from '../../../../system/port.js';
 import { GuestSpan, byteOf } from '../../../../system/byte-source.js';
-import { visitRecords } from '../../internal/guest-records.js';
+import { visitRecordRanges } from '../../internal/guest-records.js';
 
 /** What the guest promised when it took the lock. */
 export const LockFlags = {
@@ -538,9 +538,9 @@ export function createDynamicBuffer(options){
             const whole = length - length % alignment;
             if (whole && bytes instanceof GuestSpan)
             {
-                visitRecords(bytes.guest.foldBytes, bytes.address + from, whole / alignment,
-                    alignment, (part, first)=>{
-                        options.queue.writeBuffer(gpu, first * alignment, part, 0, part.length);
+                visitRecordRanges(bytes.guest.foldBytes, bytes.address + from,
+                    whole / alignment, alignment, (part, at, run, first)=>{
+                        options.queue.writeBuffer(gpu, first * alignment, part, at, run);
                         writes++;
                     });
             }

@@ -3461,3 +3461,25 @@ test('split byte indices in a command ring widen before reuse of the ring', asyn
     assert.deepEqual(r.gpu.of('drawIndexed')[0].args, [3, 1, 0, 0]);
     assert.deepEqual(r.divergences, []);
 });
+
+// Texels held here whole (a run dumping its draws keeps them): the rectangles written apart
+// go up as one around them all.
+test('rectangles written apart in a level held here go up as one around them', async()=>{
+    const r = rig({ dumpDraws: true });
+    const { context } = r;
+    const draw = await definedTexture(r);
+    const uploads = r.gpu.of('writeTexture').length;
+    context.glTexSubImage2D(GL.TEXTURE_2D, 0, 1, 1, 2, 2, GL.RGBA, GL.UNSIGNED_BYTE,
+        new Uint8Array(16).fill(5));
+    context.glTexSubImage2D(GL.TEXTURE_2D, 0, 4, 5, 2, 2, GL.RGBA, GL.UNSIGNED_BYTE,
+        new Uint8Array(16).fill(6));
+    draw();
+    await r.swap();
+    const sent = r.gpu.of('writeTexture').slice(uploads);
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].destination.origin, { x: 1, y: 1, z: 0 });
+    assert.deepEqual([sent[0].size.width, sent[0].size.height], [5, 6]);
+    const rows = rowsOf(sent[0]);
+    assert.deepEqual(rows.slice(0, 4), [5, 5, 5, 5]);
+    assert.deepEqual(rows.slice(-4), [6, 6, 6, 6]);
+});

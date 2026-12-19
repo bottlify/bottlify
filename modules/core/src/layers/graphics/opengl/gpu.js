@@ -1792,9 +1792,71 @@ export function createGpuRenderer(services){
     const areasOf = (rects, image)=>{
         if (rects === null)
         {
-            return [{ x: 0, y: 0, width: image.width, height: image.height }];
+            wholeArea.width = image.width;
+            wholeArea.height = image.height;
+            return wholeAreas;
         }
-        return releasedLevels.has(image) ? rects : [rects.reduce(unionRect)];
+        if (releasedLevels.has(image))
+        {
+            return rects;
+        }
+        oneArea[0] = rects.reduce(unionRect);
+        return oneArea;
+    };
+    /** The whole level as `areasOf` answers it, filled again: its callers keep none. */
+    const wholeArea = { x: 0, y: 0, width: 0, height: 0 };
+    const wholeAreas = [wholeArea];
+    /** The one rectangle around a level's written ones, as `areasOf` answers it. */
+    const oneArea = [wholeArea];
+
+    /**
+     * A level's rectangle to send, one record filled again (`uploadRows` keeps a copy of what
+     * it must keep): a level's upload made a request and an origin a rectangle.
+     * @param {any} texture @param {string} format @param {number} level @param {number} width
+     * @param {number} height @param {number} x @param {number} y @param {number} z
+     * @param {number} [layers]
+     */
+    const areaRequest = (texture, format, level, width, height, x, y, z, layers = 1)=>{
+        rectangle.texture = texture;
+        rectangle.format = format;
+        rectangle.mipLevel = level;
+        rectangle.width = width;
+        rectangle.height = height;
+        rectangle.origin.x = x;
+        rectangle.origin.y = y;
+        rectangle.origin.z = z;
+        rectangle.depthOrArrayLayers = layers;
+        return rectangle;
+    };
+    const rectangle = { texture: /** @type {any} */ (null), format: '', mipLevel: 0, width: 0,
+        height: 0, origin: { x: 0, y: 0, z: 0 }, depthOrArrayLayers: 1 };
+    /**
+     * What the device is handed for a part of `request`, one record filled again: the backend
+     * copies what it reads before it returns.
+     */
+    const sending = { texture: /** @type {any} */ (null), format: '', mipLevel: 0, width: 0,
+        height: 0, origin: { x: 0, y: 0, z: 0 }, depthOrArrayLayers: 1,
+        data: /** @type {Uint8Array | null} */ (null), offset: 0,
+        bytesPerRow: /** @type {number | undefined} */ (undefined) };
+    /**
+     * `height` rows of `request` from its row `row`, from `offset` in `data`.
+     * @param {any} request @param {number} row @param {number} height @param {Uint8Array} data
+     * @param {number} offset @param {number | undefined} bytesPerRow
+     */
+    const send = (request, row, height, data, offset, bytesPerRow)=>{
+        sending.texture = request.texture;
+        sending.format = request.format;
+        sending.mipLevel = request.mipLevel;
+        sending.width = request.width;
+        sending.height = height;
+        sending.origin.x = request.origin.x;
+        sending.origin.y = request.origin.y + row;
+        sending.origin.z = request.origin.z;
+        sending.depthOrArrayLayers = request.depthOrArrayLayers ?? 1;
+        sending.data = data;
+        sending.offset = offset;
+        sending.bytesPerRow = bytesPerRow;
+        backend.uploadTexture(sending);
     };
 
     /**
@@ -1814,29 +1876,34 @@ export function createGpuRenderer(services){
     const uploadRows = (recording, ordered, request, data, from = 0, pitch = data?.byteLength ?? 0,
         rowBytes = pitch, rows = 1, opaque = false)=>
     {
-        const length = rowBytes * rows;
         if (!ordered && data)
         {
             const stride = rows > 1 ? pitch : rowBytes;
             // A last row the source ends within, short of a whole pitch, goes alone.
             const tail = stride > rowBytes && from + rows * stride > data.byteLength ? 1 : 0;
+            const height = tail === 1 ? rows - 1 : request.height;
             if (tail === 1)
             {
-                backend.uploadTexture({ ...request, height: 1,
-                    origin: { ...request.origin, y: request.origin.y + rows - 1 },
-                    data: data.subarray(from + (rows - 1) * stride, from + (rows - 1) * stride
-                        + rowBytes) });
-                request.height = rows - 1;
+                send(request, rows - 1, 1, data, from + (rows - 1) * stride, undefined);
             }
-            request.data = data;
-            request.offset = from;
-            if (stride !== rowBytes)
-            {
-                request.bytesPerRow = stride;
-            }
-            backend.uploadTexture(request);
+            send(request, 0, height, data, from, stride !== rowBytes ? stride : undefined);
             return;
         }
+        uploadWritten(recording, ordered, request, data, from, pitch, rowBytes, rows, opaque);
+    };
+    /**
+     * `uploadRows` where the rows are written first: into the frame's reservation, or into
+     * pieces of one room. Apart, so the closure it writes by is made only here.
+     * @param {Recording} recording
+     * @param {boolean} ordered @param {any} request
+     * @param {Uint8Array | null | undefined} data
+     * @param {number} from @param {number} pitch @param {number} rowBytes
+     * @param {number} rows @param {boolean} opaque
+     */
+    const uploadWritten = (recording, ordered, request, data, from, pitch, rowBytes, rows,
+        opaque)=>
+    {
+        const length = rowBytes * rows;
         /** @param {Uint8Array} into */
         const write = into=>{
             if (data)
@@ -1859,8 +1926,8 @@ export function createGpuRenderer(services){
             const key = `frame:${++keptForFrames}`;
             texelStore.fill(key, length, write);
             recording.texels.push(key);
-            request.staging = true;
-            recording.commands.push({ kind: 'upload', upload: request, key });
+            recording.commands.push({ kind: 'upload',
+                upload: { ...request, origin: { ...request.origin }, staging: true }, key });
             return;
         }
         const pieceRows = Math.max(1, Math.min(rows, Math.floor(UPLOAD_PIECE / rowBytes)));
@@ -1884,18 +1951,10 @@ export function createGpuRenderer(services){
         {
             const piece = held?.bytes ?? new Uint8Array(pieceRows * rowBytes);
             write(piece);
-            if (pieceRows === rows)
-            {
-                request.data = piece;
-                backend.uploadTexture(request);
-                return;
-            }
             for (let row = 0; row < rows; row += pieceRows)
             {
-                const height = Math.min(pieceRows, rows - row);
-                backend.uploadTexture({ ...request, height,
-                    origin: { ...request.origin, y: request.origin.y + row },
-                    data: piece.subarray(0, height * rowBytes) });
+                send(request, row, pieceRows === rows ? request.height
+                    : Math.min(pieceRows, rows - row), piece, 0, undefined);
             }
         }
         finally
@@ -2061,8 +2120,10 @@ export function createGpuRenderer(services){
         }
         const ordered = carried
             || (record.usedIn !== undefined && unflushed.has(record.usedIn));
-        for (const [key, rect] of texture.dirty)
+        for (const key of texture.dirty.keys())
         {
+            const rect = /** @type {import('./objects.js').DirtyRect[] | null} */ (
+                texture.dirty.get(key));
             const level = key % FACE_STRIDE;
             const face = (key - level) / FACE_STRIDE;
             const image = texture.levels.get(key);
@@ -2087,20 +2148,15 @@ export function createGpuRenderer(services){
                 continue;
             }
             const wholeOnly = sized.compressed || solid || twoArray || oneArray;
-            for (const area of areasOf(wholeOnly ? null : rect, image))
+            const areas = areasOf(wholeOnly ? null : rect, image);
+            for (let k = 0; k < areas.length; k++)
             {
+                const area = areas[k];
                 const whole = area.x === 0 && area.y === 0 && area.width === image.width
                     && area.height === image.height;
-                const request = {
-                    texture: record.gpu.texture,
-                    format,
-                    mipLevel: level,
-                    width: area.width,
-                    height: oneArray ? 1 : area.height,
-                    origin: { x: area.x, y: area.y, z: cube ? face : 0 },
-                    depthOrArrayLayers: oneArray ? image.height
-                        : solid || twoArray ? imageDepth : 1,
-                };
+                const request = areaRequest(record.gpu.texture, format, level, area.width,
+                    oneArray ? 1 : area.height, area.x, area.y, cube ? face : 0,
+                    oneArray ? image.height : solid || twoArray ? imageDepth : 1);
                 if (whole)
                 {
                     uploadRows(recording, ordered, request, bytes);
@@ -2309,8 +2365,11 @@ export function createGpuRenderer(services){
      * @param {boolean} cube @param {string | null} bcFormat
      */
     const uploadDirty = (texture, record, recording, ordered, base, levels, cube, bcFormat)=>{
-        for (const [key, rect] of texture.dirty)
+        // Keys alone, each rectangle looked up: an entry's pair made for each level else.
+        for (const key of texture.dirty.keys())
         {
+            const rect = /** @type {import('./objects.js').DirtyRect[] | null} */ (
+                texture.dirty.get(key));
             const level = key % FACE_STRIDE;
             const face = (key - level) / FACE_STRIDE;
             const image = texture.levels.get(key);
@@ -2327,47 +2386,8 @@ export function createGpuRenderer(services){
             const blocksWait = spilledBlocks.names.get(image);
             if (bcFormat)
             {
-                /** @param {Uint8Array} blocks */
-                const uploadBlocks = blocks=>{
-                    // Transcoded, the blocks are bytes of their own already.
-                    const astc = bcFormat === ASTC_FROM_DXT1
-                        ? /** @type {Uint8Array} */ (dxt1ToAstc(blocks, image.width,
-                            image.height))
-                        : null;
-                    if (astc)
-                    {
-                        stats.transcoded.levels++;
-                        stats.transcoded.blockBytes += blocks.byteLength;
-                        stats.transcoded.astcBytes += astc.byteLength;
-                    }
-                    uploadRows(recording, ordered, {
-                        texture: record.gpu.texture,
-                        format: bcFormat,
-                        mipLevel: level,
-                        width: image.width,
-                        height: image.height,
-                        origin: { x: 0, y: 0, z: face },
-                    }, astc ?? blocks);
-                };
-                const writes = image.blockWrites;
-                if (image.compressed?.bytes === null)
-                {
-                    // The device holds the level's blocks: what was written
-                    // since goes up alone, a rectangle of blocks each.
-                    image.blockWrites = undefined;
-                    for (const write of writes ?? [])
-                    {
-                        uploadRows(recording, ordered, {
-                            texture: record.gpu.texture, format: bcFormat, mipLevel: level,
-                            width: write.width, height: write.height,
-                            origin: { x: write.x, y: write.y, z: face },
-                        }, write.bytes);
-                    }
-                    continue;
-                }
-                readLevel(blocksWait, ()=>/** @type {Uint8Array} */ (
-                    /** @type {NonNullable<typeof image.compressed>} */ (image.compressed).bytes),
-                uploadBlocks);
+                uploadBlockLevel(record, recording, ordered, image, level, face, bcFormat,
+                    blocksWait);
                 continue;
             }
             const blockBytes = blocksWait === undefined
@@ -2378,33 +2398,99 @@ export function createGpuRenderer(services){
                 stats.decoded.blockBytes += blockBytes;
                 stats.decoded.texelBytes += image.width * image.height * 4;
             }
-            /** @param {Uint8Array | null | undefined} texels */
-            const uploadAreas = texels=>{
-                for (const area of areasOf(rect, image))
-                {
-                    uploadRows(recording, ordered, {
-                        texture: record.gpu.texture,
-                        format: TEXTURE_FORMAT,
-                        mipLevel: level,
-                        width: area.width,
-                        height: area.height,
-                        origin: { x: area.x, y: area.y, z: face },
-                    }, texels, (area.y * image.width + area.x) * 4,
-                    image.width * 4, area.width * 4, area.height,
-                    !HAS_ALPHA.has(image.baseFormat));
-                }
-            };
-            if (blocksWait !== undefined)
+            const texelsWait = spilledTexels.names.get(image);
+            if (blocksWait === undefined && texelsWait === undefined)
             {
-                // While its blocks wait, a level's texels are what they decode
-                // to: a write into it holds texels and lets the blocks go.
-                readLevel(blocksWait, ()=>null, blocks=>uploadAreas(decodeS3tc(blocks,
-                    /** @type {number} */ (image.compressedFormat), image.width,
-                    image.height)));
+                uploadAreas(image.texels, record, recording, ordered, image, rect, level, face);
                 continue;
             }
-            readLevel(spilledTexels.names.get(image), ()=>image.texels, uploadAreas);
+            uploadWaiting(record, recording, ordered, image, rect, level, face, blocksWait,
+                texelsWait);
         }
+    };
+    /**
+     * A level's rectangles of texels sent. Apart from `uploadDirty`, as the rest of a level's
+     * ways are, so that a loop over the levels written captures nothing a level: a closure in
+     * it made a context for each.
+     * @param {Uint8Array | null | undefined} texels @param {any} record
+     * @param {Recording} recording @param {boolean} ordered
+     * @param {import('./objects.js').TextureLevel} image
+     * @param {import('./objects.js').DirtyRect[] | null} rect
+     * @param {number} level @param {number} face
+     */
+    const uploadAreas = (texels, record, recording, ordered, image, rect, level, face)=>{
+        const areas = areasOf(rect, image);
+        for (let k = 0; k < areas.length; k++)
+        {
+            const area = areas[k];
+            uploadRows(recording, ordered, areaRequest(record.gpu.texture, TEXTURE_FORMAT,
+                level, area.width, area.height, area.x, area.y, face),
+            texels, (area.y * image.width + area.x) * 4,
+            image.width * 4, area.width * 4, area.height,
+            !HAS_ALPHA.has(image.baseFormat));
+        }
+    };
+    /**
+     * A level's texels sent from the store they wait in, or decoded from the blocks waiting
+     * there: while its blocks wait, a level's texels are what they decode to, and a write
+     * into it holds texels and lets the blocks go.
+     * @param {any} record @param {Recording} recording @param {boolean} ordered
+     * @param {import('./objects.js').TextureLevel} image
+     * @param {import('./objects.js').DirtyRect[] | null} rect
+     * @param {number} level @param {number} face
+     * @param {string | undefined} blocksWait @param {string | undefined} texelsWait
+     */
+    const uploadWaiting = (record, recording, ordered, image, rect, level, face, blocksWait,
+        texelsWait)=>
+    {
+        if (blocksWait !== undefined)
+        {
+            readLevel(blocksWait, ()=>null, blocks=>uploadAreas(decodeS3tc(blocks,
+                /** @type {number} */ (image.compressedFormat), image.width, image.height),
+            record, recording, ordered, image, rect, level, face));
+            return;
+        }
+        readLevel(texelsWait, ()=>image.texels, texels=>uploadAreas(texels, record, recording,
+            ordered, image, rect, level, face));
+    };
+    /**
+     * A compressed level sent as its blocks: what was written since alone where the device
+     * holds the level's blocks, else the level whole, transcoded where the device takes ASTC.
+     *
+     * @param {any} record @param {Recording} recording @param {boolean} ordered
+     * @param {import('./objects.js').TextureLevel} image @param {number} level
+     * @param {number} face @param {string} bcFormat @param {string | undefined} blocksWait
+     */
+    const uploadBlockLevel = (record, recording, ordered, image, level, face, bcFormat,
+        blocksWait)=>
+    {
+        if (image.compressed?.bytes === null)
+        {
+            const writes = image.blockWrites;
+            image.blockWrites = undefined;
+            for (const write of writes ?? [])
+            {
+                uploadRows(recording, ordered, areaRequest(record.gpu.texture, bcFormat,
+                    level, write.width, write.height, write.x, write.y, face), write.bytes);
+            }
+            return;
+        }
+        readLevel(blocksWait, ()=>/** @type {Uint8Array} */ (
+            /** @type {NonNullable<typeof image.compressed>} */ (image.compressed).bytes),
+        (/** @type {Uint8Array} */ blocks)=>{
+            // Transcoded, the blocks are bytes of their own already.
+            const astc = bcFormat === ASTC_FROM_DXT1
+                ? /** @type {Uint8Array} */ (dxt1ToAstc(blocks, image.width, image.height))
+                : null;
+            if (astc)
+            {
+                stats.transcoded.levels++;
+                stats.transcoded.blockBytes += blocks.byteLength;
+                stats.transcoded.astcBytes += astc.byteLength;
+            }
+            uploadRows(recording, ordered, areaRequest(record.gpu.texture, bcFormat,
+                level, image.width, image.height, 0, 0, face), astc ?? blocks);
+        });
     };
 
     /**

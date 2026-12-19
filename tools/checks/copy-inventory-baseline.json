@@ -13,9 +13,6 @@
   "src/system/byte-range.js": {
    "block into block (.set)": 2
   },
-  "src/system/byte-source.js": {
-   "block into block (.set)": 2
-  },
   "src/layers/audio/asi/layer3.js": {
    "block into block (.set)": 1
   },
@@ -100,8 +97,8 @@
    "block into block (.set)": 4
   },
   "src/layers/cpu/internal/cork-host.js": {
-   "block into block (.set)": 11,
    "block into a JS array (Array.from)": 1,
+   "block into block (.set)": 11,
    "host -> guest (writeMemory)": 1,
    "block copied (.slice)": 1
   },
@@ -344,8 +341,8 @@
    "guest -> host (readMemory)": 1
   },
   "src/layers/graphics/opengl/context-arrays.js": {
-   "host -> guest (writeMemory)": 2,
    "block into block (.set)": 6,
+   "host -> guest (writeMemory)": 2,
    "guest -> unverified destination": 4
   },
   "src/layers/graphics/opengl/context-pixels.js": {

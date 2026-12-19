@@ -24,4 +24,4 @@ export function drawArray(guest, pointer, length){
     return new GuestSpan(guest, address, length);
 }
 
-export { visitRecords } from '../../../system/byte-source.js';
+export { visitRecordRanges, visitRecords } from '../../../system/byte-source.js';

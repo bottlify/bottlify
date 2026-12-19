@@ -159,6 +159,7 @@ vcall 0.9995).
 | Date | Idea | Result | Status | Revisit when |
 | --- | --- | --- | --- | --- |
 | 2026-11-14 | a .NET game's own assembly compiled to a native image (ngen) | clrjit 21.0 vs 17.2 % of block executions | holds | assemblies as files |
+| 2026-12-18 | `HEAP_ZERO_MEMORY` skipping its zeroing where a block lies wholly on frames its own backing mapped (zero already); proving it needs `back` to answer that through the memory and cpu layers and the remote executor | `tools/bench/heap-frames.mjs` sequence with the 16 MiB kept bound: 47 of 40000 blocks (0.12 %), 50 of 5250 MiB | holds | heap frames given back at once again, or a program zeroing most of its blocks |
 
 ## Tooling and other
 
