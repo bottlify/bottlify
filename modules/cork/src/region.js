@@ -1207,6 +1207,66 @@ export function formShared(){
 }
 
 /**
+ * A block kept without its instruction records (`dropRecords`): asked for them, it says
+ * so rather than answer with none.
+ */
+class Unrecorded {
+    /** @param {Block} block */
+    constructor({ start, end, exit }){
+        this.start = start;
+        this.end = end;
+        this.exit = exit;
+    }
+
+    /** @returns {import('./decode/decoder.js').Instruction[]} */
+    get instructions(){
+        throw new Error(`cork: the block at 0x${this.start.toString(16)} was kept without`
+            + ' its instructions (withRecords)');
+    }
+}
+
+/**
+ * The region with its blocks kept as spans and exits alone. An executor keeps a region
+ * it formed until a translator's answer is published, and does not emit it: its records,
+ * most of what forming allocates, lived that long and were promoted to the old heap.
+ *
+ * @template {Region} R @param {R} region @returns {R}
+ */
+export function dropRecords(region){
+    if (region.blocks.length > 0 && !(region.blocks[0] instanceof Unrecorded))
+    {
+        region.blocks = region.blocks.map(block=>new Unrecorded(block));
+    }
+    return region;
+}
+
+/**
+ * A region with its records: itself, or one whose records were dropped formed again from
+ * the bytes it read (`sources`) over its pages, as a worker forms it; null where that is
+ * another region - another thread wrote its code while it was formed.
+ * @param {Region} region @param {Parameters<typeof formRegion>[2]} form  `formOptions`
+ * @param {[number, number[]][]} [targets]  the callees it was formed with (`formationOf`)
+ * @returns {Region | null}
+ */
+export function withRecords(region, form, targets){
+    if (region.blocks.length === 0 || !(region.blocks[0] instanceof Unrecorded))
+    {
+        return region;
+    }
+    const sources = region.sources ?? [];
+    const formable = region.formable ?? region.pages;
+    const read = (/** @type {number} */ address)=>{
+        const source = sources.find(({ start, bytes })=>address >= start
+            && address < start + bytes.length);
+        return source === undefined ? 0 : source.bytes[address - source.start];
+    };
+    const again = formRegion(read, region.entry, { ...form, bytesOf: undefined,
+        translatable: address=>formable.has(address >>> 12),
+        ...formedWith(formationOf(region, targets)) });
+    return again.hash === region.hash ? again : null;
+}
+
+/**
  * @param {(address: number) => number} read
  * @param {number} entry
  * @param {{ maxBlocks?: number, maxBytes?: number, leafBlocks?: number, leafBytes?: number,

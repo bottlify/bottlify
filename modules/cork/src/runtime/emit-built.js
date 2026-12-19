@@ -339,14 +339,15 @@ function keptOf(m, first, own, prepared, region){
  * modules there are -- 2000 regions a module each ran a chain of calls at
  * 219 ns a call where one module of them ran it at 6.
  *
- * @param {{ region: import('../region.js').Region, entryTop: number, checked?: boolean,
+ * @param {({ region: import('../region.js').Region, entryTop: number, checked?: boolean,
  *     frameFallback?: number, ownWindows?: boolean,
  *     copies?: boolean, precision?: import('../emit/region.js').X87Precision,
- *     floats?: boolean }[]} jobs  checked: an x87 region whose entries test nothing of the
- *     stack's shape; copies: the blocks inside a structured region's loops are entered
- *     through copies of them, where without they have no entry; precision: the precision
- *     control its x87 is compiled for, the options' wide and narrow when not given; floats:
- *     compiled for single, its arithmetic on floats (`emitRegion`)
+ *     floats?: boolean } | null)[]} jobs  null: a region whose bytes changed, answered
+ *     `changed`; checked: an x87 region whose entries test nothing of the stack's shape;
+ *     copies: the blocks inside a structured region's loops are entered through copies of
+ *     them, where without they have no entry; precision: the precision control its x87 is
+ *     compiled for, the options' wide and narrow when not given; floats: compiled for
+ *     single, its arithmetic on floats (`emitRegion`)
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
  *     armHost?: boolean }} features
@@ -376,7 +377,7 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
     return emitJobs(jobs.length, index=>jobs[index], layout, features, options, cache);
 }
 
-/** @typedef {Parameters<typeof emitBatch>[0][number]} EmitJob */
+/** @typedef {NonNullable<Parameters<typeof emitBatch>[0][number]>} EmitJob */
 
 /**
  * `emitBatch` over `count` jobs, each asked for as its emitting begins: a relink forms its

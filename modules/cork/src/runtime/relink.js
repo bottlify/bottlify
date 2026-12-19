@@ -20,6 +20,7 @@ import { formRegion, formedWith } from '../region.js';
 import { relinkBatch, relinkJob, relinkPages } from './emit-built.js';
 import { readableFrameOffset } from './pages.js';
 import { spansHold } from './spans.js';
+import { withoutRecords } from './summary.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 /** @typedef {import('./state.js').Placed} Placed */
@@ -860,9 +861,10 @@ export function createRelink(state){
             {
                 continue;
             }
-            const region = formRegion(read, record.entry,
+            const region = withoutRecords(formRegion(read, record.entry,
                 { ...formHere, translatable: formableFrom(record.entry), callTargets: targets,
-                    ...formedWith({ stops: record.stops, bases: record.bases }) });
+                    ...formedWith({ stops: record.stops, bases: record.bases }) }),
+            record.entryTop);
             const starts = new Set(region.blocks.map(block=>block.start));
             // Formed without the profile at a quiet call, the region is worth
             // publishing whether or not a callee was formed in.
@@ -948,8 +950,9 @@ export function createRelink(state){
             {
                 forgetClosed(start, record);
             }
-            const region = formRegion(read, record.entry, { ...formHere,
-                translatable: formableFrom(record.entry), ...formedWith(record) });
+            const region = withoutRecords(formRegion(read, record.entry, { ...formHere,
+                translatable: formableFrom(record.entry), ...formedWith(record) }),
+            record.entryTop);
             formed.push({ region, entryTop: record.entryTop, stamp: stamp(region.pages),
                 cached: null, ...precisionFlags(region, record.entryTop), loose: rt.loose,
                 wrapped: !rt.readsChecked, flat: !rt.mapped,

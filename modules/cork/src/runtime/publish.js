@@ -16,7 +16,7 @@
  * modules compiled off the thread first (`compileOn`).
  */
 
-import { formationOf, hashRegion } from '../region.js';
+import { formationOf, hashRegion, withRecords } from '../region.js';
 import { emitBatch, relinkJob } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
@@ -468,6 +468,17 @@ export function createPublish(state){
     };
 
     /**
+     * A formed region as this thread emits it, with its records (`withRecords`); null,
+     * answered `changed` as a worker answers it, where its code was written as it formed.
+     * @param {any} one
+     */
+    const emitJob = one=>{
+        const region = withRecords(one.region, formOptions, one.targets);
+        return region === null ? null : { region, entryTop: one.entryTop, checked: one.checked,
+            copies: one.copies === true, ...precisionJob(one) };
+    };
+
+    /**
      * An emitted batch: its module instantiated once, kept under its own key
      * with a record per region naming it, and every region published from it.
      *
@@ -492,11 +503,14 @@ export function createPublish(state){
         }
         /** @type {any[]} */
         const apart = [];
+        /** @type {import('./emit-built.js').EmitJob[]} */
+        const apartJobs = [];
         for (let i = 0; i < metas.length; i++)
         {
             const result = batch.results[i];
-            if (!result.ok && result.message === 'changed'
-                && metas[i].stamp === stamp(metas[i].region.pages))
+            const job = !result.ok && result.message === 'changed'
+                && metas[i].stamp === stamp(metas[i].region.pages) ? emitJob(metas[i]) : null;
+            if (job !== null)
             {
                 // The worker formed it otherwise though nobody wrote its bytes: the
                 // region formed here is the one that runs, emitted here. Barren, it
@@ -505,6 +519,7 @@ export function createPublish(state){
                 refused[`formed apart at ${metas[i].region.entry.toString(16)}`] = 1;
                 counts.formedApart++;
                 apart.push(metas[i]);
+                apartJobs.push(job);
             }
             else if (!result.ok)
             {
@@ -518,10 +533,8 @@ export function createPublish(state){
                 counts.emitFailures++;
             }
         }
-        const here = apart.length === 0 ? 0 : publishBatch(apart, emitBatch(apart.map(one=>({
-            region: one.region, entryTop: one.entryTop, checked: one.checked,
-            copies: one.copies === true, ...precisionJob(one) })), emitLayout, found, emitOptions(),
-        emitCache), null, store);
+        const here = apart.length === 0 ? 0 : publishBatch(apart, emitBatch(apartJobs,
+            emitLayout, found, emitOptions(), emitCache), null, store);
         if (built.length === 0)
         {
             uncoverKeys(covers);
@@ -1021,8 +1034,7 @@ export function createPublish(state){
             // The batch in one module, as the worker would have made it; a
             // region the emitter fails on is named in the report and the
             // program runs on without it.
-            const jobs = unbuilt.map(one=>({ region: one.region, entryTop: one.entryTop,
-                checked: one.checked, copies: one.copies === true, ...precisionJob(one) }));
+            const jobs = unbuilt.map(emitJob);
             const emittedAt = performance.now();
             const batch = emitBatch(jobs, emitLayout, found, emitOptions(), emitCache);
             emittedHereMs += performance.now() - emittedAt;

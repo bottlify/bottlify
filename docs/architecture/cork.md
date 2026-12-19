@@ -186,7 +186,12 @@ reads, which do not test their page, are not made to test from then on.
   summary is formed as the record says and taken when the bytes hash the same. The summary
   lies apart after the record's header, read as text and parsed only for the record taken
   (`summaryOfShape`): a lookup reads many records it does not take, and parsing every
-  summary was 6.7 % of the engine thread's garbage in Doom 3. The store
+  summary was 6.7 % of the engine thread's garbage in Doom 3. A region the engine thread forms
+  is kept, until its translation is published, as that summary and its blocks' spans and exits
+  (`withoutRecords`): a translator forms it again from its pages, and where this thread emits
+  it, it is formed again from the bytes it read (`withRecords`). Kept whole, its instruction
+  records were the most the engine thread promoted to the old heap (Doom 3 in Electron, 512 MB,
+  180 MiB in 240 s). The store
   also keeps a map of where its regions have entries: a run that meets a block of a stored region
   before the region's entry forms that region rather than a new one
   ([cork's README](../cork/how-it-works.md)). Every process of a run adds its
