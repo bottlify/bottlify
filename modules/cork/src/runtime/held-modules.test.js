@@ -18,7 +18,9 @@ import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { createCorkRuntime } from './runtime.js';
 import { memoryTranslationStore } from './cache.js';
 import { features as probeFeatures } from '../wasm/features.js';
-import { random } from '../testing/seeded-pieces.js';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+import { piece, random } from '../testing/seeded-pieces.js';
 
 /** Why a test of the entry hash cannot run here. */
 const NO_TAIL_CALLS = 'this host\'s wasm has no tail calls: every region leaves for the host'
@@ -367,6 +369,60 @@ test('under a bound no module fits, what runs is taken past it (`overdraw`), cou
             `${overdrawn} overdrawn, ${bounded.overdrawnBytes} counted`);
         assert.equal(taken, bounded.heldBytes, 'nothing held that was not taken');
     });
+
+/** @type {[string, { worker?: boolean, translators?: number }][]} */
+const RUNTIMES = [['here', {}], ['in a worker', { worker: true, translators: 1 }]];
+for (const [where, config] of RUNTIMES)
+{
+    test(`modules a relink replaced are collected: one generation lives (${where})`, async t=>{
+        setFlagsFromString('--expose-gc');
+        const gc = /** @type {() => void} */ (runInNewContext('gc'));
+        const m = machine({ ...config, batchRegions: 2, maxBatchRegions: 2, relinkAfter: 4,
+            relinkQuiet: 0, store: memoryTranslationStore(), bundleId: 'test' });
+        // Its worker would keep the test's process alive past a failure.
+        t.after(()=>m.runtime.flush());
+        if (config.worker)
+        {
+            await untilWorkerLoaded(m);
+        }
+        /** @type {number[]} */
+        const running = [];
+        // Waves of new code: each relinks the regions of the waves before it again.
+        for (let wave = 0, next = 0x2000; wave < 6; wave++)
+        {
+            for (let i = 0; i < 8; i++, next += 0x1000)
+            {
+                m.write(next, piece(wave * 8 + i, 50, 3).code);
+                m.runtime.noteHot(next, 0, 2);
+                running.push(next);
+            }
+            const relinks = diagnostics(m).relinks;
+            await until(m, ()=>{
+                for (const at of running)
+                {
+                    const entry = m.runtime.entryOf(at);
+                    if (entry >= 0)
+                    {
+                        m.runtime.run(entry, 1000);
+                    }
+                }
+                return diagnostics(m).relinks > relinks
+                    && running.every(at=>m.runtime.entryOf(at) >= 0);
+            });
+        }
+        for (let round = 0; round < 4; round++)
+        {
+            gc();
+            await turn();
+        }
+        const { relinked, heldModules, moduleLives: lives } = diagnostics(m);
+        assert.ok(relinked >= 30, `${relinked} regions relinked`);
+        assert.equal(lives.instances - lives.instancesCollected, heldModules,
+            'the instances alive are the ones held');
+        const compiled = lives.compiled - lives.compiledCollected;
+        assert.ok(compiled <= heldModules, `${compiled} compiled modules alive for ${heldModules}`);
+    });
+}
 
 test('every module let go is told to the host by its bytes (`letGo`), none twice', async()=>{
     const free = await ceilingRun(62, { cacheBytes: 0 });

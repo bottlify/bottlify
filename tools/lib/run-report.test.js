@@ -6,8 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeBuffers, describeFrames, describeKept, describeLinks, describeProcesses,
-    describeRunCache } from './run-report.mjs';
+import { describeBuffers, describeFrames, describeKept, describeLinks, describeModuleLives,
+    describeProcesses, describeRunCache } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
 
@@ -136,3 +136,13 @@ test('the kept functions line counts a batch\'s and a relink\'s regions by what 
         assert.equal(describeKept({ keptBatch: {}, keptRelink: {}, keptNotStored: 0 }),
             'kept functions: batches none; relinks none; puts refused for room 0');
     });
+
+test('the module lives line says what is alive past what is held, and an engine that cannot', ()=>{
+    assert.equal(describeModuleLives({ heldModules: 16, moduleLives: { instances: 47,
+        instancesCollected: 25, compiled: 40, compiledCollected: 20 } }),
+    'module lives: instances 47 made, 25 collected, 22 alive, 6 past the 16 held;'
+        + ' compiled 40 made, 20 alive');
+    assert.equal(describeModuleLives({ moduleLives: 'not measured: no FinalizationRegistry' }),
+        'module lives: not measured: no FinalizationRegistry');
+    assert.equal(describeModuleLives({}), 'module lives: not measured');
+});

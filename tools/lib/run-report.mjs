@@ -38,6 +38,28 @@ export function describeKept(cork){
 }
 
 /**
+ * The translator's wasm modules in one line: the instances and compiled modules made, how
+ * many the engine collected, and of those alive how many no region holds (cork's
+ * `moduleLives`, `heldModules`). Alive past held is code something keeps after a relink
+ * replaced it; a count only falls after a collection, so a run read early overstates it.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeModuleLives(cork){
+    const lives = cork?.moduleLives;
+    if (lives === null || typeof lives !== 'object')
+    {
+        return `module lives: ${typeof lives === 'string' ? lives : 'not measured'}`;
+    }
+    const alive = lives.instances - lives.instancesCollected;
+    return `module lives: instances ${lives.instances} made, ${lives.instancesCollected}`
+        + ` collected, ${alive} alive, ${alive - (cork.heldModules ?? 0)} past the`
+        + ` ${cork.heldModules ?? 0} held; compiled ${lives.compiled} made,`
+        + ` ${lives.compiled - lives.compiledCollected} alive`;
+}
+
+/**
  * The run's cache in one line: its budget, the segments and bytes placed now
  * and at most, hot and cold bodies, what went to the run's folder and back.
  *

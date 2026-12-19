@@ -103,7 +103,10 @@ reads, which do not test their page, are not made to test from then on.
   A runtime's diagnostics count, of a batch's regions, those kept, taken or not kept and why
   (`keptBatch`), and of a relink's, those taken and why each other was emitted again
   (`keptRelink`: never emitted in this run, not kept, context or job differs, gone from the
-  run's cache); a game report prints both.
+  run's cache); a game report prints both. An entry holds the region's shape and what the
+  emitter answered as tagged values with zigzag LEB128 integers, read back without a text to
+  parse: exact for a 64-bit program's addresses past 4 GiB, and on the stand's images 17.3 KB
+  an entry where Float64 numbers and JSON made it 19.8 KB.
 - **A translation's working tables lie in the run's memory.** Forming and emitting a region
   works in typed tables a translating thread takes from one range of the run's memory
   ([`emit/workspace.js`](../../modules/cork/src/emit/workspace.js)), opened and closed as
@@ -126,6 +129,10 @@ reads, which do not test their page, are not made to test from then on.
   millisecond. It releases a whole module after `coldMs` without an observed entry.
   Every function sets the same Wasm mark, even on a tail call the host never sees. One
   active function therefore keeps its neighbours, including any that went idle after relink.
+  The diagnostics' `moduleLives` count the instances and compiled modules made and those the
+  engine collected (a `FinalizationRegistry`): an instance alive past those held is code
+  something keeps after a relink replaced it, which a test after several relinks and
+  collections forbids (`held-modules.test.js`).
 - **The pool's driver.** Every 500 ms it reads from shared memory how long each translation thread
   worked and how many regions it emitted (the threads write it there). One more joins a process
   when the median load of those already working for it reaches 80 %, at most `hardwareConcurrency`

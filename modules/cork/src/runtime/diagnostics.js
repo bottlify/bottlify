@@ -624,6 +624,9 @@ export function createDiagnostics(state){
             // holds them too; the rest it made and holds itself.
             adoptedBytes: rt.takenBytes,
             heldModules: rt.heldModules.size,
+            // The instances and compiled modules made and collected (`moduleLives`): alive
+            // past `heldModules` are modules something keeps after their regions went.
+            moduleLives: rt.moduleLives() ?? 'not measured: no FinalizationRegistry',
             ...heldWeight(rt.heldModules.values()),
             cacheBytes: settings.cacheBytes,
             evictions: counts.evictions,

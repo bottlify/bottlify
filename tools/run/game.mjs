@@ -67,7 +67,7 @@ import { diffLines, dumpMemory, followWorkers, memoryLines } from '../lib/memory
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBuffers, describeFrameAudit, describeFrames, describeKept, describeLinks,
-    describeProcesses, describeRunCache } from '../lib/run-report.mjs';
+    describeModuleLives, describeProcesses, describeRunCache } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -989,6 +989,8 @@ function describeCork(cork, say){
             + ' for another executor\'s' : ''));
     // Where a relink's functions came from: the run's cache, or emitted again and why.
     say(`    ${describeKept(cork)}`);
+    // Modules alive past those held: code a relink replaced that something still keeps.
+    say(`    ${describeModuleLives(cork)}`);
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).
     const mib = (/** @type {number} */ n)=>(n / 1048576).toFixed(1);
     say(`    held: ${cork.heldModules ?? 0} modules, ${mib(cork.heldBytes ?? 0)} MB of`

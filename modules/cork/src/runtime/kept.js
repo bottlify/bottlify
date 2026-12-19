@@ -30,9 +30,218 @@ import { decodeText } from './text.js';
 
 const encoder = new TextEncoder();
 
-/** An entry's leading words: its whole length, the key's bytes, the shape's numbers,
+/** An entry's leading words: its whole length, the key's bytes, the shape's bytes,
  * the body's bytes, the rest's bytes. */
 const ENTRY_WORDS = 5;
+
+/**
+ * The tags of the values an entry's shape and rest are written in (`writeValue`):
+ * what JSON would say of them, read back without a text to parse. An integer is
+ * zigzag LEB128 - an address of a 64-bit program past 4 GiB as exactly as a
+ * block's exit code - and a list of integers has one tag for all.
+ */
+const INT = 0;
+const FLOAT = 1;
+const TEXT = 2;
+const LIST = 3;
+const RECORD = 4;
+const INTS = 5;
+const NULL = 6;
+const FALSE = 7;
+const TRUE = 8;
+
+/** Where values are written (`writeValue`), from 0 each time. */
+let written = new Uint8Array(4096);
+let writtenAt = 0;
+const float = new Float64Array(1);
+const floatBytes = new Uint8Array(float.buffer);
+
+/** @param {number} bytes */
+function room(bytes){
+    if (writtenAt + bytes > written.length)
+    {
+        const grown = new Uint8Array(2 * (writtenAt + bytes));
+        grown.set(written.subarray(0, writtenAt));
+        written = grown;
+    }
+}
+
+/** An integer zigzag stays exact under 2 ** 53. @param {unknown} value */
+const isInt = value=>Number.isInteger(value) && Math.abs(/** @type {number} */ (value)) < 2 ** 52
+    && !Object.is(value, -0);
+
+/** @param {number} value */
+function writeInt(value){
+    room(8);
+    let zigzag = value < 0 ? -2 * value - 1 : 2 * value;
+    for (; zigzag >= 128; zigzag = Math.floor(zigzag / 128))
+    {
+        written[writtenAt++] = zigzag % 128 | 0x80;
+    }
+    written[writtenAt++] = zigzag;
+}
+
+/** @param {ArrayLike<unknown>} list */
+function writeList(list){
+    let ints = list.length > 0;
+    for (let i = 0; ints && i < list.length; i++)
+    {
+        ints = isInt(list[i]);
+    }
+    room(1);
+    written[writtenAt++] = ints ? INTS : LIST;
+    writeInt(list.length);
+    for (let i = 0; i < list.length; i++)
+    {
+        if (ints)
+        {
+            writeInt(/** @type {number} */ (list[i]));
+        }
+        else
+        {
+            writeValue(list[i]);
+        }
+    }
+}
+
+/** @param {string} text */
+function writeText(text){
+    const bytes = encoder.encode(text);
+    writeInt(bytes.length);
+    room(bytes.length);
+    written.set(bytes, writtenAt);
+    writtenAt += bytes.length;
+}
+
+/**
+ * A value as JSON would keep it - numbers, text, lists and records of them -
+ * written at `writtenAt`.
+ *
+ * @param {unknown} value
+ */
+function writeValue(value){
+    room(9);
+    if (typeof value === 'number')
+    {
+        if (isInt(value))
+        {
+            written[writtenAt++] = INT;
+            writeInt(value);
+            return;
+        }
+        written[writtenAt++] = FLOAT;
+        float[0] = value;
+        written.set(floatBytes, writtenAt);
+        writtenAt += 8;
+    }
+    else if (typeof value === 'string')
+    {
+        written[writtenAt++] = TEXT;
+        writeText(value);
+    }
+    else if (typeof value === 'boolean')
+    {
+        written[writtenAt++] = value ? TRUE : FALSE;
+    }
+    else if (value === null || value === undefined)
+    {
+        written[writtenAt++] = NULL;
+    }
+    else if (Array.isArray(value))
+    {
+        writeList(value);
+    }
+    else if (typeof value === 'object')
+    {
+        const fields = Object.entries(value).filter(([, field])=>field !== undefined);
+        written[writtenAt++] = RECORD;
+        writeInt(fields.length);
+        for (const [name, field] of fields)
+        {
+            writeText(name);
+            writeValue(field);
+        }
+    }
+    else
+    {
+        throw new TypeError(`kept: a ${typeof value} has no form in an entry`);
+    }
+}
+
+/** Where values are read from (`readValue`). @type {Uint8Array} */
+let reading = new Uint8Array(0);
+let readingAt = 0;
+
+function readInt(){
+    let zigzag = 0;
+    for (let byte = 0x80, scale = 1; byte >= 0x80; scale *= 128)
+    {
+        byte = reading[readingAt++];
+        zigzag += (byte & 0x7f) * scale;
+    }
+    return zigzag % 2 === 1 ? -(zigzag + 1) / 2 : zigzag / 2;
+}
+
+function readText(){
+    const length = readInt();
+    readingAt += length;
+    return decodeText(reading.subarray(readingAt - length, readingAt));
+}
+
+/** @returns {any} */
+function readValue(){
+    const tag = reading[readingAt++];
+    switch (tag)
+    {
+        case INT: return readInt();
+        case FLOAT:
+            floatBytes.set(reading.subarray(readingAt, readingAt + 8));
+            readingAt += 8;
+            return float[0];
+        case TEXT: return readText();
+        case NULL: return null;
+        case FALSE: return false;
+        case TRUE: return true;
+        case INTS: case LIST: {
+            const list = new Array(readInt());
+            for (let i = 0; i < list.length; i++)
+            {
+                list[i] = tag === INTS ? readInt() : readValue();
+            }
+            return list;
+        }
+        case RECORD: {
+            /** @type {Record<string, any>} */
+            const record = {};
+            for (let count = readInt(); count > 0; count--)
+            {
+                const name = readText();
+                record[name] = readValue();
+            }
+            return record;
+        }
+        default: throw new Error(`kept: an entry's value has an unknown tag ${tag}`);
+    }
+}
+
+/**
+ * The value written at `at` of `bytes`.
+ * @param {Uint8Array} bytes @param {number} at
+ */
+function valueAt(bytes, at){
+    reading = bytes;
+    readingAt = at;
+    const value = readValue();
+    reading = new Uint8Array(0);
+    return value;
+}
+
+/** A shape as an entry holds it, good until the next is written. @param {ArrayLike<number>} shape */
+function shapeBytes(shape){
+    writtenAt = 0;
+    writeList(shape);
+    return written.subarray(0, writtenAt);
+}
 
 /**
  * @typedef {Object} KeptFunction  A hit: the region's function and its copies', in module order.
@@ -109,9 +318,12 @@ function matches(bytes, at, part){
  */
 export function entryOf(key, shape, { functions, own, calls, body, region }){
     const keyBytes = encoder.encode(key);
-    const rest = encoder.encode(JSON.stringify([functions, own, calls, region]));
-    const shapeAt = (ENTRY_WORDS * 4 + keyBytes.length + 7) & ~7;
-    const bodyAt = shapeAt + shape.length * 8;
+    const shaped = shapeBytes(shape).slice();
+    writtenAt = 0;
+    writeValue([functions, own, calls, region]);
+    const rest = written.slice(0, writtenAt);
+    const shapeAt = ENTRY_WORDS * 4 + keyBytes.length;
+    const bodyAt = shapeAt + shaped.length;
     const restAt = bodyAt + body.length;
     const length = restAt + rest.length;
     return {
@@ -122,34 +334,20 @@ export function entryOf(key, shape, { functions, own, calls, body, region }){
                 return false;
             }
             const view = new DataView(bytes.buffer, bytes.byteOffset, length);
-            if (view.getUint32(8, true) !== shape.length || view.getUint32(12, true) !== body.length
-                || view.getUint32(16, true) !== rest.length)
-            {
-                return false;
-            }
-            for (let i = 0; i < shape.length; i++)
-            {
-                if (!Object.is(view.getFloat64(shapeAt + i * 8, true), shape[i]))
-                {
-                    return false;
-                }
-            }
-            return matches(bytes, bodyAt, body) && matches(bytes, restAt, rest);
+            return view.getUint32(8, true) === shaped.length
+                && view.getUint32(12, true) === body.length
+                && view.getUint32(16, true) === rest.length && matches(bytes, shapeAt, shaped)
+                && matches(bytes, bodyAt, body) && matches(bytes, restAt, rest);
         },
         write(target, at = 0){
             const view = new DataView(target.buffer, target.byteOffset + at, length);
             view.setUint32(0, length, true);
             view.setUint32(4, keyBytes.length, true);
-            view.setUint32(8, shape.length, true);
+            view.setUint32(8, shaped.length, true);
             view.setUint32(12, body.length, true);
             view.setUint32(16, rest.length, true);
             target.set(keyBytes, at + ENTRY_WORDS * 4);
-            // The key's pad zero: the bytes there may be another body's.
-            target.fill(0, at + ENTRY_WORDS * 4 + keyBytes.length, at + shapeAt);
-            for (let i = 0; i < shape.length; i++)
-            {
-                view.setFloat64(shapeAt + i * 8, shape[i], true);
-            }
+            target.set(shaped, at + shapeAt);
             target.set(body, at + bodyAt);
             target.set(rest, at + restAt);
         },
@@ -230,26 +428,15 @@ function entryView(bytes, key, shape){
         return undefined;
     }
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-    const keyLength = view.getUint32(4, true);
-    const shapeCount = view.getUint32(8, true);
-    const bodyLength = view.getUint32(12, true);
-    const restLength = view.getUint32(16, true);
-    const shapeAt = (ENTRY_WORDS * 4 + keyLength + 7) & ~7;
-    if (shapeCount !== shape.length)
+    const shapeAt = ENTRY_WORDS * 4 + view.getUint32(4, true);
+    const bodyAt = shapeAt + view.getUint32(8, true);
+    const restAt = bodyAt + view.getUint32(12, true);
+    const asked = shapeBytes(shape);
+    if (asked.length !== bodyAt - shapeAt || !matches(bytes, shapeAt, asked))
     {
         return undefined;
     }
-    for (let i = 0; i < shapeCount; i++)
-    {
-        if (view.getFloat64(shapeAt + i * 8, true) !== shape[i])
-        {
-            return undefined;
-        }
-    }
-    const bodyAt = shapeAt + shapeCount * 8;
-    const restAt = bodyAt + bodyLength;
-    const [functions, own, calls, region] = JSON.parse(
-        decodeText(bytes.subarray(restAt, restAt + restLength)));
+    const [functions, own, calls, region] = valueAt(bytes, restAt);
     return { functions, own, calls, body: bytes.subarray(bodyAt, restAt), region };
 }
 
@@ -263,11 +450,8 @@ function entryView(bytes, key, shape){
 export function readEntry(bytes){
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     const keyLength = view.getUint32(4, true);
-    const shapeCount = view.getUint32(8, true);
-    const shapeAt = (ENTRY_WORDS * 4 + keyLength + 7) & ~7;
     const key = decodeText(bytes.subarray(ENTRY_WORDS * 4, ENTRY_WORDS * 4 + keyLength));
-    const shape = Array.from({ length: shapeCount },
-        (_, i)=>view.getFloat64(shapeAt + i * 8, true));
+    const shape = valueAt(bytes, ENTRY_WORDS * 4 + keyLength);
     return { key, shape, kept: /** @type {KeptFunction} */ (takeEntry(bytes, key, shape)) };
 }
 

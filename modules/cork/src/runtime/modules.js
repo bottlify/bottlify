@@ -102,6 +102,20 @@ export function createModules(state){
     /** @type {WeakMap<WebAssembly.Instance, WebAssembly.Module> | null} */
     const sources = sharedModules?.paid ? new WeakMap() : null;
     let nextTable = resumable ? TIER_SLOT + 1 : 0;
+    /**
+     * The instances and compiled modules this runtime made, and of them those the engine
+     * collected: one alive and no longer held (`heldModules`) is a module some reference
+     * keeps past its use - its code and V8's copy of its bytes with it.
+     */
+    const lives = { instances: 0, instancesCollected: 0, compiled: 0, compiledCollected: 0 };
+    const collected = typeof FinalizationRegistry === 'undefined' ? null
+        : new FinalizationRegistry(/** @param {'instancesCollected' | 'compiledCollected'} kind */
+            kind=>{
+                lives[kind]++;
+            });
+    /** The compiled modules counted, so one instantiated again counts once.
+     * @type {WeakSet<WebAssembly.Module>} */
+    const counted = new WeakSet();
 
     /**
      * A placed module (`finishModule`) takes a range of the table, one index
@@ -479,6 +493,12 @@ export function createModules(state){
             {
                 share(shareAs, compiled, bytes);
             }
+            if (!counted.has(compiled))
+            {
+                counted.add(compiled);
+                lives.compiled++;
+                collected?.register(compiled, 'compiledCollected');
+            }
             const instance = new WebAssembly.Instance(compiled, {
                 env: {
                     memory, trap: imports.trap,
@@ -488,6 +508,8 @@ export function createModules(state){
                 },
             });
             counts.modules++;
+            lives.instances++;
+            collected?.register(instance, 'instancesCollected');
             instanceBytes.set(instance, bytes);
             sources?.set(instance, compiled);
             placeModule(instance);
@@ -555,6 +577,8 @@ export function createModules(state){
         return one.module;
     };
     return {
+        /** What `lives` counts, or null where the engine tells no collection. */
+        moduleLives: ()=>(collected === null ? null : { ...lives }),
         freeTable,
         placedOf,
         placedLive,

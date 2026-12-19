@@ -516,16 +516,6 @@
    }
   },
   "cork/src/runtime/kept.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "kept function entry once when written to the keeper"
-   },
-   "JSON.parse": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "kept entry once on load"
-   },
    "new TextEncoder": {
     "count": 1,
     "repeating": 0,
