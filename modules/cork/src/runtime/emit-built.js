@@ -104,8 +104,8 @@ import { RECORD_ROOM } from './cache.js';
  * @property {(key: string, shape: ArrayLike<number>, kept: KeptFunction) => void} keep  `kept.body`
  *     may be the module builder's, read during the call only
  * @property {number} hits  the functions this cache handed back
- * @property {string} missed  why the last lookup found nothing: `absent`, `other key` (its
- *     name holds another key's function) or `shape`; '' after a hit
+ * @property {string} missed  why the last lookup found nothing: `absent`, `cold` (on the
+ *     run's disk), `other key` (its name holds another key's function) or `shape`; '' after a hit
  * @property {(key: string) => string} nameOf  the name a key's function is kept under
  */
 
@@ -563,7 +563,8 @@ function missedWhy(last, here, missed){
         return 'job differs';
     }
     return missed === 'absent' ? 'gone from the run\'s cache'
-        : missed === 'other key' ? 'its name holds another key' : 'shape differs';
+        : missed === 'cold' ? 'on the run\'s disk, not back in time'
+            : missed === 'other key' ? 'its name holds another key' : 'shape differs';
 }
 
 /**

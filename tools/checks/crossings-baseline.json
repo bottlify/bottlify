@@ -515,7 +515,7 @@
     "reason": "cache key once per compile job"
    }
   },
-  "cork/src/runtime/kept.js": {
+  "cork/src/runtime/values.js": {
    "new TextEncoder": {
     "count": 1,
     "repeating": 0,

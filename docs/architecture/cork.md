@@ -91,9 +91,12 @@ reads, which do not test their page, are not made to test from then on.
   of the stand's images left. They stay
   however long idle and, when the cache's room is wanted under its one budget, go cold to the
   run's disk (`disk: 'run'`, this run's only) rather than away: a relink asks a chunk's functions
-  back before it hands the chunk over (`askBack` in
-  [`runtime/relink.js`](../../modules/cork/src/runtime/relink.js)), the next chunk's while one is
-  relinked, and its translator reads them in place. Dropped instead, every one was emitted again:
+  back and waits for them before it hands the chunk over (`waitsBack` in
+  [`runtime/relink.js`](../../modules/cork/src/runtime/relink.js)), while each look finds fewer
+  away and not 250 ms past the last that came back - a game's keeper is on the run's thread
+  and brings them back one by one - and its translator reads them in place. One look was not
+  enough: in Doom 3 3152 of a relink's 3701 regions were emitted again, their functions on the
+  disk. Dropped instead, every one was emitted again:
   in a 512 MB bottle Doom 3's relinks emitted 2955 of 4309 regions for that. The thread
   that writes the run's cache keeps them; a translation thread or an executor in a worker reads
   them in place and hands what it emitted to that thread with its answer. Nothing else keeps
@@ -102,10 +105,11 @@ reads, which do not test their page, are not made to test from then on.
   instead of 14.6 s while a game loaded.
   A runtime's diagnostics count, of a batch's regions, those kept, taken or not kept and why
   (`keptBatch`), and of a relink's, those taken and why each other was emitted again
-  (`keptRelink`: never emitted in this run, not kept, context or job differs, gone from the
-  run's cache); a game report prints both. An entry holds the region's shape and what the
-  emitter answered as tagged values with zigzag LEB128 integers, read back without a text to
-  parse: exact for a 64-bit program's addresses past 4 GiB, and on the stand's images 17.3 KB
+  (`keptRelink`: never emitted in this run, not kept, context or job differs, on the run's
+  disk and not back in time, gone from the run's cache); a game report prints both. An entry holds the region's shape and what the
+  emitter answered as tagged values with zigzag LEB128 integers
+  ([`runtime/values.js`](../../modules/cork/src/runtime/values.js)), read back without a text to
+  parse, each text decoded once (a hit makes 6.0 KB of garbage where JSON made 7.5): exact for a 64-bit program's addresses past 4 GiB, and on the stand's images 17.3 KB
   an entry where Float64 numbers and JSON made it 19.8 KB.
 - **A translation's working tables lie in the run's memory.** Forming and emitting a region
   works in typed tables a translating thread takes from one range of the run's memory

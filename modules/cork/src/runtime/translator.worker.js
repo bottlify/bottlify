@@ -137,7 +137,8 @@ function connection(send, loan = null){
                 const reader = createReader({ shared,
                     keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false,
                         raiseLater(){}, drop(){} } });
-                const space = readingSpace((name, read)=>reader.with(prefix + name, read));
+                const space = readingSpace((name, read)=>reader.with(prefix + name, read),
+                    name=>reader.look(prefix + name));
                 kept = { reader, space };
                 cache = keptEmitCache(space);
             }

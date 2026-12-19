@@ -38,6 +38,13 @@ const CALL_IN_COMPARES = 32;
 /** The least share of a call's samples its callees formed in take together:
  * below it the region is not worth forming again. */
 const WORTH_SHARE = 8;
+/**
+ * How long a relink's chunk waits with none of its functions coming back from the run's
+ * disk, in ms of the host's clock and in looks (a clock standing still): past it, the
+ * rest are emitted again. One body back moves both on.
+ */
+const KEPT_BACK_MS = 250;
+const KEPT_BACK_LOOKS = 1000;
 
 /**
  * The callees of an indirect call worth forming into its region, by the
@@ -261,6 +268,33 @@ export function createRelink(state){
         }
         return away;
     };
+    /** The fewest of the next chunk's functions seen away, and when and after how many looks. */
+    let backFewest = Infinity;
+    let backAt = 0;
+    let backLooks = 0;
+    /**
+     * Whether the next chunk waits for its functions to come back from the run's disk: while
+     * they come, each look finding fewer away - the keeper brings them back on its own thread,
+     * one after another - and not past `KEPT_BACK_MS` (or `KEPT_BACK_LOOKS` looks) without one
+     * more back, where the cache has no room for them all or none comes.
+     * @param {RegionRecord[] | undefined} chunk
+     */
+    const waitsBack = chunk=>{
+        const away = askBack(chunk);
+        const now = rt.nowMs();
+        if (away > 0 && away < backFewest)
+        {
+            backFewest = away;
+            backAt = now;
+            backLooks = 0;
+        }
+        if (away === 0 || now - backAt > KEPT_BACK_MS || ++backLooks > KEPT_BACK_LOOKS)
+        {
+            backFewest = Infinity;
+            return false;
+        }
+        return true;
+    };
 
     /**
      * One step of a relink, when the translator is otherwise idle: once enough
@@ -343,11 +377,11 @@ export function createRelink(state){
                 return false;
             }
             relinkQueue = queue(()=>true);
-            // Its first chunk waits a look where some of its functions are on the disk.
-            if (askBack(relinkQueue[0]) > 0)
-            {
-                return false;
-            }
+        }
+        // Each chunk waits for its functions on the run's disk, else emitted again.
+        if (waitsBack(relinkQueue[0]))
+        {
+            return false;
         }
         const chunk = (relinkQueue.shift() ?? []).filter(record=>regions.has(record));
         if (relinkQueue.length === 0)
