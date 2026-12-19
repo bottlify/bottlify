@@ -27,8 +27,8 @@ import { ownedBytes } from '../internal/held-bytes.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
 import {
-    BUFFER_ROW, TextureMap, createTextureObject, isTextureComplete, levelKey,
-    markDirty as markLevelDirty,
+    BUFFER_ROW, Level, LevelBytes, TextureParameters, createTextureObject, isTextureComplete,
+    levelKey, markDirty as markLevelDirty,
 } from './objects.js';
 import { CONVENTIONAL_UNITS, TEXTURE_UNITS, holdsValues } from './state.js';
 import {
@@ -1159,10 +1159,10 @@ export function installTextureCalls(context, kernel){
                 data.set(one, k * model + texel);
             }
         }
-        texture.levels.set(levelKey(0), {
-            width, height, internalFormat: store.internal, border: 0,
-            baseFormat: environmentBase(sized), texels: null, sized, data,
-        });
+        texture.levels.set(levelKey(0), new Level({
+            width, height, internalFormat: store.internal,
+            baseFormat: environmentBase(sized), sized, data,
+        }));
         texture.dirty.set(levelKey(0), null);
     }
 
@@ -1602,11 +1602,10 @@ export function installTextureCalls(context, kernel){
         {
             conformTexels(texels, baseFormat);
         }
-        image.texture.levels.set(levelKey(level, image.face), {
+        image.texture.levels.set(levelKey(level, image.face), new Level({
             width, height, internalFormat: internal, border, baseFormat,
             texels: texels instanceof Uint8Array && kernel.keepTexels ? texels : null,
-            compressed: null,
-        });
+        }));
         markDirty(image.texture, levelKey(level, image.face), null);
         kernel.shareGroup().used = true;
     }
@@ -1749,50 +1748,56 @@ export function installTextureCalls(context, kernel){
      * @returns {import('./objects.js').TextureLevel}
      */
     function sizedLevel(internal, kept, width, height, depth, data, legacyBase, blank = true){
-        /** @type {import('./objects.js').TextureLevel} */
-        const level = {
-            width, height, depth, internalFormat: internal, border: 0,
+        return new Level({
+            width, height, depth, internalFormat: internal,
             baseFormat: legacyBase ?? environmentBase(kept),
             sized: kept,
             data: data ?? (kernel.keepTexels && blank
                 ? blankStorage(kept, width, height, depth) : null),
-            compressed: null,
-            get texels(){
-                const cached = rgbaCache.get(level);
-                if (cached !== undefined)
-                {
-                    return cached && cached.bytes;
-                }
-                const made = level.data ? rgbaOf(level.data, kept, width, height, depth) : null;
-                // On a device the RGBA is read by a call (a read-back, a copy)
-                // and made again at the next: kept, every level read once would
-                // hold it beside its data for as long as the texture lives. The
-                // processor's rasteriser reads it every draw and keeps it, in
-                // the run's cache.
-                if (kernel.gpuBacked())
-                {
-                    return made;
-                }
-                if (!made)
-                {
-                    rgbaCache.set(level, null);
-                    return null;
-                }
-                const held = rgbaRoom(made.length);
-                if (!held)
-                {
-                    return null;
-                }
-                held.bytes.set(made);
-                return keepRgba(level, held);
-            },
-            set texels(value){
-                dropRgba(level);
-                rgbaCache.set(level, value && { bytes: value, release: ()=>{}, until: ()=>{} });
-            },
-        };
-        return level;
+            texels: sizedTexels,
+        });
     }
+
+    /** A sized level's RGBA (`sizedLevel`): one for every sized level of the context. */
+    const sizedTexels = Object.assign(new LevelBytes(), {
+        /** @param {Level} level */
+        read(level){
+            const cached = rgbaCache.get(level);
+            if (cached !== undefined)
+            {
+                return cached && cached.bytes;
+            }
+            const kept = /** @type {import('./formats.js').SizedFormat} */ (level.sized);
+            const made = level.data
+                ? rgbaOf(level.data, kept, level.width, level.height, level.depth ?? 1) : null;
+            // On a device the RGBA is read by a call (a read-back, a copy)
+            // and made again at the next: kept, every level read once would
+            // hold it beside its data for as long as the texture lives. The
+            // processor's rasteriser reads it every draw and keeps it, in
+            // the run's cache.
+            if (kernel.gpuBacked())
+            {
+                return made;
+            }
+            if (!made)
+            {
+                rgbaCache.set(level, null);
+                return null;
+            }
+            const held = rgbaRoom(made.length);
+            if (!held)
+            {
+                return null;
+            }
+            held.bytes.set(made);
+            return keepRgba(level, held);
+        },
+        /** @param {Level} level @param {Uint8Array | null} value */
+        write(level, value){
+            dropRgba(level);
+            rgbaCache.set(level, value && { bytes: value, release: ()=>{}, until: ()=>{} });
+        },
+    });
 
     /**
      * Writes a box of a sized level from bytes in its own layout, and says
@@ -2271,8 +2276,7 @@ export function installTextureCalls(context, kernel){
                 texels.subarray(y * width * 4, (y + 1) * width * 4),
                 ((yoffset + y) * level.width + xoffset) * 4);
         }
-        Object.defineProperty(level, 'texels',
-            { value: into, writable: true, configurable: true, enumerable: true });
+        /** @type {Level} */ (level).heldTexels = into;
     }
 
     /**
@@ -2952,44 +2956,56 @@ export function installTextureCalls(context, kernel){
         // cache (`rgbaCache`). The blocks are read from the level, not held
         // apart: the drawing side may move them into the run's cache while no
         // draw needs them (`gpu.js` `spill`, `processor-levels.js`).
-        /** @type {import('./objects.js').TextureLevel} */
-        const level = {
+        return new Level({
             width, height, internalFormat: internal, border,
             baseFormat: /** @type {number} */ (baseFormatOf(internal)),
-            get texels(){
-                const cached = rgbaCache.get(level);
-                if (cached !== undefined)
-                {
-                    return cached && cached.bytes;
-                }
-                const blocks = level.compressed?.bytes;
-                if (!blocks || width <= 0 || height <= 0)
-                {
-                    return null;
-                }
-                if (kernel.gpuBacked())
-                {
-                    return decodeInRoom(blocks, internal, width, height);
-                }
-                const held = rgbaRoom(width * height * 4);
-                if (!held)
-                {
-                    return null;
-                }
-                if (!decodeS3tc(blocks, internal, width, height, held.bytes))
-                {
-                    held.release();
-                    rgbaCache.set(level, null);
-                    return null;
-                }
-                return keepRgba(level, held);
-            },
+            texels: s3tcTexels,
             compressedFormat: internal,
             compressedBytes: compressedBytes(internal, width, height),
             compressed: kept ? { format: internal, bytes: kept } : null,
-        };
-        return level;
+        });
     }
+
+    /**
+     * An S3TC level's RGBA (`s3tcLevel`): one for every S3TC level of the context. Written,
+     * the texels are the level's own from then on.
+     */
+    const s3tcTexels = Object.assign(new LevelBytes(), {
+        /** @param {Level} level */
+        read(level){
+            const cached = rgbaCache.get(level);
+            if (cached !== undefined)
+            {
+                return cached && cached.bytes;
+            }
+            const { width, height, internalFormat } = level;
+            const blocks = level.compressed?.bytes;
+            if (!blocks || width <= 0 || height <= 0)
+            {
+                return null;
+            }
+            if (kernel.gpuBacked())
+            {
+                return decodeInRoom(blocks, internalFormat, width, height);
+            }
+            const held = rgbaRoom(width * height * 4);
+            if (!held)
+            {
+                return null;
+            }
+            if (!decodeS3tc(blocks, internalFormat, width, height, held.bytes))
+            {
+                held.release();
+                rgbaCache.set(level, null);
+                return null;
+            }
+            return keepRgba(level, held);
+        },
+        /** @param {Level} level @param {Uint8Array | null} value */
+        write(level, value){
+            level.heldTexels = value;
+        },
+    });
 
     /**
      * A compressed image of a sized format (RGTC, BPTC, the sRGB S3TC ones),
@@ -3147,9 +3163,8 @@ export function installTextureCalls(context, kernel){
             return sizedLevel(internal, keeping.kept, width, height, depth, null,
                 keeping.legacyBase, blank);
         }
-        return { width, height, internalFormat: internal, border: 0,
-            baseFormat: /** @type {number} */ (baseFormatOf(internal)), texels: null,
-            compressed: null };
+        return new Level({ width, height, internalFormat: internal,
+            baseFormat: /** @type {number} */ (baseFormatOf(internal)) });
     }
 
     /**
@@ -4543,7 +4558,8 @@ export function installTextureCalls(context, kernel){
             };
             const texture = createTextureObject(name, target);
             // The original's state is the view's, but for what makes it a view.
-            texture.parameters = new TextureMap(from.parameters);
+            const parameters = /** @type {TextureParameters} */ (from.parameters);
+            texture.parameters = new TextureParameters(parameters.defaults, parameters);
             texture.borderColour = [...from.borderColour];
             texture.view = range;
             texture.levels = /** @type {any} */ (new ViewLevels(target, range));
@@ -4887,7 +4903,7 @@ export function installTextureCalls(context, kernel){
                     return;
                 }
                 image.texture.levels.set(levelKey(level, image.face),
-                    { width, height, internalFormat, border, baseFormat, texels: null });
+                    new Level({ width, height, internalFormat, border, baseFormat }));
                 kernel.side.transferSkipped?.('a copy of the framebuffer into a texture on the'
                     + ' device');
                 kernel.copyToTexture?.(image.texture, level, image.face, 0, 0, x, y, width, height);
@@ -4901,7 +4917,7 @@ export function installTextureCalls(context, kernel){
             }
             conformTexels(texels, baseFormat);
             image.texture.levels.set(levelKey(level, image.face),
-                { width, height, internalFormat, border, baseFormat, texels, compressed: null });
+                new Level({ width, height, internalFormat, border, baseFormat, texels }));
             markDirty(image.texture, levelKey(level, image.face), null);
             kernel.shareGroup().used = true;
         },

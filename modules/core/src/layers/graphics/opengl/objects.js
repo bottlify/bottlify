@@ -83,6 +83,139 @@ const MIPMAP_FILTERS = new Set([
  */
 
 /**
+ * Where a level's bytes of one kind are when they are not a plain value: made from others
+ * when read (a sized level's RGBA), waiting in the texel store (`level-spill.js`), or read
+ * through another level (a view's). One object serves many levels: it is handed the level.
+ */
+export class LevelBytes
+{
+    /** @param {Level} level @returns {any} */
+    read(level){
+        void level;
+        return null;
+    }
+
+    /** @param {Level} level @param {any} value */
+    write(level, value){
+        void level;
+        void value;
+    }
+}
+
+/** @typedef {'texels' | 'data' | 'compressed'} LevelBytesKind */
+
+/**
+ * A texture level: one shape for every level, whose `texels`, `data` and `compressed` are
+ * each a plain value or a `LevelBytes`, read and written through the accessors here. A
+ * level made as a literal with a getter of its own was a dictionary of its own, with a
+ * closure and a context: three times the bytes, and Doom 3 keeps twelve thousand.
+ *
+ * @implements {TextureLevel}
+ */
+export class Level
+{
+    /**
+     * @param {{ width: number, height: number, depth?: number, internalFormat: number,
+     *     border?: number, baseFormat: number, sized?: import('./formats.js').SizedFormat | null,
+     *     compressedFormat?: number, compressedBytes?: number, source?: TextureLevel,
+     *     texels?: any, data?: any, compressed?: any }} fields  a byte kind a plain
+     *     value or a `LevelBytes`; absent, null
+     */
+    constructor(fields){
+        this.width = fields.width;
+        this.height = fields.height;
+        this.depth = fields.depth;
+        this.internalFormat = fields.internalFormat;
+        this.border = fields.border ?? 0;
+        this.baseFormat = fields.baseFormat;
+        this.sized = fields.sized;
+        this.compressedFormat = fields.compressedFormat;
+        this.compressedBytes = fields.compressedBytes;
+        this.source = fields.source;
+        /** @type {TextureLevel['blockWrites']} */
+        this.blockWrites = undefined;
+        /** @type {any} */
+        this.heldTexels = fields.texels ?? null;
+        /** @type {any} */
+        this.heldData = fields.data ?? null;
+        /** @type {any} */
+        this.heldCompressed = fields.compressed ?? null;
+    }
+
+    /** @returns {any} */
+    get texels(){
+        const held = this.heldTexels;
+        return held instanceof LevelBytes ? held.read(this) : held;
+    }
+
+    set texels(value){
+        const held = this.heldTexels;
+        if (held instanceof LevelBytes)
+        {
+            held.write(this, value);
+        }
+        else
+        {
+            this.heldTexels = value;
+        }
+    }
+
+    /** @returns {any} */
+    get data(){
+        const held = this.heldData;
+        return held instanceof LevelBytes ? held.read(this) : held;
+    }
+
+    set data(value){
+        const held = this.heldData;
+        if (held instanceof LevelBytes)
+        {
+            held.write(this, value);
+        }
+        else
+        {
+            this.heldData = value;
+        }
+    }
+
+    /** @returns {any} */
+    get compressed(){
+        const held = this.heldCompressed;
+        return held instanceof LevelBytes ? held.read(this) : held;
+    }
+
+    set compressed(value){
+        const held = this.heldCompressed;
+        if (held instanceof LevelBytes)
+        {
+            held.write(this, value);
+        }
+        else
+        {
+            this.heldCompressed = value;
+        }
+    }
+}
+
+/**
+ * Each byte kind's slot.
+ * @type {Record<LevelBytesKind, 'heldTexels' | 'heldData' | 'heldCompressed'>}
+ */
+export const LEVEL_SLOTS = { texels: 'heldTexels', data: 'heldData',
+    compressed: 'heldCompressed' };
+
+/**
+ * A level's bytes of one kind where they are a plain value; undefined where they are made,
+ * wait or are read elsewhere (`LevelBytes`), which looking here never starts.
+ *
+ * @param {TextureLevel} level  a `Level` @param {LevelBytesKind} kind
+ */
+export function ownBytes(level, kind){
+    const held = /** @type {Level} */ (level)[LEVEL_SLOTS[kind]];
+    return held instanceof LevelBytes ? undefined : held;
+}
+
+/**
  * A rectangle of a level written since the GPU copy last read it, in the
  * level's own pixels. `null` (as the map's value, not this type) means the
  * whole level -- see `markDirty`.
@@ -296,6 +429,42 @@ const BUFFER_PARAMETERS = Object.freeze(DEFAULT_TEXTURE_PARAMETERS.map(([name, v
     /** @type {const} */ ([name, name === GL.TEXTURE_MIN_FILTER || name === GL.TEXTURE_MAG_FILTER
         ? GL.NEAREST : value])));
 
+/** Each kind of texture's defaults, one map shared by every texture of the kind. */
+const TEXTURE_DEFAULTS = new Map(DEFAULT_TEXTURE_PARAMETERS);
+const RECTANGLE_DEFAULTS = new Map(RECTANGLE_PARAMETERS);
+const BUFFER_DEFAULTS = new Map(BUFFER_PARAMETERS);
+
+/**
+ * A texture's parameters: those the program set, over its kind's defaults, which every
+ * texture of the kind shares. Each texture held its own copy of all seventeen, a table of
+ * 32 entries a texture (the Doom 3 demo makes about two thousand). Read by `get` and `has`;
+ * walking it walks only those set.
+ *
+ * @extends {TextureMap<number, number>}
+ */
+export class TextureParameters extends TextureMap
+{
+    /**
+     * @param {ReadonlyMap<number, number>} defaults
+     * @param {Iterable<readonly [number, number]>} [set]  those set already
+     */
+    constructor(defaults, set){
+        super(/** @type {any} */ (set));
+        this.defaults = defaults;
+    }
+
+    /** @param {number} key */
+    get(key){
+        const own = super.get(key);
+        return own !== undefined ? own : this.defaults.get(key);
+    }
+
+    /** @param {number} key */
+    has(key){
+        return super.has(key) || this.defaults.has(key);
+    }
+}
+
 /**
  * How wide a buffer texture's level is (3.1): its texels lie in rows of this
  * many, WebGPU's least 2D extent, the last row short of it.
@@ -354,10 +523,10 @@ export function createTextureObject(name, target){
     return {
         name,
         target,
-        parameters: new TextureMap(target === GL.TEXTURE_RECTANGLE ? RECTANGLE_PARAMETERS
+        parameters: new TextureParameters(target === GL.TEXTURE_RECTANGLE ? RECTANGLE_DEFAULTS
             : target === GL.TEXTURE_BUFFER || target === GL.TEXTURE_2D_MULTISAMPLE
-                || target === GL.TEXTURE_2D_MULTISAMPLE_ARRAY ? BUFFER_PARAMETERS
-                : DEFAULT_TEXTURE_PARAMETERS),
+                || target === GL.TEXTURE_2D_MULTISAMPLE_ARRAY ? BUFFER_DEFAULTS
+                : TEXTURE_DEFAULTS),
         parametersVersion: 0,
         borderColour: [0, 0, 0, 0],
         levels: new TextureMap(),

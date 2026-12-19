@@ -45,6 +45,7 @@
 
 import { keptLooks, localKeep } from './kept-ranges.js';
 import { playRing } from './commands.js';
+import { ownBytes } from './objects.js';
 import { GL, PFD, WGL, WIN32_ERROR } from './constants.js';
 import {
     EXTENSION_WORDS, GL_EXTENSIONS, GL_VERSIONS, PENDING_VERSION_FUNCTIONS,
@@ -2807,8 +2808,7 @@ export function heldTextureBytes(contexts){
                 levels++;
                 // A compressed level decodes its texels when they are first
                 // read: counted only once they are, never decoded to be counted.
-                const own = Object.getOwnPropertyDescriptor(level, 'texels');
-                texels += own && 'value' in own ? own.value?.byteLength ?? 0 : 0;
+                texels += ownBytes(level, 'texels')?.byteLength ?? 0;
                 compressed += level.compressed?.bytes?.byteLength ?? 0;
             }
         }

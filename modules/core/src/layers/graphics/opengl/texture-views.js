@@ -22,7 +22,7 @@
 
 import { GL } from './constants.js';
 import { SIZED_FORMATS, TEX } from './formats.js';
-import { FACE_STRIDE, levelKey } from './objects.js';
+import { FACE_STRIDE, Level, LevelBytes, levelKey } from './objects.js';
 import { blankStorage, rgbaOf, storageBytes, uncompressedTwin } from './texture-levels.js';
 
 /**
@@ -153,37 +153,49 @@ function sliceLevel(source, from, count, rows){
     // The bytes of one layer: a 1D array's is a row of the level.
     const layerBytes = sized ? storageBytes(sized, width, rows ? 1 : source.height, 1) : 0;
     const rgbaBytes = width * (rows ? 1 : source.height) * 4;
-    /** @type {import('./objects.js').TextureLevel} */
-    const level = {
-        width, height, depth, border: 0, internalFormat: source.internalFormat,
-        baseFormat: source.baseFormat, sized, compressed: null, source,
-        get data(){
-            return source.data
-                ? source.data.subarray(from * layerBytes, (from + count) * layerBytes) : null;
-        },
-        set data(value){
-            if (!sized || !value)
-            {
-                return;
-            }
+    return new Level({
+        width, height, depth, internalFormat: source.internalFormat,
+        baseFormat: source.baseFormat, sized, source,
+        data: new SliceBytes('data', from * layerBytes, count * layerBytes),
+        texels: new SliceBytes('texels', from * rgbaBytes, count * rgbaBytes),
+    });
+}
+
+/** A slice level's bytes of one kind: a range of its source's, read and written in place. */
+class SliceBytes extends LevelBytes
+{
+    /** @param {'data' | 'texels'} kind @param {number} at @param {number} length */
+    constructor(kind, at, length){
+        super();
+        this.kind = kind;
+        this.at = at;
+        this.length = length;
+    }
+
+    /** @param {Level} level */
+    read(level){
+        const all = /** @type {import('./objects.js').TextureLevel} */ (level.source)[this.kind];
+        return all ? all.subarray(this.at, this.at + this.length) : null;
+    }
+
+    /** @param {Level} level @param {Uint8Array | null} value */
+    write(level, value){
+        const source = /** @type {import('./objects.js').TextureLevel} */ (level.source);
+        const sized = level.sized;
+        if (!value || (this.kind === 'data' ? !sized : !source.texels))
+        {
+            return;
+        }
+        if (this.kind === 'data' && sized)
+        {
             // The original keeps no bytes yet (they were left with the
             // device): the whole level is made, and this range written.
             source.data ??= blankStorage(sized, source.width, source.height,
                 source.depth ?? 1);
-            source.data.set(value.subarray(0, count * layerBytes), from * layerBytes);
-        },
-        get texels(){
-            const all = source.texels;
-            return all ? all.subarray(from * rgbaBytes, (from + count) * rgbaBytes) : null;
-        },
-        set texels(value){
-            if (value && source.texels)
-            {
-                source.texels.set(value.subarray(0, count * rgbaBytes), from * rgbaBytes);
-            }
-        },
-    };
-    return level;
+        }
+        /** @type {Uint8Array} */ (source[this.kind]).set(value.subarray(0, this.length),
+            this.at);
+    }
 }
 
 /**
@@ -222,34 +234,42 @@ function reformatLevel(source, internal){
         return null;
     }
     const depth = source.depth ?? 1;
-    /** @type {import('./objects.js').TextureLevel} */
-    const level = {
-        width: source.width, height: source.height, depth, border: 0, internalFormat: internal,
-        baseFormat: sized.base, sized, compressed: null, source,
-        get data(){
-            return source.sized ? source.data ?? null : source.texels;
-        },
-        set data(value){
-            if (source.sized)
-            {
-                source.data = value;
-            }
-            else
-            {
-                source.texels = value;
-            }
-        },
-        get texels(){
-            const data = level.data;
-            return data ? rgbaOf(data, sized, source.width, source.height, depth) : null;
-        },
-        set texels(value){
-            // The level keeps bytes in its own format; RGBA is only read from them.
-            void value;
-        },
-    };
-    return level;
+    return new Level({
+        width: source.width, height: source.height, depth, internalFormat: internal,
+        baseFormat: sized.base, sized, source, data: REFORMAT_DATA, texels: REFORMAT_TEXELS,
+    });
 }
+
+/** A reformatted level's data: its source's own bytes, whichever kind it keeps them as. */
+const REFORMAT_DATA = Object.assign(new LevelBytes(), {
+    /** @param {Level} level */
+    read(level){
+        const source = /** @type {import('./objects.js').TextureLevel} */ (level.source);
+        return source.sized ? source.data ?? null : source.texels;
+    },
+    /** @param {Level} level @param {Uint8Array | null} value */
+    write(level, value){
+        const source = /** @type {import('./objects.js').TextureLevel} */ (level.source);
+        if (source.sized)
+        {
+            source.data = value;
+        }
+        else
+        {
+            source.texels = value;
+        }
+    },
+});
+
+/** A reformatted level's RGBA, made from its data; the level keeps its own format's bytes. */
+const REFORMAT_TEXELS = Object.assign(new LevelBytes(), {
+    /** @param {Level} level */
+    read(level){
+        const data = level.data;
+        return data ? rgbaOf(data, /** @type {import('./formats.js').SizedFormat} */ (
+            level.sized), level.width, level.height, level.depth ?? 1) : null;
+    },
+});
 
 /**
  * Where a view's level key lies in its root: the root's key, and the range

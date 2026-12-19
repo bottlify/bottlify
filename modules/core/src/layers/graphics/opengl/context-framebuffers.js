@@ -36,7 +36,7 @@
 
 import { GL } from './constants.js';
 import {
-    LAYERED_TARGETS, RENDERBUFFER_FORMATS, attachedLevelKey, attachmentImage, levelKey,
+    LAYERED_TARGETS, Level, RENDERBUFFER_FORMATS, attachedLevelKey, attachmentImage, levelKey,
 } from './objects.js';
 import { TEX, componentTypeOf } from './formats.js';
 import { rgbaOf } from './texture-levels.js';
@@ -1393,8 +1393,8 @@ function derivedLevel(top, step, device, solid, rows){
     const height = rows ? top.height : Math.max(1, top.height >> step);
     const layers = top.depth ?? 1;
     const depth = solid ? Math.max(1, layers >> step) : layers;
-    const shape = { width, height, internalFormat: top.internalFormat, border: 0,
-        baseFormat: top.baseFormat, compressed: null };
+    const shape = { width, height, internalFormat: top.internalFormat,
+        baseFormat: top.baseFormat };
     /** @param {Uint8Array} bytes @param {number} channels */
     const average = (bytes, channels)=>downsampleBytes(bytes, top.width, top.height, layers,
         [step, rows ? 0 : step, solid ? step : 0], channels);
@@ -1405,8 +1405,8 @@ function derivedLevel(top, step, device, solid, rows){
             && sized.bits.every(bits=>bits === 0 || bits === 8)
             ? sized.bits.filter(bits=>bits > 0).length : 0;
         const data = !device && top.data && channels > 0 ? average(top.data, channels) : null;
-        return { level: { ...shape, depth, sized, data,
-            texels: data ? rgbaOf(data, sized, width, height, depth) : null },
+        return { level: new Level({ ...shape, depth, sized, data,
+            texels: data ? rgbaOf(data, sized, width, height, depth) : null }),
         lost: !device && !!top.data && !data };
     }
     // A legacy level, or one of blocks: averaged from its RGBA texels (the
@@ -1415,11 +1415,11 @@ function derivedLevel(top, step, device, solid, rows){
     const texels = device ? null : top.texels ? average(top.texels, 4) : null;
     if (sized)
     {
-        return { level: { ...shape, depth, sized: null, texels }, lost: false };
+        return { level: new Level({ ...shape, depth, sized: null, texels }), lost: false };
     }
-    return { level: top.compressedFormat === undefined ? { ...shape, texels }
+    return { level: new Level(top.compressedFormat === undefined ? { ...shape, texels }
         : { ...shape, texels, compressedFormat: top.compressedFormat,
-            compressedBytes: compressedBytes(top.compressedFormat, width, height) },
+            compressedBytes: compressedBytes(top.compressedFormat, width, height) }),
     lost: false };
 }
 

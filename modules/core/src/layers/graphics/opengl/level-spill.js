@@ -9,16 +9,17 @@
  * S3TC blocks (`compressed`), each the only copy - handed to the texel store
  * while nothing needs them: by the device path before a draw uploads them
  * (`gpu.js` `spill`), by the processor path while no draw samples them
- * (`processor-levels.js`). The property becomes an accessor: read, it takes
+ * (`processor-levels.js`). The level's slot holds a `Waiting`: read, it takes
  * the bytes back as the level's own (a write in place meets them); set, it
- * lets them go; an upload reads them in place (`readLevel`). An accessor
- * already there (a sized level's RGBA, a view's) is not the level's bytes.
+ * lets them go; an upload reads them in place (`readLevel`). Bytes made or read
+ * elsewhere (a sized level's RGBA, a view's) are not the level's own.
  * Taken back, the bytes are memory held in the run's cache (`holds`), the
  * level's own to write, let go of with them (`held-bytes.js`): handed to the
  * store again, or let go of by the device once it holds them.
  */
 
 import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
+import { LEVEL_SLOTS, LevelBytes, ownBytes } from './objects.js';
 
 /**
  * A kind of a level's bytes: `bytesOf` names the bytes a value holds and
@@ -38,9 +39,39 @@ const kindOf = property=>(property === 'compressed'
     : { property, bytesOf: value=>(value instanceof Uint8Array ? value : null),
         made: bytes=>bytes, names: new WeakMap() });
 
-/** @param {object} image @param {string} property @param {any} value */
-const plain = (image, property, value)=>Object.defineProperty(image, property,
-    { value, writable: true, configurable: true, enumerable: true });
+/**
+ * @param {import('./objects.js').Level} image @param {Spillable['property']} property
+ * @param {any} value
+ */
+const plain = (image, property, value)=>{
+    image[LEVEL_SLOTS[property]] = value;
+};
+
+/** A level's bytes of one kind waiting in the store under `key`: no reference to them. */
+class Waiting extends LevelBytes
+{
+    /**
+     * @param {{ takeBack: Function, letGo: Function }} spill @param {Spillable} kind
+     * @param {string} key @param {number} format
+     */
+    constructor(spill, kind, key, format){
+        super();
+        this.spill = spill;
+        this.kind = kind;
+        this.key = key;
+        this.format = format;
+    }
+
+    /** @param {import('./objects.js').Level} level */
+    read(level){
+        return this.spill.takeBack(this.kind, level, this.key, this.format);
+    }
+
+    /** @param {import('./objects.js').Level} level @param {any} value */
+    write(level, value){
+        this.spill.letGo(this.kind, level, this.key, value);
+    }
+}
 
 /**
  * @param {{ store: import('../internal/texel-store.js').TexelStore,
@@ -66,7 +97,8 @@ export function createLevelSpill({ store, kinds, holds, lose }){
      * A waiting level's bytes back as the level's own, not a view of the
      * cache: a reader through the property may write them in place.
      *
-     * @param {Spillable} kind @param {object} image @param {string} key @param {number} format
+     * @param {Spillable} kind @param {import('./objects.js').Level} image @param {string} key
+     * @param {number} format
      */
     const takeBack = (kind, image, key, format)=>{
         if (!holds)
@@ -101,28 +133,32 @@ export function createLevelSpill({ store, kinds, holds, lose }){
         return value;
     };
 
+    /** What a `Waiting` asks of its spill. */
+    const owner = {
+        takeBack,
+        /**
+         * The level's bytes of one kind set while they wait: those let go of.
+         * @param {Spillable} kind @param {import('./objects.js').Level} image @param {string} key
+         * @param {any} value
+         */
+        letGo(kind, image, key, value){
+            plain(image, kind.property, value);
+            kind.names.delete(image);
+            spilledOf.delete(key);
+            store.drop(key);
+        },
+    };
+
     /**
-     * A level whose bytes of one kind wait in the store under `key`; its
-     * accessors hold no reference to the bytes they let go of.
+     * A level whose bytes of one kind wait in the store under `key`.
      *
-     * @param {Spillable} kind @param {object} texture @param {object} image @param {string} key
-     * @param {number} format  an S3TC level's format
+     * @param {Spillable} kind @param {object} texture @param {import('./objects.js').Level} image
+     * @param {string} key @param {number} format  an S3TC level's format
      */
     const waiting = (kind, texture, image, key, format)=>{
         kind.names.set(image, key);
         spilledOf.set(key, texture);
-        Object.defineProperty(image, kind.property, {
-            configurable: true, enumerable: true,
-            get(){
-                return takeBack(kind, image, key, format);
-            },
-            set(value){
-                plain(image, kind.property, value);
-                kind.names.delete(image);
-                spilledOf.delete(key);
-                store.drop(key);
-            },
-        });
+        plain(image, kind.property, new Waiting(owner, kind, key, format));
     };
 
     return {
@@ -133,15 +169,15 @@ export function createLevelSpill({ store, kinds, holds, lose }){
          * A level's bytes of every kind that is a plain value handed to the
          * store.
          *
-         * @param {object} texture @param {object} image
+         * @param {object} texture @param {import('./objects.js').TextureLevel} level  a `Level`
          * @returns {number}  the bytes handed over
          */
-        spill(texture, image){
+        spill(texture, level){
+            const image = /** @type {import('./objects.js').Level} */ (level);
             let handed = 0;
             for (const kind of spillable)
             {
-                const held = Object.getOwnPropertyDescriptor(image, kind.property);
-                const was = held && 'value' in held ? held.value : null;
+                const was = ownBytes(image, kind.property) ?? null;
                 const bytes = kind.bytesOf(was);
                 if (bytes === null)
                 {
@@ -192,16 +228,16 @@ export function createLevelSpill({ store, kinds, holds, lose }){
          * of now: from the store where they wait (its accessor's set), their
          * hold where they were the level's own (`held-bytes.js`).
          *
-         * @param {Record<string, any>} image @param {Spillable['property']} property
-         * @param {any} value
+         * @param {import('./objects.js').TextureLevel} image
+         * @param {Spillable['property']} property @param {any} value
          */
         replace(image, property, value){
             const kind = /** @type {Spillable} */ (spillable.find(one=>one.property === property));
-            const was = Object.getOwnPropertyDescriptor(image, property);
+            const was = ownBytes(image, property);
             image[property] = value;
-            if (was && 'value' in was)
+            if (was !== undefined)
             {
-                letGoOf(kind.bytesOf(was.value));
+                letGoOf(kind.bytesOf(was));
             }
         },
 

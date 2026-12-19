@@ -18,6 +18,7 @@ import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { TEX } from './formats.js';
 import { createLevelSpill } from './level-spill.js';
+import { Level } from './objects.js';
 import { createTexelStore } from '../internal/texel-store.js';
 import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
@@ -288,7 +289,8 @@ test('a level\'s bytes taken back from the texel store are memory held in the ru
                     return roomy.api.hold(name, length);
                 } });
             const texels = Uint8Array.from({ length: 4096 }, (_, at)=>at & 0xff);
-            const level = { texels };
+            const level = new Level({ width: 32, height: 32, internalFormat: GL.RGBA,
+                baseFormat: GL.RGBA, texels });
             assert.equal(spill.spill({}, level), 4096);
             const back = level.texels;
             assert.deepEqual(asked, [{ name: 'gl/level', length: 4096 }]);
@@ -394,7 +396,8 @@ test('a level brought back from the texel store and spilled again holds nothing 
         const store = createTexelStore({ cache: names });
         const spill = createLevelSpill({ store, kinds: ['texels'], holds });
         const texels = Uint8Array.from({ length: 4096 }, (_, at)=>at & 0xff);
-        const level = { texels };
+        const level = new Level({ width: 32, height: 32, internalFormat: GL.RGBA,
+            baseFormat: GL.RGBA, texels });
         spill.spill({}, level);
         assert.equal(level.texels.length, 4096, 'brought back');
         assert.deepEqual([...live.values()], [{ name: 'gl/level', length: 4096 }]);

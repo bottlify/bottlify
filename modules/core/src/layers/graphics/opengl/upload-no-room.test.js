@@ -19,6 +19,7 @@ import { TEX } from './formats.js';
 import { createGlContext } from './context.js';
 import { createGpuRenderer } from './gpu.js';
 import { createLevelSpill } from './level-spill.js';
+import { Level } from './objects.js';
 import { createTexelStore } from '../internal/texel-store.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
@@ -174,12 +175,15 @@ test('a level the run\'s cache has no room to take back from the store is a loss
                 return roomy.api.hold(name, length);
             } });
         const texels = Uint8Array.from({ length: 4096 }, (_, at)=>at & 0xff);
-        const level = { texels };
+        const level = new Level({ width: 32, height: 32, internalFormat: GL.RGBA,
+            baseFormat: GL.RGBA, texels });
         assert.equal(spill.spill({}, level), 4096);
         assert.equal(level.texels, null);
         assert.equal(losses.length, 1, `losses: ${losses}`);
         room = true;
-        assert.deepEqual([...level.texels], [...texels]);
+        // Read again, not the null the assertion above narrowed it to.
+        const texelsNow = ()=>level.texels;
+        assert.deepEqual([...texelsNow()], [...texels]);
     }
     finally
     {

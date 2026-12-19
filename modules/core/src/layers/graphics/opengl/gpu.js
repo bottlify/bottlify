@@ -51,8 +51,8 @@ import { createBufferReads } from './buffer-reads.js';
 import { IDENTITY, invert, multiply, transpose } from './matrix.js';
 import { writeNormalMatrix } from './lighting.js';
 import {
-    FACE_STRIDE, attachedLevelKey, attachmentImage, attachmentLayers, baseLevelOf,
-    createTextureObject, isTextureComplete, levelKey, swizzleCode, unionRect,
+    FACE_STRIDE, Level, attachedLevelKey, attachmentImage, attachmentLayers, baseLevelOf,
+    createTextureObject, isTextureComplete, levelKey, ownBytes, swizzleCode, unionRect,
 } from './objects.js';
 import { dxt1ToAstc, dxt1Transcodes } from '../webgpu/internal/astc.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
@@ -1605,10 +1605,10 @@ export function createGpuRenderer(services){
             texture = createTextureObject(0, cube ? GL.TEXTURE_CUBE_MAP : GL.TEXTURE_2D);
             for (let face = 0; face < (cube ? 6 : 1); face++)
             {
-                texture.levels.set(levelKey(0, face), {
-                    width: 1, height: 1, internalFormat: GL.RGBA8, border: 0,
+                texture.levels.set(levelKey(0, face), new Level({
+                    width: 1, height: 1, internalFormat: GL.RGBA8,
                     baseFormat: GL.RGBA, texels: new Uint8Array([0, 0, 0, 255]),
-                });
+                }));
             }
             incompleteTextures.set(cube, texture);
         }
@@ -1664,8 +1664,8 @@ export function createGpuRenderer(services){
             texture = createTextureObject(0, target);
             for (let face = 0; face < (target === GL.TEXTURE_CUBE_MAP ? 6 : 1); face++)
             {
-                texture.levels.set(levelKey(0, face), /** @type {any} */ ({
-                    width: 1, height: 1, depth: layers, internalFormat: internal, border: 0,
+                texture.levels.set(levelKey(0, face), new Level({
+                    width: 1, height: 1, depth: layers, internalFormat: internal,
                     baseFormat: sized?.base ?? GL.RGBA, sized, data,
                 }));
             }
@@ -2330,10 +2330,10 @@ export function createGpuRenderer(services){
         {
             return /** @type {import('./objects.js').TextureLevel} */ (zero);
         }
-        return { width: base.width << first, height: rows ? base.height : base.height << first,
+        return new Level({ width: base.width << first,
+            height: rows ? base.height : base.height << first,
             depth: solid ? (base.depth ?? 1) << first : base.depth, sized: base.sized,
-            internalFormat: base.internalFormat, border: 0, baseFormat: base.baseFormat,
-            texels: null };
+            internalFormat: base.internalFormat, baseFormat: base.baseFormat });
     };
 
     /**
@@ -2643,12 +2643,11 @@ export function createGpuRenderer(services){
                 const level = key % FACE_STRIDE;
                 const waits = spilledTexels.names.get(image);
                 const texels = waits === undefined
-                    ? Object.getOwnPropertyDescriptor(image, 'texels')?.value?.byteLength ?? 0
+                    ? ownBytes(image, 'texels')?.byteLength ?? 0
                     : texelStore.lengthOf(waits);
                 const blocksWait = spilledBlocks.names.get(image);
                 const blocks = blocksWait === undefined
-                    ? Object.getOwnPropertyDescriptor(image, 'compressed')?.value?.bytes
-                        ?.byteLength ?? 0
+                    ? ownBytes(image, 'compressed')?.bytes?.byteLength ?? 0
                     : texelStore.lengthOf(blocksWait);
                 if (level >= levels || !texels && !blocks)
                 {
@@ -7645,10 +7644,9 @@ export function createGpuRenderer(services){
                 const copy = textures.get(texture);
                 for (const [key, image] of texture.levels ?? [])
                 {
-                    const texels = Object.getOwnPropertyDescriptor(image, 'texels')?.value;
+                    const texels = ownBytes(image, 'texels');
                     const bytes = texels?.byteLength ?? 0;
-                    const blocks = Object.getOwnPropertyDescriptor(image, 'compressed')?.value
-                        ?.bytes?.byteLength ?? 0;
+                    const blocks = ownBytes(image, 'compressed')?.bytes?.byteLength ?? 0;
                     held.blockBytes += blocks;
                     held.undrawnBlockBytes += copy === undefined ? blocks : 0;
                     if (levelSpill.waits(image))
