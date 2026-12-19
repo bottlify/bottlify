@@ -1202,23 +1202,76 @@ function hasFixedOperand(instruction){
     return false;
 }
 
-/**
- * By prefix, each block's control name, made once: made at each use, a name was a new
- * string for every branch to a block.
- * @type {Record<'b' | 'c' | 'd' | 'p' | 'q' | 'L', string[]>}
- */
-const BLOCK_LABELS = { b: [], c: [], d: [], p: [], q: [], L: [] };
+/** The kinds of an item of a range (`ranges`): a block, a loop, a copy, a pair's second turn. */
+const ITEM_LOOP = 1;
+const ITEM_COPY = 2;
+const ITEM_PAIR = 3;
+
+/** Whether `items` (`ranges`) hold the block `t` as an item of its own, not a loop's.
+ * @param {number[]} items @param {number} t */
+function ownItem(items, t){
+    for (let k = 0; k < items.length; k += 3)
+    {
+        if (items[k] === t && items[k + 2] !== ITEM_LOOP)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** By prefix, the control names of a prefix and an index, each made once: made at each
+ * use, a name was a new string for every branch to it. @type {Map<string, string[]>} */
+const INDEXED_NAMES = new Map();
 
 /**
- * A block's control name: its prefix (`b` the block, `c` its copy, `p` and `q` past
- * their entry tests, `d` a pair's second turn, `L` a loop) and its index.
+ * The control name of `prefix` and `index` (`b` a block, `c` its copy, `p` and `q` past
+ * their entry tests, `d` a pair's second turn, `L` a loop, `self` a block's own loop...).
  *
- * @param {keyof typeof BLOCK_LABELS} prefix @param {number} index
+ * @param {string} prefix @param {number} index
  * @returns {string}
  */
-function blockLabel(prefix, index){
-    const names = BLOCK_LABELS[prefix];
+export function controlName(prefix, index){
+    let names = INDEXED_NAMES.get(prefix);
+    if (names === undefined)
+    {
+        names = [];
+        INDEXED_NAMES.set(prefix, names);
+    }
     return names[index] ??= prefix + index;
+}
+
+/** Each control name met, by its id for the run. @type {Map<string, number>} */
+const CONTROL_IDS = new Map();
+/**
+ * By control id, where in its emitter's `controls` the innermost control of that name is
+ * open, and the emitter's `serial`: two tables for the run, where each emitter kept a map
+ * of a list for every name. An emitter nested in another (`emitCopies`) puts back what it
+ * found as it closes; one that threw ends its whole translation, and the next has a new
+ * serial, so nothing it left is read.
+ */
+let OPEN_AT = new Int32Array(256);
+let OPEN_BY = new Int32Array(256);
+let serials = 0;
+
+/** @param {string} name */
+function controlId(name){
+    let id = CONTROL_IDS.get(name);
+    if (id === undefined)
+    {
+        id = CONTROL_IDS.size;
+        CONTROL_IDS.set(name, id);
+        if (id >= OPEN_AT.length)
+        {
+            const at = new Int32Array(2 * OPEN_AT.length);
+            const by = new Int32Array(2 * OPEN_BY.length);
+            at.set(OPEN_AT);
+            by.set(OPEN_BY);
+            OPEN_AT = at;
+            OPEN_BY = by;
+        }
+    }
+    return id;
 }
 
 /** No addresses, read, never written. @type {readonly number[]} */
@@ -1393,10 +1446,14 @@ export class RegionEmitter {
         this.formedIndex = import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.markBlocks
             ? new Map(region.blocks.map(block=>[block.start,
                 formed.blocks.findIndex(one=>one.start === guestOf(block.start))])) : null;
-        /** @type {string[]} the open control labels, innermost last */
+        /** @type {number[]} the open controls' ids (`controlId`), innermost last */
         this.controls = [];
-        /** @type {Map<string, number[]>} by label, where in `controls` it is open */
-        this.openAt = new Map();
+        /** By place in `controls`, what `OPEN_AT` and `OPEN_BY` held for its id before it.
+         * @type {number[]} */
+        this.below = [];
+        /** @type {number[]} */
+        this.belowBy = [];
+        this.serial = ++serials;
         /** Where in `controls` the outermost open guard is (`openGuard`), -1 for none. */
         this.guardAt = -1;
         /**
@@ -1523,8 +1580,12 @@ export class RegionEmitter {
         this.flagsOut = [];
         /** The flags live at each block's start, what a way out to it hands on. @type {number[]} */
         this.flagsIn = [];
-        /** The flags live after each instruction of the block being emitted. @type {number[]} */
-        this.flagsAfterEach = [];
+        /** The flags live after each instruction of the block being emitted, and 1 where
+         * its own written flags are (`deadFlagPass`): tables of the translation, taken for
+         * the longest block once. @type {Int32Array<ArrayBufferLike>} */
+        this.flagsAfterEach = new Int32Array(0);
+        /** @type {Int32Array<ArrayBufferLike>} */
+        this.liveEach = new Int32Array(0);
         /** The instruction of the block being emitted, by its place in the block; -1 between. */
         this.at = -1;
         /** The instruction `flagsAfter` is of. @type {import('../decode/decoder.js').Instruction | null} */
@@ -1619,9 +1680,9 @@ export class RegionEmitter {
         this.copyAt = -1;
         /** The block emitted before this one, whose record's kind a guess may take. */
         this.lastEmitted = -1;
-        /** The ranges being emitted, innermost last (`emitRange`).
-         * @type {{ lo: number, hi: number, loop: boolean, items: { start: number, end: number,
-         *     loop: boolean, copy?: boolean, pair?: boolean }[] }[]} */
+        /** The ranges being emitted, innermost last (`emitRange`); `items` three numbers
+         * an item: its first block, its last and its kind (`ITEM_LOOP`...).
+         * @type {{ lo: number, hi: number, loop: boolean, items: number[] }[]} */
         this.ranges = [];
         /** The loop being emitted two turns a wasm turn, and which turn (`emitPairedRange`).
          * @type {{ lo: number, hi: number, turn: number } | null} */
@@ -2132,21 +2193,19 @@ export class RegionEmitter {
     // --- control structure bookkeeping ---
 
     /**
-     * A control onto the stack of open ones, and onto its name's own stack of
-     * places: a region of a hundred blocks keeps a hundred open, and a branch's
+     * A control onto the stack of open ones, and its place as its name's innermost
+     * (`OPEN_AT`): a region of a hundred blocks keeps a hundred open, and a branch's
      * depth by a search of the names was a quadratic share of emitting.
      *
      * @param {string} name
      */
     push(name){
-        let places = this.openAt.get(name);
-        if (places === undefined)
-        {
-            places = [];
-            this.openAt.set(name, places);
-        }
-        places.push(this.controls.length);
-        this.controls.push(name);
+        const id = controlId(name);
+        this.below.push(OPEN_AT[id]);
+        this.belowBy.push(OPEN_BY[id]);
+        OPEN_AT[id] = this.controls.length;
+        OPEN_BY[id] = this.serial;
+        this.controls.push(id);
     }
 
     /** @param {string} name @param {number} type */
@@ -2201,10 +2260,11 @@ export class RegionEmitter {
     }
 
     close(){
-        const name = this.controls.pop();
-        if (name !== undefined)
+        const id = this.controls.pop();
+        if (id !== undefined)
         {
-            this.openAt.get(name)?.pop();
+            OPEN_AT[id] = /** @type {number} */ (this.below.pop());
+            OPEN_BY[id] = /** @type {number} */ (this.belowBy.pop());
         }
         if (this.controls.length === this.guardAt)
         {
@@ -2215,12 +2275,12 @@ export class RegionEmitter {
 
     /** The branch depth of an open control by name. @param {string} name */
     depthOf(name){
-        const places = this.openAt.get(name);
-        if (places === undefined || places.length === 0)
+        const id = CONTROL_IDS.get(name);
+        if (id === undefined || OPEN_BY[id] !== this.serial)
         {
             throw new Error(`emit: no open control "${name}"`);
         }
-        return this.controls.length - 1 - places[places.length - 1];
+        return this.controls.length - 1 - OPEN_AT[id];
     }
 
     // --- state block access ---
@@ -3765,7 +3825,7 @@ export class RegionEmitter {
                     .op(I32.or);
             }
             b.i32const(1 << p).op(I32.and);
-            this.openIf(`mixed${p}`, EMPTY);
+            this.openIf(controlName('mixed', p), EMPTY);
             atState(this.context, b).localGet(mm).storeAt('i64', at);
             this.close();
         }
@@ -4708,43 +4768,41 @@ export class RegionEmitter {
      */
     emitPairedRange(lo, hi){
         const blocks = this.region.blocks;
-        /** @type {{ start: number, end: number, loop: boolean, pair?: boolean }[]} */
+        /** The items of the first turn, and of the second (`ranges`). @type {number[]} */
         const first = [];
-        /** @type {{ start: number, end: number, loop: boolean, pair?: boolean }[]} */
+        /** @type {number[]} */
         const second = [];
         for (let i = lo; i <= hi; i++)
         {
             if (i > lo)
             {
-                first.push({ start: i, end: i, loop: false });
+                first.push(i, i, 0);
             }
-            second.push({ start: i, end: i, loop: false, pair: true });
+            second.push(i, i, ITEM_PAIR);
         }
         const range = { lo, hi, loop: true, items: first };
         this.ranges.push(range);
-        for (let k = second.length - 1; k >= 0; k--)
+        for (let i = hi; i >= lo; i--)
         {
-            this.open(blockLabel('d', second[k].start), EMPTY);
+            this.open(controlName('d', i), EMPTY);
         }
-        for (let k = first.length - 1; k >= 0; k--)
+        for (let i = hi; i > lo; i--)
         {
-            this.open(blockLabel('b', first[k].start), EMPTY);
+            this.open(controlName('b', i), EMPTY);
         }
         this.pairing = { lo, hi, turn: 1 };
         this.emitBlock(blocks[lo], lo);
-        for (let m = 0; m < first.length; m++)
+        for (let i = lo + 1; i <= hi; i++)
         {
-            const item = first[m];
             this.close();
-            this.emitBlock(blocks[item.start], item.start);
+            this.emitBlock(blocks[i], i);
         }
         this.pairing.turn = 2;
         range.items = second;
-        for (let n = 0; n < second.length; n++)
+        for (let i = lo; i <= hi; i++)
         {
-            const item = second[n];
             this.close();
-            this.emitBlock(blocks[item.start], item.start);
+            this.emitBlock(blocks[i], i);
         }
         this.pairing = null;
         this.ranges.pop();
@@ -4770,34 +4828,38 @@ export class RegionEmitter {
     emitRange(lo, hi, loop){
         const { b } = this;
         const blocks = this.region.blocks;
-        /** @type {{ start: number, end: number, loop: boolean, copy?: boolean }[]} */
-        const items = this.copyFunction
-            ? this.copies.map(at=>({ start: at, end: at, loop: false, copy: true })) : [];
+        /** @type {number[]} three numbers an item (`ranges`) */
+        const items = [];
+        for (let k = 0; this.copyFunction && k < this.copies.length; k++)
+        {
+            items.push(this.copies[k], this.copies[k], ITEM_COPY);
+        }
         for (let i = loop ? lo + 1 : lo; i <= hi && !this.copyFunction;)
         {
             const end = this.loopEnds.get(i);
             if (end !== undefined && end <= hi)
             {
-                items.push({ start: i, end, loop: true });
+                items.push(i, end, ITEM_LOOP);
                 i = end + 1;
             }
             else
             {
-                items.push({ start: i, end: i, loop: false });
+                items.push(i, i, 0);
                 i++;
             }
         }
         const range = { lo, hi, loop, items };
         this.ranges.push(range);
-        for (let k = items.length - 1; k >= 0; k--)
+        for (let k = items.length - 3; k >= 0; k -= 3)
         {
-            const { start, copy } = items[k];
-            this.open(blockLabel(copy ? 'c' : 'b', start), EMPTY);
-            if (!items[k].loop && this.entryTested(start))
+            const start = items[k];
+            const copy = items[k + 2] === ITEM_COPY;
+            this.open(controlName(copy ? 'c' : 'b', start), EMPTY);
+            if (items[k + 2] !== ITEM_LOOP && this.entryTested(start))
             {
                 // The block's own entry, before its test of the windows it
                 // takes from the block before (`emitEntryTests`).
-                this.open(blockLabel(copy ? 'q' : 'p', start), EMPTY);
+                this.open(controlName(copy ? 'q' : 'p', start), EMPTY);
             }
         }
         if (loop)
@@ -4807,12 +4869,17 @@ export class RegionEmitter {
                 // A way into a loop inside this one, from the dispatch: a turn
                 // comes back with the head's own label.
                 b.localGet(Local.label).i32const(lo).op(I32.ne);
-                this.openGuard(`enter${lo}`);
+                this.openGuard(controlName('enter', lo));
                 b.localGet(Local.label);
-                b.brTable(blocks.map((block, t)=>{
-                    const item = items.find(one=>one.loop && one.start <= t && t <= one.end);
-                    return item ? this.depthOf(blockLabel('b', item.start)) : 0;
-                }), 0);
+                const table = new Array(blocks.length).fill(0);
+                for (let k = 0; k < items.length; k += 3)
+                {
+                    for (let t = items[k]; items[k + 2] === ITEM_LOOP && t <= items[k + 1]; t++)
+                    {
+                        table[t] = this.depthOf(controlName('b', items[k]));
+                    }
+                }
+                b.brTable(table, 0);
                 this.close();
             }
             this.emitBlock(blocks[lo], lo);
@@ -4822,40 +4889,42 @@ export class RegionEmitter {
             b.localGet(Local.label);
             b.brTable(this.dispatchTable(items), 0);
         }
-        for (const item of items)
+        for (let k = 0; k < items.length; k += 3)
         {
+            const start = items[k];
+            const end = items[k + 1];
             this.close();
-            if (item.loop)
+            if (items[k + 2] === ITEM_LOOP)
             {
                 // A loop of one block that is its own loop onto itself needs
                 // no second one around it, nor the stack check at its head.
-                if (item.start === item.end && this.loopsOntoItself(item.start))
+                if (start === end && this.loopsOntoItself(start))
                 {
-                    this.open(blockLabel('L', item.start), EMPTY);
+                    this.open(controlName('L', start), EMPTY);
                 }
                 else
                 {
-                    this.openLoop(blockLabel('L', item.start));
+                    this.openLoop(controlName('L', start));
                 }
-                if (this.pairs(item.start, item.end))
+                if (this.pairs(start, end))
                 {
-                    this.emitPairedRange(item.start, item.end);
+                    this.emitPairedRange(start, end);
                 }
                 else
                 {
-                    this.emitRange(item.start, item.end, true);
+                    this.emitRange(start, end, true);
                 }
                 this.close();
                 continue;
             }
-            this.copying = item.copy === true;
-            this.copyAt = this.copying ? /** @type {number} */ (this.copyIndex.get(item.start)) : -1;
-            if (this.entryTested(item.start))
+            this.copying = items[k + 2] === ITEM_COPY;
+            this.copyAt = this.copying ? /** @type {number} */ (this.copyIndex.get(start)) : -1;
+            if (this.entryTested(start))
             {
-                this.emitEntryTests(item.start);
+                this.emitEntryTests(start);
                 this.close();
             }
-            this.emitBlock(blocks[item.start], item.start);
+            this.emitBlock(blocks[start], start);
             this.copying = false;
             this.copyAt = -1;
         }
@@ -4867,20 +4936,26 @@ export class RegionEmitter {
      * label to the item holding it, past its entry test to the block, a copy's
      * to the copy. Without entry tests or copies, only the blocks' own.
      *
-     * @param {{ start: number, end: number, loop: boolean, copy?: boolean }[]} items
+     * @param {number[]} items  three numbers an item (`ranges`)
      * @returns {number[]}
      */
     dispatchTable(items){
         const blocks = this.region.blocks;
         /** @param {number} t */
-        const copyDepth = t=>this.depthOf(blockLabel(this.entryTested(t) ? 'q' : 'c', t));
+        const copyDepth = t=>this.depthOf(controlName(this.entryTested(t) ? 'q' : 'c', t));
         const past = blocks.map((block, t)=>{
             if (this.copyFunction)
             {
                 return this.copyIndex.has(t) ? copyDepth(t) : 0;
             }
-            const item = items.find(one=>one.start <= t && t <= one.end);
-            return item ? this.depthOf(blockLabel('b', item.start)) : 0;
+            for (let k = 0; k < items.length; k += 3)
+            {
+                if (items[k] <= t && t <= items[k + 1])
+                {
+                    return this.depthOf(controlName('b', items[k]));
+                }
+            }
+            return 0;
         });
         const tested = this.memoryPlan !== null
             && this.memoryPlan.entry.some(tests=>tests.length > 0);
@@ -4891,8 +4966,8 @@ export class RegionEmitter {
         // A label past the blocks is the block's from the one it takes
         // windows from: past their test (`takesFrom`).
         const own = past.map((depth, t)=>(this.entryTested(t)
-            && items.some(one=>one.start === t && !one.loop)
-            ? this.depthOf(blockLabel(this.copyFunction ? 'q' : 'p', t)) : depth));
+            && ownItem(items, t)
+            ? this.depthOf(controlName(this.copyFunction ? 'q' : 'p', t)) : depth));
         return this.copyFunction ? [...own, ...past, ...this.copies.map(copyDepth)]
             : [...own, ...past];
     }
@@ -5062,7 +5137,7 @@ export class RegionEmitter {
         const own = this.testedOnce.get(index);
         if (own !== undefined && !this.copying && this.pairing === null)
         {
-            this.b.localGet(own).brIf(this.depthOf(blockLabel('b', index)));
+            this.b.localGet(own).brIf(this.depthOf(controlName('b', index)));
         }
     }
 
@@ -5237,7 +5312,7 @@ export class RegionEmitter {
     fallInto(index){
         if (this.takesFrom(index))
         {
-            this.b.br(this.depthOf(blockLabel(this.copying ? 'c' : 'b', index)));
+            this.b.br(this.depthOf(controlName(this.copying ? 'c' : 'b', index)));
         }
         else if (this.entryTested(index))
         {
@@ -5397,9 +5472,18 @@ export class RegionEmitter {
         // in, so the edge needs no moves.
         const x = this.x87;
         this.selfLoop = this.loopsOntoItself(index);
-        this.flagsAfterEach = [];
+        if (this.flagsAfterEach.length < block.instructions.length)
+        {
+            let most = 0;
+            for (let t = 0; t < this.region.blocks.length; t++)
+            {
+                most = Math.max(most, this.region.blocks[t].instructions.length);
+            }
+            this.flagsAfterEach = lastingI32Table(most);
+            this.liveEach = lastingI32Table(most);
+        }
         const live = deadFlagPass(block, this.flagsOut[index], this.flagsAfterEach,
-            this.context.precise === true);
+            this.context.precise === true, this.liveEach);
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && this.context.precise !== true)
         {
             relaxedFlagReads(block, this.relaxedReads);
@@ -5427,7 +5511,7 @@ export class RegionEmitter {
         }
         if (this.selfLoop)
         {
-            this.openLoop(`self${index}`);
+            this.openLoop(controlName('self', index));
             this.loops++;
             // The loop is the block's own level: a charge at it settles the
             // block's count, so the budget exit inside it charges nothing twice.
@@ -5467,7 +5551,7 @@ export class RegionEmitter {
      * early (an instruction with no lowering) ends before a second copy.
      *
      * @param {import('../region.js').Block} block @param {number} index
-     * @param {boolean[]} live
+     * @param {Int32Array} live
      * @param {{ plan: Map<number, any>, streams: import('./memory.js').Stream[],
      *     turns: number, forward: boolean, ranges: import('./memory.js').Range[] }} streams
      */
@@ -5478,7 +5562,7 @@ export class RegionEmitter {
         this.localTypes.push(ValType.i32);
         const depth = this.controls.length;
         this.loops++;
-        this.open(`selfDone${index}`, EMPTY);
+        this.open(controlName('selfDone', index), EMPTY);
         const copy = this.width.bits === 32 && this.context.undo === undefined
             ? copyLoopOf(block) : null;
         const indexed = this.width.bits === 64 && this.context.undo === undefined
@@ -5491,27 +5575,28 @@ export class RegionEmitter {
                 this.current = block.instructions[at];
                 this.flagsAfter = this.flagsAfterEach[at];
                 this.memPlan = null;
-                emitInstruction(this, block.instructions[at], live[at]);
+                emitInstruction(this, block.instructions[at], live[at] === 1);
             };
             const profile = import.meta.BOTTLIFY_DIAGNOSTICS !== false && this.context.blockProfile
                 ? (/** @type {number} */ times)=>this.countBlock(block.start, times) : null;
             if (copy !== null)
             {
-                emitCopyAtOnce(this, block, copy, `selfDone${index}`, emitCompare, profile);
+                emitCopyAtOnce(this, block, copy, controlName('selfDone', index), emitCompare,
+                    profile);
             }
             else if (indexed !== null)
             {
-                emitIndexedCopyAtOnce(this, block, indexed, `selfDone${index}`, emitCompare,
-                    profile);
+                emitIndexedCopyAtOnce(this, block, indexed, controlName('selfDone', index),
+                    emitCompare, profile);
             }
             this.pending = pending;
         }
-        this.openLoop(`self${index}`);
+        this.openLoop(controlName('self', index));
         emitStreamWindow(this, streams.streams, streams.turns, streams.forward, streams.ranges);
         b.op(I32.eqz);
         this.openGuard('streamsFlagged');
         // The checked copy, to the loop's end.
-        this.openLoop(`checked${index}`);
+        this.openLoop(controlName('checked', index));
         this.blockDepth = this.controls.length;
         this.blockRetired = 0;
         // Long mode's accesses are tested one by one outside the streams (no groups yet).
@@ -5551,9 +5636,9 @@ export class RegionEmitter {
             this.close();
             this.payResultFor(block.exit.targets[1]);
             this.resultOwed = null;
-            b.br(this.depthOf(`selfDone${index}`));
+            b.br(this.depthOf(controlName('selfDone', index)));
         };
-        backEdge(()=>b.br(this.depthOf(`checked${index}`)));
+        backEdge(()=>b.br(this.depthOf(controlName('checked', index))));
         this.close(); // checked
         this.close(); // streamsFlagged
         // The unchecked copy, for as many turns as the test cleared. With no
@@ -5583,7 +5668,7 @@ export class RegionEmitter {
                 .op(I32.sub).localTee(turns).i32const(0)
                 .localGet(turns).i32const(0).op(I32.gtS).select().localSet(turns);
         }
-        this.openLoop(`unchecked${index}`);
+        this.openLoop(controlName('unchecked', index));
         this.blockDepth = this.controls.length;
         this.blockRetired = 0;
         this.pending = null;
@@ -5595,8 +5680,8 @@ export class RegionEmitter {
         {
             backEdge(()=>{
                 b.localGet(turns).i32const(1).op(I32.sub).localTee(turns);
-                b.brIf(this.depthOf(`unchecked${index}`));
-                b.br(this.depthOf(`self${index}`));
+                b.brIf(this.depthOf(controlName('unchecked', index)));
+                b.br(this.depthOf(controlName('self', index)));
             });
         }
         else
@@ -5644,13 +5729,13 @@ export class RegionEmitter {
             this.exitAt(block.start, Exit.BUDGET);
             this.close();
             this.payResultFor(block.start);
-            b.br(this.depthOf(`self${index}`));
+            b.br(this.depthOf(controlName('self', index)));
             this.close();
             this.payResultFor(block.start);
-            b.br(this.depthOf(`unchecked${index}`));
+            b.br(this.depthOf(controlName('unchecked', index)));
             this.close();
             this.payResultFor(block.exit.targets[1]);
-            b.br(this.depthOf(`selfDone${index}`));
+            b.br(this.depthOf(controlName('selfDone', index)));
             if (paired)
             {
                 this.close(); // taken
@@ -5658,7 +5743,7 @@ export class RegionEmitter {
                 this.blockRetired = turn;
                 this.charge();
                 this.payResultFor(block.exit.targets[1]);
-                b.br(this.depthOf(`selfDone${index}`));
+                b.br(this.depthOf(controlName('selfDone', index)));
             }
             this.resultOwed = null;
         }
@@ -5711,7 +5796,7 @@ export class RegionEmitter {
      * faster than one that went checked past its first reach.
      *
      * @param {import('../region.js').Block} block @param {number} index
-     * @param {boolean[]} live
+     * @param {Int32Array} live
      * @param {{ plan: Map<number, any>, streams: import('./memory.js').Stream[],
      *     turns: number, forward: boolean, ranges: import('./memory.js').Range[] }} streams
      */
@@ -5733,20 +5818,20 @@ export class RegionEmitter {
         const many = ranged ? Math.max(streams.turns, Math.min(1 << 16, Math.floor(
             (room - reach) / Math.max(1, widest)))) : streams.turns;
         this.loops++;
-        this.open(`selfDone${index}`, EMPTY);
-        this.open(`toChecked${index}`, EMPTY);
+        this.open(controlName('selfDone', index), EMPTY);
+        this.open(controlName('toChecked', index), EMPTY);
         // Tested again where the turns it cleared are spent: a scan longer than a
         // frame goes on unchecked a frame at a time.
-        this.openLoop(`retest${index}`);
+        this.openLoop(controlName('retest', index));
         emitStreamWindow(this, streams.streams, many, streams.forward, streams.ranges);
         b.op(I32.eqz);
-        b.brIf(this.depthOf(`toChecked${index}`));
+        b.brIf(this.depthOf(controlName('toChecked', index)));
         const paired = many >= 2 && block.instructions.length <= PAIRED_MAX;
         const cleared = paired ? many & ~1 : many;
         b.localGet(Local.budget).i32const(cleared * block.instructions.length)
             .op(I32.sub).localTee(turns).i32const(0)
             .localGet(turns).i32const(0).op(I32.gtS).select().localSet(turns);
-        this.openLoop(`unchecked${index}`);
+        this.openLoop(controlName('unchecked', index));
         this.blockDepth = this.controls.length;
         this.blockRetired = 0;
         const counted = this.instructions;
@@ -5797,13 +5882,13 @@ export class RegionEmitter {
         this.exitAt(block.start, Exit.BUDGET);
         this.close();
         this.payResultFor(block.start);
-        b.br(this.depthOf(`retest${index}`));
+        b.br(this.depthOf(controlName('retest', index)));
         this.close();
         this.payResultFor(block.start);
-        b.br(this.depthOf(`unchecked${index}`));
+        b.br(this.depthOf(controlName('unchecked', index)));
         this.close();
         this.payResultFor(block.exit.targets[1]);
-        b.br(this.depthOf(`selfDone${index}`));
+        b.br(this.depthOf(controlName('selfDone', index)));
         if (paired)
         {
             this.close(); // taken
@@ -5811,14 +5896,14 @@ export class RegionEmitter {
             this.blockRetired = turn;
             this.charge();
             this.payResultFor(block.exit.targets[1]);
-            b.br(this.depthOf(`selfDone${index}`));
+            b.br(this.depthOf(controlName('selfDone', index)));
         }
         this.resultOwed = null;
         this.close(); // unchecked
         this.close(); // retest
         this.close(); // toChecked
         // The checked copy, to the loop's end.
-        this.openLoop(`checked${index}`);
+        this.openLoop(controlName('checked', index));
         this.blockDepth = this.controls.length;
         this.blockRetired = 0;
         this.pending = null;
@@ -5834,11 +5919,11 @@ export class RegionEmitter {
         this.exitAt(block.start, Exit.BUDGET);
         this.close();
         this.payResultFor(block.start);
-        b.br(this.depthOf(`checked${index}`));
+        b.br(this.depthOf(controlName('checked', index)));
         this.close();
         this.payResultFor(block.exit.targets[1]);
         this.resultOwed = null;
-        b.br(this.depthOf(`selfDone${index}`));
+        b.br(this.depthOf(controlName('selfDone', index)));
         this.close(); // checked
         this.close(); // selfDone
         this.selfLoop = false;
@@ -5938,7 +6023,7 @@ export class RegionEmitter {
      * that leaves unconditionally -- and nothing after it is reached.
      *
      * @param {import('../region.js').Block} block @param {number} index
-     * @param {boolean[]} live @param {Map<number, any>} plan
+     * @param {Int32Array} live @param {Map<number, any>} plan
      */
     emitInstructions(block, index, live, plan){
         this.emitting = { instructions: block.instructions, plan };
@@ -5972,7 +6057,7 @@ export class RegionEmitter {
         for (let i = 0; i < block.instructions.length; i++)
         {
             const instruction = block.instructions[i];
-            const flagsLive = live[i];
+            const flagsLive = live[i] === 1;
             this.flagsAfter = this.flagsAfterEach[i];
             this.flagsAfterOf = instruction;
             this.current = instruction;
@@ -6214,12 +6299,12 @@ export class RegionEmitter {
         this.open('switchPast', EMPTY);
         for (let k = arms.length - 1; k >= 0; k--)
         {
-            this.open(`entry${k}`, EMPTY);
+            this.open(controlName('entry', k), EMPTY);
         }
         b.localGet(this.width.regLocal[table.index]);
         b.brTable(table.entries.map((_, i)=>{
             const k = arms.indexOf(i);
-            return k < 0 ? this.depthOf('switchOn') : this.depthOf(`entry${k}`);
+            return k < 0 ? this.depthOf('switchOn') : this.depthOf(controlName('entry', k));
         }), this.depthOf('switchPast'));
         for (let k = 0; k < arms.length; k++)
         {
@@ -6300,7 +6385,7 @@ export class RegionEmitter {
                     this.exitAt(block.start, Exit.BUDGET);
                     this.close();
                     this.payResultFor(block.start);
-                    this.b.br(this.depthOf(`self${index}`));
+                    this.b.br(this.depthOf(controlName('self', index)));
                     this.close();
                     this.closeSelfLoop();
                     this.payResultFor(notTaken);
@@ -6507,7 +6592,7 @@ export class RegionEmitter {
         {
             // The first turn's jump back: on into the second turn's head.
             this.countMechanism(Mechanism.JUMP_LOOP);
-            b.br(this.depthOf(blockLabel('d', label)));
+            b.br(this.depthOf(controlName('d', label)));
             return;
         }
         if (!this.copying && label > this.blockIndex)
@@ -6518,23 +6603,27 @@ export class RegionEmitter {
             // dispatch. A loop is entered at its head, falling into it.
             for (let k = this.ranges.length - 1; k >= 0; k--)
             {
+                const { items } = this.ranges[k];
+                let at = 0;
+                while (at < items.length && (items[at + 2] === ITEM_COPY || items[at] > label
+                    || label > items[at + 1]))
+                {
+                    at += 3;
+                }
                 const range = this.ranges[k];
-                /** @type {{ start: number, end: number, loop: boolean, pair?: boolean }
-                 *     | undefined} */
-                const item = range.items.find(one=>!one.copy && one.start <= label
-                    && label <= one.end);
-                if (label >= range.lo && label <= range.hi && item
-                    && (!item.loop || item.start === label))
+                const start = items[at];
+                const kind = items[at + 2];
+                if (label >= range.lo && label <= range.hi && at < items.length
+                    && (kind !== ITEM_LOOP || start === label))
                 {
                     this.wayInto(label);
-                    if (item.pair !== true && !item.loop && !this.takesFrom(label)
-                        && this.entryTested(label))
+                    if (kind === 0 && !this.takesFrom(label) && this.entryTested(label))
                     {
                         this.passTested(label);
                     }
-                    b.br(this.depthOf(item.pair === true ? blockLabel('d', item.start)
-                        : item.loop || this.takesFrom(label) || !this.entryTested(label)
-                            ? blockLabel('b', item.start) : blockLabel('p', label)));
+                    b.br(this.depthOf(kind === ITEM_PAIR ? controlName('d', start)
+                        : kind === ITEM_LOOP || this.takesFrom(label) || !this.entryTested(label)
+                            ? controlName('b', start) : controlName('p', label)));
                     return;
                 }
             }
@@ -6564,7 +6653,7 @@ export class RegionEmitter {
         {
             b.i32const(this.labelFor(label)).localSet(Local.label);
         }
-        b.br(this.depthOf(around ? blockLabel('L', label) : 'dispatch'));
+        b.br(this.depthOf(around ? controlName('L', label) : 'dispatch'));
     }
 
     /**
@@ -6579,7 +6668,7 @@ export class RegionEmitter {
         {
             return false;
         }
-        this.b.br(this.depthOf(blockLabel(this.takesFrom(label) || !this.entryTested(label)
+        this.b.br(this.depthOf(controlName(this.takesFrom(label) || !this.entryTested(label)
             ? 'c' : 'q', label)));
         return true;
     }
@@ -7510,12 +7599,15 @@ function comesBackAt(block, index, callReturn){
  * @param {import('../region.js').Block} block
  * @param {number} [liveOut]  the flags live after the block: all of them unless the
  *     region's own analysis (`liveFlagsOut`) says fewer
- * @param {number[]} [after]  filled with the flags live after each instruction
+ * @param {Int32Array} [after]  filled with the flags live after each instruction
  * @param {boolean} [precise]  undefined flags as the instruction model leaves them (`killedBy`)
- * @returns {boolean[]}  per instruction: whether its written flags are live
+ * @param {Int32Array} [live]  filled, per instruction, with 1 where its written flags are live
+ * @returns {Int32Array}  `live`
  */
-export function deadFlagPass(block, liveOut = ARITH_FLAGS | DF, after = [], precise = true){
-    const live = new Array(block.instructions.length).fill(true);
+export function deadFlagPass(block, liveOut = ARITH_FLAGS | DF,
+    after = new Int32Array(block.instructions.length), precise = true,
+    live = new Int32Array(block.instructions.length))
+{
     let liveAfter = liveOut;
     for (let i = block.instructions.length - 1; i >= 0; i--)
     {
@@ -7527,10 +7619,11 @@ export function deadFlagPass(block, liveOut = ARITH_FLAGS | DF, after = [], prec
         after[i] = liveAfter;
         if (count === 0)
         {
-            live[i] = false;
+            live[i] = 0;
             continue;
         }
-        live[i] = ((instruction.flagsWritten | instruction.flagsUndefined) & liveAfter) !== 0;
+        live[i] = ((instruction.flagsWritten | instruction.flagsUndefined) & liveAfter) !== 0
+            ? 1 : 0;
         liveAfter = liveBefore(instruction, liveAfter, precise);
     }
     return live;

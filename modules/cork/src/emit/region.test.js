@@ -713,8 +713,7 @@ test('the flag liveness over a region is the walk of every instruction to a fixe
                 // A way out of the region reads every arithmetic flag and DF.
                 out[i] = edges === null || edges.some(t=>!labels.has(t)) ? 0xcd5
                     : edges.reduce((f, t)=>f | liveIn[/** @type {number} */ (labels.get(t))], 0);
-                /** @type {number[]} */
-                const after = [];
+                const after = new Int32Array(blocks[i].instructions.length + 1);
                 deadFlagPass(/** @type {any} */ ({ ...blocks[i],
                     instructions: [nop, ...blocks[i].instructions] }), out[i], after, precise);
                 if (after[0] !== liveIn[i])
@@ -1089,7 +1088,7 @@ test('a call made as a wasm call leaves its rare ways out unhinted', ()=>{
 
 test('only an access\'s page test is hinted, and not inside another guard', ()=>{
     const emitter = Object.assign(Object.create(RegionEmitter.prototype),
-        { controls: [], openAt: new Map(), guardAt: -1, b: new Body() });
+        { controls: [], below: [], belowBy: [], serial: -1, guardAt: -1, b: new Body() });
     /** @type {number[]} */
     const ifs = [];
     /** @param {string} name @param {boolean} [access] */

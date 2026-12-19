@@ -52,7 +52,8 @@ export const SETTINGS = {
     // queued behind its batch. 0 with a worker: none opened here, a host's
     // pool lends them (`attachTranslator`).
     translators: { kind: 'host', value: 1,
-        doc: 'Workers the runtime opens itself; 0 when a host\'s pool lends them.' },
+        doc: 'Workers the runtime opens itself; 0 when a host\'s pool lends them. Each takes'
+            + ' 512 KiB of the run\'s memory for its translation tables.' },
     // The run's cache the functions emitted are kept in (`kept.js`): every
     // thread of the run reads them in place; absent, nothing is kept and a relink
     // emits every function again (`diagnostics().kept` says so).

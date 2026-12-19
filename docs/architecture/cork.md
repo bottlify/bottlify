@@ -115,7 +115,9 @@ reads, which do not test their page, are not made to test from then on.
   region as its emitting begins, so one formed region is held at a time, not a chunk's hundreds;
   a region whose bytes changed leaves its arm of the module empty. The engine's thread
   takes its range at its first translation and may grow it; a translation worker is given a
-  fixed one when attached, and a translation past it fails loudly as a refused region.
+  fixed one of 512 KiB when attached (`WORKER_WORKSPACE_BYTES`), which the largest region
+  forming makes fits ([`workspace-caps.itest.js`](../../modules/cork/src/emit/workspace-caps.itest.js)),
+  and a translation past it fails loudly as a refused region.
 - **Which regions share a module.** After enough batches and a quiet stretch
   (`relinkAfter`, `relinkQuiet`), a [relink](../../modules/cork/src/runtime/relink.js)
   gathers regions still in their original batches. Regions with more than one recent visit

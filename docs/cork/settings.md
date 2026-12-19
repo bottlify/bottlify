@@ -21,7 +21,7 @@ page or the core's `EngineConfig` parts from it.
 | `trapPort` | none | The I/O port whose `out` is the host's call. |
 | `worker` | on where `Worker` exists, unless `feed` is `'slice'` | Emit and compile in translation workers; `false` translates on the calling thread. |
 | `workerUrl` | beside the runtime | Where `translator.worker.js` is, when a bundler moves it. |
-| `translators` | 1 | Workers the runtime opens itself; 0 when a host's pool lends them. |
+| `translators` | 1 | Workers the runtime opens itself; 0 when a host's pool lends them. Each takes 512 KiB of the run's memory for its translation tables. |
 | `kept` | none | The run's cache the functions emitted are kept in (`KeptStore`), read in place by every thread of the run; absent, none is kept and a relink emits each again. |
 | `run` | none | The run's memory as this thread opened it (Cellar's `MemoryHandle`): this thread and its translation workers each take one range of it for a translation's working tables; without it a thread that translates fails. |
 | `sharedCode` | none | Where the process's record of code shared between its executors lies, which executor this runtime is, and its thread's identity in the run's memory (a writer of the record's journal), when other executors share its page flags. |

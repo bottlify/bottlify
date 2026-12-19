@@ -59,7 +59,7 @@ import { CF, PF, ZF, AF, SF, OF } from '../decode/table.js';
 import { isX87Opcode } from '../decode/decoder.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, floatConditionOf } from './flags.js';
-import { Local, Exit, STATE_PARAMS } from './region.js';
+import { Local, Exit, STATE_PARAMS, controlName } from './region.js';
 import { accessAddress, prepare, writeReg } from './integer.js';
 import { PRECISION, noPlace, noteStore, placedAddress, ram, ramAt } from './memory.js';
 import { memory64Of, scratchLocals } from './bases.js';
@@ -2359,7 +2359,7 @@ export function x87LoadRegisters(e, needed){
         if (!x.hasMmx && !x.compared)
         {
             b.localGet(Local.x87Empty).i32const(1 << k).op(I32.and).op(I32.eqz);
-            e.openIf(`held${k}`, EMPTY);
+            e.openIf(controlName('held', k), EMPTY);
         }
         atState(e.context, b).loadAt('f64', at).localSet(x.base + k);
         if (!x.hasMmx && !x.compared)
@@ -2532,14 +2532,14 @@ function x87CompareRegisters(e, written){
         {
             b.localGet(x.base + k).op(I64.reinterpretF64);
             atState(e.context, b).loadAt('i64', at).op(I64.ne);
-            e.openIf(`changed${k}`, EMPTY);
+            e.openIf(controlName('changed', k), EMPTY);
             atState(e.context, b).localGet(x.base + k).storeAt('f64', at);
             b.localGet(Local.x87Dirty).i32const(1 << k).op(I32.or).localSet(Local.x87Dirty);
             e.close();
             continue;
         }
         b.localGet(Local.x87Dirty).i32const(1 << k).op(I32.and);
-        e.openIf(`dirty${k}`, EMPTY);
+        e.openIf(controlName('dirty', k), EMPTY);
         atState(e.context, b).localGet(x.base + k).storeAt('f64', at);
         e.close();
     }

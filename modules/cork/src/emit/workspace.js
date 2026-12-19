@@ -329,11 +329,12 @@ export function workspaceRun(){
 }
 
 /**
- * A translation worker's range, which it cannot grow: the most one translation took on
- * the stand's workloads and their relinks was 43 KB (`emit-bytes.mjs`, 32-bit, 2026-12-19),
- * and 256 KB leaves six times that for a larger region or more tables.
+ * A translation worker's range, which it cannot grow: the largest region forming makes -
+ * its caps with every predicted callee formed in, of instructions that each make two
+ * accesses - takes 346 KB in long mode (`workspace-caps.itest.js`, the gate for this
+ * size); the stand's workloads took at most 53 KB (2026-12-19).
  */
-export const WORKER_WORKSPACE_BYTES = 256 << 10;
+export const WORKER_WORKSPACE_BYTES = 512 * 1024;
 
 /**
  * A translation worker's workspace, a range its runtime's thread took for it: the

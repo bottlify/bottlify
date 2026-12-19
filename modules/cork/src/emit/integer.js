@@ -32,7 +32,7 @@ import { SYSTEM_TABLES, cpuidLeaves, topologyOf } from '../cpuid.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { LocalSet } from '../wasm/local-set.js';
 import { I32, I64, Kind, MASKS, SIGN_BITS, widthCode } from './flags.js';
-import { CallStack, Exit, Local, STATE_PARAMS, keepsFlags } from './region.js';
+import { CallStack, Exit, Local, STATE_PARAMS, controlName, keepsFlags } from './region.js';
 import {
     belowFourGiB, checkAccess, emitStaleExit, looseStackStore, noteStore, plannedDelta, stackAccess,
     stackLow, windowAddress, placedAddress, placedPointer,
@@ -1543,6 +1543,7 @@ function emitValueCase(e, instruction, flagsLive){
             stackAccess(e, dst.size);
             {
                 const popped = dst.size === 8 ? Local.t64b : Local.t1;
+                const value = dst.size === 8 ? POPPED_64 : POPPED_32;
                 const run = stackRun(e, 'pop');
                 if (run !== null)
                 {
@@ -1554,7 +1555,7 @@ function emitValueCase(e, instruction, flagsLive){
                     {
                         addStack(e, run.moves);
                     }
-                    writeOp(e, dst, ()=>b.localGet(popped));
+                    writeOp(e, dst, value);
                     return true;
                 }
                 b.localGet(Local.addr).load(dst.size === 8 ? 'i64'
@@ -1567,12 +1568,12 @@ function emitValueCase(e, instruction, flagsLive){
                     const moved = dst.base === 4
                         ? { ...dst, disp: ((dst.disp ?? 0) + dst.size) | 0 } : dst;
                     prepare(e, moved, STORE_ONLY);
-                    writeOp(e, moved, ()=>b.localGet(popped));
+                    writeOp(e, moved, value);
                     addStack(e, dst.size);
                     return true;
                 }
                 addStack(e, dst.size);
-                writeOp(e, dst, ()=>b.localGet(popped));
+                writeOp(e, dst, value);
             }
             return true;
         case 'pushad':
@@ -2464,14 +2465,18 @@ export function readOp(e, operand){
  * a constant - the last two with no function made for them, as a `mov` or a `push` of
  * a register would make one for every instruction.
  *
- * @typedef {(() => void) | Operand | number} Value
+ * @typedef {((e: E) => void) | Operand | number} Value
  */
+
+/** The value a `pop` took, in its local by its size: made once, where each `pop` made one. */
+const POPPED_32 = (/** @type {E} */ e)=>e.b.localGet(Local.t1);
+const POPPED_64 = (/** @type {E} */ e)=>e.b.localGet(Local.t64b);
 
 /** Pushes a `Value`. @param {E} e @param {Value} value */
 function pushOf(e, value){
     if (typeof value === 'function')
     {
-        value();
+        value(e);
     }
     else if (typeof value === 'number')
     {
@@ -5320,12 +5325,12 @@ function casesByEntry(e){
     const arms = table.entries.map((_, i)=>i).filter(i=>taken[i]);
     for (let k = arms.length - 1; k >= 0; k--)
     {
-        e.open(`entry${k}`, EMPTY);
+        e.open(controlName('entry', k), EMPTY);
     }
     b.localGet(registerLocal(e, table.index));
     b.brTable(table.entries.map((_, i)=>{
         const k = arms.indexOf(i);
-        return k < 0 ? e.depthOf('switchOut') : e.depthOf(`entry${k}`);
+        return k < 0 ? e.depthOf('switchOut') : e.depthOf(controlName('entry', k));
     }), e.depthOf('switchOut'));
     for (let k = 0; k < arms.length; k++)
     {
@@ -5387,7 +5392,7 @@ function switchCases(e){
     e.open('switchOut', EMPTY);
     for (let k = cases.length - 1; k >= 0; k--)
     {
-        e.open(`case${k}`, EMPTY);
+        e.open(controlName('case', k), EMPTY);
     }
     b.localGet(registerLocal(e, table.index));
     if (isLong(e))
@@ -5399,7 +5404,7 @@ function switchCases(e){
     }
     b.brTable(table.entries.map(target=>{
         const k = cases.indexOf(target);
-        return k < 0 ? e.depthOf('switchOut') : e.depthOf(`case${k}`);
+        return k < 0 ? e.depthOf('switchOut') : e.depthOf(controlName('case', k));
     }), e.depthOf('switchOut'));
     for (let k = 0; k < cases.length; k++)
     {
