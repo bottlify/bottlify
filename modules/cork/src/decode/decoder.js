@@ -306,8 +306,8 @@ const SCRATCH_OPERANDS = [];
 
 /**
  * `decode` for a caller that keeps nothing of the answer past its next `decodeScratch`: the
- * instruction's record and its operands' array are one rewritten each time (its operands
- * are still its own), where a record each was most of what a callee's test made.
+ * instruction's record, its operands' array and its modrm memory operand are one rewritten
+ * each time, where a record each was most of what a callee's test made.
  *
  * @param {(address: number) => number} read @param {number} eip
  * @param {{ bits: 32 | 64 }} [mode]
@@ -1087,7 +1087,43 @@ function memory32(modrm, byte, segmentOverride){
     // A stack-based address defaults to SS, which is flat here like DS; the
     // segment is recorded for the emitter's `fs:` folding and for a report.
     const segment = segmentOverride >= 0 ? segmentOverride : (base === 4 || base === 5 ? 2 : 3);
-    return { kind: 'mem', size: 0, base, index, scale, disp, segment, addressSize: 32 };
+    return memoryOperand(false, base, index, scale, disp, segment, 32);
+}
+
+/** The memory operand `decodeScratch` answers, in each of its two shapes, rewritten by each.
+ * @type {Operand} */
+const SCRATCH_MEMORY = { kind: 'mem', size: 0, base: -1, index: -1, scale: 1, disp: 0,
+    segment: 3, addressSize: 32 };
+/** @type {Operand} */
+const SCRATCH_RIP = { kind: 'mem', rip: true, size: 0, base: -1, index: -1, scale: 1, disp: 0,
+    segment: 3, addressSize: 64 };
+
+/**
+ * A modrm memory operand: a record of its own, or under `decodeScratch` the one it rewrites,
+ * where one each was a fifth of what a callee's test made.
+ *
+ * @param {boolean} rip @param {number} base @param {number} index @param {number} scale
+ * @param {number} disp @param {number} segment @param {16 | 32 | 64} addressSize
+ * @returns {Operand}
+ */
+function memoryOperand(rip, base, index, scale, disp, segment, addressSize){
+    if (!scratch)
+    {
+        // A RIP-relative one in a shape of its own: its displacement becomes an address
+        // past 2^30 once the length is known (`isSmall`).
+        return rip
+            ? { kind: 'mem', rip: true, size: 0, base, index, scale, disp, segment, addressSize }
+            : { kind: 'mem', size: 0, base, index, scale, disp, segment, addressSize };
+    }
+    const operand = rip ? SCRATCH_RIP : SCRATCH_MEMORY;
+    operand.size = 0;
+    operand.base = base;
+    operand.index = index;
+    operand.scale = scale;
+    operand.disp = disp;
+    operand.segment = segment;
+    operand.addressSize = addressSize;
+    return operand;
 }
 
 /**
@@ -1144,10 +1180,7 @@ function memory64(modrm, byte, segmentOverride, addressSize){
         disp = readU32(byte) | 0;
     }
     const segment = segmentOverride >= 0 ? segmentOverride : (base === 4 || base === 5 ? 2 : 3);
-    // A RIP-relative one in a shape of its own: its displacement becomes an address
-    // past 2^30 once the length is known (`isSmall`).
-    return rip ? { kind: 'mem', rip: true, size: 0, base, index, scale, disp, segment, addressSize }
-        : { kind: 'mem', size: 0, base, index, scale, disp, segment, addressSize };
+    return memoryOperand(rip, base, index, scale, disp, segment, addressSize);
 }
 
 /**
@@ -1179,7 +1212,7 @@ function memory16(modrm, byte, segmentOverride){
         disp = readU16(byte) << 16 >> 16;
     }
     const segment = segmentOverride >= 0 ? segmentOverride : (base === 5 ? 2 : 3);
-    return { kind: 'mem', size: 0, base, index, scale: 1, disp, segment, addressSize: 16 };
+    return memoryOperand(false, base, index, 1, disp, segment, 16);
 }
 
 /**

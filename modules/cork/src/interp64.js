@@ -19,7 +19,7 @@
  * translated code. An address past the space (4 GiB, or `spaceLayout`'s) faults.
  */
 
-import { MODE_64, decode } from './decode/decoder.js';
+import { MODE_64, decodeScratch } from './decode/decoder.js';
 import { blockMemoryOf } from './interp.js';
 
 /** @typedef {import('./interp.js').BlockMemory} BlockMemory */
@@ -514,11 +514,12 @@ export function interpret64(state, budget, options = {}){
             }
             first = false;
             state.faultEip = at;
-            /** @type {ReturnType<typeof decode>} */
+            /** @type {ReturnType<typeof decodeScratch>} */
             let instruction;
             try
             {
-                instruction = decode(fetch, at, MODE_64);
+                // Run and let go: one record rewritten a step, as a callee's test does.
+                instruction = decodeScratch(fetch, at, MODE_64);
             }
             catch (e){
                 // Named at its whole address, as a data access's fault is.

@@ -124,6 +124,10 @@ export const LEAF_BYTES = 512;
 export const FORM_DEPTH = 1;
 /** How large a callee formed into its caller may be, unless forming says otherwise. */
 const LEAF_LIMITS = Object.freeze({ blocks: LEAF_BLOCKS, bytes: LEAF_BYTES });
+/** A block's exit while its instructions are decoded: every way its decoding ends sets
+ * one of its own. */
+const DECODING = /** @type {Block['exit']} */ (Object.freeze({ kind: 'cut', targets: [],
+    next: 0, backEdge: false }));
 /** Past the caps, for the callees the runtime predicted: thirty-two of the largest leaves,
  * as many as a call may have formed in (`PREDICT_CALLEES` in runtime/relink.js). At four,
  * a loop whose three virtual calls each went to two dozen small methods took a third of
@@ -285,18 +289,18 @@ function isLeaf(decodeAt, target, translatable, calls = false, limits = LEAF_LIM
  * interpreter runs again into the thunk. Null for any other call.
  *
  * @param {(address: number) => import('./decode/decoder.js').Instruction
- *     | import('./decode/decoder.js').Refusal} decodeAt
+ *     | import('./decode/decoder.js').Refusal} glanceAt  a decode kept only until the next
  * @param {(eip: number) => boolean} translatable
  * @param {import('./decode/decoder.js').Instruction} call  a `call rel32`
  * @returns {import('./decode/decoder.js').Instruction | null}
  */
-function thunkCall(decodeAt, translatable, call){
+function thunkCall(glanceAt, translatable, call){
     const thunk = /** @type {number} */ (call.operands[0].target);
     if (call.prefixes.operand || !translatable(thunk))
     {
         return null;
     }
-    const jump = decodeAt(thunk);
+    const jump = glanceAt(thunk);
     if ('refused' in jump || jump.op !== 'jmp' || jump.prefixes.operand)
     {
         return null;
@@ -309,6 +313,7 @@ function thunkCall(decodeAt, translatable, call){
         return null;
     }
     const slot = (operand.disp ?? 0) >>> 0;
+    const length = jump.length;
     // `call [slot]`, at the call's own address and of its length.
     const bytes = [0xff, 0x15, slot & 0xff, slot >>> 8 & 0xff, slot >>> 16 & 0xff, slot >>> 24];
     const through = decode(address=>bytes[address - call.eip] ?? 0, call.eip);
@@ -317,7 +322,7 @@ function thunkCall(decodeAt, translatable, call){
         return null;
     }
     return { ...through, length: call.length, thunk,
-        helper: { name: 'import thunk', address: thunk, length: jump.length } };
+        helper: { name: 'import thunk', address: thunk, length } };
 }
 
 /**
@@ -1350,10 +1355,10 @@ export function formRegion(read, entry,
     // pages took more, its map over every one, than decoding again what two regions share.
     /** @param {number} address */
     const decodeAt = address=>decode(read, address, mode);
-    // A callee's test keeps nothing it decodes: what is formed in is decoded again for its
-    // block, and the rest, a quarter of what forming decoded, made no record at all.
+    // For what keeps nothing it decodes - a callee's test, a call's look at its target for
+    // an import thunk: what is formed in is decoded again for its block.
     /** @param {number} address */
-    const leafDecodeAt = address=>decodeScratch(read, address, mode);
+    const glanceAt = address=>decodeScratch(read, address, mode);
     /** @param {number} at */
     const dword = at=>(read(at) | read(at + 1) << 8 | read(at + 2) << 16
         | read(at + 3) << 24) >>> 0;
@@ -1384,7 +1389,16 @@ export function formRegion(read, entry,
             depthOf.set(at, depth);
         }
     };
-    const next = ()=>pendingAt.find(queue=>queue.length > 0)?.shift();
+    const next = ()=>{
+        for (let depth = 0; depth < pendingAt.length; depth++)
+        {
+            if (pendingAt[depth].length > 0)
+            {
+                return pendingAt[depth].shift();
+            }
+        }
+        return undefined;
+    };
     /** @type {Map<string, number>} */
     const refused = new Map();
     /** The switch tables the region's jumps go through, read as data. @type {SwitchTable[]} */
@@ -1415,10 +1429,10 @@ export function formRegion(read, entry,
             const noted = { reads: /** @type {number[]} */ ([]),
                 asked: /** @type {number[]} */ ([]) };
             noting = noted;
-            const leaf = isLeaf(leafDecodeAt, target, translatable, calls, leafLimits, translates,
+            const leaf = isLeaf(glanceAt, target, translatable, calls, leafLimits, translates,
                 wide, coldReach, undefined, far);
             noting = outer;
-            found = { leaf, far, ...noted };
+            found = { leaf, far, reads: noted.reads, asked: noted.asked };
             leaves.set(key, found);
         }
         else if (shared !== undefined)
@@ -1435,19 +1449,24 @@ export function formRegion(read, entry,
                     touched.add(page);
                 }
             }
-            for (const address of found.asked)
+            for (let k = 0; k < found.asked.length; k++)
             {
-                translatable(address);
+                translatable(found.asked[k]);
             }
         }
-        if (!found.far.some(([eip, to])=>hot(eip, to)))
+        let heats = false;
+        for (let k = 0; k < found.far.length && !heats; k++)
+        {
+            heats = hot(found.far[k][0], found.far[k][1]);
+        }
+        if (!heats)
         {
             return found.leaf;
         }
         let leaf = heated.get(key);
         if (leaf === undefined)
         {
-            leaf = isLeaf(leafDecodeAt, target, translatable, calls, leafLimits, translates, wide,
+            leaf = isLeaf(glanceAt, target, translatable, calls, leafLimits, translates, wide,
                 coldReach, hot);
             heated.set(key, leaf);
         }
@@ -1548,19 +1567,24 @@ export function formRegion(read, entry,
      * @param {Block} block @param {number} at
      */
     const split = (block, at)=>{
-        const index = block.instructions.findIndex(instruction=>instruction.eip === at);
-        if (index <= 0)
+        const { instructions } = block;
+        let index = 0;
+        while (index < instructions.length && instructions[index].eip !== at)
         {
-            return index === 0;
+            index++;
         }
+        if (index === 0 || index === instructions.length)
+        {
+            return index === 0 && instructions.length > 0;
+        }
+        // The head keeps its array, cut short: a copy each was made of both halves.
         const tail = {
             start: at,
             end: block.end,
-            instructions: block.instructions.slice(index),
+            instructions: instructions.splice(index),
             exit: block.exit,
         };
         block.end = at;
-        block.instructions = block.instructions.slice(0, index);
         block.exit = { kind: 'fallthrough', targets: [at], next: at, backEdge: false };
         blocks.set(at, tail);
         addStart(at);
@@ -1638,7 +1662,7 @@ export function formRegion(read, entry,
         /** @type {Block} */
         const block = {
             start, end: start, instructions: [],
-            exit: { kind: 'cut', targets: [], next: start, backEdge: false },
+            exit: DECODING,
         };
         blocks.set(start, block);
         addStart(start);
@@ -1696,7 +1720,7 @@ export function formRegion(read, entry,
             // bytes taken with the region's (`stub`).
             const thunk = direct < 0 && called >= 0 && helper === null && helpers !== false
                 && (!wide || slotHelpers) && !('refused' in decoded) && translatable(called)
-                ? decodeAt(called) : null;
+                ? glanceAt(called) : null;
             const thunkSlot = thunk !== null && !('refused' in thunk)
                 ? importSlot(thunk, wide, true) : -1;
             const slot = direct >= 0 ? direct : thunkSlot;
@@ -1773,7 +1797,7 @@ export function formRegion(read, entry,
             }
             if (importThunks && decoded.op === 'call' && decoded.operands[0].kind === 'rel')
             {
-                decoded = thunkCall(decodeAt, translatable, decoded) ?? decoded;
+                decoded = thunkCall(glanceAt, translatable, decoded) ?? decoded;
             }
             block.instructions.push(decoded);
             took(decoded.length);
@@ -1971,29 +1995,39 @@ export function formRegion(read, entry,
  * @returns {{ start: number, bytes: Uint8Array }[]}
  */
 function copiesOf(read, spans, bytesOf){
-    /** @type {[number, number][]} */
-    const sorted = [];
-    for (let k = 0; k < spans.length; k += 2)
+    // Sorted as numbers, a span's start above its place among them (a start is below
+    // 2^33, the spans fewer than 2^20): a pair each was an array, sorted by a comparator.
+    const count = spans.length / 2;
+    const order = new Float64Array(count);
+    for (let k = 0; k < count; k++)
     {
-        sorted.push([spans[k], spans[k + 1]]);
+        order[k] = spans[2 * k] * 2 ** 20 + k;
     }
-    sorted.sort((a, b)=>a[0] - b[0]);
-    /** @type {[number, number][]} */
-    const merged = [];
-    for (const [start, end] of sorted)
+    order.sort();
+    /** @type {{ start: number, bytes: Uint8Array }[]} */
+    const copies = [];
+    let start = 0;
+    let end = -1;
+    for (let k = 0; k <= count; k++)
     {
-        const last = merged[merged.length - 1];
-        if (last !== undefined && start <= last[1])
+        const at = k < count ? order[k] % 2 ** 20 : 0;
+        if (k < count && end >= 0 && spans[2 * at] <= end)
         {
-            last[1] = Math.max(last[1], end);
+            end = Math.max(end, spans[2 * at + 1]);
+            continue;
         }
-        else
+        if (end >= 0)
         {
-            merged.push([start, end]);
+            copies.push({ start, bytes: bytesOf?.(start, end)
+                ?? Uint8Array.from({ length: end - start }, (_, byte)=>read(start + byte)) });
+        }
+        if (k < count)
+        {
+            start = spans[2 * at];
+            end = spans[2 * at + 1];
         }
     }
-    return merged.map(([start, end])=>({ start, bytes: bytesOf?.(start, end)
-        ?? Uint8Array.from({ length: end - start }, (_, at)=>read(start + at)) }));
+    return copies;
 }
 
 /**
@@ -2075,8 +2109,57 @@ function slotsOf(blocks){
  * @param {{ blocks: Block[], tables?: SwitchTable[] }} region  its blocks in address order
  * @returns {string}
  */
-export function hashRegion(read, region){
-    return hashOfPlan(read, hashPlan(region));
+export function hashRegion(read, { blocks, tables = [] }){
+    // `hashOfPlan` of its `hashPlan`, mixed as the plan is walked: the plan made pairs to
+    // be read once.
+    startLanes();
+    for (let k = 0; k < blocks.length; k++)
+    {
+        mixBytes(read, blocks[k].start, blocks[k].end);
+    }
+    for (let k = 0; k < blocks.length; k++)
+    {
+        const { exit } = blocks[k];
+        for (let t = 0; exit.predicted && t < exit.targets.length; t++)
+        {
+            mixWord(exit.targets[t]);
+        }
+        if (exit.quiet)
+        {
+            mixWord(0);
+        }
+    }
+    for (let k = 0; k < tables.length; k++)
+    {
+        const { address, entries, entrySize } = tables[k];
+        mixBytes(read, address, address + entries.length * (entrySize ?? 4));
+    }
+    for (const [address, length] of slotsOf(blocks))
+    {
+        mixBytes(read, address, address + length);
+    }
+    for (const { address, length } of helpersOf(blocks))
+    {
+        mixLanes(0x48);
+        mixBytes(read, address, address + length);
+    }
+    return laneText(2) + laneText(0);
+}
+
+/** @param {(address: number) => number} read @param {number} start @param {number} end */
+function mixBytes(read, start, end){
+    for (let address = start; address < end; address++)
+    {
+        mixLanes(read(address));
+    }
+}
+
+/** @param {number} word */
+function mixWord(word){
+    for (let shift = 0; shift < 32; shift += 8)
+    {
+        mixLanes(word >>> shift & 0xff);
+    }
 }
 
 /**

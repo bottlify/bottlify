@@ -410,4 +410,11 @@ test('decodeScratch answers what decode does, in one record rewritten each time'
         first ??= scratch;
         assert.equal(scratch, first, 'the same record');
     }
+    // The memory operand too, the kept decode's its own each time.
+    /** @param {number} address */
+    const read = address=>[0x8b, 0x43, 0x10][address - 0x1000] ?? 0;
+    const mem = (/** @type {any} */ one)=>one.operands[1];
+    assert.equal(mem(decodeScratch(read, 0x1000)), mem(decodeScratch(read, 0x1000)));
+    assert.notEqual(mem(decode(read, 0x1000)), mem(decode(read, 0x1000)));
+    assert.notEqual(mem(decode(read, 0x1000)), mem(decodeScratch(read, 0x1000)));
 });

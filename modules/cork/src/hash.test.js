@@ -11,7 +11,7 @@ import { moduleDigest } from './runtime/cache.js';
 import { keptName } from './runtime/kept.js';
 import { layoutId } from './runtime/layout.js';
 import { fingerprint, maskedFingerprint } from './helpers.js';
-import { hashOfPlan } from './region.js';
+import { hashOfPlan, hashPlan, hashRegion } from './region.js';
 
 /** xorshift32: the same inputs every run. @param {number} seed */
 const random = seed=>{
@@ -224,5 +224,36 @@ test('the keys cork kept answer what they answered before the hash was shared', 
             helpers: Array.from({ length: next(3) }, ()=>[next(0x1000), next(64)]),
         };
         assert.equal(hashOfPlan(read, /** @type {any} */ (plan)), hashOfPlanBefore(read, plan));
+    }
+});
+
+test('a region hashes as its plan does, walked without one', ()=>{
+    const memory = Uint8Array.from({ length: 0x2000 }, ()=>next(256));
+    const read = (/** @type {number} */ address)=>memory[address & 0x1fff];
+    const word = ()=>(next(0x10000) * 0x10000 + next(0x10000)) >>> 0;
+    for (let round = 0; round < ROUNDS; round++)
+    {
+        let at = next(0x100);
+        const blocks = Array.from({ length: 1 + next(6) }, ()=>{
+            const start = at;
+            at += 1 + next(40);
+            const predicted = next(3) === 0 ? true : undefined;
+            const instructions = Array.from({ length: next(3) }, ()=>{
+                const kind = next(4);
+                const address = next(0x1000);
+                return kind === 0 ? { helper: { address, length: next(16) } }
+                    : kind === 1 ? { stub: { address, length: next(8) } }
+                        : kind === 2 ? { crtSlot: address, crtSlotBytes: next(2) === 0 ? 8 : 4 }
+                            : {};
+            });
+            return { start, end: at, instructions, exit: { kind: 'call',
+                targets: Array.from({ length: next(4) }, word), next: at, backEdge: false,
+                predicted, quiet: next(4) === 0 || undefined } };
+        });
+        const tables = Array.from({ length: next(3) }, (_, index)=>({ index,
+            address: next(0x1000), entries: Array.from({ length: next(12) }, word),
+            entrySize: next(2) === 0 ? 8 : undefined }));
+        const region = /** @type {any} */ ({ blocks, tables });
+        assert.equal(hashRegion(read, region), hashOfPlan(read, hashPlan(region)));
     }
 });
