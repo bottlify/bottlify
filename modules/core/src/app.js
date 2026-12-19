@@ -4871,6 +4871,13 @@ async function startApp(options, onFailure){
         runCache: ()=>runCache?.figures()
             ?? `${NOT_MEASURED}: the run's cache is kept where the run is, not here`,
         /**
+         * The compiled modules this thread keeps alive for the run's processes
+         * (`withHeldModules`): how many, their wasm bytes, those let go and of
+         * them those a relink replaced. A run that keeps none says so.
+         */
+        storeModules: ()=>translationStore?.stats?.()?.heldModules
+            ?? `${NOT_MEASURED}: this run keeps no compiled modules for its processes`,
+        /**
          * A worker of the run's pool lent to a process of this app: its own
          * (no id) or a child beside it, by id - not the facade's, which speaks
          * for the child started last. One gone already gives the port back.

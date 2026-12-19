@@ -60,6 +60,24 @@ export function describeModuleLives(cork){
 }
 
 /**
+ * The compiled modules the run's thread keeps for its processes, in one line
+ * (`app.storeModules()`): held past those its processes hold is code a relink
+ * replaced that was never let go.
+ *
+ * @param {any} figures  the holder's figures, or why there are none
+ * @returns {string}
+ */
+export function describeStoreModules(figures){
+    if (figures === null || typeof figures !== 'object')
+    {
+        return `store modules: ${typeof figures === 'string' ? figures : 'not measured'}`;
+    }
+    return `store modules: ${figures.held} held (${mib(figures.bytes)} MiB), ${figures.added}`
+        + ` added, ${figures.hits} sent again, ${figures.dropped} let go, of them`
+        + ` ${figures.retired ?? 'not measured'} replaced by a relink`;
+}
+
+/**
  * The run's cache in one line: its budget, the segments and bytes placed now
  * and at most, hot and cold bodies, what went to the run's folder and back.
  *

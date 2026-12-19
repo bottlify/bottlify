@@ -54,7 +54,7 @@ import { errorText } from '../../../system/error-text.js';
  *
  * @typedef {(store: object, cap: number, charge: Charge | null) => ({
  *     get: (key: string, now?: number) => { module: WebAssembly.Module, bytes: number }
- *         | undefined,
+ *         | undefined, retire: (key: string) => void,
  *     set: (key: string, module: WebAssembly.Module, bytes: number, now?: number) => boolean,
  *     stats: () => { held: number, bytes: number, hits: number, added: number,
  *         dropped: number } } | null)} HolderOf
@@ -149,6 +149,8 @@ export function withHeldModules(store, cap, { holderOf, agent = undefined, charg
     {
         throw new Error('cpu: the engine made no holder for the modules of the run');
     }
+    // Modules let go because a relink replaced them (`retire`).
+    let retired = 0;
     return Object.assign(kept, {
         /** @type {NonNullable<TranslationStore['hold']>} */
         hold(key, module, size){
@@ -159,10 +161,16 @@ export function withHeldModules(store, cap, { holderOf, agent = undefined, charg
                 modules.set(key, module, size, now);
             }
         },
+        /** @type {NonNullable<TranslationStore['retire']>} */
+        retire(key){
+            const before = modules.stats().held;
+            modules.retire(key);
+            retired += before - modules.stats().held;
+        },
         stats(){
             const own = store.stats?.();
             const { held, bytes, hits, added, dropped } = modules.stats();
-            const heldModules = { held, bytes, hits, added, dropped };
+            const heldModules = { held, bytes, hits, added, dropped, retired };
             return own && typeof own === 'object' ? { ...own, heldModules } : { heldModules };
         },
     });
@@ -179,7 +187,7 @@ export function withHeldModules(store, cap, { holderOf, agent = undefined, charg
  *     tell: (method: string, args: any[]) => void,
  *     rooms?: Pick<import('@bottlify/cellar').Link, 'buffer' | 'giveBack' | 'tell'>,
  *     post?: (message: { type: 'module', key: string, module: WebAssembly.Module,
- *         bytes: number }) => void }} link
+ *         bytes: number } | { type: 'retire', key: string }) => void }} link
  *     `ask` blocks for `storeHandlers`' answer, `call` does not, `tell` sends what needs no
  *     answer; `post` sends a message to the store's
  *     thread, which can carry a compiled module
@@ -271,8 +279,10 @@ export function remoteStore(link, agent = undefined, records = null, said = cons
         touch: key=>{
             link.tell('touch', [key]);
         },
+        // A retire goes the way its hold went, so it never overtakes it.
         ...post ? { hold: (/** @type {string} */ key, /** @type {WebAssembly.Module} */
-            module, /** @type {number} */ bytes)=>post({ type: 'module', key, module, bytes }) }
+            module, /** @type {number} */ bytes)=>post({ type: 'module', key, module, bytes }),
+        retire: (/** @type {string} */ key)=>post({ type: 'retire', key }) }
             : {},
     });
     if (records !== null)

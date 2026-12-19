@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeBuffers, describeFrames, describeKept, describeLinks, describeModuleLives,
-    describeProcesses, describeRunCache } from './run-report.mjs';
+    describeProcesses, describeRunCache, describeStoreModules } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
 
@@ -145,4 +145,13 @@ test('the module lives line says what is alive past what is held, and an engine 
     assert.equal(describeModuleLives({ moduleLives: 'not measured: no FinalizationRegistry' }),
         'module lives: not measured: no FinalizationRegistry');
     assert.equal(describeModuleLives({}), 'module lives: not measured');
+});
+
+test('the store modules line says what the run keeps and what relinks replaced, or why none', ()=>{
+    assert.equal(describeStoreModules({ held: 12, bytes: 3 * MIB, hits: 4, added: 30,
+        dropped: 18, retired: 18 }), 'store modules: 12 held (3.0 MiB), 30 added, 4 sent again,'
+        + ' 18 let go, of them 18 replaced by a relink');
+    assert.equal(describeStoreModules('not measured: none kept'), 'store modules: not measured:'
+        + ' none kept');
+    assert.equal(describeStoreModules(undefined), 'store modules: not measured');
 });

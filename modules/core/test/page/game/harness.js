@@ -2112,6 +2112,8 @@ export function createHarness(canvas, how = {}){
         // The run's, read once: its keeper is on the run's thread, whichever
         // process the report is of.
         result.runCache = app.runCache?.() ?? 'not measured: this engine reports no run cache';
+        result.storeModules = app.storeModules?.()
+            ?? 'not measured: this engine reports no modules kept for its processes';
         // Every thread's buffers by owner, where the run listed them (`watchBuffers`).
         if (request.watchBuffers)
         {

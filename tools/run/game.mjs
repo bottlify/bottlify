@@ -67,7 +67,7 @@ import { diffLines, dumpMemory, followWorkers, memoryLines } from '../lib/memory
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBuffers, describeFrameAudit, describeFrames, describeKept, describeLinks,
-    describeModuleLives, describeProcesses, describeRunCache } from '../lib/run-report.mjs';
+    describeModuleLives, describeProcesses, describeRunCache, describeStoreModules } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -1471,6 +1471,7 @@ function describe(result, context, calls, symbols){
         say(`  ${line}`);
     }
     say(`  ${describeRunCache(result.runCache)}`);
+    say(`  ${describeStoreModules(result.storeModules)}`);
     say(`  machine memory: ${result.machineMemory ? JSON.stringify(result.machineMemory)
         : 'not measured'}`);
     say(`  tab memory: ${result.tabMemory ? JSON.stringify(result.tabMemory) : 'not measured'}`);

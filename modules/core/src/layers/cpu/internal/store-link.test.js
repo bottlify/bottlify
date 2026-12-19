@@ -29,6 +29,8 @@ import { linkSide } from '../../../system/run-link.js';
 /** The run's memory a process's link to the run lies in. */
 const placing = await createMemory({ memory: { hot: 64 << 20 } });
 import { sharedModulesOf } from '@bottlify/cork';
+import { machine, piece, translateUntil } from '../../../../../cork/src/testing/seeded-pieces.js';
+import { placeTestWorkspace } from '../../../../../cork/src/testing/workspace.fixture.js';
 import { testAccount } from '../testing.fixture.js';
 import { runSharedCharge } from './cork-host.js';
 
@@ -58,8 +60,9 @@ async function opened(){
  * codec both ways, and what it puts is answered later, as a call is.
  *
  * @param {any} store
+ * @param {(message: any) => void} [post]  how its compiled modules go to the store's thread
  */
-function overLink(store){
+function overLink(store, post = undefined){
     const { store: handlers } = storeHandlers(store);
     /** @type {Promise<any>[]} */
     const calls = [];
@@ -78,6 +81,7 @@ function overLink(store){
         tell: (method, args)=>{
             calls.push(Promise.resolve(/** @type {any} */ (handlers)[method](...across(args))));
         },
+        ...post ? { post } : {},
     });
     return { remote, settled: ()=>Promise.all(calls) };
 }
@@ -415,10 +419,55 @@ test('a process across the link sends each module it compiles to the store\'s th
     hold('d', module, 100);
     hold('e', module, 400);
     assert.deepEqual(kept.stats().heldModules,
-        { held: 3, bytes: 300, hits: 1, added: 4, dropped: 1 });
+        { held: 3, bytes: 300, hits: 1, added: 4, dropped: 1, retired: 0 });
     await kept.put('k', new Uint8Array([1, 2, 3]));
     assert.deepEqual([...await kept.get('k') ?? []], [1, 2, 3], 'the store it wraps answers');
     assert.ok(kept.stats().records >= 1, 'with the store\'s own figures');
+});
+
+test('the modules a process\'s relinks replaced are let go on the store\'s thread too: what it '
+    + 'keeps for the run falls back to one generation', async()=>{
+    placeTestWorkspace();
+    const kept = withHeldModules(await opened(), 256 << 20, { holderOf: sharedModulesOf });
+    // As the process's worker posts them, handled as the run's thread does (`beside.js`).
+    const { remote } = overLink(kept, message=>(message.type === 'module'
+        ? kept.hold?.(message.key, message.module, message.bytes) : kept.retire?.(message.key)));
+    const m = machine({ store: remote, bundleId: 'gate', sharedModuleBytes: 256 << 20,
+        batchRegions: 2, maxBatchRegions: 2, relinkAfter: 4, relinkQuiet: 0 });
+    /** @type {number[]} */
+    const running = [];
+    // Waves of new code: each relinks the regions of the waves before it again.
+    for (let wave = 0, next = 0x2000; wave < 6; wave++)
+    {
+        for (let i = 0; i < 8; i++, next += 0x1000)
+        {
+            m.write(next, piece(wave * 8 + i, 50, 3).code);
+            m.runtime.noteHot(next, 0, 2);
+            running.push(next);
+        }
+        const { relinks } = /** @type {any} */ (m.runtime.diagnostics());
+        await translateUntil(m, ()=>{
+            for (const at of running)
+            {
+                const entry = m.runtime.entryOf(at);
+                if (entry >= 0)
+                {
+                    m.runtime.run(entry, 1000);
+                }
+            }
+            return /** @type {any} */ (m.runtime.diagnostics()).relinks > relinks
+                && running.every(at=>m.runtime.entryOf(at) >= 0);
+        });
+    }
+    const { heldModules, relinked } = /** @type {any} */ (m.runtime.diagnostics());
+    const store = kept.stats().heldModules;
+    assert.ok(relinked >= 30, `${relinked} regions relinked`);
+    assert.ok(store.added > heldModules, `${store.added} modules sent, more than one generation`);
+    assert.ok(store.held <= heldModules,
+        `the store's thread keeps ${store.held} modules for the process's ${heldModules}`);
+    assert.ok(store.retired > 0 && store.retired <= store.dropped,
+        `${store.retired} of the ${store.dropped} let go were replaced by a relink`);
+    await m.runtime.flush();
 });
 
 test('a process across the link has a store made for it, and where JavaScriptCore runs the run '

@@ -538,6 +538,10 @@ export function processesBeside(deps){
                     {
                         translationStore?.hold?.(data.key, data.module, data.bytes);
                     }
+                    else if (data?.type === 'retire')
+                    {
+                        translationStore?.retire?.(data.key);
+                    }
                 });
                 worker.onLost(reason=>reject(new Error(reason)));
             });

@@ -224,15 +224,17 @@ export function createModules(state){
         let held = heldModules.get(instance);
         if (held === undefined || record.held !== held)
         {
-            // Only a move to a different stored module supersedes the old code.
+            // Only a move to a different stored module supersedes the old code: let go
+            // where it is kept for this thread's runtimes and where the store keeps it.
             const previous = record.held;
-            if (sharedModules && previous?.records.size === 1)
+            if (previous?.records.size === 1)
             {
                 const from = instanceKeys.get(previous.instance);
                 const to = instanceKeys.get(instance);
                 if (from !== undefined && to !== undefined && from !== to)
                 {
-                    sharedModules.retire(from);
+                    sharedModules?.retire(from);
+                    keepsModulesFor?.retire?.(from);
                 }
             }
             leaveHeld(record);
