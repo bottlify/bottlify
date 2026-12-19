@@ -63,7 +63,7 @@ import { Local, Exit, STATE_PARAMS } from './region.js';
 import { accessAddress, prepare, writeReg } from './integer.js';
 import { PRECISION, noPlace, noteStore, placedAddress, ram, ramAt } from './memory.js';
 import { memory64Of, scratchLocals } from './bases.js';
-import { callsOut, inlineReturns } from '../region.js';
+import { blockIndex, callsOut, inlineReturns } from '../region.js';
 import { exactWrites } from '../ir-x87.js';
 import { atState } from './bases.js';
 import { closeTables, i32Table, openTables, u8Table } from './workspace.js';
@@ -408,17 +408,6 @@ export function topAfterCall(block, top){
     return top;
 }
 
-/** A block's index by its start. @param {import('../region.js').Region['blocks']} blocks */
-function startIndex(blocks){
-    /** @type {Map<number, number>} */
-    const index = new Map();
-    for (let i = 0; i < blocks.length; i++)
-    {
-        index.set(blocks[i].start, i);
-    }
-    return index;
-}
-
 /**
  * The edges the emitter takes from one block to another without leaving the function,
  * as block indices: block i's are `to[first[i]]` up to `to[first[i + 1]]`, each once, in
@@ -526,7 +515,7 @@ export function trackRegion(region, entryTop, callReturn = false, guess = true){
 function trackTables(region, entryTop, callReturn, guess){
     const blocks = region.blocks;
     const count = blocks.length;
-    const index = startIndex(blocks);
+    const index = blockIndex(blocks);
     // The entry's block by its address, not by its place: the blocks are in
     // address order, and a region formed at a return address has the call
     // site's block below it -- seeding the first block left the entry's own
@@ -1082,7 +1071,7 @@ const movesMask = instruction=>instruction.op === 'emms' || hasMm(instruction.op
 function planStack(region, states, cut, speculate, callReturn = false){
     const blocks = region.blocks;
     const count = blocks.length;
-    const index = startIndex(blocks);
+    const index = blockIndex(blocks);
     const returns = inlineReturns(region);
     // The tracker's states packed, -1 for none.
     const packed = i32Table(count);
@@ -1426,7 +1415,7 @@ function walkAfter(instructions, state, known){
 function planPrecision(region, states, cut, callReturn = false){
     const blocks = region.blocks;
     const count = blocks.length;
-    const index = startIndex(blocks);
+    const index = blockIndex(blocks);
     const returns = inlineReturns(region);
     // The edges the emitter takes from one block to another without leaving
     // the function, as `planStack` follows them; a call made as a wasm call
@@ -1517,7 +1506,7 @@ function planPrecision(region, states, cut, callReturn = false){
 function planCarried(region, states, cut, guarded, shapes){
     const blocks = region.blocks;
     const count = blocks.length;
-    const index = startIndex(blocks);
+    const index = blockIndex(blocks);
     const returns = inlineReturns(region);
     /** @type {number[]} */
     const takes = new Array(count);
@@ -1849,7 +1838,7 @@ function planFloats(region, analysis, returns){
     const { states, shapes, cut, guarded } = analysis;
     const { blocks } = region;
     const count = blocks.length;
-    const indexOf = startIndex(blocks);
+    const indexOf = blockIndex(blocks);
     const packed = i32Table(count);
     for (let index = 0; index < count; index++)
     {
@@ -5052,7 +5041,7 @@ function readsRelaxed(e, instruction){
     {
         return false;
     }
-    const [target, mask] = next.operands;
+    const target = next.operands[0], mask = next.operands[1];
     if ((next.op === 'test' || next.op === 'and') && target?.kind === 'reg'
         && target.reg === 0 && mask?.kind === 'imm')
     {

@@ -620,7 +620,7 @@ export function addMaterialiseHelper(m, wide = false){
     for (let i = 0; i < cases.length; i++)
     {
         b.end();
-        const [kind, width] = cases[i];
+        const kind = cases[i][0], width = cases[i][1];
         b.drop();
         // flags & ~ARITH, then each flag or'ed in.
         b.localGet(l.flags).i32const(~ARITH).op(OP.and);
@@ -652,7 +652,7 @@ export function addMaterialiseHelper(m, wide = false){
  * @param {Body} b @param {FlagLocals} l  the helper's parameters
  */
 function floatWord(b, l){
-    const [a, c] = [6, 7];
+    const a = 6, c = 7;
     const single = floatOperands(b, l, 2);
     const double = floatOperands(b, l, 3);
     for (const [local, which] of /** @type {[number, 'a' | 'c'][]} */ ([[a, 'a'], [c, 'c']]))

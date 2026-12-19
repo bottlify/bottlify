@@ -218,7 +218,7 @@ function addressOf(e, mem, size){
 export function emitLocked(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands, size } = instruction;
-    const [dst, src] = operands;
+    const dst = operands[0], src = operands[1];
     const offset = e.layout.ramBase;
     /** A native read-modify-write of `kind` with `operand`'s value, its answer into `old`.
      * @param {string} kind @param {() => void} operand @param {number} old */
@@ -582,7 +582,7 @@ function swapLong(e, size, old, next){
 export function emitLockedLong(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands, size } = instruction;
-    const [dst, src] = operands;
+    const dst = operands[0], src = operands[1];
     const offset = e.layout.ramBase;
     const bits = wideBits(size);
     // Scratch quadwords no operand's address or value is made in.

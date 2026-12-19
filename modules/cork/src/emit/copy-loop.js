@@ -65,7 +65,8 @@ export function copyLoopOf(block){
     {
         return null;
     }
-    const [move, compare, branch] = block.instructions;
+    const { instructions } = block;
+    const move = instructions[0], compare = instructions[1], branch = instructions[2];
     const { prefixes } = move;
     if (move.op !== 'movs' || prefixes.rep || prefixes.repne || prefixes.lock
         || prefixes.address || prefixes.segment !== -1 || compare.op !== 'cmp'
@@ -73,7 +74,7 @@ export function copyLoopOf(block){
     {
         return null;
     }
-    const [a, c] = compare.operands;
+    const a = compare.operands[0], c = compare.operands[1];
     if (a?.kind !== 'reg' || c?.kind !== 'reg' || a.size !== 4 || c.size !== 4
         || a.high === true || c.high === true)
     {
@@ -196,7 +197,7 @@ export function indexedCopyOf(block){
     {
         return null;
     }
-    const [load, store] = list;
+    const load = list[0], store = list[1];
     const [branch, compare, step] = [list.at(-1), list.at(-2), list.at(-3)];
     const move = list.length === 6 ? list[2] : null;
     /** @param {import('../decode/decoder.js').Operand} operand @param {number} size */

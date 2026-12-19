@@ -461,34 +461,138 @@ export function callsOut(block, starts){
  * branches. Such a ret that comes back to one of them jumps there rather than
  * leaving; the region's other rets are no edge to them.
  *
+ * Asked again of the same blocks, the answer is the one made the last time: the
+ * emitter and its x87 analyses each ask it of a region. Read only.
+ *
  * @param {Region} region
  * @returns {Map<number, number[]>}  ret block start -> return addresses
  */
 export function inlineReturns(region){
-    const byStart = new Map(region.blocks.map(block=>[block.start, block]));
+    const { blocks } = region;
+    for (let k = 0; k < RETURNS_KEPT.length; k += 3)
+    {
+        if (RETURNS_KEPT[k] === blocks && sameBlocks(blocks,
+            /** @type {Block[]} */ (RETURNS_KEPT[k + 1])))
+        {
+            return /** @type {Map<number, number[]>} */ (RETURNS_KEPT[k + 2]);
+        }
+    }
+    const out = returnsOf(region);
+    RETURNS_KEPT.splice(0, 3);
+    RETURNS_KEPT.push(blocks, blocks.slice(), out);
+    return out;
+}
+
+/**
+ * The last two blocks arrays `inlineReturns` answered, each with the blocks it held then
+ * (an array written since answers anew) and its answer: a region's own and its emitting
+ * order's. Nothing outlives a translation for long.
+ * @type {unknown[]}
+ */
+const RETURNS_KEPT = [null, [], null, null, [], null];
+
+/** Whether an array holds the blocks it held. @param {readonly Block[]} blocks @param {Block[]} held */
+function sameBlocks(blocks, held){
+    if (blocks.length !== held.length)
+    {
+        return false;
+    }
+    for (let i = 0; i < blocks.length; i++)
+    {
+        if (blocks[i] !== held[i])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * By block start, its index: made once for an array of blocks, the last two kept
+ * (`inlineReturns`), as the region's analyses each looked blocks up by start. Read only.
+ *
+ * @param {readonly Block[]} blocks
+ * @returns {Map<number, number>}
+ */
+export function blockIndex(blocks){
+    for (let k = 0; k < INDEXES_KEPT.length; k += 2)
+    {
+        const index = /** @type {Map<number, number>} */ (INDEXES_KEPT[k + 1]);
+        if (INDEXES_KEPT[k] === blocks && indexes(index, blocks))
+        {
+            return index;
+        }
+    }
+    /** @type {Map<number, number>} */
+    const index = new Map();
+    for (let i = 0; i < blocks.length; i++)
+    {
+        index.set(blocks[i].start, i);
+    }
+    INDEXES_KEPT.splice(0, 2);
+    INDEXES_KEPT.push(blocks, index);
+    return index;
+}
+
+/** `blockIndex`'s last two, each its array and its answer. @type {unknown[]} */
+const INDEXES_KEPT = [null, null, null, null];
+
+/**
+ * Whether an index is still the array's: an array written since it was made is indexed
+ * anew. @param {Map<number, number>} index @param {readonly Block[]} blocks
+ */
+function indexes(index, blocks){
+    if (index.size !== blocks.length)
+    {
+        return false;
+    }
+    for (let i = 0; i < blocks.length; i++)
+    {
+        if (index.get(blocks[i].start) !== i)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** `inlineReturns` made anew. @param {Region} region @returns {Map<number, number[]>} */
+function returnsOf(region){
+    const { blocks } = region;
+    const index = blockIndex(blocks);
     /** @type {Map<number, number[]>} */
     const out = new Map();
-    for (const block of region.blocks)
+    /** By block, the caller (its index + 1) whose callees' walk reached it last. */
+    const seen = new Int32Array(blocks.length);
+    /** @type {number[]} */
+    const work = [];
+    for (let caller = 0; caller < blocks.length; caller++)
     {
-        const { next } = block.exit;
-        const callees = calleesOf(block.exit).filter(callee=>byStart.has(callee));
-        if (callees.length === 0 || !byStart.has(next))
+        const { exit } = blocks[caller];
+        const { next } = exit;
+        const callees = calleesOf(exit);
+        if (!index.has(next))
         {
             continue;
         }
-        const seen = new Set();
-        const work = [...callees];
+        for (let k = 0; k < callees.length; k++)
+        {
+            if (index.has(callees[k]))
+            {
+                work.push(callees[k]);
+            }
+        }
         while (work.length > 0)
         {
             const at = /** @type {number} */ (work.pop());
-            const reached = byStart.get(at);
-            if (reached === undefined || seen.has(at))
+            const to = index.get(at);
+            if (to === undefined || seen[to] === caller + 1)
             {
                 continue;
             }
-            seen.add(at);
-            const exit = reached.exit;
-            if (exit.kind === 'ret')
+            seen[to] = caller + 1;
+            const way = blocks[to].exit;
+            if (way.kind === 'ret')
             {
                 const list = out.get(at) ?? [];
                 if (!list.includes(next))
@@ -497,15 +601,22 @@ export function inlineReturns(region){
                 }
                 out.set(at, list);
             }
-            else if (exit.kind === 'fallthrough' || exit.kind === 'jump' || exit.kind === 'jcc'
-                || exit.kind === 'loop')
+            else if (way.kind === 'fallthrough' || way.kind === 'jump' || way.kind === 'jcc'
+                || way.kind === 'loop')
             {
-                work.push(...exit.targets, ...(exit.kind === 'jump' ? [] : [exit.next]));
+                for (let k = 0; k < way.targets.length; k++)
+                {
+                    work.push(way.targets[k]);
+                }
+                if (way.kind !== 'jump')
+                {
+                    work.push(way.next);
+                }
             }
-            else if (calleesOf(exit).length > 0)
+            else if (calleesOf(way).length > 0)
             {
                 // A callee of the callee comes back after its call.
-                work.push(exit.next);
+                work.push(way.next);
             }
         }
     }
@@ -563,24 +674,40 @@ export const guestOf = key=>(key < SITE ? key : key % SITE);
  * @returns {Region}  the same region where nothing was copied
  */
 export function sited(region, room = SITE_BLOCKS){
+    const index = blockIndex(region.blocks);
+    /** @type {Map<number, number[]>} by callee, the blocks that call it */
+    const callers = new Map();
+    let shared = false;
+    for (let s = 0; s < region.blocks.length; s++)
+    {
+        const { start, exit } = region.blocks[s];
+        const callees = calleesOf(exit);
+        for (let k = 0; k < callees.length && index.has(exit.next); k++)
+        {
+            if (index.has(callees[k]))
+            {
+                const list = callers.get(callees[k]);
+                if (list === undefined)
+                {
+                    callers.set(callees[k], [start]);
+                }
+                else
+                {
+                    list.push(start);
+                    shared = true;
+                }
+            }
+        }
+    }
+    if (!shared)
+    {
+        return region;
+    }
     /** @type {Map<number, Block>} */
     const byKey = new Map(region.blocks.map(block=>[block.start, block]));
     /** @param {Block} block  the callees its call returns from to a block of the region */
     const formedIn = block=>(byKey.has(block.exit.next)
         ? calleesOf(block.exit).filter(callee=>byKey.has(callee)) : []);
-    /** @type {Map<number, number[]>} by callee, the blocks that call it */
-    const callers = new Map();
-    for (const block of region.blocks)
-    {
-        for (const callee of formedIn(block))
-        {
-            callers.set(callee, [...callers.get(callee) ?? [], block.start]);
-        }
-    }
-    if (![...callers.values()].some(sites=>sites.length > 1))
-    {
-        return region;
-    }
     /** @type {Map<number, number[]>} */
     const bodies = new Map();
     /** @param {number} callee */

@@ -137,7 +137,7 @@ export function emitSimd(e, instruction, flagsLive){
 function emitForm(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands } = instruction;
-    const [dst, src, imm] = operands;
+    const dst = operands[0], src = operands[1], imm = operands[2];
     if (!e.context.features.simd)
     {
         return false;
@@ -1079,7 +1079,7 @@ const laneShuffle = (/** @type {number} */ size, /** @type {(i: number) => numbe
 function emitExtension(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands } = instruction;
-    const [dst, src, imm] = operands;
+    const dst = operands[0], src = operands[1], imm = operands[2];
     /** @param {number} opcode */
     const simd = opcode=>b.simd(opcode);
     /** @param {number[]} bytes */
@@ -1521,7 +1521,7 @@ function emitExtension(e, instruction, flagsLive){
 function stringCompare(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands } = instruction;
-    const [dst, src, imm] = operands;
+    const dst = operands[0], src = operands[1], imm = operands[2];
     const how = /** @type {number} */ (imm.value);
     const words = (how & 1) !== 0;
     const signed = (how & 2) !== 0;
@@ -2421,7 +2421,7 @@ function unpackPattern(op, mm){
 function packedShift(e, instruction, mm){
     const { b } = e;
     const { op, operands } = instruction;
-    const [dst, count] = operands;
+    const dst = operands[0], count = operands[1];
     const width = op.endsWith('w') ? 16 : op.endsWith('d') ? 32 : 64;
     const arithmetic = op.startsWith('psra');
     const left = op.startsWith('psll');

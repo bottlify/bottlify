@@ -31,7 +31,7 @@ import { FRAME_CHECK, FRAME_CLOSED, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRA
     from '@bottlify/cellar';
 import { I32, I64 } from './flags.js';
 import { Exit, Local } from './region.js';
-import { guestOf } from '../region.js';
+import { blockIndex, guestOf } from '../region.js';
 import { closeTables, f64Table, i32Table, openTables, u8Table } from './workspace.js';
 import {
     atTables, codeRangesAt, deltaType, fixedAt, intoRange, memory64Of, mmuAt, offsetPast,
@@ -251,7 +251,7 @@ const noted = new WeakMap();
  *     address (`windowAddress`); `whole` where, in a space, `addr` is the low half
  *     of the address just put in `whole` (`Body.space`), as `window` implies
  */
-export function checkAccess(e, size, options = {}){
+export function checkAccess(e, size, options = NO_OPTIONS){
     const { counted = true, store = false, window = false } = options;
     const { b } = e;
     const stack = e.stackNext;
@@ -260,27 +260,16 @@ export function checkAccess(e, size, options = {}){
     e.fixedNext = -1;
     /** Where the address is held (`pageIndex`): a fixed one is its own page's. */
     const whole = e.space !== null && fixed >= 0 ? fixed : options.whole ?? window;
-    /** The delta the code knows: the stack's, or a fixed address's frame's. */
-    const arm = ()=>{
-        if (stack)
-        {
-            armStack(e);
-        }
-        else if (fixed >= 0)
-        {
-            armFixed(e, fixed, size);
-        }
-    };
     // Each access its own delta: its group's (`planned`), the stack's or its fixed
     // frame's, never one an earlier access of the instruction armed.
     unarm(e);
     if (planned(e, size, store))
     {
         // The group's test covered the window too.
-        arm();
+        armKnown(e, stack, fixed, size);
         return;
     }
-    arm();
+    armKnown(e, stack, fixed, size);
     if (wrapsRead(e, store))
     {
         if (window)
@@ -342,6 +331,24 @@ export function checkAccess(e, size, options = {}){
     {
         // The pages' flags passed: the frame's entry, its seam looked at (`takeFrameEntry`).
         takeFrameEntry(e, size, counted, false, whole);
+    }
+}
+
+/** `checkAccess` with no options. */
+const NO_OPTIONS = Object.freeze({});
+
+/**
+ * Arms the delta the code knows for an access: the stack's, or a fixed address's frame's.
+ * @param {E} e @param {boolean} stack @param {number} fixed @param {number} size
+ */
+function armKnown(e, stack, fixed, size){
+    if (stack)
+    {
+        armStack(e);
+    }
+    else if (fixed >= 0)
+    {
+        armFixed(e, fixed, size);
     }
 }
 
@@ -1086,6 +1093,8 @@ const SAVED_RBP = /** @type {import('../decode/decoder.js').Operand} */ ({
  *     (`passersBy`)
  * @typedef {{ base: number, index: number, scale: number, disp: number, size: number,
  *     store: boolean }} Place
+ * @typedef {{ first: Int32Array, ways: Int32Array }} Ways
+ *     each block's ways in: block s's are `ways[first[s]]` up to `ways[first[s + 1]]`
  * @typedef {{ sym: number[], delta: number[], next: { n: number }, isym?: number[],
  *     iscale?: number[], cuts?: Cut[] }} Values
  *     what each register holds: a value the planner cannot see into (`sym`),
@@ -1186,12 +1195,12 @@ function accessOf(ins, word = 4){
         return X87_LOAD.has(op) ? memoryAccess(mem, false)
             : X87_STORE.has(op) ? memoryAccess(mem, true) : null;
     }
-    if (operands.some(o=>o.kind === 'xmm') && !operands.some(o=>o.kind === 'mm'))
+    if (operands.some(isXmm) && !operands.some(isMm))
     {
         return at > 0 ? memoryAccess(mem, false)
             : SSE_STORE.has(op) ? memoryAccess(mem, true) : null;
     }
-    if (operands.some(o=>o.kind === 'mm' || o.kind === 'xmm' || o.kind === 'seg'))
+    if (operands.some(isVectorOrSegment))
     {
         return null;
     }
@@ -1355,7 +1364,7 @@ function planInTables(blocks, options){
     const word = /** @type {4 | 8} */ (long ? 8 : 4);
     const regs = long ? 16 : 8;
     const count = blocks.length;
-    /** @type {{ into?: number[][] }} */
+    /** @type {{ into?: Ways }} */
     const ways = {};
     const inherit = reach ? inheritance(blocks, entry, heads, returns, ways)
         : blocks.map(()=>-1);
@@ -1655,7 +1664,7 @@ export const HOST_OPS = new Set(['call', 'out', 'outs', 'in', 'ins', 'int', 'int
  * (whose call may change the pages' flags) and hold no x87 instruction (the
  * stack's shape is the chain's at the block's start).
  *
- * @param {{ blocks: import('../region.js').Block[], inherit: number[], into: number[][],
+ * @param {{ blocks: import('../region.js').Block[], inherit: number[], into: Ways,
  *     entries: Group[][], depths: Int32Array, walked: Uint8Array, endSym: Int32Array,
  *     endDelta: Float64Array, regs: number, accesses: Access[], startOf: Int32Array,
  *     firstOf: Int32Array, countOf: Uint8Array, kept: Uint8Array }} plan
@@ -1712,11 +1721,10 @@ function passersBy(plan){
         {
             continue;
         }
-        const ways = into[t];
-        for (let w = 0; w < ways.length; w++)
+        for (let w = into.first[t]; w < into.first[t + 1]; w++)
         {
-            const p = ways[w] >> 1;
-            if ((ways[w] & 1) === 0 || p === inherit[t] || p === t || loopsOnto(blocks[p])
+            const p = into.ways[w] >> 1;
+            if ((into.ways[w] & 1) === 0 || p === inherit[t] || p === t || loopsOnto(blocks[p])
                 || p > t)
             {
                 continue;
@@ -1804,7 +1812,7 @@ export function planBlock(instructions){
  * @param {Set<number>} heads
  * @param {Map<number, number[]>} returns  by ret block's start: the return
  *     addresses it jumps to inside the region
- * @param {{ into?: number[][] }} [out]  given, each block's ways in, as `2 * p + 1` for
+ * @param {{ into?: Ways }} [out]  given, each block's ways in, as `2 * p + 1` for
  *     one from block p that carries windows and `2 * p` for one that does not
  * @returns {number[]}
  */
@@ -1816,63 +1824,86 @@ function inheritance(blocks, entry, heads, returns, out = undefined){
     {
         return inherit;
     }
-    /** @type {Map<number, number>} */
-    const index = new Map();
-    const loops = new Uint8Array(count);
+    const index = blockIndex(blocks);
+    const loops = u8Table(count);
     for (let s = 0; s < count; s++)
     {
-        index.set(blocks[s].start, s);
         loops[s] = loopsOnto(blocks[s]) ? 1 : 0;
     }
-    // Each block's ways in: `2 * p + 1` for one that carries windows, `2 * p`
-    // for one that does not.
-    /** @type {number[][]} */
-    const into = blocks.map(()=>[]);
-    if (out !== undefined)
-    {
-        out.into = into;
-    }
+    // Each block's ways in, counted and then written (`Ways`).
+    const first = i32Table(count + 1);
+    /** @type {Int32Array} */
+    let ways = first;
     /** @param {number} p @param {number | undefined} target @param {boolean} carries */
     const edge = (p, target, carries)=>{
         const s = target === undefined ? undefined : index.get(target);
         if (s !== undefined)
         {
-            into[s].push(2 * p + (carries ? 1 : 0));
+            if (ways === first)
+            {
+                first[s + 1]++;
+            }
+            else
+            {
+                ways[first[s]++] = 2 * p + (carries ? 1 : 0);
+            }
         }
     };
-    for (let p = 0; p < count; p++)
-    {
-        const block = blocks[p];
-        const { kind, targets, next, table } = block.exit;
-        if (kind === 'fallthrough' || kind === 'jump' || kind === 'call')
+    const edges = ()=>{
+        for (let p = 0; p < count; p++)
         {
-            // The block after a call is reached by the callee's return.
-            edge(p, targets[0], true);
+            const block = blocks[p];
+            const { kind, targets, next, table } = block.exit;
+            if (kind === 'fallthrough' || kind === 'jump' || kind === 'call')
+            {
+                // The block after a call is reached by the callee's return.
+                edge(p, targets[0], true);
+            }
+            else if (kind === 'jcc' || kind === 'loop')
+            {
+                edge(p, targets[0], true);
+                edge(p, targets[1] ?? next, true);
+            }
+            else if (kind === 'trap')
+            {
+                edge(p, next, false);
+            }
+            const back = returns.get(block.start) ?? NO_TARGETS;
+            for (let k = 0; k < back.length; k++)
+            {
+                edge(p, back[k], true);
+            }
+            const cases = table?.entries ?? NO_TARGETS;
+            for (let k = 0; k < cases.length; k++)
+            {
+                edge(p, cases[k], false);
+            }
         }
-        else if (kind === 'jcc' || kind === 'loop')
-        {
-            edge(p, targets[0], true);
-            edge(p, targets[1] ?? next, true);
-        }
-        else if (kind === 'trap')
-        {
-            edge(p, next, false);
-        }
-        for (const target of returns.get(block.start) ?? NO_TARGETS)
-        {
-            edge(p, target, true);
-        }
-        for (const target of table?.entries ?? NO_TARGETS)
-        {
-            edge(p, target, false);
-        }
-    }
-    /** Whether a block takes its windows from its one way in. */
-    const sole = new Uint8Array(count);
+    };
+    edges();
     for (let s = 0; s < count; s++)
     {
-        const ways = into[s];
-        if (ways.length === 0 || loops[s] === 1 || heads.has(s) || blocks[s].start === entry)
+        first[s + 1] += first[s];
+    }
+    ways = i32Table(first[count]);
+    // Written from each block's first way on, which leaves `first[s]` at the next one's.
+    edges();
+    for (let s = count; s > 0; s--)
+    {
+        first[s] = first[s - 1];
+    }
+    first[0] = 0;
+    const into = { first, ways };
+    if (out !== undefined)
+    {
+        out.into = into;
+    }
+    /** Whether a block takes its windows from its one way in. */
+    const sole = u8Table(count);
+    for (let s = 0; s < count; s++)
+    {
+        if (first[s] === first[s + 1] || loops[s] === 1 || heads.has(s)
+            || blocks[s].start === entry)
         {
             continue;
         }
@@ -1880,10 +1911,11 @@ function inheritance(blocks, entry, heads, returns, out = undefined){
         let later = false;
         let before = -1;
         let lowest = -1;
-        for (const way of ways)
+        for (let w = first[s]; w < first[s + 1]; w++)
         {
+            const way = ways[w];
             const p = way >> 1;
-            one &&= p === ways[0] >> 1;
+            one &&= p === ways[first[s]] >> 1;
             later ||= p >= s;
             if ((way & 1) === 1 && p !== s && loops[p] === 0 && p < s)
             {
@@ -2123,11 +2155,24 @@ const STACK_MOVERS = new Set(['push', 'pop', 'call', 'ret', 'enter', 'leave', 'p
  */
 function writesStack(instruction){
     const { op, operands } = instruction;
-    /** @param {import('../decode/decoder.js').Operand | undefined} operand */
-    const isSp = operand=>operand?.kind === 'reg' && operand.reg === 4 && operand.size >= 2;
-    return STACK_MOVERS.has(op) || isSp(operands[0])
-        || (op === 'xchg' || op === 'xadd' || op === 'cmpxchg') && isSp(operands[1]);
+    return STACK_MOVERS.has(op) || isStackPointer(operands[0])
+        || (op === 'xchg' || op === 'xadd' || op === 'cmpxchg') && isStackPointer(operands[1]);
 }
+
+/**
+ * Whether an operand is esp or sp, whole or in part (ah is reg 4 of a byte's). The
+ * predicates on operands are made once, here, not a function at every instruction.
+ * @param {import('../decode/decoder.js').Operand | undefined} operand
+ */
+export const isStackPointer = operand=>operand?.kind === 'reg' && operand.reg === 4
+    && operand.size >= 2;
+/** @param {import('../decode/decoder.js').Operand} operand */
+export const isXmm = operand=>operand.kind === 'xmm';
+/** @param {import('../decode/decoder.js').Operand} operand */
+export const isMm = operand=>operand.kind === 'mm';
+/** @param {import('../decode/decoder.js').Operand} operand */
+const isVectorOrSegment = operand=>operand.kind === 'mm' || operand.kind === 'xmm'
+    || operand.kind === 'seg';
 
 /**
  * Extent of the stack pointer and its constant-offset operands, by segment: the
@@ -2410,7 +2455,7 @@ function effect(ins, values, forward = false, word = 4){
             || op.startsWith('set') || op.startsWith('cmov');
         KNOWN_OPS.set(op, byOp);
     }
-    const known = byOp || isX87Opcode(ins.opcode) || operands.some(o=>o.kind === 'xmm');
+    const known = byOp || isX87Opcode(ins.opcode) || operands.some(isXmm);
     if (!known || op === 'push' || op === 'pop')
     {
         for (let r = 0; r < sym.length; r++)

@@ -56,7 +56,7 @@ import { addSlowCall, emitInstruction, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     addUndoHelper, armFixed, copyPlan, emitGroupChecks, emitStaleExit, emitStreamWindow,
-    fixedFrameMiss, planBlock,
+    fixedFrameMiss, isStackPointer, planBlock,
     planLoop, planRegion, ramAlways, readsWrapped, registersChanged, stackWindow,
     HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS,
 } from './memory.js';
@@ -69,7 +69,7 @@ import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, hashSlotsOf,
     mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
-import { closeTables, openTables } from './workspace.js';
+import { closeTables, lastingI32Table, openTables } from './workspace.js';
 import { FRAME_ENTRY_BITS } from '@bottlify/cellar';
 import { ANY_TOP } from '../runtime/entries.js';
 
@@ -84,7 +84,7 @@ const I64_WRAP = 0xa7;
 const I32_REINTERPRET_F32 = 0xbc;
 const I32_EXTEND16_S = 0xc1;
 const I64_REINTERPRET_F64 = 0xbd;
-import { SITE, callsOut, guestOf, inlineReturns, sited } from '../region.js';
+import { SITE, blockIndex, callsOut, guestOf, inlineReturns, sited } from '../region.js';
 import {
     analyseX87, floatCondition, isX87, prepareX87, sameState, x87BlockEnd, x87BlockStart,
     x87Edge, x87EntryCheck, x87Epilogue, x87LoadRegisters, x87Normalise,
@@ -1017,7 +1017,7 @@ function emptyReturn(context, b, slotAt, code){
  */
 function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32){
     const record = /** @type {number} */ (layout.flagRecord);
-    const [budget, code, left] = [0, 1, 2];
+    const budget = 0, code = 1, left = 2;
     const tierType = m.type({ params: [ValType.i32], results: [ValType.i32] });
     const b = new Body();
     const locals = [ValType.i32, ValType.i32];
@@ -1178,14 +1178,12 @@ function movesStackAnywhere(instruction){
     {
         return false;
     }
-    // esp or sp written whole or in part (ah is reg 4 of a byte's).
-    /** @param {import('../decode/decoder.js').Operand | undefined} operand */
-    const isRsp = operand=>operand?.kind === 'reg' && operand.reg === 4 && operand.size >= 2;
+    // esp or sp written whole or in part.
     if (op === 'xchg' || op === 'xadd')
     {
-        return isRsp(operands[0]) || isRsp(operands[1]);
+        return isStackPointer(operands[0]) || isStackPointer(operands[1]);
     }
-    if (!isRsp(operands[0]))
+    if (!isStackPointer(operands[0]))
     {
         return false;
     }
@@ -1356,7 +1354,7 @@ export class RegionEmitter {
         /** Locals made at their first use, by use and type (`lazyLocal`). @type {Map<string, number>} */
         this.lazyLocals = new Map();
         /** @type {Map<number, number>} */
-        this.labels = new Map(this.region.blocks.map((block, index)=>[block.start, index]));
+        this.labels = blockIndex(this.region.blocks);
         /** `successorsOf`, once asked. @type {number[][] | null} */
         this.successors = null;
         /** By block, `jumpsOf` it, once asked (`jumpsAt`). @type {number[][]} */
@@ -1370,11 +1368,14 @@ export class RegionEmitter {
         /** By block, `stackWindow` of it, once asked. @type {ReturnType<typeof stackWindow>[]} */
         this.stackWindows = [];
         /**
-         * The first proof reaching each block. Its offset suffices at dispatch
-         * because the window covers every continuation from every proof.
-         * @type {Map<number, { from: number, offset: number }>}
+         * By block, whether a proof reached it, and esp's offset from the first that did
+         * (`stackOffsets`). That offset suffices at dispatch because the window covers
+         * every continuation from every proof.
          */
-        this.stackOffsetOf = new Map();
+        /** @type {Int32Array<ArrayBufferLike>} */
+        this.stackReached = new Int32Array(0);
+        /** @type {Int32Array<ArrayBufferLike>} */
+        this.stackOffsetOf = new Int32Array(0);
         if (this.frames !== null && !this.stackRebased)
         {
             this.stackRebased = !this.boundedStack();
@@ -1646,13 +1647,14 @@ export class RegionEmitter {
          * charges for it (`planCarries`), until its first charge.
          */
         this.blockCarried = 0;
-        /** By block, the one block whose count it charges with its own (`planCarries`).
-         * @type {Map<number, number>} */
-        this.carries = new Map();
-        /** By block, what the way into it left uncharged (`carryInto`). @type {Map<number, number>} */
-        this.owed = new Map();
-        /** By block, the ways into it emitted so far (`wayInto`). @type {Map<number, number>} */
-        this.waysIn = new Map();
+        const count = this.region.blocks.length;
+        /** By block, the one block whose count it charges with its own (`planCarries`), -1
+         * for none; what the way into it left uncharged (`carryInto`), -1 for nothing; the
+         * ways into it emitted so far (`wayInto`). For the whole translation, as their
+         * emitter is (`lastingI32Table`). */
+        this.carries = lastingI32Table(count).fill(-1);
+        this.owed = lastingI32Table(count).fill(-1);
+        this.waysIn = lastingI32Table(count).fill(0);
         /** The block the way being made carries the count into (`carryInto`), or -1. */
         this.carrying = -1;
         /** Each block's marks made so far, in a build that marks them (`markBlock`).
@@ -1808,13 +1810,17 @@ export class RegionEmitter {
     /**
      * Puts the owed low lanes (`pendingLows`) of these registers back into
      * their vectors, here; `clear`: where every later way through has them
-     * (the block's straight line), so they are no longer owed.
+     * (the block's straight line), so they are no longer owed. Null: all of them.
      *
-     * @param {Iterable<number>} indices @param {boolean} clear
+     * @param {Iterable<number> | null} indices @param {boolean} clear
      */
     settleLows(indices, clear){
+        if (this.pendingLows.size === 0)
+        {
+            return;
+        }
         const { b } = this;
-        for (const index of [...indices])
+        for (const index of [...indices ?? this.pendingLows.keys()])
         {
             const how = this.pendingLows.get(index);
             const low = this.lows.get(index);
@@ -2656,7 +2662,7 @@ export class RegionEmitter {
         // Under `planPaths`, of what the parameters do not carry, what a way
         // here wrote since the state block last held it.
         this.deferred.push({ at: b.length, kind: 'store', regs: 'all', x87: false,
-            record: true, ...this.pathStores ? { point: this.notePoint('ret') } : {} });
+            record: true, point: this.pathStores ? this.notePoint('ret') : undefined });
         atState(this.context, b).localGet(Local.budget)
             .storeAt('i32', layout.regs + CallStack.BUDGET);
         b.i32const(Exit.RETURNED).return();
@@ -2822,16 +2828,19 @@ export class RegionEmitter {
                     // run, readable, of one delta (decisions B13): its bounds are all to check;
                     // a thread starts at its stack's top, where only its own window fits.
                     const span = this.stackHighOffset - this.stackLowOffset;
-                    /** @param {number | undefined} block @returns {[number, number]} */
-                    const windowAt = block=>{
-                        const known = block === undefined ? undefined
-                            : this.stackOffsetOf.get(block);
-                        return known === undefined ? [span, span]
-                            : [known.offset - this.stackLowOffset,
-                                this.stackHighOffset - known.offset];
+                    /** @param {number | undefined} address @returns {[number, number]} */
+                    const windowAt = address=>{
+                        const block = address === undefined ? undefined
+                            : this.labels.get(address);
+                        return block === undefined || this.stackReached[block] === 0
+                            ? [span, span] : [this.stackOffsetOf[block] - this.stackLowOffset,
+                                this.stackHighOffset - this.stackOffsetOf[block]];
                     };
-                    /** By window, the labels the dispatch enters with it. @type {Map<string, number[]>} */
-                    const entries = new Map();
+                    /** The windows, and by window the labels the dispatch enters with it.
+                     * @type {[number, number][]} */
+                    const windows = [];
+                    /** @type {number[][]} */
+                    const labelsOf = [];
                     if (window === 'entry')
                     {
                         const blocks = this.region.blocks;
@@ -2840,14 +2849,31 @@ export class RegionEmitter {
                         {
                             const index = entry < count ? entry : this.copies[entry - count];
                             const label = entry < count ? entry : entry + count;
-                            const key = windowAt(blocks[index].start).join();
-                            entries.set(key, [...entries.get(key) ?? [], label]);
+                            const own = /** @type {number} */ (
+                                this.labels.get(blocks[index].start));
+                            const offset = this.stackOffsetOf[own];
+                            const known = this.stackReached[own] === 1;
+                            const below = known ? offset - this.stackLowOffset : span;
+                            const above = known ? this.stackHighOffset - offset : span;
+                            let k = 0;
+                            while (k < windows.length
+                                && (windows[k][0] !== below || windows[k][1] !== above))
+                            {
+                                k++;
+                            }
+                            if (k === windows.length)
+                            {
+                                windows.push([below, above]);
+                                labelsOf.push([]);
+                            }
+                            labelsOf[k].push(label);
                         }
                     }
-                    const windows = window === 'entry'
-                        ? [...entries.keys()].map(key=>key.split(',').map(Number))
-                        : [window === 'exact' ? [-this.stackLowOffset, this.stackHighOffset]
-                            : windowAt(stackAt)];
+                    else
+                    {
+                        windows.push(window === 'exact'
+                            ? [-this.stackLowOffset, this.stackHighOffset] : windowAt(stackAt));
+                    }
                     const esp32 = ()=>{
                         b.localGet(registerLocal(this, 4));
                         if (this.width.bits === 64)
@@ -2879,7 +2905,7 @@ export class RegionEmitter {
                         }
                         // A switch on the label entered, each window its own case.
                         const missed = this.lazyLocal(ValType.i32, 'stackMissed');
-                        const labels = [...entries.values()];
+                        const labels = labelsOf;
                         const depthOf = new Map(labels.flatMap((list, k)=>
                             list.map(label=>[label, k])));
                         const top = Math.max(...depthOf.keys());
@@ -3219,18 +3245,36 @@ export class RegionEmitter {
      */
     stackOffsets(){
         const blocks = this.region.blocks;
+        const count = blocks.length;
         this.stackLowOffset = 0;
         this.stackHighOffset = 0;
-        // Entry, a reset inside a block, a checked block start and a call
-        // return must have disjoint identities, even for code near address 0.
-        const first = { at: this.labels.get(this.region.entry) ?? -1, from: -1, offset: 0 };
-        const offsets = new Map([[this.region.entry, first]]);
-        this.stackOffsetOf = offsets;
+        // By block, the first proof that reached it and esp's offset from it there.
+        // Entry, a reset inside a block, a checked block start and a call return must
+        // have disjoint identities (`from`), even for code near address 0.
+        const reached = lastingI32Table(count);
+        const fromOf = lastingI32Table(count);
+        const offsetOf = lastingI32Table(count);
+        reached.fill(0);
+        this.stackReached = reached;
+        this.stackOffsetOf = offsetOf;
+        const entry = this.labels.get(this.region.entry) ?? -1;
         // A single proof is the common case. Allocate a second table only
         // at a join, and queue each (block, proof) at most once per walk.
         /** @type {Map<number, Map<number, number>> | undefined} */
         let extra;
-        const pending = this.stackProofs.has(this.region.entry) ? [] : [first];
+        /** The walk's queue: block, proof and offset, three numbers each. @type {number[]} */
+        const pending = [];
+        if (!this.stackProofs.has(this.region.entry))
+        {
+            if (entry < 0)
+            {
+                return -1;
+            }
+            reached[entry] = 1;
+            fromOf[entry] = -1;
+            offsetOf[entry] = 0;
+            pending.push(entry, -1, 0);
+        }
         for (const start of this.stackProofs)
         {
             const at = this.labels.get(start);
@@ -3238,18 +3282,16 @@ export class RegionEmitter {
             {
                 return -1;
             }
-            const point = { at, from: blocks.length + at, offset: 0 };
-            offsets.set(start, point);
-            pending.push(point);
+            reached[at] = 1;
+            fromOf[at] = count + at;
+            offsetOf[at] = 0;
+            pending.push(at, count + at, 0);
         }
-        while (pending.length)
+        while (pending.length > 0)
         {
-            const into = /** @type {typeof first} */ (pending.pop());
-            const { at } = into;
-            if (at < 0)
-            {
-                return -1;
-            }
+            const offsetIn = /** @type {number} */ (pending.pop());
+            const fromIn = /** @type {number} */ (pending.pop());
+            const at = /** @type {number} */ (pending.pop());
             const block = blocks[at];
             // Each round of `boundedStack` walks the blocks again; a block's window is its own.
             const segments = this.stackWindows[at] ??= stackWindow(block,
@@ -3258,14 +3300,15 @@ export class RegionEmitter {
             {
                 return -1;
             }
-            segments.forEach((segment, k)=>{
-                const base = k === 0 ? into.offset : 0;
-                this.stackLowOffset = Math.min(this.stackLowOffset, base + segment.low);
-                this.stackHighOffset = Math.max(this.stackHighOffset, base + segment.high);
-            });
+            for (let k = 0; k < segments.length; k++)
+            {
+                const base = k === 0 ? offsetIn : 0;
+                this.stackLowOffset = Math.min(this.stackLowOffset, base + segments[k].low);
+                this.stackHighOffset = Math.max(this.stackHighOffset, base + segments[k].high);
+            }
             const last = segments.length - 1;
-            const origin = last === 0 ? into.from : at;
-            const delta = last === 0 ? into.offset + segments[0].delta : segments[last].delta;
+            const origin = last === 0 ? fromIn : at;
+            const delta = last === 0 ? offsetIn + segments[0].delta : segments[last].delta;
             // A call returning to this region has already checked the callee's
             // final stack pointer in checkFrameAssumptions, including ret n.
             const returned = this.callReturn && callsOut(block, this.labels)
@@ -3282,17 +3325,17 @@ export class RegionEmitter {
                 }
                 const from = target === returned ? -2 - at : origin;
                 const offset = target === returned ? 0 : delta;
-                const known = offsets.get(target);
-                if (known === undefined)
+                if (reached[index] === 0)
                 {
-                    const point = { at: index, from, offset };
-                    offsets.set(target, point);
-                    pending.push(point);
+                    reached[index] = 1;
+                    fromOf[index] = from;
+                    offsetOf[index] = offset;
+                    pending.push(index, from, offset);
                     continue;
                 }
-                if (known.from === from)
+                if (fromOf[index] === from)
                 {
-                    if (known.offset !== offset)
+                    if (offsetOf[index] !== offset)
                     {
                         return target;
                     }
@@ -3309,7 +3352,7 @@ export class RegionEmitter {
                 if (prior === undefined)
                 {
                     others.set(from, offset);
-                    pending.push({ at: index, from, offset });
+                    pending.push(index, from, offset);
                 }
                 else if (prior !== offset)
                 {
@@ -3393,7 +3436,7 @@ export class RegionEmitter {
         const exits = this.points.filter(point=>point.kind === 'exit');
         const needs = exits.map(dirty);
         // The sets most ways out need, besides all of them, by how many need each.
-        /** @type {Map<string, { locals: number[], ways: number }>} */
+        /** @type {Map<number, { locals: number[], ways: number }>} */
         const sets = new Map();
         for (let k = 0; k < needs.length; k++)
         {
@@ -3403,7 +3446,14 @@ export class RegionEmitter {
                 // All of them: the first kind, whatever the rest.
                 continue;
             }
-            const key = need.join();
+            // A need is some of `stored` (22 locals at most), in its order: which, as bits.
+            let key = 0;
+            for (let j = 0, at = 0; j < stored.length; j++)
+            {
+                const has = at < need.length && need[at] === stored[j];
+                at += has ? 1 : 0;
+                key = key * 2 + (has ? 1 : 0);
+            }
             const set = sets.get(key) ?? { locals: need, ways: 0 };
             set.ways++;
             sets.set(key, set);
@@ -5001,14 +5051,14 @@ export class RegionEmitter {
         });
         for (const t of this.interior)
         {
-            const [s, ...more] = from[t];
+            const s = from[t][0];
             // A block emitted twice (a hoisted loop's copies) has two ways out.
-            if (more.length === 0 && s !== undefined && s < t && !this.loopEnds.has(t)
+            if (from[t].length === 1 && s < t && !this.loopEnds.has(t)
                 && !this.loopsOntoItself(t) && !this.loopsOntoItself(s)
                 && blocks[t].instructions.every(ins=>!CARRY_STOPS.has(ins.op)
                     && !ins.prefixes.rep && !ins.prefixes.repne))
             {
-                this.carries.set(t, s);
+                this.carries[t] = s;
             }
         }
     }
@@ -5022,7 +5072,7 @@ export class RegionEmitter {
     carriesInto(target){
         const at = this.labels.get(target);
         // A loop run two turns a wasm turn has two ways out to each block after it.
-        return at !== undefined && this.carries.get(at) === this.blockIndex && !this.copying
+        return at !== undefined && this.carries[at] === this.blockIndex && !this.copying
             && this.controls.length === this.blockDepth
             && (this.pairing === null || at >= this.pairing.lo && at <= this.pairing.hi);
     }
@@ -5050,11 +5100,11 @@ export class RegionEmitter {
     wayInto(index){
         if (!this.copying)
         {
-            this.waysIn.set(index, (this.waysIn.get(index) ?? 0) + 1);
+            this.waysIn[index]++;
         }
         if (this.carrying === index)
         {
-            this.owed.set(index, this.blockRetired);
+            this.owed[index] = this.blockRetired;
             this.carrying = -1;
         }
     }
@@ -5071,7 +5121,7 @@ export class RegionEmitter {
         const block = this.region.blocks[index];
         // The test runs where the block is entered: what came into it.
         this.openSegment(index, null, true);
-        this.blockRetired = this.copying ? 0 : this.owed.get(index) ?? 0;
+        this.blockRetired = this.copying ? 0 : Math.max(this.owed[index], 0);
         this.blockCarried = this.blockRetired;
         this.staleCheck = false;
         this.current = block.instructions[0];
@@ -5251,14 +5301,14 @@ export class RegionEmitter {
         this.fcmp = null;
         this.carryBit = -1;
         this.dead = false;
-        this.blockRetired = this.copying ? 0 : this.owed.get(index) ?? 0;
+        this.blockRetired = this.copying ? 0 : Math.max(this.owed[index], 0);
         this.blockCarried = this.blockRetired;
-        if (this.owed.has(index) && this.waysIn.get(index) !== 1)
+        if (this.owed[index] >= 0 && this.waysIn[index] !== 1)
         {
-            throw new Error(`block ${index}: its count carried, ${this.waysIn.get(index)} ways in`);
+            throw new Error(`block ${index}: its count carried, ${this.waysIn[index]} ways in`);
         }
-        this.owed.delete(index);
-        this.waysIn.delete(index);
+        this.owed[index] = -1;
+        this.waysIn[index] = 0;
         this.blockDepth = this.controls.length;
         this.blockIndex = index;
         this.at = -1;
@@ -5886,7 +5936,7 @@ export class RegionEmitter {
             if (i === block.instructions.length - 1 && block.exit.kind !== 'fallthrough')
             {
                 // The block's way on: its vectors whole before any of it.
-                this.settleLows(this.pendingLows.keys(), true);
+                this.settleLows(null, true);
                 this.freezeKill();
             }
             const bodyAt = this.b.length;
@@ -5955,7 +6005,7 @@ export class RegionEmitter {
                 this.close();
             }
         }
-        this.settleLows(this.pendingLows.keys(), true);
+        this.settleLows(null, true);
         return true;
     }
 
@@ -6675,7 +6725,7 @@ export class RegionEmitter {
             this.clearRecord();
         }
         // This way out has the owed lanes; the block's way on still owes them.
-        this.settleLows(this.pendingLows.keys(), false);
+        this.settleLows(null, false);
         if (this.staleCheck)
         {
             // The instruction stored and leaves in the same breath (a call):
@@ -6719,7 +6769,7 @@ export class RegionEmitter {
             // which, once every way out is known (`planPaths`).
             this.deferred.push({ at: this.b.length, kind: 'exit', regs: 'none', x87: false,
                 depth: this.depthOf('out'), code, emptied,
-                ...this.pathStores ? { point: this.notePoint('exit') } : {} });
+                point: this.pathStores ? this.notePoint('exit') : undefined });
             return;
         }
         this.b.br(this.depthOf(emptied ? 'emptied' : 'out'));
@@ -6862,7 +6912,7 @@ export function liveFlagsOut(blocks, labels, precise = true){
  */
 export function planStructure(region, returns, callReturn = false){
     const { blocks } = region;
-    const index = new Map(blocks.map((block, i)=>[block.start, i]));
+    const index = blockIndex(blocks);
     /** @type {number[]} the blocks entered from outside the region besides its entry */
     const roots = [index.get(region.entry) ?? 0];
     /** @type {number[]} the return addresses of calls that leave only when they go elsewhere */

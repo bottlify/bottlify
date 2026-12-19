@@ -1086,7 +1086,7 @@ export class Body {
      *     the memory's already (`memory64`)
      */
     load(kind, { offset = 0, align, memory, guest = false, place = false } = {}){
-        const [opcode, natural] = LOADS[kind];
+        const opcode = LOADS[kind][0], natural = LOADS[kind][1];
         if (typeof offset !== 'number')
         {
             if (guest)
@@ -1140,7 +1140,7 @@ export class Body {
      *     guest?: boolean, place?: boolean }} [options]
      */
     store(kind, { offset = 0, align, memory, guest = false, place = false } = {}){
-        const [opcode, natural] = STORES[kind];
+        const opcode = STORES[kind][0], natural = STORES[kind][1];
         memory = guest ? this.guestAddress(valueOf(kind), memory, false, offset) : memory;
         this.widened(valueOf(kind), false, guest || place);
         return this.byte(opcode).memarg(align ?? natural, offset, memory);
@@ -1159,7 +1159,7 @@ export class Body {
         {
             throw new Error(`encoder: no such atomic (${kind})`);
         }
-        const [opcode, natural] = entry;
+        const opcode = entry[0], natural = entry[1];
         const above = kind.startsWith('load') ? undefined : valueOf(kind.replace(/^[a-z]+_/, ''));
         const twice = kind.startsWith('cmpxchg');
         memory = guest ? this.guestAddress(above, memory, twice, offset) : memory;

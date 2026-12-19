@@ -100,7 +100,7 @@ function crtCall(e, instruction){
         case 'memmove': case 'memcpy': case 'memset':
         {
             arguments3(e, operation === 'memset');
-            const [dst, src] = [Local.t0, Local.t1];
+            const dst = Local.t0, src = Local.t1;
             spans(e, operation, dst, src);
             leaveUnless(e, instruction);
             charge(e);
@@ -413,7 +413,7 @@ function stepOn(e, local){
 function compare(e, instruction, operation){
     const { b } = e;
     const strings = operation === 'strcmp';
-    const [one, two] = [Local.t0, Local.t1];
+    const one = Local.t0, two = Local.t1;
     b.i32const(0).localSet(Local.addr);
     argument(e, 0, one);
     argument(e, 1, two);

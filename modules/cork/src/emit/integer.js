@@ -36,7 +36,7 @@ import { CallStack, Exit, Local, STATE_PARAMS, keepsFlags } from './region.js';
 import {
     belowFourGiB, checkAccess, emitStaleExit, looseStackStore, noteStore, plannedDelta, stackAccess,
     stackLow, windowAddress, placedAddress, placedPointer,
-    wrapsRead, ram, ramAt, registersChanged, RARE,
+    isMm, isXmm, wrapsRead, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
 import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, mechanismAt } from '../runtime/layout.js';
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
@@ -169,11 +169,11 @@ function classOf(instruction){
     {
         return 'x87';
     }
-    if (instruction.operands.some(operand=>operand.kind === 'mm'))
+    if (instruction.operands.some(isMm))
     {
         return 'mmx';
     }
-    if (instruction.operands.some(operand=>operand.kind === 'xmm'))
+    if (instruction.operands.some(isXmm))
     {
         return 'sse';
     }
@@ -228,6 +228,9 @@ export function profileCall(e, site, target = undefined){
     e.close();
     e.close();
 }
+
+/** The options of an access only written, `noteStore` after it (`checkAccess`): one object for all. */
+const STORE_ONLY = Object.freeze({ store: true });
 
 /** The `Mechanism` a call out of its region counts by why its callee stayed apart. */
 const APART = Object.freeze({
@@ -739,7 +742,7 @@ function farPastPrediction(e){
 export function emitInstruction(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands, size } = instruction;
-    const [dst, src] = operands;
+    const dst = operands[0], src = operands[1];
     const next = (instruction.eip + instruction.length) >>> 0;
     if (e.context.leaveOut.size > 0 && e.context.leaveOut.has(classOf(instruction)))
     {
@@ -863,16 +866,6 @@ export function emitInstruction(e, instruction, flagsLive){
                 .store('i32', ram(e, 2));
             return true;
         }
-        case 'sldt':
-        case 'str':
-        case 'smsw':
-        {
-            const value = instruction.op === 'sldt' ? SYSTEM_TABLES.ldt
-                : instruction.op === 'str' ? SYSTEM_TABLES.tr : SYSTEM_TABLES.cr0 & 0xffff;
-            prepare(e, dst);
-            writeOp(e, dst, ()=>b.i32const(value));
-            return true;
-        }
         case 'rdtsc':
             // The time-stamp counter, read through the host's import (the
             // host's clock): the low word to eax, the high word to edx.
@@ -884,181 +877,11 @@ export function emitInstruction(e, instruction, flagsLive){
             b.localGet(Local.t64).i64const(32n).op(I64.shrU).op(I64.wrap);
             writeReg(e, 2, 4, false);
             return true;
-        case 'mov':
-            if (dst.kind === 'seg')
-            {
-                // Flat segments: a load of a segment register changes no base
-                // this engine keeps (fs's is the thread block's, set by the
-                // host), and the selector reads back as the constant below.
-                return true;
-            }
-            if (src.kind === 'seg')
-            {
-                // A segment register read into a register clears the upper half
-                // unless the operand-size prefix asks for a word; into memory it
-                // writes its word.
-                const target = dst.kind === 'reg' && !instruction.prefixes.operand
-                    ? { ...dst, size: 4 } : dst;
-                prepare(e, dst);
-                writeOp(e, target, ()=>b.i32const(SELECTORS[/** @type {number} */ (src.reg)]));
-                return true;
-            }
-            if (dst.kind === 'mem')
-            {
-                prepare(e, dst, { store: true });
-            }
-            else
-            {
-                prepare(e, src);
-            }
-            writeOp(e, dst, ()=>readOp(e, src), src.kind === 'reg' || src.kind === 'mem');
-            return true;
-        case 'movzx':
-            prepare(e, src);
-            writeOp(e, dst, ()=>{
-                readOp(e, src);
-                if (dst.size === 8)
-                {
-                    b.op(I64.extendU);
-                }
-            }, true);
-            return true;
-        case 'movsx':
-            prepare(e, src);
-            writeOp(e, dst, ()=>{
-                readOp(e, src);
-                b.op(src.size === 1 ? I32_EXTRA.extend8s : I32_EXTRA.extend16s);
-                if (dst.size === 8)
-                {
-                    b.op(I64.extendS);
-                }
-            });
-            return true;
-        case 'movsxd':
-            // A dword sign-extended into a quadword; into a dword (no REX.W) a move.
-            prepare(e, src);
-            writeOp(e, dst, ()=>{
-                readOp(e, src);
-                if (dst.size === 8)
-                {
-                    b.op(I64.extendS);
-                }
-            }, true);
-            return true;
-        case 'lea':
-            writeOp(e, dst, ()=>{
-                if (dst.size === 8)
-                {
-                    emitAddress64(e, { ...src, segment: 3 });
-                    return;
-                }
-                emitAddress(e, src, false);
-            });
-            return true;
-        case 'xchg':
-        {
-            const held = size === 8 ? Local.t64b : Local.t1;
-            prepare(e, dst.kind === 'mem' ? dst : src);
-            readOp(e, dst);
-            b.localSet(held);
-            writeOp(e, dst, ()=>readOp(e, src), true);
-            writeOp(e, src, ()=>b.localGet(held), true);
-            return true;
-        }
         case 'add': case 'adc': case 'sub': case 'sbb': case 'cmp': case 'xadd':
             arithmetic(e, instruction, flagsLive);
             return true;
         case 'and': case 'or': case 'xor': case 'test':
             logic(e, instruction, flagsLive);
-            return true;
-        case 'inc': case 'dec':
-        {
-            // CF stays: with the flags live the word takes the CF of the record
-            // before (the rest the record replaces) and the record takes op1 --
-            // nothing between the two leaves; with them dead a pending record
-            // (whose CF a later reader may still fold) must keep its operands,
-            // so the value goes through a scratch local instead.
-            const value = flagsLive ? Local.op1 : Local.t1;
-            // Only when CF itself is read before something writes it again.
-            if (flagsLive && (e.flagsAfter & CF) !== 0)
-            {
-                e.carryIntoWord();
-            }
-            prepare(e, dst);
-            readOp(e, dst);
-            if (value === Local.op1)
-            {
-                setOperand(e, value, size);
-            }
-            else if (size === 8)
-            {
-                b.localSet(Local.t64b);
-            }
-            else
-            {
-                b.localSet(value);
-            }
-            writeOp(e, dst, ()=>{
-                if (value === Local.op1)
-                {
-                    getOperand(e, value, size);
-                }
-                else
-                {
-                    b.localGet(size === 8 ? Local.t64b : value);
-                }
-                if (size === 8)
-                {
-                    b.i64const(1n).op(op === 'inc' ? I64.add : I64.sub);
-                }
-                else
-                {
-                    b.i32const(1).op(op === 'inc' ? I32.add : I32.sub);
-                }
-                mask(e, size);
-                if (flagsLive)
-                {
-                    e.record(op === 'inc' ? Kind.INC : Kind.DEC, size);
-                }
-            });
-            return true;
-        }
-        case 'neg':
-            prepare(e, dst);
-            readOp(e, dst);
-            setOperand(e, Local.op2, size);
-            writeOp(e, dst, ()=>{
-                if (size === 8)
-                {
-                    b.i64const(0n).localGet(Local.op2).op(I64.sub);
-                }
-                else
-                {
-                    b.i32const(0);
-                    getOperand(e, Local.op2, size);
-                    b.op(I32.sub);
-                }
-                mask(e, size);
-                if (flagsLive)
-                {
-                    e.record(Kind.NEG, size);
-                }
-            });
-            return true;
-        case 'not':
-            prepare(e, dst);
-            writeOp(e, dst, ()=>{
-                readOp(e, dst);
-                if (size === 8)
-                {
-                    b.i64const(-1n).op(I64.xor);
-                }
-                else
-                {
-                    b.i32const(-1).op(I32.xor);
-                }
-                mask(e, size);
-            });
             return true;
         case 'shl': case 'sal': case 'shr': case 'sar':
             return shift(e, instruction, flagsLive);
@@ -1140,82 +963,6 @@ export function emitInstruction(e, instruction, flagsLive){
                 writeReg(e, 2, 4, false);
             }
             return true;
-        case 'push':
-            if (dst.kind === 'mem')
-            {
-                prepare(e, dst);
-            }
-            if (dst.kind === 'seg')
-            {
-                push(e, size, ()=>b.i32const(SELECTORS[/** @type {number} */ (dst.reg)]));
-            }
-            else
-            {
-                push(e, dst.kind === 'imm' ? dst.size : dst.size, ()=>readOp(e, dst));
-            }
-            return true;
-        case 'pop':
-            if (dst.kind === 'seg')
-            {
-                // As `mov` to a segment register: the value goes nowhere.
-                b.localGet(registerLocal(e, 4)).i32const(size).op(I32.add)
-                    .localSet(registerLocal(e, 4));
-                return true;
-            }
-            // The value is read before the increment, and the write comes
-            // after it: `pop esp` then holds the value, `pop [esp+x]`
-            // addresses with the incremented esp -- folded into the
-            // displacement, so the destination is checked before esp moves
-            // and a fault on it leaves the pop undone.
-            stackAccess(e, dst.size);
-            {
-                const popped = dst.size === 8 ? Local.t64b : Local.t1;
-                const run = stackRun(e, 'pop');
-                if (run !== null)
-                {
-                    // A run of pops reads each off esp as the run found it,
-                    // which moves once, at the last (`stackRun`).
-                    b.localGet(registerLocal(e, 4))
-                        .load('i32', ram(e, run.offset)).localSet(popped);
-                    if (run.last)
-                    {
-                        addStack(e, run.moves);
-                    }
-                    writeOp(e, dst, ()=>b.localGet(popped));
-                    return true;
-                }
-                b.localGet(Local.addr).load(dst.size === 8 ? 'i64'
-                    : dst.size === 2 ? 'i32_16u' : 'i32', ram(e))
-                    .localSet(popped);
-                if (dst.kind === 'mem')
-                {
-                    // The same operand to both: its address, the incremented
-                    // esp's, is the one the store goes to however it is taken.
-                    const moved = dst.base === 4
-                        ? { ...dst, disp: ((dst.disp ?? 0) + dst.size) | 0 } : dst;
-                    prepare(e, moved, { store: true });
-                    writeOp(e, moved, ()=>b.localGet(popped));
-                    addStack(e, dst.size);
-                    return true;
-                }
-                addStack(e, dst.size);
-                writeOp(e, dst, ()=>b.localGet(popped));
-            }
-            return true;
-        case 'pushad':
-        {
-            // The original esp is pushed in its slot; `push` scratches t2, so it
-            // is kept in t1. With a 66 prefix the eight are words. The whole
-            // span is checked first so a fault leaves nothing pushed.
-            b.localGet(registerLocal(e, 4)).localSet(Local.t1);
-            b.localGet(registerLocal(e, 4)).i32const(8 * size).op(I32.sub).localSet(Local.addr);
-            checkAccess(e, 8 * size);
-            for (let r = 0; r < 8; r++)
-            {
-                push(e, size, ()=>b.localGet(r === 4 ? Local.t1 : registerLocal(e, r)));
-            }
-            return true;
-        }
         case 'popad':
             // The whole span checked once: a fault leaves nothing popped.
             stackAccess(e, 8 * size);
@@ -1238,16 +985,6 @@ export function emitInstruction(e, instruction, flagsLive){
                 b.localGet(registerLocal(e, 4)).i32const(size).op(I32.add)
                     .localSet(registerLocal(e, 4));
             }
-            return true;
-        case 'pushf':
-            e.materialise();
-            push(e, size, ()=>{
-                b.localGet(Local.flags).i32const(2).op(I32.or);
-                if (size === 8)
-                {
-                    b.op(I64.extendU);
-                }
-            });
             return true;
         case 'popf':
         {
@@ -1345,6 +1082,522 @@ export function emitInstruction(e, instruction, flagsLive){
             }
             e.exitDynamic(Exit.UNTRANSLATED);
             e.dead = true;
+            return true;
+        case 'ret':
+            if (isLong(e))
+            {
+                returnLong(e, instruction);
+                return true;
+            }
+            stackAccess(e, 4);
+            b.localGet(Local.addr).load('i32', ram(e))
+                .localSet(Local.eip);
+            b.localGet(registerLocal(e, 4))
+                .i32const(4 + (dst ? /** @type {number} */ (dst.value) : 0))
+                .op(I32.add).localSet(registerLocal(e, 4));
+            // Charged once, here at the block's depth, for every way out below:
+            // a charge inside the `if` left the block's count standing, and the
+            // jump's own budget or untranslated exit charged it a second time
+            // (+2 a spent budget for `inc edx; ret`).
+            e.charge();
+            // To the wasm call waiting for it first (`returnToCall`), then back
+            // to a call of this region whose callee it formed in: a jump.
+            if (e.context.callReturn)
+            {
+                returnToCall(e);
+            }
+            for (const at of e.returns.get(e.region.blocks[e.blockIndex].start) ?? [])
+            {
+                b.localGet(Local.eip).i32const(guestOf(at)).op(I32.eq);
+                e.openIf('return');
+                e.countMechanism(Mechanism.RET_FORMED);
+                e.jumpTo(at);
+                e.close();
+            }
+            e.countMechanism(Mechanism.RET_LEFT);
+            e.exitDynamic(Exit.UNTRANSLATED);
+            e.dead = true;
+            return true;
+        case 'leave':
+            // esp <- ebp, then bp or ebp popped: a word pop merges into ebp.
+            // The pop's access is checked before esp moves.
+            if (isLong(e))
+            {
+                leaveLong(e, size === 2 ? 2 : 8);
+                return true;
+            }
+            b.localGet(registerLocal(e, 5)).localSet(Local.addr);
+            checkAccess(e, size);
+            b.localGet(Local.addr).i32const(size).op(I32.add).localSet(registerLocal(e, 4));
+            b.localGet(Local.addr)
+                .load(size === 2 ? 'i32_16u' : 'i32', ram(e));
+            writeReg(e, 5, size, false);
+            return true;
+        case 'loop': case 'loope': case 'loopne':
+            if (isLong(e) && !instruction.prefixes.address)
+            {
+                b.localGet(registerLocal(e, 1)).i64const(1n).op(I64.sub)
+                    .localSet(registerLocal(e, 1));
+            }
+            else if (isLong(e))
+            {
+                // ecx under the address-size prefix, rcx's high half cleared.
+                getReg32(e, 1);
+                b.i32const(1).op(I32.sub);
+                writeReg(e, 1, 4, false);
+            }
+            else if (instruction.prefixes.address)
+            {
+                b.localGet(registerLocal(e, 1)).i32const(1).op(I32.sub).i32const(0xffff)
+                    .op(I32.and);
+                writeReg(e, 1, 2, false);
+            }
+            else
+            {
+                b.localGet(registerLocal(e, 1)).i32const(1).op(I32.sub)
+                    .localSet(registerLocal(e, 1));
+            }
+            return true;
+        case 'jecxz':
+            return true;
+        case 'bt': case 'bts': case 'btr': case 'btc':
+            return bitTest(e, instruction, flagsLive);
+        case 'crc32':
+        {
+            // CRC-32C of the source's bytes, low first, over the destination as
+            // it stands (the SDM's CRC32), a bit at a time: the polynomial
+            // 0x82F63B78 reflected, xored in where the bit shifted out is set.
+            if (isLong(e) && (dst.size === 8 || src.size === 8))
+            {
+                return false;
+            }
+            prepare(e, src);
+            readOp(e, src);
+            b.localSet(Local.t2);
+            getReg32(e, /** @type {number} */ (dst.reg));
+            b.localSet(Local.t1);
+            for (let i = 0; i < src.size; i++)
+            {
+                b.localGet(Local.t1).localGet(Local.t2);
+                if (i > 0)
+                {
+                    b.i32const(i * 8).op(I32.shrU);
+                }
+                b.i32const(0xff).op(I32.and).op(I32.xor).localSet(Local.t1);
+                for (let bit = 0; bit < 8; bit++)
+                {
+                    b.localGet(Local.t1).i32const(1).op(I32.shrU);
+                    b.i32const(0).localGet(Local.t1).i32const(1).op(I32.and).op(I32.sub)
+                        .i32const(0x82f63b78 | 0).op(I32.and);
+                    b.op(I32.xor).localSet(Local.t1);
+                }
+            }
+            b.localGet(Local.t1);
+            writeReg(e, /** @type {number} */ (dst.reg), 4, false);
+            return true;
+        }
+        case 'bswap':
+            if (size === 8)
+            {
+                swapQuad(e, /** @type {number} */ (dst.reg));
+                return true;
+            }
+            getReg32(e, /** @type {number} */ (dst.reg));
+            b.localSet(Local.t1);
+            b.localGet(Local.t1).i32const(24).op(I32.shrU);
+            b.localGet(Local.t1).i32const(8).op(I32.shrU).i32const(0xff00).op(I32.and).op(I32.or);
+            b.localGet(Local.t1).i32const(8).op(I32.shl).i32const(0xff0000).op(I32.and).op(I32.or);
+            b.localGet(Local.t1).i32const(24).op(I32.shl).op(I32.or);
+            writeReg(e, /** @type {number} */ (dst.reg), 4, false);
+            return true;
+        case 'movs': case 'stos': case 'lods': case 'cmps': case 'scas':
+            return stringInstruction(e, instruction);
+        case 'out':
+            if (instruction.opcode === 'ef' && src.size === 4 && e.context.trapPort !== undefined)
+            {
+                // To the trap port: the host's own call channel. The state
+                // block is written back complete by the exit, the host runs
+                // the handler the port write would have reached, and the
+                // program resumes past the instruction -- or wherever the
+                // handler put EIP. Any other port is the other executor's.
+                getReg32(e, 2);
+                b.i32const(0xffff).op(I32.and).i32const(e.context.trapPort).op(I32.ne);
+                e.openIf('port');
+                e.exitBefore(instruction.eip, Exit.UNTRANSLATED);
+                e.close();
+                // Without the import, or in a region where the x87 and MMX
+                // views of the registers meet, the exit past the instruction,
+                // which the host answers the same.
+                if (e.context.trap === undefined || e.x87.hasMmx)
+                {
+                    e.exitAt(next, Exit.TRAP);
+                    e.dead = true;
+                    return true;
+                }
+                if (e.x87.active)
+                {
+                    // The x87 registers back in their own locals and written
+                    // back with the rest, the handler run, everything taken
+                    // back -- and the region leaves for wherever EIP is, past
+                    // the write or where the handler moved it: the handler may
+                    // have popped or pushed (a double handed back in ST0), and
+                    // the code after the write is compiled for the top the
+                    // tracker followed. The transfer finds the code for the top
+                    // the machine has, where the exit to the host's loop cost
+                    // a round of it for every call.
+                    e.charge();
+                    b.i32const(next).localSet(Local.eip);
+                    x87Normalise(e);
+                    e.storeState();
+                    e.resetRun();
+                    getReg32(e, 0);
+                    b.call(e.context.trap).localSet(Local.t1);
+                    e.loadState();
+                    x87Reloaded(e);
+                    atState(e.context, b).loadAt('i32', e.layout.eip).localSet(Local.eip);
+                    endTurnIfAsked(e);
+                    e.exitDynamic(Exit.UNTRANSLATED);
+                    e.dead = true;
+                    return true;
+                }
+                // From here: the state block written back with EIP past the
+                // instruction and the count charged, the host's handler run,
+                // the state taken back -- the handler's answer is in it --
+                // and the program going on after the write unless the
+                // handler moved EIP, in which case the region leaves there.
+                e.charge();
+                b.i32const(next).localSet(Local.eip);
+                e.storeState();
+                e.resetRun();
+                getReg32(e, 0);
+                b.call(e.context.trap).localTee(Local.t1);
+                e.openGuard('moved');
+                e.loadState();
+                atState(e.context, b).loadAt('i32', e.layout.eip).localSet(Local.eip);
+                endTurnIfAsked(e);
+                e.exitDynamic(Exit.UNTRANSLATED);
+                e.close();
+                e.loadState();
+                e.checkFrameAssumptions(next);
+                e.trapped = true;
+                return true;
+            }
+            return false;
+        case 'cmpxchg8b':
+            return cmpxchg8b(e, instruction, flagsLive);
+        case 'cmpxchg16b':
+            return cmpxchg16b(e, instruction, flagsLive);
+        case 'daa': case 'das': case 'aaa': case 'aas': case 'aam': case 'aad':
+            return decimal(e, instruction);
+        case 'int3': case 'int': case 'into':
+            // Left to the interpreter, before the instruction: a trap taken
+            // past it would be skipped by a host that re-executes the
+            // instruction to raise it, and the interpreter raises the
+            // software interrupt as the fault the host delivers.
+            e.exitBefore(instruction.eip, Exit.UNTRANSLATED);
+            e.dead = true;
+            return true;
+        case 'ud2': case 'ud1':
+            e.exitBefore(instruction.eip, Exit.FAULT, 6);
+            e.dead = true;
+            return true;
+        case 'salc':
+            e.pushFlag(CF);
+            b.localSet(Local.t1);
+            b.i32const(0).localGet(Local.t1).op(I32.sub).i32const(0xff).op(I32.and);
+            writeReg(e, 0, 1, false);
+            return true;
+        case 'mov':
+            if (dst.kind === 'seg')
+            {
+                // Flat segments: a load of a segment register changes no base
+                // this engine keeps (fs's is the thread block's, set by the
+                // host), and the selector reads back as the constant below.
+                return true;
+            }
+            if (src.kind === 'seg')
+            {
+                // A segment register read into a register clears the upper half
+                // unless the operand-size prefix asks for a word; into memory it
+                // writes its word.
+                const target = dst.kind === 'reg' && !instruction.prefixes.operand
+                    ? { ...dst, size: 4 } : dst;
+                prepare(e, dst);
+                writeOp(e, target, SELECTORS[/** @type {number} */ (src.reg)]);
+                return true;
+            }
+            if (dst.kind === 'mem')
+            {
+                prepare(e, dst, STORE_ONLY);
+            }
+            else
+            {
+                prepare(e, src);
+            }
+            writeOp(e, dst, src, src.kind === 'reg' || src.kind === 'mem');
+            return true;
+        case 'push':
+            if (dst.kind === 'mem')
+            {
+                prepare(e, dst);
+            }
+            if (dst.kind === 'seg')
+            {
+                push(e, size, SELECTORS[/** @type {number} */ (dst.reg)]);
+            }
+            else
+            {
+                push(e, dst.kind === 'imm' ? dst.size : dst.size, dst);
+            }
+            return true;
+        case 'movnti':
+            // A non-temporal store is a store.
+            prepare(e, dst);
+            writeOp(e, dst, src);
+            return true;
+        // The cases that hand a lowering its value as a function, and the rest.
+        default:
+            return emitValueCase(e, instruction, flagsLive);
+    }
+}
+
+/**
+ * `emitInstruction`'s cases that hand a lowering its value as a function (`writeOp`,
+ * `push`): apart, as a function whose variables such a function captures is given a
+ * context at every call, which every other instruction then paid for too.
+ *
+ * @param {E} e @param {Instruction} instruction @param {boolean} flagsLive
+ * @returns {boolean}
+ */
+function emitValueCase(e, instruction, flagsLive){
+    const { b } = e;
+    const { op, operands, size } = instruction;
+    const dst = operands[0], src = operands[1];
+    const next = (instruction.eip + instruction.length) >>> 0;
+    switch (op)
+    {
+        case 'sldt':
+        case 'str':
+        case 'smsw':
+        {
+            const value = instruction.op === 'sldt' ? SYSTEM_TABLES.ldt
+                : instruction.op === 'str' ? SYSTEM_TABLES.tr : SYSTEM_TABLES.cr0 & 0xffff;
+            prepare(e, dst);
+            writeOp(e, dst, ()=>b.i32const(value));
+            return true;
+        }
+        case 'movzx':
+            prepare(e, src);
+            writeOp(e, dst, ()=>{
+                readOp(e, src);
+                if (dst.size === 8)
+                {
+                    b.op(I64.extendU);
+                }
+            }, true);
+            return true;
+        case 'movsx':
+            prepare(e, src);
+            writeOp(e, dst, ()=>{
+                readOp(e, src);
+                b.op(src.size === 1 ? I32_EXTRA.extend8s : I32_EXTRA.extend16s);
+                if (dst.size === 8)
+                {
+                    b.op(I64.extendS);
+                }
+            });
+            return true;
+        case 'movsxd':
+            // A dword sign-extended into a quadword; into a dword (no REX.W) a move.
+            prepare(e, src);
+            writeOp(e, dst, ()=>{
+                readOp(e, src);
+                if (dst.size === 8)
+                {
+                    b.op(I64.extendS);
+                }
+            }, true);
+            return true;
+        case 'lea':
+            writeOp(e, dst, ()=>{
+                if (dst.size === 8)
+                {
+                    emitAddress64(e, { ...src, segment: 3 });
+                    return;
+                }
+                emitAddress(e, src, false);
+            });
+            return true;
+        case 'xchg':
+        {
+            const held = size === 8 ? Local.t64b : Local.t1;
+            prepare(e, dst.kind === 'mem' ? dst : src);
+            readOp(e, dst);
+            b.localSet(held);
+            writeOp(e, dst, src, true);
+            writeOp(e, src, ()=>b.localGet(held), true);
+            return true;
+        }
+        case 'inc': case 'dec':
+        {
+            // CF stays: with the flags live the word takes the CF of the record
+            // before (the rest the record replaces) and the record takes op1 --
+            // nothing between the two leaves; with them dead a pending record
+            // (whose CF a later reader may still fold) must keep its operands,
+            // so the value goes through a scratch local instead.
+            const value = flagsLive ? Local.op1 : Local.t1;
+            // Only when CF itself is read before something writes it again.
+            if (flagsLive && (e.flagsAfter & CF) !== 0)
+            {
+                e.carryIntoWord();
+            }
+            prepare(e, dst);
+            readOp(e, dst);
+            if (value === Local.op1)
+            {
+                setOperand(e, value, size);
+            }
+            else if (size === 8)
+            {
+                b.localSet(Local.t64b);
+            }
+            else
+            {
+                b.localSet(value);
+            }
+            writeOp(e, dst, ()=>{
+                if (value === Local.op1)
+                {
+                    getOperand(e, value, size);
+                }
+                else
+                {
+                    b.localGet(size === 8 ? Local.t64b : value);
+                }
+                if (size === 8)
+                {
+                    b.i64const(1n).op(op === 'inc' ? I64.add : I64.sub);
+                }
+                else
+                {
+                    b.i32const(1).op(op === 'inc' ? I32.add : I32.sub);
+                }
+                mask(e, size);
+                if (flagsLive)
+                {
+                    e.record(op === 'inc' ? Kind.INC : Kind.DEC, size);
+                }
+            });
+            return true;
+        }
+        case 'neg':
+            prepare(e, dst);
+            readOp(e, dst);
+            setOperand(e, Local.op2, size);
+            writeOp(e, dst, ()=>{
+                if (size === 8)
+                {
+                    b.i64const(0n).localGet(Local.op2).op(I64.sub);
+                }
+                else
+                {
+                    b.i32const(0);
+                    getOperand(e, Local.op2, size);
+                    b.op(I32.sub);
+                }
+                mask(e, size);
+                if (flagsLive)
+                {
+                    e.record(Kind.NEG, size);
+                }
+            });
+            return true;
+        case 'not':
+            prepare(e, dst);
+            writeOp(e, dst, ()=>{
+                readOp(e, dst);
+                if (size === 8)
+                {
+                    b.i64const(-1n).op(I64.xor);
+                }
+                else
+                {
+                    b.i32const(-1).op(I32.xor);
+                }
+                mask(e, size);
+            });
+            return true;
+        case 'pop':
+            if (dst.kind === 'seg')
+            {
+                // As `mov` to a segment register: the value goes nowhere.
+                b.localGet(registerLocal(e, 4)).i32const(size).op(I32.add)
+                    .localSet(registerLocal(e, 4));
+                return true;
+            }
+            // The value is read before the increment, and the write comes
+            // after it: `pop esp` then holds the value, `pop [esp+x]`
+            // addresses with the incremented esp -- folded into the
+            // displacement, so the destination is checked before esp moves
+            // and a fault on it leaves the pop undone.
+            stackAccess(e, dst.size);
+            {
+                const popped = dst.size === 8 ? Local.t64b : Local.t1;
+                const run = stackRun(e, 'pop');
+                if (run !== null)
+                {
+                    // A run of pops reads each off esp as the run found it,
+                    // which moves once, at the last (`stackRun`).
+                    b.localGet(registerLocal(e, 4))
+                        .load('i32', ram(e, run.offset)).localSet(popped);
+                    if (run.last)
+                    {
+                        addStack(e, run.moves);
+                    }
+                    writeOp(e, dst, ()=>b.localGet(popped));
+                    return true;
+                }
+                b.localGet(Local.addr).load(dst.size === 8 ? 'i64'
+                    : dst.size === 2 ? 'i32_16u' : 'i32', ram(e))
+                    .localSet(popped);
+                if (dst.kind === 'mem')
+                {
+                    // The same operand to both: its address, the incremented
+                    // esp's, is the one the store goes to however it is taken.
+                    const moved = dst.base === 4
+                        ? { ...dst, disp: ((dst.disp ?? 0) + dst.size) | 0 } : dst;
+                    prepare(e, moved, STORE_ONLY);
+                    writeOp(e, moved, ()=>b.localGet(popped));
+                    addStack(e, dst.size);
+                    return true;
+                }
+                addStack(e, dst.size);
+                writeOp(e, dst, ()=>b.localGet(popped));
+            }
+            return true;
+        case 'pushad':
+        {
+            // The original esp is pushed in its slot; `push` scratches t2, so it
+            // is kept in t1. With a 66 prefix the eight are words. The whole
+            // span is checked first so a fault leaves nothing pushed.
+            b.localGet(registerLocal(e, 4)).localSet(Local.t1);
+            b.localGet(registerLocal(e, 4)).i32const(8 * size).op(I32.sub).localSet(Local.addr);
+            checkAccess(e, 8 * size);
+            for (let r = 0; r < 8; r++)
+            {
+                push(e, size, ()=>b.localGet(r === 4 ? Local.t1 : registerLocal(e, r)));
+            }
+            return true;
+        }
+        case 'pushf':
+            e.materialise();
+            push(e, size, ()=>{
+                b.localGet(Local.flags).i32const(2).op(I32.or);
+                if (size === 8)
+                {
+                    b.op(I64.extendU);
+                }
+            });
             return true;
         case 'call':
             if (dst.kind !== 'rel')
@@ -1458,56 +1711,6 @@ export function emitInstruction(e, instruction, flagsLive){
             }
             e.dead = true;
             return true;
-        case 'ret':
-            if (isLong(e))
-            {
-                returnLong(e, instruction);
-                return true;
-            }
-            stackAccess(e, 4);
-            b.localGet(Local.addr).load('i32', ram(e))
-                .localSet(Local.eip);
-            b.localGet(registerLocal(e, 4))
-                .i32const(4 + (dst ? /** @type {number} */ (dst.value) : 0))
-                .op(I32.add).localSet(registerLocal(e, 4));
-            // Charged once, here at the block's depth, for every way out below:
-            // a charge inside the `if` left the block's count standing, and the
-            // jump's own budget or untranslated exit charged it a second time
-            // (+2 a spent budget for `inc edx; ret`).
-            e.charge();
-            // To the wasm call waiting for it first (`returnToCall`), then back
-            // to a call of this region whose callee it formed in: a jump.
-            if (e.context.callReturn)
-            {
-                returnToCall(e);
-            }
-            for (const at of e.returns.get(e.region.blocks[e.blockIndex].start) ?? [])
-            {
-                b.localGet(Local.eip).i32const(guestOf(at)).op(I32.eq);
-                e.openIf('return');
-                e.countMechanism(Mechanism.RET_FORMED);
-                e.jumpTo(at);
-                e.close();
-            }
-            e.countMechanism(Mechanism.RET_LEFT);
-            e.exitDynamic(Exit.UNTRANSLATED);
-            e.dead = true;
-            return true;
-        case 'leave':
-            // esp <- ebp, then bp or ebp popped: a word pop merges into ebp.
-            // The pop's access is checked before esp moves.
-            if (isLong(e))
-            {
-                leaveLong(e, size === 2 ? 2 : 8);
-                return true;
-            }
-            b.localGet(registerLocal(e, 5)).localSet(Local.addr);
-            checkAccess(e, size);
-            b.localGet(Local.addr).i32const(size).op(I32.add).localSet(registerLocal(e, 4));
-            b.localGet(Local.addr)
-                .load(size === 2 ? 'i32_16u' : 'i32', ram(e));
-            writeReg(e, 5, size, false);
-            return true;
         case 'enter':
         {
             if (/** @type {number} */ (src.value) !== 0)
@@ -1524,35 +1727,6 @@ export function emitInstruction(e, instruction, flagsLive){
                 .localSet(registerLocal(e, 4));
             return true;
         }
-        case 'loop': case 'loope': case 'loopne':
-            if (isLong(e) && !instruction.prefixes.address)
-            {
-                b.localGet(registerLocal(e, 1)).i64const(1n).op(I64.sub)
-                    .localSet(registerLocal(e, 1));
-            }
-            else if (isLong(e))
-            {
-                // ecx under the address-size prefix, rcx's high half cleared.
-                getReg32(e, 1);
-                b.i32const(1).op(I32.sub);
-                writeReg(e, 1, 4, false);
-            }
-            else if (instruction.prefixes.address)
-            {
-                b.localGet(registerLocal(e, 1)).i32const(1).op(I32.sub).i32const(0xffff)
-                    .op(I32.and);
-                writeReg(e, 1, 2, false);
-            }
-            else
-            {
-                b.localGet(registerLocal(e, 1)).i32const(1).op(I32.sub)
-                    .localSet(registerLocal(e, 1));
-            }
-            return true;
-        case 'jecxz':
-            return true;
-        case 'bt': case 'bts': case 'btr': case 'btc':
-            return bitTest(e, instruction, flagsLive);
         case 'bsf': case 'bsr':
             if (size === 8)
             {
@@ -1588,40 +1762,6 @@ export function emitInstruction(e, instruction, flagsLive){
             });
             e.close();
             return true;
-        case 'crc32':
-        {
-            // CRC-32C of the source's bytes, low first, over the destination as
-            // it stands (the SDM's CRC32), a bit at a time: the polynomial
-            // 0x82F63B78 reflected, xored in where the bit shifted out is set.
-            if (isLong(e) && (dst.size === 8 || src.size === 8))
-            {
-                return false;
-            }
-            prepare(e, src);
-            readOp(e, src);
-            b.localSet(Local.t2);
-            getReg32(e, /** @type {number} */ (dst.reg));
-            b.localSet(Local.t1);
-            for (let i = 0; i < src.size; i++)
-            {
-                b.localGet(Local.t1).localGet(Local.t2);
-                if (i > 0)
-                {
-                    b.i32const(i * 8).op(I32.shrU);
-                }
-                b.i32const(0xff).op(I32.and).op(I32.xor).localSet(Local.t1);
-                for (let bit = 0; bit < 8; bit++)
-                {
-                    b.localGet(Local.t1).i32const(1).op(I32.shrU);
-                    b.i32const(0).localGet(Local.t1).i32const(1).op(I32.and).op(I32.sub)
-                        .i32const(0x82f63b78 | 0).op(I32.and);
-                    b.op(I32.xor).localSet(Local.t1);
-                }
-            }
-            b.localGet(Local.t1);
-            writeReg(e, /** @type {number} */ (dst.reg), 4, false);
-            return true;
-        }
         case 'movbe':
         {
             // A load or a store with its bytes reversed.
@@ -1632,7 +1772,7 @@ export function emitInstruction(e, instruction, flagsLive){
             prepare(e, src);
             if (dst.kind === 'mem')
             {
-                prepare(e, dst, { store: true });
+                prepare(e, dst, STORE_ONLY);
             }
             writeOp(e, dst, ()=>{
                 readOp(e, src);
@@ -1653,20 +1793,6 @@ export function emitInstruction(e, instruction, flagsLive){
             });
             return true;
         }
-        case 'bswap':
-            if (size === 8)
-            {
-                swapQuad(e, /** @type {number} */ (dst.reg));
-                return true;
-            }
-            getReg32(e, /** @type {number} */ (dst.reg));
-            b.localSet(Local.t1);
-            b.localGet(Local.t1).i32const(24).op(I32.shrU);
-            b.localGet(Local.t1).i32const(8).op(I32.shrU).i32const(0xff00).op(I32.and).op(I32.or);
-            b.localGet(Local.t1).i32const(8).op(I32.shl).i32const(0xff0000).op(I32.and).op(I32.or);
-            b.localGet(Local.t1).i32const(24).op(I32.shl).op(I32.or);
-            writeReg(e, /** @type {number} */ (dst.reg), 4, false);
-            return true;
         case 'cmpxchg':
             prepare(e, dst);
             readOp(e, /** @type {Operand} */ ({ kind: 'reg', reg: 0, size }));
@@ -1680,7 +1806,7 @@ export function emitInstruction(e, instruction, flagsLive){
             e.record(Kind.SUB, size);
             b.op(size === 8 ? I64.eqz : I32.eqz);
             e.openIf('equal', EMPTY);
-            writeOp(e, dst, ()=>readOp(e, src), true);
+            writeOp(e, dst, src, true);
             b.op(0x05);
             // Unequal, the accumulator takes the operand; in long mode a dword
             // one clears rax's high half, and the destination is not written.
@@ -1688,88 +1814,6 @@ export function emitInstruction(e, instruction, flagsLive){
             writeReg(e, 0, size, false, true);
             e.close();
             return true;
-        case 'movs': case 'stos': case 'lods': case 'cmps': case 'scas':
-            return stringInstruction(e, instruction);
-        case 'out':
-            if (instruction.opcode === 'ef' && src.size === 4 && e.context.trapPort !== undefined)
-            {
-                // To the trap port: the host's own call channel. The state
-                // block is written back complete by the exit, the host runs
-                // the handler the port write would have reached, and the
-                // program resumes past the instruction -- or wherever the
-                // handler put EIP. Any other port is the other executor's.
-                getReg32(e, 2);
-                b.i32const(0xffff).op(I32.and).i32const(e.context.trapPort).op(I32.ne);
-                e.openIf('port');
-                e.exitBefore(instruction.eip, Exit.UNTRANSLATED);
-                e.close();
-                // Without the import, or in a region where the x87 and MMX
-                // views of the registers meet, the exit past the instruction,
-                // which the host answers the same.
-                if (e.context.trap === undefined || e.x87.hasMmx)
-                {
-                    e.exitAt(next, Exit.TRAP);
-                    e.dead = true;
-                    return true;
-                }
-                if (e.x87.active)
-                {
-                    // The x87 registers back in their own locals and written
-                    // back with the rest, the handler run, everything taken
-                    // back -- and the region leaves for wherever EIP is, past
-                    // the write or where the handler moved it: the handler may
-                    // have popped or pushed (a double handed back in ST0), and
-                    // the code after the write is compiled for the top the
-                    // tracker followed. The transfer finds the code for the top
-                    // the machine has, where the exit to the host's loop cost
-                    // a round of it for every call.
-                    e.charge();
-                    b.i32const(next).localSet(Local.eip);
-                    x87Normalise(e);
-                    e.storeState();
-                    e.resetRun();
-                    getReg32(e, 0);
-                    b.call(e.context.trap).localSet(Local.t1);
-                    e.loadState();
-                    x87Reloaded(e);
-                    atState(e.context, b).loadAt('i32', e.layout.eip).localSet(Local.eip);
-                    endTurnIfAsked(e);
-                    e.exitDynamic(Exit.UNTRANSLATED);
-                    e.dead = true;
-                    return true;
-                }
-                // From here: the state block written back with EIP past the
-                // instruction and the count charged, the host's handler run,
-                // the state taken back -- the handler's answer is in it --
-                // and the program going on after the write unless the
-                // handler moved EIP, in which case the region leaves there.
-                e.charge();
-                b.i32const(next).localSet(Local.eip);
-                e.storeState();
-                e.resetRun();
-                getReg32(e, 0);
-                b.call(e.context.trap).localTee(Local.t1);
-                e.openGuard('moved');
-                e.loadState();
-                atState(e.context, b).loadAt('i32', e.layout.eip).localSet(Local.eip);
-                endTurnIfAsked(e);
-                e.exitDynamic(Exit.UNTRANSLATED);
-                e.close();
-                e.loadState();
-                e.checkFrameAssumptions(next);
-                e.trapped = true;
-                return true;
-            }
-            return false;
-        case 'movnti':
-            // A non-temporal store is a store.
-            prepare(e, dst);
-            writeOp(e, dst, ()=>readOp(e, src));
-            return true;
-        case 'cmpxchg8b':
-            return cmpxchg8b(e, instruction, flagsLive);
-        case 'cmpxchg16b':
-            return cmpxchg16b(e, instruction, flagsLive);
         case 'arpl':
         {
             // If the destination selector's RPL is below the source's, it is
@@ -1788,26 +1832,6 @@ export function emitInstruction(e, instruction, flagsLive){
             e.close();
             return true;
         }
-        case 'daa': case 'das': case 'aaa': case 'aas': case 'aam': case 'aad':
-            return decimal(e, instruction);
-        case 'int3': case 'int': case 'into':
-            // Left to the interpreter, before the instruction: a trap taken
-            // past it would be skipped by a host that re-executes the
-            // instruction to raise it, and the interpreter raises the
-            // software interrupt as the fault the host delivers.
-            e.exitBefore(instruction.eip, Exit.UNTRANSLATED);
-            e.dead = true;
-            return true;
-        case 'ud2': case 'ud1':
-            e.exitBefore(instruction.eip, Exit.FAULT, 6);
-            e.dead = true;
-            return true;
-        case 'salc':
-            e.pushFlag(CF);
-            b.localSet(Local.t1);
-            b.i32const(0).localGet(Local.t1).op(I32.sub).i32const(0xff).op(I32.and);
-            writeReg(e, 0, 1, false);
-            return true;
         default:
             if (instruction.cc !== undefined)
             {
@@ -2014,7 +2038,7 @@ function leaveLong(e, size){
  */
 function moveIfLong(e, instruction){
     const { b } = e;
-    const [dst, src] = instruction.operands;
+    const dst = instruction.operands[0], src = instruction.operands[1];
     const held = instruction.size === 8 ? Local.t64b : Local.t1;
     prepare(e, src);
     readOp(e, src);
@@ -2043,7 +2067,7 @@ function moveIfLong(e, instruction){
  */
 function bitScanQuad(e, instruction, flagsLive){
     const { b } = e;
-    const [dst, src] = instruction.operands;
+    const dst = instruction.operands[0], src = instruction.operands[1];
     prepare(e, src);
     readOp(e, src);
     b.localSet(Local.t64b);
@@ -2436,18 +2460,42 @@ export function readOp(e, operand){
 }
 
 /**
+ * A value as `writeOp` and `push` take it: pushed by a function, read from an operand, or
+ * a constant - the last two with no function made for them, as a `mov` or a `push` of
+ * a register would make one for every instruction.
+ *
+ * @typedef {(() => void) | Operand | number} Value
+ */
+
+/** Pushes a `Value`. @param {E} e @param {Value} value */
+function pushOf(e, value){
+    if (typeof value === 'function')
+    {
+        value();
+    }
+    else if (typeof value === 'number')
+    {
+        e.b.i32const(value);
+    }
+    else
+    {
+        readOp(e, value);
+    }
+}
+
+/**
  * Writes an operand: `pushValue` pushes the new value (any high bits are
  * masked here, unless `exact` says it has none: a load of the operand's size,
  * or a register's bytes, read as they are).
  *
- * @param {E} e @param {Operand} operand @param {() => void} pushValue
+ * @param {E} e @param {Operand} operand @param {Value} pushValue
  */
 export function writeOp(e, operand, pushValue, exact = false){
     const { b } = e;
     switch (operand.kind)
     {
         case 'reg':
-            pushValue();
+            pushOf(e, pushValue);
             writeReg(e, /** @type {number} */ (operand.reg), operand.size, operand.high === true,
                 exact);
             return;
@@ -2456,13 +2504,13 @@ export function writeOp(e, operand, pushValue, exact = false){
             if (operand.size === 8)
             {
                 b.localGet(Local.addr);
-                pushValue();
+                pushOf(e, pushValue);
                 b.store('i64', ram(e));
                 return;
             }
             {
                 const offset = accessAddress(e, operand);
-                pushValue();
+                pushOf(e, pushValue);
                 b.store(storeKind(operand.size), ramAt(offset));
             }
             return;
@@ -2531,7 +2579,7 @@ function widenedNext(e, reg, size){
     for (let k = e.at + 1; k < instructions.length && k <= e.at + WIDEN_REACH; k++)
     {
         const next = instructions[k];
-        const [to, from] = next.operands;
+        const to = next.operands[0], from = next.operands[1];
         if ((next.op === 'movzx' || next.op === 'movsx') && next.operands.length === 2
             && to.kind === 'reg' && to.size === 4 && to.reg === reg
             && from.kind === 'reg' && from.size === size && from.reg === reg && from.high !== true)
@@ -2607,14 +2655,14 @@ export function mask(e, size){
 /**
  * Pushes `size` bytes onto the guest stack.
  *
- * @param {E} e @param {number} size @param {() => void} pushValue
+ * @param {E} e @param {number} size @param {Value} pushValue
  */
 function push(e, size, pushValue){
     const { b } = e;
     if (isLong(e))
     {
         const rsp = registerLocal(e, 4);
-        pushValue();
+        pushOf(e, pushValue);
         b.localSet(size === 8 ? Local.t64b : Local.t2);
         if (e.context.looseStacks === true)
         {
@@ -2638,7 +2686,7 @@ function push(e, size, pushValue){
     }
     // The value first: `push esp` pushes the value before the decrement,
     // which itself waits for the access check so a fault leaves esp as it was.
-    pushValue();
+    pushOf(e, pushValue);
     b.localSet(Local.t2);
     const run = stackRun(e, 'push');
     if (run !== null && looseStackStore(e, size))
@@ -2656,7 +2704,7 @@ function push(e, size, pushValue){
     b.localGet(registerLocal(e, 4)).i32const(size).op(I32.sub).localSet(Local.addr);
     if (!looseStackStore(e, size))
     {
-        checkAccess(e, size, { store: true });
+        checkAccess(e, size, STORE_ONLY);
         noteStore(e, size);
     }
     b.localGet(Local.addr).localGet(Local.t2)
@@ -2754,7 +2802,7 @@ function stackRunLength(instructions, plan, from, kind){
 function arithmetic(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands, size } = instruction;
-    const [dst, src] = operands;
+    const dst = operands[0], src = operands[1];
     const withCarry = op === 'adc' || op === 'sbb';
     const ops = opsOf(size);
     if (!flagsLive && (op === 'add' || op === 'sub'))
@@ -2826,7 +2874,7 @@ function arithmetic(e, instruction, flagsLive){
 function logic(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands, size } = instruction;
-    const [dst, src] = operands;
+    const dst = operands[0], src = operands[1];
     prepare(e, dst.kind === 'mem' ? dst : src);
     const compute = ()=>{
         readOp(e, dst);
@@ -2857,7 +2905,7 @@ function logic(e, instruction, flagsLive){
 function shift(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands, size } = instruction;
-    const [dst, count] = operands;
+    const dst = operands[0], count = operands[1];
     const bits = size * 8;
     // A quadword's count is taken mod 64, the others' mod 32.
     const countMask = size === 8 ? 63 : 31;
@@ -2870,7 +2918,7 @@ function shift(e, instruction, flagsLive){
     {
         if (writesAnyway)
         {
-            writeOp(e, dst, ()=>readOp(e, dst), true);
+            writeOp(e, dst, dst, true);
         }
         return true;
     }
@@ -3043,7 +3091,7 @@ function msbOf(e, local, size){
 function rotate(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands, size } = instruction;
-    const [dst, count] = operands;
+    const dst = operands[0], count = operands[1];
     const bits = size * 8;
     prepare(e, dst);
     if (!rotationCount(e, count, size))
@@ -3184,7 +3232,7 @@ function rotationCount(e, count, size){
 function unrotated(e, dst){
     if (isLong(e) && dst.kind === 'reg' && dst.size === 4)
     {
-        writeOp(e, dst, ()=>readOp(e, dst), true);
+        writeOp(e, dst, dst, true);
     }
 }
 
@@ -3199,7 +3247,7 @@ function unrotated(e, dst){
 function rotateCarry(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands, size } = instruction;
-    const [dst, count] = operands;
+    const dst = operands[0], count = operands[1];
     const bits = size * 8;
     const sign = SIGN_BITS[widthCode(size)];
     const left = op === 'rcl';
@@ -3365,7 +3413,7 @@ function rotateCarry64(e, dst, left, flagsLive){
 function shiftDouble(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands, size } = instruction;
-    const [dst, src, count] = operands;
+    const dst = operands[0], src = operands[1], count = operands[2];
     const sign = SIGN_BITS[widthCode(size)];
     const left = op === 'shld';
     prepare(e, dst);
@@ -3846,7 +3894,7 @@ function widenedJustBefore(e, instruction){
     {
         return before.op === 'cdq' && before.size === 4;
     }
-    const [a, c] = before.operands;
+    const a = before.operands[0], c = before.operands[1];
     return (before.op === 'xor' || before.op === 'sub') && a?.kind === 'reg' && c?.kind === 'reg'
         && a.reg === 2 && c.reg === 2 && a.size === 4 && c.size === 4;
 }
@@ -4028,7 +4076,7 @@ function wideResult(e, size, pushValue){
 function bitTest(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands, size } = instruction;
-    const [dst, offset] = operands;
+    const dst = operands[0], offset = operands[1];
     const bits = size * 8;
     if (isLong(e))
     {
@@ -4119,7 +4167,7 @@ function fusedCarry(e, op, flagsLive){
 function bitTestLong(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands, size } = instruction;
-    const [dst, offset] = operands;
+    const dst = operands[0], offset = operands[1];
     const bits = size * 8;
     const ops = opsOf(size);
     const value = size === 8 ? Local.t64b : Local.t1;
@@ -4544,7 +4592,7 @@ function countSet(e, instruction){
     for (let at = e.at - 1; at >= 0; at--)
     {
         const before = block.instructions[at];
-        const [dst, src] = before.operands;
+        const dst = before.operands[0], src = before.operands[1];
         if (before.op === 'mov' && dst?.kind === 'reg' && dst.reg === 1 && dst.size === 4
             && src?.kind === 'imm')
         {
