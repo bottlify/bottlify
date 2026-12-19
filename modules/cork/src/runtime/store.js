@@ -462,7 +462,10 @@ export function createStore(state){
             bytesOf: (start, end)=>guestBytes(start, end)
                 ?? Uint8Array.from({ length: end - start }, (_, at)=>read(start + at)),
             formable: formableFrom(eip),
-            form: ()=>formAt(eip, record.shape),
+            form: ()=>{
+                counts.storedFormed++;
+                return formAt(eip, record.shape);
+            },
         });
         if (region !== null)
         {

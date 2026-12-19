@@ -217,7 +217,7 @@ export function createDiagnostics(state){
         missChanged: 0,
         missBytes: 0, missFormedOther: 0, missModes: 0, missPrecision: 0, missFloats: 0,
         hitsFormedAgain: 0, formedAsRecorded: 0,
-        takenUnformed: 0, sharedModules: 0,
+        takenUnformed: 0, storedFormed: 0, sharedModules: 0,
         toStoredRegion: 0, precisionSwitches: 0,
         readSwitches: 0,
         mapSwitches: 0,
@@ -693,6 +693,7 @@ export function createDiagnostics(state){
             hitsFormedAgain: counts.hitsFormedAgain,
             formedAsRecorded: counts.formedAsRecorded,
             takenUnformed: counts.takenUnformed,
+            storedFormed: counts.storedFormed,
             toStoredRegion: counts.toStoredRegion,
             missNoModule: counts.missNoModule,
             // Batches another runtime made that this one did not take, too few of their

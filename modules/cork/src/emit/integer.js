@@ -46,7 +46,8 @@ import { atState, atTables, intoState, intoTables, memory64Of, pageFlagsAt, scra
     from './bases.js';
 import { ANY_TOP, slotOf } from '../runtime/entries.js';
 import { emitLocked, emitLockedLong, isLocked, lockHeld } from './locked.js';
-import { emitX87, isX87, topAfterCall, x87AfterCall, x87Normalise, x87Reloaded } from './x87.js';
+import { emitX87, topAfterCall, x87AfterCall, x87Normalise, x87Reloaded } from './x87.js';
+import { isX87 } from './x87-stack.js';
 
 const I32_EXTRA = Object.freeze({
     clz: 0x67, ctz: 0x68, mul: 0x6c, divS: 0x6d, divU: 0x6e, remS: 0x6f, remU: 0x70,

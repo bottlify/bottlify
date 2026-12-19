@@ -1842,7 +1842,8 @@ function groupKey(baseSym, indexSym, scale){
  * @returns {Map<number, Planned>}
  */
 export function planBlock(instructions){
-    const block = { start: 0, end: 0, instructions,
+    // Planned, never tracked: no stack transition of its own.
+    const block = { start: 0, end: 0, instructions, x87Stack: -1, x87Reset: -1, x87Reads: false,
         exit: { kind: /** @type {'cut'} */ ('cut'), targets: [], next: 0, backEdge: false } };
     return planRegion([block], { reach: false }).blocks[0];
 }

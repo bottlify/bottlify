@@ -56,7 +56,6 @@
  */
 
 import { CF, PF, ZF, AF, SF, OF } from '../decode/table.js';
-import { isX87Opcode } from '../decode/decoder.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, floatConditionOf } from './flags.js';
 import { Local, Exit, STATE_PARAMS, controlName } from './region.js';
@@ -67,10 +66,13 @@ import { blockIndex, callsOut, endsInCall, inlineReturns, instructionCount } fro
 import { exactWrites } from '../ir-x87.js';
 import { atState } from './bases.js';
 import { closeTables, i32Table, openTables, u8Table } from './workspace.js';
+import { IDENTITY, afterBlock, hasMm, isX87, slotOf, stackUse, stackUseRecord, stepPacked,
+    withTop } from './x87-stack.js';
 
 /** @typedef {import('./region.js').RegionEmitter} E */
 /** @typedef {import('../decode/decoder.js').Instruction} Instruction */
 /** @typedef {import('../decode/decoder.js').Operand} Operand */
+/** @typedef {import('./x87-stack.js').StackUse} StackUse */
 
 /** f64 and conversion opcodes. */
 const F64 = Object.freeze({
@@ -130,16 +132,6 @@ export const SHAPE = 3;
  * translated again rounding every result from a double.
  */
 export const RANGE = 4;
-
-/** @param {Instruction} instruction */
-export function isX87(instruction){
-    return isX87Opcode(instruction.opcode);
-}
-
-/** The instructions this step leaves to the other executor. */
-const LEFT_OUT = new Set([
-    'fxsave', 'fxrstor', 'fbld',
-]);
 
 /** The forms precision control rounds (`byPrecision`): the arithmetic and the square root. */
 const ROUNDS = new Set([
@@ -237,11 +229,6 @@ function floatsGone(instruction, top, slot, taken){
  *     holds it
  */
 
-/**
- * A stack state as one integer, as the planning's tables hold it per block: the top in
- * bits 0-2, register k's local in bits 3k+3 to 3k+5. Never negative: -1 is no state.
- */
-const IDENTITY = 0o76543210 << 3;
 /** @param {StackState} state */
 function packState(state){
     let packed = state.top;
@@ -278,11 +265,6 @@ const STATES = new Map();
 const unpackState = packed=>interned(STATES, packed, at=>({ top: at & 7,
     slot: Object.freeze([at >> 3 & 7, at >> 6 & 7, at >> 9 & 7, at >> 12 & 7, at >> 15 & 7,
         at >> 18 & 7, at >> 21 & 7, at >> 24 & 7]) }));
-/** @param {number} packed @param {number} k */
-const slotOf = (packed, k)=>packed >> 3 * k + 3 & 7;
-/** @param {number} packed @param {number} top */
-const withTop = (packed, top)=>packed & ~7 | top & 7;
-
 /** @param {StackState} a @param {StackState} b */
 export function sameState(a, b){
     if (a.top !== b.top)
@@ -297,18 +279,6 @@ export function sameState(a, b){
         }
     }
     return true;
-}
-
-/** @param {readonly Operand[]} operands */
-function hasMm(operands){
-    for (let i = 0; i < operands.length; i++)
-    {
-        if (operands[i].kind === 'mm')
-        {
-            return true;
-        }
-    }
-    return false;
 }
 
 /**
@@ -328,84 +298,19 @@ export function step(instruction, state){
 }
 
 /**
- * `step` on a packed state: -1 where the tracking ends.
- *
- * @param {Instruction} instruction @param {number} state
- */
-function stepPacked(instruction, state){
-    const { op, operands } = instruction;
-    if (!isX87(instruction))
-    {
-        // An MMX instruction puts the stack in the MMX state, as the processor
-        // does: the top at zero and every register held, and `emms` the top at
-        // zero and every register empty. The hold is the run-time empty mask
-        // the instruction's own emission sets; the top is the tracker's, so the
-        // x87 after it in the region is compiled for a top of zero.
-        return op === 'emms' || hasMm(operands) ? withTop(state, 0) : state;
-    }
-    if (LEFT_OUT.has(op))
-    {
-        return -1;
-    }
-    switch (op)
-    {
-        case 'fld': case 'fild': case 'fld1': case 'fldz': case 'fldpi': case 'fldl2e':
-        case 'fldln2': case 'fldlg2': case 'fldl2t': case 'fxtract': case 'fsincos':
-        case 'fptan': case 'fdecstp':
-            return withTop(state, state - 1);
-        case 'fpatan': case 'fyl2x': case 'fyl2xp1':
-        case 'fstp': case 'fistp': case 'fisttp': case 'fbstp': case 'faddp': case 'fsubp':
-        case 'fsubrp': case 'fmulp': case 'fdivp': case 'fdivrp': case 'fcomp': case 'fucomp':
-        case 'fcomip': case 'fucomip': case 'ffreep': case 'ficomp': case 'fincstp':
-            return withTop(state, state + 1);
-        case 'fcompp': case 'fucompp':
-            return withTop(state, state + 2);
-        case 'fxch':
-        {
-            const a = state & 7;
-            const c = a + /** @type {number} */ (operands[1].reg) & 7;
-            const held = slotOf(state, a);
-            return state & ~(7 << 3 * a + 3 | 7 << 3 * c + 3)
-                | slotOf(state, c) << 3 * a + 3 | held << 3 * c + 3;
-        }
-        case 'fninit': case 'fnsave':
-            return withTop(state, 0);
-        default:
-            return state;
-    }
-}
-
-/**
  * The top a call leaves, as the code after it takes it: one below the call's
  * when the first x87 instruction there reads a register before anything
  * pushes -- a function returns its float in ST0, the caller's stack empty at
  * the call, as the x87 calling conventions have it -- and the call's
  * otherwise. The code after a call made as a wasm call tests the top the
- * callee left against this one (`x87AfterCall`).
+ * callee left against this one (`x87AfterCall`). Which it is, forming noted of
+ * the block (`x87Reads`).
  *
  * @param {import('../region.js').Block} block  the return address's
  * @param {number} top  the top at the call
  */
 export function topAfterCall(block, top){
-    const instructions = block.instructions;
-    for (let n = 0; n < instructions.length; n++)
-    {
-        const instruction = instructions[n];
-        if (!isX87(instruction))
-        {
-            continue;
-        }
-        const use = stackUse(instruction, top, LOOK);
-        if (use.sourceCount > 0)
-        {
-            return (top - 1) & 7;
-        }
-        if (use.pushes || use.whole !== null || use.markCount > 0)
-        {
-            break;
-        }
-    }
-    return top;
+    return block.x87Reads ? (top - 1) & 7 : top;
 }
 
 /**
@@ -668,12 +573,8 @@ function propagate(t, guess){
                 continue;
             }
             seen[i] = 1;
-            let state = pending[i];
-            const instructions = blocks[i].instructions;
-            for (let n = 0; n < instructions.length && state >= 0; n++)
-            {
-                state = stepPacked(instructions[n], state);
-            }
+            // By the transition forming folded of the block: no record of it is read.
+            const state = afterBlock(blocks[i], pending[i]);
             ends[i] = state;
             if (state < 0)
             {
@@ -741,242 +642,12 @@ function propagate(t, guess){
 /** @type {Shape} */
 const NOTHING = Object.freeze({ held: 0, empty: 0, c1: false });
 
-/**
- * What one x87 instruction does to the stack words, as its lowering has it:
- * the ST(i) it reads (checked for an empty register, `guard`), the ST(i) it
- * writes, whether it pushes (checked for a held one, C1 cleared), and the
- * physical registers it leaves held (1), empty (0) or either (-1), in order.
- * A register written is held after it, as the processor tags it: a source
- * found empty is written the indefinite. Every one written is also a source,
- * so the guard decides it held on both its ways.
- *
- * A record of it is made once for each reader and written over by each `stackUse`.
- *
- * @typedef {Object} StackUse
- * @property {number} sourceCount
- * @property {number[]} sources  the first `sourceCount`
- * @property {number} writeCount
- * @property {number[]} writes   the first `writeCount`
- * @property {boolean} pushes
- * @property {number} markCount
- * @property {number[]} markAt    the physical register of each mark, the first `markCount`
- * @property {number[]} markHeld  each mark's held (1), empty (0) or either (-1)
- * @property {'empty' | 'unknown' | null} whole  every register left empty, or unknown
- * @property {'keep' | 'clear' | 'lost'} c1  C1 after it, beside its push's clear
- */
-
-/** @returns {StackUse} */
-const stackUseRecord = ()=>({ sourceCount: 0, sources: [0, 0, 0, 0], writeCount: 0,
-    writes: [0, 0], pushes: false, markCount: 0, markAt: [0, 0, 0, 0, 0, 0, 0, 0],
-    markHeld: [0, 0, 0, 0, 0, 0, 0, 0], whole: null, c1: 'keep' });
 /** Each reader's: none holds its record across another's call. */
-const LOOK = stackUseRecord();
 const WALK = stackUseRecord();
 const ACROSS = stackUseRecord();
 const EMIT = stackUseRecord();
 /** The registers `emitX87`'s guard writes, written over by each. */
 const WRITTEN = [0, 0];
-
-/** @param {StackUse} use @param {number} physical @param {number} held */
-function markUse(use, physical, held){
-    use.markAt[use.markCount] = physical;
-    use.markHeld[use.markCount++] = held;
-}
-/** @param {StackUse} use @param {number} i */
-function sourceOf(use, i){
-    use.sources[use.sourceCount++] = i;
-}
-/** @param {StackUse} use @param {number} top @param {number} [held] */
-function pushUse(use, top, held = 1){
-    use.pushes = true;
-    markUse(use, (top - 1) & 7, held);
-}
-/** @param {StackUse} use @param {number} top @param {number} [times] */
-function popUse(use, top, times = 1){
-    for (let k = 0; k < times; k++)
-    {
-        markUse(use, (top + k) & 7, 0);
-    }
-}
-/**
- * Reads ST(a), and ST(b) when not negative, and writes them, held from then on: the
- * sources become the distinct ones of the sources before and these.
- *
- * @param {StackUse} use @param {number} top @param {number} a @param {number} [b]
- */
-function writeUse(use, top, a, b = -1){
-    const { sources } = use;
-    let count = 0;
-    for (let k = 0; k < use.sourceCount + 2; k++)
-    {
-        const i = k < use.sourceCount ? sources[k] : k === use.sourceCount ? a : b;
-        let seen = i < 0;
-        for (let m = 0; !seen && m < count; m++)
-        {
-            seen = sources[m] === i;
-        }
-        if (!seen)
-        {
-            sources[count++] = i;
-        }
-    }
-    use.sourceCount = count;
-    use.writes[0] = a;
-    use.writes[1] = b;
-    use.writeCount = b < 0 ? 1 : 2;
-    markUse(use, (top + a) & 7, 1);
-    if (b >= 0)
-    {
-        markUse(use, (top + b) & 7, 1);
-    }
-}
-
-/**
- * @param {Instruction} instruction @param {number} top  the stack's before it
- * @param {StackUse} use  written over
- * @returns {StackUse}
- */
-function stackUse(instruction, top, use){
-    const { op, operands } = instruction;
-    const dst = operands[0];
-    const src = operands[1];
-    use.sourceCount = 0;
-    use.writeCount = 0;
-    use.pushes = false;
-    use.markCount = 0;
-    use.whole = null;
-    use.c1 = 'keep';
-    switch (op)
-    {
-        case 'fwait': case 'fnop': case 'fnclex': case 'fldcw': case 'fnstsw': case 'fnstcw':
-        case 'fnstenv':
-            return use;
-        case 'fincstp': case 'fdecstp':
-            use.c1 = 'clear';
-            return use;
-        case 'fninit': case 'fnsave':
-            use.whole = 'empty';
-            use.c1 = 'clear';
-            return use;
-        case 'fld':
-            if (src.kind === 'x87')
-            {
-                sourceOf(use, Number(src.reg));
-            }
-            pushUse(use, top);
-            return use;
-        case 'fild': case 'fld1': case 'fldz': case 'fldpi': case 'fldl2e': case 'fldln2':
-        case 'fldlg2': case 'fldl2t':
-            pushUse(use, top);
-            return use;
-        case 'fst': case 'fstp':
-            sourceOf(use, 0);
-            if (dst.kind === 'x87')
-            {
-                markUse(use, (top + Number(dst.reg)) & 7, 1);
-            }
-            popUse(use, top, op === 'fstp' ? 1 : 0);
-            return use;
-        case 'fist': case 'fistp': case 'fisttp':
-            sourceOf(use, 0);
-            popUse(use, top, op === 'fist' ? 0 : 1);
-            return use;
-        case 'fbstp':
-            sourceOf(use, 0);
-            popUse(use, top);
-            return use;
-        case 'fxch':
-            writeUse(use, top, 0, Number(src.reg));
-            use.c1 = 'clear';
-            return use;
-        case 'fcmovb': case 'fcmove': case 'fcmovbe': case 'fcmovu':
-        case 'fcmovnb': case 'fcmovne': case 'fcmovnbe': case 'fcmovnu':
-            sourceOf(use, 0);
-            sourceOf(use, Number(src.reg));
-            writeUse(use, top, 0);
-            return use;
-        case 'ffree': case 'ffreep':
-            markUse(use, (top + Number(dst.reg)) & 7, 0);
-            popUse(use, top, op === 'ffreep' ? 1 : 0);
-            return use;
-        case 'fchs': case 'fabs':
-            writeUse(use, top, 0);
-            use.c1 = 'clear';
-            return use;
-        case 'fsqrt': case 'frndint': case 'f2xm1': case 'fsin': case 'fcos':
-            writeUse(use, top, 0);
-            return use;
-        case 'fsincos': case 'fptan':
-            // The push is on the paths that compute; out of the reduction
-            // range the register is left as it was.
-            writeUse(use, top, 0);
-            pushUse(use, top, -1);
-            return use;
-        case 'fxtract':
-            writeUse(use, top, 0);
-            pushUse(use, top);
-            return use;
-        case 'fscale':
-            sourceOf(use, 0);
-            sourceOf(use, 1);
-            writeUse(use, top, 0);
-            return use;
-        case 'fprem': case 'fprem1':
-            sourceOf(use, 0);
-            sourceOf(use, 1);
-            writeUse(use, top, 0);
-            use.c1 = 'lost';
-            return use;
-        case 'fpatan': case 'fyl2x': case 'fyl2xp1':
-            sourceOf(use, 0);
-            sourceOf(use, 1);
-            writeUse(use, top, 1);
-            popUse(use, top);
-            return use;
-        case 'fadd': case 'fsub': case 'fsubr': case 'fmul': case 'fdiv': case 'fdivr':
-        case 'faddp': case 'fsubp': case 'fsubrp': case 'fmulp': case 'fdivp': case 'fdivrp':
-        case 'fiadd': case 'fisub': case 'fisubr': case 'fimul': case 'fidiv': case 'fidivr':
-        {
-            const target = dst.kind === 'x87' ? Number(dst.reg) : 0;
-            sourceOf(use, target);
-            if (src.kind === 'x87')
-            {
-                sourceOf(use, Number(src.reg));
-            }
-            writeUse(use, top, target);
-            popUse(use, top, op.endsWith('p') ? 1 : 0);
-            return use;
-        }
-        case 'fcom': case 'fcomp': case 'fcompp': case 'fucom': case 'fucomp': case 'fucompp':
-        case 'ftst': case 'ficom': case 'ficomp':
-            sourceOf(use, 0);
-            if (op === 'fcompp' || op === 'fucompp')
-            {
-                sourceOf(use, 1);
-            }
-            else if (op !== 'ftst' && op !== 'ficom' && op !== 'ficomp' && src.kind === 'x87')
-            {
-                sourceOf(use, Number(src.reg));
-            }
-            popUse(use, top, op.endsWith('pp') ? 2 : op.endsWith('p') ? 1 : 0);
-            use.c1 = 'clear';
-            return use;
-        case 'fcomi': case 'fcomip': case 'fucomi': case 'fucomip':
-            sourceOf(use, 0);
-            sourceOf(use, Number(src.reg));
-            popUse(use, top, op.endsWith('p') ? 1 : 0);
-            use.c1 = 'clear';
-            return use;
-        case 'fxam':
-            use.c1 = 'lost';
-            return use;
-        default:
-            // fldenv, frstor, and whatever else: nothing is known after it.
-            use.whole = 'unknown';
-            use.c1 = 'lost';
-            return use;
-    }
-}
 
 /**
  * A shape (`Shape`) as one integer, for the tables the planning keeps per block: held in

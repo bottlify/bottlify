@@ -700,3 +700,46 @@ test('a merge checks the worker pool only for a new reading', ()=>{
     assert.equal(relinkStep(null), false);
     assert.equal(checks, 0);
 });
+
+test('regions their records stand for, sent to a translator for want of their module, are not'
+    + ' formed here', async()=>{
+    /** @type {Map<string, Uint8Array>} */
+    const records = new Map();
+    const store = {
+        get: async(/** @type {string} */ key)=>records.get(key) ?? null,
+        put: async(/** @type {string} */ key, /** @type {Uint8Array} */ bytes)=>{
+            records.set(key, bytes);
+        },
+    };
+    /** @param {object} config @param {(m: ReturnType<typeof machine>) => void} [attach] */
+    const run = async(config, attach)=>{
+        const m = machine({ store, bundleId: 'test', sharedModuleBytes: 0, ...config });
+        attach?.(m);
+        [0x2000, 0x3000].forEach((at, i)=>m.write(at, piece(i, 100, 3).code));
+        m.runtime.noteHot(0x2000, 0, 64);
+        m.runtime.noteHot(0x3000, 0, 64);
+        for (let i = 0; i < 20; i++)
+        {
+            await m.runtime.translatePending();
+            await turn();
+        }
+        const diagnostics = /** @type {any} */ (m.runtime.diagnostics());
+        await m.runtime.flush();
+        return diagnostics;
+    };
+    assert.equal((await run({})).cacheMisses, 2);
+    // The records stay and their batch's module goes: each region is taken by its record
+    // and emitted again.
+    for (const key of [...records.keys()].filter(one=>one.includes('/module/')))
+    {
+        records.delete(key);
+    }
+    const translator = heldTranslator();
+    const again = await run({ worker: true, translators: 0 }, m=>{
+        m.runtime.attachTranslator?.(translator.adapter);
+        translator.ready();
+    });
+    assert.deepEqual([again.takenUnformed, again.missNoModule], [2, 2]);
+    assert.equal(translator.held[0]?.relink.jobs.length, 2, 'both sent to the translator');
+    assert.equal(again.storedFormed, 0, 'the translator forms them; this thread does not');
+});

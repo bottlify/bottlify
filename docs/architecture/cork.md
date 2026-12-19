@@ -189,8 +189,11 @@ reads, which do not test their page, are not made to test from then on.
   summary was 6.7 % of the engine thread's garbage in Doom 3. The engine thread forms a region
   without instruction records ([`region.js`](../../modules/cork/src/region.js) `records`): each
   instruction is decoded into one record rewritten by the next, and its blocks keep where their
-  instructions start and what they are (x87, through esp, a call, MMX) - what the summary and
-  the stops are made of. The x87 tracker and a switch's guards decode a block again, one at a
+  instructions start and what they are (x87, through esp, a call, MMX, what it does to the x87
+  stack) - what the summary and the stops are made of. Every block, with records or without,
+  keeps its x87 stack transition folded as it was formed
+  ([`x87-stack.js`](../../modules/cork/src/emit/x87-stack.js)), which the x87 tracker applies
+  without reading an instruction; a switch's guards decode a block again, one at a
   time; a translator forms the region again from its pages, and where this thread emits it, it
   is formed again from the bytes it read (`withRecords`). Formed with them, a region's records
   were the most the engine thread promoted to the old heap (Doom 3 in Electron, 512 MB, 180 MiB

@@ -86,10 +86,11 @@ const I32_EXTEND16_S = 0xc1;
 const I64_REINTERPRET_F64 = 0xbd;
 import { SITE, blockIndex, callsOut, guestOf, inlineReturns, sited } from '../region.js';
 import {
-    analyseX87, floatCondition, isX87, prepareX87, sameState, x87BlockEnd, x87BlockStart,
+    analyseX87, floatCondition, prepareX87, sameState, x87BlockEnd, x87BlockStart,
     x87Edge, x87EntryCheck, x87Epilogue, x87LoadRegisters, x87Normalise,
     x87Prologue, x87StoreRegisters, x87DropExact, regionHasMmx,
 } from './x87.js';
+import { isX87 } from './x87-stack.js';
 
 /**
  * The host functions a module imports for the transcendentals, by name; an

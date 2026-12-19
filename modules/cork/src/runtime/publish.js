@@ -1010,9 +1010,10 @@ export function createPublish(state){
             for (const one of unbuilt)
             {
                 one.waited = true;
-                for (const block of one.region.blocks)
+                // By its block starts: a region a record stands for answers them unformed.
+                for (const start of one.region.entries)
                 {
-                    noteWay(block.start, 'sent');
+                    noteWay(start, 'sent');
                 }
             }
             const { given, transfer } = rt.pagesFor(unbuilt.map(one=>one.region.reads

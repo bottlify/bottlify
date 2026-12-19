@@ -24,8 +24,8 @@
  * (`blocks`).
  */
 
-import { MARK_MMX, MARK_STACK, MARK_X87, anyMarked, codeSpans, emptyCode, hashOfPlan, hashPlan,
-    instructionCount, keptRecords, recorded, recordsOf } from '../region.js';
+import { MARK_STACK, MARK_X87, anyMarked, codeSpans, emptyCode, hashOfPlan, hashPlan,
+    instructionCount, keptRecords, recordsOf } from '../region.js';
 import { trackRegion } from '../emit/x87.js';
 
 /**
@@ -77,9 +77,7 @@ export function callsOf(region, entryTop, summary = undefined){
         // A region with no x87 in it calls at the top it was entered at, whichever.
         return summed.calls.map(([callee, top])=>[callee, top < 0 ? entryTop : top]);
     }
-    // A region formed without records gives the tracker a block's at a time.
-    const tracked = usesX87(region) ? trackRegion(recorded(region, MARK_X87 | MARK_MMX), entryTop)
-        : null;
+    const tracked = usesX87(region) ? trackedAt(region, entryTop) : null;
     /** @type {[number, number][]} */
     const calls = [];
     region.blocks.forEach((block, at)=>{
@@ -91,6 +89,28 @@ export function callsOf(region, entryTop, summary = undefined){
     });
     return calls;
 }
+
+/**
+ * The tracker over a region entered at `entryTop` (`trackRegion`), for the runtime's
+ * questions, which read it and change nothing: a region's stops are asked as it is formed
+ * (`stopsOf`) and its calls right after (`callsOf`), the same tracking. The last one is
+ * kept, no more.
+ * @param {import('../region.js').Region} region @param {number} entryTop
+ * @returns {ReturnType<typeof trackRegion>}
+ */
+export function trackedAt(region, entryTop){
+    if (region !== tracked.region || entryTop !== tracked.entryTop)
+    {
+        tracked.result = trackRegion(region, entryTop);
+        tracked.region = region;
+        tracked.entryTop = entryTop;
+    }
+    return /** @type {ReturnType<typeof trackRegion>} */ (tracked.result);
+}
+
+/** @type {{ region: import('../region.js').Region | null, entryTop: number,
+ *     result: ReturnType<typeof trackRegion> | null }} */
+const tracked = { region: null, entryTop: -1, result: null };
 
 /**
  * The spans of a region's blocks, in address order.

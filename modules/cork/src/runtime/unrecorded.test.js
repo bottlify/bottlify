@@ -7,7 +7,9 @@
 // The gate of a region formed without its instruction records (`records: false`), as an
 // executor forms one: forming decides everything as with them, what the runtime asks of it
 // answers the same at every x87 entry top, its blocks' records decoded again (`recorded`)
-// are the records, and formed again for the emitter (`withRecords`) it is that region.
+// are the records, and formed again for the emitter (`withRecords`) it is that region. Each
+// block's x87 stack transition, folded as it was formed, is what its instructions do from
+// every top, and a region a record's summary stands for answers without being formed.
 // Over the micro workloads' images and seeded programs, 32- and 64-bit.
 
 import { test } from 'node:test';
@@ -15,14 +17,16 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { MODE_64 } from '../decode/decoder.js';
 import { FTOL2, fingerprint } from '../helpers.js';
-import { formRegion, instructionMarks, instructionStarts, keptRecords, recorded,
+import { formRegion, instructionCount, keptRecords, markAt, recorded, startAt,
     withRecords } from '../region.js';
 import { CODE, POOL, bodyOf, preambleOf, programBytes, random } from '../testing/sequences.js';
 import { nested, pool } from '../testing/long-machine.js';
-import { callsOf, codeSpansOf, crtOf, emptiesOf, spansOf, summaryOf, throughStack,
-    usesX87 } from './summary.js';
+import { callsOf, codeSpansOf, crtOf, emptiesOf, regionOfSummary, spansOf, summaryOf,
+    throughStack, usesX87 } from './summary.js';
 import { flatSpans } from './spans.js';
-import { isX87 } from '../emit/x87.js';
+import { afterBlock, isX87, stackUse, stackUseRecord } from '../emit/x87-stack.js';
+import { step } from '../emit/x87.js';
+import { relinkJob } from './emit-built.js';
 import { stopsOf } from './translated-once.js';
 
 const IMAGE_BASE = 0x401000;
@@ -35,9 +39,8 @@ const REGIONS = 40;
 /** Code held elsewhere at every third address, for `stopsOf`. @param {number} address */
 const holderAt = address=>(address % 3 === 0 ? flatSpans([[0, 2 ** 32]]) : null);
 
-/** @param {Region} region @param {number} top */
-const answers = (region, top)=>({
-    stops: stopsOf(region, top, holderAt),
+/** What publishing asks of a region. @param {Region} region @param {number} top */
+const published = (region, top)=>({
     x87: usesX87(region),
     stack: throughStack(region),
     calls: callsOf(region, top),
@@ -47,6 +50,10 @@ const answers = (region, top)=>({
     crt: crtOf(region),
     summary: summaryOf(region, top),
 });
+
+/** @param {Region} region @param {number} top */
+const answers = (region, top)=>({ stops: stopsOf(region, top, holderAt),
+    ...published(region, top) });
 
 /**
  * What an instruction is, as this test reads it off its record: x87, through esp alone, a
@@ -67,11 +74,108 @@ const decided = region=>{
     const rest = { ...region };
     delete rest.mode;
     return { ...rest, blocks: region.blocks.map(block=>({ start: block.start, end: block.end,
-        exit: block.exit, starts: instructionStarts(block),
-        marks: block.starts === undefined ? block.instructions.map(markOf)
-            : instructionMarks(block),
-        kept: keptRecords(block).filter(one=>one.helper !== undefined) })) };
+        exit: block.exit,
+        starts: Array.from({ length: instructionCount(block) }, (_, i)=>startAt(block, i)),
+        marks: block.notes === undefined ? block.instructions.map(markOf)
+            : Array.from({ length: instructionCount(block) }, (_, i)=>markAt(block, i) & 15),
+        kept: keptRecords(block).filter(one=>one.helper !== undefined),
+        stack: [block.x87Stack, block.x87Reset, block.x87Reads] })) };
 };
+
+/** @param {import('../emit/x87.js').StackState} state */
+const pack = state=>state.slot.reduce((packed, local, k)=>packed | local << 3 * k + 3, state.top);
+
+/**
+ * The states a block's transition is tried from: every top, with the registers in their own
+ * locals and in a seeded permutation.
+ * @param {() => number} next
+ */
+const startsOf = next=>Array.from({ length: 16 }, (_, i)=>{
+    const slot = [0, 1, 2, 3, 4, 5, 6, 7];
+    for (let k = i >= 8 ? 7 : 0; k > 0; k--)
+    {
+        const j = Math.floor(next() * (k + 1));
+        [slot[k], slot[j]] = [slot[j], slot[k]];
+    }
+    return { top: i & 7, slot };
+});
+
+const LOOKED = stackUseRecord();
+
+/**
+ * What a block does to the stack, stepped an instruction at a time from `state` (`step`),
+ * and whether its first x87 instruction to read or set a register reads one, as the code
+ * after a call was looked at for its float.
+ * @param {import('../decode/decoder.js').Instruction[]} instructions
+ * @param {import('../emit/x87.js').StackState} state
+ */
+function stepped(instructions, state){
+    /** @type {import('../emit/x87.js').StackState | null} */
+    let at = state;
+    for (const one of instructions)
+    {
+        at = at === null ? null : step(one, at);
+    }
+    let reads = false;
+    for (const one of instructions)
+    {
+        const use = isX87(one) ? stackUse(one, 0, LOOKED) : null;
+        if (use !== null && (use.sourceCount > 0 || use.pushes || use.whole !== null
+            || use.markCount > 0))
+        {
+            reads = use.sourceCount > 0;
+            break;
+        }
+    }
+    return { after: at === null ? -1 : pack(at), reads };
+}
+
+/**
+ * Every block's transition against its instructions stepped, from every top: how many
+ * blocks do anything to the stack, and how many reset it.
+ * @param {Region} region @param {Region} full  the same, with records @param {string} where
+ * @param {() => number} next
+ */
+function transitions(region, full, where, next){
+    let moved = 0;
+    let reset = 0;
+    region.blocks.forEach((block, at)=>{
+        const { instructions } = full.blocks[at];
+        for (const state of startsOf(next))
+        {
+            const { after, reads } = stepped(instructions, state);
+            assert.equal(afterBlock(block, pack(state)), after, `${where}: the block at`
+                + ` 0x${block.start.toString(16)} from ${JSON.stringify(state)}`);
+            assert.equal(block.x87Reads, reads, `${where}: the block at`
+                + ` 0x${block.start.toString(16)} read first otherwise`);
+            moved += state.top === 0 && after !== pack(state) ? 1 : 0;
+        }
+        reset += block.x87Reset >= 0 ? 1 : 0;
+    });
+    return { moved, reset };
+}
+
+/**
+ * A region a record's summary stands for (`regionOfSummary`): what publishing and a relink
+ * ask of it answered as of the region, and nothing of it formed.
+ * @param {Region} full @param {number} top @param {(address: number) => number} read
+ * @param {string} where
+ */
+function stored(full, top, read, where){
+    const summed = /** @type {Region} */ (regionOfSummary(full.entry, full.hash,
+        /** @type {import('./summary.js').RegionSummary} */ (summaryOf(full, top)), {
+            read,
+            bytesOf: (start, end)=>Uint8Array.from({ length: end - start },
+                (_, k)=>read(start + k)),
+            formable: ()=>true,
+            form: ()=>assert.fail(`${where}: a stored region formed`),
+        }));
+    const job = (/** @type {Region} */ region)=>relinkJob(region, { entryTop: top }, {});
+    assert.deepEqual([summed.entries, job(summed)], [full.entries, job(full)],
+        `${where}, top ${top}: stored, answered otherwise`);
+    assert.deepEqual(published(summed, top), published(full, top),
+        `${where}, top ${top}: stored, answered otherwise`);
+}
 
 /**
  * The regions of an image, found as its code reaches them: breadth first from its entry
@@ -172,12 +276,40 @@ function mmx(){
     return program(Uint8Array.from(code), CODE, 'mmx', {});
 }
 
+/**
+ * x87 code whose blocks move the top, swap registers, reset the stack (`emms`, an MMX
+ * instruction, `fninit`) and stop the tracking (`fbld`), and a call whose return address
+ * reads the float the callee returned: entered at the call's return too.
+ * @returns {Body}
+ */
+function stacks(){
+    const at = CODE;
+    // fld1; fld1; fxch st1; fldz; fxch st2; call F
+    const code = [0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xc9, 0xd9, 0xee, 0xd9, 0xca, 0xe8, ...u32(0x31)];
+    const back = at + code.length;
+    code.push(0xd8, 0xc1, 0xeb, 0x00);              // fadd st0, st1; jmp
+    // fstp st0; emms; fld1; fxch st1; movq mm0, mm1; fld1; fxch st3; jmp
+    code.push(0xdd, 0xd8, 0x0f, 0x77, 0xd9, 0xe8, 0xd9, 0xc9, 0x0f, 0x6f, 0xc1, 0xd9, 0xe8,
+        0xd9, 0xcb, 0xeb, 0x00);
+    // fninit; fldz; fxch st3; faddp; fbld [eax]; fld1; ret
+    code.push(0xdb, 0xe3, 0xd9, 0xee, 0xd9, 0xcb, 0xde, 0xc1, 0xdf, 0x20, 0xd9, 0xe8, 0xc3);
+    while (code.length < 0x40)
+    {
+        code.push(0xcc);
+    }
+    code.push(0xc3);                                // F: ret
+    return { ...program(Uint8Array.from(code), at, 'stacks', {}), entries: [at, back] };
+}
+
 /** @param {Body[]} bodies */
 function judge(bodies){
     let regions = 0;
     let x87 = 0;
     let kept = 0;
     let tables = 0;
+    let moved = 0;
+    let reset = 0;
+    const next = random(0x5ac);
     for (const { name, read, entries, form } of bodies)
     {
         for (const entry of entries)
@@ -190,6 +322,10 @@ function judge(bodies){
                 /without its instructions/);
             assert.deepEqual(recorded(lean).blocks.map(block=>block.instructions),
                 full.blocks.map(block=>block.instructions), `${where}: decoded again otherwise`);
+            const made = transitions(lean, full, where, next);
+            transitions(full, full, where, next);
+            moved += made.moved;
+            reset += made.reset;
             // A summary is made once a region: each top's from a region of its own.
             const tops = usesX87(full) ? [0, 1, 3, 5, 7] : [0];
             for (const top of tops)
@@ -197,6 +333,7 @@ function judge(bodies){
                 assert.deepEqual(answers(formRegion(read, entry, { ...form, records: false }), top),
                     answers(formRegion(read, entry, form), top),
                     `${where}, top ${top}: answers otherwise`);
+                stored(formRegion(read, entry, form), top, read, where);
             }
             const given = { ...form, translatable: undefined };
             assert.deepEqual(withRecords(lean, given), full, `${where}: formed again otherwise`);
@@ -206,7 +343,7 @@ function judge(bodies){
             tables += full.tables?.length ? 1 : 0;
         }
     }
-    return { regions, x87, kept, tables };
+    return { regions, x87, kept, tables, moved, reset };
 }
 
 test('a region formed without records is formed and answers as with them: 32-bit',
@@ -215,11 +352,12 @@ test('a region formed without records is formed and answers as with them: 32-bit
         const sequences = Array.from({ length: 200 }, (_, i)=>program(
             programBytes([...preambleOf(next), ...bodyOf(next, { pool: POOL })]), CODE,
             `sequence ${i}`, {}));
-        const found = judge([helped(), mmx(), ...images(32), ...sequences]);
+        const found = judge([helped(), mmx(), stacks(), ...images(32), ...sequences]);
         console.log(found);
-        // Not hollow: x87 regions, switch tables, calls formed as helpers, and many others.
-        assert.ok(found.regions > 700 && found.x87 > 100 && found.tables > 0 && found.kept > 0,
-            JSON.stringify(found));
+        // Not hollow: x87 regions, blocks that move and reset the stack, switch tables, calls
+        // formed as helpers, and many others.
+        assert.ok(found.regions > 700 && found.x87 > 100 && found.tables > 0 && found.kept > 0
+            && found.moved > 100 && found.reset > 2, JSON.stringify(found));
     });
 
 test('a region formed without records is formed and answers as with them: 64-bit',

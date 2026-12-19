@@ -16,9 +16,9 @@
  * translated at all (`unrunStops`): a stop too, until it runs and is hot.
  */
 
-import { MARK_MMX, MARK_X87, anyMarked, calleeBlocks, instructionMarks, instructionStarts, recorded,
-    waysOn } from '../region.js';
-import { trackRegion } from '../emit/x87.js';
+import { MARK_X87, anyMarked, calleeBlocks, instructionCount, markAt, startAt, waysOn }
+    from '../region.js';
+import { trackedAt } from './summary.js';
 import { spansHold } from './spans.js';
 
 /**
@@ -83,7 +83,7 @@ export function stopsOf(region, entryTop, holderAt){
         return loop !== null && loop.every(other=>body.includes(blocks[other].start));
     })).map(([callee])=>callee));
     const x87 = blocks.some(block=>anyMarked(block, MARK_X87));
-    const tracked = x87 ? trackRegion(recorded(region, MARK_X87 | MARK_MMX), entryTop) : null;
+    const tracked = x87 ? trackedAt(region, entryTop) : null;
     /** @type {number[]} */
     const stops = [];
     /** @param {number} address @param {number} at  its block @param {number | undefined} top */
@@ -114,15 +114,13 @@ export function stopsOf(region, entryTop, holderAt){
             {
                 return;
             }
-            const starts = instructionStarts(block);
-            const marks = x87 ? instructionMarks(block) : starts;
-            for (let i = 1; i < starts.length; i++)
+            for (let i = 1; i < instructionCount(block); i++)
             {
-                if (x87 && (marks[i - 1] & MARK_X87) !== 0)
+                if (x87 && (markAt(block, i - 1) & MARK_X87) !== 0)
                 {
                     break;
                 }
-                consider(starts[i], at, top);
+                consider(startAt(block, i), at, top);
             }
         }
     });
