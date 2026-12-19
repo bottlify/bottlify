@@ -282,3 +282,14 @@ test('a hold takes again the cache\'s name of a hold of its name let go', ()=>{
     assert.equal(new Set(asked.filter(key=>key.startsWith('other/'))).size, 1);
     assert.equal(scratches.figures().holds, 10, 'every hold counted');
 });
+
+test('a hold made anew at the length it has is answered its own view, none made', async()=>{
+    const scratches = createScratches((key, size)=>({ bytes: new Uint8Array(size),
+        release: ()=>{} }));
+    const held = scratches.hold('gl/buffer', 4096);
+    const again = /** @type {(length: number) => Uint8Array} */ (held.again);
+    assert.equal(again.call(held, 4096), again.call(held, 4096), 'the same view');
+    // A buffer re-specified at its size every frame: a view made at each was a frame's.
+    assert.ok(await bytesPerCall(()=>again.call(held, 4096)) < 8);
+    assert.equal(again.call(held, 3000).length, 3000);
+});

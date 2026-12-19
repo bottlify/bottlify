@@ -20,7 +20,7 @@ import { dxt1ToAstc } from '../webgpu/internal/astc.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
-import { localKeep } from './kept-ranges.js';
+import { KEPT_BYTES, localKeep } from './kept-ranges.js';
 import { bytesAllocatedBy } from './allocation.fixture.js';
 
 /**
@@ -289,6 +289,50 @@ test('a kept draw uploads split indices and vertices before its client overwrite
         assert.deepEqual(r.gpu.of('setIndexBuffer')[0].buffer.bytes, indices);
         assert.deepEqual(r.gpu.of('setVertexBuffer')[0].buffer.bytes, vertices);
     });
+
+test('kept client indices let go and kept anew at another address reuse a device buffer of '
+    + 'their size', async()=>{
+    // A program draws the same surfaces from indices at addresses that move every frame:
+    // past the bytes kept, the oldest ranges go and as many come.
+    const gpu = createFakeDevice();
+    const backend = createBackend({ scratches: testScratch, device: gpu.device,
+        queue: gpu.queue, presentTo: ()=>{} });
+    const renderer = createGpuRenderer({ backend, texelCache: roomy.api.owner('texels'),
+        createSampler: descriptor=>({ kind: 'sampler', descriptor }), divergence: ()=>{} });
+    const count = 1 << 16;
+    const length = count * 4;
+    const ranges = (KEPT_BYTES / length) * 3 / 2;
+    const bytes = new Uint8Array(0x10000 + ranges * length);
+    const memory = { guest: portOver(bytes) };
+    memory.guest.contiguous = ()=>null;
+    /** @type {any} */
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold, memory,
+        gpu: renderer, divergence: ()=>{}, keep: localKeep(memory.guest, null) });
+    context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+    context.glEnableClientState(GL.VERTEX_ARRAY);
+    context.glVertexPointer(3, GL.FLOAT, 12, 0x100);
+    let kept = 0;
+    const create = backend.createDynamicBuffer;
+    backend.createDynamicBuffer = (/** @type {any} */ descriptor)=>{
+        kept += descriptor.label === 'gl-kept-client-range' ? 1 : 0;
+        return create(descriptor);
+    };
+    for (let n = 0; n < ranges; n++)
+    {
+        context.glDrawElements(GL.TRIANGLES, count, GL.UNSIGNED_INT, 0x10000 + n * length);
+        if (n % 16 === 15)
+        {
+            renderer.present(context);
+            await renderer.settled();
+        }
+    }
+    renderer.present(context);
+    await renderer.settled();
+    const made = kept;
+    assert.ok(made >= KEPT_BYTES / length && made < ranges,
+        `${made} buffers for ${ranges} ranges: those let go were taken again`);
+    assert.equal(gpu.of('drawIndexed').length, ranges);
+});
 
 test('arrays in client memory are copied by the range the indices reach', async()=>{
     const r = rig();

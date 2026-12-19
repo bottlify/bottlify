@@ -29,11 +29,11 @@ const FRAME_KB = 78;
 
 /**
  * The engine's, in the GL calls, watching the program's writes by the processor's write
- * clock as a run does: 33 to 39 KB over 48 frames (the tree made 42 to 44, a stand-in for
- * the ring's service and a span for each kept range made every time; 119 to 125 before the
- * twin renderer stopped copying its slots and reads at every draw).
+ * clock as a run does: 24 to 28 KB over 48 frames (38 to 39 while the engine's write watch
+ * emptied its list of pages at every clean look; 42 to 44 with a stand-in for the ring's
+ * service and a span for each kept range made every time).
  */
-const ENGINE_KB = 40;
+const ENGINE_KB = 31;
 
 const REALTIME = process.env.BOTTLIFY_REALTIME === '1';
 const ALONE = 'runs alone, where nothing else takes the processor: npm run test:realtime';

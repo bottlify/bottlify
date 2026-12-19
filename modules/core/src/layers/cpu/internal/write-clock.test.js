@@ -30,8 +30,6 @@ function marks(){
         },
         /** @param {number} address @param {number} length @param {number[]} written */
         take(address, length, written){
-            // Filled by index, its room kept: emptied, the list's next push made a new store,
-            // which an inlined take showed as the clock's.
             let count = 0;
             for (let page = address >>> 12; page <= (address + length - 1) >>> 12; page++)
             {
@@ -41,8 +39,7 @@ function marks(){
                 }
                 state.set(page, 'armed');
             }
-            written.length = count;
-            return written;
+            return count;
         },
     };
 }
@@ -57,7 +54,7 @@ test('every watch takes the engine\'s marks into the clock\'s one scratch list',
             assert.ok(Array.isArray(out));
             lists.add(out);
             out[0] = address / 4096;
-            return out;
+            return 1;
         },
         epochs: ()=>[],
     });

@@ -488,13 +488,20 @@ export function createBackend(options){
     /** @type {{ index: number, label: string, at: number }[]} */
     const presentLog = [];
     const RING = 600;
-    /** @param {{ index: number, label: string, at: number }[]} ring @param {any} entry */
-    const remember = (ring, entry)=>{
+    /**
+     * A record more for `ring`, the oldest one filled again once it holds `RING`: a pass
+     * begun made one each.
+     *
+     * @param {{ index: number, label: string, at: number }[]} ring
+     * @param {number} index @param {string} label
+     */
+    const remember = (ring, index, label)=>{
+        const entry = ring.length >= RING ? /** @type {any} */ (ring.shift())
+            : { index: 0, label: '', at: 0 };
+        entry.index = index;
+        entry.label = label;
+        entry.at = now();
         ring.push(entry);
-        if (ring.length > RING)
-        {
-            ring.shift();
-        }
     };
     /** @type {any} */
     let openFrame = null;
@@ -719,7 +726,12 @@ export function createBackend(options){
 
         /** @param {import('./contract.js').ViewportRect} rect */
         setViewport(rect){
-            const viewport = this.viewportNow = viewportState(rect);
+            return this.useViewport(viewportState(rect));
+        }
+
+        /** @param {ReturnType<typeof viewportState>} viewport  read, never written */
+        useViewport(viewport){
+            this.viewportNow = viewport;
             const held = viewport.rect;
             // WebGPU refuses a depth range outside 0..1, and the refusal
             // takes the frame's whole command buffer with it. Direct3D
@@ -958,6 +970,33 @@ export function createBackend(options){
         }
     }
 
+    /** Each target's whole viewport, made again only when its size is another. */
+    const wholeViewports = new WeakMap();
+    /** @param {any} target */
+    const wholeViewportOf = target=>{
+        let viewport = wholeViewports.get(target);
+        if (viewport === undefined || viewport.rect.width !== target.width
+            || viewport.rect.height !== target.height)
+        {
+            viewport = fullTarget(target);
+            wholeViewports.set(target, viewport);
+        }
+        return viewport;
+    };
+
+    /** A pass's label by its target's, made once: a string made at every pass was garbage. */
+    const passLabels = new Map();
+    /** @param {string} label @returns {string} */
+    const passLabelOf = label=>{
+        let passLabel = passLabels.get(label);
+        if (passLabel === undefined)
+        {
+            passLabel = `pass:${label}`;
+            passLabels.set(label, passLabel);
+        }
+        return passLabel;
+    };
+
     /**
      * @param {any} encoder
      * @param {any} descriptor
@@ -971,17 +1010,17 @@ export function createBackend(options){
         const target = colourAttachmentsOf(descriptor);
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
         {
-            for (const written of descriptor.targets ?? [descriptor.target])
+            const targets = descriptor.targets;
+            for (let at = 0; at < (targets ? targets.length : 1); at++)
             {
+                const written = targets ? targets[at] : descriptor.target;
                 if (written)
                 {
-                    remember(surfaceWrites,
-                        { index: frameIndex, label: written.label ?? 'surface', at: now() });
+                    remember(surfaceWrites, frameIndex, written.label ?? 'surface');
                 }
             }
         }
-        const passLabel = descriptor.label === undefined ? `pass:${target.label}`
-            : descriptor.label;
+        const passLabel = descriptor.label ?? passLabelOf(target.label);
         // Named by its surface and size, which is what tells a shadow map
         // from the scene and a downsample from the picture.
         const timestampWrites = timing?.pass(`${passLabel} ${target.width}x${target.height}`);
@@ -997,7 +1036,7 @@ export function createBackend(options){
         // A successful target change resets both halves of the viewport to the
         // new target, so a small viewport left over from a downscale pass cannot
         // stay latched on the passes that follow it.
-        pass.setViewport(fullTarget(target).rect);
+        pass.useViewport(wholeViewportOf(target));
         return pass;
     }
 
@@ -1824,8 +1863,7 @@ export function createBackend(options){
                         lastPresented = { surface: presenting, frameIndex: index };
                         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                         {
-                            remember(presentLog, { index,
-                                label: presenting.label ?? 'surface', at: now() });
+                            remember(presentLog, index, presenting.label ?? 'surface');
                         }
                         profiler.count('presents');
                         presentTo(lastPresented);
@@ -1916,8 +1954,9 @@ export function createBackend(options){
                 // Read against the page's own record of when it copied each
                 // frame: a write to a surface timed before that copy is the
                 // ordering violation, and it can be named frame by frame.
-                surfaceWrites: surfaceWrites.slice(),
-                presents: presentLog.slice(),
+                // Copies: the records are filled again as the rings come round.
+                surfaceWrites: surfaceWrites.map(one=>({ ...one })),
+                presents: presentLog.map(one=>({ ...one })),
             };
         },
 

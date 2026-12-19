@@ -8,8 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import {
-    FNV_OFFSET, contentName, crc32, fnv1a, fnv1aLowBytes, fnv1aStep, fnv1aString, fnv1aWord,
-    guestContentName, x65599Step,
+    FNV_OFFSET, contentName, crc32, fnv1a, fnv1aKey, fnv1aLowBytes, fnv1aStep, fnv1aString,
+    fnv1aWord, guestContentName, x65599Step,
 } from './hash.js';
 
 const ascii = (/** @type {string} */ text)=>Uint8Array.from(text, c=>c.charCodeAt(0));
@@ -191,6 +191,14 @@ test('FNV-1a continues: two pieces hash as one, the end bounds what is read', ()
     assert.equal(fnv1a(ascii('bar'), fnv1a(ascii('foo'))), 0xbf9cf968);
     assert.equal(fnv1aString('bar', fnv1aString('foo')), 0xbf9cf968);
     assert.equal(fnv1a(ascii('foobarbaz'), FNV_OFFSET, 6), 0xbf9cf968);
+});
+
+test('a table\'s FNV-1a key is the hash\'s low 30 bits', ()=>{
+    const words = Int32Array.of(7, -1, 0x7fffffff, 3);
+    for (let end = 0; end <= words.length; end++)
+    {
+        assert.equal(fnv1aKey(words, end), fnv1a(words, FNV_OFFSET, end) & 0x3fffffff);
+    }
 });
 
 test('CRC-32: the check value, the empty case, a continued one, and zlib\'s answer', ()=>{

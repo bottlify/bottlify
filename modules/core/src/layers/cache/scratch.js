@@ -117,7 +117,12 @@ class HeldRoom {
             return null;
         }
         zero(this.got.bytes, 0, next);
-        return this.got.bytes.subarray(0, next);
+        // The view it has where the length is the same, as a buffer re-specified alike is.
+        if (this.bytes.length !== next)
+        {
+            this.bytes = this.got.bytes.subarray(0, next);
+        }
+        return this.bytes;
     }
 }
 

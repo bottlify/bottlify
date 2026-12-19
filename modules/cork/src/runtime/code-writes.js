@@ -484,10 +484,13 @@ export function createCodeWrites(state){
      * it lands unmarked, and arming a page wipes its mark for every caller:
      * the host's write watch (`write-clock.js` in the cpu layer) answers both.
      *
+     * The pages go into `written` from its start and the answer is how many: the list
+     * keeps its room, as emptying it (length 0) dropped its store at each clean look.
+     *
      * @param {number} address @param {number} length
-     * @param {number[]} written  overwritten even when no page changed
+     * @param {number[]} written  filled from its start; past the count it is stale
      * @param {(page: number) => boolean} [tested]  all runtimes sharing the flags
-     * @returns {number[]}
+     * @returns {number}  how many pages
      */
     const takeWrites = (address, length, written, tested)=>{
         const checks = tested ?? watchable;
@@ -503,11 +506,7 @@ export function createCodeWrites(state){
                 written[count++] = page;
             }
         }
-        if (written.length !== count)
-        {
-            written.length = count;
-        }
-        return written;
+        return count;
     };
     /**
      * Bytes another thread wrote into guest memory in place, outside every

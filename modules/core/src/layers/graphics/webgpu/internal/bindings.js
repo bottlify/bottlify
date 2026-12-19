@@ -23,7 +23,7 @@
  *   buffer identity so a stale group cannot rebind the wrong one.
  */
 
-import { FNV_OFFSET, fnv1a } from '../../../../system/hash.js';
+import { fnv1aKey } from '../../../../system/hash.js';
 
 /** @type {WeakMap<object, number>} */
 const identities = new WeakMap();
@@ -264,8 +264,7 @@ export function createBindingCache(options){
                 throw new Error('A bind group needs an explicit layout object');
             }
             const count = wordsOf(layout, entries);
-            // A small integer, as a map's key: a full 32-bit hash was a number made each draw.
-            const hash = fnv1a(words, FNV_OFFSET, count) & 0x3fffffff;
+            const hash = fnv1aKey(words, count);
             const bucket = young.get(hash);
             const at = found(bucket, count);
             if (at >= 0)
@@ -414,13 +413,11 @@ export class UniformSlot {
 export function createUniformPool(options){
     let capacity = options.capacity === undefined ? 1 << 22 : options.capacity;
     let cursor = 0;
-    let created = 0;
-    let reused = 0;
-    let writes = 0;
-    // Bytes the writes carried, and of them the blocks' own: the rest is the
-    // alignment each block is laid at, which travels with them.
-    let written = 0;
-    let laid = 0;
+    // The pool's counts, as an object's fields: a count in a closure's variable was a
+    // number made at every step once past 2^30, which the bytes laid in a long run are.
+    // `written` and `laid` are the bytes the writes carried and of them the blocks' own:
+    // the rest is the alignment each block is laid at, which travels with them.
+    const counts = { created: 0, reused: 0, writes: 0, written: 0, laid: 0, shared: 0 };
     /** @type {any} */
     let ring = null;
     if (!options.staging)
@@ -451,15 +448,14 @@ export function createUniformPool(options){
     let recentNext = 0;
     /** Raised at each frame's end and each new ring: a slot kept from before is not reused. */
     let laying = 1;
-    let shared = 0;
 
     const flush = ()=>{
         if (ring && pendingTo > pendingFrom)
         {
             options.queue.writeBuffer(ring, pendingFrom, staging, pendingFrom,
                 pendingTo - pendingFrom);
-            writes++;
-            written += pendingTo - pendingFrom;
+            counts.writes++;
+            counts.written += pendingTo - pendingFrom;
         }
         pendingFrom = cursor;
         pendingTo = cursor;
@@ -498,7 +494,7 @@ export function createUniformPool(options){
             }
             staging = room.bytes(size).fill(0);
             const buffer = options.device.createBuffer({
-                label: `uniforms#${created++}`, size, usage: options.usage,
+                label: `uniforms#${counts.created++}`, size, usage: options.usage,
             });
             page = { buffer, room, holders: 0, busy: false, generation: 1,
                 floats: new Float32Array(staging.buffer, staging.byteOffset, size >>> 2),
@@ -537,9 +533,9 @@ export function createUniformPool(options){
         const at = cursor;
         cursor += needed;
         frameUsed += needed;
-        reused++;
+        counts.reused++;
         pendingTo = at + size;
-        laid += size;
+        counts.laid += size;
         return at;
     };
 
@@ -628,7 +624,7 @@ export function createUniformPool(options){
                         return false;
                     }
                     pin(slot.page);
-                    shared++;
+                    counts.shared++;
                     return true;
                 },
                 release(){
@@ -665,7 +661,7 @@ export function createUniformPool(options){
             {
                 if (recentBlocks[index] === block && recentLaying[index] === laying)
                 {
-                    shared++;
+                    counts.shared++;
                     return slotOf(block, recentAt[index], into);
                 }
             }
@@ -695,16 +691,16 @@ export function createUniformPool(options){
 
         /** The frame is submitted: the next may wrap onto its blocks. */
         endFrame(){
-            for (const target of pages)
+            for (let index = 0; index < pages.length; index++)
             {
-                target.busy = false;
+                pages[index].busy = false;
             }
             frameUsed = 0;
             laying++;
         },
 
         stats(){
-            return { created, reused, writes, shared, written, laid };
+            return { ...counts };
         },
 
         /** The ring's copy let go of, with its backend: a later block makes the ring anew. */

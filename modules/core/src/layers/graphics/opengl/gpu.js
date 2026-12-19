@@ -399,6 +399,8 @@ const DUMPS_KEPT = 120;
 const CHECKED_FRAME_BYTES = 32 << 20;
 /** The most of one range a check reads back: a draw from a large buffer reads its start. */
 const CHECKED_BYTES = 1 << 18;
+/** Bytes of kept ranges' device buffers let go that wait for a range of their size. */
+const KEPT_SPARE_BYTES = 8 << 20;
 
 /** The bytes a check compares at once: what the program had is kept as a hash a block. */
 const CHECK_BLOCK = 16;
@@ -5558,6 +5560,42 @@ export function createGpuRenderer(services){
     };
 
     /**
+     * Device buffers of kept ranges let go, for the next range of their size: a program
+     * whose indices move every frame lets go of as many ranges as it keeps, and a buffer
+     * made for each was a device object and its closures every draw. One taken again is
+     * replaced whole, renamed where a draw not yet submitted reads it.
+     * @type {any[]}
+     */
+    const keptSpares = [];
+    let keptSpareBytes = 0;
+    /** @param {number} size */
+    const spareKept = size=>{
+        for (let index = keptSpares.length - 1; index >= 0; index--)
+        {
+            const buffer = keptSpares[index];
+            if (buffer.size === size)
+            {
+                keptSpares[index] = keptSpares[keptSpares.length - 1];
+                keptSpares.pop();
+                keptSpareBytes -= size;
+                return buffer;
+            }
+        }
+        return null;
+    };
+    /** @param {any} buffer */
+    const letGoOfKept = buffer=>{
+        keptSpares.push(buffer);
+        keptSpareBytes += buffer.size;
+        while (keptSpareBytes > KEPT_SPARE_BYTES)
+        {
+            const oldest = keptSpares.shift();
+            keptSpareBytes -= oldest.size;
+            backend.releaseDynamicBuffer?.(oldest);
+        }
+    };
+
+    /**
      * A client range kept in a buffer of its own (`kept-ranges.js`): `bytes`, where
      * the call was handed them, uploaded there; the buffer a draw binds. A draw not yet
      * submitted that read the buffer has it renamed, so it keeps the bytes it was given.
@@ -5571,12 +5609,13 @@ export function createGpuRenderer(services){
         {
             if (!entry.buffer)
             {
-                const buffer = backend.createDynamicBuffer({ size: entry.length,
+                const buffer = spareKept(entry.length) ?? backend.createDynamicBuffer({
+                    size: entry.length,
                     usage: BufferUsage.VERTEX | BufferUsage.INDEX | BufferUsage.STORAGE
                         | BufferUsage.COPY_DST | CHECK_USAGE,
                     label: 'gl-kept-client-range', keep: false, gpuOnly: true });
                 entry.buffer = buffer;
-                entry.drop = ()=>backend.releaseDynamicBuffer?.(buffer);
+                entry.drop = ()=>letGoOfKept(buffer);
             }
             try
             {

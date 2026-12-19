@@ -58,6 +58,58 @@ test('the cache is keyed on buffer identity, not on the binding slot', ()=>{
     assert.equal(gpu.count('createBindGroup'), 3);
 });
 
+/** Groups found again in a process that inlines no call, as a worker's busy code may not. */
+const FINDS_PROGRAM = `
+import { Session } from 'node:inspector/promises';
+const at = path=>import(new URL(path, ${JSON.stringify(import.meta.url)}).href);
+const { createBindingCache } = await at('./bindings.js');
+const { createFakeDevice } = await at('./fake-device.js');
+const gpu = createFakeDevice({ quiet: true });
+const cache = createBindingCache({ device: gpu.device });
+const layout = gpu.device.createBindGroupLayout({});
+const groups = Array.from({ length: 16 }, ()=>[{ binding: 0, resource: {} },
+    { binding: 1, resource: { buffer: gpu.device.createBuffer({}), offset: 0, size: 64 } }]);
+const finds = ()=>{
+    for (let n = 0; n < 2000; n++)
+    {
+        cache.get(layout, groups[n & 15]);
+    }
+};
+for (let round = 0; round < 5; round++) finds();
+const session = new Session();
+session.connect();
+await session.post('HeapProfiler.enable');
+// The least of five windows: what tier-up makes is not in the last of them.
+let least = Infinity;
+for (let window = 0; window < 5; window++)
+{
+await session.post('HeapProfiler.startSampling', { samplingInterval: 256,
+    includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+finds();
+const { profile } = await session.post('HeapProfiler.stopSampling');
+let bytes = 0;
+const walk = node=>{
+    const url = node.callFrame.url;
+    bytes += url.endsWith('/bindings.js') || url.endsWith('/hash.js') ? node.selfSize : 0;
+    node.children.forEach(walk);
+};
+walk(profile.head);
+least = Math.min(least, bytes);
+}
+const bytes = least;
+console.log(bytes, cache.stats().created);
+`;
+
+test('a group found again makes nothing: its key\'s hash is a small integer', async()=>{
+    const { execFileSync } = await import('node:child_process');
+    const out = execFileSync(process.execPath, ['--max-inlined-bytecode-size=0',
+        '--input-type=module', '-e', FINDS_PROGRAM], { encoding: 'utf8' });
+    const [bytes, created] = out.trim().split('\n').at(-1)?.split(' ').map(Number) ?? [];
+    // A full 32-bit hash answered from a call was a number made at every find: 20 KB here.
+    assert.ok(bytes < 2048, `${bytes} bytes for 2000 finds`);
+    assert.equal(created, 16);
+});
+
 test('a layout is mandatory, so nothing can fall back to an automatic one', ()=>{
     const gpu = createFakeDevice();
     const cache = createBindingCache({ device: gpu.device });
@@ -389,4 +441,70 @@ test('a group over a destroyed texture is never found for its successor: another
     assert.notEqual(after, before);
     assert.equal(gpu.of('createBindGroup')[1].descriptor.entries[0].resource, view);
     assert.equal(cache.stats().missedFor.view, 1, 'the new view is what made it');
+});
+
+/** Blocks laid by a pool past 2^30 bytes laid, in a process that inlines no call. */
+const LAYS_PROGRAM = `
+import { Session } from 'node:inspector/promises';
+const at = path=>import(new URL(path, ${JSON.stringify(import.meta.url)}).href);
+const { createUniformPool } = await at('./bindings.js');
+const { createFakeDevice } = await at('./fake-device.js');
+const { testScratch } = await at('../../../cache/testing.fixture.js');
+const gpu = createFakeDevice({ quiet: true });
+const pool = createUniformPool({ device: gpu.device, queue: gpu.queue,
+    staging: testScratch('webgpu/uniforms') });
+// A long run's bytes, laid two megabytes a frame.
+const big = new Float32Array(1 << 19);
+while (pool.stats().laid < 2 ** 31)
+{
+    pool.allocate(big);
+    pool.flush();
+    pool.endFrame();
+}
+const blocks = Array.from({ length: 64 }, ()=>new Float32Array(64));
+const into = { buffer: null, offset: 0, size: 0, dynamicOffset: 0 };
+const lays = ()=>{
+    for (let n = 0; n < 2000; n++)
+    {
+        pool.allocate(blocks[n & 63], into);
+        if ((n & 63) === 63)
+        {
+            pool.flush();
+            pool.endFrame();
+        }
+    }
+};
+for (let round = 0; round < 5; round++) lays();
+const session = new Session();
+session.connect();
+await session.post('HeapProfiler.enable');
+// The least of five windows: what tier-up makes is not in the last of them.
+let least = Infinity;
+for (let window = 0; window < 5; window++)
+{
+await session.post('HeapProfiler.startSampling', { samplingInterval: 256,
+    includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+lays();
+const { profile } = await session.post('HeapProfiler.stopSampling');
+let bytes = 0;
+const walk = node=>{
+    bytes += node.callFrame.url.endsWith('/bindings.js') ? node.selfSize : 0;
+    node.children.forEach(walk);
+};
+walk(profile.head);
+least = Math.min(least, bytes);
+}
+const bytes = least;
+console.log(bytes, pool.stats().laid > 2 ** 31 ? 1 : 0);
+`;
+
+test('a uniform pool that has laid past 2^30 bytes lays a block making nothing', async()=>{
+    const { execFileSync } = await import('node:child_process');
+    const out = execFileSync(process.execPath, ['--max-inlined-bytecode-size=0',
+        '--input-type=module', '-e', LAYS_PROGRAM], { encoding: 'utf8' });
+    const [bytes, far] = out.trim().split('\n').at(-1)?.split(' ').map(Number) ?? [];
+    // Its counts in a closure's variables, each step past 2^30 a number of its own, and an
+    // iterator at every frame's end: 35 KB here.
+    assert.ok(bytes < 2048, `${bytes} bytes for 2000 blocks`);
+    assert.equal(far, 1);
 });

@@ -48,9 +48,10 @@ const SNAPSHOTS = 64;
  */
 
 /**
- * @param {{ take: (address: number, length: number, out: number[]) => number[],
+ * @param {{ take: (address: number, length: number, out: number[]) => number,
  *     epochs: () => ArrayLike<number | undefined> }} engine
- *     take: the engine's marks of a range's pages, each armed again (`takeWrites`): those
+ *     take: the engine's marks of a range's pages into `out` from its start, how many
+ *     answered, each armed again (`takeWrites`): those
  *     written since they were armed, never armed, or never marked by a store; epochs: each
  *     other executor's count of its runs of guest code, by its index, read at once (it may
  *     be one list filled again)
@@ -156,15 +157,15 @@ export function createWriteClock({ take, epochs }){
      */
     const look = (first, last)=>{
         tick++;
-        const written = take(first * PAGE, (last - first + 1) * PAGE, marks);
+        const count = take(first * PAGE, (last - first + 1) * PAGE, marks);
         // After the arming: an executor running then may have tested a page
         // before it.
         // The counts read once a look: a page's are read at once, and running keeps a copy.
-        const now = written.length > 0 || unsettledCount > 0 ? epochs() : null;
-        const during = written.length > 0 ? running(/** @type {any} */ (now)) : -1;
-        for (let index = 0; index < written.length; index++)
+        const now = count > 0 || unsettledCount > 0 ? epochs() : null;
+        const during = count > 0 ? running(/** @type {any} */ (now)) : -1;
+        for (let index = 0; index < count; index++)
         {
-            const page = written[index];
+            const page = marks[index];
             writtenAt.set(page, tick);
             unsettle(page, during);
         }

@@ -76,7 +76,7 @@ import {
 import { FOG_SOURCE, fogSourceOf, pipelineKey } from '../webgpu/internal/pipeline.js';
 import { bitsFloat, fromHalf, toHalf } from '../../../system/floats.js';
 import { toBase64 } from '../../../system/base64.js';
-import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
+import { fnv1a, fnv1aKey } from '../../../system/hash.js';
 
 /**
  * Direct3D 7's D3DRENDERSTATE_COLORKEYENABLE. Its number is free in Direct3D
@@ -7050,7 +7050,7 @@ export function createRenderer(options){
         let size = 0;
         /** @param {Int32Array} words @param {number} count @returns {number} */
         return (words, count)=>{
-            const hash = fnv1a(words, FNV_OFFSET, count);
+            const hash = fnv1aKey(words, count);
             const bucket = buckets.get(hash);
             if (bucket !== undefined)
             {

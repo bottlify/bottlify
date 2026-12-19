@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createBackend } from './backend.js';
 import { createFakeDevice } from './internal/fake-device.js';
 import { testScratch } from '../../cache/testing.fixture.js';
+import { bytesAllocatedBy } from '../opengl/allocation.fixture.js';
 
 /** @param {any} [options] */
 function harness(options = {}){
@@ -1052,3 +1053,33 @@ test('a group bound again from what the last binding at its index named is the g
             `seed ${seed}: one group for each set of entries, no more`);
     }
 });
+
+test('a pass begun makes its pass and nothing for its label, its viewport or its record',
+    async()=>{
+        const { backend } = harness();
+        const a = target(backend, 256);
+        const b = target(backend, 128);
+        const frames = ()=>{
+            for (let f = 0; f < 50; f++)
+            {
+                const frame = backend.beginFrame();
+                for (let p = 0; p < 20; p++)
+                {
+                    frame.beginPass({ target: p & 1 ? a : b });
+                }
+                frame.end();
+            }
+        };
+        // Warm: what compiling and tiering the loop makes is not the passes'.
+        for (let round = 0; round < 5; round++)
+        {
+            frames();
+        }
+        const bytes = await bytesAllocatedBy(frames, { within: 'webgpu/backend.js', windows: 5 })
+            + await bytesAllocatedBy(frames, { within: 'internal/viewport.js', windows: 5 });
+        // Its label, two viewports with their rectangles and lists, and a record of the
+        // write, made at every pass, came to 530 to 550 bytes with its frame's share; the
+        // pass and the frame's are about 200.
+        assert.ok(bytes / 2000 < 320, `${(bytes / 2000).toFixed(0)} bytes a pass`);
+        assert.equal(backend.diagnostics().surfaceWrites.length, 600);
+    });

@@ -862,10 +862,10 @@ export function engineContractProblem(engineModule, url){
  *     this absolute guest page (address divided by 4096, rounded down). The low stack
  *     is shared by code blocks. A high rsp ends unchecked stack stores.
  * @property {(address: number, length: number, written: number[],
- *     tested?: (page: number) => boolean) => number[]} [takeWrites]  Overwrite and return
- *     written with the absolute pages changed or never armed. Both code blocks share
- *     the marks, so a page needs store checks in both. The write clock accounts for
- *     other watches and stores in flight.
+ *     tested?: (page: number) => boolean) => number} [takeWrites]  Fill written from its
+ *     start with the absolute pages changed or never armed, and answer how many. Both
+ *     code blocks share the marks, so a page needs store checks in both. The write clock
+ *     accounts for other watches and stores in flight.
  * @property {(address: number, length: number) => void} [markWritten]  Bytes another
  *     thread wrote into guest memory in place: the armed pages they reach are marked.
  * @property {(base: number, size: number) => void} noteStack  A thread's stack: a store

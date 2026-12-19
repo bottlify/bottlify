@@ -216,8 +216,7 @@ async function run(profiler = null){
                     dirty[page] = 0;
                 }
             }
-            out.length = n;
-            return out;
+            return n;
         },
         epochs: ()=>{
             epochs[0] = epoch;

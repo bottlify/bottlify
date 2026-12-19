@@ -4022,10 +4022,10 @@ export function createCorkHost(config){
         },
         /**
          * @param {number} address @param {number} length
-         * @param {number[]} [written]
-         * @returns {number[] | null}
+         * @param {number[]} written  filled from its start
+         * @returns {number | null}  how many pages, or null where the engine cannot say
          */
-        takeWrites: (address, length, written = [])=>
+        takeWrites: (address, length, written)=>
             runtime.takeWrites?.(address, length, written) ?? null,
         /** @param {number} address @param {number} length */
         markWritten: (address, length)=>runtime.markWritten?.(address, length),

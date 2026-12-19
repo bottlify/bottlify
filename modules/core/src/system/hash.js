@@ -42,6 +42,22 @@ export function fnv1a(units, hash = FNV_OFFSET, end = units.length){
 }
 
 /**
+ * `fnv1a` over `units[0..end)` as a key of a table asked at every draw: its low 30 bits, a
+ * small integer. The full 32 bits are no small integer, and answered from a call not
+ * inlined each was a number made on the heap.
+ *
+ * @param {ArrayLike<number>} units @param {number} end @returns {number}
+ */
+export function fnv1aKey(units, end){
+    let h = FNV_OFFSET;
+    for (let at = 0; at < end; at++)
+    {
+        h = Math.imul(h ^ units[at], FNV_PRIME);
+    }
+    return h & 0x3fffffff;
+}
+
+/**
  * One FNV-1a step, for a caller whose units come from somewhere that is no
  * array (guest memory read a byte at a time). Signed, as `Math.imul` leaves
  * it; `>>> 0` where an unsigned answer is wanted.

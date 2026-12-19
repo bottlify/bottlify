@@ -2651,18 +2651,17 @@ test('GetWriteWatch over the write clock: every page written since its last repo
             }
         });
         const clock = createWriteClock({
-            take: (from, bytes)=>{
-                /** @type {number[]} */
-                const written = [];
+            take: (from, bytes, written)=>{
+                let count = 0;
                 for (let page = from >>> 12; page < Math.ceil((from + bytes) / PAGE_SIZE); page++)
                 {
                     if (!armed.has(page))
                     {
-                        written.push(page);
+                        written[count++] = page;
                         armed.add(page);
                     }
                 }
-                return written;
+                return count;
             },
             epochs: ()=>[],
         });

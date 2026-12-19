@@ -47,14 +47,14 @@ test('the runtime reuses its journal reader even on empty slices', ()=>{
     assert.equal(readers.size, 1);
 });
 
-test('the write watch overwrites the caller list even when the page is clean', ()=>{
+test('the write watch fills the caller list from its start and answers how many', ()=>{
     const { a } = sharedRuntimes();
     assert.ok(a.takeWrites);
     const out = [3, 4];
-    assert.equal(a.takeWrites(4096, 4, out), out);
-    assert.deepEqual(out, [1]);
-    assert.equal(a.takeWrites(4096, 4, out), out);
-    assert.deepEqual(out, []);
+    assert.equal(a.takeWrites(4096, 4, out), 1);
+    assert.deepEqual(out, [1, 4], 'past the count the list is as it was');
+    assert.equal(a.takeWrites(4096, 4, out), 0, 'a clean page: none');
+    assert.equal(out.length, 2, 'the list keeps its room');
 });
 
 test('a page stays held while any executor holds code on it', ()=>{
@@ -345,8 +345,8 @@ test('a shared high code block clips stacks and refuses partial publication acro
         assert.equal(b.storesTested(base / 4096 + 7), true);
         /** @type {number[]} */
         const written = [];
-        assert.deepEqual(a.takeWrites(base, 4, written), [base / 4096]);
-        assert.deepEqual(a.takeWrites(base, 4, written), []);
+        assert.deepEqual(written.slice(0, a.takeWrites(base, 4, written)), [base / 4096]);
+        assert.deepEqual(written.slice(0, a.takeWrites(base, 4, written)), []);
 
         const last = base * 2 / 4096 - 1;
         const flags = b.pages.get(last);
