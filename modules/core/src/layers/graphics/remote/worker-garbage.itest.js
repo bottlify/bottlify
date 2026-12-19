@@ -21,12 +21,13 @@ const BENCH = fileURLToPath(new URL('../../../../../../tools/bench/gl-ring-draws
     import.meta.url));
 
 /**
- * The worker's bytes a frame of 690 draws, at most: 60 to 64 KB (the tree made 137 to 144,
- * then 85 to 87, then 62 to 68 with an argument list a call record). Counted after twelve
+ * The worker's bytes a frame of 690 draws, at most: 55 to 59 KB (the tree made 137 to 144,
+ * then 85 to 87, then 62 to 68 with an argument list a call record, then 60 to 64 with
+ * three views and the pieces a ring run). Counted after twelve
  * frames, once compiling has settled: counted after three, the code tiered later beside
  * other work and the number moved with the load.
  */
-const FRAME_KB = 70;
+const FRAME_KB = 65;
 
 /**
  * The engine's, in the GL calls, watching the program's writes by the processor's write
@@ -42,17 +43,17 @@ const ALONE = 'runs alone, where nothing else takes the processor: npm run test:
 /**
  * Sites a draw once allocated at, and the most each makes a frame now: `uniformsOf` made
  * 12 KB and its iterator 8, `slotsOf`, `allBuffers`, `clearWith`, `noteWritten` 4 to 6 each,
- * `lentWhole` 3, `setBindings` 5 and the wire's `record` 2; on the engine's side the twin's
- * `drawArrays` 4 and its iterator 4, `clientReads` 9, `indexBounds` 6, `claimWritten`'s
- * iterator 2, `serviceOf` 4 and the kept range's span 2. One sample alone reads as 1 KB,
- * so a site that makes nothing is held under 2.
+ * `lentWhole` 3, `setBindings` 5, the wire's `record` 2 and its ring run's views 3; on the
+ * engine's side the twin's `drawArrays` 4 and its iterator 4, `clientReads` 9, `indexBounds`
+ * 6, `claimWritten`'s iterator 2, `serviceOf` 4 and the kept range's span 2. One sample
+ * alone reads as 1 KB, so a site that makes nothing is held under 2.
  * @type {Record<'worker' | 'engine', [RegExp, number][]>}
  */
 const CUT = {
     worker: [[/^uniformsOf /, 6], [/^next :0 <- uniformsOf /, 2],
         [/^next :0 <- allBuffers /, 2], [/^slotsOf /, 2], [/^clearWith /, 2],
         [/^noteWritten /, 2], [/^keepUnits /, 2], [/^lentWhole /, 2], [/^setBindings /, 2],
-        [/^colourAttachmentsOf /, 2], [/^record wire/, 2]],
+        [/^colourAttachmentsOf /, 2], [/^record wire/, 2], [/ <- pieces wire/, 2]],
     engine: [[/^drawArrays gpu-model/, 2], [/^next :0 <- drawArrays gpu-model/, 2],
         [/^clientReads /, 2], [/^indexBounds /, 2], [/^next :0 <- claimWritten /, 2],
         [/^serviceOf /, 2], [/^\(anonymous\) kept-ranges/, 2]],

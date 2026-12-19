@@ -45,9 +45,10 @@ export class ByteWindow {
 }
 
 /**
- * One source cut into pieces, each marked: piece `k` is `records`' bytes from `cuts[2k]` to
- * `cuts[2k + 1]`, its mark `marks[k]`. A run of hundreds of pieces is one source and two
- * lists rather than a view a piece, on either side of the wire.
+ * One source cut into pieces, each marked: piece `k` is `records`' bytes from
+ * `base + cuts[cutsAt + 2k]` to `base + cuts[cutsAt + 2k + 1]`, its mark `marks[marksAt + k]`.
+ * A run of hundreds of pieces is one source and two lists rather than a view a piece; the
+ * played side reads all three where they lie in the batch's own views, made once a batch.
  */
 export class BytePieces {
     /**
@@ -59,6 +60,9 @@ export class BytePieces {
         this.cuts = cuts;
         this.marks = marks;
         this.count = count;
+        this.base = 0;
+        this.cutsAt = 0;
+        this.marksAt = 0;
     }
 }
 

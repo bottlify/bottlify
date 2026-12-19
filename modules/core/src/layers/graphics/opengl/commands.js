@@ -852,13 +852,12 @@ function ringRun(context, records, since, named){
  */
 export function playPieces(context, pieces, copies, refused){
     let made = 0;
-    const records = pieces.records;
-    const cuts = pieces.cuts;
+    const { records, cuts, marks, base, cutsAt, marksAt } = pieces;
     for (let piece = 0; piece < pieces.count; piece++)
     {
-        const from = cuts[piece * 2];
-        const to = cuts[piece * 2 + 1];
-        const how = pieces.marks[piece];
+        const from = base + cuts[cutsAt + piece * 2];
+        const to = base + cuts[cutsAt + piece * 2 + 1];
+        const how = marks[marksAt + piece];
         if (how !== RING_KEPT && how !== RING_HANDED)
         {
             made += GL_COMMANDS.runCommands(context, records, NO_OBJECTS, refused, from, to);

@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import { createMemory } from '@bottlify/cellar';
 import { watchBuffers } from '../../../system/buffers.js';
-import { GuestSpan } from '../internal/guest-span.js';
+import { BytePieces, GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import assert from 'node:assert/strict';
 import { OP, SECTION, SERVICE_REF, WAIT, createReader, createSite, eachLend } from './wire.js';
@@ -721,4 +721,58 @@ test('a call\'s arguments are read into one list a count, and a reading within a
     // A list a call: one made at every record was the played side's garbage.
     assert.equal(lists.size, 1);
     assert.deepEqual(seen, [[1, 2], [100, 101], [3, 4], [5, 6]]);
+});
+
+test('a ring run\'s pieces read back as they went, read where they lie through one pieces a'
+    + ' reading and its batch\'s one view of words', ()=>{
+    const writer = writerOverRing();
+    /** @type {number[][][]} */
+    const sent = [];
+    for (let run = 0; run < 3; run++)
+    {
+        // Records of a run, cut out of the middle of a larger source with gaps between.
+        const source = Uint8Array.from({ length: 64 }, (_, k)=>k + run * 64);
+        const cuts = Uint32Array.of(0, 0, 4, 12, 20, 21, 40, 64);
+        const marks = Uint8Array.of(9, 1, 2, 3);
+        const pieces = new BytePieces(source, cuts, marks, 3);
+        pieces.cutsAt = 2;
+        pieces.marksAt = 1;
+        sent.push([[...source.subarray(4, 12)], [...source.subarray(20, 21)],
+            [...source.subarray(40, 64)], [1, 2, 3]]);
+        writer.u8(OP.CALL);
+        writer.u32(0);
+        writer.string('commands');
+        writer.u8(2);
+        writer.value(pieces, ()=>undefined);
+        writer.value(null, ()=>undefined);
+        writer.u8(0);
+        writer.u8(WAIT.NONE);
+    }
+    const { buffer, length } = writer.give();
+    /** @type {Set<unknown>} */
+    const objects = new Set();
+    /** @type {Set<unknown>} */
+    const words = new Set();
+    /** @type {number[][][]} */
+    const read = [];
+    createReader({ ref: number=>number, service: ()=>null }).read(buffer, call=>{
+        const pieces = /** @type {BytePieces} */ (/** @type {any[]} */ (call.a)[0]);
+        objects.add(pieces);
+        words.add(pieces.cuts);
+        const { records, cuts, marks, base, cutsAt, marksAt, count } = pieces;
+        const bytes = /** @type {Uint8Array} */ (records);
+        /** @type {number[][]} */
+        const got = [];
+        for (let k = 0; k < count; k++)
+        {
+            got.push([...bytes.subarray(base + cuts[cutsAt + k * 2],
+                base + cuts[cutsAt + k * 2 + 1])]);
+        }
+        got.push([...marks.subarray(marksAt, marksAt + count)]);
+        read.push(got);
+    }, length);
+    assert.deepEqual(read, sent);
+    // Three views and the pieces a run were the played side's garbage at every ring run.
+    assert.equal(objects.size, 1);
+    assert.equal(words.size, 1);
 });
