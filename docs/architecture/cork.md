@@ -186,12 +186,15 @@ reads, which do not test their page, are not made to test from then on.
   summary is formed as the record says and taken when the bytes hash the same. The summary
   lies apart after the record's header, read as text and parsed only for the record taken
   (`summaryOfShape`): a lookup reads many records it does not take, and parsing every
-  summary was 6.7 % of the engine thread's garbage in Doom 3. A region the engine thread forms
-  is kept, until its translation is published, as that summary and its blocks' spans and exits
-  (`withoutRecords`): a translator forms it again from its pages, and where this thread emits
-  it, it is formed again from the bytes it read (`withRecords`). Kept whole, its instruction
-  records were the most the engine thread promoted to the old heap (Doom 3 in Electron, 512 MB,
-  180 MiB in 240 s). The store
+  summary was 6.7 % of the engine thread's garbage in Doom 3. The engine thread forms a region
+  without instruction records ([`region.js`](../../modules/cork/src/region.js) `records`): each
+  instruction is decoded into one record rewritten by the next, and its blocks keep where their
+  instructions start and what they are (x87, through esp, a call, MMX) - what the summary and
+  the stops are made of. The x87 tracker and a switch's guards decode a block again, one at a
+  time; a translator forms the region again from its pages, and where this thread emits it, it
+  is formed again from the bytes it read (`withRecords`). Formed with them, a region's records
+  were the most the engine thread promoted to the old heap (Doom 3 in Electron, 512 MB, 180 MiB
+  in 240 s): forming allocates enough that collections run inside it. The store
   also keeps a map of where its regions have entries: a run that meets a block of a stored region
   before the region's entry forms that region rather than a new one
   ([cork's README](../cork/how-it-works.md)). Every process of a run adds its

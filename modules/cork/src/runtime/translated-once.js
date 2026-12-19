@@ -16,8 +16,9 @@
  * translated at all (`unrunStops`): a stop too, until it runs and is hot.
  */
 
-import { calleeBlocks, waysOn } from '../region.js';
-import { isX87, trackRegion } from '../emit/x87.js';
+import { MARK_MMX, MARK_X87, anyMarked, calleeBlocks, instructionMarks, instructionStarts, recorded,
+    waysOn } from '../region.js';
+import { trackRegion } from '../emit/x87.js';
 import { spansHold } from './spans.js';
 
 /**
@@ -81,8 +82,8 @@ export function stopsOf(region, entryTop, holderAt){
         const loop = loopOf[/** @type {number} */ (index.get(start))];
         return loop !== null && loop.every(other=>body.includes(blocks[other].start));
     })).map(([callee])=>callee));
-    const x87 = blocks.some(block=>block.instructions.some(isX87));
-    const tracked = x87 ? trackRegion(region, entryTop) : null;
+    const x87 = blocks.some(block=>anyMarked(block, MARK_X87));
+    const tracked = x87 ? trackRegion(recorded(region, MARK_X87 | MARK_MMX), entryTop) : null;
     /** @type {number[]} */
     const stops = [];
     /** @param {number} address @param {number} at  its block @param {number | undefined} top */
@@ -113,13 +114,15 @@ export function stopsOf(region, entryTop, holderAt){
             {
                 return;
             }
-            for (let i = 1; i < block.instructions.length; i++)
+            const starts = instructionStarts(block);
+            const marks = x87 ? instructionMarks(block) : starts;
+            for (let i = 1; i < starts.length; i++)
             {
-                if (x87 && isX87(block.instructions[i - 1]))
+                if (x87 && (marks[i - 1] & MARK_X87) !== 0)
                 {
                     break;
                 }
-                consider(block.instructions[i].eip, at, top);
+                consider(starts[i], at, top);
             }
         }
     });

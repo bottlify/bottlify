@@ -70,13 +70,18 @@ function boundOf(block, blocks, tested, most){
     const held = registersOf(tested);
     for (const guard of blocks)
     {
-        const { instructions } = guard;
-        const branch = instructions[instructions.length - 1];
-        if (guard.exit.kind !== 'jcc' || branch === undefined)
+        const { kind, targets, next } = guard.exit;
+        // Its records looked at only where its branch may bound the jump's index.
+        if (kind !== 'jcc' || next !== block.start && targets[0] !== block.start)
         {
             continue;
         }
-        const { targets, next } = guard.exit;
+        const { instructions } = guard;
+        const branch = instructions[instructions.length - 1];
+        if (branch === undefined)
+        {
+            continue;
+        }
         const bounding = (branch.op === 'ja' || branch.op === 'jae') && next === block.start
             || (branch.op === 'jbe' || branch.op === 'jb') && targets[0] === block.start;
         if (!bounding)

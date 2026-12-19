@@ -19,11 +19,11 @@
  * page's going away ends leaves it all the same.
  */
 
-import { dropRecords, formRegion, formationOf, formedWith } from '../region.js';
+import { formRegion, formationOf, formedWith } from '../region.js';
 import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { cacheKey, moduleKey, packRegion, summaryOfShape, unpackRegion } from './cache.js';
-import { regionOfSummary, summaryOf, withoutRecords } from './summary.js';
+import { regionOfSummary, summaryOf } from './summary.js';
 import { usesX87 } from './variants.js';
 import { StoredBlocks } from './stored-blocks.js';
 import { usedAt, usedSlot } from './layout.js';
@@ -418,8 +418,7 @@ export function createStore(state){
         }
         // Refused as its record stands for it: the region is formed, and translated
         // as one formed in the first place.
-        const region = withoutRecords(formAt(stood.entry, formationOf(stood, one.targets)),
-            one.entryTop);
+        const region = formAt(stood.entry, formationOf(stood, one.targets));
         if (one.formedRegion === stood)
         {
             one.formedRegion = region;
@@ -463,7 +462,7 @@ export function createStore(state){
             bytesOf: (start, end)=>guestBytes(start, end)
                 ?? Uint8Array.from({ length: end - start }, (_, at)=>read(start + at)),
             formable: formableFrom(eip),
-            form: ()=>dropRecords(formAt(eip, record.shape)),
+            form: ()=>formAt(eip, record.shape),
         });
         if (region !== null)
         {
@@ -513,7 +512,7 @@ export function createStore(state){
         }
         if (region.hash !== shape.hash)
         {
-            region = withoutRecords(formAt(region.entry, shape), one.entryTop);
+            region = formAt(region.entry, shape);
             if (region.hash !== shape.hash)
             {
                 counts.missChanged++;

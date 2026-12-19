@@ -452,7 +452,7 @@ export function createDiagnostics(state){
                 break;
             }
             held += count;
-            jobs.push({ region: formRegion(read, record.entry, { ...formHere,
+            jobs.push({ region: formRegion(read, record.entry, { ...formHere, records: true,
                 translatable: rt.formableFrom(record.entry), ...formedWith(record) }),
             entryTop: record.entryTop, checked: record.checked === true,
             copies: record.copies === true, ...rt.precisionJob(record) });

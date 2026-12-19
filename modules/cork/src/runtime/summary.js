@@ -24,8 +24,9 @@
  * (`blocks`).
  */
 
-import { codeSpans, dropRecords, emptyCode, hashOfPlan, hashPlan } from '../region.js';
-import { isX87, trackRegion } from '../emit/x87.js';
+import { MARK_MMX, MARK_STACK, MARK_X87, anyMarked, codeSpans, emptyCode, hashOfPlan, hashPlan,
+    instructionCount, keptRecords, recorded, recordsOf } from '../region.js';
+import { trackRegion } from '../emit/x87.js';
 
 /**
  * @typedef {Object} RegionSummary
@@ -47,8 +48,8 @@ import { isX87, trackRegion } from '../emit/x87.js';
 
 /** Whether a region holds x87 code: what makes it a variant of its entry's top.
  * @param {import('../region.js').Region} region @returns {boolean} */
-export const usesX87 = region=>(summedOf(region)?.x87
-    ?? region.blocks.some(block=>block.instructions.some(isX87)));
+export const usesX87 = region=>(/** @type {SummedRegion} */ (region).summary?.x87
+    ?? region.blocks.some(block=>anyMarked(block, MARK_X87)));
 
 /**
  * Whether a region's code reaches memory through esp alone (a push, a call,
@@ -57,11 +58,8 @@ export const usesX87 = region=>(summedOf(region)?.x87
  *
  * @param {import('../region.js').Region} region @returns {boolean}
  */
-export const throughStack = region=>(summedOf(region)?.stack
-    ?? region.blocks.some(block=>block.instructions.some(
-        ({ op, operands })=>op.startsWith('push') || op === 'call' || op === 'enter'
-            || operands.some(operand=>operand.kind === 'mem' && operand.base === 4
-                && (operand.index ?? -1) < 0))));
+export const throughStack = region=>(/** @type {SummedRegion} */ (region).summary?.stack
+    ?? region.blocks.some(block=>anyMarked(block, MARK_STACK)));
 
 /**
  * The direct calls out of a region, each with the x87 top it is made at: the
@@ -73,13 +71,15 @@ export const throughStack = region=>(summedOf(region)?.stack
  * @returns {[number, number][]}
  */
 export function callsOf(region, entryTop, summary = undefined){
-    const summed = summary ?? summedAt(region, entryTop);
+    const summed = summary ?? /** @type {SummedRegion} */ (region).summary;
     if (summed !== undefined)
     {
         // A region with no x87 in it calls at the top it was entered at, whichever.
         return summed.calls.map(([callee, top])=>[callee, top < 0 ? entryTop : top]);
     }
-    const tracked = usesX87(region) ? trackRegion(region, entryTop) : null;
+    // A region formed without records gives the tracker a block's at a time.
+    const tracked = usesX87(region) ? trackRegion(recorded(region, MARK_X87 | MARK_MMX), entryTop)
+        : null;
     /** @type {[number, number][]} */
     const calls = [];
     region.blocks.forEach((block, at)=>{
@@ -96,7 +96,7 @@ export function callsOf(region, entryTop, summary = undefined){
  * The spans of a region's blocks, in address order.
  * @param {import('../region.js').Region} region @returns {[number, number][]}
  */
-export const spansOf = region=>(summedOf(region)?.plan.spans
+export const spansOf = region=>(/** @type {SummedRegion} */ (region).summary?.plan.spans
     ?? region.blocks.map(block=>[block.start, block.end]));
 
 /**
@@ -105,7 +105,7 @@ export const spansOf = region=>(summedOf(region)?.plan.spans
  * @param {import('../region.js').Region} region @returns {[number, number][]}
  */
 export function codeSpansOf(region){
-    const summed = summedOf(region);
+    const summed = /** @type {SummedRegion} */ (region).summary;
     return summed === undefined ? codeSpans(region)
         : [...summed.plan.spans,
             ...summed.plan.helpers.map(([address, length])=>
@@ -117,17 +117,24 @@ export function codeSpansOf(region){
  * @param {import('../region.js').Region} region @returns {Map<number, number>}
  */
 export function emptiesOf(region){
-    const summed = summedOf(region);
+    const summed = /** @type {SummedRegion} */ (region).summary;
     if (summed !== undefined)
     {
         return new Map(summed.empties);
     }
-    const blockAt = new Map(region.blocks.map(block=>[block.start, block]));
+    const byStart = new Map(region.blocks.map(block=>[block.start, block]));
+    // Only a block of one instruction is looked into: decoded again, formed without records.
+    /** @param {number} at */
+    const blockAt = at=>{
+        const block = byStart.get(at);
+        return block === undefined || instructionCount(block) !== 1 ? block
+            : { ...block, instructions: recordsOf(region, block) };
+    };
     /** @type {Map<number, number>} */
     const empties = new Map();
     for (const block of region.blocks)
     {
-        const code = emptyCode(at=>blockAt.get(at), block.start);
+        const code = emptyCode(blockAt, block.start);
         if (code !== 0)
         {
             empties.set(block.start, code);
@@ -141,7 +148,7 @@ export function emptiesOf(region){
  * @param {import('../region.js').Region} region @returns {[string, number][]}
  */
 export function crtOf(region){
-    const summed = summedOf(region);
+    const summed = /** @type {SummedRegion} */ (region).summary;
     if (summed !== undefined)
     {
         return summed.crt;
@@ -150,7 +157,7 @@ export function crtOf(region){
     const counted = new Map();
     for (const block of region.blocks)
     {
-        for (const instruction of block.instructions)
+        for (const instruction of keptRecords(block))
         {
             if (instruction.crt !== undefined)
             {
@@ -170,7 +177,7 @@ export function crtOf(region){
  * @returns {RegionSummary | null}
  */
 export function summaryOf(region, entryTop){
-    const summed = summedAt(region, entryTop);
+    const summed = /** @type {SummedRegion} */ (region).summary;
     if (summed !== undefined)
     {
         return summed;
@@ -222,60 +229,9 @@ function summarise(region, entryTop){
 
 /**
  * A region that answers from its summary, and forms itself when asked for
- * its blocks; or one formed here whose records were dropped (`withoutRecords`),
- * which answers from the summary it was kept with at that entry top.
- * @typedef {import('../region.js').Region & { summary?: RegionSummary,
- *     unrecorded?: { entryTop: number, summary: RegionSummary } }} SummedRegion
+ * its blocks.
+ * @typedef {import('../region.js').Region & { summary?: RegionSummary }} SummedRegion
  */
-
-/** The summary a region answers from, whatever the top: what does not depend on it.
- * @param {import('../region.js').Region} region @returns {RegionSummary | undefined} */
-const summedOf = region=>(/** @type {SummedRegion} */ (region).summary
-    ?? /** @type {SummedRegion} */ (region).unrecorded?.summary);
-
-/**
- * The summary a region answers from at an entry top. An x87 region kept without its
- * records has its calls' tops tracked from the top it was summed at, and no other.
- * @param {import('../region.js').Region} region @param {number} entryTop
- * @returns {RegionSummary | undefined}
- */
-function summedAt(region, entryTop){
-    const { summary, unrecorded } = /** @type {SummedRegion} */ (region);
-    if (summary !== undefined || unrecorded === undefined)
-    {
-        return summary;
-    }
-    if (unrecorded.summary.x87 && unrecorded.entryTop !== entryTop)
-    {
-        throw new Error(`cork: the x87 region at 0x${region.entry.toString(16)} was summed at`
-            + ` top ${unrecorded.entryTop}, not ${entryTop}, and kept without its records`);
-    }
-    return unrecorded.summary;
-}
-
-/**
- * A region formed here kept as its summary at `entryTop` and its blocks' spans and exits
- * (`dropRecords`), once what needed its records has run: what publishing asks of it is in
- * the summary, and emitting it forms it again (`withRecords`). A region with no account of
- * what it read, or one a record stands for, is kept as it is.
- *
- * @template {import('../region.js').Region} R @param {R} region @param {number} entryTop
- * @returns {R}
- */
-export function withoutRecords(region, entryTop){
-    const summed = /** @type {SummedRegion} */ (region);
-    if (summed.summary !== undefined || summed.unrecorded !== undefined)
-    {
-        return region;
-    }
-    const summary = summaryOf(region, entryTop);
-    if (summary === null)
-    {
-        return region;
-    }
-    summed.unrecorded = { entryTop, summary };
-    return dropRecords(region);
-}
 
 /**
  * The region a record's summary stands for, as the bytes are now: null when

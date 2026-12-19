@@ -16,9 +16,9 @@
  * its lookups are out or its publication waits, so batches publish in order.
  */
 
-import { formShared, hashRegion } from '../region.js';
+import { formShared, hashRegion, instructionCount } from '../region.js';
 import { keyOf } from './entries.js';
-import { callsOf, summaryOf, withoutRecords } from './summary.js';
+import { callsOf, summaryOf } from './summary.js';
 import { reachesOf } from './block-profile.js';
 
 /**
@@ -540,7 +540,7 @@ export function createForming(state){
             const entryBlock = /** @type {import('./summary.js').SummedRegion} */ (region)
                 .summary !== undefined ? null : region.blocks.find(block=>block.start === eip);
             if (entryBlock !== null
-                && (entryBlock === undefined || entryBlock.instructions.length === 0))
+                && (entryBlock === undefined || instructionCount(entryBlock) === 0))
             {
                 // Barren, and not in flight: nothing will publish it, and the
                 // address may be asked for again once its page is written.
@@ -548,7 +548,6 @@ export function createForming(state){
                 inFlight.delete(key);
                 continue;
             }
-            withoutRecords(region, entryTop);
             formed.push({ region, entryTop, stamp: stamp(region.pages), cached: null,
                 ...precisionFlags(region, entryTop), loose: rt.loose,
                 wrapped: !rt.readsChecked, flat: !rt.mapped,

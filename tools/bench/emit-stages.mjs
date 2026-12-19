@@ -192,6 +192,25 @@ function workload(bits, hooks){
         return ms;
     }
 
+    // An executor's forming, which keeps no records (`records`): a pass of its own, as the
+    // stages of one pass share the sites a sample is divided among.
+    const lean = { ...form, records: false };
+    /** @param {typeof rows} inputs */
+    function unrecorded(inputs){
+        mark('unrecorded');
+        const start = performance.now();
+        for (const { read, entry } of inputs)
+        {
+            for (let i = 0; i < OPTIONS.length; i++)
+            {
+                formRegion(read, entry, lean);
+            }
+        }
+        const ms = performance.now() - start;
+        mark('');
+        return ms;
+    }
+
     /** @type {Parameters<typeof hooks.relink>[0][]} */
     const batches = [];
     let jobs = 0;
@@ -267,7 +286,7 @@ function workload(bits, hooks){
         const start = performance.now();
         replay();
         const decodeMs = performance.now() - start;
-        return { ms: { decode: decodeMs, ...translate(rows) },
+        return { ms: { decode: decodeMs, unrecorded: unrecorded(rows), ...translate(rows) },
             relink: [...relink(false), ...relink(true)] };
     }
     /** @param {Session} session */
@@ -281,6 +300,10 @@ function workload(bits, hooks){
         for (let i = 0; i < rows.length; i += 80)
         {
             add(bytes, await sample(session, ()=>translate(rows.slice(i, i + 80))));
+        }
+        for (let i = 0; i < rows.length; i += 80)
+        {
+            add(bytes, await sample(session, ()=>unrecorded(rows.slice(i, i + 80))));
         }
         // Compilation allocates little on the JS heap, so sample its own pass more densely.
         add(bytes, await sample(session, ()=>{
@@ -366,7 +389,8 @@ async function main(){
                 + ` ${show(median(times) * 1000 / count, 2).padStart(11)}`
                 + ` ${show(value, 1).padStart(11)}${detail}`);
         }
-        for (const stage of /** @type {const} */ (['decode', 'form', 'emit', 'encode', 'compile']))
+        for (const stage of /** @type {const} */ (['decode', 'unrecorded', 'form', 'emit', 'encode',
+            'compile']))
         {
             row(stage, regions, sweeps.map(s=>s.ms[stage]));
         }

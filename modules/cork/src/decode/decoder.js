@@ -292,17 +292,18 @@ export function decode(read, eip, mode = MODE_32){
     }
 }
 
-/** Whether the instruction goes into `SCRATCH` (`decodeScratch`) rather than a record of
+/** The slot of `SCRATCH` the instruction goes into (`decodeScratch`), or -1 for a record of
  * its own. */
-let scratch = false;
-/** The one instruction `decodeScratch` answers, and its operands' array: rewritten by each.
- * @type {Instruction} */
-const SCRATCH = { eip: 0, length: 0, op: '', operands: [], size: 0, flagsRead: 0,
-    flagsWritten: 0, flagsUndefined: 0, faults: 'none', memory: false,
-    prefixes: { lock: false, rep: false, repne: false, segment: -1, operand: false,
-        address: false }, opcode: '', cc: undefined };
-/** @type {Operand[]} */
-const SCRATCH_OPERANDS = [];
+let scratch = -1;
+/** The instruction `decodeScratch` answers in each slot, and its operands' array: rewritten by
+ * each in that slot. Two, so a caller may glance at other code while it holds one.
+ * @type {Instruction[]} */
+const SCRATCH = [0, 1].map(()=>({ eip: 0, length: 0, op: '', operands: [], size: 0,
+    flagsRead: 0, flagsWritten: 0, flagsUndefined: 0, faults: /** @type {const} */ ('none'),
+    memory: false, prefixes: { lock: false, rep: false, repne: false, segment: -1,
+        operand: false, address: false }, opcode: '', cc: undefined }));
+/** @type {Operand[][]} */
+const SCRATCH_OPERANDS = [[], []];
 
 /**
  * `decode` for a caller that keeps nothing of the answer past its next `decodeScratch`: the
@@ -310,12 +311,12 @@ const SCRATCH_OPERANDS = [];
  * each time, where a record each was most of what a callee's test made.
  *
  * @param {(address: number) => number} read @param {number} eip
- * @param {{ bits: 32 | 64 }} [mode]
+ * @param {{ bits: 32 | 64 }} [mode] @param {0 | 1} [slot]
  * @returns {Instruction | Refusal}
  */
-export function decodeScratch(read, eip, mode = MODE_32){
+export function decodeScratch(read, eip, mode = MODE_32, slot = 0){
     const outer = scratch;
-    scratch = true;
+    scratch = slot;
     try
     {
         return decode(read, eip, mode);
@@ -580,9 +581,9 @@ function decodeAt(eip){
     // modrm-bearing forms are resolved in a first pass.
     /** @type {Operand[]} */
     let operands;
-    if (scratch)
+    if (scratch >= 0)
     {
-        operands = SCRATCH_OPERANDS;
+        operands = SCRATCH_OPERANDS[scratch];
         operands.length = entry.forms.length;
     }
     else
@@ -776,9 +777,9 @@ function decodeAt(eip){
     }
 
     const flags = entry.flags;
-    if (scratch)
+    if (scratch >= 0)
     {
-        const one = SCRATCH;
+        const one = SCRATCH[scratch];
         one.eip = eip;
         one.length = length;
         one.op = entry.op;
@@ -1090,13 +1091,13 @@ function memory32(modrm, byte, segmentOverride){
     return memoryOperand(false, base, index, scale, disp, segment, 32);
 }
 
-/** The memory operand `decodeScratch` answers, in each of its two shapes, rewritten by each.
- * @type {Operand} */
-const SCRATCH_MEMORY = { kind: 'mem', size: 0, base: -1, index: -1, scale: 1, disp: 0,
-    segment: 3, addressSize: 32 };
-/** @type {Operand} */
-const SCRATCH_RIP = { kind: 'mem', rip: true, size: 0, base: -1, index: -1, scale: 1, disp: 0,
-    segment: 3, addressSize: 64 };
+/** The memory operand `decodeScratch` answers in each slot, in each of its two shapes.
+ * @type {Operand[]} */
+const SCRATCH_MEMORY = [0, 1].map(()=>({ kind: /** @type {const} */ ('mem'), size: 0, base: -1,
+    index: -1, scale: 1, disp: 0, segment: 3, addressSize: /** @type {32 | 64} */ (32) }));
+/** @type {Operand[]} */
+const SCRATCH_RIP = [0, 1].map(()=>({ kind: /** @type {const} */ ('mem'), rip: true, size: 0,
+    base: -1, index: -1, scale: 1, disp: 0, segment: 3, addressSize: /** @type {32 | 64} */ (64) }));
 
 /**
  * A modrm memory operand: a record of its own, or under `decodeScratch` the one it rewrites,
@@ -1107,7 +1108,7 @@ const SCRATCH_RIP = { kind: 'mem', rip: true, size: 0, base: -1, index: -1, scal
  * @returns {Operand}
  */
 function memoryOperand(rip, base, index, scale, disp, segment, addressSize){
-    if (!scratch)
+    if (scratch < 0)
     {
         // A RIP-relative one in a shape of its own: its displacement becomes an address
         // past 2^30 once the length is known (`isSmall`).
@@ -1115,7 +1116,7 @@ function memoryOperand(rip, base, index, scale, disp, segment, addressSize){
             ? { kind: 'mem', rip: true, size: 0, base, index, scale, disp, segment, addressSize }
             : { kind: 'mem', size: 0, base, index, scale, disp, segment, addressSize };
     }
-    const operand = rip ? SCRATCH_RIP : SCRATCH_MEMORY;
+    const operand = rip ? SCRATCH_RIP[scratch] : SCRATCH_MEMORY[scratch];
     operand.size = 0;
     operand.base = base;
     operand.index = index;

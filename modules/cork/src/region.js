@@ -20,7 +20,7 @@
 
 import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
 import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
-import { decode, decodeScratch } from './decode/decoder.js';
+import { decode, decodeScratch, isX87Opcode } from './decode/decoder.js';
 import { switchTable64 } from './region-switch64.js';
 import { translatesLong } from './emit/long-ops.js';
 
@@ -46,6 +46,13 @@ import { translatesLong } from './emit/long-ops.js';
  * @property {number} start
  * @property {number} end                [start, end)
  * @property {import('./decode/decoder.js').Instruction[]} instructions
+ * @property {number[]} [starts]          formed without records (`records`): where each
+ *                                       instruction starts, a helper's each at its call
+ * @property {number[]} [marks]           and what each is (`MARK_X87`, `MARK_STACK`,
+ *                                       `MARK_CALL`)
+ * @property {import('./decode/decoder.js').Instruction[]} [kept]  and the records no
+ *                                       decoding of its bytes gives: a call formed as a
+ *                                       runtime helper or through an import thunk
  * @property {{ kind: ExitKind, targets: number[], next: number, backEdge: boolean,
  *              refusal?: import('./decode/decoder.js').Refusal,
  *              table?: SwitchTable, predicted?: boolean, apart?: Apart,
@@ -106,6 +113,8 @@ import { translatesLong } from './emit/long-ops.js';
  *                                       by register, which forming it again is told
  * @property {number[]} [stops]          the addresses forming was told not to take in
  *                                       (`stops`), which a region formed again is told too
+ * @property {{ bits: 32 | 64 }} [mode]  formed without records: the decoder's, to decode a
+ *                                       block's again (`recorded`)
  */
 
 /** Exits that end a block and are not followed into another block of this region. */
@@ -422,7 +431,7 @@ export function emptyCode(blockAt, start){
     for (let jumps = 0; jumps < 4; jumps++)
     {
         const block = blockAt(at);
-        if (block === undefined || block.instructions.length !== 1)
+        if (block === undefined || instructionCount(block) !== 1)
         {
             return 0;
         }
@@ -458,9 +467,8 @@ export function emptyCode(blockAt, start){
  */
 export function callsOut(block, starts){
     const { kind, targets, table, predicted } = block.exit;
-    const last = block.instructions[block.instructions.length - 1];
     return kind === 'call' ? !starts.has(targets[0])
-        : kind === 'indirect' && last?.op === 'call' && table === undefined && !predicted;
+        : kind === 'indirect' && endsInCall(block) && table === undefined && !predicted;
 }
 
 /**
@@ -975,8 +983,7 @@ export function waysOn(block){
     {
         return targets;
     }
-    return kind === 'trap' || kind === 'call'
-        || block.instructions[block.instructions.length - 1]?.op === 'call' ? [next] : [];
+    return kind === 'trap' || kind === 'call' || endsInCall(block) ? [next] : [];
 }
 
 /**
@@ -1106,11 +1113,12 @@ function switchTable(read, block, blocks, most = SWITCH_ENTRIES){
     for (const guard of blocks)
     {
         const { kind, targets, next } = guard.exit;
-        const branch = guard.instructions[guard.instructions.length - 1];
-        if (kind !== 'jcc')
+        // Its records looked at only where its branch may bound the jump's index.
+        if (kind !== 'jcc' || next !== block.start && targets[0] !== block.start)
         {
             continue;
         }
+        const branch = guard.instructions[guard.instructions.length - 1];
         const bounding = (branch.op === 'ja' || branch.op === 'jae') && next === block.start
             || (branch.op === 'jbe' || branch.op === 'jb') && targets[0] === block.start;
         if (!bounding)
@@ -1206,62 +1214,246 @@ export function formShared(){
     return { leaves: new Map() };
 }
 
+/** What forming notes of each instruction of a block it keeps no records of: an x87 one. */
+export const MARK_X87 = 1;
+/** One that reaches memory through esp alone (`throughEsp`). */
+export const MARK_STACK = 2;
+/** A call. */
+export const MARK_CALL = 4;
+/** An MMX one: an mm register among its operands, or `emms`. */
+export const MARK_MMX = 8;
+
 /**
- * A block kept without its instruction records (`dropRecords`): asked for them, it says
- * so rather than answer with none.
+ * Whether an instruction reaches memory through esp alone: a push, a call, an operand off
+ * esp with no index - the accesses a loose region leaves untested.
+ * @param {import('./decode/decoder.js').Instruction} instruction
+ */
+export function throughEsp({ op, operands }){
+    if (op.startsWith('push') || op === 'call' || op === 'enter')
+    {
+        return true;
+    }
+    // A loop, not `some`: asked of every instruction an executor forms, a callback each was
+    // an object each.
+    for (let i = 0; i < operands.length; i++)
+    {
+        const operand = operands[i];
+        if (operand.kind === 'mem' && operand.base === 4 && (operand.index ?? -1) < 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** @param {import('./decode/decoder.js').Instruction} instruction */
+function markOf(instruction){
+    const { op, operands } = instruction;
+    let mmx = op === 'emms';
+    for (let i = 0; i < operands.length && !mmx; i++)
+    {
+        mmx = operands[i].kind === 'mm';
+    }
+    return (isX87Opcode(instruction.opcode) ? MARK_X87 : 0) | (throughEsp(instruction)
+        ? MARK_STACK : 0) | (op === 'call' ? MARK_CALL : 0) | (mmx ? MARK_MMX : 0);
+}
+
+/**
+ * A block formed without its records (`records`): where its instructions start and what
+ * they are. Asked for its records, it says so; `recorded` decodes them again.
  */
 class Unrecorded {
-    /** @param {Block} block */
-    constructor({ start, end, exit }){
+    /** @param {number} start */
+    constructor(start){
         this.start = start;
-        this.end = end;
-        this.exit = exit;
+        this.end = start;
+        this.exit = DECODING;
+        /** @type {number[]} */
+        this.starts = [];
+        /** @type {number[]} */
+        this.marks = [];
+        /** @type {import('./decode/decoder.js').Instruction[] | undefined} */
+        this.kept = undefined;
     }
 
     /** @returns {import('./decode/decoder.js').Instruction[]} */
     get instructions(){
-        throw new Error(`cork: the block at 0x${this.start.toString(16)} was kept without`
-            + ' its instructions (withRecords)');
+        throw new Error(`cork: the block at 0x${this.start.toString(16)} was formed without`
+            + ' its instructions (recorded, withRecords)');
     }
 }
 
 /**
- * The region with its blocks kept as spans and exits alone. An executor keeps a region
- * it formed until a translator's answer is published, and does not emit it: its records,
- * most of what forming allocates, lived that long and were promoted to the old heap.
- *
- * @template {Region} R @param {R} region @returns {R}
+ * A block of such a region with its records decoded again each time they are asked for:
+ * one block's at a time, for what reads them once (the x87 tracker, a switch's guards).
  */
-export function dropRecords(region){
-    if (region.blocks.length > 0 && !(region.blocks[0] instanceof Unrecorded))
-    {
-        region.blocks = region.blocks.map(block=>new Unrecorded(block));
+class Recorded {
+    /** @param {Block} block @param {(block: Block) => import('./decode/decoder.js').Instruction[]} decoded */
+    constructor(block, decoded){
+        this.start = block.start;
+        this.end = block.end;
+        this.exit = block.exit;
+        this.starts = block.starts;
+        this.marks = block.marks;
+        this.kept = block.kept;
+        this.block = block;
+        this.decoded = decoded;
     }
-    return region;
+
+    get instructions(){
+        return this.decoded(this.block);
+    }
+}
+
+/** @param {Block} block */
+const unrecorded = block=>block instanceof Unrecorded;
+
+/** How many instructions a block holds. @param {Block} block */
+export const instructionCount = block=>block.starts?.length ?? block.instructions.length;
+
+/** Whether a block's last instruction is a call. @param {Block} block */
+export const endsInCall = block=>(block.marks === undefined
+    ? block.instructions[block.instructions.length - 1]?.op === 'call'
+    : ((block.marks[block.marks.length - 1] ?? 0) & MARK_CALL) !== 0);
+
+/** Whether an instruction of a block has a mark. @param {Block} block @param {number} mark */
+export const anyMarked = (block, mark)=>(block.marks === undefined
+    ? block.instructions.some(one=>(markOf(one) & mark) !== 0)
+    : block.marks.some(one=>(one & mark) !== 0));
+
+/** Where each instruction of a block starts. @param {Block} block @returns {number[]} */
+export const instructionStarts = block=>block.starts ?? block.instructions.map(one=>one.eip);
+
+/** What each instruction of a block is (`MARK_X87`...). @param {Block} block @returns {number[]} */
+export const instructionMarks = block=>block.marks ?? block.instructions.map(markOf);
+
+/**
+ * The records of a block that only forming makes - a runtime helper's, a call through an
+ * import thunk - or every record of a block that has them.
+ * @param {Block} block
+ */
+export const keptRecords = block=>(block.starts === undefined ? block.instructions
+    : block.kept ?? NO_RECORDS);
+
+/** @type {import('./decode/decoder.js').Instruction[]} */
+const NO_RECORDS = [];
+
+/**
+ * A block's records decoded again from `read`, the kept ones where they stand.
+ * @param {Block} block @param {(address: number) => number} read
+ * @param {{ bits: 32 | 64 } | undefined} mode
+ */
+function decodeBlock(block, read, mode){
+    const { starts = [], kept } = block;
+    /** @type {import('./decode/decoder.js').Instruction[]} */
+    const out = [];
+    let k = 0;
+    for (let i = 0; i < starts.length; i++)
+    {
+        if (kept !== undefined && k < kept.length && kept[k].eip === starts[i])
+        {
+            out.push(kept[k++]);
+            continue;
+        }
+        out.push(/** @type {import('./decode/decoder.js').Instruction} */ (
+            decode(read, starts[i], mode)));
+    }
+    return out;
 }
 
 /**
- * A region with its records: itself, or one whose records were dropped formed again from
- * the bytes it read (`sources`) over its pages, as a worker forms it; null where that is
- * another region - another thread wrote its code while it was formed.
+ * Blocks that answer their records, decoded again from `read` one block at a time (the last
+ * asked kept), where they were formed without them; the blocks themselves otherwise. With
+ * `marked`, a block with no instruction of those marks answers none.
+ * @param {Iterable<Block>} blocks @param {(address: number) => number} read
+ * @param {{ bits: 32 | 64 } | undefined} mode @param {number} [marked]
+ * @returns {Block[]}
+ */
+function recordedBlocks(blocks, read, mode, marked = 0){
+    /** @type {Block | null} */
+    let last = null;
+    /** @type {import('./decode/decoder.js').Instruction[]} */
+    let lastRecords = [];
+    /** @param {Block} block */
+    const decoded = block=>{
+        if (marked !== 0 && !anyMarked(block, marked))
+        {
+            return NO_RECORDS;
+        }
+        if (block !== last)
+        {
+            last = block;
+            lastRecords = decodeBlock(block, read, mode);
+        }
+        return lastRecords;
+    };
+    return Array.from(blocks, block=>(unrecorded(block) ? new Recorded(block, decoded) : block));
+}
+
+/**
+ * The bytes a region read (`sources`), as `read` answers: zeros past them.
+ * @param {{ start: number, bytes: Uint8Array }[]} sources
+ */
+function readOf(sources){
+    let [last] = sources;
+    return (/** @type {number} */ address)=>{
+        if (last === undefined || address < last.start || address >= last.start + last.bytes.length)
+        {
+            // A loop, not `find`: a callback each was an object a span crossed.
+            let k = 0;
+            while (k < sources.length && !(address >= sources[k].start
+                && address < sources[k].start + sources[k].bytes.length))
+            {
+                k++;
+            }
+            if (k === sources.length)
+            {
+                return 0;
+            }
+            last = sources[k];
+        }
+        return last.bytes[address - last.start];
+    };
+}
+
+/**
+ * A block's records, decoded again from the bytes its region read where it was formed
+ * without them.
+ * @param {Region} region @param {Block} block
+ */
+export const recordsOf = (region, block)=>(unrecorded(block)
+    ? decodeBlock(block, readOf(region.sources ?? []), region.mode) : block.instructions);
+
+/**
+ * A region whose blocks answer their records, decoded again a block at a time from the bytes
+ * it read, where it was formed without them: what reads each block's once, as the x87
+ * tracker does, without the region's records all held at once. With `marked`, a block with
+ * no instruction of those marks answers none: the tracker reads x87 and MMX alone.
+ * @param {Region} region @param {number} [marked] @returns {Region}
+ */
+export function recorded(region, marked = 0){
+    return region.blocks.some(unrecorded)
+        ? { ...region, blocks: recordedBlocks(region.blocks, readOf(region.sources ?? []),
+            region.mode, marked) }
+        : region;
+}
+
+/**
+ * A region with its records: itself, or one formed without them formed again from the
+ * bytes it read (`sources`) over its pages, as a worker forms it; null where that is another
+ * region - another thread wrote its code while it was formed.
  * @param {Region} region @param {Parameters<typeof formRegion>[2]} form  `formOptions`
  * @param {[number, number[]][]} [targets]  the callees it was formed with (`formationOf`)
  * @returns {Region | null}
  */
 export function withRecords(region, form, targets){
-    if (region.blocks.length === 0 || !(region.blocks[0] instanceof Unrecorded))
+    if (!region.blocks.some(unrecorded))
     {
         return region;
     }
-    const sources = region.sources ?? [];
     const formable = region.formable ?? region.pages;
-    const read = (/** @type {number} */ address)=>{
-        const source = sources.find(({ start, bytes })=>address >= start
-            && address < start + bytes.length);
-        return source === undefined ? 0 : source.bytes[address - source.start];
-    };
-    const again = formRegion(read, region.entry, { ...form, bytesOf: undefined,
-        translatable: address=>formable.has(address >>> 12),
+    const again = formRegion(readOf(region.sources ?? []), region.entry, { ...form,
+        bytesOf: undefined, records: true, translatable: address=>formable.has(address >>> 12),
         ...formedWith(formationOf(region, targets)) });
     return again.hash === region.hash ? again : null;
 }
@@ -1278,7 +1470,8 @@ export function withRecords(region, form, targets){
  *     bytesOf?: (start: number, end: number) => Uint8Array,
  *     mode?: { bits: 32 | 64 }, slotHelpers?: boolean, coldReach?: number,
  *     translates?: (instruction: import('./decode/decoder.js').Instruction) => boolean,
- *     baseOf?: (reg: number) => number | null, stops?: number[] }} [options]
+ *     baseOf?: (reg: number) => number | null, stops?: number[], records?: boolean }}
+ *     [options]
  *     leafCalls: a small leaf callee is formed into its caller (see `isLeaf`), of
  *     `leafBlocks` blocks and `leafBytes` bytes at most; formDepth: how many levels of
  *     callees formed in may have direct calls of their own, formed in in turn when small
@@ -1320,7 +1513,12 @@ export function withRecords(region, form, targets){
  *     it runs, never on a worker forming it again from copies of its pages;
  *     stops: addresses of the entry's own function not taken in, and callees not formed
  *     in (`apart` 'translated'): each a way out, to the region that holds it (`stopsOf` in
- *     runtime/translated-once.js)
+ *     runtime/translated-once.js);
+ *     records: false for a region nothing emits - an executor's, which a translator forms
+ *     again: each instruction decoded into one record rewritten by the next, its blocks
+ *     keeping where their instructions start and what they are (`starts`, `marks`), the
+ *     region the same in all else. Its records were most of what forming allocated, and
+ *     the region in progress outlived the collections forming itself brought on.
  * @returns {Region}
  */
 export function formRegion(read, entry,
@@ -1329,7 +1527,7 @@ export function formRegion(read, entry,
         formDepth = FORM_DEPTH, predictedRoom = PREDICTED_ROOM,
         ownRoom = { blocks: maxBlocks, bytes: maxBytes },
         switchEntries = SWITCH_ENTRIES, bytesOf, mode, translates, baseOf: told,
-        slotHelpers = true, coldReach = COLD_REACH, stops } = {})
+        slotHelpers = true, coldReach = COLD_REACH, stops, records = true } = {})
 {
     // The bases a switch's table was read through, kept with the region (`bases`).
     /** @type {Map<number, number> | undefined} */
@@ -1413,8 +1611,10 @@ export function formRegion(read, entry,
     };
     // Each region decodes its own: a cache of the instructions for the regions told the same
     // pages took more, its map over every one, than decoding again what two regions share.
+    // Without records, into the scratch slot a glance at other code leaves alone.
     /** @param {number} address */
-    const decodeAt = address=>decode(read, address, mode);
+    const decodeAt = records ? (/** @type {number} */ address)=>decode(read, address, mode)
+        : (/** @type {number} */ address)=>decodeScratch(read, address, mode, 1);
     // For what keeps nothing it decodes - a callee's test, a call's look at its target for
     // an import thunk: what is formed in is decoded again for its block.
     /** @param {number} address */
@@ -1561,6 +1761,38 @@ export function formRegion(read, entry,
             predictedBytes += length;
         }
     };
+    /**
+     * An instruction into a block: its record, or where it starts and what it is, with the
+     * record kept where no decoding of its bytes gives it (`kept`).
+     * @param {Block} block @param {import('./decode/decoder.js').Instruction} one
+     * @param {boolean} made  a helper's or a thunk call's record
+     */
+    const take = (block, one, made)=>{
+        if (block.starts === undefined)
+        {
+            block.instructions.push(one);
+            return;
+        }
+        block.starts.push(one.eip);
+        block.marks?.push(markOf(one));
+        if (made)
+        {
+            (block.kept ??= []).push(one);
+        }
+    };
+
+    /**
+     * The switch table a block's jump goes through, or null: its records and its guards',
+     * decoded again where they have none. Apart from the loop, whose variables a closure
+     * there would put in a context made for every block.
+     * @param {Block} block
+     */
+    const tableOf = block=>{
+        const looked = recordedBlocks(blocks.values(), source, mode);
+        const jumping = /** @type {Block} */ (looked.find(one=>one.start === block.start));
+        return wide ? switchTable64(read, jumping, looked, switchEntries, baseOf)
+            : switchTable(read, jumping, looked, switchEntries);
+    };
 
     /** The block starts in address order, for `containing`'s search. @type {number[]} */
     const sorted = [];
@@ -1627,23 +1859,41 @@ export function formRegion(read, entry,
      * @param {Block} block @param {number} at
      */
     const split = (block, at)=>{
-        const { instructions } = block;
+        const starts = block.starts;
+        const count = instructionCount(block);
         let index = 0;
-        while (index < instructions.length && instructions[index].eip !== at)
+        while (index < count && (starts === undefined ? block.instructions[index].eip
+            : starts[index]) !== at)
         {
             index++;
         }
-        if (index === 0 || index === instructions.length)
+        if (index === 0 || index === count)
         {
-            return index === 0 && instructions.length > 0;
+            return index === 0 && count > 0;
         }
-        // The head keeps its array, cut short: a copy each was made of both halves.
-        const tail = {
-            start: at,
-            end: block.end,
-            instructions: instructions.splice(index),
-            exit: block.exit,
-        };
+        // The head keeps its arrays, cut short: a copy each was made of both halves.
+        /** @type {Block} */
+        let tail;
+        if (starts === undefined)
+        {
+            tail = { start: at, end: block.end, instructions: block.instructions.splice(index),
+                exit: block.exit };
+        }
+        else
+        {
+            const cut = new Unrecorded(at);
+            cut.end = block.end;
+            cut.exit = block.exit;
+            cut.starts = starts.splice(index);
+            cut.marks = /** @type {number[]} */ (block.marks).splice(index);
+            const kept = block.kept?.filter(one=>one.eip >= at);
+            if (kept !== undefined && kept.length > 0)
+            {
+                cut.kept = kept;
+                block.kept = block.kept?.filter(one=>one.eip < at);
+            }
+            tail = cut;
+        }
         block.end = at;
         block.exit = { kind: 'fallthrough', targets: [at], next: at, backEdge: false };
         blocks.set(at, tail);
@@ -1720,10 +1970,8 @@ export function formRegion(read, entry,
             }
         }
         /** @type {Block} */
-        const block = {
-            start, end: start, instructions: [],
-            exit: DECODING,
-        };
+        const block = records ? { start, end: start, instructions: [], exit: DECODING }
+            : new Unrecorded(start);
         blocks.set(start, block);
         addStart(start);
         if (inPredicted)
@@ -1799,9 +2047,9 @@ export function formRegion(read, entry,
                 // variables in a context made for every instruction decoded.
                 for (const one of helperInstructions(through, decoded, slotted, read))
                 {
-                    block.instructions.push(one.op === 'crt' ? { ...one, crtSlot: slot,
+                    take(block, one.op === 'crt' ? { ...one, crtSlot: slot,
                         crtTarget: slotted, crtSlotBytes: wide ? 8 : 4,
-                        ...stub ? { stub } : {} } : one);
+                        ...stub ? { stub } : {} } : one, true);
                 }
                 took(decoded.length);
                 block.end = eip + decoded.length;
@@ -1812,7 +2060,10 @@ export function formRegion(read, entry,
             {
                 // A compiler's runtime helper: its call is formed as the
                 // instructions it amounts to, and the block goes on (helpers.js).
-                block.instructions.push(...helperInstructions(helper, decoded, called, read));
+                for (const one of helperInstructions(helper, decoded, called, read))
+                {
+                    take(block, one, true);
+                }
                 took(decoded.length);
                 block.end = eip + decoded.length;
                 eip = wide ? block.end : block.end >>> 0;
@@ -1837,11 +2088,24 @@ export function formRegion(read, entry,
             // that never returns would otherwise decode a page of it.
             if (decoded.length === 2 && read(decoded.eip) === 0 && read(decoded.eip + 1) === 0)
             {
-                const previous = block.instructions[block.instructions.length - 1];
+                // Without records, the one before is the last start and runs to this one:
+                // a helper's, which has none of its own, starts at a call, never at a zero.
+                const count = instructionCount(block);
+                const previous = count === 0 ? undefined : block.starts === undefined
+                    ? block.instructions[count - 1]
+                    : { eip: block.starts[count - 1], length: eip - block.starts[count - 1] };
                 if (previous && previous.length === 2 && read(previous.eip) === 0
                     && read(previous.eip + 1) === 0)
                 {
-                    block.instructions.pop();
+                    if (block.starts === undefined)
+                    {
+                        block.instructions.pop();
+                    }
+                    else
+                    {
+                        block.starts.pop();
+                        block.marks?.pop();
+                    }
                     block.end = previous.eip;
                     bytes -= previous.length;
                     refused.set('00 00', (refused.get('00 00') ?? 0) + 1);
@@ -1855,11 +2119,11 @@ export function formRegion(read, entry,
                     break;
                 }
             }
-            if (importThunks && decoded.op === 'call' && decoded.operands[0].kind === 'rel')
-            {
-                decoded = thunkCall(glanceAt, translatable, decoded) ?? decoded;
-            }
-            block.instructions.push(decoded);
+            const thunked = importThunks && decoded.op === 'call'
+                && decoded.operands[0].kind === 'rel'
+                ? thunkCall(glanceAt, translatable, decoded) : null;
+            decoded = thunked ?? decoded;
+            take(block, decoded, thunked !== null);
             took(decoded.length);
             // A block that starts inside this instruction's bytes shares them.
             const after = place(decoded.eip + 1);
@@ -1875,9 +2139,8 @@ export function formRegion(read, entry,
                 continue;
             }
             block.exit = exit;
-            const table = exit.kind !== 'indirect' ? null
-                : wide ? switchTable64(read, block, blocks.values(), switchEntries, baseOf)
-                    : switchTable(read, block, blocks.values(), switchEntries);
+            const table = exit.kind !== 'indirect' || decoded.op !== 'jmp' ? null
+                : tableOf(block);
             if (table !== null)
             {
                 // The cases join the region in the table's order: a switch's
@@ -1914,7 +2177,7 @@ export function formRegion(read, entry,
                 }
             }
             else if (exit.kind === 'call' || exit.kind === 'trap' && decoded.op !== 'int3'
-                || block.instructions[block.instructions.length - 1]?.op === 'call')
+                || decoded.op === 'call')
             {
                 // The callee's return lands after the call, direct or through
                 // a register or a table, and the host's trap resumes after
@@ -2042,6 +2305,7 @@ export function formRegion(read, entry,
         refused,
         ...stopped === null ? {} : { stops: [...stopped].sort((a, b)=>a - b) },
         ...based === undefined ? {} : { bases: [...based].sort((a, b)=>a[0] - b[0]) },
+        ...records || mode === undefined ? {} : { mode },
     };
 }
 
@@ -2116,7 +2380,7 @@ function helpersOf(blocks){
     const found = new Map();
     for (const block of blocks)
     {
-        for (const instruction of block.instructions)
+        for (const instruction of keptRecords(block))
         {
             if (instruction.helper !== undefined)
             {
@@ -2143,7 +2407,7 @@ function slotsOf(blocks){
     const found = new Map();
     for (const block of blocks)
     {
-        for (const instruction of block.instructions)
+        for (const instruction of keptRecords(block))
         {
             if (instruction.crtSlot !== undefined)
             {

@@ -16,6 +16,7 @@
 
 import { FRAME_SEAM, frameBits } from '@bottlify/cellar';
 import { LISTED, planRegion } from '../emit/memory.js';
+import { recorded } from '../region.js';
 import { keyOf } from './entries.js';
 import { flatAddressing, frameTableOf } from './layout.js';
 import { GUEST_PAGE } from './pages.js';
@@ -347,7 +348,8 @@ export function createVariants(state, onStackChecks){
             return;
         }
         const region = rt.formAt(record.entry, record);
-        const block = region.blocks.find(one=>one.start === record.entry);
+        // Its entry block's records, decoded again: formed here, the region has none.
+        const block = recorded(region).blocks.find(one=>one.start === record.entry);
         if (!block || region.hash !== record.hash)
         {
             return;

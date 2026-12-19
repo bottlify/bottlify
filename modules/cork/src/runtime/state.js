@@ -94,9 +94,10 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
                 : { helpers: [...RUNTIME_HELPERS, ...settings.helpersAlso.map(routineHelper)] }
             : { helpers: settings.helpers } };
     /** The same on this thread, with the host's copy of a span at once where it has one; a
-     * worker is sent `formOptions`, which a function cannot cross in. */
-    const formHere = readBytes === undefined ? formOptions
-        : { ...formOptions, bytesOf: readBytes };
+     * worker is sent `formOptions`, which a function cannot cross in. This thread emits only
+     * what it forms again with records (`withRecords`), so it forms without them. */
+    const formHere = { ...formOptions, records: false,
+        ...readBytes === undefined ? {} : { bytesOf: readBytes } };
     /** @type {Set<string>} instruction classes left to the other executor */
     const leaveOut = new Set(settings.leaveOut ?? []);
     if (layout.tables + tablesSize(layout) > memory.buffer.byteLength)

@@ -63,7 +63,7 @@ import { Local, Exit, STATE_PARAMS, controlName } from './region.js';
 import { accessAddress, prepare, writeReg } from './integer.js';
 import { PRECISION, noPlace, noteStore, placedAddress, ram, ramAt } from './memory.js';
 import { memory64Of, scratchLocals } from './bases.js';
-import { blockIndex, callsOut, inlineReturns } from '../region.js';
+import { blockIndex, callsOut, endsInCall, inlineReturns, instructionCount } from '../region.js';
 import { exactWrites } from '../ir-x87.js';
 import { atState } from './bases.js';
 import { closeTables, i32Table, openTables, u8Table } from './workspace.js';
@@ -536,8 +536,7 @@ function trackTables(region, entryTop, callReturn, guess){
         returnOf[i] = callReturn && callsOut(block, index) ? index.get(next) ?? -1 : -1;
         // A call through a register or a slot as one by its address: a virtual
         // method returns its float as any function does.
-        const calls = kind === 'call' || kind === 'indirect'
-            && block.instructions[block.instructions.length - 1]?.op === 'call';
+        const calls = kind === 'call' || kind === 'indirect' && endsInCall(block);
         const j = calls ? index.get(next) : undefined;
         if (j !== undefined && callerOf[j] < 0)
         {
@@ -573,13 +572,13 @@ function trackTables(region, entryTop, callReturn, guess){
         let added = false;
         for (let j = 0; j < count; j++)
         {
-            if (stateAt(tables, j) >= 0 || seed[j] >= 0 || blocks[j].instructions.length === 0)
+            if (stateAt(tables, j) >= 0 || seed[j] >= 0 || instructionCount(blocks[j]) === 0)
             {
                 continue;
             }
             const caller = callerOf[j];
             if (caller >= 0 && stateAt(tables, caller) < 0
-                && blocks[caller].instructions.length > 0)
+                && instructionCount(blocks[caller]) > 0)
             {
                 // Its call's block has no state yet and is guessed in this pass or
                 // a later one: the pass after that knows the top the block ends
