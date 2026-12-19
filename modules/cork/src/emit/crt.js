@@ -331,7 +331,7 @@ function chkstk64(e, instruction){
     for (const delta of [0n, 7n])
     {
         b.localGet(Local.t64).i64const(delta).op(I64.add).i64const(12n).op(I64.shrU).op(I64.wrap)
-            .load('i32_8u', { offset: flags }).i32const(PageFlag.INACCESSIBLE).op(I32.and)
+            .loadAt('i32_8u', flags).i32const(PageFlag.INACCESSIBLE).op(I32.and)
             .localGet(Local.addr).op(I32.or).localSet(Local.addr);
     }
     b.localGet(Local.addr);
@@ -372,7 +372,7 @@ function closedAt(e, local){
     b.localGet(local);
     pastRam(e, 'geU');
     b.localGet(local).i32const(12).op(I32.shrU);
-    b.load('i32_8u', { offset: pageFlagsAt(e.layout) })
+    b.loadAt('i32_8u', pageFlagsAt(e.layout))
         .i32const(PageFlag.INACCESSIBLE).op(I32.and).op(I32.or);
 }
 
@@ -692,10 +692,10 @@ function span(e, pointer, bits, collect = false){
     b.loop(EMPTY);
     if (collect)
     {
-        b.localGet(Local.addr).load('i32_8u', { offset: table })
+        b.localGet(Local.addr).loadAt('i32_8u', table)
             .localGet(Local.pflags).op(I32.or).localSet(Local.pflags);
     }
-    b.localGet(Local.addr).load('i32_8u', { offset: table }).i32const(bits).op(I32.and);
+    b.localGet(Local.addr).loadAt('i32_8u', table).i32const(bits).op(I32.and);
     b.if(EMPTY);
     b.i32const(-1).localSet(Local.addr);
     b.br(2);
@@ -740,7 +740,7 @@ function length(e, string){
     pastRam(e, 'geU');
     b.localGet(Local.t1).i32const(CRT_LIMIT).op(I32.geU).op(I32.or)
         .localGet(at).i32const(12).op(I32.shrU);
-    b.load('i32_8u', { offset: table })
+    b.loadAt('i32_8u', table)
         .i32const(PageFlag.INACCESSIBLE).op(I32.and).op(I32.or);
     b.if(EMPTY);
     b.i32const(-1).localSet(Local.addr);
@@ -792,7 +792,7 @@ function cookie(e, instruction, address){
         return;
     }
     b.i32const(-1).localSet(Local.addr);
-    b.i32const(Math.floor(address / 4096)).load('i32_8u', { offset: pageFlagsAt(e.layout) })
+    b.i32const(Math.floor(address / 4096)).loadAt('i32_8u', pageFlagsAt(e.layout))
         .i32const(PageFlag.INACCESSIBLE).op(I32.and).op(I32.eqz);
     b.if(EMPTY);
     b.i32const(address).load(long ? 'i64' : 'i32', { guest: true, offset: e.layout.ramBase });
@@ -917,7 +917,7 @@ function flagSet(e, address){
         return;
     }
     b.i32const(0).localSet(Local.addr);
-    b.i32const(page).load('i32_8u', { offset: pageFlagsAt(e.layout) })
+    b.i32const(page).loadAt('i32_8u', pageFlagsAt(e.layout))
         .i32const(PageFlag.INACCESSIBLE).op(I32.and);
     b.if(EMPTY);
     b.i32const(-1).localSet(Local.addr);

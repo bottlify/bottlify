@@ -16,6 +16,7 @@
  * the engine never waits for one.
  */
 
+import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { keptEmitCache, putAll } from './kept.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { spansOf } from './summary.js';
@@ -145,6 +146,28 @@ export function createTranslators(state){
     /** The run's cache the host gives the functions emitted to (`KeptStore`): every
      * thread of the run reads them there in place, this one writes them. */
     const kept = settings.kept ?? null;
+    /** The run the workers' workspaces are taken from: the host's, else this thread's own's. */
+    const runOfWorkspace = settings.run ?? workspaceRun();
+    /**
+     * A worker's translation workspace, a range of the run's memory this thread takes
+     * for it; none where the run has no room, which each of its batches then fails
+     * on, counted in `refused`.
+     * @returns {number | null}
+     */
+    const workerWorkspace = ()=>{
+        if (runOfWorkspace === null)
+        {
+            return null;
+        }
+        try
+        {
+            return runOfWorkspace.place(WORKER_WORKSPACE_BYTES);
+        }
+        catch (e){
+            refused[`worker workspace: ${String(e).slice(0, 120)}`] = 1;
+            return null;
+        }
+    };
     /** The functions translation workers took from the run's cache, and handed over to keep. */
     const keptCounts = { workerHits: 0, handed: 0, notStored: 0 };
     /** What emitting inline keeps for a relink to take again: the run's cache, and nothing
@@ -278,6 +301,14 @@ export function createTranslators(state){
             translators.splice(at, 1);
         }
         translator.adapter.terminate();
+        // A worker given up on a batch may still be writing its tables: its range
+        // stays taken rather than be handed to another.
+        if (translator.workspace !== null && translator.pending === null)
+        {
+            /** @type {NonNullable<typeof runOfWorkspace>} */ (runOfWorkspace).give(
+                translator.workspace);
+            translator.workspace = null;
+        }
     };
 
     /**
@@ -297,7 +328,8 @@ export function createTranslators(state){
             return;
         }
         /** @type {Translator} */
-        const translator = { adapter, ready: false, pending: null, leaving: false };
+        const translator = { adapter, ready: false, pending: null, leaving: false,
+            workspace: workerWorkspace() };
         awaitingLend = false;
         translators.push(translator);
         adapter.onMessage(data=>{
@@ -347,6 +379,8 @@ export function createTranslators(state){
         // Joined to the run's cache, to read every thread's functions in place.
         const joined = kept?.join?.() ?? null;
         adapter.post({ ready: true, doorbell: settings.doorbell ?? null,
+            workspace: translator.workspace === null ? null : { memory: runOfWorkspace?.memory,
+                at: translator.workspace, bytes: WORKER_WORKSPACE_BYTES },
             kept: joined === null ? null : { shared: joined.shared,
                 prefix: /** @type {import('./kept.js').KeptStore} */ (kept).prefix } }, []);
     };

@@ -383,11 +383,11 @@ function flagsOf(e){
     // A placed table's real address is not known as the code is made.
     if (typeof table === 'number' && (table & 0xfffff) === 0)
     {
-        b.i32const(table | 0).op(I32.or).load('i32_8u', { offset: 0 });
+        b.i32const(table | 0).op(I32.or).loadAt('i32_8u', 0);
     }
     else
     {
-        b.load('i32_8u', { offset: table });
+        b.loadAt('i32_8u', table);
     }
 }
 

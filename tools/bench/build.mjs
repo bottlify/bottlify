@@ -95,7 +95,11 @@ for (const spec of specs)
         `export { createCorkHost } from './modules/core/src/layers/cpu/internal/cork-host.js';`,
         ...existsSync(join(tree.root, 'modules/core/src/layers/cache/account.js'))
             ? [`export { createRunAccount } from './modules/core/src/layers/cache/account.js';`] : [],
-        `export * as engine from './modules/cork/src/index.js';`, ''].join('\n'));
+        `export * as engine from './modules/cork/src/index.js';`,
+        // A tree that translates in a workspace (`emit/workspace.js`) places its own.
+        ...existsSync(join(tree.root, 'modules/cork/src/testing/workspace.fixture.js'))
+            ? [`import { placeTestWorkspace } from './modules/cork/src/testing/workspace.fixture.js';`,
+                'await placeTestWorkspace();'] : [], ''].join('\n'));
     await build({ ...COMMON, entryPoints: [entry], outfile: join(out, `arm-${name}.js`) });
     rmSync(entry);
     if (tree.temporary)

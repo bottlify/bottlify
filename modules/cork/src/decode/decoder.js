@@ -401,7 +401,7 @@ function decodeAt(eip){
             // Long mode ignores the ES, CS, SS and DS overrides: every one is flat.
             if (!long)
             {
-                segment = [0x26, 0x2e, 0x36, 0x3e].indexOf(opcode);
+                segment = opcode >> 3 & 3;
             }
             rexByte = 0;
         }
@@ -627,18 +627,24 @@ function decodeAt(eip){
                 break;
             }
             case 'O':
-                operand = {
-                    kind: 'mem', size: gpSize(sizeLetter, operandSize),
-                    base: -1, index: -1, scale: 1,
-                    disp: addressSize === 32 || addressSize === 64 ? readU32(next) : readU16(next),
-                    segment: segment >= 0 ? segment : 3, addressSize,
-                };
+            {
+                const size = gpSize(sizeLetter, operandSize);
+                const disp = addressSize === 32 || addressSize === 64 ? readU32(next)
+                    : readU16(next);
+                const at = segment >= 0 ? segment : 3;
+                // Past 2^30 in a shape of its own (`isSmall`).
+                operand = isSmall(disp)
+                    ? { kind: 'mem', size, base: -1, index: -1, scale: 1, disp, segment: at,
+                        addressSize }
+                    : { kind: 'mem', disp, size, base: -1, index: -1, scale: 1, segment: at,
+                        addressSize };
                 // A 64-bit offset's high half apart (`upper`), as an 8-byte immediate's is.
                 if (addressSize === 64)
                 {
                     operand.upper = readU32(next);
                 }
                 break;
+            }
             case 'X':
                 operand = stringOperand(
                     6, gpSize(sizeLetter, operandSize), segment, 3, addressSize);
@@ -699,8 +705,9 @@ function decodeAt(eip){
     }
 
     const length = cursor - eip;
-    for (const operand of operands)
+    for (let index = 0; index < operands.length; index++)
     {
+        const operand = operands[index];
         if (operand.kind === 'rel')
         {
             operand.target = long ? eip + length + relative : (eip + length + relative) >>> 0;
@@ -894,6 +901,40 @@ function readU32(byte){
 }
 
 /**
+ * The immediates of a byte's value, frozen, each made the first time it is met, as the
+ * register operands are (`registerOf`): by size, then value. Any other is a record of
+ * its own.
+ * @type {Operand[]}
+ */
+const SMALL_IMMEDIATES = [];
+
+/** @param {number} size @param {number} value @returns {Operand} */
+function imm(size, value){
+    return value >= 0 && value < 256
+        ? SMALL_IMMEDIATES[size << 8 | value] ??= Object.freeze({ kind: 'imm', size, value })
+        : isSmall(value) ? { kind: 'imm', size, value } : { kind: 'imm', value, size };
+}
+
+/**
+ * Whether a number is one V8 keeps as a small integer (31 bits where pointers are
+ * compressed, as in Chrome). An operand whose number passes it is made in a shape of its
+ * own (its fields in another order): one such number stored in the common shape turned
+ * that field to doubles for every operand, and each read of it in code V8 has not
+ * optimised made a number anew - every immediate and displacement the emitter reads.
+ *
+ * @param {number} value
+ */
+const isSmall = value=>value >= -0x40000000 && value < 0x40000000;
+
+/**
+ * An 8-byte immediate: its low half and its high half (`upper`), in the shape its low
+ * half fits (`isSmall`).
+ * @param {number} value @param {number} upper @returns {Operand}
+ */
+const imm64 = (value, upper)=>(isSmall(value) ? { kind: 'imm', size: 8, value, upper }
+    : { kind: 'imm', value, size: 8, upper });
+
+/**
  * @param {string} letter  b: unsigned byte; bs: sign-extended byte; w: word;
  *     z: 16/32 by operand size; zs: the same, signed; v: like z.
  * @param {number} operandSize
@@ -903,22 +944,17 @@ function readU32(byte){
 function immediate(letter, operandSize, byte){
     switch (letter)
     {
-        case 'b': return { kind: 'imm', size: 1, value: byte() };
+        case 'b': return imm(1, byte());
         case 'bs':
         {
             const value = byte() << 24 >> 24;
             if (operandSize === 8)
             {
-                return {
-                    kind: 'imm', size: 8, value: value >>> 0, upper: value < 0 ? 0xffffffff : 0,
-                };
+                return imm64(value >>> 0, value < 0 ? 0xffffffff : 0);
             }
-            return {
-                kind: 'imm', size: operandSize,
-                value: operandSize === 2 ? value & 0xffff : value >>> 0,
-            };
+            return imm(operandSize, operandSize === 2 ? value & 0xffff : value >>> 0);
         }
-        case 'w': return { kind: 'imm', size: 2, value: readU16(byte) };
+        case 'w': return imm(2, readU16(byte));
         case 'z':
         case 'v':
             if (operandSize === 8)
@@ -928,22 +964,15 @@ function immediate(letter, operandSize, byte){
                 if (letter === 'v')
                 {
                     const low = readU32(byte);
-                    return { kind: 'imm', size: 8, value: low, upper: readU32(byte) };
+                    return imm64(low, readU32(byte));
                 }
                 const value = readU32(byte) | 0;
-                return {
-                    kind: 'imm', size: 8, value: value >>> 0, upper: value < 0 ? 0xffffffff : 0,
-                };
+                return imm64(value >>> 0, value < 0 ? 0xffffffff : 0);
             }
-            return {
-                kind: 'imm', size: operandSize,
-                value: operandSize === 2 ? readU16(byte) : readU32(byte),
-            };
+            return imm(operandSize, operandSize === 2 ? readU16(byte) : readU32(byte));
         case 'zs':
-            return {
-                kind: 'imm', size: operandSize,
-                value: operandSize === 2 ? readU16(byte) << 16 >> 16 : readU32(byte) | 0,
-            };
+            return imm(operandSize,
+                operandSize === 2 ? readU16(byte) << 16 >> 16 : readU32(byte) | 0);
         default: throw new Error(`decoder: unknown immediate form "${letter}"`);
     }
 }
@@ -1053,13 +1082,10 @@ function memory64(modrm, byte, segmentOverride, addressSize){
         disp = readU32(byte) | 0;
     }
     const segment = segmentOverride >= 0 ? segmentOverride : (base === 4 || base === 5 ? 2 : 3);
-    /** @type {Operand} */
-    const operand = { kind: 'mem', size: 0, base, index, scale, disp, segment, addressSize };
-    if (rip)
-    {
-        operand.rip = true;
-    }
-    return operand;
+    // A RIP-relative one in a shape of its own: its displacement becomes an address
+    // past 2^30 once the length is known (`isSmall`).
+    return rip ? { kind: 'mem', rip: true, size: 0, base, index, scale, disp, segment, addressSize }
+        : { kind: 'mem', size: 0, base, index, scale, disp, segment, addressSize };
 }
 
 /**

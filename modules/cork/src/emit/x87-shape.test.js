@@ -22,6 +22,7 @@ import { ownLayout, pagesFor, tablesSize } from '../runtime/layout.js';
 import { Exit } from './region.js';
 import { SHAPE, analyseX87 } from './x87.js';
 import { formRegion } from '../region.js';
+import { closeTables, openTables } from './workspace.js';
 
 const CODE = 0x1000;
 const DATA = 0x2000;
@@ -265,7 +266,7 @@ async function heldAtSix(code, callee, translated){
 }
 
 test('code a call returns to tests the stack it needs, whatever top its region was entered at,'
-    + ' and what follows runs with no stack-fault check', async()=>{
+    + ' and what follows runs with no stack-fault check', async t=>{
     // Entered at L with two registers held (top 6), as a loop over a pair is:
     // L: fld dword [DATA]; fstp dword [DATA+8]; dec ecx; jnz L; fstp st0; fstp st0;
     //    call [DATA+16]; fld dword [DATA]; fld dword [DATA+4]; fstp dword [DATA+12];
@@ -278,6 +279,9 @@ test('code a call returns to tests the stack it needs, whatever top its region w
         0xd9, 0x05, ...at(DATA + 4), 0xb9, 2, 0, 0, 0, 0x4a, 0x75, 0xc7,
         0xdd, 0xd8, 0xdd, 0xd8, 0xf4];
     const region = formRegion(address=>code[address - CODE] ?? 0xf4, CODE, {});
+    // The analysis's tables live in a scope, as a region's emitting opens one.
+    openTables();
+    t.after(closeTables);
     const analysis = /** @type {NonNullable<ReturnType<typeof analyseX87>>} */ (
         analyseX87(region, new Set(), 6, false, true));
     const index = (/** @type {number} */ address)=>region.blocks.findIndex(block=>

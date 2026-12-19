@@ -32,6 +32,10 @@ import { formRegion } from '../../modules/cork/src/region.js';
 import {
     CODE, POOL, bodyOf, preambleOf, programBytes, random,
 } from '../../modules/cork/src/testing/sequences.js';
+import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
+
+// This thread translates in a workspace of a run of its own (`emit/workspace.js`).
+await placeTestWorkspace();
 
 const args = process.argv.slice(2);
 /** @param {string} name */

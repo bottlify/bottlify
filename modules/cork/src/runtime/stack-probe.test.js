@@ -11,6 +11,7 @@ import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { createCorkRuntime } from './runtime.js';
 import { CallStack } from '../emit/region.js';
 import { measuredCallDepth, probeFrames } from './stack-probe.js';
+import { placeTestWorkspace } from '../testing/workspace.fixture.js';
 
 const CODE = 0x1000;
 const LEVELS = 100_000;
@@ -66,6 +67,8 @@ if (!isMainThread && workerData?.stackTest === true)
 {
     try
     {
+        // A worker translates in a workspace of its own (`emit/workspace.js`).
+        await placeTestWorkspace();
         parentPort?.postMessage({ ok: true, frames: probeFrames(), ...await recurse(undefined) });
     }
     catch (e){

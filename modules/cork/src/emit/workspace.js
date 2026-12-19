@@ -1,0 +1,313 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * workspace - a translation's working tables, typed views of one range of the run's
+ * memory each translating thread takes, valid inside a scope (`openTables`): forming
+ * and emitting leave no JS garbage for what they only work with (a phone's tab dies of
+ * the collector's peaks). No buffer of its own: translating with none placed is an
+ * error. A translation past its range goes on in a larger one (`grow`), the first
+ * given back when the outermost scope closes.
+ */
+
+/** Tables start on 8 bytes, so an f64 table lies aligned whatever came before it. */
+const ALIGN = 8;
+
+/**
+ * @typedef {{ buffer: ArrayBufferLike, offset: number, bytes: number }} Range
+ * @typedef {(bytesNeeded: number) => Range} Grow
+ * @typedef {(offset: number) => void} Give
+ * @typedef {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
+ *     give: (at: number) => void }} WorkspaceRun
+ */
+
+/** @type {ArrayBufferLike | null} */
+let buffer = null;
+let base = 0;
+let size = 0;
+let used = 0;
+/** @type {Grow | null} */
+let growRange = null;
+/** @type {Give | null} */
+let giveRange = null;
+/** Ranges a translation outgrew, given back at the next one's start. @type {number[]} */
+const outgrown = [];
+/**
+ * The run `placeWorkspaceIn` placed it in, whose ranges this thread's workers are given.
+ * @type {WorkspaceRun | null}
+ */
+let placedIn = null;
+/** The bytes `placeWorkspaceIn` takes at the first translation. */
+let placedBytes = 0;
+/** The most one translation took, for what `grow` asks; this one's most so far, and
+ * what it took in ranges it outgrew. */
+let most = 0;
+let high = 0;
+let spent = 0;
+
+/** @returns {string} */
+function threadName(){
+    const named = /** @type {{ name?: unknown }} */ (globalThis).name;
+    if (typeof named === 'string' && named !== '')
+    {
+        return `thread '${named}'`;
+    }
+    // Node names a worker's thread where the page's scope has `name`.
+    const threads = /** @type {any} */ (globalThis).process?.getBuiltinModule?.('node:worker_threads');
+    return threads?.isMainThread === false
+        ? `thread '${threads.threadName ?? ''}' (${threads.threadId})` : 'the main thread';
+}
+
+/**
+ * This thread's workspace: `bytes` at `offset` of `buffer` (a range of the run's
+ * memory the runtime took for it). `grow(bytesNeeded)` takes a range of at least
+ * that many and answers it; `give(offset)` takes back one `grow` or this call
+ * handed. Placing again gives the old range back first.
+ *
+ * @param {ArrayBufferLike} at @param {number} offset @param {number} bytes
+ * @param {Grow} grow @param {Give} give
+ */
+export function placeWorkspace(at, offset, bytes, grow, give){
+    if (at === buffer && offset === base && bytes === size && outgrown.length === 0)
+    {
+        return;
+    }
+    if (offset % ALIGN !== 0 || bytes <= 0 || offset + bytes > at.byteLength)
+    {
+        throw new RangeError(`workspace: ${bytes} bytes at ${offset} do not lie in the memory`);
+    }
+    const run = placedIn;
+    releaseWorkspace();
+    placedIn = run;
+    buffer = at;
+    base = offset;
+    size = bytes;
+    used = 0;
+    growRange = grow;
+    giveRange = give;
+}
+
+/** Gives every range this thread holds back; translating after it is an error. */
+export function releaseWorkspace(){
+    placedIn = null;
+    const give = giveRange;
+    const held = buffer === null ? -1 : base;
+    buffer = null;
+    growRange = null;
+    giveRange = null;
+    if (give === null)
+    {
+        return;
+    }
+    for (const offset of outgrown.splice(0))
+    {
+        give(offset);
+    }
+    give(held);
+}
+
+/**
+ * Whether this thread has a workspace.
+ * @returns {boolean}
+ */
+export function workspacePlaced(){
+    return buffer !== null || placedIn !== null;
+}
+
+/** How deep the scopes open now are, and by scope the bytes and the range's epoch it began at. */
+let depth = 0;
+const SCOPES = new Int32Array(2 * 64);
+/** Counts the ranges a translation went on in (`take`): a scope begun in an earlier one
+ * keeps what was taken after it, until the outermost closes. */
+let epoch = 0;
+
+/**
+ * Opens a scope of tables: every table taken inside is invalid once it closes
+ * (`closeTables`, in a `finally`). Scopes nest - an analysis inside a region's
+ * emitting - and the outermost one's close starts the workspace over and gives back
+ * a range a translation outgrew. A table taken outside every scope is an error: an
+ * entry point that translates opens one.
+ */
+export function openTables(){
+    if (buffer === null && placedIn !== null)
+    {
+        takeFromRun();
+    }
+    if (buffer === null)
+    {
+        throw new Error(`cork: no translation workspace was placed on ${threadName()}`
+            + ' (placeWorkspace): its tables lie in the run\'s memory, and there is none here');
+    }
+    if (depth === SCOPES.length / 2)
+    {
+        throw new Error(`cork: ${depth} scopes of tables open at once`);
+    }
+    SCOPES[2 * depth] = used;
+    SCOPES[2 * depth + 1] = epoch;
+    depth++;
+}
+
+/** Closes the scope `openTables` opened last. */
+export function closeTables(){
+    depth--;
+    if (depth > 0)
+    {
+        // Taken back only within the range it began in.
+        if (SCOPES[2 * depth + 1] === epoch)
+        {
+            used = SCOPES[2 * depth];
+        }
+        return;
+    }
+    most = Math.max(most, high);
+    high = 0;
+    spent = 0;
+    used = 0;
+    for (const offset of outgrown.splice(0))
+    {
+        /** @type {Give} */ (giveRange)(offset);
+    }
+}
+
+/**
+ * The most bytes one outermost scope took, the ranges before a growth included:
+ * what a worker's range is sized from.
+ * @returns {number}
+ */
+export function workspaceMost(){
+    return Math.max(most, high);
+}
+
+/**
+ * `bytes` more of the workspace, at their offset in `buffer`.
+ * @param {number} bytes
+ * @returns {number}
+ */
+function take(bytes){
+    if (depth === 0)
+    {
+        throw new Error('cork: a table taken outside a scope of tables (openTables)');
+    }
+    const at = used;
+    const end = at + bytes + (ALIGN - 1) & ~(ALIGN - 1);
+    if (end <= size)
+    {
+        used = end;
+        high = Math.max(high, spent + end);
+        return base + at;
+    }
+    // The rest of this translation in a range twice the most one took: the
+    // tables before stay where they lie until the next translation starts.
+    const wanted = Math.max(2 * Math.max(most, size), bytes + ALIGN);
+    const range = /** @type {Grow} */ (growRange)(wanted);
+    outgrown.push(base);
+    spent += used;
+    high = Math.max(high, spent + bytes);
+    epoch++;
+    buffer = range.buffer;
+    base = range.offset;
+    size = range.bytes;
+    used = bytes + (ALIGN - 1) & ~(ALIGN - 1);
+    return base;
+}
+
+/** @param {number} length @returns {Int32Array} */
+export function i32Table(length){
+    const at = take(length * 4);
+    const view = new Int32Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
+    view.fill(0);
+    return view;
+}
+
+/** @param {number} length @returns {Uint32Array} */
+export function u32Table(length){
+    const at = take(length * 4);
+    const view = new Uint32Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
+    view.fill(0);
+    return view;
+}
+
+/** @param {number} length @returns {Uint8Array} */
+export function u8Table(length){
+    const at = take(length);
+    const view = new Uint8Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
+    view.fill(0);
+    return view;
+}
+
+/** @param {number} length @returns {Float64Array} */
+export function f64Table(length){
+    const at = take(length * 8);
+    const view = new Float64Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
+    view.fill(0);
+    return view;
+}
+
+/**
+ * The bytes a thread's workspace starts with: the most one translation took on the
+ * stand's workloads and their relinks was 43 KB (`emit-bytes.mjs`, 32-bit, 2026-12-19);
+ * a thread with its run's handle grows past it (`grow`).
+ */
+export const WORKSPACE_BYTES = 128 << 10;
+
+/**
+ * Places this thread's workspace in a run's memory through its handle (Cellar's
+ * `place` and `give`), where the thread has none: a thread's runtimes share one, as
+ * a translation's tables live only while it runs.
+ *
+ * @param {WorkspaceRun} run
+ * @param {number} [bytes]
+ */
+export function placeWorkspaceIn(run, bytes = WORKSPACE_BYTES){
+    if (buffer !== null || placedIn !== null)
+    {
+        return;
+    }
+    // Taken at the thread's first translation: a run made small for what it holds
+    // translates nothing, and a runtime made in it must not fail for a range.
+    placedIn = run;
+    placedBytes = bytes;
+}
+
+/** `placeWorkspaceIn`'s range, taken now. */
+function takeFromRun(){
+    const run = /** @type {WorkspaceRun} */ (placedIn);
+    const offset = run.place(placedBytes);
+    placeWorkspace(run.memory.buffer, offset, placedBytes,
+        wanted=>({ offset: run.place(wanted), buffer: run.memory.buffer, bytes: wanted }),
+        at=>run.give(at));
+    placedIn = run;
+}
+
+/**
+ * The run this thread's workspace lies in, which places its translation workers'
+ * ranges: null where it was placed by hand or not at all.
+ * @returns {WorkspaceRun | null}
+ */
+export function workspaceRun(){
+    return placedIn;
+}
+
+/**
+ * A translation worker's range, which it cannot grow: the most one translation took on
+ * the stand's workloads and their relinks was 43 KB (`emit-bytes.mjs`, 32-bit, 2026-12-19),
+ * and 256 KB leaves six times that for a larger region or more tables.
+ */
+export const WORKER_WORKSPACE_BYTES = 256 << 10;
+
+/**
+ * A translation worker's workspace, a range its runtime's thread took for it: the
+ * worker opens nothing of the run's (a thread ended mid-take would hold the run's
+ * locks), so a translation past it fails, naming the range, rather than grows.
+ *
+ * @param {WebAssembly.Memory} memory @param {number} offset @param {number} bytes
+ */
+export function placeWorkerWorkspace(memory, offset, bytes){
+    placeWorkspace(memory.buffer, offset, bytes, wanted=>{
+        throw new Error(`cork: a translation wanted ${wanted} bytes of tables past the`
+            + ` ${bytes} its worker was given`);
+    }, ()=>{});
+}

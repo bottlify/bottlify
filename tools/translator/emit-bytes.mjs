@@ -19,6 +19,10 @@ import { Body } from '../../modules/cork/src/wasm/encoder.js';
 import { createCorkHost } from '../../modules/core/src/layers/cpu/internal/cork-host.js';
 import * as engine from '../../modules/cork/src/index.js';
 import { createRunAccount } from '../../modules/core/src/layers/cache/account.js';
+import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
+
+// This thread translates in a workspace of a run of its own (`emit/workspace.js`).
+await placeTestWorkspace();
 
 const args = process.argv.slice(2);
 /** @param {string} name @param {string} fallback */

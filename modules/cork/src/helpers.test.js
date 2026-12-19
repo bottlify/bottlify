@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { FTOL2, QUICK_BYTES, RUNTIME_HELPERS, fingerprint, helperAt, helperInstructions,
     maskedFingerprint } from './helpers.js';
 import { formRegion } from './region.js';
+import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from './hash.js';
 import { createTestMachine } from './testing/machine.js';
 
 const CODE = 0x1000;
@@ -201,4 +202,25 @@ test('matching a masked helper reuses the hash and candidates', async()=>{
     });
     assert.equal(found, helper);
     assert.ok(bytes < 8, `${bytes.toFixed(1)} bytes per lookup`);
+});
+
+test('a fingerprint\'s lanes, kept in halves, are the 32-bit lanes of hash.js', ()=>{
+    let seed = 0x2545f491;
+    const random = ()=>(seed = Math.imul(seed ^ seed >>> 15, 0x2c1b3c6d) >>> 0) & 0xff;
+    for (let n = 0; n < 200; n++)
+    {
+        const bytes = Array.from({ length: 1 + n % 97 }, random);
+        const masks = [...new Set(Array.from({ length: n % 5 }, ()=>random() % bytes.length))]
+            .sort((a, b)=>a - b);
+        let high = POSITION_OFFSET;
+        let low = FNV_OFFSET;
+        bytes.forEach((byte, at)=>{
+            const value = masks.includes(at) ? 0 : byte;
+            low = fnv1aStep(low, value);
+            high = positionStep(high, value, at);
+        });
+        const expected = (high >>> 0).toString(16).padStart(8, '0')
+            + (low >>> 0).toString(16).padStart(8, '0');
+        assert.equal(maskedFingerprint(at=>bytes[at], 0, [[0, bytes.length]], masks), expected);
+    }
 });

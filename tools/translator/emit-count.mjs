@@ -41,7 +41,7 @@
  * runs this runs the passes: a newer one measures a newer V8.
  */
 
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { between, mark, runCounted, work } from '../lib/qemu-count.mjs';
 
@@ -97,6 +97,11 @@ const inner = async({ roots: [root], regions, warm, reps })=>{
     const { emitBatch } = await import(`${cork}/src/runtime/emit-built.js`);
     const { ownLayout } = await import(`${cork}/src/runtime/layout.js`);
     const { MODE_64 } = await import(`${cork}/src/decode/decoder.js`);
+    // A tree with a translation workspace translates in one (`emit/workspace.js`).
+    if (existsSync(`${cork}/src/testing/workspace.fixture.js`))
+    {
+        await (await import(`${cork}/src/testing/workspace.fixture.js`)).placeTestWorkspace();
+    }
     // An x64 host's engine, whatever this machine is: the count compares trees, not hosts.
     const features = { simd: true, tailCalls: true, defaultNaNNegative: true, armHost: false };
     const emitOptions = { hash: true, profileCalls: true, callReturn: true, linkedCalls: true,

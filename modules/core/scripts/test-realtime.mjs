@@ -18,6 +18,6 @@ import { spawnSync } from 'node:child_process';
 const FILES = ['src/sound-delivery.itest.js',
     'src/layers/graphics/remote/worker-garbage.itest.js'];
 const run = spawnSync(process.execPath,
-    ['--test', '--test-concurrency=1', '--test-timeout=1200000', ...FILES],
+    ['--import', '../cork/src/testing/workspace.preload.js', '--test', '--test-concurrency=1', '--test-timeout=1200000', ...FILES],
     { stdio: 'inherit', env: { ...process.env, BOTTLIFY_REALTIME: '1' } });
 process.exit(run.status ?? 1);

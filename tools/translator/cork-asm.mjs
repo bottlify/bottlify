@@ -96,6 +96,10 @@ import { regionModule } from '../../modules/cork/src/region-module.js';
 import { BLOCK_MARK_ARM, BLOCK_MARK_END, CallStack } from '../../modules/cork/src/emit/region.js';
 import { ownLayout } from '../../modules/cork/src/runtime/layout.js';
 import { formOf } from '../../modules/cork/src/runtime/profile-forms.js';
+import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
+
+// This thread translates in a workspace of a run of its own (`emit/workspace.js`).
+await placeTestWorkspace();
 
 const args = process.argv.slice(2);
 /** @param {string} name */

@@ -1102,6 +1102,36 @@ export class Body {
     }
 
     /**
+     * `load(kind, { offset })`, the emitter's common access, with no options object made
+     * for it: an object a load, thousands a region, was garbage left by every translation.
+     *
+     * @param {keyof typeof LOADS} kind @param {number | Placed | undefined} offset
+     */
+    loadAt(kind, offset){
+        if (typeof offset !== 'number')
+        {
+            return this.load(kind, { offset });
+        }
+        const entry = LOADS[kind];
+        this.widened(undefined, false, false);
+        return this.byte(entry[0]).memarg(entry[1], offset, undefined);
+    }
+
+    /**
+     * `store(kind, { offset })` with no options object made (`loadAt`).
+     * @param {keyof typeof STORES} kind @param {number | undefined} offset
+     */
+    storeAt(kind, offset){
+        if (typeof offset !== 'number')
+        {
+            return this.store(kind, { offset });
+        }
+        const entry = STORES[kind];
+        this.widened(valueOf(kind), false, false);
+        return this.byte(entry[0]).memarg(entry[1], offset, undefined);
+    }
+
+    /**
      * A store at a placed address puts the range's place into the address itself
      * (`i32const` of a `Placed`): the value lies over it here.
      *

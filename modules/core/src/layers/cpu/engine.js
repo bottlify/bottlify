@@ -265,6 +265,11 @@ export function engineContractProblem(engineModule, url){
  *     the count of answers posted, and the doorbell the engine thread sleeps on. A
  *     thread that is not given its event loop on a timer hears an answer by them
  *     rather than at its next yield. Absent, nothing is rung.
+ * @property {import('@bottlify/cellar').MemoryHandle} [run]  The run's memory as this thread
+ *     opened it: this thread and its translation workers each take one range of it for a
+ *     translation's working tables (cork's `emit/workspace.js`); the cpu layer sets it where
+ *     the process runs in the run's memory. Absent, a thread that translates must have one
+ *     placed by its host, or it fails.
  * @property {{ at: number, index: number, identity: import('@bottlify/cellar').Identity }
  *     | null} [sharedCode]  Where the process's record of code shared between its executors
  *     lies in memory, which executor this runtime is and its thread's identity in the run's

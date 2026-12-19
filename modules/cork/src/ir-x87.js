@@ -100,37 +100,54 @@ const ARITHMETIC = new Set([
  *
  * @param {import('./decode/decoder.js').Instruction} instruction
  * @param {number} top @param {readonly number[]} slot
+ * The answer is one record, written over by each call: read it before the next.
+ *
+ * @param {import('./decode/decoder.js').Instruction} instruction
+ * @param {number} top @param {readonly number[]} slot
  * @returns {{ written: number, popped: number } | null}
  */
 export function exactWrites(instruction, top, slot){
     const { op, operands } = instruction;
-    const [dst] = operands;
-    /** @param {number} i */
-    const bit = i=>1 << slot[(top + i) & 7];
+    const dst = operands[0];
     if (KEEPS_EXACT.has(op) || op === 'fst' && dst.kind !== 'x87')
     {
-        return { written: 0, popped: 0 };
+        return writesOf(0, 0);
     }
     if (POPS_EXACT.has(op) || op === 'fstp' && dst.kind !== 'x87')
     {
-        return { written: 0, popped: op.endsWith('pp') ? bit(0) | bit(1) : bit(0) };
+        return writesOf(0, op.endsWith('pp') ? bitOf(slot, top, 0) | bitOf(slot, top, 1)
+            : bitOf(slot, top, 0));
     }
     if (PUSHES_EXACT.has(op))
     {
-        return { written: bit(-1), popped: 0 };
+        return writesOf(bitOf(slot, top, -1), 0);
     }
     if (op === 'fst' || op === 'fstp')
     {
-        return { written: bit(Number(dst.reg)), popped: op === 'fstp' ? bit(0) : 0 };
+        return writesOf(bitOf(slot, top, Number(dst.reg)), op === 'fstp' ? bitOf(slot, top, 0) : 0);
     }
     if (ARITHMETIC.has(op))
     {
-        return {
-            written: bit(dst.kind === 'x87' ? Number(dst.reg) : 0),
-            popped: op.endsWith('p') ? bit(0) : 0,
-        };
+        return writesOf(bitOf(slot, top, dst.kind === 'x87' ? Number(dst.reg) : 0),
+            op.endsWith('p') ? bitOf(slot, top, 0) : 0);
     }
     return null;
+}
+
+/**
+ * ST(i)'s entry of `slot` at `top`, as a bit.
+ *
+ * @param {readonly number[]} slot @param {number} top @param {number} i
+ */
+const bitOf = (slot, top, i)=>1 << slot[(top + i) & 7];
+
+/** `exactWrites`' answer. */
+const WRITES = { written: 0, popped: 0 };
+/** @param {number} written @param {number} popped */
+function writesOf(written, popped){
+    WRITES.written = written;
+    WRITES.popped = popped;
+    return WRITES;
 }
 
 /** The physical registers as their own slots. */

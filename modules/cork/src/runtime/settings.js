@@ -60,6 +60,14 @@ export const SETTINGS = {
         value: /** @type {import('./kept.js').KeptStore | undefined} */ (undefined), shown: 'none',
         doc: 'The run\'s cache the functions emitted are kept in (`KeptStore`), read in place by'
             + ' every thread of the run; absent, none is kept and a relink emits each again.' },
+    // A translation's working tables lie in the run's memory (`emit/workspace.js`),
+    // this thread's and its translation workers'.
+    run: { kind: 'host',
+        value: /** @type {import('@bottlify/cellar').MemoryHandle | undefined} */ (undefined),
+        shown: 'none',
+        doc: 'The run\'s memory as this thread opened it (Cellar\'s `MemoryHandle`): this thread'
+            + ' and its translation workers each take one range of it for a translation\'s working'
+            + ' tables; without it a thread that translates fails.' },
     // Null for a process on one executor (`shared-code.js`).
     sharedCode: { kind: 'host',
         value: /** @type {{ at: number, index: number,

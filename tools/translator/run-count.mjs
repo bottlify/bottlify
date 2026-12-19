@@ -136,6 +136,11 @@ const armOf = (spec, first, space)=>{
 const inner = async(root, name, bits, warm, iters, space, hot)=>{
     const { createCorkHost } = await import(`${root}/modules/core/src/layers/cpu/internal/cork-host.js`);
     const engine = await import(`${root}/modules/cork/src/index.js`);
+    // A tree with a translation workspace translates in one (`emit/workspace.js`).
+    if (existsSync(`${root}/modules/cork/src/testing/workspace.fixture.js`))
+    {
+        await (await import(`${root}/modules/cork/src/testing/workspace.fixture.js`)).placeTestWorkspace();
+    }
     const image = readFileSync(bits === 64
         ? `${root}/modules/cork/bench/micro/images64/${name}-x64.bin`
         : `${root}/modules/cork/bench/micro/images/${name}-x87.bin`);

@@ -30,6 +30,10 @@ import { testAccount } from '../../../core/src/layers/cpu/testing.fixture.js';
 import * as engine from '../../src/index.js';
 import { assemble, initialData, reference, DATA, DATA_SIZE, IMAGE_BASE, KERNELS, SAMPLES }
     from './program.js';
+import { placeTestWorkspace } from '../../src/testing/workspace.fixture.js';
+
+// This thread translates in a workspace of a run of its own (`emit/workspace.js`).
+await placeTestWorkspace();
 
 const args = process.argv.slice(2);
 /** @param {string} name @param {string} fallback */

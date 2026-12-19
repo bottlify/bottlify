@@ -15,3 +15,7 @@
 export { createCorkHost } from '../../modules/core/src/layers/cpu/internal/cork-host.js';
 export { testAccount as createRunAccount } from '../../modules/core/src/layers/cpu/testing.fixture.js';
 export * as engine from '../../modules/cork/src/index.js';
+import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
+
+// This thread translates in a workspace of a run of its own (`emit/workspace.js`).
+await placeTestWorkspace();

@@ -34,7 +34,7 @@
 import { decode, MODE_64 } from './decode/decoder.js';
 import { ARITH_FLAGS } from './decode/table.js';
 import { CRT_DICTIONARY } from './crt-dictionary.js';
-import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from './hash.js';
+import { FNV_OFFSET, FNV_PRIME, POSITION_OFFSET } from './hash.js';
 
 /**
  * @typedef {Object} RuntimeHelper
@@ -186,12 +186,49 @@ export const QUICK_BYTES = 16;
  */
 export function maskedFingerprint(read, address, spans, masks){
     maskedHash(read, address, spans, masks);
-    const high = lanes[0];
-    const low = lanes[1];
+    const high = lanes[0] * 0x10000 + lanes[1];
+    const low = lanes[2] * 0x10000 + lanes[3];
     return high.toString(16).padStart(8, '0') + low.toString(16).padStart(8, '0');
 }
 
-const lanes = new Uint32Array(2);
+/**
+ * The two lanes (`hash.js`), each as its high and low 16 bits: the position lane, then
+ * FNV-1a's. A 32-bit lane past 2^30 is no small integer where the engine compresses its
+ * pointers (as a browser does), and code not yet optimised boxed it at every byte: a
+ * lookup's garbage. In halves every value of a step is a small integer.
+ */
+const lanes = [0, 0, 0, 0];
+/** FNV's prime is 2^24 + `PRIME_LOW`. */
+const PRIME_LOW = FNV_PRIME - (1 << 24);
+
+/** Both lanes at their offsets. */
+function startLanes(){
+    lanes[0] = POSITION_OFFSET >>> 16;
+    lanes[1] = POSITION_OFFSET & 0xffff;
+    lanes[2] = FNV_OFFSET >>> 16;
+    lanes[3] = FNV_OFFSET & 0xffff;
+}
+
+/**
+ * One unit (below 256) into the lane at `at`: `Math.imul(lane ^ unit, FNV_PRIME)`, the
+ * prime's 2^24 the low half's low byte moved to the top byte.
+ *
+ * @param {number} at @param {number} unit
+ */
+function stepLane(at, unit){
+    const low = lanes[at + 1] ^ unit;
+    const product = low * PRIME_LOW;
+    lanes[at] = lanes[at] * PRIME_LOW + (product >>> 16) + ((low & 0xff) << 8) & 0xffff;
+    lanes[at + 1] = product & 0xffff;
+}
+
+/** A byte at its place `at` into both lanes (`fnv1aStep`, `positionStep`).
+ * @param {number} byte @param {number} at */
+function stepBoth(byte, at){
+    stepLane(2, byte);
+    stepLane(0, byte ^ at & 0xff);
+}
+
 const EMPTY_MASKS = Object.freeze(/** @type {number[]} */ ([]));
 
 /** Compare the lanes directly to avoid building a string for each candidate.
@@ -203,7 +240,7 @@ function matches(hash){
     }
     for (let i = 0; i < 16; i++)
     {
-        const digit = lanes[i >>> 3] >>> (28 - (i & 7) * 4) & 15;
+        const digit = lanes[i >>> 2] >>> (12 - (i & 3) * 4) & 15;
         if (hash.charCodeAt(i) !== (digit < 10 ? 48 : 87) + digit)
         {
             return false;
@@ -219,8 +256,7 @@ function matches(hash){
  * @param {readonly number[]} masks
  */
 function maskedHash(read, address, spans, masks){
-    let high = POSITION_OFFSET;
-    let low = FNV_OFFSET;
+    startLanes();
     let at = 0;
     let mask = 0;
     let next = masks.at(0);
@@ -237,13 +273,9 @@ function maskedHash(read, address, spans, masks){
                 mask++;
                 next = masks.at(mask);
             }
-            const byte = next === where ? 0 : read(address + where);
-            low = fnv1aStep(low, byte);
-            high = positionStep(high, byte, at);
+            stepBoth(next === where ? 0 : read(address + where), at);
         }
     }
-    lanes[0] = high;
-    lanes[1] = low;
 }
 
 /**
@@ -307,8 +339,7 @@ export function helperAt(read, target, helpers = RUNTIME_HELPERS, bits = 32){
     {
         const { length, masks, helpers: keyed } = looks[k];
         // `maskedHash` of the head under this look's masks, from the bytes read once.
-        let low = FNV_OFFSET;
-        let high = POSITION_OFFSET;
+        startLanes();
         let mask = 0;
         for (let at = 0; at < length; at++)
         {
@@ -318,10 +349,10 @@ export function helperAt(read, target, helpers = RUNTIME_HELPERS, bits = 32){
                 byte = 0;
                 mask++;
             }
-            low = fnv1aStep(low, byte);
-            high = positionStep(high, byte, at);
+            stepBoth(byte, at);
         }
-        const found = keyed.get(keyOf(high >>> 0, low >>> 0));
+        // `keyOf` of the lanes, from their halves.
+        const found = keyed.get((lanes[0] & 0x3fff) << 16 | (lanes[1] ^ lanes[2]));
         if (found !== undefined)
         {
             // Each helper belongs to just one look. Keep matches in dictionary order.

@@ -30,6 +30,12 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createMachine } from '../src/machine.js';
 import { regionModule } from '../src/region-module.js';
 import { parseElf32 } from '../src/elf.js';
+import { createMemory } from '@bottlify/cellar';
+import { placeWorkspaceIn } from '../src/emit/workspace.js';
+
+// The translator's working tables lie in a run's memory (`emit/workspace.js`): the
+// command's own, as small as one translation needs.
+placeWorkspaceIn(await createMemory({ memory: { hot: 16 << 20 } }));
 
 const USAGE = `usage:
   cork run <file> [--at 0x1000] [--entry addr] [--ram MiB] [--max n]

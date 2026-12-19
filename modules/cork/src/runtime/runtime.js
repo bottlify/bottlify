@@ -30,6 +30,7 @@ import { TIER_SLOT, enterRegion } from '../emit/region.js';
 import { RANGE, SHAPE } from '../emit/x87.js';
 import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } from '../emit/memory.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
+import { placeWorkspaceIn } from '../emit/workspace.js';
 import { keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
 import { resetBlockCounts } from './block-profile.js';
@@ -78,6 +79,10 @@ export function createCorkRuntime(env){
     const rt = /** @type {import('./state.js').State} */ (baseState(env));
     const { layout, settings, codeShared, pages, table, resumable, entries, view,
         counterWord, profiling, rangeParam } = rt;
+    if (settings.run !== undefined)
+    {
+        placeWorkspaceIn(settings.run);
+    }
     // A field can hold a double in place once the total outgrows a small integer.
     const translated = { retired: 0 };
     join(rt, { get corkRetired(){ return translated.retired; } });

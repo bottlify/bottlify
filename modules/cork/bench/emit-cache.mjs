@@ -36,6 +36,10 @@ import * as engine from '../src/index.js';
 import { createEmitCache } from '../src/runtime/emit-built.js';
 import { keptEmitCache, readEntry } from '../src/runtime/kept.js';
 import { median, option } from '../../../tools/lib/common.mjs';
+import { placeTestWorkspace } from '../src/testing/workspace.fixture.js';
+
+// This thread translates in a workspace of a run of its own (`emit/workspace.js`).
+await placeTestWorkspace();
 
 const args = process.argv.slice(2);
 const iters = Number(option(args, '--iters', '60'));

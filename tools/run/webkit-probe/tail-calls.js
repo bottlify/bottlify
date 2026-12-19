@@ -20,6 +20,10 @@
 import { Body, EMPTY, ModuleBuilder, ValType } from '/cork/src/wasm/encoder.js';
 import { createCorkRuntime } from '/cork/src/runtime/runtime.js';
 import { ownLayout, pagesFor, tablesSize } from '/cork/src/runtime/layout.js';
+import { placeTestWorkspace } from '/cork/src/testing/workspace.fixture.js';
+
+// The runtime translates in a workspace of a run of its own (`emit/workspace.js`).
+await placeTestWorkspace();
 
 const I32_EQZ = 0x45;
 const I32_ADD = 0x6a;

@@ -36,6 +36,7 @@ const cork = fileURLToPath(new URL('../../modules/cork', import.meta.url));
 const { regionModule } = await import(`${cork}/src/region-module.js`);
 const { formRegion } = await import(`${cork}/src/region.js`);
 const { MODE_64 } = await import(`${cork}/src/decode/decoder.js`);
+await (await import(`${cork}/src/testing/workspace.fixture.js`)).placeTestWorkspace();
 const hostFeatures = { simd: true, tailCalls: true, sharedMemory: true, defaultNaNNegative: true,
     armHost: false };
 

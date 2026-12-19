@@ -19,7 +19,7 @@
  */
 
 import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
-import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from './hash.js';
+import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
 import { decode } from './decode/decoder.js';
 import { switchTable64 } from './region-switch64.js';
 import { translatesLong } from './emit/long-ops.js';
@@ -1980,45 +1980,80 @@ export function hashPlan({ blocks, tables = [] }){
  * @returns {string}
  */
 export function hashOfPlan(read, { spans, named, tables, helpers }){
-    let low = FNV_OFFSET;
-    let high = POSITION_OFFSET;
-    let at = 0;
-    /** @param {number} byte */
-    const mix = byte=>{
-        low = fnv1aStep(low, byte);
-        high = positionStep(high, byte, at++);
-    };
+    startLanes();
     for (const [start, end] of spans)
     {
         for (let address = start; address < end; address++)
         {
-            mix(read(address));
+            mixLanes(read(address));
         }
     }
     for (const target of named)
     {
         for (let shift = 0; shift < 32; shift += 8)
         {
-            mix(target >>> shift & 0xff);
+            mixLanes(target >>> shift & 0xff);
         }
     }
     for (const [address, length] of tables)
     {
         for (let byte = address; byte < address + length; byte++)
         {
-            mix(read(byte));
+            mixLanes(read(byte));
         }
     }
     for (const [address, length] of helpers)
     {
         // Tagged, so the same bytes formed in as a leaf callee are keyed apart.
-        mix(0x48);
+        mixLanes(0x48);
         for (let byte = address; byte < address + length; byte++)
         {
-            mix(read(byte));
+            mixLanes(read(byte));
         }
     }
-    return (high >>> 0).toString(16).padStart(8, '0') + (low >>> 0).toString(16).padStart(8, '0');
+    return laneText(2) + laneText(0);
+}
+
+/**
+ * `hashOfPlan`'s two lanes, FNV-1a's (0, 1) and the positioned one's (2, 3), each as
+ * its high and low 16 bits, and the bytes mixed (4): a 32-bit lane held whole passes
+ * a small integer's 31 bits, and every step of it was a number made anew where the
+ * hashing is not optimised (a Chrome or Electron tab).
+ */
+const LANES = new Int32Array(5);
+
+function startLanes(){
+    LANES[0] = FNV_OFFSET >>> 16;
+    LANES[1] = FNV_OFFSET & 0xffff;
+    LANES[2] = POSITION_OFFSET >>> 16;
+    LANES[3] = POSITION_OFFSET & 0xffff;
+    LANES[4] = 0;
+}
+
+/**
+ * `fnv1aStep` on lane `at`, in halves: times FNV_PRIME, 2^24 + 0x193, each part
+ * under 2^26.
+ * @param {number} at @param {number} unit  a byte
+ */
+function stepLane(at, unit){
+    const high = LANES[at];
+    const low = LANES[at + 1] ^ unit;
+    const lowTimes = low * 0x193;
+    LANES[at + 1] = lowTimes & 0xffff;
+    LANES[at] = ((lowTimes >>> 16) + high * 0x193 + ((low & 0xff) << 8)) & 0xffff;
+}
+
+/** @param {number} byte */
+function mixLanes(byte){
+    stepLane(0, byte);
+    // `positionStep`: the byte with its place's low byte.
+    stepLane(2, byte ^ LANES[4] & 0xff);
+    LANES[4] = LANES[4] + 1 & 0x3fffffff;
+}
+
+/** @param {number} at @returns {string} */
+function laneText(at){
+    return LANES[at].toString(16).padStart(4, '0') + LANES[at + 1].toString(16).padStart(4, '0');
 }
 
 /**

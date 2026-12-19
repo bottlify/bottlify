@@ -320,9 +320,9 @@ export function checkAccess(e, size, options = {}){
     if (size > 1)
     {
         pageIndex(e, 0, whole);
-        b.load('i32_8u', { offset: table });
+        b.loadAt('i32_8u', table);
         pageIndex(e, size - 1, whole);
-        b.load('i32_8u', { offset: table }).op(I32.or).localSet(Local.pflags);
+        b.loadAt('i32_8u', table).op(I32.or).localSet(Local.pflags);
     }
     b.localGet(Local.pflags).i32const(PageFlag.INACCESSIBLE).op(I32.and);
     e.openGuard('inaccessible', EMPTY);
@@ -572,7 +572,7 @@ export function noteStore(e, size){
         // A state save (fsave, fnstenv): its access was checked at the
         // operand's size, so its last page's flags are read here.
         pageIndex(e, size - 1);
-        b.load('i32_8u', { offset: pageFlagsAt(e.layout) }).op(I32.or);
+        b.loadAt('i32_8u', pageFlagsAt(e.layout)).op(I32.or);
     }
     // The next page's flag too: a wide access's halfword holds it.
     b.i32const(STORE_FLAGS * 0x01010101).op(I32.and);
@@ -682,7 +682,7 @@ export function addCodeHitHelper(m, layout, shared = false){
     {
         b.localGet(0).i32const(12).op(I32.shrU).localSet(1);
     }
-    b.localGet(1).load('i32_8u', { offset: flags }).localTee(3)
+    b.localGet(1).loadAt('i32_8u', flags).localTee(3)
         .i32const(PageFlag.WATCH).op(I32.and);
     b.if(EMPTY);
     /** The flags with the page marked written. */
@@ -709,7 +709,7 @@ export function addCodeHitHelper(m, layout, shared = false){
         b.localGet(1);
         const at = intoRange(b, flags);
         marked();
-        b.store('i32_8', { offset: at });
+        b.storeAt('i32_8', at);
     }
     b.end();
     b.localGet(3).i32const(PageFlag.HAS_CODE).op(I32.and);
@@ -724,10 +724,10 @@ export function addCodeHitHelper(m, layout, shared = false){
     }
     b.i32const(Tables.CODE_GRANULE_SHIFT).op(I32.shrU)
         .i32const(0xfff >>> Tables.CODE_GRANULE_SHIFT).op(I32.and).localSet(2);
-    b.localGet(2).localGet(1).i32const(1).op(I32.shl).load('i32_8u', { offset: ranges })
+    b.localGet(2).localGet(1).i32const(1).op(I32.shl).loadAt('i32_8u', ranges)
         .op(I32.geU);
     b.localGet(2).localGet(1).i32const(1).op(I32.shl)
-        .load('i32_8u', { offset: offsetPast(ranges, 1) })
+        .loadAt('i32_8u', offsetPast(ranges, 1))
         .op(I32.ltU);
     b.op(I32.and);
     return m.function(type, locals, b);
@@ -828,9 +828,9 @@ export function addWindowHitHelper(m, layout, spanHit){
         }
     };
     page();
-    b.load('i32_8u', { offset: flags });
+    b.loadAt('i32_8u', flags);
     page(1);
-    b.load('i32_8u', { offset: flags });
+    b.loadAt('i32_8u', flags);
     b.op(I32.or).i32const(PageFlag.INACCESSIBLE).op(I32.and);
     b.if(EMPTY);
     b.i32const(1).op(0x0f); // return
@@ -886,7 +886,7 @@ export function addFrameHitHelper(m, layout){
         {
             b.i32const(12).op(I32.shrU);
         }
-        b.load('i32_8u', { offset: flags });
+        b.loadAt('i32_8u', flags);
     };
     b.localGet(3);
     b.if(EMPTY);
@@ -915,29 +915,53 @@ export function addFrameHitHelper(m, layout){
     return m.function(type, locals, b);
 }
 
+/** `storeSpans`' answer, overwritten by each call: first and last byte, pair by pair. */
+/** @type {number[]} */
+const SPANS = [];
+
 /**
  * The bytes a group's stores write, past its window's first, as the fewest
- * spans: stores that touch or overlap are one span.
+ * spans: stores that touch or overlap are one span. In `SPANS`, the count of
+ * pairs answered; the stores are sorted there in place, by an insertion sort
+ * (a group holds a few).
  *
  * @param {{ off: number, size: number, store: boolean }[]} list @param {number} lo
- * @returns {[number, number][]}  each span's first byte and its last
+ * @returns {number}  how many spans `SPANS` holds
  */
 function storeSpans(list, lo){
-    /** @type {[number, number][]} */
-    const spans = [];
-    const stores = list.filter(access=>access.store)
-        .map(access=>[access.off - lo, access.off - lo + access.size - 1])
-        .sort((x, y)=>x[0] - y[0]);
-    for (const [from, to] of stores)
+    let count = 0;
+    for (let n = 0; n < list.length; n++)
     {
-        const last = spans[spans.length - 1];
-        if (last !== undefined && from <= last[1] + 1)
+        const access = list[n];
+        if (!access.store)
         {
-            last[1] = Math.max(last[1], to);
+            continue;
+        }
+        const from = access.off - lo;
+        const to = from + access.size - 1;
+        let at = count++;
+        for (; at > 0 && SPANS[2 * at - 2] > from; at--)
+        {
+            SPANS[2 * at] = SPANS[2 * at - 2];
+            SPANS[2 * at + 1] = SPANS[2 * at - 1];
+        }
+        SPANS[2 * at] = from;
+        SPANS[2 * at + 1] = to;
+    }
+    let spans = 0;
+    for (let k = 0; k < count; k++)
+    {
+        const from = SPANS[2 * k];
+        const to = SPANS[2 * k + 1];
+        if (spans > 0 && from <= SPANS[2 * spans - 1] + 1)
+        {
+            SPANS[2 * spans - 1] = Math.max(SPANS[2 * spans - 1], to);
         }
         else
         {
-            spans.push([from, to]);
+            SPANS[2 * spans] = from;
+            SPANS[2 * spans + 1] = to;
+            spans++;
         }
     }
     return spans;
@@ -1028,7 +1052,9 @@ const SAVED_RBP = /** @type {import('../decode/decoder.js').Operand} */ ({
 });
 
 /**
- * @typedef {{ block: number, i: number, off: number, size: number, store: boolean }} Access
+ * @typedef {{ block: number, i: number, off: number, size: number, store: boolean,
+ *     group?: Growing }} Access
+ *     group: the group the walk joined it to (`planRegion`)
  *     the access of instruction `i` of a block: `off` from the values the
  *     group's registers held where the group began
  * @typedef {{ base: number, index: number, scale: number, db: number, di: number,
@@ -1059,7 +1085,7 @@ const SAVED_RBP = /** @type {import('../decode/decoder.js').Operand} */ ({
  *     (`passersBy`)
  * @typedef {{ base: number, index: number, scale: number, disp: number, size: number,
  *     store: boolean }} Place
- * @typedef {Map<number, { group: Growing, access: Access }[]>} Joined
+ * @typedef {Map<number, Access[]>} Joined
  *     a block's accesses by instruction, each with the group it joined
  * @typedef {{ sym: number[], delta: number[], next: { n: number }, isym?: number[],
  *     iscale?: number[], cuts?: Cut[] }} Values
@@ -1071,6 +1097,29 @@ const SAVED_RBP = /** @type {import('../decode/decoder.js').Operand} */ ({
  *     a value a dword write took or made: the model holds it only while it
  *     lies in [0, 2^32)
  */
+
+/** `accessOf`'s answer, overwritten by each call: a caller takes what it needs at once. */
+const ACCESS = { operand: /** @type {import('../decode/decoder.js').Operand | null} */ (null),
+    size: 0, store: false, stack: 0 };
+
+/**
+ * `ACCESS` holding an access.
+ * @param {import('../decode/decoder.js').Operand | null} operand @param {number} size
+ * @param {boolean} store @param {number} stack
+ */
+function accessAt(operand, size, store, stack){
+    ACCESS.operand = operand;
+    ACCESS.size = size;
+    ACCESS.store = store;
+    ACCESS.stack = stack;
+    return ACCESS;
+}
+
+/**
+ * `ACCESS` holding an access of a memory operand.
+ * @param {import('../decode/decoder.js').Operand} mem @param {boolean} store
+ */
+const memoryAccess = (mem, store)=>accessAt(mem, mem.size, store, 0);
 
 /**
  * The one access an instruction makes that a group can take, or null.
@@ -1091,27 +1140,38 @@ function accessOf(ins, word = 4){
     }
     if (op === 'call' && (dst.kind === 'rel' || dst.kind === 'reg'))
     {
-        return { operand: null, size: word, store: true, stack: -word };
+        return accessAt(null, word, true, -word);
     }
     if (op === 'ret')
     {
-        return { operand: null, size: word, store: false, stack: 0 };
+        return accessAt(null, word, false, 0);
     }
     if (op === 'leave')
     {
-        return { operand: word === 8 ? SAVED_RBP : SAVED_EBP, size: word, store: false, stack: 0 };
+        return accessAt(word === 8 ? SAVED_RBP : SAVED_EBP, word, false, 0);
     }
     if (op === 'push' && ins.size === word
         && (dst.kind === 'imm' || dst.kind === 'reg' && dst.size === word))
     {
-        return { operand: null, size: word, store: true, stack: -word };
+        return accessAt(null, word, true, -word);
     }
     if (op === 'pop' && dst.kind === 'reg' && dst.size === word)
     {
-        return { operand: null, size: word, store: false, stack: 0 };
+        return accessAt(null, word, false, 0);
     }
-    const at = operands.findIndex(o=>o.kind === 'mem');
-    if (at < 0 || operands.some((o, k)=>k !== at && o.kind === 'mem'))
+    let at = -1;
+    for (let k = 0; k < operands.length; k++)
+    {
+        if (operands[k].kind === 'mem')
+        {
+            if (at >= 0)
+            {
+                return null;
+            }
+            at = k;
+        }
+    }
+    if (at < 0)
     {
         return null;
     }
@@ -1122,15 +1182,15 @@ function accessOf(ins, word = 4){
     {
         return null;
     }
-    /** @param {boolean} store */
-    const access = store=>({ operand: mem, size: mem.size, store, stack: 0 });
     if (isX87Opcode(ins.opcode))
     {
-        return X87_LOAD.has(op) ? access(false) : X87_STORE.has(op) ? access(true) : null;
+        return X87_LOAD.has(op) ? memoryAccess(mem, false)
+            : X87_STORE.has(op) ? memoryAccess(mem, true) : null;
     }
     if (operands.some(o=>o.kind === 'xmm') && !operands.some(o=>o.kind === 'mm'))
     {
-        return at > 0 ? access(false) : SSE_STORE.has(op) ? access(true) : null;
+        return at > 0 ? memoryAccess(mem, false)
+            : SSE_STORE.has(op) ? memoryAccess(mem, true) : null;
     }
     if (operands.some(o=>o.kind === 'mm' || o.kind === 'xmm' || o.kind === 'seg'))
     {
@@ -1146,11 +1206,13 @@ function accessOf(ins, word = 4){
         }
         if (op === 'mov' || op.startsWith('set'))
         {
-            return access(true);
+            return memoryAccess(mem, true);
         }
-        return INT_RW.has(op) ? access(true) : op === 'cmp' || op === 'test' ? access(false) : null;
+        return INT_RW.has(op) ? memoryAccess(mem, true)
+            : op === 'cmp' || op === 'test' ? memoryAccess(mem, false) : null;
     }
-    return at === 1 && (INT_READ.has(op) || op.startsWith('cmov')) ? access(false) : null;
+    return at === 1 && (INT_READ.has(op) || op.startsWith('cmov'))
+        ? memoryAccess(mem, false) : null;
 }
 
 /**
@@ -1191,12 +1253,12 @@ function groupAccessesOf(ins, word = 4, codeBase = 0){
         && dst.size === word && !prefixes.operand && dst.addressSize !== (word === 8 ? 32 : 16)
         && dst.segment !== 4 && dst.segment !== 5)
     {
-        const read = placeOf({ operand: dst, size: word, store: false, stack: 0 }, codeBase);
-        return op === 'jmp' ? [read]
-            : [read, placeOf({ operand: null, size: word, store: true, stack: -word }, codeBase)];
+        const read = placeOf(dst, word, false, 0, codeBase);
+        return op === 'jmp' ? [read] : [read, placeOf(null, word, true, -word, codeBase)];
     }
     const access = accessOf(ins, word);
-    return access === null ? NO_PLACES : [placeOf(access, codeBase)];
+    return access === null ? NO_PLACES
+        : [placeOf(access.operand, access.size, access.store, access.stack, codeBase)];
 }
 
 /** The operations that reach the stack with no memory operand. */
@@ -1207,20 +1269,20 @@ const NO_PLACES = [];
 /**
  * Where an access lies: its registers, scale and displacement.
  *
- * @param {{ operand: import('../decode/decoder.js').Operand | null, size: number,
- *     store: boolean, stack: number }} access
+ * @param {import('../decode/decoder.js').Operand | null} operand  null: the stack's slot
+ * @param {number} size @param {boolean} store @param {number} stack  (`accessOf`)
  * @param {number} codeBase  the code block's (`spaceLayout`): a RIP-relative operand's
  *     displacement is its offset in it, its window's place in the space past it
  * @returns {Place}
  */
-function placeOf({ operand, size, store, stack }, codeBase){
+function placeOf(operand, size, store, stack, codeBase){
     if (operand === null)
     {
         return { base: 4, index: -1, scale: 1, disp: stack, size, store };
     }
     const index = operand.index ?? -1;
     return { base: operand.base ?? -1, index, scale: index < 0 ? 1 : operand.scale ?? 1,
-        disp: (operand.disp ?? 0) + (operand.rip ? codeBase : 0), size, store };
+        disp: smallOf((operand.disp ?? 0) + (operand.rip ? codeBase : 0)), size, store };
 }
 
 /**
@@ -1362,17 +1424,17 @@ export function planRegion(blocks, options = {}){
                 }
                 group.lo = Math.min(group.lo, off);
                 group.hi = Math.max(group.hi, off + size);
-                const access = { block: s, i, off, size, store };
+                const access = { block: s, i, off, size, store, group };
                 group.list.push(access);
                 const rows = joined[s] ??= new Map();
                 const row = rows.get(i);
                 if (row === undefined)
                 {
-                    rows.set(i, [{ group, access }]);
+                    rows.set(i, [access]);
                 }
                 else
                 {
-                    row.push({ group, access });
+                    row.push(access);
                 }
             }
             effect(ins, values, false, word);
@@ -1380,7 +1442,7 @@ export function planRegion(blocks, options = {}){
         ends[s] = copyValues(values);
         // The last child goes on with the values and groups themselves:
         // nothing after it needs them.
-        const kids = children[s] ?? [];
+        const kids = children[s] ?? NO_TARGETS;
         for (let k = 0; k < kids.length; k++)
         {
             const last = k === kids.length - 1;
@@ -1414,8 +1476,9 @@ export function planRegion(blocks, options = {}){
     const reached = [];
     for (const group of kept)
     {
-        for (const access of group.list)
+        for (let n = 0; n < group.list.length; n++)
         {
+            const access = group.list[n];
             for (let s = access.block; s !== group.block && s >= 0; s = inherit[s])
             {
                 (reached[s] ??= new Set()).add(access);
@@ -1452,19 +1515,20 @@ export function planRegion(blocks, options = {}){
     joined.forEach((rows, s)=>rows?.forEach((pairs, i)=>{
         // Every access of the instruction in a kept group, of one size: the
         // plan cannot tell two of them apart, so it takes all or none.
-        if (pairs.every(({ group, access })=>kept.has(group)
-            && !dropped.has(access) && access.size === pairs[0].access.size))
+        if (pairs.every(access=>kept.has(/** @type {Growing} */ (access.group))
+            && !dropped.has(access) && access.size === pairs[0].size))
         {
             const slot = at(s, i);
-            slot.access = pairs[0].access;
-            slot.size = pairs[0].access.size;
-            slot.store = pairs.some(({ access })=>access.store);
+            slot.access = pairs[0];
+            slot.size = pairs[0].size;
+            slot.store = pairs.some(access=>access.store);
             // A delta only for an instruction whose one access is the plan's: one that
             // also reads or writes the stack (`push [m]`, `pop [m]`, `call [m]`)
             // checks that access through the plan too, and must not take its delta.
-            slot.group = pairs.every(({ group })=>group === pairs[0].group)
-                && !STACK_TOO.has(blocks[s].instructions[i].op) ? pairs[0].group : null;
-            slot.loose = pairs.some(({ group })=>group.framesOnly === true);
+            const group = /** @type {Growing} */ (pairs[0].group);
+            slot.group = pairs.every(access=>access.group === group)
+                && !STACK_TOO.has(blocks[s].instructions[i].op) ? group : null;
+            slot.loose = pairs.some(access=>access.group?.framesOnly === true);
         }
     }));
     const skips = ways.into === undefined ? []
@@ -1524,8 +1588,9 @@ function passersBy(plan){
         const moved = at.delta[window.base];
         return window.list.every(({ block, i, off, size })=>{
             const pairs = joined[block]?.get(i);
-            return pairs !== undefined && pairs.some(({ group })=>kept.has(group)
-                && group.index < 0 && group.baseSym === sym && group.depth <= depths[p]
+            return pairs !== undefined && pairs.some(({ group })=>group !== undefined
+                && kept.has(group) && group.index < 0 && group.baseSym === sym
+                && group.depth <= depths[p]
                 && moved + off >= group.lo && moved + off + size <= group.hi);
         });
     };
@@ -1808,7 +1873,7 @@ function entryTests(planning, s, reached, dropped){
     const needed = t=>{
         if (leads[t] === 0)
         {
-            leads[t] = holding.has(t) || (children[t] ?? []).some(needed) ? 1 : 2;
+            leads[t] = holding.has(t) || children[t]?.some(needed) === true ? 1 : 2;
         }
         return leads[t] === 1;
     };
@@ -1823,8 +1888,9 @@ function entryTests(planning, s, reached, dropped){
             {
                 const { base, index, scale, disp, size, store } = places[k];
                 // The walk joined every access of every block to a group.
-                const { group, access } = /** @type {{ group: Growing, access: Access }[]} */ (
-                    /** @type {Joined} */ (joined[t]).get(i))[k];
+                const access = /** @type {Access[]} */ (/** @type {Joined} */ (joined[t])
+                    .get(i))[k];
+                const group = /** @type {Growing} */ (access.group);
                 if (!reached.has(access))
                 {
                     continue;
@@ -1838,13 +1904,21 @@ function entryTests(planning, s, reached, dropped){
                 }
                 const off = disp + (base < 0 ? 0 : at.delta[base])
                     + (index < 0 ? 0 : at.delta[index] * scale);
-                const own = windows.get(group) ?? new Map();
-                windows.set(group, own);
+                let own = windows.get(group);
+                if (own === undefined)
+                {
+                    own = new Map();
+                    windows.set(group, own);
+                }
                 const key = ((from + 1) * 32 + by + 1) * 16 + scale;
-                const window = own.get(key) ?? { base: from, index: by, scale, db: 0, di: 0,
-                    first: 0, list: [], lo: off, hi: off + size, width: 0, origin: group,
-                    framesOnly: group.framesOnly };
-                own.set(key, window);
+                let window = own.get(key);
+                if (window === undefined)
+                {
+                    window = { base: from, index: by, scale, db: 0, di: 0, first: 0, list: [],
+                        lo: off, hi: off + size, width: 0, origin: group,
+                        framesOnly: group.framesOnly };
+                    own.set(key, window);
+                }
                 window.list.push({ block: t, i, off, size, store });
                 window.lo = Math.min(window.lo, off);
                 window.hi = Math.max(window.hi, off + size);
@@ -1852,9 +1926,13 @@ function entryTests(planning, s, reached, dropped){
             }
             effect(ins, at, false, word);
         }
-        for (const child of (children[t] ?? []).filter(needed))
+        const kids = children[t] ?? NO_TARGETS;
+        for (let k = 0; k < kids.length; k++)
         {
-            visit(child, copyValues(at));
+            if (needed(kids[k]))
+            {
+                visit(kids[k], copyValues(at));
+            }
         }
     };
     visit(s, values);
@@ -1912,16 +1990,18 @@ function writesStack(instruction){
  * @returns {{ delta: number, low: number, high: number }[] | null}
  */
 export function stackWindow(block, word, moves){
-    let values = freshValues({ n: 0 }, word === 8 ? 16 : 8);
+    const values = startWindow(word === 8 ? 16 : 8);
     let entry = values.sym[4];
     let low = 0;
     let high = 0;
     /** @type {{ delta: number, low: number, high: number }[]} */
     const segments = [];
-    for (const instruction of block.instructions)
+    for (let q = 0; q < block.instructions.length; q++)
     {
-        for (const operand of instruction.operands)
+        const instruction = block.instructions[q];
+        for (let m = 0; m < instruction.operands.length; m++)
         {
+            const operand = instruction.operands[m];
             if (operand.kind === 'mem' && operand.base === 4 && (operand.index ?? -1) < 0)
             {
                 const from = values.delta[4] + (operand.disp ?? 0);
@@ -1945,7 +2025,7 @@ export function stackWindow(block, word, moves){
         {
             // Proven again after it (`RegionEmitter.checkStack`): a new segment.
             segments.push({ delta: before, low, high });
-            values = freshValues({ n: 0 }, word === 8 ? 16 : 8);
+            startWindow(word === 8 ? 16 : 8);
             entry = values.sym[4];
             low = 0;
             high = 0;
@@ -1960,6 +2040,43 @@ export function stackWindow(block, word, moves){
     }
     segments.push({ delta: values.delta[4], low, high });
     return segments;
+}
+
+/**
+ * `stackWindow`'s values, started again at each segment: nothing keeps them. The
+ * amounts in doubles, as some are (`smallOf`), which a plain array kept once it
+ * met one, each read of it a number made anew from then on.
+ */
+const WINDOW_VALUES = { sym: /** @type {number[]} */ ([]),
+    delta: /** @type {number[]} */ (/** @type {unknown} */ (new Float64Array(16))),
+    next: { n: 0 } };
+
+/**
+ * `WINDOW_VALUES` as `freshValues({ n: 0 }, regs)` makes them.
+ * @param {number} regs @returns {Values}
+ */
+function startWindow(regs){
+    const { sym, delta, next } = WINDOW_VALUES;
+    sym.length = regs;
+    for (let r = 0; r < regs; r++)
+    {
+        sym[r] = r;
+        delta[r] = 0;
+    }
+    next.n = regs;
+    return WINDOW_VALUES;
+}
+
+/**
+ * A number the decoder gives, as a small integer where it is one: its operands'
+ * fields hold doubles (some values pass 2^30), and a double stored into the
+ * planner's registers turned their arrays to doubles, each read of them then a
+ * number made anew.
+ *
+ * @param {number} value
+ */
+function smallOf(value){
+    return (value | 0) === value ? value | 0 : value;
 }
 
 /** @param {Values} values @returns {Values} */
@@ -1991,7 +2108,7 @@ const KNOWN_OPS = new Map();
  */
 function effect(ins, values, forward = false, word = 4){
     const { op, operands, prefixes } = ins;
-    const [dst, src] = operands;
+    const dst = operands[0], src = operands[1];
     const { sym, delta } = values;
     const reg32 = dst?.kind === 'reg' && dst.size === word ? /** @type {number} */ (dst.reg) : -1;
     const from = src?.kind === 'reg' && src.size === word ? /** @type {number} */ (src.reg) : -1;
@@ -1999,8 +2116,9 @@ function effect(ins, values, forward = false, word = 4){
     if (pointers !== undefined && !prefixes.address)
     {
         const repeat = prefixes.rep || prefixes.repne;
-        for (const r of pointers)
+        for (let k = 0; k < pointers.length; k++)
         {
+            const r = pointers[k];
             if (forward && !repeat)
             {
                 delta[r] += ins.size;
@@ -2035,7 +2153,8 @@ function effect(ins, values, forward = false, word = 4){
     {
         // A call pushes its return address; a return pops it, and imm16 more.
         delta[4] += op === 'pushf' || op === 'call' ? -word
-            : word + (op === 'ret' && dst?.kind === 'imm' ? /** @type {number} */ (dst.value) : 0);
+            : word + (op === 'ret' && dst?.kind === 'imm'
+                ? smallOf(/** @type {number} */ (dst.value)) : 0);
         return;
     }
     if (op === 'leave' && !prefixes.operand)
@@ -2046,7 +2165,7 @@ function effect(ins, values, forward = false, word = 4){
     }
     if ((op === 'add' || op === 'sub') && reg32 >= 0 && src.kind === 'imm')
     {
-        delta[reg32] += (op === 'add' ? 1 : -1) * /** @type {number} */ (src.value);
+        delta[reg32] += (op === 'add' ? 1 : -1) * smallOf(/** @type {number} */ (src.value));
         return;
     }
     if ((op === 'inc' || op === 'dec') && reg32 >= 0)
@@ -2061,8 +2180,8 @@ function effect(ins, values, forward = false, word = 4){
     }
     if (op === 'xchg' && reg32 >= 0 && from >= 0)
     {
-        const [held, by] = [sym[reg32], delta[reg32]];
-        const [heldIndex, heldScale] = [values.isym?.[reg32] ?? -1, values.iscale?.[reg32] ?? 1];
+        const held = sym[reg32], by = delta[reg32];
+        const heldIndex = values.isym?.[reg32] ?? -1, heldScale = values.iscale?.[reg32] ?? 1;
         copyReg(values, reg32, from, 0);
         sym[from] = held;
         delta[from] = by;
@@ -2078,7 +2197,7 @@ function effect(ins, values, forward = false, word = 4){
         if ((src.base ?? -1) >= 0 && (src.index ?? -1) < 0
             && src.addressSize !== (word === 8 ? 32 : 16) && !src.rip)
         {
-            copyReg(values, reg32, /** @type {number} */ (src.base), src.disp ?? 0);
+            copyReg(values, reg32, /** @type {number} */ (src.base), smallOf(src.disp ?? 0));
         }
         else
         {
@@ -2090,8 +2209,9 @@ function effect(ins, values, forward = false, word = 4){
     {
         // A C runtime operation (`crt.js`): what it writes, and esp as it moves it.
         const { writes, esp } = CRT_EFFECTS[/** @type {import('../helpers.js').Crt} */ (ins.crt)];
-        for (const r of writes)
+        for (let m = 0; m < writes.length; m++)
         {
+            const r = writes[m];
             bumpReg(values, r);
         }
         if (esp === null)
@@ -2165,8 +2285,9 @@ function effect(ins, values, forward = false, word = 4){
  */
 export function registersChanged(instructions, word = 4){
     const values = freshValues({ n: 0 }, word === 8 ? 16 : 8);
-    for (const ins of instructions)
+    for (let k = 0; k < instructions.length; k++)
     {
+        const ins = instructions[k];
         effect(ins, values, false, word);
     }
     let mask = 0;
@@ -2216,7 +2337,7 @@ export function operandValues(instructions, word = 4){
  */
 function longWrite(ins, values){
     const { op, operands } = ins;
-    const [dst, src] = operands;
+    const dst = operands[0], src = operands[1];
     const { sym, delta } = values;
     const isym = /** @type {number[]} */ (values.isym);
     const iscale = /** @type {number[]} */ (values.iscale);
@@ -2527,13 +2648,15 @@ export function emitGroupChecks(e, checks, at = -1){
             highBeyond(e);
             leaveIf('beyond');
         }
-        const [first = [1, 0], ...more] = storeSpans(group.list, group.lo);
-        b.localGet(Local.addr).widenGuest().i32const(group.width - 1).i32const(first[0])
-            .i32const(first[1]).call(e.context.windowHit);
-        for (const [from, to] of more)
+        const spans = storeSpans(group.list, group.lo);
+        // No store: an empty span, from 1 to 0.
+        b.localGet(Local.addr).widenGuest().i32const(group.width - 1)
+            .i32const(spans > 0 ? SPANS[0] : 1).i32const(spans > 0 ? SPANS[1] : 0)
+            .call(e.context.windowHit);
+        for (let k = 1; k < spans; k++)
         {
-            b.localGet(Local.addr).i32const(from).op(I32.add).widenGuest()
-                .localGet(Local.addr).i32const(to).op(I32.add).widenGuest()
+            b.localGet(Local.addr).i32const(SPANS[2 * k]).op(I32.add).widenGuest()
+                .localGet(Local.addr).i32const(SPANS[2 * k + 1]).op(I32.add).widenGuest()
                 .call(e.context.spanHit).op(I32.or);
         }
         leaveIf('window');
@@ -2634,8 +2757,9 @@ export function planLoop(instructions, long = false, codeBase = 0){
     instructions.forEach((ins, i)=>{
         const accesses = loopAccessesOf(ins, forward, word, codeBase);
         made[i] = accesses.length;
-        for (const { base, index, scale, disp, size, store } of accesses)
+        for (let k = 0; k < accesses.length; k++)
         {
+            const { base, index, scale, disp, size, store } = accesses[k];
             // Off the values registers held as the turn found them, moved by
             // known amounts -- each by the register that held it then.
             const roots = rootsOf(base, index, scale);
@@ -3562,11 +3686,11 @@ export function addUndoHelper(m, layout){
     const ring = layout.tables + Tables.UNDO_RING;
     // locals: 0 address, 1 size, 2 slot
     const body = new Body();
-    body.i32const(0).load('i32', { offset: head })
+    body.i32const(0).loadAt('i32', head)
         .i32const(Tables.UNDO_ENTRIES - 1).op(I32.and)
         .i32const(Tables.UNDO_ENTRY).op(0x6c).localSet(2);
-    body.localGet(2).localGet(0).store('i32', { offset: ring });
-    body.localGet(2).localGet(1).store('i32', { offset: ring + 4 });
+    body.localGet(2).localGet(0).storeAt('i32', ring);
+    body.localGet(2).localGet(1).storeAt('i32', ring + 4);
     // Each half of the old bytes where its frame lies (`roadmap/mmu.md`).
     /** @param {number} at */
     const placed = at=>{
@@ -3576,17 +3700,17 @@ export function addUndoHelper(m, layout){
             body.i32const(at).op(I32.add);
         }
         body.localTee(1).localGet(1).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
-            .load('i32', { offset: mmuAt(layout) }).i32const(~FRAME_ENTRY_BITS).op(I32.and)
+            .loadAt('i32', mmuAt(layout)).i32const(~FRAME_ENTRY_BITS).op(I32.and)
             .op(I32.add);
     };
     body.localGet(2);
     placed(0);
-    body.load('i64', { offset: layout.ramBase, align: 0 }).store('i64', { offset: ring + 8 });
+    body.load('i64', { offset: layout.ramBase, align: 0 }).storeAt('i64', ring + 8);
     body.localGet(2);
     placed(8);
-    body.load('i64', { offset: layout.ramBase, align: 0 }).store('i64', { offset: ring + 16 });
-    body.i32const(0).i32const(0).load('i32', { offset: head }).i32const(1).op(I32.add)
-        .store('i32', { offset: head });
+    body.load('i64', { offset: layout.ramBase, align: 0 }).storeAt('i64', ring + 16);
+    body.i32const(0).i32const(0).loadAt('i32', head).i32const(1).op(I32.add)
+        .storeAt('i32', head);
     return m.function(type, [ValType.i32], body);
 }
 

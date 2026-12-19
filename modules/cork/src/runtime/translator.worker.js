@@ -22,6 +22,7 @@
  */
 
 import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
+import { placeWorkerWorkspace } from '../emit/workspace.js';
 import { moduleDigest, packRegion } from './cache.js';
 import { emitBatch, relinkBatch } from './emit-built.js';
 import { keptEmitCache, readingSpace } from './kept.js';
@@ -93,6 +94,9 @@ function connection(send, loan = null){
      *     space: ReturnType<typeof readingSpace> } | null}
      */
     let kept = null;
+    /** The workspace its runtime gave (`placeWorkerWorkspace`).
+     * @type {{ memory: WebAssembly.Memory, at: number, bytes: number } | null} */
+    let workspace = null;
     /** @type {{ posted: Int32Array, postedAt: number,
      *     bell: import('@bottlify/cellar').Doorbell } | null} */
     let doorbell = null;
@@ -111,16 +115,19 @@ function connection(send, loan = null){
      * A batch of formed regions (`jobs`), or a relink of running ones (`relink`:
      * formed here again from a copy of their pages); with `storeVersion`, the
      * module is to be stored, and is answered digested and packed for it.
-     *
      * @param {{ id: number, jobs?: { region: any, entryTop: number }[], relink?: any,
      *     layout: any, features: any, options: any, ready?: boolean,
      *     doorbell?: any, storeVersion?: number,
+     *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     kept?: { shared: import('@bottlify/cellar').SharedIndex, prefix: string } | null }} data
      */
     return data=>{
         if (data?.ready === true)
         {
             const given = data.doorbell;
+            // The range of the run's memory its runtime took for this worker's
+            // translations: placed at each of its batches, as a lent worker serves others.
+            workspace = data.workspace ?? null;
             // Joined to the run's cache where its runtime keeps its functions there.
             if (data.kept)
             {
@@ -159,6 +166,10 @@ function connection(send, loan = null){
         const hitsBefore = cache?.hits ?? 0;
         try
         {
+            if (workspace !== null)
+            {
+                placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
+            }
             const batch = relink
                 ? relinkBatch(relink, layout, features, telling, cache)
                 : emitBatch(jobs ?? [], layout, features, telling, cache);

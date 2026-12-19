@@ -38,6 +38,10 @@ import { createCorkHost } from '../../../core/src/layers/cpu/internal/cork-host.
 import { testAccount } from '../../../core/src/layers/cpu/testing.fixture.js';
 import * as engine from '../../src/index.js';
 import { median, option } from '../../../../tools/lib/common.mjs';
+import { placeTestWorkspace } from '../../src/testing/workspace.fixture.js';
+
+// This thread translates in a workspace of a run of its own (`emit/workspace.js`).
+await placeTestWorkspace();
 
 const args = process.argv.slice(2);
 const warm = Number(option(args, '--warm', '400'));

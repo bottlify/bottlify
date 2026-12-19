@@ -340,6 +340,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * (`ready`), with at most one batch out (`pending`); one asked to go
  * (`leaving`) takes no batch and goes when its last one is back.
  * @typedef {{ adapter: import('./translator.js').WorkerAdapter, ready: boolean,
+ *     workspace: number | null,
  *     pending: Pending | null, leaving: boolean }} Translator
  */
 

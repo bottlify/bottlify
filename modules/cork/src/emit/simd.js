@@ -389,14 +389,14 @@ function emitForm(e, instruction, flagsLive){
             prepareAddress(e, dst, true);
             noteStore(e, 4);
             b.localGet(Local.addr);
-            atState(e.context, b).load('i32', { offset: e.layout.mxcsr });
+            atState(e.context, b).loadAt('i32', e.layout.mxcsr);
             b.store('i32', ram(e));
             return true;
         case 'ldmxcsr':
             prepareAddress(e, dst);
             atState(e.context, b);
             b.localGet(Local.addr).load('i32', ram(e));
-            b.store('i32', { offset: e.layout.mxcsr });
+            b.storeAt('i32', e.layout.mxcsr);
             return true;
         case 'movq':
             if (dst.kind === 'mm' || (dst.kind === 'mem' && src.kind === 'mm'))
@@ -495,10 +495,10 @@ function emitForm(e, instruction, flagsLive){
             }
             else
             {
-                atState(e.context, b).i32const(0xff).store('i32_8',
-                    { offset: e.layout.x87Empty });
-                atState(e.context, b).i32const(0).store('i32_8',
-                    { offset: e.layout.x87Top });
+                atState(e.context, b).i32const(0xff).storeAt('i32_8',
+                    e.layout.x87Empty);
+                atState(e.context, b).i32const(0).storeAt('i32_8',
+                    e.layout.x87Top);
             }
             b.localGet(e.mmxTouchedLocal()).i32const(~MMX_HELD).op(I32.and)
                 .localSet(e.mmxTouchedLocal());
@@ -673,7 +673,7 @@ function emitForm(e, instruction, flagsLive){
                 // A quadword rounds by MXCSR's rounding control, which wasm's
                 // conversion does not read: nearest here, any other mode the
                 // interpreter's.
-                atState(e.context, b).load('i32', { offset: e.layout.mxcsr }).i32const(0x6000)
+                atState(e.context, b).loadAt('i32', e.layout.mxcsr).i32const(0x6000)
                     .op(I32.and);
                 e.openGuard('rounded', EMPTY);
                 e.exitBefore(e.current.eip, Exit.UNTRANSLATED, RARE);
@@ -1949,7 +1949,7 @@ function roundByMxcsr(e, local, ops, vector){
         b.localSet(local);
     };
     // The mode in `count`, a local no conversion holds anything in.
-    atState(e.context, b).load('i32', { offset: e.layout.mxcsr }).i32const(13).op(I32.shrU)
+    atState(e.context, b).loadAt('i32', e.layout.mxcsr).i32const(13).op(I32.shrU)
         .i32const(3).op(I32.and).localSet(Local.count);
     b.localGet(Local.count).op(I32.eqz);
     e.openIf('nearest', EMPTY);

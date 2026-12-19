@@ -204,17 +204,17 @@ export function profileCall(e, site, target = undefined){
     }
     const at = /** @type {number} */ (e.layout.callProfile);
     const { b, context } = e;
-    atState(context, b).load('i32', { offset: at });
+    atState(context, b).loadAt('i32', at);
     e.openIf('profile');
-    atState(context, atState(context, b)).load('i32', { offset: at + 4 }).localTee(Local.t1)
-        .i32const(1).op(I32.add).store('i32', { offset: at + 4 });
+    atState(context, atState(context, b)).loadAt('i32', at + 4).localTee(Local.t1)
+        .i32const(1).op(I32.add).storeAt('i32', at + 4);
     b.localGet(Local.t1).i32const(CALL_HASH | 0).op(I32.mul)
         .i32const(32 - Math.log2(CALL_STRIDE)).op(I32.shrU).op(I32.eqz);
     e.openIf('sampled');
     b.localGet(Local.t1).i32const(Math.log2(CALL_STRIDE)).op(I32.shrU).i32const(15).op(I32.and)
         .i32const(3).op(I32.shl);
     intoState(context, b).localTee(Local.t1)
-        .i32const(site | 0).store('i32', { offset: at + 8 });
+        .i32const(site | 0).storeAt('i32', at + 8);
     b.localGet(Local.t1);
     if (target === undefined)
     {
@@ -224,7 +224,7 @@ export function profileCall(e, site, target = undefined){
     {
         b.i32const(target | 0);
     }
-    b.store('i32', { offset: at + 12 });
+    b.storeAt('i32', at + 12);
     e.close();
     e.close();
 }
@@ -306,8 +306,8 @@ function callAndReturn(e, next, target, mechanism){
     // comparison it ors.
     e.open('callable', EMPTY);
     e.open('plain', EMPTY);
-    atState(context, b).load('i32', { offset: depth }).localTee(Local.t1);
-    atState(context, b).load('i32', { offset: layout.regs + CallStack.SHORT }).op(I32.add)
+    atState(context, b).loadAt('i32', depth).localTee(Local.t1);
+    atState(context, b).loadAt('i32', layout.regs + CallStack.SHORT).op(I32.add)
         .i32const(CallStack.LIMIT).op(I32.geU)
         .brIf(e.depthOf('plain'));
     b.localGet(Local.budget).i32const(0).op(I32.leS).brIf(e.depthOf('plain'));
@@ -317,9 +317,9 @@ function callAndReturn(e, next, target, mechanism){
     e.close();
     b.localGet(Local.t1).i32const(2).op(I32.shl);
     intoState(context, b).i32const(next)
-        .store('i32', { offset: layout.regs + CallStack.STACK });
+        .storeAt('i32', layout.regs + CallStack.STACK);
     atState(context, b).localGet(Local.t1).i32const(1).op(I32.add)
-        .store('i32', { offset: depth });
+        .storeAt('i32', depth);
     // What the callee does not take in its parameters goes through the state
     // block; the count is left alone, the callee answering what is left of
     // the budget when it returns.
@@ -371,10 +371,10 @@ function callAndReturn(e, next, target, mechanism){
     e.openGuard('elsewhere');
     e.countMechanism(Mechanism.CALL_ELSEWHERE);
     // Left for the host somewhere inside: the state block holds it all.
-    atState(context, b).localGet(Local.t1).store('i32', { offset: depth });
+    atState(context, b).localGet(Local.t1).storeAt('i32', depth);
     b.localGet(Local.t0).return();
     e.close();
-    atState(context, b).load('i32', { offset: layout.regs + CallStack.BUDGET })
+    atState(context, b).loadAt('i32', layout.regs + CallStack.BUDGET)
         .localSet(Local.budget);
     e.loadState(false, call);
     if (call?.after !== undefined)
@@ -444,7 +444,7 @@ function linkedCall(e, target){
     if (!oneTest)
     {
         b.brIf(e.depthOf('slow'));
-        b.localGet(Local.t2).load('i32_16u', { offset: 10 });
+        b.localGet(Local.t2).loadAt('i32_16u', 10);
     }
     else
     {
@@ -465,7 +465,7 @@ function linkedCall(e, target){
     }
     else
     {
-        b.localGet(Local.t2).load('i32_16u', { offset: 8 });
+        b.localGet(Local.t2).loadAt('i32_16u', 8);
     }
     for (let local = Local.budget; local < STATE_PARAMS; local++)
     {
@@ -477,7 +477,7 @@ function linkedCall(e, target){
     }
     else
     {
-        b.localGet(Local.t2).load('i32', { offset: 4 });
+        b.localGet(Local.t2).loadAt('i32', 4);
     }
     b.callIndirect(context.regionType, 0);
     b.br(e.depthOf('linked'));
@@ -525,7 +525,7 @@ export function addSlowCall(context){
     // With an empty code of 0 the halfword is the top.
     b.localGet(slot).load('i64', { offset: 4, align: 2 }).localTee(word)
         .i64const(48n).op(I64.shrU).op(I64.wrap);
-    atState(context, b).load('i32_8u', { offset: layout.x87Top });
+    atState(context, b).loadAt('i32_8u', layout.x87Top);
     b.op(I32.eq);
     // An empty slot's key is 0 and a removed one's all ones: a call to either
     // address goes through the transfer, which faults it.
@@ -535,8 +535,8 @@ export function addSlowCall(context){
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.blockProfile)
         {
             const at = layout.tables + mechanismAt(layout, mechanism);
-            atTables(context, atTables(context, b)).load('i64', { offset: at }).i64const(1n)
-                .op(I64.add).store('i64', { offset: at });
+            atTables(context, atTables(context, b)).loadAt('i64', at).i64const(1n)
+                .op(I64.add).storeAt('i64', at);
         }
     });
     b.localGet(word).i64const(32n).op(I64.shrU).i64const(0xffffn).op(I64.and).op(I64.wrap);
@@ -562,8 +562,8 @@ function countLinked(context, b, count){
     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.countTransfers)
     {
         const at = context.layout.tables + Tables.TRANSFERS;
-        atTables(context, atTables(context, b)).load('i32', { offset: at }).i32const(1)
-            .op(I32.add).store('i32', { offset: at });
+        atTables(context, atTables(context, b)).loadAt('i32', at).i32const(1)
+            .op(I32.add).storeAt('i32', at);
     }
 }
 
@@ -589,10 +589,10 @@ function countLinked(context, b, count){
 function returnToCall(e, taken){
     const { b, layout, context } = e;
     const depth = layout.regs + CallStack.DEPTH;
-    atState(context, b).load('i32', { offset: depth }).localTee(Local.t1);
+    atState(context, b).loadAt('i32', depth).localTee(Local.t1);
     e.openIf('called');
     b.localGet(Local.t1).i32const(2).op(I32.shl);
-    intoState(context, b).load('i32', { offset: layout.regs + CallStack.STACK - 4 });
+    intoState(context, b).loadAt('i32', layout.regs + CallStack.STACK - 4);
     if (isLong(e))
     {
         // Long mode's whole return address (`returnLong`), which matching the
@@ -612,7 +612,7 @@ function returnToCall(e, taken){
     taken?.();
     e.countMechanism(Mechanism.RET_TO_CALL);
     atState(context, b).localGet(Local.t1).i32const(1).op(I32.sub)
-        .store('i32', { offset: depth });
+        .storeAt('i32', depth);
     e.returnToCaller();
     e.close();
     e.close();
@@ -783,7 +783,7 @@ export function emitInstruction(e, instruction, flagsLive){
             b.localGet(registerLocal(e, 0)).i32const(0xff).op(I32.and).op(I32.add);
             if (instruction.operands[0].segment === 4)
             {
-                atState(e.context, b).load('i32', { offset: e.layout.fsBase }).op(I32.add);
+                atState(e.context, b).loadAt('i32', e.layout.fsBase).op(I32.add);
             }
             b.localSet(Local.addr);
             checkAccess(e, 1);
@@ -837,7 +837,7 @@ export function emitInstruction(e, instruction, flagsLive){
                     if (apic !== undefined && Number(leaf) === 1)
                     {
                         b.i32const(answer.ebx & 0x00ffffff);
-                        atState(e.context, b).load('i32', { offset: apic });
+                        atState(e.context, b).loadAt('i32', apic);
                         b.op(I32.or);
                     }
                     else
@@ -1732,7 +1732,7 @@ export function emitInstruction(e, instruction, flagsLive){
                     b.call(e.context.trap).localSet(Local.t1);
                     e.loadState();
                     x87Reloaded(e);
-                    atState(e.context, b).load('i32', { offset: e.layout.eip }).localSet(Local.eip);
+                    atState(e.context, b).loadAt('i32', e.layout.eip).localSet(Local.eip);
                     endTurnIfAsked(e);
                     e.exitDynamic(Exit.UNTRANSLATED);
                     e.dead = true;
@@ -1751,7 +1751,7 @@ export function emitInstruction(e, instruction, flagsLive){
                 b.call(e.context.trap).localTee(Local.t1);
                 e.openGuard('moved');
                 e.loadState();
-                atState(e.context, b).load('i32', { offset: e.layout.eip }).localSet(Local.eip);
+                atState(e.context, b).loadAt('i32', e.layout.eip).localSet(Local.eip);
                 endTurnIfAsked(e);
                 e.exitDynamic(Exit.UNTRANSLATED);
                 e.close();
@@ -2365,7 +2365,7 @@ export function emitAddress(e, operand, withSegment){
     // block's there.
     if (withSegment && operand.segment === 4)
     {
-        atState(e.context, b).load('i32', { offset: e.layout.fsBase }).op(I32.add);
+        atState(e.context, b).loadAt('i32', e.layout.fsBase).op(I32.add);
     }
     else if (withSegment && wrap && operand.segment === 5)
     {
@@ -4521,7 +4521,7 @@ function bulkTurn(e, size, up = ()=>e.b.localGet(Local.t2).i32const(size).op(I32
         /** @param {number} pointer @param {number} bits */
         clear(pointer, bits){
             b.localGet(pointer).i32const(12).op(I32.shrU)
-                .load('i32_8u', { offset: table }).i32const(bits).op(I32.and).op(I32.eqz);
+                .loadAt('i32_8u', table).i32const(bits).op(I32.and).op(I32.eqz);
         },
     };
 }
@@ -4601,7 +4601,7 @@ function shortString(e, instruction){
         b.localGet(pointer).i32const(4095).op(I32.and).i32const(4096 - bytes).op(I32.gtU);
         bulk();
         b.localGet(pointer).i32const(12).op(I32.shrU)
-            .load('i32_8u', { offset: table }).i32const(bits).op(I32.and);
+            .loadAt('i32_8u', table).i32const(bits).op(I32.and);
         bulk();
     };
     b.localGet(Local.flags).i32const(DF).op(I32.and);
@@ -5107,7 +5107,7 @@ function stringInstruction(e, instruction){
             b.localGet(pointer);
             if (pointer === esi && fsSource)
             {
-                atState(e.context, b).load('i32', { offset: e.layout.fsBase }).op(I32.add);
+                atState(e.context, b).loadAt('i32', e.layout.fsBase).op(I32.add);
             }
             b.localSet(Local.addr);
         }
