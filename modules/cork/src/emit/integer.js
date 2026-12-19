@@ -4820,7 +4820,7 @@ function bulkString(e, instruction){
         b.localGet(Local.t1).op(I32.add).localSet(Local.pflags);
         e.openLoop('words');
         b.localGet(Local.addr).localGet(registerLocal(e, 0));
-        b.store(storeKind(size), { offset: 0 });
+        b.storeAt(storeKind(size), 0);
         b.localGet(Local.addr).i32const(size).op(I32.add).localTee(Local.addr)
             .localGet(Local.pflags).op(I32.ne);
         b.brIf(e.depthOf('words'));

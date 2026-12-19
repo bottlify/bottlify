@@ -184,17 +184,19 @@ const coldBranch = (exit, eip, target, reach, hot)=>reach > 0 && exit.kind === '
 function isLeaf(decodeAt, target, translatable, calls = false, limits = LEAF_LIMITS,
     translates = undefined, wide = false, coldReach = 0, hot = undefined, far = undefined)
 {
-    const seen = new Set();
+    // A few blocks at most (`limits`): a list, where a set made a table a callee asked.
+    /** @type {number[]} */
+    const seen = [];
     const work = [target];
     let bytes = 0;
     while (work.length > 0)
     {
         const start = /** @type {number} */ (work.pop());
-        if (seen.has(start))
+        if (seen.includes(start))
         {
             continue;
         }
-        if (seen.size >= limits.blocks)
+        if (seen.length >= limits.blocks)
         {
             return 'blocks';
         }
@@ -202,7 +204,7 @@ function isLeaf(decodeAt, target, translatable, calls = false, limits = LEAF_LIM
         {
             return 'shape';
         }
-        seen.add(start);
+        seen.push(start);
         for (let eip = start; ;)
         {
             const decoded = decodeAt(eip);
@@ -253,16 +255,19 @@ function isLeaf(decodeAt, target, translatable, calls = false, limits = LEAF_LIM
             // as one with a direct call does.
             const call = exit.kind === 'call'
                 || (exit.kind === 'indirect' && decoded.op === 'call');
-            if (calls && call && seen.size < limits.blocks)
+            if (calls && call && seen.length < limits.blocks)
             {
                 // The return lands after the call: a block of its own.
-                seen.add(eip);
+                if (!seen.includes(eip))
+                {
+                    seen.push(eip);
+                }
                 continue;
             }
-            return call && seen.size < limits.blocks ? 'nested' : call ? 'blocks' : 'shape';
+            return call && seen.length < limits.blocks ? 'nested' : call ? 'blocks' : 'shape';
         }
     }
-    return [...seen];
+    return seen;
 }
 
 /**
@@ -844,25 +849,35 @@ function innermostLoops(blocks, byKey){
         waysOn(block).filter(to=>byKey.has(to))]));
     /** @param {Set<number>} among  the loops of these blocks, by the ways among them */
     const within = among=>{
-        for (const loop of components(among, ways))
+        const loops = components(among, ways);
+        for (let n = 0; n < loops.length; n++)
         {
-            for (const at of loop)
+            const loop = loops[n];
+            for (let k = 0; k < loop.length; k++)
             {
-                out.set(at, loop.length);
+                out.set(loop[k], loop.length);
             }
             // The head: a block of the loop something outside it goes to, the lowest
             // such, or its lowest block.
             const inside = new Set(loop);
             const entered = new Set();
-            for (const [from, to] of ways)
-            {
-                for (const one of inside.has(from) ? [] : to)
+            ways.forEach((to, from)=>{
+                if (!inside.has(from))
                 {
-                    entered.add(one);
+                    for (let k = 0; k < to.length; k++)
+                    {
+                        entered.add(to[k]);
+                    }
                 }
+            });
+            let head = Infinity;
+            let lowest = Infinity;
+            for (let k = 0; k < loop.length; k++)
+            {
+                lowest = Math.min(lowest, loop[k]);
+                head = entered.has(loop[k]) ? Math.min(head, loop[k]) : head;
             }
-            const heads = loop.filter(at=>entered.has(at));
-            inside.delete(Math.min(...(heads.length > 0 ? heads : loop)));
+            inside.delete(head < Infinity ? head : lowest);
             within(inside);
         }
     };
@@ -894,8 +909,10 @@ function components(among, ways){
         stack.push(at);
         open.add(at);
         let onItself = false;
-        for (const to of /** @type {number[]} */ (ways.get(at)))
+        const next = /** @type {number[]} */ (ways.get(at));
+        for (let k = 0; k < next.length; k++)
         {
+            const to = next[k];
             onItself ||= to === at;
             if (!among.has(to))
             {
@@ -916,9 +933,9 @@ function components(among, ways){
         if (low.get(at) === order.get(at))
         {
             const component = stack.splice(stack.lastIndexOf(at));
-            for (const one of component)
+            for (let k = 0; k < component.length; k++)
             {
-                open.delete(one);
+                open.delete(component[k]);
             }
             if (component.length > 1 || onItself)
             {

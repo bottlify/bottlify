@@ -2375,7 +2375,7 @@ export function x87LoadRegisters(e, needed){
             b.i32const(0).localSet(x.dyn);
             return;
         }
-        atState(e.context, b).load(exactLoad(layout), { offset: exactAt }).localSet(x.dyn);
+        atState(e.context, b).loadAt(exactLoad(layout), exactAt).localSet(x.dyn);
         for (let k = 0; k < 8; k++)
         {
             atState(e.context, b).loadAt('i64', layout.x87 + k * 16 + 8)
@@ -2476,7 +2476,7 @@ export function x87StoreRegisters(e, written){
             // these are seldom up: with none, each register goes back as it is, the
             // ones the run did not write as the block holds them already (every one
             // is loaded at the entry, `x87LoadRegisters`).
-            atState(e.context, b).load(exactLoad(layout), { offset: at }).i32const(stored)
+            atState(e.context, b).loadAt(exactLoad(layout), at).i32const(stored)
                 .op(I32.and);
             e.openGuard('marked', EMPTY);
             x87CompareRegisters(e, written);
@@ -2500,7 +2500,7 @@ export function x87StoreRegisters(e, written){
         // What the region knows at run time, its own quadwords and the ones
         // it came in with alike.
         atState(e.context, b).localGet(x.dyn)
-            .store(exactStore(layout), { offset: exactPlace(layout) });
+            .storeAt(exactStore(layout), exactPlace(layout));
         for (let k = 0; k < 8; k++)
         {
             atState(e.context, b).localGet(x.shadow[k])
@@ -2560,9 +2560,9 @@ export function x87DropExact(e, mask){
     {
         return;
     }
-    atState(e.context, atState(e.context, b)).load(exactLoad(layout), { offset: at });
+    atState(e.context, atState(e.context, b)).loadAt(exactLoad(layout), at);
     mask();
-    b.i32const(-1).op(I32.xor).op(I32.and).store(exactStore(layout), { offset: at });
+    b.i32const(-1).op(I32.xor).op(I32.and).storeAt(exactStore(layout), at);
 }
 
 /**

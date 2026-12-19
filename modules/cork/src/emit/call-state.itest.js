@@ -12,7 +12,7 @@
  * state block, taking its fields at a read that needs them (`recordHere`),
  * where no store of the record follows a way that did not write it, and loads
  * the fields its code reads otherwise; a store after the block's own code wrote
- * the record takes the fields that code wrote (`recordOf`); and a call tests
+ * the record takes the fields that code wrote (`recordTakes`); and a call tests
  * its target's slot for an entry compiled for any top first (`linkedCall` in
  * integer.js):
  * seeded programs of functions that write the flags, read the ones their

@@ -1012,7 +1012,7 @@ function frameRun(e, pointer){
     b.localGet(Local.t2).i32const(0).op(I32.ne);
     b.if(EMPTY);
     b.localGet(pointer).i32const(16).op(I32.shrU).localTee(at)
-        .i32const(wide ? 3 : 2).op(I32.shl).load(wide ? 'i64' : 'i32', { offset: frames.at })
+        .i32const(wide ? 3 : 2).op(I32.shl).loadAt(wide ? 'i64' : 'i32', frames.at)
         .localSet(delta);
     b.localGet(pointer).localGet(Local.t2).op(I32.add).i32const(1).op(I32.sub)
         .i32const(16).op(I32.shrU).localSet(end);
@@ -1020,7 +1020,7 @@ function frameRun(e, pointer){
     b.loop(EMPTY);
     b.localGet(at).localGet(end).op(I32.geU).brIf(1);
     b.localGet(at).i32const(1).op(I32.add).localTee(at).i32const(wide ? 3 : 2).op(I32.shl)
-        .load(wide ? 'i64' : 'i32', { offset: frames.at }).localGet(delta)
+        .loadAt(wide ? 'i64' : 'i32', frames.at).localGet(delta)
         .op(wide ? I64.ne : I32.ne);
     b.if(EMPTY);
     b.i32const(-1).localSet(Local.addr);

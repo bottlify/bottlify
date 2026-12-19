@@ -208,9 +208,9 @@ function loadFlags(e, table, type){
     if (typeof table === 'number' && (table & 0xfffff) === 0
         && e.context.features?.armHost === true)
     {
-        return b.i32const(table | 0).op(I32.or).load(type, { offset: 0 });
+        return b.i32const(table | 0).op(I32.or).loadAt(type, 0);
     }
-    return b.load(type, { offset: table });
+    return b.loadAt(type, table);
 }
 
 /**
@@ -626,11 +626,11 @@ function noteCodeStore(e, size){
             const offset = fixedAt(b, at);
             value();
             fixedAt(b, at);
-            b.load('i64', { offset });
+            b.loadAt('i64', offset);
             value();
             fixedAt(b, at);
-            b.load('i64', { offset }).op(I64.gtU);
-            b.select().store('i64', { offset });
+            b.loadAt('i64', offset).op(I64.gtU);
+            b.select().storeAt('i64', offset);
         };
         higher64(()=>b.localGet(Local.addr).widenGuest().i64const(-1n).op(I64.xor), span);
         higher64(()=>b.localGet(Local.addr).widenGuest().i64const(BigInt(size)).op(I64.add),
@@ -646,10 +646,10 @@ function noteCodeStore(e, size){
     const higher = (/** @type {() => void} */ value, /** @type {number} */ offset)=>{
         atTables(e.context, b);
         value();
-        atTables(e.context, b).load('i32', { offset });
+        atTables(e.context, b).loadAt('i32', offset);
         value();
-        atTables(e.context, b).load('i32', { offset }).op(I32.gtU);
-        b.select().store('i32', { offset });
+        atTables(e.context, b).loadAt('i32', offset).op(I32.gtU);
+        b.select().storeAt('i32', offset);
     };
     higher(()=>b.localGet(Local.addr).i32const(-1).op(I32.xor), low);
     higher(()=>b.localGet(Local.addr).i32const(size).op(I32.add), end);
@@ -1428,6 +1428,21 @@ function planInTables(blocks, options){
     const walked = u8Table(count);
     const endSym = i32Table(count * regs);
     const endDelta = f64Table(count * regs);
+    /** By depth in the tree of blocks taking windows, the values a walk down it holds there:
+     * a walk is depth first, so each is free again when the next block at its depth starts.
+     * @type {Values[]} */
+    const atDepth = [];
+    /** `values` copied into the ones of `depth`. @param {Values} values @param {number} depth */
+    const copyAt = (values, depth)=>{
+        const into = atDepth[depth] ??= { sym: new Array(regs), delta: new Array(regs), next };
+        for (let r = 0; r < regs; r++)
+        {
+            into.sym[r] = values.sym[r];
+            into.delta[r] = values.delta[r];
+        }
+        into.next = values.next;
+        return into;
+    };
     /**
      * @param {number} s @param {Values} values @param {Map<number, Growing>} open
      * @param {number} depth
@@ -1506,7 +1521,7 @@ function planInTables(blocks, options){
         for (let k = 0; k < kids.length; k++)
         {
             const last = k === kids.length - 1;
-            walk(kids[k], last ? values : copyValues(values), last ? open : new Map(open),
+            walk(kids[k], last ? values : copyAt(values, depth + 1), last ? open : new Map(open),
                 depth + 1);
         }
     };
@@ -1557,7 +1572,7 @@ function planInTables(blocks, options){
     /** Accesses left to their own test, by `n` (`entryTests`). */
     const dropped = u8Table(accesses.length);
     const planning = { blocks, children, inherit, accesses, startOf, firstOf, countOf, kept,
-        next, word, codeBase };
+        next, word, codeBase, copyAt };
     /** @type {Group[][]} */
     const entries = [];
     for (let s = 0; s < count; s++)
@@ -1773,12 +1788,17 @@ const NO_TESTS = [];
 const NO_TARGETS = [];
 
 /**
- * A group's key: the values its base and index hold, and its scale.
+ * A group's key: the values its base and index hold, and its scale. Below 2^28 for
+ * the values a region has, a small integer the engine keeps unboxed, where a key past
+ * 2^30 was a number made for each access; the few past that, from 2^28 up.
  *
  * @param {number} baseSym @param {number} indexSym @param {number} scale
  */
 function groupKey(baseSym, indexSym, scale){
-    return ((baseSym + 1) * 0x1000000 + indexSym + 1) * 4 + (31 - Math.clz32(scale));
+    const shift = 31 - Math.clz32(scale);
+    return baseSym + 1 < 0x1000 && indexSym + 1 < 0x4000
+        ? ((baseSym + 1) * 0x4000 + indexSym + 1) * 4 + shift
+        : 2 ** 28 + ((baseSym + 1) * 0x1000000 + indexSym + 1) * 4 + shift;
 }
 
 /**
@@ -1992,16 +2012,16 @@ function loopsOnto(block){
  * @param {{ blocks: import('../region.js').Block[], children: (number[] | undefined)[],
  *     inherit: number[], accesses: Access[], startOf: Int32Array, firstOf: Int32Array,
  *     countOf: Uint8Array, kept: Uint8Array, next: { n: number }, word: 4 | 8,
- *     codeBase: number }} planning
+ *     codeBase: number, copyAt: (values: Values, depth: number) => Values }} planning
  *     the region's blocks, which take from which, each instruction's accesses and
  *     whether their groups are kept (`planInTables`), the stack's slot (`planRegion`'s
- *     `long`) and the code block
+ *     `long`), the code block, and where the values at a depth are copied
  * @param {number} s @param {Uint8Array} dropped  by access
  * @returns {Group[]}
  */
 function entryTests(planning, s, dropped){
     const { blocks, children, inherit, accesses, startOf, firstOf, countOf, kept, next, word,
-        codeBase } = planning;
+        codeBase, copyAt } = planning;
     const regs = word === 8 ? 16 : 8;
     const values = freshValues(next, regs);
     const first = values.sym[0];
@@ -2051,8 +2071,8 @@ function entryTests(planning, s, dropped){
         }
         return leads[t] === 1;
     };
-    /** @param {number} t @param {Values} at */
-    const visit = (t, at)=>{
+    /** @param {number} t @param {Values} at @param {number} depth */
+    const visit = (t, at, depth)=>{
         const { instructions } = blocks[t];
         for (let i = 0; i < instructions.length; i++)
         {
@@ -2110,11 +2130,11 @@ function entryTests(planning, s, dropped){
         {
             if (needed(kids[k]))
             {
-                visit(kids[k], copyValues(at));
+                visit(kids[k], copyAt(at, depth + 1), depth + 1);
             }
         }
     };
-    visit(s, values);
+    visit(s, values, 0);
     /** @type {Group[]} */
     const tests = [];
     windows.forEach(own=>own.forEach(window=>tests.push(window)));
