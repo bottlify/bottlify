@@ -35,11 +35,12 @@ const encoder = new TextEncoder();
 const ENTRY_WORDS = 5;
 
 /**
- * @typedef {Object} KeptFunction  What a hit hands the emitter.
- * @property {number} typeIndex
- * @property {number[]} locals
- * @property {Uint8Array} body
- * @property {number[]} hints
+ * @typedef {Object} KeptFunction  A hit: the region's function and its copies', in module order.
+ * @property {[number, number[], number[], number][]} functions  type, locals, hints, body length
+ * @property {number} own  which of them is the region's
+ * @property {number[]} calls  where `body` names one of them, as triples: the index's LEB128
+ *     offset, its bytes, which of them
+ * @property {Uint8Array} body  their bodies, one after another
  * @property {any} region  what the emitter answered for the region
  */
 
@@ -102,13 +103,13 @@ function matches(bytes, at, part){
  * An entry laid out: its length, and how to write it at an offset of a
  * buffer's bytes, each part once, where it goes.
  *
- * @param {string} key @param {number[]} shape @param {KeptFunction} kept
+ * @param {string} key @param {ArrayLike<number>} shape @param {KeptFunction} kept
  * @returns {{ length: number, write: (target: Uint8Array, at?: number) => void,
  *     same: (bytes: Uint8Array) => boolean }}
  */
-export function entryOf(key, shape, { typeIndex, locals, body, hints, region }){
+export function entryOf(key, shape, { functions, own, calls, body, region }){
     const keyBytes = encoder.encode(key);
-    const rest = encoder.encode(JSON.stringify([typeIndex, locals, hints, region]));
+    const rest = encoder.encode(JSON.stringify([functions, own, calls, region]));
     const shapeAt = (ENTRY_WORDS * 4 + keyBytes.length + 7) & ~7;
     const bodyAt = shapeAt + shape.length * 8;
     const restAt = bodyAt + body.length;
@@ -204,7 +205,7 @@ function holdsKey(bytes, key){
 
 /**
  * A function the caller keeps after the cache loan ends.
- * @param {Uint8Array} bytes @param {string} key @param {number[]} shape
+ * @param {Uint8Array} bytes @param {string} key @param {ArrayLike<number>} shape
  */
 export function takeEntry(bytes, key, shape){
     const kept = entryView(bytes, key, shape);
@@ -220,7 +221,7 @@ function ownFunction(kept){
 /**
  * The body borrows the cache entry until the reader returns. The other
  * fields are decoded values independent of the cache.
- * @param {Uint8Array} bytes @param {string} key @param {number[]} shape
+ * @param {Uint8Array} bytes @param {string} key @param {ArrayLike<number>} shape
  * @returns {KeptFunction | undefined}
  */
 function entryView(bytes, key, shape){
@@ -247,9 +248,9 @@ function entryView(bytes, key, shape){
     }
     const bodyAt = shapeAt + shapeCount * 8;
     const restAt = bodyAt + bodyLength;
-    const [typeIndex, locals, hints, region] = JSON.parse(
+    const [functions, own, calls, region] = JSON.parse(
         decodeText(bytes.subarray(restAt, restAt + restLength)));
-    return { typeIndex, locals, body: bytes.subarray(bodyAt, restAt), hints, region };
+    return { functions, own, calls, body: bytes.subarray(bodyAt, restAt), region };
 }
 
 /**

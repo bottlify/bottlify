@@ -27,8 +27,8 @@ const PREFIX = 'cork/';
 const layout = ownLayout({ ramSize: 16 << 20 });
 
 /** @param {number} n @returns {import('./kept.js').KeptFunction} */
-const kept = n=>({ typeIndex: n % 7, locals: [n, n + 1], body: new Uint8Array(64).fill(n & 0xff),
-    hints: [n], region: { labels: [[n, 0]], cut: [], entryTop: 0,
+const kept = n=>({ functions: [[n % 7, [n, n + 1], [n], 64]], own: 0, calls: [],
+    body: new Uint8Array(64).fill(n & 0xff), region: { labels: [[n, 0]], cut: [], entryTop: 0,
         instructions: n } });
 
 /**
@@ -312,7 +312,7 @@ test('translators on threads of their own read what the writing thread keeps, ne
                     if (got !== undefined)
                     {
                         found++;
-                        if (got.typeIndex !== n || got.region.own !== n
+                        if (got.functions[0][0] !== n || got.region.own !== n
                             || got.body.length !== 200 + (n % 300)
                             || got.body.some(byte=>byte !== (n & 0xff)))
                         {
@@ -335,8 +335,9 @@ test('translators on threads of their own read what the writing thread keeps, ne
         }
         for (let n = 0; n < 3000; n++)
         {
-            cache.keep(`k${n}`, [n], { typeIndex: n, locals: [], hints: [],
-                body: new Uint8Array(200 + (n % 300)).fill(n & 0xff), region: { own: n } });
+            cache.keep(`k${n}`, [n], { functions: [[n, [], [], 200 + (n % 300)]], own: 0,
+                calls: [], body: new Uint8Array(200 + (n % 300)).fill(n & 0xff),
+                region: { own: n } });
             Atomics.store(counter, 0, n + 1);
             // The writer yields between keeps, as a thread does.
             if (n % 100 === 0)
@@ -411,7 +412,7 @@ test('the owner fills an entry in place, keeping identical entries and replacing
             changed.body[19] = 45;
             cache.keep(key, [2, -1.5], changed);
             assert.deepEqual(cache.take(key, [2, -1.5]), changed);
-            changed.hints[0] = 7;
+            changed.functions[0][2][0] = 7;
             cache.keep(key, [2, -1.5], changed);
             assert.deepEqual(cache.take(key, [2, -1.5]), changed);
             cache.keep(key, [2, -2.5], changed);

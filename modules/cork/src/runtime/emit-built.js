@@ -20,6 +20,7 @@
 
 import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
+import { functionReferences } from '../wasm/calls.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { readableFrameOffset } from './pages.js';
 import { RECORD_ROOM } from './cache.js';
@@ -84,16 +85,17 @@ import { RECORD_ROOM } from './cache.js';
  * holds. So a relink or a merge, which emits running regions again into a
  * bigger module, takes each one's function as it was emitted before: a merge
  * that gathers one more region into a module of hundreds otherwise emitted all
- * of them again. The region is still formed from the pages first, which is the
- * check that its bytes are what they were.
+ * of them again. A region with copies is two functions naming each other by
+ * index, renumbered where they land (`installKept`). The region is still formed
+ * from the pages first: that is the check its bytes are what they were.
  *
  * @typedef {Object} EmitCache
  * @property {(signature: string) => string} context  what keys name a module's context by
- * @property {(key: string, shape: number[]) => KeptFunction | undefined} take
- * @property {<T>(key: string, shape: number[], consume: (kept: KeptFunction) => T)
+ * @property {(key: string, shape: ArrayLike<number>) => KeptFunction | undefined} take
+ * @property {<T>(key: string, shape: ArrayLike<number>, consume: (kept: KeptFunction) => T)
  *     => T | undefined} withFunction  borrow the body for a synchronous call
- * @property {(key: string, shape: number[], kept: KeptFunction) => void} keep  `kept.body`
- *     is the module builder's, read during the call only
+ * @property {(key: string, shape: ArrayLike<number>, kept: KeptFunction) => void} keep  `kept.body`
+ *     may be the module builder's, read during the call only
  * @property {number} hits  the functions this cache handed back
  */
 
@@ -129,17 +131,29 @@ const EXIT_CODES = new Map(['fallthrough', 'jump', 'jcc', 'loop', 'ret', 'indire
 const APART_CODES = new Map(['blocks', 'bytes', 'shape', 'nested', 'unpredicted', 'translated']
     .map((apart, code)=>[apart, code + 1]));
 
+/** Where `shapeOf` writes a shape, read before the next region's is written. */
+let shapeWritten = new Float64Array(256);
+
 /**
  * Everything of a formed region the emitter reads that its bytes do not decide
  * -- its blocks' spans and exits, the bytes themselves being the hash's -- as
  * numbers, or null for an exit this does not know.
  *
  * @param {import('../region.js').Region} region
- * @returns {number[] | null}
+ * @returns {Float64Array | null}  good until the next region's shape is written
  */
 function shapeOf(region){
-    /** @type {number[]} */
-    const shape = [];
+    let n = 0;
+    /** @param {number} value */
+    const put = value=>{
+        if (n === shapeWritten.length)
+        {
+            const grown = new Float64Array(2 * n);
+            grown.set(shapeWritten);
+            shapeWritten = grown;
+        }
+        shapeWritten[n++] = value;
+    };
     for (const { start, end, exit } of region.blocks)
     {
         const code = EXIT_CODES.get(exit.kind);
@@ -147,21 +161,28 @@ function shapeOf(region){
         {
             return null;
         }
-        shape.push(start, end, code, exit.next,
-            (exit.backEdge ? 1 : 0) | (exit.predicted === true ? 2 : 0)
-                | (APART_CODES.get(exit.apart ?? '') ?? 0) << 2, exit.targets.length,
-            ...exit.targets);
+        put(start);
+        put(end);
+        put(code);
+        put(exit.next);
+        put((exit.backEdge ? 1 : 0) | (exit.predicted === true ? 2 : 0)
+            | (APART_CODES.get(exit.apart ?? '') ?? 0) << 2);
+        put(exit.targets.length);
+        exit.targets.forEach(put);
         const table = exit.table;
         if (table === undefined)
         {
-            shape.push(-1);
+            put(-1);
         }
         else
         {
-            shape.push(table.index, table.address, table.entries.length, ...table.entries);
+            put(table.index);
+            put(table.address);
+            put(table.entries.length);
+            table.entries.forEach(put);
         }
     }
-    return shape;
+    return shapeWritten.subarray(0, n);
 }
 
 /**
@@ -182,6 +203,124 @@ function jobKey(job){
         }
     }
     return key;
+}
+
+/** A body renumbered for its module, written here and copied by the module (`installKept`). */
+let scratch = new Uint8Array(1 << 16);
+
+/**
+ * A kept region's functions put into `m` after its others, the indices by which they name
+ * each other renumbered for where they land, and the branch hints past a renumbered index
+ * moved by the bytes it grew or shrank.
+ *
+ * @param {ModuleBuilder} m @param {KeptFunction} kept
+ * @returns {{ index: number, copies: number, region: any }}  the region's function, its
+ *     copies' (-1 when none) and what the emitter answered for it
+ */
+function installKept(m, { functions, own, calls, body, region }){
+    const base = m.importedFunctions + m.functions.length;
+    let from = 0;
+    let call = 0;
+    for (const [typeIndex, locals, hints, length] of functions)
+    {
+        const end = from + length;
+        let bytes = body.subarray(from, end);
+        let moved = hints;
+        if (call < calls.length && calls[call] < end)
+        {
+            if (scratch.length < length + 8 * calls.length)
+            {
+                scratch = new Uint8Array(2 * (length + 8 * calls.length));
+            }
+            moved = [...hints];
+            let out = 0;
+            let read = from;
+            for (; call < calls.length && calls[call] < end; call += 3)
+            {
+                const at = calls[call];
+                scratch.set(body.subarray(read, at), out);
+                out += at - read;
+                const before = out;
+                let rest = base + calls[call + 2];
+                for (; rest >= 128; rest = Math.floor(rest / 128))
+                {
+                    scratch[out++] = rest % 128 | 0x80;
+                }
+                scratch[out++] = rest;
+                const grown = out - before - calls[call + 1];
+                for (let k = 0; k < moved.length; k++)
+                {
+                    moved[k] += hints[k] > at - from ? grown : 0;
+                }
+                read = at + calls[call + 1];
+            }
+            scratch.set(body.subarray(read, end), out);
+            bytes = scratch.subarray(0, out + end - read);
+        }
+        m.function(typeIndex, locals, bytes, { hints: moved });
+        from = end;
+    }
+    return { index: base + own, copies: functions.length > 1 ? base + 1 - own : -1, region };
+}
+
+/**
+ * What a region emitted as `first` and the functions after it is kept as, or null where it
+ * cannot be put into another module: its functions name a function of the module that is
+ * neither one prepared alike in every module (below `prepared`) nor one of them.
+ *
+ * @param {ModuleBuilder} m @param {number} first @param {number} own  the region's function
+ * @param {number} prepared  the module's functions before its first region's
+ * @param {any} region
+ * @returns {KeptFunction | null}
+ */
+function keptOf(m, first, own, prepared, region){
+    const count = m.importedFunctions + m.functions.length - first;
+    /** @type {KeptFunction['functions']} */
+    const functions = [];
+    /** @type {number[]} */
+    const calls = [];
+    /** @type {number[]} */
+    const found = [];
+    let length = 0;
+    for (let index = first; index < first + count; index++)
+    {
+        const { typeIndex, locals, hints } = m.functions[index - m.importedFunctions];
+        const body = m.bodyOf(index);
+        functions.push([typeIndex, locals, hints, body.length]);
+        // One function alone names none but the prepared ones (`prepareModule`).
+        if (count > 1)
+        {
+            found.length = 0;
+            if (!functionReferences(body, found))
+            {
+                return null;
+            }
+            for (let k = 0; k < found.length; k += 3)
+            {
+                const named = found[k + 2];
+                if (named >= first)
+                {
+                    calls.push(length + found[k], found[k + 1], named - first);
+                }
+                else if (named >= prepared)
+                {
+                    return null;
+                }
+            }
+        }
+        length += body.length;
+    }
+    let body = m.bodyOf(first);
+    if (count > 1)
+    {
+        body = new Uint8Array(length);
+        for (let index = first, at = 0; index < first + count; index++)
+        {
+            body.set(m.bodyOf(index), at);
+            at += m.bodyOf(index).length;
+        }
+    }
+    return { functions, own: own - first, calls, body, region };
 }
 
 /**
@@ -225,6 +364,22 @@ function jobKey(job){
  * @returns {BuiltBatch}
  */
 export function emitBatch(jobs, layout, features, options = {}, cache = undefined){
+    return emitJobs(jobs.length, index=>jobs[index], layout, features, options, cache);
+}
+
+/** @typedef {Parameters<typeof emitBatch>[0][number]} EmitJob */
+
+/**
+ * `emitBatch` over `count` jobs, each asked for as its emitting begins: a relink forms its
+ * region then, so one formed region is held at a time rather than a chunk's hundreds. A job
+ * answered null is a region whose bytes changed: answered `changed`, its arm left empty.
+ *
+ * @param {number} count @param {(index: number) => EmitJob | null} jobAt
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {Parameters<typeof emitBatch>[2]} features @param {EmitCache | undefined} cache
+ * @param {NonNullable<Parameters<typeof emitBatch>[3]>} options @returns {BuiltBatch}
+ */
+function emitJobs(count, jobAt, layout, features, options, cache){
     const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && options.timings === true
         ? ()=>performance.now() : ()=>0;
     const leaveOut = options.leaveOut instanceof Set
@@ -239,7 +394,7 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
         narrow: options.narrow === true,
         precise: options.precise === true,
         atomic: options.atomic === true,
-        place: options.place === true ? jobs.length : 0,
+        place: options.place === true ? count : 0,
         profileCalls: options.profileCalls === true,
         resume: options.resume === true,
         callReturn: options.callReturn === true,
@@ -253,18 +408,21 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
         ...(options.trapPort === undefined ? {} : { trapPort: options.trapPort }),
     });
     const emitAt = clock();
+    const preparedFunctions = m.importedFunctions + m.functions.length;
     const prepared = cache === undefined ? ''
         : cache.context(contextKey(layout, features, options, leaveOut));
     /** Each job's function, for the dispatcher. @type {(number | null)[]} */
-    const functions = jobs.map(()=>null);
+    const functions = new Array(count).fill(null);
     /** @param {KeptFunction} kept */
-    const install = kept=>({
-        index: m.function(kept.typeIndex, kept.locals, kept.body, { hints: kept.hints }),
-        region: kept.region,
-    });
+    const install = kept=>installKept(m, kept);
     /** @type {BuiltBatch['results']} */
-    const results = jobs.map((job, index)=>{
+    const results = Array.from({ length: count }, (_, index)=>{
         options.progress?.(index);
+        const job = jobAt(index);
+        if (job === null)
+        {
+            return { ok: false, message: 'changed' };
+        }
         const { region, entryTop, checked, copies, precision, floats, ownWindows,
             frameFallback } = job;
         try
@@ -280,6 +438,7 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
             if (kept !== undefined)
             {
                 functionIndex = kept.index;
+                copiesIndex = kept.copies;
                 built = kept.region;
             }
             else
@@ -307,19 +466,20 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
                     relaxedReads: [...translation.relaxedReads],
                     x87RelaxedReads: translation.x87RelaxedReads,
                 };
-                // Kept only when the region added its one function and nothing
-                // else to the module (a region with copies adds two): its body
-                // then names no index of the module but those `prepareModule`
-                // hands out alike in every module.
-                if (cache !== undefined && shape !== null && made.length === before[0] + 1
-                    && functionIndex === m.importedFunctions + before[0]
+                // Kept only when the region added its function, and its copies'
+                // when it has them, and nothing else to the module: what they name
+                // of it is then what `prepareModule` hands out alike in every
+                // module, and each other.
+                const first = m.importedFunctions + before[0];
+                const keeping = cache !== undefined && shape !== null
+                    && made.length === before[0] + (copiesIndex >= 0 ? 2 : 1)
+                    && functionIndex >= first
                     && types.length === before[1] && globals.length === before[2]
-                    && imports.length === before[3])
+                    && imports.length === before[3]
+                    ? keptOf(m, first, functionIndex, preparedFunctions, built) : null;
+                if (keeping !== null)
                 {
-                    const { typeIndex, locals, hints } =
-                        m.functions[functionIndex - m.importedFunctions];
-                    cache.keep(key, shape, { typeIndex, locals,
-                        body: m.bodyOf(functionIndex), hints, region: built });
+                    cache?.keep(key, /** @type {Float64Array} */ (shape), keeping);
                 }
             }
             const exportName = `r${index}`;
@@ -462,8 +622,9 @@ export function relinkBatch({ jobs, pages, ram, form, formable }, layout, featur
     // looked at for one is the same callee for the other only where both may form on it.
     /** @type {Map<string, ReturnType<typeof formShared>>} */
     const sharedBy = new Map();
-    const formed = jobs.map((job, index)=>{
-        options.progress?.(index);
+    /** @param {number} index */
+    const formAt = index=>{
+        const job = jobs[index];
         const formablePages = job.formable === undefined ? batchFormable : new Set(job.formable);
         const key = job.formable === undefined ? '' : [...job.formable].sort((a, b)=>a - b).join();
         let shared = sharedBy.get(key);
@@ -484,18 +645,8 @@ export function relinkBatch({ jobs, pages, ram, form, formable }, layout, featur
                 ...(job.floats === true ? { floats: true } : {}),
                 ...(job.frameFallback ? { frameFallback: job.frameFallback } : {}),
                 ...(job.ownWindows === true ? { ownWindows: true } : {}) } : null;
-    });
-    // The job being emitted by its place among the jobs asked for, not among the formed.
-    const asked = formed.flatMap((one, index)=>(one === null ? [] : [index]));
-    const batch = emitBatch(/** @type {{ region: any, entryTop: number }[]} */ (
-        formed.filter(one=>one !== null)), layout, features,
-    options.progress === undefined ? options
-        : { ...options, progress: at=>options.progress?.(asked[at]) }, cache);
-    let next = 0;
-    const results = formed.map(one=>(one === null
-        ? { ok: /** @type {const} */ (false), message: 'changed' }
-        : batch.results[next++]));
-    return { ...batch, results };
+    };
+    return emitJobs(jobs.length, formAt, layout, features, options, cache);
 }
 
 /**

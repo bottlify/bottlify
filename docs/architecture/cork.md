@@ -84,7 +84,11 @@ reads, which do not test their page, are not made to test from then on.
   takes again rather than emitting them anew, belong to the run, not to a thread: they are bodies
   of the run's cache (Cellar) under `cork/`
   ([`runtime/kept.js`](../../modules/cork/src/runtime/kept.js)), named by a hash of their key,
-  read in place by every thread and handed back only under their own key and shape. They stay
+  read in place by every thread and handed back only under their own key and shape. A region
+  with copies is kept as its two functions, which call each other by their index in the module
+  and are renumbered where they land ([`wasm/calls.js`](../../modules/cork/src/wasm/calls.js)
+  finds those indices): emitted again at every relink, they were 86 % of the garbage a relink
+  of the stand's images left. They stay
   however long idle and leave when the cache's room is wanted, under its one budget. The thread
   that writes the run's cache keeps them; a translation thread or an executor in a worker reads
   them in place and hands what it emitted to that thread with its answer. Nothing else keeps
@@ -95,7 +99,9 @@ reads, which do not test their page, are not made to test from then on.
   works in typed tables a translating thread takes from one range of the run's memory
   ([`emit/workspace.js`](../../modules/cork/src/emit/workspace.js)), opened and closed as
   nested scopes around each translation, not in objects made for each region: a relink forms
-  every region again, and the garbage it left was the tab's memory peak. The engine's thread
+  every region again, and the garbage it left was the tab's memory peak. A relink forms each
+  region as its emitting begins, so one formed region is held at a time, not a chunk's hundreds;
+  a region whose bytes changed leaves its arm of the module empty. The engine's thread
   takes its range at its first translation and may grow it; a translation worker is given a
   fixed one when attached, and a translation past it fails loudly as a refused region.
 - **Which regions share a module.** After enough batches and a quiet stretch

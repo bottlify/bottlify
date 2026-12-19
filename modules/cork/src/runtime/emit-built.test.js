@@ -100,6 +100,33 @@ test('a relink takes the functions a batch emitted before, the same bytes as emi
         relinkBatch(again, layout, FEATURES, { ...OPTIONS, wide: true }).module);
 });
 
+test('a region with copies is taken again as its two functions, renumbered where they land,'
+    + ' the same bytes as emitting them again', ()=>{
+    const relink = relinkOf('sort-x87', 120);
+    const cache = roomyCache();
+    let groups = 0;
+    const keep = cache.keep;
+    cache.keep = (key, shape, kept)=>{
+        groups += kept.functions.length > 1 ? 1 : 0;
+        keep(key, shape, kept);
+    };
+    const few = { ...relink, jobs: relink.jobs.slice(0, 24) };
+    relinkBatch(few, layout, FEATURES, OPTIONS, cache);
+    assert.ok(groups >= 10, `${groups} regions with copies kept`);
+    // Their functions land first, in another order, and past a hundred others, where an
+    // index takes another number of bytes.
+    for (const jobs of [[...few.jobs].reverse(), [...relink.jobs.slice(24), ...few.jobs]])
+    {
+        const again = { ...relink, jobs };
+        const hits = cache.hits;
+        const kept = relinkBatch(again, layout, FEATURES, OPTIONS, cache);
+        assert.ok(cache.hits - hits >= few.jobs.length);
+        const emitted = relinkBatch(again, layout, FEATURES, OPTIONS);
+        assert.deepEqual(kept.module, emitted.module);
+        assert.deepEqual(kept.results, emitted.results);
+    }
+});
+
 test('a job that asks the emitter for anything else takes no other job\'s function', ()=>{
     const relink = relinkOf('game-x87', 6);
     const cache = roomyCache();
@@ -124,6 +151,12 @@ test('a region whose bytes changed is formed again and answered changed, whateve
     first[BASE & 0xfff] = 0x90;
     const changed = relinkBatch({ ...relink, pages }, layout, FEATURES, OPTIONS, cache);
     assert.deepEqual(changed.results[0], { ok: false, message: 'changed' });
+    // Its arm of the module is left empty: every other job keeps its place, the one its
+    // table index is taken from (the last region holds the entry's block too).
+    assert.deepEqual(changed.results.map(one=>(one.ok ? one.region.exportName : one.message)),
+        ['changed', 'r1', 'r2', 'changed']);
+    const exported = WebAssembly.Module.exports(new WebAssembly.Module(changed.module.slice()));
+    assert.ok(exported.some(({ name })=>name === 'arms'));
 });
 
 test('a batch of formed regions and a relink of the same share what was emitted', ()=>{
@@ -338,7 +371,11 @@ test('a function kept is read from the module being built, not copied for the ca
     const cache = roomyCache();
     const keep = cache.keep;
     cache.keep = (key, shape, kept)=>{
-        bodies.push(kept.body);
+        // A region with copies keeps its two bodies, made one.
+        if (kept.functions.length === 1)
+        {
+            bodies.push(kept.body);
+        }
         keep(key, shape, kept);
     };
     relinkBatch(relink, layout, FEATURES, OPTIONS, cache);
