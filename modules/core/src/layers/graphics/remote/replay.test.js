@@ -1690,10 +1690,11 @@ test('a service handed again and again is one stand-in, and each call\'s answers
     {
         asks();
     }
-    const bytes = await bytesAllocatedBy(asks, { within: 'remote/replay.js' });
-    // The call's own lists come to about 240 KB here; a stand-in and a closure a function of
-    // it, made at every call as well, to 380.
-    assert.ok(bytes < 320 * 1024, `${bytes} bytes for 500 calls`);
-    assert.equal(recorded.length, 2000);
+    const bytes = await bytesAllocatedBy(asks, { within: 'remote/replay.js', windows: 5 });
+    // The call's own lists come to 210 to 230 KB here; a stand-in and a closure a function of
+    // it, made at every call as well, to 295 to 310.
+    assert.ok(bytes < 248 * 1024, `${bytes} bytes for 500 calls`);
+    assert.equal(recorded.length % 500, 0);
+    assert.ok(recorded.length >= 2000);
     assert.deepEqual(played, recorded, 'each played call is given what its recording was');
 });

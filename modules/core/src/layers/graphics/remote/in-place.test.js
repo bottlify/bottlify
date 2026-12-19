@@ -615,6 +615,6 @@ test('a call read in place and asked whether it was handed its range makes nothi
             calls();
         }
         // Lists emptied by their length grew their storage again at each call: 1 MB here.
-        const bytes = await bytesAllocatedBy(calls, { within: 'remote/in-place.js' });
+        const bytes = await bytesAllocatedBy(calls, { within: 'remote/in-place.js', windows: 5 });
         assert.ok(bytes < 8192, `${bytes} bytes for 2000 calls`);
     });

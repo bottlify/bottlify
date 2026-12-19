@@ -21,6 +21,9 @@ import { portOver } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { glRun } from './run.fixture.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
+import { createGlContext } from './context.js';
+import { bytesAllocatedBy } from './allocation.fixture.js';
+import { roomy } from '../../cache/testing.fixture.js';
 
 const DATA = 0x2000;
 /** Where a ring's records are put in guest memory, past what the scratch hands out. */
@@ -40,6 +43,10 @@ const plain = value=>(value instanceof ByteWindow ? [...(value.source instanceof
     : value.source.subarray(value.from, value.from + value.length))]
     : ArrayBuffer.isView(value) ? [...(/** @type {any} */ (value))]
         : Array.isArray(value) ? [...value] : value);
+
+/** The vector forms the ring makes, by the scalar form an entry point makes. */
+const VECTOR_FORMS = /** @type {Record<string, string>} */ ({ glVertex4fv: 'glVertex4f',
+    glColor4fv: 'glColor4f', glTexCoord4fv: 'glTexCoord4f', glNormal3fv: 'glNormal3f' });
 
 /** A library whose context logs every gl* call made on it. */
 function logged(){
@@ -72,7 +79,10 @@ function logged(){
                             return value;
                         }
                         return (/** @type {any[]} */ ...args)=>{
-                            log.push([key, ...args.map(plain)]);
+                            // A vector form is its scalar form (`glColor4fv` is `glColor4f`).
+                            const scalar = VECTOR_FORMS[key];
+                            log.push(scalar ? [scalar, ...[...args[0]].slice(0,
+                                scalar.endsWith('3f') ? 3 : 4)] : [key, ...args.map(plain)]);
                             return value.apply(target, args);
                         };
                     },
@@ -261,4 +271,38 @@ test('a ring run\'s pieces are its records while the run is played, a run inside
         playRing(context, third, 0, { kept: 0, handed: 0, written: 0 });
         assert.deepEqual(played, [cut(second), cut(first), cut(third)],
             'each run played its own records, in the order they ran');
+    });
+
+test('a run of colour and vertex vectors reaches the context with no number boxed a call',
+    async()=>{
+        const context = /** @type {any} */ (createGlContext({ run: glRun,
+            holds: roomy.api.hold }));
+        context.attach({ width: 4, height: 4, doubleBuffered: false, depthBits: 24 });
+        const names = ['glColor4fv', 'glNormal3fv', 'glTexCoord2fv', 'glColor3fv'];
+        const records = new Uint32Array(names.length * 250 * 7);
+        const floats = new Float32Array(records.buffer);
+        let at = 0;
+        for (let n = 0; n < 250; n++)
+        {
+            for (const name of names)
+            {
+                records[at] = GL_COMMANDS.commandSlot(name);
+                records[at + 1] = 28;
+                records[at + 2] = 0;
+                floats.set([0.1 + n / 1000, 0.3, 0.7, 0.9], at + 3);
+                at += 7;
+            }
+        }
+        const bytes = new Uint8Array(records.buffer);
+        const runs = ()=>GL_COMMANDS.runCommands(context, bytes, [], ()=>{});
+        // Warm: what compiling and tiering the run makes is not the calls'.
+        for (let round = 0; round < 5; round++)
+        {
+            assert.equal(runs(), 1000);
+        }
+        const made = await bytesAllocatedBy(runs, { within: 'opengl/commands.js', windows: 5 });
+        // Three or four floats handed to a method found by its name, each boxed: 60 KB here.
+        assert.ok(made < 4096, `${made} bytes for 1000 calls`);
+        assert.deepEqual([...context.glGetFloatv(GL.CURRENT_COLOR)].map(v=>Math.round(v * 1000)),
+            [349, 300, 700, 1000]);
     });

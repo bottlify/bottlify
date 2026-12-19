@@ -166,14 +166,19 @@ const widened = (kinds, method, defaults)=>{
  * @returns {import('../d3d8/commands.js').CommandEntry}
  */
 const vectored = (count, method, defaults)=>{
-    /** @param {Float32Array} f @param {number} i */
-    const at = (f, i)=>(i < count ? f[i] : defaults[i]);
+    const vector = `${method}v`;
     return {
         args: 1, pointer: 0, bytes: count * 4,
-        make: defaults.length === 3
-            ? (context, c)=>context[method](at(c.floats, 0), at(c.floats, 1), at(c.floats, 2))
-            : (context, c)=>context[method](at(c.floats, 0), at(c.floats, 1), at(c.floats, 2),
-                at(c.floats, 3)),
+        // Through the context's vector form, the values in `VECTOR`: four floats handed to a
+        // method found by its name were four numbers boxed at every call.
+        make: (context, c)=>{
+            const floats = c.floats;
+            for (let i = 0; i < defaults.length; i++)
+            {
+                VECTOR[i] = i < count ? floats[i] : defaults[i];
+            }
+            return context[vector](VECTOR);
+        },
     };
 };
 

@@ -394,6 +394,22 @@ test('readInto uses RAM directly even for a destination opened before growth', a
     }
 });
 
+test('readInto copies into a place of the memory beside the RAM, as a graphics ring lies, with'
+    + ' no view made', t=>{
+    const h = host();
+    const at = 0x11000;
+    const bytes = Uint8Array.from({ length: 0x3000 }, (_, i)=>(i * 7 + 3) & 0xff);
+    h.writePhysical(at, bytes);
+    const memory = h.wasmMemory();
+    // Past the RAM, at the memory's end: a place the RAM's view does not reach.
+    const into = new Uint8Array(memory.buffer, memory.buffer.byteLength - 0x8000, 0x4000);
+    assert.ok(into.byteOffset >= MEMORY, 'beside the RAM, not in it');
+    const set = t.mock.method(into, 'set');
+    h.readInto(at, 0x3000, into, 0x100);
+    assert.deepEqual([...into.subarray(0x100, 0x3100)], [...bytes]);
+    assert.equal(set.mock.callCount(), 0, 'no view of the RAM made for the copy');
+});
+
 test('a short read into overlapping RAM preserves the source bytes', ()=>{
     const h = host();
     const at = 0x11000;

@@ -13,32 +13,43 @@ import { Session } from 'node:inspector/promises';
  * figure is a multiple of about `interval`; a path that allocates nothing
  * comes out at nothing or a sample or two.
  *
+ * With `windows` above one, `work` is measured that many times and the least answers:
+ * code still being optimised allocates where its optimised form does not, and on a
+ * loaded machine the compiler may not have finished by the first window. What a path
+ * makes at every call it makes in every window; what tier-up makes, not in the last.
+ *
  * @param {() => unknown} work  awaited where it answers a promise
- * @param {{ interval?: number, within?: string }} [options]  `within`: only what
- *     functions of files whose URL holds it made themselves
+ * @param {{ interval?: number, within?: string, windows?: number }} [options]  `within`:
+ *     only what functions of files whose URL holds it made themselves
  * @returns {Promise<number>}
  */
-export async function bytesAllocatedBy(work, { interval = 1024, within = '' } = {}){
+export async function bytesAllocatedBy(work, { interval = 1024, within = '', windows = 1 } = {}){
     const session = new Session();
     session.connect();
     try
     {
         await session.post('HeapProfiler.enable');
-        await session.post('HeapProfiler.startSampling', { samplingInterval: interval,
-            includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
-        await work();
-        const { profile } = await session.post('HeapProfiler.stopSampling');
-        let bytes = 0;
-        /** @param {any} node */
-        const walk = node=>{
-            if (node.callFrame.url.includes(within))
-            {
-                bytes += node.selfSize;
-            }
-            node.children.forEach(walk);
-        };
-        walk(profile.head);
-        return bytes;
+        let least = Infinity;
+        for (let window = 0; window < windows && least > 0; window++)
+        {
+            await session.post('HeapProfiler.startSampling', { samplingInterval: interval,
+                includeObjectsCollectedByMajorGC: true,
+                includeObjectsCollectedByMinorGC: true });
+            await work();
+            const { profile } = await session.post('HeapProfiler.stopSampling');
+            let bytes = 0;
+            /** @param {any} node */
+            const walk = node=>{
+                if (node.callFrame.url.includes(within))
+                {
+                    bytes += node.selfSize;
+                }
+                node.children.forEach(walk);
+            };
+            walk(profile.head);
+            least = Math.min(least, bytes);
+        }
+        return least;
     }
     finally
     {

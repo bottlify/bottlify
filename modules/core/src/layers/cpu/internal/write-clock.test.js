@@ -30,15 +30,18 @@ function marks(){
         },
         /** @param {number} address @param {number} length @param {number[]} written */
         take(address, length, written){
-            written.length = 0;
+            // Filled by index, its room kept: emptied, the list's next push made a new store,
+            // which an inlined take showed as the clock's.
+            let count = 0;
             for (let page = address >>> 12; page <= (address + length - 1) >>> 12; page++)
             {
                 if (unwatched.has(page) || state.get(page) !== 'armed')
                 {
-                    written.push(page);
+                    written[count++] = page;
                 }
                 state.set(page, 'armed');
             }
+            written.length = count;
             return written;
         },
     };
@@ -235,3 +238,23 @@ test('each take answers its own pages in the clock\'s one list, whichever watch 
         engine.tested(0x13);
         assert.deepEqual([...wide.take(0x10000, 4 * 4096)], [0x10, 0x13]);
     });
+
+test('looks that find pages written while another executor runs take no page out of the'
+    + ' unsettled ones and put it back', t=>{
+    const engine = marks();
+    const clock = clockOver(engine);
+    const watch = clock.watch(0x40000, 4 * 4096);
+    let turn = 0;
+    // A page let go of and taken again at every look was an entry of the map made anew, and
+    // an iterator a look over the pages found: the engine thread's garbage in a game.
+    const deletes = t.mock.method(Map.prototype, 'delete');
+    for (let n = 0; n < 2000; n++)
+    {
+        // Another executor's run begins and ends; a page is stored to on every look.
+        engine.epochs[1] = ++turn;
+        engine.tested(0x40 + (n & 3));
+        assert.deepEqual([...watch.take(0x40000, 4 * 4096)].includes(0x40 + (n & 3)), true);
+    }
+    assert.equal(deletes.mock.callCount(), 0);
+    assert.equal(clock.unsettled(), 0, 'each run over: every page settled');
+});

@@ -1975,6 +1975,28 @@ export function createGlContext(options = {}){
             }
         },
 
+        /**
+         * The vector forms the command ring makes, its values in a list it fills again:
+         * handed on by the context's own name, they are not boxed at each call as a
+         * method found by its name is.
+         * @param {ArrayLike<number>} v
+         */
+        glVertex4fv(v){
+            context.glVertex4f(v[0], v[1], v[2], v[3]);
+        },
+        /** @param {ArrayLike<number>} v */
+        glColor4fv(v){
+            context.glColor4f(v[0], v[1], v[2], v[3]);
+        },
+        /** @param {ArrayLike<number>} v */
+        glTexCoord4fv(v){
+            context.glTexCoord4f(v[0], v[1], v[2], v[3]);
+        },
+        /** @param {ArrayLike<number>} v */
+        glNormal3fv(v){
+            context.glNormal3f(v[0], v[1], v[2]);
+        },
+
         /** @param {number} x @param {number} y @param {number} z */
         glNormal3f(x, y, z){
             if (enter('glNormal3f', x, y, z)

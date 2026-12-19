@@ -134,11 +134,13 @@ test('a current colour taking turns between draws rebuilds each block and makes 
         draws();
         await r.swap();
     }
-    const before = r.renderer.diagnostics().uniformsBuilt;
     // Only the colour's list is new at a change (about 70 bytes): a record of the current
     // attributes made at each as well came to 150 bytes a draw.
-    const bytes = await bytesAllocatedBy(draws, { within: 'opengl/context.js' });
+    const bytes = await bytesAllocatedBy(draws, { within: 'opengl/context.js', windows: 5 });
     assert.ok(bytes < 500 * 112, `${bytes} bytes for 500 draws`);
+    await r.swap();
+    const before = r.renderer.diagnostics().uniformsBuilt;
+    draws();
     await r.swap();
     assert.equal(r.renderer.diagnostics().uniformsBuilt - before, 500,
         'each colour reaches its draw\'s block');
@@ -161,7 +163,7 @@ test('clears taking turns between masks make no key again', async()=>{
         await r.swap();
     }
     // Only the last clear's key was kept: three masks in turn made one at every clear.
-    const bytes = await bytesAllocatedBy(clears, { within: 'opengl/wgsl.js' });
+    const bytes = await bytesAllocatedBy(clears, { within: 'opengl/wgsl.js', windows: 5 });
     assert.ok(bytes < 4096, `${bytes} bytes of keys for 1500 clears`);
     await r.swap();
     assert.equal(r.divergences.length, 0, r.divergences.join('; '));

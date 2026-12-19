@@ -183,28 +183,30 @@ test('a watched range kept from its copy no longer counts among the ranges watch
         'two ranges watched, far fewer than the most, and neither let go');
 });
 
-test('a range written and asked about again through Cellar\'s write stamps makes no list of'
-    + ' pages, and still finds a write', async()=>{
+test('a range written and asked about again through Cellar\'s write stamps asks how many pages'
+    + ' changed, never for a list of them, and still finds a write', async()=>{
     const { run, ram } = await lendingOver(1 << 20);
     const stamps = createWriteStamps(run);
-    const keep = createKeptRanges(()=>null, stamps.watch);
+    // Lists asked for, by a watch's `take`: one made at every look was a look's garbage.
+    let lists = 0;
+    /** @param {number} address @param {number} length */
+    const watch = (address, length)=>{
+        const one = /** @type {import('./kept-ranges.js').RangeWatch} */ (
+            stamps.watch(address, length));
+        return { take: (/** @type {number} */ from, /** @type {number} */ bytes)=>{
+            lists++;
+            return one.take(from, bytes);
+        }, changed: one.changed };
+    };
+    const keep = createKeptRanges(()=>null, watch);
     const at = 0x10000;
     keep.stillAt('indices', at, 0x8000, keptLooks());
-    const asks = ()=>{
-        for (let n = 0; n < 2000; n++)
-        {
-            stamps.mark(at + (n & 7) * 0x1000, 4);
-            keep.stillAt('indices', at, 0x8000, keptLooks());
-        }
-    };
-    // Warm: what compiling and tiering the loop makes is not the asks'.
-    for (let round = 0; round < 3; round++)
+    for (let n = 0; n < 64; n++)
     {
-        asks();
+        stamps.mark(at + (n & 7) * 0x1000, 4);
+        keep.stillAt('indices', at, 0x8000, keptLooks());
     }
-    const bytes = await bytesAllocatedBy(asks, { within: 'stamps.js' });
-    // A list of the pages written made at every look: 100 KB and more here.
-    assert.ok(bytes < 8192, `${bytes} bytes for 2000 asks`);
+    assert.equal(lists, 0);
     ram[at + 0x4000] = 1;
     stamps.mark(at + 0x4000, 1);
     assert.equal(keep.stillAt('indices', at, 0x8000, keptLooks()), 'written');
@@ -234,7 +236,8 @@ test('a range kept again is handed the span it was handed before, and lent only 
         {
             keeps();
         }
-        const bytes = await bytesAllocatedBy(keeps, { within: 'opengl/kept-ranges.js' });
+        const bytes = await bytesAllocatedBy(keeps, { within: 'opengl/kept-ranges.js',
+            windows: 5 });
         // A span made at every keep came to 170 KB here.
         assert.ok(bytes < 8192, `${bytes} bytes for 2000 keeps`);
         assert.equal(keep('indices', 0x10000, 0x400).bytes, first);

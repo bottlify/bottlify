@@ -64,10 +64,25 @@ export function createWriteClock({ take, epochs }){
     /**
      * The pages armed while another executor ran guest code, with the number of the
      * counts' snapshot then: found written at every look until each odd one has moved on.
+     * A page settled keeps its entry, at -1: let go of and taken again at every look, the
+     * map's entries were made anew. `unsettledCount` is how many are not -1.
      *
      * @type {Map<number, number>}
      */
     const unsettled = new Map();
+    let unsettledCount = 0;
+    /** @param {number} page @param {number} number  a snapshot's, or -1: settled */
+    const unsettle = (page, number)=>{
+        const was = unsettled.get(page);
+        if (was === undefined ? number >= 0 : (was >= 0) !== (number >= 0))
+        {
+            unsettledCount += number >= 0 ? 1 : -1;
+        }
+        if (was !== undefined || number >= 0)
+        {
+            unsettled.set(page, number);
+        }
+    };
     /**
      * The counts' snapshots, snapshot `n` in `snapshots[n % SNAPSHOTS]`, each list filled
      * again when the ring comes round to it; `newest` is the last one's number.
@@ -145,31 +160,25 @@ export function createWriteClock({ take, epochs }){
         // After the arming: an executor running then may have tested a page
         // before it.
         // The counts read once a look: a page's are read at once, and running keeps a copy.
-        const now = written.length > 0 || unsettled.size > 0 ? epochs() : null;
+        const now = written.length > 0 || unsettledCount > 0 ? epochs() : null;
         const during = written.length > 0 ? running(/** @type {any} */ (now)) : -1;
-        for (const page of written)
+        for (let index = 0; index < written.length; index++)
         {
+            const page = written[index];
             writtenAt.set(page, tick);
-            if (during >= 0)
-            {
-                unsettled.set(page, during);
-            }
-            else
-            {
-                unsettled.delete(page);
-            }
+            unsettle(page, during);
         }
-        if (unsettled.size > 0)
+        if (unsettledCount > 0)
         {
             for (let page = first; page <= last; page++)
             {
                 const then = unsettled.get(page);
-                if (then !== undefined && writtenAt.get(page) !== tick)
+                if (then !== undefined && then >= 0 && writtenAt.get(page) !== tick)
                 {
                     writtenAt.set(page, tick);
                     if (settled(then, /** @type {any} */ (now)))
                     {
-                        unsettled.delete(page);
+                        unsettle(page, -1);
                     }
                 }
             }
@@ -195,7 +204,7 @@ export function createWriteClock({ take, epochs }){
             return new Watch(clock, first, last, look(first, last));
         },
         /** Pages whose last arming may still be crossed by a store in flight. */
-        unsettled: ()=>unsettled.size,
+        unsettled: ()=>unsettledCount,
     };
 }
 

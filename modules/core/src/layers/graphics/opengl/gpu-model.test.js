@@ -188,7 +188,7 @@ test('a client-array draw on the model renderer makes no record of its slots, bo
         let made = 0;
         for (const within of ['opengl/gpu-model.js', 'opengl/gpu-layout.js'])
         {
-            made += await bytesAllocatedBy(drawMany, { within });
+            made += await bytesAllocatedBy(drawMany, { within, windows: 5 });
         }
         // A copy of the slots, the range, the reads and the bounds, each draw's own: 480 KB.
         assert.ok(made < 16384, `${made} bytes for 2000 draws`);

@@ -895,6 +895,8 @@ export function createCorkHost(config){
     // Growth replaces the shared buffer object. Older views still address the same bytes.
     const ramBuffers = new WeakSet([initialRam]);
     let ram = new Uint8Array(initialRam, layout.ramBase, held);
+    /** All of the memory, the RAM within it: what a read into a place beside the RAM copies in. */
+    let wholeMemory = new Uint8Array(initialRam);
     let ramData = new DataView(initialRam);
     if (initialRam !== stateBuffer)
     {
@@ -926,6 +928,7 @@ export function createCorkHost(config){
         ramWords = new Int32Array(buffer);
         ramData = new DataView(buffer);
         ram = new Uint8Array(buffer, layout.ramBase, held);
+        wholeMemory = new Uint8Array(buffer);
         // A space's memory grew with the frames given: whoever holds views of it is told.
         if (spaced)
         {
@@ -1743,15 +1746,23 @@ export function createCorkHost(config){
         return seed;
     };
     /**
-     * A destination in RAM can use the current view for both ends of each move.
-     * Other buffers need a source view only for long pieces.
+     * A destination in this memory - the RAM, or a place beside it such as a graphics ring -
+     * is copied within it, a view of neither end made. Other buffers need a source view only
+     * for long pieces.
      *
      * @param {number} address @param {number} length @param {Uint8Array} into @param {number} at
      */
     const readInto = (address, length, into, at)=>{
-        const target = into.byteOffset + at - ram.byteOffset;
-        const within = target >= 0 && target + length <= held && at >= 0
+        // The memory's buffer as this thread sees it now is this memory too, though no view
+        // of the RAM was taken at its size.
+        if (!ramBuffers.has(into.buffer) && into.buffer === memory.buffer)
+        {
+            ramBuffers.add(into.buffer);
+        }
+        const target = into.byteOffset + at;
+        const within = target >= 0 && target + length <= wholeMemory.length && at >= 0
             && at + length <= into.length && ramBuffers.has(into.buffer);
+        const source = ram.byteOffset;
         const start = hostAt(address);
         for (let offset = 0; offset < length;)
         {
@@ -1765,7 +1776,7 @@ export function createCorkHost(config){
             }
             else if (within)
             {
-                ram.copyWithin(target + offset, from, from + size);
+                wholeMemory.copyWithin(target + offset, source + from, source + from + size);
             }
             else if (size <= BYTEWISE_COPY)
             {
