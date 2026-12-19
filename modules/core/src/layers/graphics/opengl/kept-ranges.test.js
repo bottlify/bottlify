@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { KEPT_BYTES, createKeptRanges, keptLooks } from './kept-ranges.js';
+import { KEPT_BYTES, WATCHED_RANGES, createKeptRanges, keptLooks } from './kept-ranges.js';
 
 const AT = 0x4000;
 const LENGTH = 12;
@@ -132,4 +132,46 @@ test('ranges watched past the bytes watched, each new one in a record another le
             `range ${i}: a copy from before its watch began is not its bytes`);
         assert.equal(keep.stillAt('indices', at, length, keptLooks()), 'handed', `range ${i}`);
     }
+});
+
+test('past the ranges watched the one asked longest ago goes, however few its bytes', ()=>{
+    const { keep } = side();
+    keep.stillAt('indices', AT, LENGTH, 0);
+    for (let i = 1; i <= WATCHED_RANGES; i++)
+    {
+        assert.equal(keep.stillAt('indices', AT + i * 16, LENGTH, 0), null, `range ${i}: new`);
+    }
+    assert.equal(keep.stillAt('indices', AT, LENGTH, keptLooks()), null,
+        'the first range, asked once, was let go: watched anew');
+    assert.equal(keep.stillAt('indices', AT + WATCHED_RANGES * 16, LENGTH, keptLooks()),
+        'handed', 'the newest is still watched');
+});
+
+test('a watched range asked again is the most recently asked: new ones push others out', ()=>{
+    const { keep } = side();
+    keep.stillAt('indices', AT, LENGTH, 0);
+    for (let i = 1; i <= WATCHED_RANGES * 2; i++)
+    {
+        keep.stillAt('indices', AT + i * 16, LENGTH, 0);
+        if (i % (WATCHED_RANGES >> 1) === 0)
+        {
+            assert.notEqual(keep.stillAt('indices', AT, LENGTH, keptLooks()), null,
+                `asked again after ${i} new ranges, the first is still watched`);
+        }
+    }
+});
+
+test('a watched range kept from its copy no longer counts among the ranges watched', ()=>{
+    const { keep } = side();
+    const records = new Uint8Array(LENGTH);
+    for (let i = 0; i < WATCHED_RANGES; i++)
+    {
+        keep.stillAt('indices', AT + i * 16, LENGTH, 0);
+        keep('indices', AT + i * 16, LENGTH, { at: AT + i * 16, copy: records, from: 0 });
+    }
+    const late = AT + WATCHED_RANGES * 16;
+    keep.stillAt('indices', AT - 16, LENGTH, 0);
+    keep.stillAt('indices', late, LENGTH, 0);
+    assert.equal(keep.stillAt('indices', AT - 16, LENGTH, keptLooks()), 'handed',
+        'two ranges watched, far fewer than the most, and neither let go');
 });

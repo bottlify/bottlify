@@ -32,6 +32,12 @@ import { GL } from './constants.js';
 /** The bytes of client ranges each side keeps, past which the least recently drawn go. */
 export const KEPT_BYTES = 32 << 20;
 
+/**
+ * The ranges watched apart from the list at most: each costs a record and a watch, not its
+ * bytes, and a range asked once and never again (indices made anew each frame) waits here.
+ */
+export const WATCHED_RANGES = 8192;
+
 /** @type {Map<number, string>} the kinds the three index types are kept under, named once */
 const INDEX_KINDS = new Map([GL.UNSIGNED_BYTE, GL.UNSIGNED_SHORT, GL.UNSIGNED_INT]
     .map(type=>[type, `i${type}`]));
@@ -104,6 +110,7 @@ export function createKeptRanges(take, watchWrites = null){
     /** Ranges `stillAt` watches that no draw keeps yet, least recently asked first. */
     const watched = createRanges();
     let watchedBytes = 0;
+    let watchedCount = 0;
     /**
      * The records of watched ranges let go, each filled again by the next range watched:
      * a frame's draws watch hundreds of ranges new to it, a record each.
@@ -139,10 +146,12 @@ export function createKeptRanges(take, watchWrites = null){
                 added.from = ++looks;
                 watched.add(added);
                 watchedBytes += length;
-                while (watchedBytes > KEPT_BYTES)
+                watchedCount++;
+                while (watchedBytes > KEPT_BYTES || watchedCount > WATCHED_RANGES)
                 {
                     const old = /** @type {KeptRange} */ (watched.dropOldest());
                     watchedBytes -= old.length;
+                    watchedCount--;
                     old.watch = null;
                     spareWatched.push(old);
                 }
@@ -152,6 +161,10 @@ export function createKeptRanges(take, watchWrites = null){
         if (!range.watch)
         {
             return null;
+        }
+        if (!entry)
+        {
+            watched.touch(range);
         }
         if (range.watch.take(address, length).length > 0)
         {
@@ -208,6 +221,7 @@ export function createKeptRanges(take, watchWrites = null){
             {
                 watched.remove(range);
                 watchedBytes -= range.length;
+                watchedCount--;
                 entry.watch = range.watch;
                 entry.from = range.from;
                 range.watch = null;
