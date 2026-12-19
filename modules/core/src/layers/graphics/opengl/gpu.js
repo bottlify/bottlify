@@ -416,6 +416,18 @@ const CHECK_BLOCK = 16;
 
 /** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
 
+/**
+ * What a frame's replay keeps of its probes, checks, counted draws and tessellated draws
+ * while it has none, which is nearly always: a list each, made at every replay, was the
+ * played side's garbage. `grown` gives a list of its own at the first.
+ * @type {any[]}
+ */
+const NO_ITEMS = /** @type {any[]} */ (/** @type {unknown} */ (Object.freeze([])));
+/** @type {Set<number>} */
+const NO_PROBES = new Set();
+/** @template T @param {T[]} list @returns {T[]} */
+const grown = list=>(list === NO_ITEMS ? [] : list);
+
 /** @param {number} hash @param {number} offset @param {Uint8Array} part */
 const foldHash = (hash, offset, part)=>fnv1a(part, hash);
 
@@ -6678,7 +6690,7 @@ export function createGpuRenderer(services){
         // cannot; a slot past the set's last is a draw counted as passing.
         const counting = recording.commands.some(command=>command.occluded);
         /** @type {[OcclusionCount, number | null][]} */
-        const slots = [];
+        let slots = NO_ITEMS;
         /** @type {(() => Promise<number[]>) | null} */
         let counted = null;
         /**
@@ -6687,21 +6699,21 @@ export function createGpuRenderer(services){
          *
          * @type {{ command: any, readBack: () => Promise<Uint8Array[]> }[]}
          */
-        const tallies = [];
+        let tallies = NO_ITEMS;
         /**
          * The dumped draws' ranges read back (`check`), compared once the frame is
          * submitted.
          *
          * @type {{ command: any, readBack: () => Promise<Uint8Array[]> }[]}
          */
-        const checks = [];
+        let checks = NO_ITEMS;
         /**
          * The draws through the tessellator, whose asked room is read back
          * after the frame (`createGlTessellation`'s grow).
          *
          * @type {any[]}
          */
-        const tessellatedDraws = [];
+        let tessellatedDraws = NO_ITEMS;
         /** @type {(() => Promise<Uint8Array[]>) | null} */
         let roomRead = null;
         const frame = backend.beginFrame({ cut });
@@ -6711,7 +6723,7 @@ export function createGpuRenderer(services){
         // the frame is whole, rather than at record time, where its end is
         // not known yet.
         /** @type {Set<number>} */
-        const probeAt = new Set();
+        const probeAt = probing && probeSpec !== null ? new Set() : NO_PROBES;
         if (probing && probeSpec !== null)
         {
             /** @type {number[]} */
@@ -6742,7 +6754,7 @@ export function createGpuRenderer(services){
          *           before: () => Promise<any>,
          *           after: (() => Promise<any>) | null }[]}
          */
-        const probes = [];
+        let probes = NO_ITEMS;
         try
         {
             /** @type {any} */
@@ -6810,6 +6822,7 @@ export function createGpuRenderer(services){
                 {
                     if (!command.done)
                     {
+                        checks = grown(checks);
                         checks.push({ command, readBack: frame.copyOut(command.ranges) });
                     }
                     pass = null;
@@ -6817,6 +6830,7 @@ export function createGpuRenderer(services){
                 }
                 if (command.kind === 'tally')
                 {
+                    tallies = grown(tallies);
                     tallies.push({ command, readBack: frame.copyOut([
                         { buffer: geometryPasses.counters(), offset: 0, size: 4 },
                         ...command.args ? [{ buffer: command.args.buffer,
@@ -6897,6 +6911,7 @@ export function createGpuRenderer(services){
                 {
                     // A snapshot closes the pass, so the drawing pass is
                     // reopened over what the target holds.
+                    probes = grown(probes);
                     probes.push({ dump: command.probe, rect: command.scissor, command,
                         before: frame.snapshot(target.colour), after: null });
                     pass = null;
@@ -6992,6 +7007,7 @@ export function createGpuRenderer(services){
                         pipeline.groups[GLSL_GEOMETRY_DRAW_GROUP], command.tessellation.group);
                     pass.drawIndirect(command.tessellation.args.gpu,
                         command.tessellation.args.offset, false);
+                    tessellatedDraws = grown(tessellatedDraws);
                     tessellatedDraws.push(command.tessellation);
                 }
                 else if (command.indices)
@@ -7022,6 +7038,7 @@ export function createGpuRenderer(services){
                     {
                         pass.endOcclusionQuery();
                     }
+                    slots = grown(slots);
                     slots.push([command.occluded, slot]);
                 }
                 if (probeAt.has(at))
@@ -7073,8 +7090,9 @@ export function createGpuRenderer(services){
         }
         // The frame is submitted, so the probe read-backs resolve; each one
         // lands on its own dump line, which the report reads long after.
-        for (const probe of probes)
+        for (let at = 0; at < probes.length; at++)
         {
+            const probe = probes[at];
             const before = await probe.before();
             const after = probe.after ? await probe.after() : null;
             recording.dump[probe.dump] += ` before=${describeSnapshot(before, probe.rect)}`
@@ -7083,16 +7101,18 @@ export function createGpuRenderer(services){
                     .filter((/** @type {any} */ _, /** @type {number} */ k)=>k % 4 === 3)
                     .map(describeCensus).join(' ')}]`;
         }
-        for (const { command, readBack } of checks)
+        for (let k = 0; k < checks.length; k++)
         {
+            const { command, readBack } = checks[k];
             // Once: a frame replayed again (a frozen frame) has its line already.
             command.done = true;
             const held = await readBack().catch(error=>String(error?.message ?? error));
             recording.dump[command.dump] += typeof held === 'string'
                 ? ` gpu=not measured (${held})` : ` ${describeHeld(command.ranges, held)}`;
         }
-        for (const { command, readBack } of tallies)
+        for (let k = 0; k < tallies.length; k++)
         {
+            const { command, readBack } = tallies[k];
             const results = await readBack().catch(()=>null);
             /** @param {Uint8Array | undefined} bytes */
             const sampleWord = bytes=>(bytes ? new DataView(bytes.buffer, bytes.byteOffset, 4)
@@ -7115,7 +7135,10 @@ export function createGpuRenderer(services){
                 asked: asked[k], words: new Uint32Array(bytes.buffer, bytes.byteOffset, 2) }))))
                 .catch(()=>{});
         }
-        await countQueries(recording, slots, counted);
+        if (slots.length > 0 || recording.ending)
+        {
+            await countQueries(recording, slots, counted);
+        }
         freeDraws(recording);
         return copied ? copied() : null;
     };

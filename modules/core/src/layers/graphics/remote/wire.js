@@ -962,6 +962,13 @@ export function createReader({ ref, service, owned = false }){
     const freshCall = ()=>({ op: 0, t: 0, m: undefined, a: undefined, v: undefined,
         allocs: undefined, replies: undefined, lent: undefined,
         lentAt: 0, lentCount: 0, wait: undefined, serial: undefined });
+    /**
+     * The call each depth of reading reads into, and its argument lists by count: a reading
+     * within a played call (a nested `read`) has its own, so the outer call's stay as read.
+     * @type {{ call: ReadCall, lists: any[][] }[]}
+     */
+    const depths = [];
+    let depth = 0;
     /** Locate the lends in the current record. @param {ReadCall} call */
     const readLends = call=>{
         const count = emit32();
@@ -1028,7 +1035,8 @@ export function createReader({ ref, service, owned = false }){
             return call;
         }
         const count = bytes[at++];
-        const args = call.a = new Array(count);
+        const lists = depths[depth - 1].lists;
+        const args = call.a = lists[count] ??= new Array(count);
         for (let index = 0; index < count; index++)
         {
             if (bytes[at] === TAG.INT)
@@ -1076,8 +1084,8 @@ export function createReader({ ref, service, owned = false }){
          * waited call needs after (its serial) is taken from it there. What a
          * record holds of the batch's bytes is a view of them, good until the
          * reading returns: the bytes are then written over by a batch to
-         * come, so what is kept of them past `each` is copied. Its arguments
-         * are an array of its own, which may be kept.
+         * come, so what is kept of them past `each` is copied. So is its list of
+         * arguments, read into again by the next call of its count.
          *
          * @param {ArrayBufferLike} batch
          * @param {(call: ReadCall) => boolean | void} each  false stops the reading
@@ -1087,7 +1095,9 @@ export function createReader({ ref, service, owned = false }){
         read(batch, each, size = undefined, start = 0){
             size ??= batch.byteLength - start;
             const outer = { buffer, view, bytes, at, base };
-            const call = freshCall();
+            const reading = depths[depth] ??= { call: freshCall(), lists: [] };
+            const call = reading.call;
+            depth++;
             buffer = batch;
             view = new DataView(batch, start, size);
             bytes = new Uint8Array(batch, start, size);
@@ -1103,8 +1113,10 @@ export function createReader({ ref, service, owned = false }){
             }
             finally
             {
+                depth--;
                 ({ buffer, view, bytes, at, base } = outer);
                 call.lent = undefined;
+                call.a = undefined;
             }
         },
         /**

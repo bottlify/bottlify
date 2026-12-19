@@ -2721,13 +2721,13 @@ export function createPlayer({ root, lend }){
             // pointer: the bridge asks again of one it held at a count of zero.
             if (target === undefined && playing === 'reachable')
             {
-                return call.wait === WAIT.ANSWER ? { answer: false, outs: args } : false;
+                return call.wait === WAIT.ANSWER ? { answer: false, outs: args.slice() } : false;
             }
             // A layer reports on the last device it made, which the program may
             // have made only to ask what the hardware does and let go of.
             if (target === undefined && playing === 'diagnostics')
             {
-                return call.wait === WAIT.ANSWER ? { answer: null, outs: args } : null;
+                return call.wait === WAIT.ANSWER ? { answer: null, outs: args.slice() } : null;
             }
             if (playing === REFS_TO)
             {
@@ -2775,9 +2775,12 @@ export function createPlayer({ root, lend }){
             }
             if (answer instanceof Promise)
             {
+                // The reader's list is read into again by the next call: what an answer
+                // to come hands back is a copy.
+                const outs = args.slice();
                 const settled = answer.then((/** @type {any} */ value)=>{
-                    return beside ? { answer: value, outs: args, counts: heldCounts(asked) }
-                        : { answer: value, outs: args };
+                    return beside ? { answer: value, outs, counts: heldCounts(asked) }
+                        : { answer: value, outs };
                 });
                 if (reading && viewsInto(args, reading))
                 {
@@ -2795,8 +2798,8 @@ export function createPlayer({ root, lend }){
             {
                 return answer;
             }
-            return beside ? { answer, outs: args, counts: heldCounts(asked) }
-                : { answer, outs: args };
+            return beside ? { answer, outs: args.slice(), counts: heldCounts(asked) }
+                : { answer, outs: args.slice() };
         },
         object: objectAt,
         /**

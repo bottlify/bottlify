@@ -244,7 +244,7 @@ test('a flat structure whose member changes shape under the same keys reads back
     const read = [];
     const { buffer, length } = writer.give();
     createReader({ ref: number=>number, service: ()=>null }).read(buffer, call=>{
-        read.push(/** @type {any[]} */ (call.a));
+        read.push([.../** @type {any[]} */ (call.a)]);
     }, length);
     assert.deepEqual(read, values.map(value=>[value, 'after']));
 });
@@ -681,4 +681,44 @@ test('nested reads borrow their own lend bytes, released even when a reader stop
     reader.read(buffer, call=>{
         assert.deepEqual(numbersOf(call), expected);
     }, length);
+});
+
+test('a call\'s arguments are read into one list a count, and a reading within a call keeps'
+    + ' the outer call\'s as read', ()=>{
+    /** @param {number[]} numbers */
+    const batchOf = numbers=>{
+        const writer = writerOverRing();
+        for (const number of numbers)
+        {
+            writer.u8(OP.CALL);
+            writer.u32(0);
+            writer.string('Method');
+            writer.u8(2);
+            writer.value(number, ()=>undefined);
+            writer.value(number + 1, ()=>undefined);
+            writer.u8(0);
+            writer.u8(WAIT.NONE);
+        }
+        return writer.give();
+    };
+    const outer = batchOf([1, 3, 5]);
+    const inner = batchOf([100]);
+    const reader = createReader({ ref: number=>number, service: ()=>null });
+    /** @type {Set<unknown>} */
+    const lists = new Set();
+    /** @type {number[][]} */
+    const seen = [];
+    reader.read(outer.buffer, call=>{
+        const args = /** @type {any[]} */ (call.a);
+        lists.add(args);
+        if (args[0] === 3)
+        {
+            reader.read(inner.buffer, nested=>void seen.push([.../** @type {any[]} */ (
+                nested.a)]), inner.length);
+        }
+        seen.push([...args]);
+    }, outer.length);
+    // A list a call: one made at every record was the played side's garbage.
+    assert.equal(lists.size, 1);
+    assert.deepEqual(seen, [[1, 2], [100, 101], [3, 4], [5, 6]]);
 });

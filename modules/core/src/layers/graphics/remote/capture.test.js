@@ -52,7 +52,7 @@ test('a capture keeps every batch whole: the arguments, and where the guest memo
             /** @type {number[]} */
             const lent = [];
             eachLend(call, (slot, address, size)=>lent.push(address, size, slot));
-            calls.push({ op: call.op, m: call.m, a: call.a, lent });
+            calls.push({ op: call.op, m: call.m, a: call.a && [...call.a], lent });
         });
     assert.equal(calls.length, 2);
     assert.equal(calls[0].m, 'commands');

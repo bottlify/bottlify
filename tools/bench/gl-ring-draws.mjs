@@ -141,12 +141,15 @@ const floatBits = value=>{
 const MARKS = { engine: 1531, worker: 1543 };
 /**
  * Whether a sample is a mark of `length` elements: its elements' store, alone or made in
- * one piece by optimised code with the array (32 bytes more) and its memento (48).
+ * one piece by optimised code with the array and its memento. Elements are 8 bytes in
+ * node's V8 and 4 in a browser's, whose pointers are compressed (Electron's).
  * @param {number} size @param {number} length
  */
 const isMark = (size, length)=>{
-    const extra = size - (16 + 8 * length);
-    return extra === 0 || extra === 32 || extra === 48;
+    const wide = size - (16 + 8 * length);
+    const narrow = size - (8 + 4 * length);
+    return wide === 0 || wide === 32 || wide === 48 || narrow === 0 || narrow === 16
+        || narrow === 24;
 };
 /** Where a mark is kept, so that it is made. */
 const kept = { mark: /** @type {unknown} */ (null) };
