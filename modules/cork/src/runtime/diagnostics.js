@@ -627,6 +627,7 @@ export function createDiagnostics(state){
             // The instances and compiled modules made and collected (`moduleLives`): alive
             // past `heldModules` are modules something keeps after their regions went.
             moduleLives: rt.moduleLives() ?? 'not measured: no FinalizationRegistry',
+            heldKinds: heldKinds(rt.heldModules.values()),
             ...heldWeight(rt.heldModules.values()),
             cacheBytes: settings.cacheBytes,
             evictions: counts.evictions,
@@ -887,6 +888,27 @@ export function createDiagnostics(state){
         counters,
         diagnostics,
     };
+}
+
+/**
+ * The held modules by what made them, with the regions running in each kind: a batch's
+ * (this runtime's or the store's, before any relink), a relink of this runtime's, or a
+ * relink of another executor's taken from the store (`adopted`). Many batch modules of
+ * few regions each are code no relink gathered.
+ *
+ * @param {Iterable<import('./state.js').Held>} held
+ */
+export function heldKinds(held){
+    const kinds = { batch: { modules: 0, regions: 0 }, relinked: { modules: 0, regions: 0 },
+        adopted: { modules: 0, regions: 0 } };
+    for (const { records, taken } of held)
+    {
+        const [first] = records;
+        const kind = first?.linked !== true ? kinds.batch : taken ? kinds.adopted : kinds.relinked;
+        kind.modules++;
+        kind.regions += records.size;
+    }
+    return kinds;
 }
 
 /**

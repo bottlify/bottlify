@@ -22,7 +22,7 @@
 import { formRegion, formationOf, formedWith } from '../region.js';
 import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
-import { cacheKey, moduleKey, packRegion, unpackRegion } from './cache.js';
+import { cacheKey, moduleKey, packRegion, summaryOfShape, unpackRegion } from './cache.js';
 import { regionOfSummary, summaryOf } from './summary.js';
 import { usesX87 } from './variants.js';
 import { StoredBlocks } from './stored-blocks.js';
@@ -224,7 +224,7 @@ export function createStore(state){
     const sameCode = (shape, one)=>{
         const code = /** @type {Record<string, unknown>} */ (codeShapeOf(one));
         const theirs = /** @type {Record<string, unknown>} */ ({ ...shape, hash: undefined,
-            moved: undefined, summary: undefined });
+            moved: undefined, summary: undefined, summaryText: undefined });
         return shape.hash === one.region.hash
             && Object.keys(theirs).every(name=>same(theirs[name], code[name]))
             && Object.keys(code).every(name=>name in theirs);
@@ -451,7 +451,8 @@ export function createStore(state){
      * @returns {import('./summary.js').SummedRegion | null}
      */
     const regionOfRecord = (record, eip)=>{
-        const summary = settings.summaries === false ? undefined : record?.shape.summary;
+        const summary = settings.summaries === false || record === null ? undefined
+            : summaryOfShape(record.shape);
         if (record === null || summary === undefined)
         {
             return null;

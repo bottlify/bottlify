@@ -141,7 +141,13 @@ test('the module lives line says what is alive past what is held, and an engine 
     assert.equal(describeModuleLives({ heldModules: 16, moduleLives: { instances: 47,
         instancesCollected: 25, compiled: 40, compiledCollected: 20 } }),
     'module lives: instances 47 made, 25 collected, 22 alive, 6 past the 16 held;'
-        + ' compiled 40 made, 20 alive');
+        + ' compiled 40 made, 20 alive; held by kind: not measured');
+    assert.ok(describeModuleLives({ heldModules: 10, moduleLives: { instances: 10,
+        instancesCollected: 0, compiled: 10, compiledCollected: 0 }, heldKinds: {
+        batch: { modules: 4, regions: 5 }, relinked: { modules: 5, regions: 35 },
+        adopted: { modules: 1, regions: 16 } } })
+        .endsWith('held by kind: batch 4 (5 regions), relinked 5 (35 regions), adopted 1'
+            + ' (16 regions)'));
     assert.equal(describeModuleLives({ moduleLives: 'not measured: no FinalizationRegistry' }),
         'module lives: not measured: no FinalizationRegistry');
     assert.equal(describeModuleLives({}), 'module lives: not measured');

@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     CACHE_VERSION, RECORD_ROOM, cacheKey, memoryTranslationStore, moduleKey, packRegion,
-    seedRecords, unpackRegion,
+    seedRecords, summaryOfShape, unpackRegion,
 } from './cache.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 
@@ -35,6 +35,15 @@ test('a record round-trips, and bytes of another version or shape are a miss', (
         narrow: true, checked: true };
     assert.deepEqual(unpackRegion(packRegion({ ...region, shape }))?.shape, shape,
         'what forming made of the region, to form it again so');
+    // A summary comes back as its text, parsed only when asked for; the module after it whole.
+    const summary = /** @type {any} */ ({ plan: { spans: [[0x1000, 0x1010]] }, bytes: 16 });
+    const summed = unpackRegion(packRegion({ ...region, shape: { ...shape, summary } }));
+    assert.equal(summed?.shape?.summary, undefined, 'not parsed by a lookup');
+    assert.deepEqual(summaryOfShape(/** @type {any} */ (summed?.shape)), summary);
+    assert.deepEqual([...summed?.module ?? []], [...region.module]);
+    const cutShort = packRegion({ ...region, shape: { ...shape, summary } });
+    assert.equal(unpackRegion(cutShort.subarray(0, cutShort.length - region.module.length - 4)),
+        null, 'a summary past the end');
     const other = new Uint8Array(bytes);
     new DataView(other.buffer).setUint32(4, CACHE_VERSION + 1, true);
     assert.equal(unpackRegion(other), null, 'another version');

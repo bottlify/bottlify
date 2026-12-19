@@ -28,11 +28,13 @@
 import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from '../hash.js';
 import { decodeText } from './text.js';
 
+const encoder = new TextEncoder();
+
 /**
  * Bumped whenever the emitter changes what it emits for the same bytes, or
  * the record's format changes: a record of another version is a miss.
  */
-export const CACHE_VERSION = 211;
+export const CACHE_VERSION = 212;
 
 const MAGIC = 0x4b524f43; // 'CORK'
 
@@ -107,13 +109,28 @@ export function moduleKey({ version, features, variant = '', layoutId, bundleId 
  * leaving held for a window it does not reach), whether its loops' blocks have
  * entries of their own (`copies`), and
  * what publishing asks of the formed region (`summary`, `summary.js`), with
- * which a later run takes it without forming the region.
+ * which a later run takes it without forming the region. Read back, the summary is
+ * its text (`summaryText`), parsed only for the record taken (`summaryOfShape`): a
+ * lookup reads many records it does not take.
  *
  * @typedef {{ hash: string, targets?: [number, number[]][], stops?: number[],
  *     bases?: [number, number][], wide?: boolean, narrow?: boolean, floats?: boolean,
  *     moved?: boolean, checked?: boolean, frameFallback?: number, ownWindows?: boolean,
- *     copies?: boolean, summary?: import('./summary.js').RegionSummary }} RegionShape
+ *     copies?: boolean, summary?: import('./summary.js').RegionSummary,
+ *     summaryText?: string }} RegionShape
  */
+
+/**
+ * A shape's summary, parsed from its text the first time it is asked for.
+ * @param {RegionShape} shape @returns {import('./summary.js').RegionSummary | undefined}
+ */
+export function summaryOfShape(shape){
+    if (shape.summary === undefined && shape.summaryText !== undefined)
+    {
+        shape.summary = JSON.parse(shape.summaryText);
+    }
+    return shape.summary;
+}
 
 /**
  * @typedef {Object} CachedRegion
@@ -143,16 +160,21 @@ export const RECORD_ROOM = 128;
  * @returns {Uint8Array}
  */
 export function packRegion(region, version = CACHE_VERSION, inPlace = false){
-    const header = new TextEncoder().encode(JSON.stringify({
+    const { summary, summaryText, ...shape } = region.shape ?? {};
+    // The summary apart, after the header: a lookup reads it as text, unparsed.
+    const summed = summaryText ?? (summary === undefined ? undefined : JSON.stringify(summary));
+    const summaryBytes = summed === undefined ? new Uint8Array(0) : encoder.encode(summed);
+    const header = encoder.encode(JSON.stringify({
         labels: region.labels, cut: region.cut, entryTop: region.entryTop,
         instructions: region.instructions,
         ...(region.exportName === undefined ? {} : { exportName: region.exportName }),
         ...(region.moduleKey === undefined ? {} : { moduleKey: region.moduleKey }),
         ...(region.linked ? { linked: true } : {}),
         ...(region.closed?.length ? { closed: region.closed } : {}),
-        ...(region.shape === undefined ? {} : { shape: region.shape }),
+        ...(region.shape === undefined ? {} : { shape }),
+        ...(summaryBytes.length === 0 ? {} : { summaryBytes: summaryBytes.length }),
     }));
-    const head = 12 + header.length;
+    const head = 12 + header.length + summaryBytes.length;
     const { module } = region;
     const laid = inPlace && module.byteOffset >= head;
     const out = laid
@@ -163,6 +185,7 @@ export function packRegion(region, version = CACHE_VERSION, inPlace = false){
     view.setUint32(4, version, true);
     view.setUint32(8, header.length, true);
     out.set(header, 12);
+    out.set(summaryBytes, 12 + header.length);
     if (!laid)
     {
         out.set(module, head);
@@ -193,13 +216,20 @@ export function unpackRegion(bytes, version = CACHE_VERSION){
     try
     {
         const header = JSON.parse(decodeText(bytes.subarray(12, 12 + length)));
+        const summaryAt = 12 + length;
+        const summaryEnd = summaryAt + (header.summaryBytes ?? 0);
         if (!Array.isArray(header.labels) || !Array.isArray(header.cut)
-            || typeof header.entryTop !== 'number' || typeof header.instructions !== 'number')
+            || typeof header.entryTop !== 'number' || typeof header.instructions !== 'number'
+            || !Number.isInteger(summaryEnd) || summaryEnd > bytes.length)
         {
             return null;
         }
+        if (summaryEnd > summaryAt && typeof header.shape?.hash === 'string')
+        {
+            header.shape.summaryText = decodeText(bytes.subarray(summaryAt, summaryEnd));
+        }
         return {
-            module: bytes.subarray(12 + length), labels: header.labels, cut: header.cut,
+            module: bytes.subarray(summaryEnd), labels: header.labels, cut: header.cut,
             entryTop: header.entryTop, instructions: header.instructions,
             ...(typeof header.exportName === 'string' ? { exportName: header.exportName } : {}),
             ...(typeof header.moduleKey === 'string' ? { moduleKey: header.moduleKey } : {}),

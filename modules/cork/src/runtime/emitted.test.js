@@ -232,6 +232,8 @@ const EMITTED = {
     210: '788980f4b6d29e1f',
     // A linked call's slow way one function a module; ways out of one code share a tail.
     211: '5cefe6d062df4ae9',
+    // The same code: a record's summary lies apart from its header (`summaryOfShape`).
+    212: '5cefe6d062df4ae9',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

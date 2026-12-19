@@ -56,8 +56,18 @@ export function describeModuleLives(cork){
     return `module lives: instances ${lives.instances} made, ${lives.instancesCollected}`
         + ` collected, ${alive} alive, ${alive - (cork.heldModules ?? 0)} past the`
         + ` ${cork.heldModules ?? 0} held; compiled ${lives.compiled} made,`
-        + ` ${lives.compiled - lives.compiledCollected} alive`;
+        + ` ${lives.compiled - lives.compiledCollected} alive; held by kind:`
+        + ` ${heldKindsOf(cork.heldKinds)}`;
 }
+
+/**
+ * The held modules by what made them (cork's `heldKinds`): many batch modules of a region
+ * or two each are code no relink gathered.
+ * @param {any} kinds
+ */
+const heldKindsOf = kinds=>(kinds === null || typeof kinds !== 'object' ? 'not measured'
+    : ['batch', 'relinked', 'adopted'].map(kind=>`${kind} ${kinds[kind]?.modules ?? 0}`
+        + ` (${kinds[kind]?.regions ?? 0} regions)`).join(', '));
 
 /**
  * The compiled modules the run's thread keeps for its processes, in one line

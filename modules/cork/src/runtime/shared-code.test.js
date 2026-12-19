@@ -399,13 +399,12 @@ test('one executor of a process relinks at a time', ()=>{
 
 /**
  * Two runtimes of a process on one memory and one store, the second reaching it as an
- * executor's relay does (sharing no compiled module), run over the same 40 small regions
- * until each has them relinked or `turns` are out.
+ * executor's relay does (sharing no compiled module); `place(entry, i)` writes a small
+ * region at `entry`.
  *
  * @param {32 | 64} bits @param {object[]} configs  each runtime's own settings
- * @param {number} [turns]
  */
-const relinkPair = async(bits, configs, turns = 50)=>{
+const executorPair = (bits, configs)=>{
     const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16, bits });
     const at = pagesFor(layout, tablesSize(layout)) * PAGE;
     const initial = Math.ceil((at + SHARED_CODE_BYTES) / PAGE);
@@ -434,11 +433,21 @@ const relinkPair = async(bits, configs, turns = 50)=>{
                 sharedCode: { at, index, identity: run.identities.join() }, ...configs[index] },
             imports: { trap: ()=>0, rdtsc: ()=>0 },
         }));
+    /** @param {number} entry @param {number} i */
+    const place = (entry, i)=>bytes.set([0x05, i, 0, 0, 0, 0x35, 7, 0, 0, 0, 0xf4], entry);
+    return { a, b, records, read, at, ram, place };
+};
+
+/**
+ * `executorPair` run over the same 40 small regions until each has them relinked or
+ * `turns` are out.
+ *
+ * @param {32 | 64} bits @param {object[]} configs @param {number} [turns]
+ */
+const relinkPair = async(bits, configs, turns = 50)=>{
+    const { a, b, records, read, at, ram, place } = executorPair(bits, configs);
     const entries = Array.from({ length: 40 }, (_, i)=>0x100000 + i * 64);
-    for (const [i, entry] of entries.entries())
-    {
-        bytes.set([0x05, i, 0, 0, 0, 0x35, 7, 0, 0, 0, 0xf4], entry);
-    }
+    entries.forEach(place);
     /** @param {ReturnType<typeof createCorkRuntime>} who */
     const done = who=>(who.diagnostics().relinked ?? 0) >= entries.length;
     for (let turn = 0; turn < turns && !(done(a) && done(b)); turn++)
@@ -499,6 +508,56 @@ for (const bits of /** @type {const} */ ([32, 64]))
             assert.equal(other.heldBytes, one.relinkBytes, 'the same modules, held once more');
             assert.equal(other.adoptedBytes, other.heldBytes, 'all of them another\'s');
         });
+
+    test(`an executor that meets new code all the time relinks its own when another relinks,`
+        + ` ${bits}-bit`, async()=>{
+        // Doom 3's second executor never came to a quiet stretch of its own: it held 482
+        // batch modules of its own code while the first, relinking, held 29.
+        const { a, b, place } = executorPair(bits, [{}, { relinkQuiet: 2 ** 30 }]);
+        /** @param {ReturnType<typeof createCorkRuntime>} who @param {number[]} entries */
+        const meet = async(who, entries)=>{
+            for (const entry of entries)
+            {
+                if (who.entryOf(entry) < 0)
+                {
+                    who.noteHot(entry);
+                    who.noteHot(entry);
+                }
+            }
+            await who.translatePending();
+        };
+        const shared = Array.from({ length: 16 }, (_, i)=>0x100000 + i * 64);
+        shared.forEach(place);
+        /** @type {number[]} */
+        const ownA = [];
+        /** @type {number[]} */
+        const ownB = [];
+        for (let turn = 0; turn < 40; turn++)
+        {
+            // The second meets a region of its own every turn, never quiet for 2^30; the
+            // first, a few every eighth turn.
+            ownB.push(0x200000 + turn * 64);
+            place(ownB[turn], turn);
+            if (turn % 8 === 0)
+            {
+                for (let i = 0; i < 4; i++)
+                {
+                    ownA.push(0x300000 + (turn * 4 + i) * 64);
+                    place(ownA[ownA.length - 1], i);
+                }
+            }
+            await meet(a, [...shared, ...ownA]);
+            await meet(b, [...shared, ...ownB]);
+            await new Promise(resolve=>setTimeout(resolve, 0));
+        }
+        const [one, other] = [a.diagnostics(), b.diagnostics()];
+        assert.ok((one.relinks ?? 0) >= 3, `the first relinked ${one.relinks} times`);
+        assert.ok((other.relinks ?? 0) >= 1,
+            `the second relinked ${other.relinks} times as the first did`);
+        const { batch } = /** @type {NonNullable<typeof other.heldKinds>} */ (other.heldKinds);
+        assert.ok(batch.modules < ownB.length / 2,
+            `${batch.modules} batch modules held for ${ownB.length} regions of its own`);
+    });
 }
 
 test('an executor forming a region marks it for the others, for a while', ()=>{

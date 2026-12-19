@@ -140,6 +140,13 @@ export function createRelink(state){
     /** The relinks of the process in the store when this runtime last took them up. */
     let storedSeen = 0;
     /**
+     * Whether another executor relinked since this one last did: it found the program
+     * quiet, which is the process's, so this one's own relink due waits for no quiet of
+     * its own. An executor meeting new code all the time never had one, and held every
+     * batch it made: Doom 3's second held 482 modules where the first held 29.
+     */
+    let quietElsewhere = false;
+    /**
      * The process's relink given back once this runtime's chunks are all published, and the
      * others told once their records are in the store. Not once every batch is in: an
      * executor that keeps translating has one out at nearly every look, and held it for good.
@@ -323,6 +330,7 @@ export function createRelink(state){
             if (stored !== storedSeen && store !== null)
             {
                 storedSeen = stored;
+                quietElsewhere = true;
                 const waiting = [...regions].filter(record=>!record.linked);
                 if (waiting.length > 0 && adopt(waiting, store))
                 {
@@ -338,7 +346,7 @@ export function createRelink(state){
             // emitted and compiled a second time, and runs in the engine's baseline
             // code again until that is done - a process that ends soon after pays
             // it and gets nothing back.
-            if (rt.corkRetired - rt.modulePublishedAt < settings.relinkQuiet)
+            if (!quietElsewhere && rt.corkRetired - rt.modulePublishedAt < settings.relinkQuiet)
             {
                 counts.relinkNotQuiet++;
                 return false;
@@ -365,6 +373,7 @@ export function createRelink(state){
                 ...chunksOf(cold.filter(left),
                     Math.min(settings.relinkCold, settings.relinkRegions))];
             rt.modulesSinceRelink = 0;
+            quietElsewhere = false;
             counts.relinks++;
             // Two executors running the same code held two relinked copies of it, of
             // different bytes: what another relinked is taken as it made it.

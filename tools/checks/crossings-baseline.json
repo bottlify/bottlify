@@ -486,14 +486,14 @@
   },
   "cork/src/runtime/cache.js": {
    "JSON.stringify": {
-    "count": 1,
+    "count": 2,
     "repeating": 0,
-    "reason": "region header once per compile stored to the cache"
+    "reason": "region header and its summary, once per region stored to the cache"
    },
    "JSON.parse": {
-    "count": 1,
+    "count": 2,
     "repeating": 0,
-    "reason": "region header once per cache load"
+    "reason": "region header once per cache load, its summary once per record taken"
    },
    "new TextEncoder": {
     "count": 1,

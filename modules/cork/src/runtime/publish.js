@@ -825,9 +825,10 @@ export function createPublish(state){
      * instantiated in the turn the last compile came back.
      *
      * @param {Publishing} batch @param {string | object | undefined} source
+     * @param {boolean} relinked  another executor's relink: no new translation
      * @returns {WebAssembly.Instance | null}
      */
-    const instanceFor = (batch, source)=>{
+    const instanceFor = (batch, source, relinked)=>{
         if (source === undefined)
         {
             return null;
@@ -844,7 +845,7 @@ export function createPublish(state){
             }
             if (made !== null && typeof source === 'string')
             {
-                moduleLive(made, source, true);
+                moduleLive(made, source, !relinked);
             }
         }
         return made;
@@ -884,7 +885,8 @@ export function createPublish(state){
                 any = true;
                 const entry = batch.waiting[batch.next];
                 const { one, built, relink } = entry;
-                const instance = entry.instance ?? instanceFor(batch, entry.source);
+                const instance = entry.instance
+                    ?? instanceFor(batch, entry.source, built.linked === true);
                 if (instance !== null)
                 {
                     published += place(one, built, instance, relink);
@@ -956,7 +958,8 @@ export function createPublish(state){
                 }
                 if (instance !== undefined && key !== undefined)
                 {
-                    moduleLive(instance, key, true);
+                    // Another executor's relink taken up is no new code reached here.
+                    moduleLive(instance, key, one.cached.linked !== true);
                 }
             }
             if (instance !== undefined)

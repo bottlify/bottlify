@@ -183,7 +183,10 @@ reads, which do not test their page, are not made to test from then on.
   nothing. A run that meets a stored region's entry takes it by that summary without forming
   it: the bytes are hashed as the record names them, and the region is formed only when
   something asks for an instruction of it, or when the record is refused. A record with no
-  summary is formed as the record says and taken when the bytes hash the same. The store
+  summary is formed as the record says and taken when the bytes hash the same. The summary
+  lies apart after the record's header, read as text and parsed only for the record taken
+  (`summaryOfShape`): a lookup reads many records it does not take, and parsing every
+  summary was 6.7 % of the engine thread's garbage in Doom 3. The store
   also keeps a map of where its regions have entries: a run that meets a block of a stored region
   before the region's entry forms that region rather than a new one
   ([cork's README](../cork/how-it-works.md)). Every process of a run adds its
@@ -293,7 +296,11 @@ reads, which do not test their page, are not made to test from then on.
     the same code takes the other's batches as new code, and is never quiet for `relinkQuiet`)
     takes up another's all the same: a relink ended and its records in the store moves a count
     in the shared record (`relinksStored`), and each executor that sees it move moves its regions
-    to the modules it covers. The claim is given back once the relink's own chunks are
+    to the modules it covers. That move is also a quiet stretch for each of them: a relink due
+    there waits for no quiet of its own (`relinkQuiet`). An executor meeting new code all the
+    time never had one: Doom 3's second executor held 482 batch modules of its own code while
+    the first, relinking, held 29. Another's relink taken up counts toward no relink here, as
+    it is no new code. The claim is given back once the relink's own chunks are
     published, not once every batch is in: an executor that keeps translating has one out at
     nearly every look.
   - **One executor forms a region.** Two executors running one thread meet its new code
