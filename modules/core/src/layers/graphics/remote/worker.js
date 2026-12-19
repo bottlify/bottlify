@@ -150,7 +150,7 @@ const MAP_READ = 0x01;
 
 /**
  * @param {{ postMessage: (message: any, transfer?: Transferable[]) => void }} scope
- * @param {{ gpu: any, nudge?: (value: any) => void,
+ * @param {{ gpu: any,
  *     canvas?: (width: number, height: number) => any,
  *     driven?: { borrow: () => import('./lending.js').Borrower,
  *         drain: () => void },
@@ -1174,10 +1174,6 @@ export function serveGraphics(scope, deps){
         /** @param {any} data */
         async open(data){
             frames = data.frames ?? 'none';
-            if (!opened && data.gcNudge)
-            {
-                deps.nudge?.(data.gcNudge);
-            }
             if (listedFrom(data.watchBuffers) > 0)
             {
                 watchBuffers('graphics worker', listedFrom(data.watchBuffers));

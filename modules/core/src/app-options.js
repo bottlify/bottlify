@@ -246,7 +246,7 @@
  * @property {number} [quantum]  Guest instructions per scheduler turn. Lowering
  *           it is what makes `sample` a profile rather than a rumour.
  * @property {{ cores?: number, eager?: boolean, placement?: 'spread' | 'concentrate',
- *           gcNudge?: boolean | { everyMs?: number, bytes?: number }, executorIdleMs?: number,
+ *           executorIdleMs?: number,
  *           executorTranslators?: { add: (index: number, reach: any) => void,
  *               remove: (index: number) => void },
  *               executorWorker?: string | URL }} [cpu]
@@ -270,11 +270,6 @@
  *           `placement`, a debugging switch: `spread` (the default) runs each ready
  *           thread on a core of its own, `concentrate` all of them taking turns on
  *           the process's own core.
- *           `gcNudge`: each thread that holds the guest's memory makes and drops an
- *           untouched buffer (every 20 ms, 64 MB or a quarter of the guest's memory
- *           past 256 MB, unless named) so that JavaScriptCore collects its young
- *           garbage before it piles up; on by default where JavaScriptCore runs and
- *           nowhere else, `false` for none.
  *           `executorTranslators`: the run's own, set for each process on the thread
  *           the run's translation pool is on: its other executors are lent workers
  *           of the pool, as its own is, instead of each opening a translator.

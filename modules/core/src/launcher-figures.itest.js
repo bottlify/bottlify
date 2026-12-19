@@ -74,7 +74,7 @@ const launcherFigures = reader=>({
 test('a launcher reads its figures from the run\'s memory while a program runs on executors,'
     + ' asking nothing of an executor', { timeout: 240_000 }, async t=>{
     const app = await createApp({ executable: buildProgram(),
-        cpu: { cores: 3, gcNudge: { everyMs: 5, bytes: 4096 } } });
+        cpu: { cores: 3 } });
     t.after(()=>app.dispose());
     const reader = createLogReader({ memory: app.log.memory() });
 
@@ -100,8 +100,6 @@ test('a launcher reads its figures from the run\'s memory while a program runs o
     // No frame is ever presented: the instructions move as the guest retires them.
     const retired = read.map(figures=>figures.cpu.instructions);
     assert.ok(retired[retired.length - 1] > retired[0], `the instructions moved (${retired})`);
-    assert.ok(last.cpu.gcNudging === 1 && last.cpu.gcNudges > 0,
-        `the collector's nudges, as made (${last.cpu.gcNudges})`);
     const guest = last.zones.guest.bytes;
     assert.ok(typeof guest === 'number' && guest > 0,
         `the guest's memory, as its account holds it (${guest})`);

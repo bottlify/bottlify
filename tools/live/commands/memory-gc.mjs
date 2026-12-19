@@ -18,10 +18,11 @@
  *
  * Each thread is named by its worker, as `profile` names them: a mark made in
  * each worker (`performance.mark`, cleared at once) lands in the trace on its
- * thread. The collections the engine brings forward itself, by a buffer made
- * and dropped (`gc-nudge.js`), look to V8 like any other allocation; each
- * process's count of them over the window is said beside, and none counted is
- * the proof that none of the collections were ours.
+ * thread. The collections the engine brings forward itself for code its
+ * translator let go, by a buffer made and dropped (`gc-nudge.js`), look to V8
+ * like any other allocation; each process's count of them over the window is
+ * said beside, and none counted is the proof that none of the collections were
+ * ours.
  *
  * One full collection of the engine worker is asked for first, so that it
  * reports even when it would not have collected in the window.
@@ -50,7 +51,7 @@ const NUDGES = `(async()=>{
     {
         const d = id === 'run' ? await app.diagnostics() : await app.debug.diagnosticsOf(id);
         const cpu = (Array.isArray(d) ? d.find(x=>x.name === 'cpu') : d?.cpu)?.metrics ?? {};
-        out[id] = [cpu.gcNudges ?? null, cpu.codeNudges ?? null];
+        out[id] = cpu.codeNudges ?? null;
     }
     return JSON.stringify(out);
 })()`;
@@ -143,11 +144,10 @@ export async function run(args){
     }
     /** @param {number | null} now @param {number | null} then */
     const moved = (now, then)=>(now === null ? 'off or not measured' : now - (then ?? 0));
-    for (const [id, [gc, code]] of Object.entries(nudgesAfter))
+    for (const [id, code] of Object.entries(nudgesAfter))
     {
-        const [gcThen, codeThen] = nudgesBefore[id] ?? [null, null];
-        console.log(`process ${id}: the engine's own nudges in the window - every few ms`
-            + ` ${moved(gc, gcThen)}, for code let go ${moved(code, codeThen)} (on its process's`
-            + ' thread; an executor\'s are not counted)');
+        console.log(`process ${id}: the engine's own nudges in the window for code let go`
+            + ` ${moved(code, nudgesBefore[id] ?? null)} (on its process's thread; an`
+            + ' executor\'s are not counted)');
     }
 }

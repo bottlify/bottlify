@@ -27,8 +27,6 @@ import { journalPlaces } from './keeper.js';
 import { ringPacing } from './ring-pacing.js';
 import { createFrameClock } from './frame-clock.js';
 import { openGraphicsWorker } from './graphics-worker.js';
-import { gcNudgeOf } from '../layers/cpu/internal/gc-nudge.js';
-import { DEFAULT_MEMORY_SIZE } from '../layers/cpu/module.js';
 import { exitVolume } from './exit-volume.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../layers/graphics/webgpu/features.js';
 
@@ -553,15 +551,13 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 ...rest } = options;
             const { graphicsWorker = true, ...deviceKnobs } = knobs ?? {};
             // Neither worker setup nor pacing needs to keep the image after loading.
-            const { concurrency, cork, memorySize, watchBuffers } = rest;
+            const { concurrency, cork, watchBuffers } = rest;
             const software = rest.gpuAdapter === 'software';
-            const nudge = rest.cpu?.gcNudge;
             const returned = graphicsWorker === 'pixels' ? 'pixels' : 'bitmap';
             /** @param {import('@bottlify/cellar').MemoryHandle} run */
             const openWorker = async run=>{
                 const answer = await openGraphicsWorker(run, { frames: returned,
-                    software, watchBuffers: watchBuffers ?? false,
-                    gcNudge: gcNudgeOf(nudge, undefined, memorySize ?? DEFAULT_MEMORY_SIZE) });
+                    software, watchBuffers: watchBuffers ?? false });
                 if (answer.worker)
                 {
                     drawing = answer.worker;

@@ -199,9 +199,6 @@ export async function layerConfig(deps){
             // An executor whose worker went is a loss of the run's (`executorsLost`).
             divergence: reportDivergence,
             learnExecutors: options.startedBeside !== true,
-            // The threads holding the guest's memory bring JavaScriptCore's
-            // collections forward (`gc-nudge.js`): by default there only.
-            gcNudge: options.cpu?.gcNudge,
             executorIdleMs: options.cpu?.executorIdleMs,
             engineUrl: corkArtifacts(options.cork).moduleUrl,
             cork: {

@@ -461,7 +461,7 @@ function parse(argv){
             ? argv[argv.indexOf('--steam-session') + 1] : null,
         // `--steam-ticket APP=FILE` (any number): a ticket already in a file,
         // read by ticketsFromArgv, for a run with no session to ask with.
-        // createApp's `cpu` as JSON ('{"gcNudge":false}'), for a run that sets
+        // createApp's `cpu` as JSON ('{"cores":1}'), for a run that sets
         // what the flags here do not.
         cpuConfig: argv.includes('--cpu-config')
             ? JSON.parse(argv[argv.indexOf('--cpu-config') + 1]) : undefined,

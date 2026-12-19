@@ -20,7 +20,6 @@
 
 import { joinedSpace } from '../../cache/module.js';
 import { createCorkHost } from './cork-host.js';
-import { startGcNudge } from './gc-nudge.js';
 import { storeClient } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
@@ -240,11 +239,6 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             }
         },
     });
-    // This thread holds the guest's memory too (`gcNudge`, settled by the process).
-    if (config.gcNudge)
-    {
-        startGcNudge(config.gcNudge);
-    }
     const bellWords = openWords(bell);
     const routines = unbroken === undefined ? null : unbrokenTable(unbroken);
     // How long a wait looks before it sleeps: longer while the host has a core

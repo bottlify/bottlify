@@ -410,9 +410,6 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  * @property {{ simd: boolean, tailCalls: boolean, sharedMemory: boolean,
  *     defaultNaNNegative: boolean }} [features]  What the engine translates for in place of
  *     what it finds in this host's: the tests run here what another host's translator makes.
- * @property {{ everyMs: number, bytes: number } | false} [gcNudge]  How the threads holding
- *     the guest's memory bring JavaScriptCore's collections forward (`gc-nudge.js`), as the
- *     process settled it; an executor's worker nudges by it.
  * @property {32 | 64} [bits]  64 for a long-mode (x86-64) process: the engine's 64-bit state
  *     block, run on its long-mode interpreter, on one executor. Default 32.
  */

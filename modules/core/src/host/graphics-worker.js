@@ -16,7 +16,6 @@ import { attachGraphicsWorker } from '../layers/graphics/remote/connect.js';
  * @property {boolean} [software]
  * @property {boolean} [capture]
  * @property {boolean | number} [watchBuffers]
- * @property {{ everyMs: number, bytes: number } | null} [gcNudge]
  * @property {(url: URL | string) => any} [make]
  */
 
@@ -45,7 +44,7 @@ export async function openGraphicsWorker(run, options = {}){
         joined = true;
         const opening = link.link.call('graphics', 'open', [{
             frames: options.frames ?? 'bitmap', software: options.software,
-            capture: options.capture, watchBuffers: options.watchBuffers, gcNudge: options.gcNudge,
+            capture: options.capture, watchBuffers: options.watchBuffers,
         }]);
         const adapter = deadline === Infinity ? await opening : await Promise.race([
             opening,

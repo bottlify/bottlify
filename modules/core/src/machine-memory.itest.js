@@ -200,11 +200,6 @@ test('a run made with machineMemory reports it, and a block past it is refused, 
         const machine = cpu?.machineMemory;
         assert.ok(machine && machine.limit === limit, JSON.stringify(machine));
         assert.ok(machine.usedPeak <= machine.limit);
-        // A bound on the machine's memory nudges no collector V8 runs: it sizes
-        // its young generation by what it allocates, and an untouched buffer of
-        // a quarter of the guest's memory every 20 ms only forces full
-        // collections (api.md: on by default where JavaScriptCore runs alone).
-        assert.equal(cpu.gcNudges, null, 'no nudge on V8');
     });
 
 // A Windows commits no more than its RAM and page file hold. A bottle of 512 MiB with no disk

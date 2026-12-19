@@ -7,7 +7,7 @@
 import { createCorkHost } from './internal/cork-host.js';
 import { placeTsc } from './internal/tsc.js';
 import { mayWait, openAccount } from '@bottlify/cellar';
-import { codeNudgesMade, gcNudgeOf, releasedCode, startGcNudge } from './internal/gc-nudge.js';
+import { codeNudgesMade, releasedCode } from './internal/gc-nudge.js';
 import { createBell, createRemoteExecutor } from './internal/executor.js';
 import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE } from './internal/store-relay.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './internal/unbroken.js';
@@ -321,10 +321,6 @@ CPU_COUNTERS.push('cork.regions', 'cork.invalidations', 'cork.sharePpm',
     // the time it spent translating in it, the times translated code came
     // back to the host in it -- what a heavy frame is read against.
     'cork.frameSharePpm', 'cork.frameTranslateNs', 'cork.frameLeaves');
-// The buffers made to bring JavaScriptCore's collections forward (`gc-nudge.js`),
-// written as each is made or refused: `gcNudging` is 0 where none are made.
-const GC_AT = CPU_COUNTERS.length;
-CPU_COUNTERS.push('gcNudging', 'gcNudges', 'gcNudgesRefused');
 // The reports asked of the other executors' workers over their links, each a
 // round trip there: what a reader of the run's memory never needs to ask.
 const EXECUTOR_REPORTS = CPU_COUNTERS.length;
@@ -505,11 +501,11 @@ export function createCpuModule(){
              *          closing: Map<number, Promise<void>>, retiredClosed: number,
              *          closedIdle: number,
              *          idleWatch: any,
-             *          nudge: ReturnType<typeof startGcNudge> | null, store: any, engine: any
+             *          store: any, engine: any
              *          figures: import('@bottlify/cellar').Table | null }}
              */
             const state = {
-                host: null, thunks: null, running: false, tableWritten: false, nudge: null,
+                host: null, thunks: null, running: false, tableWritten: false,
                 // Its counters in the run's memory (`CPU_COUNTERS`), once registered.
                 figures: null,
                 // The engine module once loaded: its `writeStackBounds` names a thread's stack.
@@ -1060,11 +1056,6 @@ export function createCpuModule(){
                         throw new Error(problem);
                     }
                     const several = settings.executors > 1;
-                    // By the host alone, a bounded machine's memory or not: V8 keeps
-                    // little garbage to nudge out, and a buffer of a quarter of the
-                    // guest's memory every 20 ms put .NET 4.8's setup under
-                    // --machine at 72 % of its thread in V8's collector.
-                    const nudging = gcNudgeOf(config?.gcNudge, undefined, settings.memorySize);
                     if (keepsTableImporters())
                     {
                         log.warn('cpu', 'this host\'s WebAssembly (V8 before 13, Node.js 22)'
@@ -1099,9 +1090,6 @@ export function createCpuModule(){
                         executors: settings.executors,
                         // One time-stamp counter for every executor (`useGuestClock`).
                         ...(several ? { tsc: placeTsc(forLife) } : {}),
-                        // Settled here, once, for every executor of the process:
-                        // each thread that holds the guest's memory is nudged.
-                        gcNudge: nudging ?? /** @type {false} */ (false),
                         translationZone: TRANSLATION_ZONE_BYTES,
                         // The machine's memory: each executor's translations held on
                         // the process's holder, given back with it.
@@ -1157,14 +1145,6 @@ export function createCpuModule(){
                     {
                         state.host.onGrow?.(listener);
                     }
-                    state.nudge?.stop();
-                    state.nudge = nudging ? startGcNudge(nudging, undefined, (made, refused)=>{
-                        frameCounters.set(0, GC_AT + 1, made);
-                        frameCounters.set(0, GC_AT + 2, refused);
-                    }) : null;
-                    frameCounters.set(0, GC_AT, nudging ? 1 : 0);
-                    frameCounters.set(0, GC_AT + 1, 0);
-                    frameCounters.set(0, GC_AT + 2, 0);
                     if (several)
                     {
                         // What crosses to a worker is data: the translation store
@@ -1893,9 +1873,6 @@ export function createCpuModule(){
                  */
                 runSlice(maxInstructions){
                     state.running = true;
-                    // A load runs slice after slice without the event loop
-                    // coming round to the nudge's timer (`gc-nudge.js`).
-                    state.nudge?.poke();
                     const machine = started();
                     const from = machine.eip();
                     let instructions = 0;
@@ -2421,11 +2398,6 @@ export function createCpuModule(){
                     // opens at its start (`EXECUTORS_OPENED_KEY`).
                     executorsClosed: instance.closedIdle,
                     executorsRanAtOnce: instance.ranAtOnce,
-                    // The buffers made to bring JavaScriptCore's collections forward
-                    // on this thread (`gcNudge`); null where none are made.
-                    gcNudges: instance.nudge?.made() ?? null,
-                    // Those the browser would not make, near its limit.
-                    gcNudgesRefused: instance.nudge?.refused() ?? null,
                     // Collections brought forward on this thread for translated
                     // code let go (`releasedCode`), every process's on it together.
                     codeNudges: codeNudgesMade(),
@@ -2519,8 +2491,6 @@ export function createCpuModule(){
                 {
                     current.host.stop();
                 }
-                current.nudge?.stop();
-                current.nudge = null;
                 // Every executor's worker gone before the machine is. One still
                 // opening closes itself once open.
                 current.openExecutor = null;

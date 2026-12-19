@@ -50,8 +50,7 @@ test('the cpu names the run\'s accounts where they lie, and its heaps as not mea
     // only when a report is asked for.
     assert.equal(zones.heaps.pools['cpu.executors'], 0);
     assert.deepEqual(zones.heaps.notMeasured, ['cpu.translationState', 'cpu.translationStore']);
-    assert.deepEqual(CPU_COUNTERS.slice(-5),
-        ['gcNudging', 'gcNudges', 'gcNudgesRefused', 'executorReports', 'executorReportsRefused']);
+    assert.deepEqual(CPU_COUNTERS.slice(-2), ['executorReports', 'executorReportsRefused']);
     await cpuModule.dispose();
 });
 

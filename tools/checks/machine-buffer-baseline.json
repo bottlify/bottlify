@@ -3,7 +3,7 @@
  "files": {
   "modules/core/src/layers/cpu/internal/gc-nudge.js": {
    "new ArrayBuffer(n)": {
-    "count": 2,
+    "count": 1,
     "reason": "a throwaway allocation that makes the collector run; holds no data, the owner decides whether it stays: task 8"
    }
   },

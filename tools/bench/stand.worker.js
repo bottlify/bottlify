@@ -14,7 +14,6 @@
  */
 
 import { recordFor, runStand } from './stand.js';
-import { gcNudgeOf, startGcNudge } from '../../modules/core/src/layers/cpu/internal/gc-nudge.js';
 
 const IMAGES = { 32: '../../modules/cork/bench/micro/images/',
     64: '../../modules/cork/bench/micro/images64/' };
@@ -62,18 +61,14 @@ self.onmessage = async(/** @type {MessageEvent} */ event)=>{
         // nothing of the page's, an iPhone's included (`withoutFaultingTailCalls`
         // is applied only where asked).
         const cork = {};
-        // On JavaScriptCore the hosts each workload makes are collected late
-        // unless nudged, as the engine's thread is.
-        const nudging = gcNudgeOf(undefined, navigator.userAgent, 16 << 20);
-        const nudge = nudging === null ? null : startGcNudge(nudging);
-        self.postMessage({ settings: { cork, nudge: nudging } });
+        self.postMessage({ settings: { cork } });
         const arms = [];
         for (const arm of named)
         {
             const module = await import(here(arm.url).href);
             arms.push({ createCorkHost: module.createCorkHost,
                 createRunAccount: module.createRunAccount, engine: module.engine,
-                label: arm.name, tick: nudge === null ? undefined : nudge.poke,
+                label: arm.name,
                 cork: arm.callTargets === false ? { ...cork, callTargets: false } : cork });
         }
         const record = await recordOf();

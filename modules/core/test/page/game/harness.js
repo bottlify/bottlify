@@ -27,8 +27,6 @@ import { createApp } from '../../../src/app.js';
 import { placeHooks, watchFrom } from '../../../src/host/serve.js';
 import { rangeFetcher } from '../../../src/bundle-fetch.js';
 import { requireGraphicsWorker } from '../../../src/host/graphics-worker.js';
-import { gcNudgeOf } from '../../../src/layers/cpu/internal/gc-nudge.js';
-import { DEFAULT_MEMORY_SIZE } from '../../../src/layers/cpu/module.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../../../src/layers/graphics/webgpu/features.js';
 import { createFakeDevice } from '../../../src/layers/graphics/webgpu/internal/fake-device.js';
 import { createInputRoute } from '../../../src/layers/input/route.js';
@@ -1575,15 +1573,12 @@ export function createHarness(canvas, how = {}){
         // for `tools/read/graphics-replay.mjs` to play again in node; the capture
         // is posted to the driver's server at `captureGraphicsTo` at the end.
         const captureGraphics = request.captureGraphics === true;
-        // Nudged as the player's is, by the run's own setting.
-        const gcNudge = gcNudgeOf(request.cpu?.gcNudge, undefined,
-            request.memorySize ?? DEFAULT_MEMORY_SIZE);
         const graphicsWorker = request.fakeGpu
-            ? requireGraphicsWorker({ frames: 'count', capture: captureGraphics, gcNudge,
+            ? requireGraphicsWorker({ frames: 'count', capture: captureGraphics,
                 url: new URL(`./fake-graphics.worker.js?pipelineMs=${request.fakePipelineMs ?? 0}`
                     + `&features=${(request.fakeFeatures ?? []).join(',')}`, import.meta.url) })
             : request.graphicsWorker
-                ? requireGraphicsWorker({ capture: captureGraphics, gcNudge,
+                ? requireGraphicsWorker({ capture: captureGraphics,
                     frames: request.graphicsWorker === 'pixels' ? 'pixels' : 'bitmap' })
                 : null;
         // A run without a cinematic never needs the decoder. Pass a URL

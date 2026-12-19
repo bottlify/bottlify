@@ -58,8 +58,7 @@ const letter = at=>String.fromCharCode(65 + at);
 /**
  * An arm: a build's cork host and translator, the settings the browser needs of
  * the translator (`withoutFaultingTailCalls`), which never change what the
- * guest computes, and what to do after each iteration (a JavaScriptCore
- * thread's nudge to collect). `space` is the GiB of a space its 64-bit workloads
+ * guest computes. `space` is the GiB of a space its 64-bit workloads
  * run in, its 32-bit ones in one of 2 GiB as a 32-bit process is (cork's `spaceLayout`,
  * Cellar's frames of `run`, a run's memory every host of the arm takes its pages from):
  * the page table every access goes through; none for the RAM's own layout.
@@ -67,7 +66,7 @@ const letter = at=>String.fromCharCode(65 + at);
  * that has one is made in.
  * @typedef {{ createCorkHost: (options: any) => any, createRunAccount?: (sizes?: any) => any,
  *     engine: any, label?: string,
- *     cork?: Record<string, any>, tick?: () => void, space?: number, run?: object }} Arm
+ *     cork?: Record<string, any>, space?: number, run?: object }} Arm
  * @typedef {{ name: string, bits: 32 | 64, image: Uint8Array }} Workload
  * @typedef {{ retired: number, eax: string, regions: number,
  *     mechanisms: Record<string, number> }} Work
@@ -115,7 +114,6 @@ function hostOf(arm, workload, profile){
                 await host.cork().translatePending();
                 retired += host.runSlice(100_000);
             }
-            arm.tick?.();
         },
         retired: ()=>retired,
         /** Its frames given back to the arm's run, and what its translator took of the tab:
