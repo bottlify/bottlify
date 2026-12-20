@@ -19,7 +19,7 @@
  * page's going away ends leaves it all the same.
  */
 
-import { formRegion, formationOf, formedWith, releaseBlocks } from '../region.js';
+import { formRegion, formationOf, formedWith } from '../region.js';
 import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { cacheKeys, moduleKey, packRegion, summaryOfShape, textOfSummary,
@@ -367,32 +367,19 @@ export function createStore(state){
         const seam = rt.seamStops.get(keyOf(eip, entryTop));
         const region = formAt(eip, seam === undefined ? {} : { stops: [seam] }, shared, liveBase);
         counts.formedBlocks += region.blocks.length;
-        for (const block of region.blocks)
-        {
-            if (block.start !== eip && holderAt(block.start, entryTop) !== null)
-            {
-                counts.formedHeld++;
-            }
-        }
+        counts.formedHeld += region.blocks.filter(block=>block.start !== eip
+            && holderAt(block.start, entryTop) !== null).length;
         // A stop can break a loop or leave room under the caps for another path.
         // Judge copies on the blocks forming actually takes.
         const unrun = seen === null ? [] : unrunStops(region, seen);
         const reachable = unrun.length === 0 ? region : formAt(eip, {
             stops: region.stops === undefined ? unrun : [...unrun, ...region.stops],
             bases: region.bases }, shared);
-        if (reachable !== region)
-        {
-            releaseBlocks(region);
-        }
         const held = settings.translateOnce === false ? [] : stopsOf(reachable, entryTop, holderAt);
         counts.onceStops += held.length;
         counts.unrunStops += unrun.length;
         const stopped = held.length === 0 ? reachable : formAt(eip, {
             stops: [...held, ...reachable.stops ?? []], bases: region.bases }, shared);
-        if (stopped !== reachable)
-        {
-            releaseBlocks(reachable);
-        }
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && unrun.length > 0)
         {
             const [from, to] = ownSpan(stopped);
@@ -1051,35 +1038,15 @@ export function createStore(state){
      * any top's), that the step has no answer for yet.
      *
      * @param {Forming} step @param {number} from
-     * @param {number[]} [asked]  both answers are guaranteed before an async step resumes
      */
-    const keysFrom = (step, from, asked)=>{
-        if (asked)
-        {
-            const mode = (rt.loose ? 1 : 0) | (rt.readsChecked ? 2 : 0) | (rt.mapped ? 4 : 0);
-            if (step.askedMode !== mode)
-            {
-                asked.length = 0;
-                step.askedMode = mode;
-            }
-        }
-        /** @type {string[] | null} */
-        let keys = null;
+    const keysFrom = (step, from)=>{
+        /** @type {string[]} */
+        const keys = [];
         for (let at = from; at < step.batch.length; at++)
         {
             const key = step.batch[at][0];
             const eip = step.batch[at][1];
             const owner = storedOwner(eip, key % 16);
-            if (asked)
-            {
-                // Publication can change the owner or the run's modes between turns.
-                const request = owner >= 0 ? owner : key;
-                if (asked[at] === request)
-                {
-                    continue;
-                }
-                asked[at] = request;
-            }
             const entry = owner >= 0 ? Math.floor(owner / 16) : eip;
             const top = owner >= 0 ? owner % 16 : key % 16;
             for (let choice = 0; choice < 2; choice++)
@@ -1087,30 +1054,30 @@ export function createStore(state){
                 const one = candidateKey(entry, top, choice === 1);
                 if (step.known?.has(one) !== true)
                 {
-                    (keys ??= []).push(one);
+                    keys.push(one);
                 }
             }
         }
         return keys;
     };
     /**
-     * Wait for both keys before forming, so an async hit can stand for
-     * the region. A miss or a failed read also counts as an answer.
+     * As `prefetch`, of a store that answers only a turn later (another executor's,
+     * reached through its process): the records are asked, the step waits
+     * (`asking`), and `answered` is called once they are all back - a key with no
+     * record known as that. Without it such a runtime formed every region its
+     * store held before it learned the store held it: an executor of a process
+     * started warm formed some twenty thousand regions a run it then took whole.
+     * Answers whether anything was asked.
+     *
      * @param {Forming} step @param {any} store @param {number} from
      * @param {() => void} answered
      */
     const askBefore = (step, store, from, answered)=>{
-        const keys = keysFrom(step, from, step.asked ??= []);
-        if (keys === null)
+        const keys = keysFrom(step, from);
+        if (keys.length === 0)
         {
             return false;
         }
-        requestRecords(step, store, keys, answered);
-        return true;
-    };
-    /** @param {Forming} step @param {any} store @param {string[]} keys
-     * @param {() => void} answered */
-    const requestRecords = (step, store, keys, answered)=>{
         step.asking = true;
         counts.askedBefore++;
         Promise.all(keys.map(key=>Promise.resolve().then(()=>fetchCandidate(store, key))
@@ -1123,11 +1090,17 @@ export function createStore(state){
                 step.asking = false;
                 answered();
             });
+        return true;
     };
     /**
-     * Ask for new callees together so a remote store costs one wait per caller.
+     * The batch's candidates' records asked of a store across a link before
+     * they are formed, in one wait, at both keys each (`recordBefore`).
+     *
      * @param {Forming} step @param {any} store
-     * @param {number} [from]  first new candidate
+     * @param {number} [from]  the first candidate asked for: the callees a region just
+     *     formed added to the batch are asked for together as it is formed, one wait a
+     *     region - formed first and looked up after, a process started again formed two
+     *     regions of three it then took from the store
      */
     const prefetch = (step, store, from = step.next)=>{
         if (store.readCurrent)
@@ -1135,14 +1108,10 @@ export function createStore(state){
             return;
         }
         const keys = keysFrom(step, from);
-        if (keys === null)
-        {
-            return;
-        }
         try
         {
             /** @type {(Uint8Array | null | undefined)[] | undefined} */
-            const answers = store.getManyNow(keys);
+            const answers = keys.length === 0 ? undefined : store.getManyNow(keys);
             for (let at = 0; at < (answers?.length ?? 0); at++)
             {
                 const bytes = answers?.[at];

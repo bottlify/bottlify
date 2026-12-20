@@ -131,6 +131,10 @@ export class LocalSet {
         return this;
     }
 
+    clear(){
+        this.rows.fill(0, this.at, this.at + this.length);
+    }
+
     copy(){
         const copy = new LocalSet(undefined, this.length);
         copy.addAll(this);

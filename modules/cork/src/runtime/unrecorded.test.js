@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { MODE_64 } from '../decode/decoder.js';
 import { FTOL2, fingerprint } from '../helpers.js';
-import { formRegion, instructionCount, keptRecords, markAt, recorded, releaseBlocks, startAt,
+import { formRegion, instructionCount, keptRecords, markAt, recorded, startAt,
     withRecords } from '../region.js';
 import { CODE, POOL, bodyOf, preambleOf, programBytes, random } from '../testing/sequences.js';
 import { nested, pool } from '../testing/long-machine.js';
@@ -337,7 +337,6 @@ function judge(bodies){
             }
             const given = { ...form, translatable: undefined };
             assert.deepEqual(withRecords(lean, given), full, `${where}: formed again otherwise`);
-            releaseBlocks(lean);
             regions++;
             x87 += tops.length > 1 ? 1 : 0;
             kept += full.blocks.some(block=>keptRecords(block).some(one=>one.helper)) ? 1 : 0;

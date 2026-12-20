@@ -16,7 +16,7 @@
  * modules compiled off the thread first (`compileOn`).
  */
 
-import { formationOf, hashRegion, releaseBlocks, withRecords } from '../region.js';
+import { formationOf, hashRegion, withRecords } from '../region.js';
 import { emitBatch, inputsOf, relinkJob } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
@@ -747,9 +747,7 @@ export function createPublish(state){
             relinkOne(one, built, instance, relink.store, relink.key);
             return 0;
         }
-        const published = applyBuilt(one, built, instance);
-        releaseBlocks(one.region);
-        return published;
+        return applyBuilt(one, built, instance);
     };
 
     /**
@@ -1039,7 +1037,6 @@ export function createPublish(state){
                     one.region = { entry, hash, entries: region.entries, pages, reads, formable,
                         sources, stops, bases, bytes, summary };
                     one.formedRegion = undefined;
-                    releaseBlocks(region);
                 }
                 // By its block starts: a region a record stands for answers them unformed.
                 for (const start of one.region.entries)

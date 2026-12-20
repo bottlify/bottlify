@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
+import { random } from '../testing/sequences.js';
 import {
     closeTables, f64Table, i32Table, lastingI32Table, openTables, optionalTables, placeWorkspace,
     placeWorkspaceIn, placeWorkerWorkspace,
@@ -184,4 +185,64 @@ test('a workspace placed in a run lies in its memory, and goes back to it', asyn
     }
     assert.deepEqual(run.figures().places, placesBefore);
     await run.close();
+});
+
+test('reused table headers match fresh views across scopes and replacement ranges', ()=>{
+    const next = random(0x52e7);
+    const bytes = 32768;
+    const base = 64;
+    const sizes = Array.from({ length: 96 }, ()=>Math.floor(next() * 48));
+    for (let range = 0; range < 2; range++)
+    {
+        const memory = new SharedArrayBuffer(base + bytes);
+        placeWorkspace(memory, base, bytes, ()=>{
+            throw new Error('unexpected growth');
+        }, ()=>{});
+        try
+        {
+            for (let pass = 0; pass < 4; pass++)
+            {
+                openTables();
+                try
+                {
+                    const actual = new Int32Array(memory).fill(-1);
+                    const reference = actual.slice();
+                    let low = base / 4;
+                    let high = low + bytes / 4;
+                    for (let i = 0; i < sizes.length; i++)
+                    {
+                        const length = sizes[i];
+                        const lasting = i % 3 === 0;
+                        const aligned = length + (length & 1);
+                        if (lasting)
+                        {
+                            high -= aligned;
+                        }
+                        const start = lasting ? high : low;
+                        const table = lasting ? lastingI32Table(length) : i32Table(length);
+                        assert.equal(table.buffer, memory);
+                        assert.equal(table.byteOffset, start * 4);
+                        assert.equal(table.length, length);
+                        if (!lasting)
+                        {
+                            reference.fill(0, start, start + length);
+                            low += aligned;
+                        }
+                        assert.deepEqual(table, reference.subarray(start, start + length));
+                        table.fill(i);
+                        reference.fill(i, start, start + length);
+                    }
+                    assert.deepEqual(actual, reference);
+                }
+                finally
+                {
+                    closeTables();
+                }
+            }
+        }
+        finally
+        {
+            releaseWorkspace();
+        }
+    }
 });

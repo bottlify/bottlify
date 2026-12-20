@@ -212,19 +212,17 @@ export const CallStack = Object.freeze({
  * (`must`), the locals the code after the call reads before writing (`after`),
  * and what the return reloads (`reloads`).
  *
- * @typedef {{ block: number, written: LocalSet, must?: LocalSet,
- *     segment?: Segment | null, after?: LocalSet, reloads?: LocalSet }} CallSite
+ * @typedef {{ block: number, written: LocalSet, must?: LocalSet, previous?: CallSite,
+ *     exposed?: LocalSet, after?: LocalSet, reloads?: LocalSet }} CallSite
  */
 
 /**
- * A stretch of one block's code as `planPaths` follows it: the block's own
- * code (`after` null) or what follows its call's return, the locals it reads
- * before writing them (`exposed`, every copy of the block together), the
- * locals written so far where no branch skips the write (`must`), and those
- * written before its first way to another block (`kill`).
+ * A block or the stretch after a call shares exposed reads with its copies.
+ * Only writes no branch skips count towards `must`. The first way out
+ * freezes their contribution to the block's kill set.
  *
  * @typedef {{ block: number, exposed: LocalSet, must: LocalSet,
- *     kill: LocalSet | null, after: CallSite | null, entry: boolean }} Segment
+ *     frozen: boolean, after: CallSite | null, entry: boolean }} Segment
  */
 
 /**
@@ -1171,9 +1169,7 @@ export function emitRegion(context, region, options = {}){
  * @property {ReturnType<typeof instructionFacts>} use
  * @property {ReturnType<typeof recordFieldsOf>} recordFields
  * @property {LocalSet} recordLocals
- * @property {Set<number>} entered
- * @property {Set<number>} interior
- * @property {Map<number, number>} copyIndex
+ * @property {Int32Array} copyIndex
  * @property {ReturnType<typeof describeAccesses>} sources  the instruction descriptors
  * @property {WindowPlan | null} memoryPlan  the access groups
  */
@@ -1218,6 +1214,14 @@ function movesStackAnywhere(instruction){
     }
     return !((op === 'add' || op === 'sub' || op === 'and') && operands[1]?.kind === 'imm');
 }
+
+/** In copyIndex, positive entries are one-based copies, zero or absent an ordinary block. */
+const ENTERED = -2;
+const REACHED = -1;
+const CLOSED = -3;
+
+/** @param {number} index */
+const interior = index=>index > 0 || index === CLOSED;
 
 /** The kinds of an item of a range (`ranges`): a block, a loop, a copy, a pair's second turn. */
 const ITEM_LOOP = 1;
@@ -1541,7 +1545,7 @@ export class RegionEmitter {
         // is their labels' order too.
         this.region = planned?.region ?? (!this.structure.reordered
             ? region : { ...region,
-                blocks: Array.from(this.structure.order, at=>region.blocks[at]) });
+                blocks: region.blocks.map((_, i)=>region.blocks[this.structure.order[i]]) });
         /** The planning of the region's x87 (`analyseX87`). */
         this.x87Plan = planned !== null ? planned.x87
             : analyseX87(this.region, context.leaveOut, entryTop, checked, this.callReturn,
@@ -1687,14 +1691,8 @@ export class RegionEmitter {
          * @type {(LocalSet | undefined)[]}
          */
         this.blockWrites = [];
-        /**
-         * By block, the guest call it ends with as a wasm call (`callAndReturn`):
-         * the locals the block wrote before the call, and whether the call may go
-         * on past the target without the transfer -- a function that does nothing,
-         * returned from in place -- carrying them on unstored.
-         * @type {Map<number, CallSite>}
-         */
-        this.callSites = new Map();
+        /** The calls ending each block, one per emitted copy. @type {(CallSite | undefined)[]} */
+        this.callSites = [];
         /**
          * Whether the ways out store what a way to them wrote and a call's return
          * reloads what is read after it (`planPaths`): the 32-bit translator's
@@ -1731,6 +1729,9 @@ export class RegionEmitter {
         this.pointWords = 0;
         /** The code being emitted, as `planPaths` follows it. @type {Segment | null} */
         this.segment = null;
+        /** Only exposed reads escape to a call site. The next stretch reuses the rest.
+         * @type {Segment | undefined} */
+        this.segmentRow = undefined;
         /** By block, what its code reads before writing it. @type {(LocalSet | undefined)[]} */
         this.blockExposed = [];
         /** By block, what every copy of it writes before its first way to another
@@ -1806,43 +1807,53 @@ export class RegionEmitter {
          * @type {number[]}
          */
         this.copies = [];
-        /** The heads of the loops that hold loops, whose head takes an entry into one. @type {Set<number>} */
-        this.entered = planned?.entered ?? new Set();
-        this.interior = planned?.interior ?? new Set();
+        /** A loop head with an inner entry is ENTERED. An interior block is CLOSED
+         * until assigned its one-based copy index. Ordinary blocks stay zero. */
+        this.copyIndex = planned?.copyIndex
+            ?? i32Table(this.loopEnds.size ? this.region.blocks.length : 0);
         /** Those with no entry when emitted without copies. @type {number[]} */
         this.closed = [];
-        this.copyIndex = planned?.copyIndex ?? new Map();
         if (copied !== undefined)
         {
             this.copies = copied;
         }
         else if (this.loopEnds.size > 0)
         {
-            for (const [lo, hi] of this.loopEnds)
+            const index = this.copyIndex;
+            for (let lo = 0; lo < index.length; lo++)
             {
+                const hi = this.loopEnds.get(lo) ?? lo;
                 for (let at = lo + 1; at <= hi; at++)
                 {
                     if (this.loopEnds.has(at))
                     {
-                        this.entered.add(lo);
+                        index[lo] = ENTERED;
                     }
                     else
                     {
-                        this.interior.add(at);
+                        index[at] = CLOSED;
                     }
                 }
             }
-            const starts = this.structure.reentered.map(at=>this.labels.placed[at]);
-            starts.push(this.labels.get(region.entry) ?? -1);
-            const kept = copies ? this.interior : this.reachedInLoops(starts);
-            for (let at = 0; at < this.region.blocks.length; at++)
+            if (!copies)
             {
-                if (kept.has(at))
+                openTables();
+                try
                 {
-                    this.copyIndex.set(at, this.copies.length);
-                    this.copies.push(at);
+                    this.reachedInLoops();
                 }
-                else if (this.interior.has(at))
+                finally
+                {
+                    closeTables();
+                }
+            }
+            for (let at = 0; at < index.length; at++)
+            {
+                if (index[at] === REACHED || (copies && index[at] === CLOSED))
+                {
+                    index[at] = this.copies.push(at);
+                }
+                else if (index[at] === CLOSED)
                 {
                     this.closed.push(at);
                 }
@@ -2210,6 +2221,11 @@ export class RegionEmitter {
             kind: Local.kind, res: Local.res, op1: Local.op1, op2: Local.op2, cin: Local.cin,
             flags: Local.flags, ...this.width.bits === 64 ? { wide: true } : {},
         };
+    }
+
+    /** @param {number} start */
+    returnsAt(start){
+        return this.returns.get(start) ?? NO_ADDRESSES;
     }
 
     /** @returns {Translation} */
@@ -2829,10 +2845,13 @@ export class RegionEmitter {
     storeMemoryState(site){
         const { b, layout } = this;
         this.deferred.push({ at: b.length, kind: 'store', regs: 'none', x87: true, site });
-        for (const index of site === undefined ? this.xmmWritten : [])
+        if (site === undefined && this.xmmWritten.size)
         {
-            atState(this.context, b).localGet(this.xmmLocal(index))
-                .storeV128({ offset: layout.xmm + index * 16 });
+            for (const index of this.xmmWritten)
+            {
+                atState(this.context, b).localGet(this.xmmLocal(index))
+                    .storeV128({ offset: layout.xmm + index * 16 });
+            }
         }
         if (this.x87.active && this.x87.hasMmx)
         {
@@ -2852,13 +2871,12 @@ export class RegionEmitter {
             // What this run wrote, of the registers the region writes.
             x87DropExact(this, ()=>this.b.localGet(Local.mmxTouched)
                 .i32const(MMX_WRITTEN_SHIFT).op(I32.shrU));
-        }
-        for (const index of this.mmWritten)
-        {
-            // A register the region writes on another path than the one this run
-            // took holds what it was given: its bytes go back as they came.
-            atState(this.context, b).localGet(this.mmLocal(index))
-                .storeAt('i64', layout.x87 + index * 16);
+            for (const index of this.mmWritten)
+            {
+                // A register written on another path still holds its incoming bytes.
+                atState(this.context, b).localGet(this.mmLocal(index))
+                    .storeAt('i64', layout.x87 + index * 16);
+            }
         }
         if (this.x87.active)
         {
@@ -3521,7 +3539,7 @@ export class RegionEmitter {
         {
             carried |= 1 << width.regLocal[width.carried[k]];
         }
-        // A set of `stored` (22 locals at most) as bits, bit k its k-th: a way out's need
+        // A set of `stored` as bits, bit k its k-th: a way out's need
         // is one number, where a list was made for each.
         const all = 2 ** stored.length - 1;
         /** @param {number} mask @returns {number[]} */
@@ -3559,25 +3577,42 @@ export class RegionEmitter {
             }
             return due;
         };
-        // The sets most ways out need, besides all of them, by how many need each.
-        /** @type {Map<number, { mask: number, ways: number }>} */
-        const sets = new Map();
+        // Only i386 plans these paths. At most five non-carried registers,
+        // five record fields and the flags word give 2048 possible masks.
+        const ways = i32Table(all + 1);
         for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
             const need = dirty(exits[row + POINT], false);
             exits[row + LINK] = need;
-            if (need === all)
+            ways[need]++;
+        }
+        // Keep the most frequent masks in stable order. A negative count
+        // marks a mask already considered, including the mandatory first one.
+        const masks = [all];
+        ways[all] = -ways[all];
+        for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
+        {
+            const need = exits[row + LINK];
+            const count = ways[need];
+            if (count <= 0)
             {
-                // All of them: the first kind, whatever the rest.
                 continue;
             }
-            const set = sets.get(need) ?? { mask: need, ways: 0 };
-            set.ways++;
-            sets.set(need, set);
+            ways[need] = -count;
+            let at = masks.length;
+            while (at > 1 && count > -ways[masks[at - 1]])
+            {
+                if (at < EXIT_KINDS)
+                {
+                    masks[at] = masks[at - 1];
+                }
+                at--;
+            }
+            if (at < EXIT_KINDS)
+            {
+                masks[at] = need;
+            }
         }
-        const masks = [all, ...[...sets.values()]
-            .sort((one, other)=>other.ways - one.ways).slice(0, EXIT_KINDS - 1)
-            .map(set=>set.mask)];
         const kinds = masks.map(mask=>(mask === all ? stored : localsOf(mask)));
         const kindStores = kinds.map(locals=>locals.reduce((bits, local)=>bits | storeBit(local),
             carried));
@@ -3646,7 +3681,7 @@ export class RegionEmitter {
                 if ((site.written.has(local) || entered.has(local))
                     && this.recordTakes(must, site.written, local))
                 {
-                    read(site.segment?.exposed, local, this.snapshot(must));
+                    read(site.exposed, local, this.snapshot(must));
                 }
             }
         }
@@ -3654,21 +3689,6 @@ export class RegionEmitter {
         // call's return goes on into its block after the call, its reloads.
         const blocks = this.region.blocks;
         const next = this.structure.successors;
-        /** @type {Map<number, CallSite[]>} */
-        const sitesOf = new Map();
-        for (let k = 0; k < sites.length; k++)
-        {
-            const site = sites[k];
-            const here = sitesOf.get(site.block);
-            if (here === undefined)
-            {
-                sitesOf.set(site.block, [site]);
-            }
-            else
-            {
-                here.push(site);
-            }
-        }
         const live = blocks.map(()=>new LocalSet());
         for (let changed = true; changed;)
         {
@@ -3680,11 +3700,10 @@ export class RegionEmitter {
                 {
                     continue;
                 }
-                const calls = sitesOf.get(i);
+                const calls = this.callSites[i];
                 const after = this.labels.get(blocks[i].exit.next);
-                for (let k = 0; k < (calls?.length ?? 0); k++)
+                for (let site = calls; site; site = site.previous)
                 {
-                    const site = /** @type {CallSite[]} */ (calls)[k];
                     const reloads = site.reloads ??= new LocalSet();
                     if (after !== undefined)
                     {
@@ -3784,7 +3803,7 @@ export class RegionEmitter {
             const i = /** @type {number} */ (work.pop());
             queued[i] = 0;
             const written = this.blockWrites[i];
-            if (written === undefined || this.callSites.has(i)
+            if (written === undefined || this.callSites[i] !== undefined
                 || callsOut(blocks[i], this.labels))
             {
                 continue;
@@ -3858,35 +3877,35 @@ export class RegionEmitter {
         this.close();
     }
 
-    /**
-     * The blocks inside loops that a way in at `starts` reaches before it comes
-     * to a loop's head or leaves the loops, `starts` among them where inside.
-     *
-     * @param {number[]} starts  by place in the emitting order
-     * @returns {Set<number>}
-     */
-    reachedInLoops(starts){
-        const seen = new Set();
-        const work = starts.filter(at=>this.interior.has(at));
-        while (work.length > 0)
+    /** Mark on insertion so the walk holds at most one entry per interior block. */
+    reachedInLoops(){
+        const { reentered, successors } = this.structure;
+        const index = this.copyIndex;
+        const work = i32Table(index.length);
+        let count = 0;
+        for (let i = -1; i < reentered.length; i++)
         {
-            const at = /** @type {number} */ (work.pop());
-            if (seen.has(at))
+            const at = i < 0 ? this.labels.get(this.region.entry)
+                : this.labels.placed[reentered[i]];
+            if (at !== undefined && index[at] === CLOSED)
             {
-                continue;
+                index[at] = REACHED;
+                work[count++] = at;
             }
-            seen.add(at);
-            const list = this.structure.successors;
-            for (let k = list.first[at]; k < list.first[at + 1]; k++)
+        }
+        for (let i = 0; i < count; i++)
+        {
+            const at = work[i];
+            for (let k = successors.first[at]; k < successors.first[at + 1]; k++)
             {
-                const to = list.to[k];
-                if (this.interior.has(to))
+                const to = successors.to[k];
+                if (index[to] === CLOSED)
                 {
-                    work.push(to);
+                    index[to] = REACHED;
+                    work[count++] = to;
                 }
             }
         }
-        return seen;
     }
 
     /**
@@ -4694,8 +4713,8 @@ export class RegionEmitter {
      * @param {number} index
      */
     entryLabel(index){
-        const at = this.copyIndex.get(index);
-        return at === undefined ? index : 2 * this.region.blocks.length + at;
+        const at = this.copyIndex[index];
+        return at > 0 ? 2 * this.region.blocks.length + at - 1 : index;
     }
 
     /**
@@ -4724,7 +4743,7 @@ export class RegionEmitter {
      * @param {number} lo @param {number} hi
      */
     pairs(lo, hi){
-        if (this.copyFunction || this.copying || hi <= lo || this.entered.has(lo))
+        if (this.copyFunction || this.copying || hi <= lo || this.copyIndex[lo] === ENTERED)
         {
             return false;
         }
@@ -4860,7 +4879,7 @@ export class RegionEmitter {
         }
         if (loop)
         {
-            if (this.entered.has(lo))
+            if (this.copyIndex[lo] === ENTERED)
             {
                 // A way into a loop inside this one, from the dispatch: a turn
                 // comes back with the head's own label.
@@ -4922,7 +4941,7 @@ export class RegionEmitter {
                 continue;
             }
             this.copying = items[k + 2] === ITEM_COPY;
-            this.copyAt = this.copying ? /** @type {number} */ (this.copyIndex.get(start)) : -1;
+            this.copyAt = this.copying ? this.copyIndex[start] - 1 : -1;
             if (this.entryTested(start))
             {
                 this.emitEntryTests(start);
@@ -4951,7 +4970,7 @@ export class RegionEmitter {
             let depth = 0;
             if (this.copyFunction)
             {
-                if (this.copyIndex.has(t))
+                if (this.copyIndex[t] > 0)
                 {
                     depth = this.depthOf(controlName(this.entryTested(t) ? 'q' : 'c', t));
                 }
@@ -4995,7 +5014,7 @@ export class RegionEmitter {
             copyFunction: true, copied: this.copies,
             planned: { returns: this.returns, structure: this.structure, sited: this.sited,
                 region: this.region, x87: this.x87Plan, flags: this.flags, memoryPlan,
-                use: this.use, interior: this.interior, entered: this.entered,
+                use: this.use,
                 recordFields: this.recordFields, recordLocals: this.recordLocals,
                 copyIndex: this.copyIndex,
                 sources: this.sources },
@@ -5150,7 +5169,7 @@ export class RegionEmitter {
      */
     planCarries(){
         const blocks = this.region.blocks;
-        if (this.interior.size === 0)
+        if (!this.copies.length && !this.closed.length)
         {
             return;
         }
@@ -5169,8 +5188,12 @@ export class RegionEmitter {
                 }
             }
         }
-        for (const t of this.interior)
+        for (let t = 0; t < blocks.length; t++)
         {
+            if (!interior(this.copyIndex[t]))
+            {
+                continue;
+            }
             const s = from[t];
             // A block emitted twice (a hoisted loop's copies) has two ways out.
             if (s >= 0 && s < t && !this.loopEnds.has(t)
@@ -5337,7 +5360,15 @@ export class RegionEmitter {
         this.closeSegment();
         this.segmentsBegun = true;
         const exposed = after?.after ?? (this.blockExposed[index] ??= new LocalSet());
-        const segment = { block: index, exposed, must: new LocalSet(), kill: null, after, entry };
+        const segment = this.segmentRow ??= {
+            block: index, exposed, must: new LocalSet(), frozen: false, after, entry,
+        };
+        segment.block = index;
+        segment.exposed = exposed;
+        segment.must.clear();
+        segment.frozen = false;
+        segment.after = after;
+        segment.entry = entry;
         this.segment = segment;
         this.b.exposed = exposed;
         this.b.must = segment.must;
@@ -5352,12 +5383,6 @@ export class RegionEmitter {
             return;
         }
         this.freezeKill();
-        if (segment.after === null && !segment.entry)
-        {
-            const kill = /** @type {LocalSet} */ (segment.kill);
-            const before = this.blockKill[segment.block];
-            this.blockKill[segment.block] = before === undefined ? kill : before.retainAll(kill);
-        }
         this.segment = null;
         this.b.exposed = null;
         this.b.must = null;
@@ -5371,9 +5396,13 @@ export class RegionEmitter {
      * Writes from here on still count for the stores after them (`must`).
      */
     freezeKill(){
-        if (this.segment !== null && this.segment.kill === null)
+        const segment = this.segment;
+        if (segment && !segment.frozen && !segment.entry && segment.after === null)
         {
-            this.segment.kill = this.segment.must.copy();
+            const { block, must } = segment;
+            const before = this.blockKill[block];
+            this.blockKill[block] = before === undefined ? must.copy() : before.retainAll(must);
+            segment.frozen = true;
         }
     }
 
@@ -6074,7 +6103,10 @@ export class RegionEmitter {
         {
             throw new Error(`block ${index}: a compare's result owed from the block before`);
         }
-        this.lows.clear();
+        if (this.lows.size)
+        {
+            this.lows.clear();
+        }
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && this.context.markBlocks)
         {
             // By the block's place in the region as formed, which its reader
@@ -6153,12 +6185,18 @@ export class RegionEmitter {
                 this.exitBefore(instruction.eip, Exit.UNTRANSLATED);
                 this.dead = true;
                 // Nothing after the way out runs: it paid what was owed.
-                this.pendingLows.clear();
+                if (this.pendingLows.size)
+                {
+                    this.pendingLows.clear();
+                }
                 return false;
             }
             if (this.dead)
             {
-                this.pendingLows.clear();
+                if (this.pendingLows.size)
+                {
+                    this.pendingLows.clear();
+                }
                 return false;
             }
             if (this.staleCheck)
@@ -6678,7 +6716,7 @@ export class RegionEmitter {
         this.openGuard('spent');
         this.exitAfterEdge(target, Exit.BUDGET);
         this.close();
-        if (this.copyFunction ? !this.copyIndex.has(label) : this.interior.has(label))
+        if (this.copyFunction ? this.copyIndex[label] <= 0 : interior(this.copyIndex[label]))
         {
             this.countMechanism(Mechanism.JUMP_OUT);
             if (this.copyFunction && this.rejoin >= 0 && !this.shapeCut().has(label))
@@ -6689,7 +6727,7 @@ export class RegionEmitter {
             return;
         }
         this.countMechanism(around ? Mechanism.JUMP_LOOP : Mechanism.JUMP_DISPATCH);
-        if (!around || this.entered.has(label))
+        if (!around || this.copyIndex[label] === ENTERED)
         {
             b.i32const(this.labelFor(label)).localSet(Local.label);
         }
@@ -6703,8 +6741,8 @@ export class RegionEmitter {
      * @param {number} label  the target block
      */
     jumpFromCopy(label){
-        const at = this.copyIndex.get(label);
-        if (at === undefined || at <= this.copyAt)
+        const at = this.copyIndex[label] - 1;
+        if (at <= this.copyAt)
         {
             return false;
         }
@@ -6722,7 +6760,7 @@ export class RegionEmitter {
      * @param {number} index
      */
     labelFor(index){
-        if (this.copyIndex.has(index))
+        if (this.copyIndex[index] > 0)
         {
             return this.entryLabel(index);
         }
@@ -6758,7 +6796,7 @@ export class RegionEmitter {
             return address;
         }
         const { exit } = block;
-        const returns = this.returns.get(block.start) ?? NO_ADDRESSES;
+        const returns = this.returnsAt(block.start);
         // Each key the block's ways go by, in that order: its start, its way on, its
         // targets and its returns.
         for (let k = -2; k < exit.targets.length + returns.length; k++)

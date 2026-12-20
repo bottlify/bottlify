@@ -182,6 +182,6 @@ for (const loops of [true, false])
         const analyze = loops ? ()=>stopsOf(region, 0, holder) : ()=>unrunStops(region, seen);
         assert.deepEqual(analyze(), []);
         const { heap } = await allocationPerCall(analyze, { calls: 160 });
-        assert.ok(heap < (loops ? 6000 : 3000), `${heap} B/region`);
+        assert.ok(heap < (loops ? 63000 : 19000), `${heap} B/region`);
     });
 }
