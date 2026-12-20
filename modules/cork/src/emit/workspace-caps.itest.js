@@ -182,23 +182,23 @@ for (const bits of /** @type {const} */ ([32, 64]))
     test(`inherited disjoint pushes share storage, ${bits}-bit`, async()=>{
         const code = blocksOf([0x50, 0x83, 0xec, 4], 4, 120 * 18);
         code.push(0xf4);
-        const { peak, blocks } = await translateInWorker(code, bits, WORKER_WORKSPACE_BYTES);
+        const { peak, blocks } = await translateInWorker({ code }, bits);
         assert.equal(blocks, 121);
         assert.ok(peak <= 82_000, `${peak} bytes`);
     });
 
     test(`loads replacing their own base at predicted caps, ${bits}-bit`, async()=>{
         const { code, targets } = predictedCaps([0x8b, 0x00]);
-        const { peak, blocks, instructions } = await translateInWorker(code, bits,
-            WORKER_WORKSPACE_BYTES, targets);
+        const { peak, blocks, instructions } = await translateInWorker(
+            { code, calls: new Map([[AT, targets]]) }, bits);
         assert.ok(blocks > 600 && instructions > 12000, `${blocks} blocks, ${instructions}`);
         assert.ok(peak <= 235_000, `${peak} bytes`);
     });
 
     test(`the worker can leave excess stores to individual checks, ${bits}-bit`, async()=>{
         const { code, targets } = predictedCaps([0x89, 0x10, 0x8b, 0x00]);
-        const { blocks, instructions } = await translateInWorker(code, bits,
-            WORKER_WORKSPACE_BYTES, targets);
+        const { blocks, instructions } = await translateInWorker(
+            { code, calls: new Map([[AT, targets]]) }, bits);
         assert.ok(blocks > 600 && instructions > 12000, `${blocks} blocks, ${instructions}`);
     });
 
@@ -221,11 +221,12 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 code.push(0x74, 0);
             }
             code.push(0xf4);
-            const { peak, blocks, instructions } = await translateInWorker(code, bits,
-                WORKER_WORKSPACE_BYTES);
+            const { peak, blocks, instructions } = await translateInWorker({ code }, bits);
             assert.equal(blocks, length + 1);
             assert.equal(instructions, 13 * length + 1);
-            assert.ok(peak <= 16_384 + 512 * length, `${length} blocks, ${peak} bytes`);
+            // Forming sizes its tables once from the caps: a floor of 48 KB.
+            assert.ok(peak <= Math.max(49_152, 16_384 + 512 * length),
+                `${length} blocks, ${peak} bytes`);
         }
     });
 

@@ -900,3 +900,30 @@ test('a Direct3D 8 Present is paced by the device presenting, not by the device 
     box.call(device, present, [0, 0, 0, 0]);
     assert.equal(seam.presentPacing().interval, '0x1', 'the device it draws with, at its own');
 });
+
+test('one OpenGL snapshot per diagnostics request, including the upload lists', ()=>{
+    const box = machine();
+    const gl = createOpengl({ run: glRun, guest: box.services.guest });
+    const snapshot = gl.diagnostics;
+    let reads = 0;
+    gl.diagnostics = ()=>{
+        reads++;
+        return { ...snapshot(), compressedList: [String(reads)], pixelList: [String(reads)] };
+    };
+    const seam = createGraphicsLibraries({
+        scratches: testScratch,
+        graphics: { create: ()=>gl },
+        memory: box.services,
+        publishInterface: box.publishInterface,
+        screen: ()=>({ width: 640, height: 480, bitsPerPixel: 32 }),
+    });
+    assert.deepEqual(seam.diagnostics().compressedList, []);
+    seam.opengl.pixelFormat.count();
+    for (const n of [1, 2])
+    {
+        const report = seam.diagnostics();
+        assert.equal(reads, n);
+        assert.deepEqual(report.compressedList, [String(n)]);
+        assert.deepEqual(report.pixelList, [String(n)]);
+    }
+});

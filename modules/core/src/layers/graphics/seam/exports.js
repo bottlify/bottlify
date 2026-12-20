@@ -1003,41 +1003,40 @@ export function createGraphicsLibraries(
         drainRings: least=>(d3d8.made()?.drainRings(least) ?? 0)
             + (d3d9.made()?.drainRings(least) ?? 0),
 
-        diagnostics: ()=>({
-            created: [...created],
-            interfaces: publisher.count(),
-            // The device's own counters. Nothing else reaches the renderer, so
-            // without this a run says which libraries a program opened and
-            // nothing at all about what it drew through them. The OpenGL
-            // runtime joins the answer when it is the one that drew: its
-            // renderer is made lazily, so it is asked only if it exists.
-            device: d3d8.made()?.diagnostics() ?? d3d9.made()?.diagnostics()
-                ?? d3d7.made()?.diagnostics()
-                ?? (opengl ? opengl.diagnostics().gpu : null),
-            // Every compressed block the program handed OpenGL, as a digest.
-            compressedTextures: opengl ? opengl.diagnostics().compressed : null,
-            compressedList: opengl ? opengl.diagnostics().compressedList : [],
-            pixelList: opengl ? opengl.diagnostics().pixelList : [],
-            imageDigests: opengl ? opengl.diagnostics().images : [],
-            keptImages: opengl ? opengl.diagnostics().kept : [],
-            imageTimes: opengl ? opengl.diagnostics().imageTimes : [],
-            // OpenGL calls the command ring carried past the bridge.
-            openglCommandCalls: opengl ? opengl.diagnostics().commandCalls : 0,
-            // Of their client-index draws, those that named the indices by address (`playRing`).
-            openglRingIndices: opengl ? opengl.diagnostics().ringIndices : null,
-            // Of the host time OpenGL's entry points took, what playing the
-            // ring before each cost and what the calls themselves did.
-            openglRingMs: opengl ? opengl.diagnostics().ringMs : 0,
-            openglCallMs: opengl ? opengl.diagnostics().callMs : 0,
-            // What OpenGL's textures hold on this side: their levels' texels
-            // and compressed blocks.
-            openglHeld: opengl ? opengl.diagnostics().held : null,
-            vulkan: vulkan.made()?.diagnostics() ?? null,
-            direct3d10: d3d10.made()?.diagnostics() ?? null,
-            // How the Presents of the version that presented were paced.
-            presentPacing: [d3d9.made()?.presentPacing(), d3d8.made()?.presentPacing()]
-                .find(pacing=>pacing && pacing.presents > 0) ?? null,
-        }),
+        diagnostics(){
+            // Each snapshot copies the upload lists and walks every texture.
+            const gl = opengl?.diagnostics();
+            return {
+                created: [...created],
+                interfaces: publisher.count(),
+                device: d3d8.made()?.diagnostics() ?? d3d9.made()?.diagnostics()
+                    ?? d3d7.made()?.diagnostics()
+                    ?? (gl ? gl.gpu : null),
+                // Every compressed block the program handed OpenGL, as a digest.
+                compressedTextures: gl ? gl.compressed : null,
+                compressedList: gl ? gl.compressedList : [],
+                pixelList: gl ? gl.pixelList : [],
+                imageDigests: gl ? gl.images : [],
+                keptImages: gl ? gl.kept : [],
+                imageTimes: gl ? gl.imageTimes : [],
+                // OpenGL calls the command ring carried past the bridge.
+                openglCommandCalls: gl ? gl.commandCalls : 0,
+                // Client-index draws that named the indices by address.
+                openglRingIndices: gl ? gl.ringIndices : null,
+                // Of the host time OpenGL's entry points took, what playing the
+                // ring before each cost and what the calls themselves did.
+                openglRingMs: gl ? gl.ringMs : 0,
+                openglCallMs: gl ? gl.callMs : 0,
+                // What OpenGL's textures hold on this side: their levels' texels
+                // and compressed blocks.
+                openglHeld: gl ? gl.held : null,
+                vulkan: vulkan.made()?.diagnostics() ?? null,
+                direct3d10: d3d10.made()?.diagnostics() ?? null,
+                // How the Presents of the version that presented were paced.
+                presentPacing: [d3d9.made()?.presentPacing(), d3d8.made()?.presentPacing()]
+                    .find(pacing=>pacing && pacing.presents > 0) ?? null,
+            };
+        },
 
         /**
          * What the guest set without crossing, and how much of it. Flat, so a
