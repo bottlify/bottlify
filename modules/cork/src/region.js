@@ -156,18 +156,8 @@ const NO_ROOM = Object.freeze({ blocks: 0, bytes: 0 });
 export const COLD_REACH = 4096;
 
 /**
- * Whether a conditional branch of a callee formed in goes to cold code: farther from the
- * branch than `reach` (0: none does). A compiler that lays out by profile, or puts error
- * paths in a section of their own, moves a function's rare paths far from its hot ones -- a
- * bounds check's failure megabytes away, its call to a reporting routine there -- and a
- * small function that keeps such a path is no leaf if the path is followed: its blocks,
- * bytes and calls count, and the call to it stays a wasm call. Not followed, the branch is
- * a way out of the region to its target, which returns past the call through the entry
- * hash as any callee's `ret` does. `isLeaf` and `formRegion` ask the same question of
- * the same instruction, so a callee found a leaf is formed as it was found. A branch the
- * run has seen go there often (`hot`) is not cold, however far it reaches: a runtime's
- * hook checked on every call (a function pointer it set itself, rarely null) lies as far
- * from the check as an error path, and as a way out it left the region at every call.
+ * Leaf tests and forming must follow the same branches. A far error path can
+ * stay outside the region unless the profile shows it runs often.
  *
  * @param {Block['exit']} exit  of the instruction @param {number} eip  the instruction's
  * @param {number} target @param {number} reach
@@ -177,16 +167,10 @@ const coldBranch = (exit, eip, target, reach, hot)=>reach > 0 && exit.kind === '
     && Math.abs(target - eip) > reach && hot?.(eip, target) !== true;
 
 /**
- * Whether the function at `target` is small enough to form into its caller:
- * a few blocks reached by direct branches alone, every way out of them a
- * `ret`. Only a guess at the shape -- a return is still checked against the
- * return address at run time -- so anything else (an indirect jump, a trap,
- * a refusal, a page not to translate) answers no; so does a direct call in
- * it unless `calls`, when the callee's own callees leave through the hash as
- * any call does and come back to the block after their call. Answers the
- * starts of the blocks it found for yes -- what forming must have room for to
- * take it in whole -- and for no why not (`Apart`).
+ * A callee must fit whole. Return the starts it needs room for or the
+ * reason it stays apart. A call inside it may leave through the hash.
  *
+ * @param {FormScratch} scratch
  * @param {(address: number) => import('./decode/decoder.js').Instruction
  *     | import('./decode/decoder.js').Refusal} decodeAt
  * @param {number} target
@@ -198,17 +182,19 @@ const coldBranch = (exit, eip, target, reach, hot)=>reach > 0 && exit.kind === '
  * @param {number} [coldReach]  a conditional branch reaching farther is a way out
  *     (`coldBranch`), its target not part of the callee
  * @param {(eip: number, target: number) => boolean} [hot]  branches no reach makes cold
- * @param {[number, number][]} [far]  given, the branches reaching past `coldReach` are put
+ * @param {number[]} [far]  given, the branches reaching past `coldReach` are put
  *     there (with their targets), hot or not: what another `hot` could answer otherwise
  * @returns {Apart | number[]}
  */
-function isLeaf(decodeAt, target, translatable, calls = false, limits = LEAF_LIMITS,
+function isLeaf(scratch, decodeAt, target, translatable, calls = false, limits = LEAF_LIMITS,
     translates = undefined, wide = false, coldReach = 0, hot = undefined, far = undefined)
 {
     // A few blocks at most (`limits`): a list, where a set made a table a callee asked.
     /** @type {number[]} */
     const seen = [];
-    const work = [target];
+    const work = scratch.work;
+    work.length = 0;
+    work.push(target);
     let bytes = 0;
     while (work.length > 0)
     {
@@ -241,7 +227,7 @@ function isLeaf(decodeAt, target, translatable, calls = false, limits = LEAF_LIM
             // Long mode's targets are not taken mod 2^32: one past the window
             // is not translatable, and no block is followed there.
             eip = wide ? eip + decoded.length : (eip + decoded.length) >>> 0;
-            const exit = exitOf(decoded, eip);
+            const exit = exitOf(decoded, eip, scratch.exit);
             if (exit === null)
             {
                 continue;
@@ -252,7 +238,7 @@ function isLeaf(decodeAt, target, translatable, calls = false, limits = LEAF_LIM
                 {
                     if (coldBranch(exit, decoded.eip, to, coldReach))
                     {
-                        far?.push([decoded.eip, to]);
+                        far?.push(decoded.eip, to);
                         if (hot?.(decoded.eip, to) !== true)
                         {
                             continue;
@@ -400,15 +386,6 @@ function slotCallee(read, call, leafAt, wide = false){
     const target = dword(slot);
     return target !== 0 && leafAt(target, false) === null ? [target] : undefined;
 }
-
-/**
- * A block's exit, every one of one shape: a function of its own, where a closure over
- * `next` that `exitOf` made was one object more for every instruction it was asked of.
- *
- * @param {ExitKind} kind @param {number[]} targets @param {number} next
- * @returns {Block['exit']}
- */
-const exitRecord = (kind, targets, next)=>({ kind, targets, next, backEdge: false });
 
 /**
  * The callees a call block may go to inside the region: a direct call's, or
@@ -1175,10 +1152,12 @@ function switchTable(read, block, blocks, most = SWITCH_ENTRIES){
  * again from and what tells whether it would be formed the same later
  * (`sources`), its pages asked what a worker answers alike.
  *
- * @typedef {{ leaves: Map<number, { leaf: Apart | number[], far: [number, number][],
+ * @typedef {{ leaves: Map<number, { leaf: Apart | number[], far: number[],
  *         reads: number[], asked: number[] }> }} FormShared
  */
 
+/** @type {number[]} */
+const NO_READS = [];
 const NO_FORMATION = Object.freeze({});
 
 /**
@@ -1188,6 +1167,10 @@ const NO_FORMATION = Object.freeze({});
  */
 class FormScratch {
     constructor(){
+        /** @type {number[]} */
+        this.work = [];
+        /** @type {Block['exit']} */
+        this.exit = { kind: 'cut', targets: [], next: 0, backEdge: false };
         this.starts = new Float64Array(256);
         this.marks = new Uint16Array(256);
         this.spans = new Float64Array(64);
@@ -1597,7 +1580,8 @@ export function withRecords(region, form, targets){
  *     bytesOf?: (start: number, end: number) => Uint8Array,
  *     mode?: { bits: 32 | 64 }, slotHelpers?: boolean, coldReach?: number,
  *     translates?: (instruction: import('./decode/decoder.js').Instruction) => boolean,
- *     baseOf?: (reg: number) => number | null, stops?: number[], records?: boolean }}
+ *     baseOf?: (reg: number) => number | null, stops?: number[], records?: boolean,
+ *     workspace?: import('./decode/decoder.js').DecodeWorkspace }}
  *     [options]
  *     leafCalls: a small leaf callee is formed into its caller (see `isLeaf`), of
  *     `leafBlocks` blocks and `leafBytes` bytes at most; formDepth: how many levels of
@@ -1641,6 +1625,7 @@ export function withRecords(region, form, targets){
  *     stops: addresses of the entry's own function not taken in, and callees not formed
  *     in (`apart` 'translated'): each a way out, to the region that holds it (`stopsOf` in
  *     runtime/translated-once.js);
+ *     workspace: the worker borrows instruction records until its next job.
  *     records: false for a region nothing emits - an executor's, which a translator forms
  *     again: each instruction decoded into one record rewritten by the next, its blocks
  *     keeping where their instructions start and what they are (`notes`), the
@@ -1681,6 +1666,8 @@ function newForming(){
     let mode;
     let wide = false;
     let records = true;
+    /** @type {import('./decode/decoder.js').DecodeWorkspace | undefined} */
+    let workspace;
     /** @type {Map<number, number[]> | undefined} */
     let callTargets;
     /** @type {((instruction: import('./decode/decoder.js').Instruction) => boolean)
@@ -1774,8 +1761,8 @@ function newForming(){
     // pages took more, its map over every one, than decoding again what two regions share.
     // Without records, into the scratch slot a glance at other code leaves alone.
     /** @param {number} address */
-    const decodeAt = address=>(records ? decode(read, address, mode)
-        : decodeScratch(read, address, mode, 1));
+    const decodeAt = address=>(!records ? decodeScratch(read, address, mode, 1)
+        : workspace ? workspace.decode(read, address, mode) : decode(read, address, mode));
     // For what keeps nothing it decodes - a callee's test, a call's look at its target for
     // an import thunk: what is formed in is decoded again for its block.
     /** @param {number} address */
@@ -1840,16 +1827,17 @@ function newForming(){
         let found = leaves.get(key);
         if (found === undefined)
         {
-            /** @type {[number, number][]} */
+            /** @type {number[]} */
             const far = [];
-            const outer = noting;
-            const noted = { reads: /** @type {number[]} */ ([]),
-                asked: /** @type {number[]} */ ([]) };
-            noting = noted;
-            const leaf = isLeaf(glanceAt, target, translatable, calls, leafLimits, translates,
-                wide, coldReach, undefined, far);
-            noting = outer;
-            found = { leaf, far, reads: noted.reads, asked: noted.asked };
+            // Only another region needs a separate account of the probe's reads.
+            const local = leaves === ownLeaves;
+            const reads = local ? NO_READS : [];
+            const questions = local ? NO_READS : [];
+            noting = local ? null : { reads, asked: questions };
+            const leaf = isLeaf(scratch, glanceAt, target, translatable, calls, leafLimits,
+                translates, wide, coldReach, undefined, far);
+            noting = null;
+            found = { leaf, far, reads, asked: questions };
             leaves.set(key, found);
         }
         else if (leaves !== ownLeaves)
@@ -1872,9 +1860,9 @@ function newForming(){
             }
         }
         let heats = false;
-        for (let k = 0; k < found.far.length && !heats; k++)
+        for (let k = 0; k < found.far.length && !heats; k += 2)
         {
-            heats = hot(found.far[k][0], found.far[k][1]);
+            heats = hot(found.far[k], found.far[k + 1]);
         }
         if (!heats)
         {
@@ -1883,8 +1871,8 @@ function newForming(){
         let leaf = heated.get(key);
         if (leaf === undefined)
         {
-            leaf = isLeaf(glanceAt, target, translatable, calls, leafLimits, translates, wide,
-                coldReach, hot);
+            leaf = isLeaf(scratch, glanceAt, target, translatable, calls, leafLimits,
+                translates, wide, coldReach, hot);
             heated.set(key, leaf);
         }
         return leaf;
@@ -2076,13 +2064,18 @@ function newForming(){
         ownRoom = { blocks: maxBlocks, bytes: maxBytes },
         switchEntries: entriesFollowed = SWITCH_ENTRIES, bytesOf, mode: decoding,
         translates: emitted, baseOf: base, slotHelpers = true, coldReach: reach = COLD_REACH,
-        stops, records: recording = true } = {})=>
+        stops, records: recording = true, workspace: borrowed } = {})=>
     {
         source = given;
         asked = answers;
         mode = decoding;
         wide = mode?.bits === 64;
         records = recording;
+        workspace = borrowed;
+        if (workspace)
+        {
+            workspace.used = 0;
+        }
         callTargets = hotTargets;
         translates = emitted ?? (wide ? translatesLong : undefined);
         told = base;
@@ -2551,6 +2544,7 @@ function newForming(){
             ...records || mode === undefined ? {} : { mode },
         };
         // Nothing of the caller's is held past its region.
+        workspace = undefined;
         source = NOWHERE;
         asked = ALWAYS;
         told = undefined;
@@ -2868,52 +2862,72 @@ function laneText(at){
  *
  * @param {import('./decode/decoder.js').Instruction} instruction
  * @param {number} next
+ * @param {Block['exit']} [probe]  a leaf test keeps no exit
  * @returns {Block['exit'] | null}
  */
-function exitOf(instruction, next){
+function exitOf(instruction, next, probe){
     const { op, operands, cc, faults } = instruction;
     if (faults === 'halt')
     {
-        return exitRecord('hlt', [], next);
+        return exitRecord(probe, 'hlt', next);
     }
     if (faults === 'invalid')
     {
-        return exitRecord('fault', [], next);
+        return exitRecord(probe, 'fault', next);
     }
     if (faults === 'trap')
     {
-        return exitRecord('trap', [], next);
+        return exitRecord(probe, 'trap', next);
     }
     const target = operands[0]?.target ?? 0;
     switch (op)
     {
         case 'jmp':
             return operands[0].kind === 'rel'
-                ? exitRecord('jump', [target], next)
-                : exitRecord('indirect', [], next);
+                ? exitRecord(probe, 'jump', next, target)
+                : exitRecord(probe, 'indirect', next);
         case 'call':
-            // `call $+5` pushes its own return address and goes on to it: a
-            // push, not a call -- a program's way to find its own address,
-            // which ends no block. Taken as a call, its callee and its return
-            // address would be one block, the target of the `ret` the callee
-            // is formed in with: x87 code whose stack is deeper or shallower
-            // at that `ret` than at the call would give the block two tops.
+            // `call $+5` pushes its return address. A call edge would give
+            // its successor two different x87 tops at a return.
             if (operands[0].kind === 'rel' && target === next && !instruction.prefixes.operand)
             {
                 return null;
             }
             return operands[0].kind === 'rel'
-                ? exitRecord('call', [target], next)
-                : exitRecord('indirect', [], next);
+                ? exitRecord(probe, 'call', next, target)
+                : exitRecord(probe, 'indirect', next);
         case 'ret':
-            return exitRecord('ret', [], next);
+            return exitRecord(probe, 'ret', next);
         case 'loop': case 'loope': case 'loopne': case 'jecxz':
-            return exitRecord('loop', [target, next], next);
+            return exitRecord(probe, 'loop', next, target, next);
         default:
             if (cc !== undefined && op.startsWith('j'))
             {
-                return exitRecord('jcc', [target, next], next);
+                return exitRecord(probe, 'jcc', next, target, next);
             }
             return null;
     }
+}
+
+/** @param {Block['exit'] | undefined} probe @param {ExitKind} kind @param {number} next
+ * @param {number} [target] @param {number} [fallthrough] @returns {Block['exit']} */
+function exitRecord(probe, kind, next, target, fallthrough){
+    const count = fallthrough !== undefined ? 2 : target !== undefined ? 1 : 0;
+    /** @type {number[]} */
+    const targets = probe?.targets ?? new Array(count);
+    if (probe)
+    {
+        probe.kind = kind;
+        probe.next = next;
+        targets.length = count;
+    }
+    if (target !== undefined)
+    {
+        targets[0] = target;
+    }
+    if (fallthrough !== undefined)
+    {
+        targets[1] = fallthrough;
+    }
+    return probe ?? { kind, targets, next, backEdge: false };
 }

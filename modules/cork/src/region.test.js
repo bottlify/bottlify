@@ -7,6 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { DecodeWorkspace, MODE_64 } from './decode/decoder.js';
+import { random } from './testing/sequences.js';
 import { emptyCode, formRegion, formShared, inlineReturns } from './region.js';
 
 /** A region over bytes placed at `base`. @param {number[]} bytes @param {number} [base] */
@@ -670,4 +672,66 @@ test('a 32-bit region never loses its last page to a wrapped instruction pointer
         assert.equal(region.blocks[0].end, distance < 6 ? at + 1 : end);
         assert.deepEqual([...region.pages], [0xfffff]);
     }
+});
+
+for (const mode of [undefined, MODE_64])
+{
+    test(`borrowed records match owned regions across ${mode?.bits ?? 32}-bit jobs`, ()=>{
+        const workspace = new DecodeWorkspace();
+        const next = random(0xb077);
+        const byte = ()=>Math.floor(next() * 256);
+        const entry = 0x1ff0;
+        let accepted = 0, rejected = 0, refused = 0;
+        for (let i = 0; i < 128; i++)
+        {
+            // The callee crosses a page. Its branch can reach a refusal, a
+            // return or another instruction stream in the middle of a move.
+            const code = [0xe8, ...le32(3), 0x75, 0x00, 0xc3,
+                0x8b, 0x45, byte(), 0x81, 0xc0, byte(), byte(), byte(), byte(),
+                0x75, next() < 0.5 ? 1 : 0xfc, 0xc3,
+                ...(i % 3 ? [0xc3] : Array(16).fill(0x66))];
+            /** @param {number} at */
+            const read = at=>code[at - entry] ?? 0xf4;
+            const form = { mode, helpers: false, leafBytes: i % 7 ? 64 : 4,
+                translatable: (/** @type {number} */ at)=>i % 5 !== 0 || at < 0x2000 };
+            const shared = formShared();
+            for (const start of [entry, entry, entry + 20])
+            {
+                const expected = formRegion(read, start, form);
+                const actual = formRegion(read, start, { ...form, workspace, shared });
+                for (const block of expected.blocks)
+                {
+                    for (const one of block.instructions)
+                    {
+                        one.cc ??= undefined;
+                    }
+                }
+                assert.deepEqual(actual, expected, `job ${i} at ${start}`);
+                refused += actual.refused.size;
+                if (start === entry)
+                {
+                    if (actual.entries.includes(entry + 8))
+                    {
+                        accepted++;
+                    }
+                    else
+                    {
+                        rejected++;
+                    }
+                }
+            }
+        }
+        assert.ok(accepted && rejected && refused, JSON.stringify({ accepted, rejected, refused }));
+    });
+}
+
+test('a long worker job keeps every record distinct and bounds scratch across jobs', ()=>{
+    const workspace = new DecodeWorkspace();
+    const read = (/** @type {number} */ at)=>at < 2048 ? 0x90 : 0xc3;
+    const block = formRegion(read, 0, { workspace }).blocks[0];
+    assert.equal(block.instructions.length, 2049);
+    assert.ok(block.instructions.every((one, i)=>one.eip === i));
+    assert.ok(workspace.slots.length < block.instructions.length);
+    assert.equal(formRegion(read, 2048, { workspace }).blocks[0].instructions[0],
+        block.instructions[0]);
 });

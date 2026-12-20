@@ -24,7 +24,7 @@ import { keptEmitCache, readingSpace } from '../../modules/cork/src/runtime/kept
 import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
 import { isMain, median } from '../lib/common.mjs';
 import { corpus, HOST, IMAGE_BASE, images, OPTIONS } from '../lib/emit-corpus.mjs';
-import { formMs, probes, trace } from './emit-probes.mjs';
+import { formMs, markFormation, probes, trace } from './emit-probes.mjs';
 
 const budget = new URL('./emit-stages.json', import.meta.url);
 const missing = 'not measured';
@@ -259,6 +259,11 @@ function workload(bits, hooks){
             const initial = cache.hits;
             let ms = 0;
             let compileMs = 0;
+            // The whole batch can hide a regression in the worker's decoder.
+            if (marks && arm === 'fresh')
+            {
+                markFormation(mark);
+            }
             for (const batch of batches)
             {
                 mark(arm);
@@ -279,6 +284,7 @@ function workload(bits, hooks){
                     map.set(name, bytes);
                 }
             }
+            markFormation();
             const hits = cache.hits - initial;
             if (kind === 'replay' && !hits)
             {
@@ -419,6 +425,7 @@ function workload(bits, hooks){
         {
             add(bytes, await sample(session, ()=>relink(copies)));
         }
+        bytes.fresh += bytes.freshForm;
         return bytes;
     }
     const hash = createHash('sha256');
@@ -498,6 +505,7 @@ async function main(){
         {
             row(stage, regions, sweeps.map(s=>s.ms[stage]));
         }
+        row('freshForm', jobs, sweeps.map(s=>Number(s.relink[0].formMs)));
         for (const i of sweeps[0].relink.keys())
         {
             const arm = sweeps.map(s=>s.relink[i]);

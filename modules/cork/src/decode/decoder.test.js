@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MODE_64, decode, decodeScratch } from './decoder.js';
+import { DecodeWorkspace, MODE_64, decode, decodeScratch } from './decoder.js';
+import { random } from '../testing/sequences.js';
 import { AF, ARITH_FLAGS, CF, OF, PF, SF, ZF } from './table.js';
 
 /** Decodes the bytes as if at `eip`. @param {number[]} bytes @param {number} [eip] */
@@ -417,4 +418,40 @@ test('decodeScratch answers what decode does, in one record rewritten each time'
     assert.equal(mem(decodeScratch(read, 0x1000)), mem(decodeScratch(read, 0x1000)));
     assert.notEqual(mem(decode(read, 0x1000)), mem(decode(read, 0x1000)));
     assert.notEqual(mem(decode(read, 0x1000)), mem(decodeScratch(read, 0x1000)));
+});
+
+test('borrowed decodes preserve reads and refusals as slots change width and operand kind', ()=>{
+    const workspace = new DecodeWorkspace();
+    const next = random(0xb077);
+    const entry = 0x7ffffff0;
+    const cases = [
+        [0x48, 0x8b, 5, 1, 0, 0, 0], [0x8b, 0x44, 0x24, 0xf0],
+        [0x75, 0xef], [0xe8, 1, 2, 3, 4], [0xf3, 0xa5], Array(16).fill(0x66),
+        [0x48, 0xb8, 1, 2, 3, 4, 5, 6, 7, 8], [0xc8, 1, 2, 3],
+    ];
+    for (let i = 0; i < 128; i++)
+    {
+        const mode = i % 2 ? undefined : MODE_64;
+        workspace.used = 0;
+        const expected = [], actual = [];
+        for (let j = 0; j < 32; j++)
+        {
+            const bytes = j < cases.length ? cases[(j + (i >> 1)) % cases.length]
+                : Array.from({ length: 16 }, ()=>Math.floor(next() * 256));
+            /** @type {number[]} */
+            const reads = [];
+            /** @param {number} address */
+            const read = address=>{
+                reads.push(address);
+                return bytes[address - entry] ?? 0;
+            };
+            const owned = decode(read, entry, mode);
+            expected.push('refused' in owned ? owned : { cc: undefined, ...owned });
+            const addresses = reads.splice(0);
+            actual.push(workspace.decode(read, entry, mode));
+            assert.deepEqual(reads, addresses);
+        }
+        // Check the whole job after its last decode to catch aliases between slots.
+        assert.deepEqual(actual, expected);
+    }
 });

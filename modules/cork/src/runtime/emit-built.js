@@ -19,6 +19,7 @@
  */
 
 import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
+import { DecodeWorkspace } from '../decode/decoder.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { functionReferences } from '../wasm/calls.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
@@ -638,6 +639,10 @@ export function relinkJob(region, one, precision){
         ...formationOf(region, one.targets), formable: [...region.formable ?? region.pages] };
 }
 
+/** A nested relink must leave the outer job's instructions intact.
+ * @type {DecodeWorkspace[]} */
+const idleDecoders = [];
+
 /**
  * A relink gathers running regions into one module. Each job keeps its own
  * allowed pages: another job's may let it follow a branch into a stub page.
@@ -740,6 +745,7 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
     // looked at for one is the same callee for the other only where both may form on it.
     /** @type {Map<string, ReturnType<typeof formShared>>} */
     const sharedBy = new Map();
+    const workspace = idleDecoders.pop() ?? new DecodeWorkspace();
     /** @param {number} index */
     const formAt = index=>{
         lastPage = -1;
@@ -767,22 +773,29 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
         // it was refused at is not among them.
         const translatable = (/** @type {number} */ address)=>formablePages.has(address >>> 12);
         return formRegion(seen ? stable : read, job.entry, { ...form, translatable,
-            shared, ...formedWith(job) });
+            shared, workspace, ...formedWith(job) });
     };
-    return emitJobs(jobs.length, index=>{
-        lastPage = -1;
-        return jobs[index];
-    }, layout, features, options, cache, kept, {
-        form: formAt, read: verify,
-        inputs(job){
-            if (signature)
-            {
-                inputs = inputsOf(job, signature, job.formable ?? (allowed ??= [...given.keys()]),
-                    inputs);
-            }
-            return inputs;
-        },
-    });
+    try
+    {
+        return emitJobs(jobs.length, index=>{
+            lastPage = -1;
+            return jobs[index];
+        }, layout, features, options, cache, kept, {
+            form: formAt, read: verify,
+            inputs(job){
+                if (signature)
+                {
+                    const pagesAllowed = job.formable ?? (allowed ??= [...given.keys()]);
+                    inputs = inputsOf(job, signature, pagesAllowed, inputs);
+                }
+                return inputs;
+            },
+        });
+    }
+    finally
+    {
+        idleDecoders.push(workspace);
+    }
 }
 
 /**

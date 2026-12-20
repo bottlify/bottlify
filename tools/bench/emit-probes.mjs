@@ -24,12 +24,22 @@ export function decodeScratch(read, address, mode){
     return decoder.decodeScratch(read, address, mode);
 }
 
+/** @type {((stage: string) => void) | undefined} */
+let mark;
+
+/** @param {(stage: string) => void} [record] */
+export function markFormation(record){
+    mark = record;
+}
+
 export let formMs = 0;
 /** @type {typeof region.formRegion} */
 export function formRegion(read, entry, options){
+    mark?.('freshForm');
     const start = performance.now();
     const result = region.formRegion(read, entry, options);
     formMs += performance.now() - start;
+    mark?.('fresh');
     return result;
 }
 

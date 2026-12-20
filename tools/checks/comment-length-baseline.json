@@ -1080,7 +1080,7 @@
  "modules/cork/src/emit/integer.js": 18,
  "modules/cork/src/emit/locked.js": 1,
  "modules/cork/src/emit/memory.js": 14,
- "modules/cork/src/emit/region.js": 41,
+ "modules/cork/src/emit/region.js": 40,
  "modules/cork/src/emit/simd.js": 5,
  "modules/cork/src/emit/width.js": 2,
  "modules/cork/src/emit/x87-stack.js": 1,
@@ -1099,7 +1099,7 @@
  "modules/cork/src/machine.js": 3,
  "modules/cork/src/region-module.js": 2,
  "modules/cork/src/region-switch64.js": 2,
- "modules/cork/src/region.js": 18,
+ "modules/cork/src/region.js": 17,
  "modules/cork/src/runtime/block-profile.js": 1,
  "modules/cork/src/runtime/cache.js": 5,
  "modules/cork/src/runtime/code-writes.js": 3,
@@ -1138,5 +1138,5 @@
  "modules/cork/src/testing/translated-corpus.js": 2,
  "modules/cork/src/testing/x86-corpus.js": 5,
  "modules/cork/src/testing/x87-underflow.js": 2,
- "modules/cork/src/wasm/encoder.js": 6
+ "modules/cork/src/wasm/encoder.js": 5
 }

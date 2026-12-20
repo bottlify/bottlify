@@ -600,11 +600,15 @@ for (const bits of /** @type {const} */ ([32, 64]))
             code.set([0xbf, 0, 0x50, 0, 0, 0xb8, word(), word(), word(), word(),
                 0xb9, 2 + word() % 30, 0, 0, 0, next() < 0.5 ? 0x05 : 0x35,
                 word(), word(), word(), word(), 0x89, 0x07, 0xff, 0xc9, 0x75, 0xf5, 0xf4]);
-            const { hash } = formRegion(at=>code[at - entry], entry, form);
+            const region = formRegion(at=>code[at - entry], entry, form);
+            const { hash } = region;
             const job = { entry, hash, entryTop: 0, copies: i % 2 === 0, formable: [page] };
             /** @type {Parameters<typeof relinkBatch>[0]} */
             const batch = { jobs: [job], form, pages: [[page, code]] };
             const fresh = relinkBatch(batch, state, FEATURES);
+            const owned = emitBatch([{ region, entryTop: 0, copies: job.copies }], state, FEATURES);
+            assert.deepEqual(fresh.module, owned.module);
+            assert.deepEqual(fresh.results, owned.results);
             const ram = relinkPages(shared, state, [page]);
             new Uint8Array(shared).set(code, state.ramBase + entry);
             const live = { jobs: [job], form, ram };

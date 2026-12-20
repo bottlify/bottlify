@@ -657,29 +657,35 @@ From `node tools/bench/gl-ring-draws.mjs --runs 3 (the sites from a run more und
 ```
 Median of 3 sweeps after warmup, JS heap budget +6%
 bits stage         regions   us/region    B/region   hits   form share
-32   decode           6486       40.24     24486.6
-32   unrecorded       6486      148.08     59938.3
-32   form             6486      173.47     83389.0
-32   emit             6486      600.42    477933.9
-32   encode           6486       12.83     36029.8
-32   compile          6486       60.82       287.5
-32   fresh             681     1218.83    800223.3      0   18.6%
-32   replay            681      233.76    151439.1    675   82.1%
-32   fresh+copies      681     1212.15    858198.3      0   18.1%
-32   replay+copies     681      229.78    154916.7    675   81.4%
-64   decode           3258       79.66     36860.6
-64   unrecorded       3258      228.33     69052.6
-64   form             3258      252.26     96382.7
-64   emit             3258      747.86    617319.5
-64   encode           3258       17.31     44242.3
-64   compile          3258       71.00       281.3
-64   fresh             543     1021.45    703249.8      0   19.2%
-64   replay            543      197.51    120391.9    541   80.6%
-64   fresh+copies      543     1065.56    745862.9      0   17.9%
-64   replay+copies     543      197.25    122926.9    541   80.8%
+32   decode           6486       41.70     24191.0
+32   unrecorded       6486      112.00     36215.0
+32   form             6486      126.84     60290.1
+32   emit             6486      553.72    457202.9
+32   encode           6486       12.87     35864.4
+32   compile          6486       56.80       289.1
+32   freshForm         681      201.53     49372.5
+32   fresh             681     1189.72    681847.0      0   16.5%
+32   replay            681       30.22     32660.7    674   4.8%
+32   fresh+copies      681     1090.77    742079.7      0   14.7%
+32   replay+copies     681       31.35     36773.0    674   4.5%
+32   worker            681        0.18       366.1
+32   executor          681        0.87      3715.9
+64   decode           3258       80.88     36342.5
+64   unrecorded       3258      229.21     58853.6
+64   form             3258      260.99     90762.2
+64   emit             3258      699.42    582720.0
+64   encode           3258       12.47     44153.4
+64   compile          3258       67.69       283.9
+64   freshForm         543      179.66     60638.7
+64   fresh             543      920.45    639078.7      0   19.9%
+64   replay            543       22.90     35498.2    540   2.6%
+64   fresh+copies      543      935.61    679698.8      0   18.9%
+64   replay+copies     543       23.69     38919.1    540   2.5%
+64   worker            543        0.35       368.3
+64   executor          543        1.02      3915.8
 ```
 
-From `node --max-old-space-size=512 tools/bench/emit-stages.mjs on 71564dea0 with x87 stack transitions folded in forming and its notes and closures reused (form, unrecorded and 64-bit replay rows written to the budget), Node 26.15.0, shared 8 GB arm64 Mac, 2026-12-19`. The digest walk uses six configurations per entry and adds seeded sequences only at 32 bits. Decode replays recorded regular and scratch calls on a plain reader. Unrecorded is forming as an executor does it, without instruction records (formRegion's records: false), in a sampling pass of its own: sampled in the same pass as form, the two shared sites and form read 7% high. Form includes decoding, so the two rows overlap. Emit includes module setup and finish, encode is toBytes, and compile constructs a WebAssembly.Module. Time is the median sweep divided by its region count. A separate V8 sampling pass uses markers in allocation order and includes collected objects. Bytes cover the JS heap only, excluding native compiler memory and external backing stores. Relink uses image jobs in batches of up to 32, first with an empty store and then with the same store. +copies requests all function copies. Hits count reused functions and form share is the median fraction of relink time spent inside formRegion, including any misses and excluding compilation. Worker and executor measure receiving the shared request and fresh answer on a local MessagePort, including record decoding. They exclude sender work and scheduling. Time uses five passes and allocation uses six at a 256 byte interval. JSON includes sweep totals in ms, sampled byte estimates and wasm digests. --check gates bytes alone against emit-stages.json. Use --write to replace the budget after verifying a change.
+From `node --max-old-space-size=512 tools/bench/emit-stages.mjs with borrowed worker decode records on c2f5583c9, Node 26.15.0, shared 8 GB arm64 Mac, 2026-12-20`. The digest walk uses six configurations per entry and adds seeded sequences only at 32 bits. Decode replays recorded regular and scratch calls on a plain reader. Unrecorded is forming as an executor does it, without instruction records (formRegion's records: false), in a sampling pass of its own: sampled in the same pass as form, the two shared sites and form read 7% high. Form includes decoding, so the two rows overlap. Emit includes module setup and finish, encode is toBytes, and compile constructs a WebAssembly.Module. Time is the median sweep divided by its region count. A separate V8 sampling pass uses markers in allocation order and includes collected objects. Bytes cover the JS heap only, excluding native compiler memory and external backing stores. Relink uses image jobs in batches of up to 32, first with an empty store and then with the same store. The freshForm row measures the part of fresh spent forming worker misses. Its bytes and time are included in fresh. +copies requests all function copies. Hits count reused functions and form share is the median fraction of relink time spent inside formRegion, including any misses and excluding compilation. Worker and executor measure receiving the shared request and fresh answer on a local MessagePort, including record decoding. They exclude sender work and scheduling. Time uses five passes and allocation uses six at a 256 byte interval. JSON includes sweep totals in ms, sampled byte estimates and wasm digests. --check gates bytes alone against emit-stages.json. Use --write to replace the budget after verifying a change.
 
 ### How many 64 KiB frames does a heap map and give back while a load's temporaries come and go, by the caller the space's frames line names, with and without the frames a heap keeps backed?
 

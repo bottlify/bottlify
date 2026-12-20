@@ -250,6 +250,14 @@ function fetchModrm(){
  * @returns {Instruction | Refusal}
  */
 export function decode(read, eip, mode = MODE_32){
+    return decodeInto(read, eip, mode, undefined);
+}
+
+/** @param {(address: number) => number} read @param {number} eip
+ * @param {{ bits: 32 | 64 }} mode @param {DecodeSlot | undefined} slot */
+function decodeInto(read, eip, mode, slot){
+    const outerSlot = scratch;
+    scratch = slot;
     // Put back afterwards, so a reader that decodes does not lose its own
     // instruction, and nothing holds on to this one's reader.
     const outerSource = source;
@@ -281,6 +289,7 @@ export function decode(read, eip, mode = MODE_32){
     }
     finally
     {
+        scratch = outerSlot;
         source = outerSource;
         origin = outerOrigin;
         cursor = outerCursor;
@@ -292,18 +301,40 @@ export function decode(read, eip, mode = MODE_32){
     }
 }
 
-/** The slot of `SCRATCH` the instruction goes into (`decodeScratch`), or -1 for a record of
- * its own. */
-let scratch = -1;
-/** The instruction `decodeScratch` answers in each slot, and its operands' array: rewritten by
- * each in that slot. Two, so a caller may glance at other code while it holds one.
- * @type {Instruction[]} */
-const SCRATCH = [0, 1].map(()=>({ eip: 0, length: 0, op: '', operands: [], size: 0,
-    flagsRead: 0, flagsWritten: 0, flagsUndefined: 0, faults: /** @type {const} */ ('none'),
-    memory: false, prefixes: { lock: false, rep: false, repne: false, segment: -1,
-        operand: false, address: false }, opcode: '', cc: undefined }));
-/** @type {Operand[][]} */
-const SCRATCH_OPERANDS = [[], []];
+/** One instruction and its mutable operands have the same lifetime. */
+class DecodeSlot {
+    /** @type {Instruction} */
+    instruction = { eip: 0, length: 0, op: '', operands: [], size: 0,
+        flagsRead: 0, flagsWritten: 0, flagsUndefined: 0, faults: 'none',
+        memory: false, prefixes: { lock: false, rep: false, repne: false, segment: -1,
+            operand: false, address: false }, opcode: '', cc: undefined };
+    /** @type {Operand | undefined} */
+    memory;
+    /** @type {Operand | undefined} */
+    rip;
+    /** @type {Operand | undefined} */
+    relative;
+}
+
+/** @type {DecodeSlot | undefined} */
+let scratch;
+const SCRATCH = [new DecodeSlot(), new DecodeSlot()];
+
+/** A worker consumes one region before forming the next. Bound the records
+ * held between jobs even if a single region is unusually large. */
+export class DecodeWorkspace {
+    /** @type {DecodeSlot[]} */
+    slots = [];
+    used = 0;
+
+    /** @param {(address: number) => number} read @param {number} eip
+     * @param {{ bits: 32 | 64 }} [mode] */
+    decode(read, eip, mode = MODE_32){
+        const at = this.used++;
+        const slot = at < 1024 ? this.slots[at] ??= new DecodeSlot() : undefined;
+        return decodeInto(read, eip, mode, slot);
+    }
+}
 
 /**
  * `decode` for a caller that keeps nothing of the answer past its next `decodeScratch`: the
@@ -315,16 +346,7 @@ const SCRATCH_OPERANDS = [[], []];
  * @returns {Instruction | Refusal}
  */
 export function decodeScratch(read, eip, mode = MODE_32, slot = 0){
-    const outer = scratch;
-    scratch = slot;
-    try
-    {
-        return decode(read, eip, mode);
-    }
-    finally
-    {
-        scratch = outer;
-    }
+    return decodeInto(read, eip, mode, SCRATCH[slot]);
 }
 
 class TooLong extends Error {}
@@ -581,9 +603,9 @@ function decodeAt(eip){
     // modrm-bearing forms are resolved in a first pass.
     /** @type {Operand[]} */
     let operands;
-    if (scratch >= 0)
+    if (scratch !== undefined)
     {
-        operands = SCRATCH_OPERANDS[scratch];
+        operands = scratch.instruction.operands;
         operands.length = entry.forms.length;
     }
     else
@@ -663,7 +685,12 @@ function decodeAt(eip){
                 const displacement = sizeLetter === 'b'
                     ? (size === 2 ? next() << 24 >> 24 & 0xffff : (next() << 24 >> 24) >>> 0)
                     : size === 2 ? readU16(next) << 16 >> 16 : readU32(next) | 0;
-                operand = { kind: 'rel', size: long ? 8 : 4, target: 0 };
+                operand = scratch?.relative ?? { kind: 'rel', size: 0, target: 0 };
+                operand.size = long ? 8 : 4;
+                if (scratch)
+                {
+                    scratch.relative = operand;
+                }
                 // The target is relative to the end of the instruction, which
                 // is known only once every byte is consumed: patched below.
                 // Signed in long mode, where the target is not taken mod 2^32.
@@ -777,13 +804,12 @@ function decodeAt(eip){
     }
 
     const flags = entry.flags;
-    if (scratch >= 0)
+    if (scratch !== undefined)
     {
-        const one = SCRATCH[scratch];
+        const one = scratch.instruction;
         one.eip = eip;
         one.length = length;
         one.op = entry.op;
-        one.operands = operands;
         one.size = mainSize || operandSize;
         one.flagsRead = flags.r | (plan.string ? DF : 0);
         one.flagsWritten = flags.w;
@@ -1091,32 +1117,27 @@ function memory32(modrm, byte, segmentOverride){
     return memoryOperand(false, base, index, scale, disp, segment, 32);
 }
 
-/** The memory operand `decodeScratch` answers in each slot, in each of its two shapes.
- * @type {Operand[]} */
-const SCRATCH_MEMORY = [0, 1].map(()=>({ kind: /** @type {const} */ ('mem'), size: 0, base: -1,
-    index: -1, scale: 1, disp: 0, segment: 3, addressSize: /** @type {32 | 64} */ (32) }));
-/** @type {Operand[]} */
-const SCRATCH_RIP = [0, 1].map(()=>({ kind: /** @type {const} */ ('mem'), rip: true, size: 0,
-    base: -1, index: -1, scale: 1, disp: 0, segment: 3, addressSize: /** @type {32 | 64} */ (64) }));
-
 /**
- * A modrm memory operand: a record of its own, or under `decodeScratch` the one it rewrites,
- * where one each was a fifth of what a callee's test made.
+ * A slot keeps normal and RIP-relative operands separate so an absolute
+ * address cannot change the shape of an ordinary displacement.
  *
  * @param {boolean} rip @param {number} base @param {number} index @param {number} scale
  * @param {number} disp @param {number} segment @param {16 | 32 | 64} addressSize
  * @returns {Operand}
  */
 function memoryOperand(rip, base, index, scale, disp, segment, addressSize){
-    if (scratch < 0)
+    let operand = rip ? scratch?.rip : scratch?.memory;
+    if (operand === undefined)
     {
-        // A RIP-relative one in a shape of its own: its displacement becomes an address
-        // past 2^30 once the length is known (`isSmall`).
-        return rip
+        operand = rip
             ? { kind: 'mem', rip: true, size: 0, base, index, scale, disp, segment, addressSize }
             : { kind: 'mem', size: 0, base, index, scale, disp, segment, addressSize };
+        if (scratch)
+        {
+            scratch[rip ? 'rip' : 'memory'] = operand;
+        }
+        return operand;
     }
-    const operand = rip ? SCRATCH_RIP[scratch] : SCRATCH_MEMORY[scratch];
     operand.size = 0;
     operand.base = base;
     operand.index = index;
