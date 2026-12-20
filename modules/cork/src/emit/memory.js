@@ -557,7 +557,7 @@ export function noteStore(e, size){
         b.localGet(Local.addr).i32const(size).call(e.context.undo);
     }
     const plan = e.memPlan;
-    if (plan !== null && plan.used)
+    if (plan !== null && e.accessUsed[e.at] !== 0)
     {
         // The group's check at its first access tested this store against
         // code, to the granule.
@@ -923,20 +923,49 @@ export function addFrameHitHelper(m, layout){
     return m.function(type, locals, b);
 }
 
-/** The numbers of an access in a group's `list`: its block, instruction, off, size, and 1
- * for a store - a list, where an object for each access was most of planning's garbage. */
-export const LISTED = 5;
-
-/** Whether a group's `list` holds a store. @param {number[]} list */
-function storesIn(list){
-    for (let n = 4; n < list.length; n += LISTED)
+/**
+ * Offsets depend on the entry path. Keep them in visit order in one array
+ * that survives the planning scope. Each row links to the next in its window.
+ * @param {Group} group @param {number} instruction @param {number} off
+ * @param {number} size @param {boolean} store
+ */
+function addMember(group, instruction, off, size, store){
+    const { members, tail } = group;
+    const at = members.length;
+    if (tail < 0)
     {
-        if (list[n] === 1)
+        group.head = at;
+    }
+    else
+    {
+        members[tail] = at;
+    }
+    group.tail = at;
+    group.stores ||= store;
+    members.push(-1, instruction, off, store ? size : -size);
+}
+
+/**
+ * The first instruction of a single block that crosses to the other side
+ * of a seam. An access straddling it needs both frames even on its own.
+ * @param {Group} group @param {number} boundary
+ */
+export function seamStop(group, boundary){
+    const { members, head } = group;
+    const below = members[head + 2] < boundary;
+    for (let n = head; n >= 0; n = members[n])
+    {
+        const off = members[n + 2];
+        if (off < boundary && off + Math.abs(members[n + 3]) > boundary)
         {
-            return true;
+            break;
+        }
+        if ((off < boundary) !== below && members[n + 1] > 0)
+        {
+            return members[n + 1];
         }
     }
-    return false;
+    return -1;
 }
 
 /** `storeSpans`' answer, overwritten by each call: first and last byte, pair by pair. */
@@ -949,19 +978,19 @@ const SPANS = [];
  * pairs answered; the stores are sorted there in place, by an insertion sort
  * (a group holds a few).
  *
- * @param {number[]} list  a group's (`LISTED`) @param {number} lo
- * @returns {number}  how many spans `SPANS` holds
+ * @param {Group} group
+ * @returns {number} how many spans SPANS holds
  */
-function storeSpans(list, lo){
+function storeSpans({ members, head, lo }){
     let count = 0;
-    for (let n = 0; n < list.length; n += LISTED)
+    for (let n = head; n >= 0; n = members[n])
     {
-        if (list[n + 4] === 0)
+        if (members[n + 3] < 0)
         {
             continue;
         }
-        const from = list[n + 2] - lo;
-        const to = from + list[n + 3] - 1;
+        const from = members[n + 2] - lo;
+        const to = from + members[n + 3] - 1;
         let at = count++;
         for (; at > 0 && SPANS[2 * at - 2] > from; at--)
         {
@@ -991,36 +1020,12 @@ function storeSpans(list, lo){
 }
 
 // --- the region's access groups ---
-//
-// Most accesses go off a register the code does not change in between -- a
-// frame through esp or ebp, a struct through one pointer, an array through a
-// base and an index -- or off an address in the instruction. Such a group's
-// accesses lie in a window known from the register values at its first
-// access, and a window of at most 4096 bytes spans at most two pages. So the
-// group is checked once, at its first access: the flags of its page and the
-// next against INACCESSIBLE and, for a group that stores, HAS_CODE and WATCH
-// -- then, only when one is up, the window's own pages and the stores'
-// granules, through `codeHit`, which marks a watched page written and goes
-// on. A clean window leaves every access of the group with no test at all.
-// A window that would fault or note a store into code leaves the region
-// before that first access, untranslated, and the interpreter runs on from
-// there with a check on every access: the fault is raised at its
-// instruction and the note made at its store, as they would be here.
-//
-// A group reaches past its block into the blocks that take their windows
-// from it (`planRegion`): what is accessible changes inside a run only in the
-// host's trap, which no such edge crosses, and a store into code leaves at
-// once. The planner follows what each register holds -- a value it cannot
-// see into, moved by known amounts, copied by `mov` and `lea` -- so a frame
-// through esp and ebp is one window, and so is a struct whose pointer moved
-// to another register. A block entered any other way -- the dispatch,
-// another region, the host -- tests, before its first instruction, the part
-// of those windows it and the blocks after it reach, placed from what the
-// registers hold at its start, and leaves untranslated there when it is not
-// clean. The plan is made from the decoded operands before the region is
-// emitted, and the emitter's own calls are held to it -- an access the plan
-// did not foresee, or a store it took for a load, is an error rather than a
-// check left out.
+
+// A clean window covers up to 4096 bytes. Otherwise the interpreter
+// starts at its first instruction so faults and code writes stay precise.
+
+// A branch can inherit the check along a path with no host call.
+// Other entries check the part they reach from their own register values.
 
 /** Instructions that reach the stack beside their memory operand. */
 const STACK_TOO = new Set(['push', 'pop', 'call', 'enter', 'leave', 'pushf', 'popf',
@@ -1075,40 +1080,27 @@ const SAVED_RBP = /** @type {import('../decode/decoder.js').Operand} */ ({
 });
 
 /**
- * @typedef {{ joined: Int32Array, count: number, groups: Growing[] }} Accesses
- *     the walk's accesses, by their place in its order, as a table of the plan's scope:
- *     the group each joined (by `n`, in `groups`) times two, plus one for a store; its
- *     block and instruction are where `firstOf` and `countOf` place it, its size is
- *     `groupAccessesOf`'s again, and its group's `list` holds the rest
+ * @typedef {{ joined: Int32Array, groups: Growing[], members: number[] }} Accesses
+ *     By access, twice the group number plus one for a store. Each instruction's
+ *     descriptor and first index stay fixed while entry paths change the offsets.
  * @typedef {{ base: number, index: number, scale: number, db: number, di: number,
- *     first: number, list: number[], lo: number, width: number, origin?: Group,
+ *     first: number, members: number[], head: number, tail: number, stores: boolean,
+ *     lo: number, width: number, origin?: Group, nextWindow?: Group,
  *     framesOnly?: boolean }} Group
- *     a window as tested: its accesses in `list`, `LISTED` numbers each (block,
- *     instruction, off, size, 1 for a store); `base` and `index` the registers it is computed from
- *     there, `db` and `di` their offsets from those values; an entry's window
- *     names the group it tests again (`origin`), whose frame it finds; one only
- *     a frame table needs (`framesOnly`, reads where reads go untested) tests
- *     no page flags
+ *     Members link path offsets to instructions. Entry tests use the delta
+ *     of their origin and framesOnly windows need no page flags.
  * @typedef {Group & { block: number, depth: number, baseSym: number, indexSym: number,
- *     hi: number, n: number }} Growing
+ *     hi: number, n: number, previous?: Growing, window?: Group }} Growing
  *     a group being planned: the block it begins in, that block's depth in
  *     the tree of blocks taking windows, the values it follows, and its number
  * @typedef {{ checks: Group[], access: true | null, size: number, store: boolean,
- *     used: boolean, group: Group | null, loose?: boolean, stream?: Stream | null }} Planned
- *     `group`: the one group all the instruction's accesses joined, whose frame's
- *     delta its accesses add (`framed`); null where they joined more than one;
- *     `loose`: a group of them tests no flags (`framesOnly`), so the
- *     instruction's reads are wrapped into RAM as untested reads are;
- *     `stream`: in a loop's unchecked copy, the one stream the instruction's
- *     accesses go by, whose delta its window test found (`emitStreamWindow`)
+ *     group: Group | null, loose?: boolean, stream?: Stream | null }} Planned
+ *     Only accesses to one group or stream can take its frame delta.
+ *     Loose reads still need wrapping.
  * @typedef {{ blocks: Map<number, Planned>[], entry: Group[][], inherit: number[],
  *     skips: (Set<number> | undefined)[] }} RegionPlan
- *     per block: its instructions' plans, the windows tested when it is entered
- *     other than from the block it takes them from, that block (-1 for none), and
- *     the blocks further up its chain whose jumps into it pass its test too
- *     (`passersBy`)
- * @typedef {{ base: number, index: number, scale: number, disp: number, size: number,
- *     store: boolean }} Place
+ *     Each block inherits windows from one parent. Skips are other branches
+ *     whose windows also cover the entry.
  * @typedef {{ first: Int32Array, ways: Int32Array }} Ways
  *     each block's ways in: block s's are `ways[first[s]]` up to `ways[first[s + 1]]`
  * @typedef {{ sym: number[], delta: number[], next: { n: number }, isym?: number[],
@@ -1122,66 +1114,49 @@ const SAVED_RBP = /** @type {import('../decode/decoder.js').Operand} */ ({
  *     lies in [0, 2^32)
  */
 
-/** `accessOf`'s answer, overwritten by each call: a caller takes what it needs at once. */
-const ACCESS = { operand: /** @type {import('../decode/decoder.js').Operand | null} */ (null),
-    size: 0, store: false, stack: 0 };
+// Name the decoded operand so its displacement keeps all its bits. A second
+// access is always a push of the same width after reading the operand.
+const STACK = 1;
+const SAVED = 2;
+const OPERAND = 3;
+const STORE = 64;
+const PUSH_AFTER = 128;
+
+/** @param {number} descriptor */
+const accessCount = descriptor=>descriptor === 0 ? 0 : descriptor & PUSH_AFTER ? 2 : 1;
 
 /**
- * `ACCESS` holding an access.
- * @param {import('../decode/decoder.js').Operand | null} operand @param {number} size
- * @param {boolean} store @param {number} stack
- */
-function accessAt(operand, size, store, stack){
-    ACCESS.operand = operand;
-    ACCESS.size = size;
-    ACCESS.store = store;
-    ACCESS.stack = stack;
-    return ACCESS;
-}
-
-/**
- * `ACCESS` holding an access of a memory operand.
- * @param {import('../decode/decoder.js').Operand} mem @param {boolean} store
- */
-const memoryAccess = (mem, store)=>accessAt(mem, mem.size, store, 0);
-
-/**
- * The one access an instruction makes that a group can take, or null.
- *
- * @param {import('../decode/decoder.js').Instruction} ins
- * @param {4 | 8} [word]  the stack's slot: 8 in long mode, whose addresses a
- *     32-bit address size truncates (such an access is left to its own test)
- * @returns {{ operand: import('../decode/decoder.js').Operand | null, size: number,
- *     store: boolean, stack: number } | null}
- *     `stack`: the access's offset from esp for a push or pop, else 0
+ * The single access a group can take, or zero. The low bits name an operand
+ * or one of the two implicit sources.
+ * @param {import('../decode/decoder.js').Instruction} ins @param {4 | 8} [word]
  */
 function accessOf(ins, word = 4){
     const { op, operands } = ins;
     const dst = operands[0];
     if (ins.prefixes.operand && (op === 'call' || op === 'ret' || op === 'leave'))
     {
-        return null;
+        return 0;
     }
     if (op === 'call' && (dst.kind === 'rel' || dst.kind === 'reg'))
     {
-        return accessAt(null, word, true, -word);
+        return STACK | STORE;
     }
     if (op === 'ret')
     {
-        return accessAt(null, word, false, 0);
+        return STACK;
     }
     if (op === 'leave')
     {
-        return accessAt(word === 8 ? SAVED_RBP : SAVED_EBP, word, false, 0);
+        return SAVED;
     }
     if (op === 'push' && ins.size === word
         && (dst.kind === 'imm' || dst.kind === 'reg' && dst.size === word))
     {
-        return accessAt(null, word, true, -word);
+        return STACK | STORE;
     }
     if (op === 'pop' && dst.kind === 'reg' && dst.size === word)
     {
-        return accessAt(null, word, false, 0);
+        return STACK;
     }
     let at = -1;
     for (let k = 0; k < operands.length; k++)
@@ -1190,35 +1165,36 @@ function accessOf(ins, word = 4){
         {
             if (at >= 0)
             {
-                return null;
+                return 0;
             }
             at = k;
         }
     }
     if (at < 0)
     {
-        return null;
+        return 0;
     }
+    const source = OPERAND + at;
     const mem = operands[at];
     if (mem.addressSize === (word === 8 ? 32 : 16) || mem.segment === 4 || mem.segment === 5
         || ins.prefixes.rep
         || ins.prefixes.repne || ins.prefixes.lock)
     {
-        return null;
+        return 0;
     }
     if (isX87Opcode(ins.opcode))
     {
-        return X87_LOAD.has(op) ? memoryAccess(mem, false)
-            : X87_STORE.has(op) ? memoryAccess(mem, true) : null;
+        return X87_LOAD.has(op) ? source
+            : X87_STORE.has(op) ? source | STORE : 0;
     }
     if (operands.some(isXmm) && !operands.some(isMm))
     {
-        return at > 0 ? memoryAccess(mem, false)
-            : SSE_STORE.has(op) ? memoryAccess(mem, true) : null;
+        return at > 0 ? source
+            : SSE_STORE.has(op) ? source | STORE : 0;
     }
     if (operands.some(isVectorOrSegment))
     {
-        return null;
+        return 0;
     }
     if (at === 0)
     {
@@ -1226,30 +1202,28 @@ function accessOf(ins, word = 4){
             && (/** @type {number} */ (operands[1].value) & shiftCountMask(ins.size)) === 0)
         {
             // A shift by a constant zero is no instruction at all to the emitter.
-            return null;
+            return 0;
         }
         if (op === 'mov' || op.startsWith('set'))
         {
-            return memoryAccess(mem, true);
+            return source | STORE;
         }
-        return INT_RW.has(op) ? memoryAccess(mem, true)
-            : op === 'cmp' || op === 'test' ? memoryAccess(mem, false) : null;
+        return INT_RW.has(op) ? source | STORE
+            : op === 'cmp' || op === 'test' ? source : 0;
     }
     return at === 1 && (INT_READ.has(op) || op.startsWith('cmov'))
-        ? memoryAccess(mem, false) : null;
+        ? source : 0;
 }
 
 /**
- * Whether an instruction's memory operand is only read: an instruction whose
- * one access reads (`accessOf`), or a `jmp`, `call` or `push` through memory,
- * which reads its operand and stores, if at all, only to the stack -- a store
- * with a check of its own. A read and write of one operand (`add [m], r`) is
- * not: the read's test is the write's.
+ * A push or call through memory reads the operand and has a separate
+ * check for the stack store. A read-modify-write needs the store test.
  *
  * @param {import('../decode/decoder.js').Instruction} ins
  */
 export function readsOnly(ins){
-    if (accessOf(ins)?.store === false)
+    const descriptor = accessOf(ins);
+    if (descriptor !== 0 && !(descriptor & STORE))
     {
         return true;
     }
@@ -1257,16 +1231,8 @@ export function readsOnly(ins){
     return (op === 'jmp' || op === 'call' || op === 'push') && operands[0]?.kind === 'mem';
 }
 
-/**
- * The accesses of an instruction a group can take: `accessOf`'s one, or the
- * two of a `push`, `call` or `jmp` through memory -- the operand read, then
- * the push.
- *
- * @param {import('../decode/decoder.js').Instruction} ins @param {4 | 8} [word]  (`accessOf`)
- * @param {number} [codeBase]  (`placeOf`)
- * @returns {number}  how many, in `PLACES` from its first slot
- */
-function groupAccessesOf(ins, word = 4, codeBase = 0){
+/** @param {import('../decode/decoder.js').Instruction} ins @param {4 | 8} [word] */
+function groupAccessesOf(ins, word = 4){
     const { op, operands, prefixes } = ins;
     if (!ins.memory && !STACK_OPS.has(op))
     {
@@ -1277,79 +1243,83 @@ function groupAccessesOf(ins, word = 4, codeBase = 0){
         && dst.size === word && !prefixes.operand && dst.addressSize !== (word === 8 ? 32 : 16)
         && dst.segment !== 4 && dst.segment !== 5)
     {
-        placeOf(0, dst, word, false, 0, codeBase);
-        if (op === 'jmp')
-        {
-            return 1;
-        }
-        placeOf(1, null, word, true, -word, codeBase);
-        return 2;
+        return op === 'jmp' ? OPERAND : OPERAND | PUSH_AFTER;
     }
-    const access = accessOf(ins, word);
-    if (access === null)
-    {
-        return 0;
-    }
-    placeOf(0, access.operand, access.size, access.store, access.stack, codeBase);
-    return 1;
+    return accessOf(ins, word);
 }
 
 /** The operations that reach the stack with no memory operand. */
 const STACK_OPS = new Set(['push', 'pop', 'call', 'ret', 'leave']);
 
 /**
- * `groupAccessesOf`'s answer, overwritten by each call, as columns of its (at most two)
- * places: a caller reads them before asking again. `disp` in doubles, as some are.
+ * The implicit stack slot and saved frame pointer have no decoded operand.
+ * @param {import('../decode/decoder.js').Instruction} ins @param {number} descriptor
+ * @param {number} word @param {number} k
  */
-const PLACES = { base: new Int32Array(2), index: new Int32Array(2), scale: new Int32Array(2),
-    disp: new Float64Array(2), size: new Int32Array(2), store: new Uint8Array(2) };
+function operandOf(ins, descriptor, word, k){
+    const source = descriptor & (STORE - 1);
+    return k > 0 || source === STACK ? null : source === SAVED
+        ? (word === 8 ? SAVED_RBP : SAVED_EBP) : ins.operands[source - OPERAND];
+}
+
+/** Place of one access, consumed before the next. */
+const PLACE = { base: 0, index: 0, scale: 0, store: false, size: 0, disp: 0 };
 
 /**
- * Where an access lies, into slot `k` of `PLACES`: its registers, scale and displacement.
- *
- * @param {number} k
- * @param {import('../decode/decoder.js').Operand | null} operand  null: the stack's slot
- * @param {number} size @param {boolean} store @param {number} stack  (`accessOf`)
- * @param {number} codeBase  the code block's (`spaceLayout`): a RIP-relative operand's
- *     displacement is its offset in it, its window's place in the space past it
+ * @param {import('../decode/decoder.js').Instruction} ins @param {number} descriptor
+ * @param {number} word @param {number} k @param {number} codeBase
  */
-function placeOf(k, operand, size, store, stack, codeBase){
-    const index = operand === null ? -1 : operand.index ?? -1;
-    PLACES.base[k] = operand === null ? 4 : operand.base ?? -1;
-    PLACES.index[k] = index;
-    PLACES.scale[k] = index < 0 ? 1 : /** @type {import('../decode/decoder.js').Operand} */ (operand).scale ?? 1;
-    PLACES.disp[k] = operand === null ? stack : (operand.disp ?? 0) + (operand.rip ? codeBase : 0);
-    PLACES.size[k] = size;
-    PLACES.store[k] = store ? 1 : 0;
+function placeOf(ins, descriptor, word, k, codeBase){
+    const operand = operandOf(ins, descriptor, word, k);
+    PLACE.base = operand === null ? 4 : operand.base ?? -1;
+    PLACE.index = operand?.index ?? -1;
+    PLACE.scale = PLACE.index < 0 ? 1 : operand?.scale ?? 1;
+    PLACE.store = k > 0 || (descriptor & STORE) !== 0;
+    PLACE.size = operand?.size ?? word;
+    PLACE.disp = operand === null ? (PLACE.store ? -word : 0)
+        : smallOf((operand.disp ?? 0) + (operand.rip ? codeBase : 0));
+    return PLACE;
 }
 
 /**
- * `PLACES`' slot `k` as a place of its own, for the few callers that keep them.
- * @param {number} k @returns {Place}
+ * One descriptor per instruction for the region and its loops. The caller
+ * keeps this workspace scope open until both functions have been emitted.
+ * @param {import('../region.js').Block[]} blocks @param {boolean} long
+ * @param {Uint8Array} [known]  a loop's slice for its checked copy
  */
-function placeAt(k){
-    return { base: PLACES.base[k], index: PLACES.index[k], scale: PLACES.scale[k],
-        disp: smallOf(PLACES.disp[k]), size: PLACES.size[k], store: PLACES.store[k] === 1 };
+export function describeAccesses(blocks, long, known){
+    const startOf = i32Table(blocks.length + 1);
+    let longest = 0;
+    for (let s = 0; s < blocks.length; s++)
+    {
+        const length = blocks[s].instructions.length;
+        startOf[s + 1] = startOf[s] + length;
+        longest = Math.max(longest, length);
+    }
+    const descriptors = known ?? u8Table(startOf[blocks.length]);
+    if (known === undefined)
+    {
+        const word = long ? 8 : 4;
+        for (let s = 0; s < blocks.length; s++)
+        {
+            const { instructions } = blocks[s];
+            for (let i = 0; i < instructions.length; i++)
+            {
+                descriptors[startOf[s] + i] = groupAccessesOf(instructions[i], word);
+            }
+        }
+    }
+    return { startOf, descriptors, longest };
 }
 
 /**
- * The access groups of a region's blocks (see the section's head): per
- * block, the plan of each instruction -- the groups checked before it and
- * its own access -- and the windows to test when the block is entered other
- * than from the block it takes them from.
- *
+ * An entry from outside the parent's path checks the windows it inherits.
  * @param {import('../region.js').Block[]} blocks  in address order
  * @param {{ entry?: number, heads?: Set<number>,
  *     returns?: Map<number, number[]>, reach?: boolean, masked?: boolean,
- *     long?: boolean, frames?: boolean, codeBase?: number }} [options]  entry:
- *     the region's entry; heads: blocks that take none (the region's loop
- *     heads); returns: by ret block, the return
- *     addresses it jumps to (`inlineReturns`); reach: false keeps every group
- *     within its block; masked: a read is wrapped into RAM rather than tested
- *     (`checkAccess`): a group that only reads is no window, and a store is
- *     one on its own; long: long mode's sixteen registers and quadword stack slots;
- *     frames: the accesses go through a frame table, and a window of reads is one;
- *     codeBase: the code block's, a RIP-relative access's window there (`placeOf`)
+ *     long?: boolean, frames?: boolean, codeBase?: number,
+ *     sources?: ReturnType<typeof describeAccesses> }} [options]
+ *     Heads start new windows. Only a frame lookup can group masked reads.
  * @returns {RegionPlan}
  */
 export function planRegion(blocks, options = {}){
@@ -1365,9 +1335,8 @@ export function planRegion(blocks, options = {}){
 }
 
 /**
- * `planRegion` in a scope of tables. The walk makes each instruction's accesses
- * together, so by instruction (numbered from its block's `startOf`) its first in
- * `accesses` and how many say which they are.
+ * Membership and entry paths are scratch. The resulting checks and slots
+ * outlive this scope and both functions read them without mutation.
  *
  * @param {import('../region.js').Block[]} blocks
  * @param {NonNullable<Parameters<typeof planRegion>[1]>} options
@@ -1395,42 +1364,28 @@ function planInTables(blocks, options){
             (children[inherit[s]] ??= []).push(s);
         }
     }
-    const startOf = i32Table(count + 1);
-    for (let s = 0; s < count; s++)
-    {
-        startOf[s + 1] = startOf[s] + blocks[s].instructions.length;
-    }
-    const firstOf = i32Table(startOf[count]);
-    const countOf = u8Table(startOf[count]);
+    const { startOf, descriptors } = options.sources ?? describeAccesses(blocks, long);
+    const firstOf = i32Table(descriptors.length);
     const next = { n: 0 };
     /** @type {Growing[]} */
     const groups = [];
-    // As many as the walk makes, counted first: sized for the two an instruction may make
-    // (`PLACES`), the tables took a large region near a worker's fixed range.
+    // A worker has a fixed range. Reserve membership only for actual accesses.
     let most = 0;
-    for (let s = 0; s < count; s++)
+    for (let n = 0; n < descriptors.length; n++)
     {
-        const { instructions } = blocks[s];
-        for (let i = 0; i < instructions.length; i++)
-        {
-            most += groupAccessesOf(instructions[i], word, codeBase);
-        }
+        firstOf[n] = most;
+        most += accessCount(descriptors[n]);
     }
     /** @type {Accesses} */
-    const accesses = { joined: i32Table(most), count: 0, groups };
+    const accesses = { joined: i32Table(most), groups, members: [] };
     /**
      * Values split off at a block's start (`split`): the value each was, the
      * amount it was moved by, and that block's depth.
      * @type {Map<number, { sym: number, delta: number, depth: number }>}
      */
     const aliases = new Map();
-    // Two registers holding one value at the start of a block that takes
-    // windows were made so before it, which an entry from elsewhere does not
-    // keep: a group begun in the block or after it that took both would be
-    // tested from one and trusted for the other. All but the first are given
-    // values of their own, aliases of what they held, and a group begun
-    // before the block is still reached through an alias (its accesses there
-    // are the entry test's).
+    // A different entry may not preserve aliases. Split equal registers
+    // here, keeping the old value only to find windows opened above.
     /** @param {Values} values @param {number} depth */
     const split = (values, depth)=>{
         const { sym, delta } = values;
@@ -1475,6 +1430,7 @@ function planInTables(blocks, options){
      * @param {number} depth
      */
     const walk = (s, values, open, depth)=>{
+        const mark = groups.length;
         depths[s] = depth;
         if (depth > 0)
         {
@@ -1484,17 +1440,12 @@ function planInTables(blocks, options){
         for (let i = 0; i < instructions.length; i++)
         {
             const ins = instructions[i];
-            const made = groupAccessesOf(ins, word, codeBase);
-            firstOf[startOf[s] + i] = accesses.count;
-            countOf[startOf[s] + i] = made;
-            for (let k = 0; k < made; k++)
+            const n = startOf[s] + i;
+            const descriptor = descriptors[n];
+            for (let k = 0; k < accessCount(descriptor); k++)
             {
-                const base = PLACES.base[k];
-                const index = PLACES.index[k];
-                const scale = PLACES.scale[k];
-                const disp = smallOf(PLACES.disp[k]);
-                const size = PLACES.size[k];
-                const store = PLACES.store[k] === 1;
+                const { base, index, scale, store, disp, size } =
+                    placeOf(ins, descriptor, word, k, codeBase);
                 const baseSym = base < 0 ? -1 : values.sym[base];
                 const indexSym = index < 0 ? -1 : values.sym[index];
                 const db = base < 0 ? 0 : values.delta[base];
@@ -1524,14 +1475,16 @@ function planInTables(blocks, options){
                 {
                     off = disp + db + di * scale;
                     group = { base, index, scale, db, di, first: i, block: s, depth, baseSym,
-                        indexSym, list: [], lo: off, hi: off + size, width: 0, n: groups.length };
+                        indexSym, members: accesses.members, head: -1, tail: -1, stores: false,
+                        lo: off, hi: off + size, width: 0, n: groups.length,
+                        previous: open.get(key), window: undefined };
                     groups.push(group);
                     open.set(key, group);
                 }
                 group.lo = Math.min(group.lo, off);
                 group.hi = Math.max(group.hi, off + size);
-                group.list.push(s, i, off, size, store ? 1 : 0);
-                accesses.joined[accesses.count++] = group.n * 2 + (store ? 1 : 0);
+                addMember(group, n, off, size, store);
+                accesses.joined[firstOf[n] + k] = group.n * 2 + (store ? 1 : 0);
             }
             effect(ins, values, false, word);
         }
@@ -1541,40 +1494,46 @@ function planInTables(blocks, options){
             endSym[s * regs + r] = values.sym[r];
             endDelta[s * regs + r] = values.delta[r];
         }
-        // The last child goes on with the values and groups themselves:
-        // nothing after it needs them.
+        const end = groups.length;
+        // The last child can consume the register values.
         const kids = children[s] ?? NO_TARGETS;
         for (let k = 0; k < kids.length; k++)
         {
             const last = k === kids.length - 1;
-            walk(kids[k], last ? values : copyAt(values, depth + 1), last ? open : new Map(open),
-                depth + 1);
+            walk(kids[k], last ? values : copyAt(values, depth + 1), open, depth + 1);
+        }
+        // Undo only the bindings this block installed. A parent window widened
+        // by either branch still has to cover both.
+        for (let g = end - 1; g >= mark; g--)
+        {
+            const group = groups[g];
+            const key = groupKey(group.baseSym, group.indexSym, group.scale);
+            if (group.previous === undefined)
+            {
+                open.delete(key);
+            }
+            else
+            {
+                open.set(key, group.previous);
+                group.previous = undefined;
+            }
         }
     };
+    const open = new Map();
     for (let s = 0; s < count; s++)
     {
         if (inherit[s] < 0)
         {
-            walk(s, freshValues(next, regs), new Map(), 0);
+            walk(s, freshValues(next, regs), open, 0);
         }
     }
-    // A window's test costs what one access's does, where its exit is the
-    // block's one and its slow test out of line; a single access's own test
-    // carries its fault's exit and its code note inline, and the `stale` exit
-    // after the instruction. Where reads are wrapped into RAM (`masked`) a
-    // window is a store's, even of one access, and a read is never one.
-    // Under a frame table (`frames`) a window of reads is one too: its frame
-    // found once, its accesses adding the delta, where each would look it up.
+    // A wrapped read needs no page test. With a frame table, two reads
+    // can still share a lookup. A lone store can share the block's exit.
     const kept = u8Table(groups.length);
     for (let g = 0; g < groups.length; g++)
     {
-        const { list } = groups[g];
-        let stores = false;
-        for (let a = 0; a < list.length && !stores; a += LISTED)
-        {
-            stores = list[a + 4] === 1;
-        }
-        const two = list.length >= 2 * LISTED;
+        const { stores, head, tail } = groups[g];
+        const two = head !== tail;
         if (masked ? stores || (frames && two) : two)
         {
             kept[g] = 1;
@@ -1588,7 +1547,7 @@ function planInTables(blocks, options){
     {
         for (let n = startOf[block]; n < startOf[block + 1]; n++)
         {
-            for (let a = firstOf[n]; a < firstOf[n] + countOf[n]; a++)
+            for (let a = firstOf[n]; a < firstOf[n] + accessCount(descriptors[n]); a++)
             {
                 const group = groups[accesses.joined[a] >> 1];
                 for (let s = block; kept[group.n] === 1 && s !== group.block && s >= 0;
@@ -1600,9 +1559,9 @@ function planInTables(blocks, options){
         }
     }
     /** Accesses left to their own test, by `n` (`entryTests`). */
-    const dropped = u8Table(accesses.count);
-    const planning = { blocks, children, inherit, accesses, startOf, firstOf, countOf, kept,
-        next, word, codeBase, copyAt, leads: u8Table(count) };
+    const dropped = u8Table(most);
+    const planning = { blocks, children, inherit, accesses, startOf, firstOf, descriptors, kept,
+        next, word, codeBase, copyAt, leads: u8Table(count), roots: /** @type {Growing[]} */ ([]) };
     /** @type {Group[][]} */
     const entries = [];
     for (let s = 0; s < count; s++)
@@ -1617,7 +1576,7 @@ function planInTables(blocks, options){
         let slot = plan.get(i);
         if (slot === undefined)
         {
-            slot = { checks: [], access: null, size: 0, store: false, used: false, group: null,
+            slot = { checks: NO_TESTS, access: null, size: 0, store: false, group: null,
                 loose: false };
             plan.set(i, slot);
         }
@@ -1629,7 +1588,12 @@ function planInTables(blocks, options){
         {
             const group = groups[g];
             group.width = group.hi - group.lo;
-            at(group.block, group.first).checks.push(group);
+            const slot = at(group.block, group.first);
+            if (slot.checks === NO_TESTS)
+            {
+                slot.checks = [];
+            }
+            slot.checks.push(group);
         }
     }
     for (let s = 0; s < count; s++)
@@ -1637,7 +1601,8 @@ function planInTables(blocks, options){
         const { instructions } = blocks[s];
         for (let i = 0; i < instructions.length; i++)
         {
-            const made = countOf[startOf[s] + i];
+            const descriptor = descriptors[startOf[s] + i];
+            const made = accessCount(descriptor);
             if (made === 0)
             {
                 continue;
@@ -1646,7 +1611,6 @@ function planInTables(blocks, options){
             // plan cannot tell two of them apart, so it takes all or none.
             const first = firstOf[startOf[s] + i];
             const group = groups[accesses.joined[first] >> 1];
-            groupAccessesOf(instructions[i], word, codeBase);
             let all = true;
             let stores = false;
             let same = true;
@@ -1654,8 +1618,7 @@ function planInTables(blocks, options){
             for (let a = first; a < first + made && all; a++)
             {
                 const joined = groups[accesses.joined[a] >> 1];
-                all = kept[joined.n] === 1 && dropped[a] === 0
-                    && PLACES.size[a - first] === PLACES.size[0];
+                all = kept[joined.n] === 1 && dropped[a] === 0;
                 stores ||= (accesses.joined[a] & 1) === 1;
                 same &&= joined === group;
                 loose ||= joined.framesOnly === true;
@@ -1664,7 +1627,7 @@ function planInTables(blocks, options){
             {
                 const slot = at(s, i);
                 slot.access = true;
-                slot.size = PLACES.size[0];
+                slot.size = operandOf(instructions[i], descriptor, word, 0)?.size ?? word;
                 slot.store = stores;
                 // A delta only for an instruction whose one access is the plan's: one that
                 // also reads or writes the stack (`push [m]`, `pop [m]`, `call [m]`)
@@ -1676,7 +1639,7 @@ function planInTables(blocks, options){
     }
     const skips = ways.into === undefined ? []
         : passersBy({ blocks, inherit, into: ways.into, entries, depths, walked, endSym, endDelta,
-            regs, accesses, startOf, firstOf, countOf, kept });
+            regs, accesses, firstOf, descriptors, kept });
     /** @type {Map<number, Planned>[]} */
     const byBlock = [];
     for (let s = 0; s < count; s++)
@@ -1695,31 +1658,17 @@ export const HOST_OPS = new Set(['call', 'out', 'outs', 'in', 'ins', 'int', 'int
     'into', 'syscall', 'sysenter', 'hlt']);
 
 /**
- * By block, the blocks above the one it takes windows from whose jumps into it
- * go past its entry test as that one's way in does. A block a branch reaches
- * both straight from a block and through the blocks after it -- `lea esi, [esp
- * + 0x10]`, `jl`, `lea esi, [esp + 0x3c]`, then `mov edi, [esi]`, as `std::min`
- * on references compiles -- took its windows from the last of them and tested
- * them again on the branch, at every step of 3DMark06's path search. The branch
- * goes past the test where its block is on the chain the windows came down
- * (each block taking from the one before), and every access the test covers
- * lies, by what the registers hold at the branch, inside a group already tested
- * at that block or above it: `[esi]` with esi `esp + 0x10` inside the stack's
- * group that `mov [esp + 0x10], esi` began. The blocks between reach no host
- * (whose call may change the pages' flags) and hold no x87 instruction (the
- * stack's shape is the chain's at the block's start).
- *
+ * A branch may skip an entry test if the source's windows already cover
+ * every access. The intervening blocks must preserve page flags and x87 state.
  * @param {{ blocks: import('../region.js').Block[], inherit: number[], into: Ways,
  *     entries: Group[][], depths: Int32Array, walked: Uint8Array, endSym: Int32Array,
- *     endDelta: Float64Array, regs: number, accesses: Accesses, startOf: Int32Array,
- *     firstOf: Int32Array, countOf: Uint8Array, kept: Uint8Array }} plan
- *     `planInTables`' tables: by block, its depth, whether it was walked and the registers'
- *     values at its end; by instruction, its accesses; by group, whether it is kept
+ *     endDelta: Float64Array, regs: number, accesses: Accesses,
+ *     firstOf: Int32Array, descriptors: Uint8Array, kept: Uint8Array }} plan
  * @returns {(Set<number> | undefined)[]}
  */
 function passersBy(plan){
     const { blocks, inherit, into, entries, depths, walked, endSym, endDelta, regs, accesses,
-        startOf, firstOf, countOf, kept } = plan;
+        firstOf, descriptors, kept } = plan;
     /** @type {(Set<number> | undefined)[]} */
     const skips = [];
     /** @type {(boolean | undefined)[]} */
@@ -1739,16 +1688,15 @@ function passersBy(plan){
         }
         const sym = endSym[p * regs + window.base];
         const moved = endDelta[p * regs + window.base];
-        const { list } = window;
-        for (let w = 0; w < list.length; w += LISTED)
+        const { members, head } = window;
+        for (let w = head; w >= 0; w = members[w])
         {
-            const block = list[w];
-            const i = list[w + 1];
-            const off = list[w + 2];
-            const size = list[w + 3];
-            const first = firstOf[startOf[block] + i];
+            const n = members[w + 1];
+            const off = members[w + 2];
+            const size = Math.abs(members[w + 3]);
+            const first = firstOf[n];
             let inside = false;
-            for (let a = first; a < first + countOf[startOf[block] + i] && !inside; a++)
+            for (let a = first; a < first + accessCount(descriptors[n]) && !inside; a++)
             {
                 const group = accesses.groups[accesses.joined[a] >> 1];
                 inside = kept[group.n] === 1 && group.index < 0 && group.baseSym === sym
@@ -1796,22 +1744,6 @@ function passersBy(plan){
     return skips;
 }
 
-/**
- * A plan for a second function emitted from it (a region's copies): the
- * instructions' slots anew, whose `used` the emitting marks; the groups and the
- * accesses, which nothing writes, shared.
- *
- * @param {RegionPlan} plan
- * @returns {RegionPlan}
- */
-export function copyPlan(plan){
-    return {
-        ...plan,
-        blocks: plan.blocks.map(slots=>(slots === NO_PLAN ? slots
-            : new Map([...slots].map(([i, slot])=>[i, { ...slot }])))),
-    };
-}
-
 /** The plan of a block with no access planned; read, never written. */
 /** @type {Map<number, Planned>} */
 const NO_PLAN = new Map();
@@ -1832,20 +1764,6 @@ function groupKey(baseSym, indexSym, scale){
     return baseSym + 1 < 0x1000 && indexSym + 1 < 0x4000
         ? ((baseSym + 1) * 0x4000 + indexSym + 1) * 4 + shift
         : 2 ** 28 + ((baseSym + 1) * 0x1000000 + indexSym + 1) * 4 + shift;
-}
-
-/**
- * The access groups of one block's instructions, by the instruction each
- * group is checked at and the instruction each access belongs to.
- *
- * @param {import('../decode/decoder.js').Instruction[]} instructions
- * @returns {Map<number, Planned>}
- */
-export function planBlock(instructions){
-    // Planned, never tracked: no stack transition of its own.
-    const block = { start: 0, end: 0, instructions, x87Stack: -1, x87Reset: -1, x87Reads: false,
-        exit: { kind: /** @type {'cut'} */ ('cut'), targets: [], next: 0, backEdge: false } };
-    return planRegion([block], { reach: false }).blocks[0];
 }
 
 /**
@@ -2035,29 +1953,18 @@ function loopsOnto(block){
 }
 
 /**
- * A block's entry test: windows over the accesses it reaches (`reaches`), in the
- * block and the blocks that take their windows from it, each placed from
- * what a register holds at the block's start -- found by following the code
- * from that start alone, never from what the block's way in from the one it
- * takes from put in the registers, so the test holds however the block was
- * entered. An access no register at the start leads to is `dropped` to its
- * own test.
- *
+ * An access unreachable from entry registers needs its own test on every path.
  * @param {{ blocks: import('../region.js').Block[], children: (number[] | undefined)[],
  *     inherit: number[], accesses: Accesses, startOf: Int32Array, firstOf: Int32Array,
- *     countOf: Uint8Array, kept: Uint8Array, next: { n: number }, word: 4 | 8,
+ *     descriptors: Uint8Array, kept: Uint8Array, next: { n: number }, word: 4 | 8,
  *     codeBase: number, copyAt: (values: Values, depth: number) => Values,
- *     leads: Uint8Array }} planning
- *     the region's blocks, which take from which, each instruction's accesses and
- *     whether their groups are kept (`planInTables`), the stack's slot (`planRegion`'s
- *     `long`), the code block, where the values at a depth are copied, and a table by
- *     block for each test's own use
+ *     leads: Uint8Array, roots: Growing[] }} planning
  * @param {number} s @param {Uint8Array} dropped  by access
  * @returns {Group[]}
  */
 function entryTests(planning, s, dropped){
-    const { blocks, children, inherit, accesses, startOf, firstOf, countOf, kept, next, word,
-        codeBase, copyAt, leads } = planning;
+    const { blocks, children, inherit, accesses, startOf, firstOf, descriptors, kept, next, word,
+        codeBase, copyAt, leads, roots } = planning;
     const regs = word === 8 ? 16 : 8;
     const values = freshValues(next, regs);
     const first = values.sym[0];
@@ -2083,16 +1990,8 @@ function entryTests(planning, s, dropped){
         }
         return false;
     };
-    /** One window per group and register: each within its group's 4096 bytes, by
-     * `(base + 1, index + 1, scale)`. */
-    /** @type {Map<Growing, Map<number, Group & { hi: number }>>} */
-    const windows = new Map();
-    // Only the blocks below this one that hold an access it reaches, and the
-    // ways down to them, are followed: nothing else adds a window or drops an
-    // access, and a region's chain of blocks each taking from the one before
-    // was followed to its end from every block of it.
-    // By block, 1: it or one below it holds such an access, 2: none does. One table for
-    // every block's test, cleared: one each was a table of blocks for every block.
+    // Prune paths with no inherited access. Reuse one table across all
+    // entries so that a long chain does not need a square table.
     leads.fill(0);
     /** @param {number} t @returns {boolean} */
     const needed = t=>{
@@ -2101,7 +2000,8 @@ function entryTests(planning, s, dropped){
             let holds = false;
             for (let n = startOf[t]; n < startOf[t + 1] && !holds; n++)
             {
-                for (let a = firstOf[n]; a < firstOf[n] + countOf[n] && !holds; a++)
+                const end = firstOf[n] + accessCount(descriptors[n]);
+                for (let a = firstOf[n]; a < end && !holds; a++)
                 {
                     holds = reaches(a, t);
                 }
@@ -2116,22 +2016,16 @@ function entryTests(planning, s, dropped){
         for (let i = 0; i < instructions.length; i++)
         {
             const ins = instructions[i];
-            const made = countOf[startOf[t] + i];
-            if (made > 0)
-            {
-                groupAccessesOf(ins, word, codeBase);
-            }
-            for (let k = 0; k < made; k++)
+            const descriptor = descriptors[startOf[t] + i];
+            for (let k = 0; k < accessCount(descriptor); k++)
             {
                 const a = firstOf[startOf[t] + i] + k;
                 if (!reaches(a, t))
                 {
                     continue;
                 }
-                const base = PLACES.base[k];
-                const index = PLACES.index[k];
-                const scale = PLACES.scale[k];
-                const size = PLACES.size[k];
+                const { base, index, scale, store, disp, size } =
+                    placeOf(ins, descriptor, word, k, codeBase);
                 const group = accesses.groups[accesses.joined[a] >> 1];
                 const from = base < 0 ? -1 : held(at.sym[base]);
                 const by = index < 0 ? -1 : held(at.sym[index]);
@@ -2140,27 +2034,35 @@ function entryTests(planning, s, dropped){
                     dropped[a] = 1;
                     continue;
                 }
-                const off = smallOf(PLACES.disp[k]) + (base < 0 ? 0 : at.delta[base])
+                const off = disp + (base < 0 ? 0 : at.delta[base])
                     + (index < 0 ? 0 : at.delta[index] * scale);
-                let own = windows.get(group);
-                if (own === undefined)
+                // Each origin has one scale. Link its register pairs in first-use order.
+                let window = group.window;
+                let last;
+                while (window && (window.base !== from || window.index !== by))
                 {
-                    own = new Map();
-                    windows.set(group, own);
+                    last = window;
+                    window = window.nextWindow;
                 }
-                const key = ((from + 1) * 32 + by + 1) * 16 + scale;
-                let window = own.get(key);
-                if (window === undefined)
+                if (!window)
                 {
-                    window = { base: from, index: by, scale, db: 0, di: 0, first: 0, list: [],
-                        lo: off, hi: off + size, width: 0, origin: group,
-                        framesOnly: group.framesOnly };
-                    own.set(key, window);
+                    window = { base: from, index: by, scale, db: 0, di: 0, first: 0,
+                        members: accesses.members, head: -1, tail: -1, stores: false,
+                        lo: off, width: size, origin: group, framesOnly: group.framesOnly };
+                    if (last)
+                    {
+                        last.nextWindow = window;
+                    }
+                    else
+                    {
+                        group.window = window;
+                        roots.push(group);
+                    }
                 }
-                window.list.push(t, i, off, size, accesses.joined[a] & 1);
+                addMember(window, startOf[t] + i, off, size, store);
+                const hi = Math.max(window.lo + window.width, off + size);
                 window.lo = Math.min(window.lo, off);
-                window.hi = Math.max(window.hi, off + size);
-                window.width = window.hi - window.lo;
+                window.width = hi - window.lo;
             }
             effect(ins, at, false, word);
         }
@@ -2176,7 +2078,16 @@ function entryTests(planning, s, dropped){
     visit(s, values, 0);
     /** @type {Group[]} */
     const tests = [];
-    windows.forEach(own=>own.forEach(window=>tests.push(window)));
+    for (let i = 0; i < roots.length; i++)
+    {
+        const group = roots[i];
+        for (let window = group.window; window; window = window.nextWindow)
+        {
+            tests.push(window);
+        }
+        group.window = undefined;
+    }
+    roots.length = 0;
     return tests;
 }
 
@@ -2744,57 +2655,36 @@ function groupSum(e, { base, index, scale }, start, wide){
  * @param {E} e @param {Group[]} checks @param {number} [at]
  */
 export function emitGroupChecks(e, checks, at = -1){
-    if (e.context.looseStacks === true)
+    let count = 0;
+    let shared = false;
+    for (let i = 0; i < checks.length; i++)
     {
-        // A window off esp alone is a thread's stack, where no translated
-        // code lies while the module is loose: neither a fault nor a code
-        // store to find. The esp of a guest that moved it elsewhere goes
-        // unwatched, which the runtime's `noteStack` accepts.
-        checks = checks.filter(group=>!looseStackGroup(e, group));
-        if (checks.length === 0)
+        if (!looseStackGroup(e, checks[i]))
         {
-            return;
+            count++;
+            shared ||= count > 1 || checks[i].stores;
         }
+    }
+    if (count === 0)
+    {
+        return;
     }
     const { b } = e;
     const table = pageFlagsAt(e.layout);
-    // Held: the epilogue's hash probe would find this very address's entry
-    // and tail-call it, whose check leaves again with nothing retired -- for
-    // ever, the budget untouched. Back at the host, the interpreter runs it.
-    const exit = ()=>{
-        if (at >= 0)
-        {
-            e.exitAt(at, Exit.UNTRANSLATED, HELD);
-            return;
-        }
-        e.blockRetired--;
-        e.exitAt(e.current.eip, Exit.UNTRANSLATED, HELD);
-        e.blockRetired++;
-    };
-    // Every window here leaves the same way: where there would be more than
-    // one such exit, each window not clean branches to a single one (an exit
-    // is the larger part of a test, the x87 stack's write-back with it).
-    const shared = checks.length > 1 || checks.length === 1 && storesIn(checks[0].list);
-    /** Leaves when the condition on the stack is not zero. @param {string} name */
-    const leaveIf = name=>{
-        if (shared)
-        {
-            b.unlikely().brIf(e.depthOf('windowHeld'));
-            return;
-        }
-        e.openAccessGuard(name, EMPTY);
-        exit();
-        e.close();
-    };
     if (shared)
     {
         e.open('windowsClean', EMPTY);
         e.open('windowHeld', EMPTY);
     }
-    /** The deltas a window here found, which the other windows of its group are held to. */
-    const found = new Set();
-    for (const group of checks)
+    // Entry windows of one origin are consecutive. Only the first sets its delta.
+    let previous = -1;
+    for (let i = 0; i < checks.length; i++)
     {
+        const group = checks[i];
+        if (looseStackGroup(e, group))
+        {
+            continue;
+        }
         // The window's first byte: the registers now are their version's
         // value moved by what the block did to them since.
         const start = group.lo - group.db - group.di * group.scale;
@@ -2843,7 +2733,7 @@ export function emitGroupChecks(e, checks, at = -1){
             if (e.width.bits === 64)
             {
                 // The window's high half, left for the flags' test: past 4 GiB it leaves.
-                leaveIf('beyond');
+                leaveWindowIf(e, at, shared, 'beyond');
             }
             if (e.layout.wrap !== undefined)
             {
@@ -2856,13 +2746,13 @@ export function emitGroupChecks(e, checks, at = -1){
                 wrapIntoRam(b, e.layout, end);
                 b.localGet(end).localGet(Local.addr).op(I32.sub).i32const(group.width - 1)
                     .op(I32.ne);
-                leaveIf('split');
+                leaveWindowIf(e, at, shared, 'split');
             }
         }
         if (e.frames !== null)
         {
             const delta = e.frameDelta(group.origin ?? group);
-            const first = found.has(delta) ? e.lazyLocal(deltaType(e.layout), 'runDelta')
+            const first = previous === delta ? e.lazyLocal(deltaType(e.layout), 'runDelta')
                 : delta;
             // A window whose pages are tested below need not leave for a closed page
             // elsewhere in its frame; one of reads alone tests them with its frame.
@@ -2873,8 +2763,8 @@ export function emitGroupChecks(e, checks, at = -1){
                 b.localGet(first).localGet(delta).op(e.layout.entryBytes === 8 ? I64.ne : I32.ne)
                     .op(I32.or);
             }
-            leaveIf('frames');
-            found.add(delta);
+            leaveWindowIf(e, at, shared, 'frames');
+            previous = delta;
             if (group.framesOnly === true)
             {
                 continue;
@@ -2885,7 +2775,7 @@ export function emitGroupChecks(e, checks, at = -1){
         // in the two), against INACCESSIBLE -- and against HAS_CODE and WATCH
         // for a group that stores. Only when a flag is up are the window's own
         // pages and the stores' granules looked at.
-        const stores = storesIn(group.list);
+        const stores = group.stores;
         const bits = PageFlag.INACCESSIBLE | (stores ? STORE_FLAGS : 0);
         pageIndex(e, 0, true);
         loadFlags(e, table, 'i32_16u').i32const(bits * 0x01010101).op(I32.and);
@@ -2900,9 +2790,9 @@ export function emitGroupChecks(e, checks, at = -1){
         {
             b.localGet(Local.t64);
             highBeyond(e);
-            leaveIf('beyond');
+            leaveWindowIf(e, at, shared, 'beyond');
         }
-        const spans = storeSpans(group.list, group.lo);
+        const spans = stores ? storeSpans(group) : 0;
         // No store: an empty span, from 1 to 0.
         b.localGet(Local.addr).widenGuest().i32const(group.width - 1)
             .i32const(spans > 0 ? SPANS[0] : 1).i32const(spans > 0 ? SPANS[1] : 0)
@@ -2913,16 +2803,43 @@ export function emitGroupChecks(e, checks, at = -1){
                 .localGet(Local.addr).i32const(SPANS[2 * k + 1]).op(I32.add).widenGuest()
                 .call(e.context.spanHit).op(I32.or);
         }
-        leaveIf('window');
+        leaveWindowIf(e, at, shared, 'window');
         e.close();
     }
     if (shared)
     {
         b.br(e.depthOf('windowsClean'));
         e.close();
-        exit();
+        exitWindow(e, at);
         e.close();
     }
+}
+
+/** @param {E} e @param {number} at @param {boolean} shared @param {string} name */
+function leaveWindowIf(e, at, shared, name){
+    if (shared)
+    {
+        e.b.unlikely().brIf(e.depthOf('windowHeld'));
+        return;
+    }
+    e.openAccessGuard(name, EMPTY);
+    exitWindow(e, at);
+    e.close();
+}
+
+/**
+ * HELD keeps the hash probe from returning here with nothing retired.
+ * @param {E} e @param {number} at
+ */
+function exitWindow(e, at){
+    if (at >= 0)
+    {
+        e.exitAt(at, Exit.UNTRANSLATED, HELD);
+        return;
+    }
+    e.blockRetired--;
+    e.exitAt(e.current.eip, Exit.UNTRANSLATED, HELD);
+    e.blockRetired++;
 }
 
 // --- a loop's access streams ---
@@ -2954,19 +2871,15 @@ export function emitGroupChecks(e, checks, at = -1){
  */
 
 /**
- * The accesses of a self-looping block that go off registers moved by a
- * fixed stride a turn, as streams, with the plan the unchecked copy is
- * emitted under and how many turns one test of the streams covers; null
- * when no access qualifies.
- *
+ * A loop can share a test across turns when its accesses move at fixed strides.
  * @param {import('../decode/decoder.js').Instruction[]} instructions
  * @param {boolean} [long]  long mode's: sixteen registers, quadword pointers
  * @param {number} [codeBase]  the code block's (`placeOf`)
+ * @param {Uint8Array} [descriptors]  the block's slice of the region's descriptors
  * @returns {{ plan: Map<number, Planned>, streams: Stream[], turns: number,
- *     forward: boolean, ranges: Range[] } | null}  `forward`: planned for DF clear;
- *     `ranges` the values the turns must keep in [0, 2^32) (long mode's dword writes)
+ *     forward: boolean, ranges: Range[] } | null}
  */
-export function planLoop(instructions, long = false, codeBase = 0){
+export function planLoop(instructions, long = false, codeBase = 0, descriptors){
     const word = long ? 8 : 4;
     // A string instruction moves its pointers by its size a turn while DF is
     // clear, and a loop that writes no DF keeps it as it was found: such a
@@ -3009,11 +2922,15 @@ export function planLoop(instructions, long = false, codeBase = 0){
     /** How many accesses each instruction makes that a stream could take. */
     const made = instructions.map(()=>0);
     instructions.forEach((ins, i)=>{
-        const accesses = loopAccessesOf(ins, forward, word, codeBase);
-        made[i] = accesses.length;
-        for (let k = 0; k < accesses.length; k++)
+        const strings = STRING_ACCESSES.get(ins.op);
+        const descriptor = descriptors?.[i] ?? groupAccessesOf(ins, word);
+        made[i] = strings === undefined ? accessCount(descriptor)
+            : forward && streamableString(ins) ? strings.length : 0;
+        for (let k = 0; k < made[i]; k++)
         {
-            const { base, index, scale, disp, size, store } = accesses[k];
+            const { base, index, scale, disp, size, store } = strings === undefined
+                ? placeOf(ins, descriptor, word, k, codeBase)
+                : stringPlace(strings[k], ins.size);
             // Off the values registers held as the turn found them, moved by
             // known amounts -- each by the register that held it then.
             const roots = rootsOf(base, index, scale);
@@ -3060,8 +2977,8 @@ export function planLoop(instructions, long = false, codeBase = 0){
         stream.tested ||= !readsOnly(instructions[access.i])
             || STRING_ACCESSES.has(instructions[access.i].op);
         const entry = plan.get(access.i);
-        plan.set(access.i, { checks: [], access: true, size: access.size,
-            store: access.store || entry?.store === true, used: false, group: null,
+        plan.set(access.i, { checks: NO_TESTS, access: true, size: access.size,
+            store: access.store || entry?.store === true, group: null,
             stream: entry === undefined || entry.stream === stream ? stream : null });
     }
     const kept = [...streams.values()].filter(stream=>stream.hi - stream.lo <= 4096
@@ -3127,30 +3044,22 @@ function rangesOf(cuts, initial, fixed, delta){
     return [...ranges.values()];
 }
 
-/**
- * The accesses of an instruction a loop's streams can take: those a group
- * takes (`groupAccessesOf`), or with DF known clear the element accesses of
- * a string instruction with no repeat, off esi and edi.
- *
- * @param {import('../decode/decoder.js').Instruction} ins
- * @param {boolean} forward @param {4 | 8} [word]  (`accessOf`)
- * @returns {Place[]}
- */
-function loopAccessesOf(ins, forward, word = 4, codeBase = 0){
-    const strings = STRING_ACCESSES.get(ins.op);
-    if (strings !== undefined)
-    {
-        const { prefixes } = ins;
-        if (!forward || prefixes.rep || prefixes.repne || prefixes.lock || prefixes.address
-            || ins.operands.some(o=>o.kind === 'mem' && (o.segment === 4 || o.segment === 5)))
-        {
-            return [];
-        }
-        return strings.map(([base, store])=>({ base, index: -1, scale: 1, disp: 0,
-            size: ins.size, store }));
-    }
-    const count = groupAccessesOf(ins, word, codeBase);
-    return count === 0 ? [] : count === 1 ? [placeAt(0)] : [placeAt(0), placeAt(1)];
+/** @param {import('../decode/decoder.js').Instruction} ins */
+function streamableString(ins){
+    const { prefixes } = ins;
+    return !prefixes.rep && !prefixes.repne && !prefixes.lock && !prefixes.address
+        && !ins.operands.some(o=>o.kind === 'mem' && (o.segment === 4 || o.segment === 5));
+}
+
+/** @param {[number, boolean]} access @param {number} size */
+function stringPlace(access, size){
+    PLACE.base = access[0];
+    PLACE.index = -1;
+    PLACE.scale = 1;
+    PLACE.disp = 0;
+    PLACE.size = size;
+    PLACE.store = access[1];
+    return PLACE;
 }
 
 /**
@@ -3351,7 +3260,7 @@ function planned(e, size, store){
         throw new Error(`memory plan: ${e.current.op} at ${e.current.eip.toString(16)}`
             + ` accesses ${size}${store ? ' (store)' : ''}, not as planned`);
     }
-    plan.used = true;
+    e.accessUsed[e.at] = 1;
     if (e.frames !== null)
     {
         e.frames.armed = planDelta(e, plan);

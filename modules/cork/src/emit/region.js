@@ -55,8 +55,8 @@ import {
 import { addSlowCall, emitInstruction, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
-    addUndoHelper, armFixed, copyPlan, emitGroupChecks, emitStaleExit, emitStreamWindow,
-    fixedFrameMiss, isStackPointer, planBlock,
+    addUndoHelper, armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
+    fixedFrameMiss, isStackPointer,
     planLoop, planRegion, ramAlways, readsWrapped, registersChanged, stackWindow,
     HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS,
 } from './memory.js';
@@ -69,7 +69,7 @@ import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, hashSlotsOf,
     mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
-import { closeTables, i32Table, lastingI32Table, openTables } from './workspace.js';
+import { closeTables, i32Table, lastingI32Table, openTables, u8Table } from './workspace.js';
 import { FRAME_ENTRY_BITS } from '@bottlify/cellar';
 import { ANY_TOP } from '../runtime/entries.js';
 
@@ -1137,8 +1137,7 @@ export function emitRegion(context, region, options = {}){
  * What a region's function plans of the region before it emits, a pure
  * function of the formed region, the module's options and the x87 top and
  * `checked` it is compiled for -- so the same for the function of its copies,
- * which takes it (`emitCopies`). Nothing of it is written while emitting but
- * the access plan's `used` marks, which the copies take a copy of.
+ * which takes it (`emitCopies`). Each function tracks its own access use.
  *
  * @typedef {Object} RegionPlanning
  * @property {Map<number, number[]>} returns  by ret block, the return addresses it jumps to
@@ -1147,6 +1146,7 @@ export function emitRegion(context, region, options = {}){
  * @property {import('../region.js').Region} region  the same in its emitting order
  * @property {import('./x87.js').X87Analysis} x87
  * @property {number[]} flagsOut  the flags live at each block's end
+ * @property {ReturnType<typeof describeAccesses>} sources  the instruction descriptors
  * @property {import('./memory.js').RegionPlan | null} memoryPlan  the access groups
  */
 
@@ -1555,10 +1555,14 @@ export class RegionEmitter {
         this.selfLoop = false;
         /**
          * The current instruction's place in the access groups (`planRegion`,
-         * `planBlock` in a loop's checked copy), or null.
+         * `checkedPlan` in a loop's checked copy), or null.
          * @type {import('./memory.js').Planned | null}
          */
         this.memPlan = null;
+        // Only one block emits at a time. A repeated turn must prove its uses anew.
+        this.sources = planned?.sources
+            ?? describeAccesses(this.region.blocks, this.width.bits === 64);
+        this.accessUsed = u8Table(this.sources.longest);
         /**
          * The region's access groups (`planRegion`), once `emit` has planned them.
          * @type {import('./memory.js').RegionPlan | null}
@@ -2096,7 +2100,7 @@ export class RegionEmitter {
             ?? liveFlagsOut(blocks, this.labels, this.context.precise === true);
         // A block the x87 plan cuts runs nothing to take windows for.
         const memoryPlan = planned !== null ? planned.memoryPlan
-            : planRegion(blocks, { entry: this.region.entry,
+            : planRegion(blocks, { entry: this.region.entry, sources: this.sources,
                 heads: new Set([...this.loopEnds.keys(), ...this.x87.cut]),
                 returns: this.returns, masked: readsWrapped(this.context),
                 long: this.width.bits === 64, reach: !this.ownWindows,
@@ -4999,8 +5003,8 @@ export class RegionEmitter {
         const copies = new RegionEmitter(this.context, this.formed, { ...this.options,
             copyFunction: true, copied: this.copies,
             planned: { returns: this.returns, structure: this.structure, sited: this.sited,
-                region: this.region, x87: this.x87Plan, flagsOut,
-                memoryPlan: memoryPlan === null ? null : copyPlan(memoryPlan) },
+                region: this.region, x87: this.x87Plan, flagsOut, memoryPlan,
+                sources: this.sources },
             rejoin: this.selfIndex });
         const { functionIndex } = copies.emit();
         this.copiesIndex = functionIndex;
@@ -5481,11 +5485,7 @@ export class RegionEmitter {
         this.selfLoop = this.loopsOntoItself(index);
         if (this.flagsAfterEach.length < block.instructions.length)
         {
-            let most = 0;
-            for (let t = 0; t < this.region.blocks.length; t++)
-            {
-                most = Math.max(most, this.region.blocks[t].instructions.length);
-            }
+            const most = this.sources.longest;
             this.flagsAfterEach = lastingI32Table(most);
             this.liveEach = lastingI32Table(most);
         }
@@ -5500,8 +5500,10 @@ export class RegionEmitter {
         // wrapping `and` a read and cost a turn counter and the window's test,
         // which a short loop (a strlen, a hash of a name) never paid back:
         // cork-bench sort -3.1 %, str -1.8 %, crc's long table walk +0.3 %.
+        const { startOf, descriptors } = this.sources;
         const planned = this.selfLoop && !x.active
-            ? planLoop(block.instructions, this.width.bits === 64, this.layout.codeBase ?? 0)
+            ? planLoop(block.instructions, this.width.bits === 64, this.layout.codeBase ?? 0,
+                descriptors.subarray(startOf[index], startOf[index + 1]))
             : null;
         const reads = planned !== null && this.readsOnlyLoop(block, planned);
         const streams = planned !== null && (reads || planned.streams.some(stream=>stream.store)
@@ -5545,6 +5547,18 @@ export class RegionEmitter {
         this.emitExit(block, index);
         this.resultOwed = null;
         this.closeSelfLoop();
+    }
+
+    /**
+     * A loop's checked copy groups just this block, including reads.
+     * @param {import('../region.js').Block} block @param {number} index
+     */
+    checkedPlan(block, index){
+        const { startOf, descriptors } = this.sources;
+        const blocks = [block];
+        const sources = describeAccesses(blocks, false,
+            descriptors.subarray(startOf[index], startOf[index + 1]));
+        return planRegion(blocks, { reach: false, sources }).blocks[0];
     }
 
     /**
@@ -5608,7 +5622,7 @@ export class RegionEmitter {
         this.blockRetired = 0;
         // Long mode's accesses are tested one by one outside the streams (no groups yet).
         if (!this.emitInstructions(block, index, live,
-            this.width.bits === 64 ? new Map() : planBlock(block.instructions)))
+            this.width.bits === 64 ? new Map() : this.checkedPlan(block, index)))
         {
             while (this.controls.length > depth)
             {
@@ -5712,8 +5726,7 @@ export class RegionEmitter {
                 this.pending = null;
                 this.fcmp = null;
                 this.carryBit = -1;
-                this.emitInstructions(block, index, live,
-                    new Map([...streams.plan].map(([i, slot])=>[i, { ...slot }])));
+                this.emitInstructions(block, index, live, streams.plan);
                 this.instructions = counted;
                 if (this.blockRetired !== 2 * turn)
                 {
@@ -5865,8 +5878,7 @@ export class RegionEmitter {
             this.resultOwed = null;
             this.pending = null;
             this.fcmp = null;
-            this.emitInstructions(block, index, live,
-                new Map([...streams.plan].map(([i, slot])=>[i, { ...slot }])));
+            this.emitInstructions(block, index, live, streams.plan);
             this.instructions = counted;
             if (this.blockRetired !== 2 * turn)
             {
@@ -5916,7 +5928,7 @@ export class RegionEmitter {
         this.pending = null;
         this.fcmp = null;
         this.dead = false;
-        this.emitInstructions(block, index, live, planBlock(block.instructions));
+        this.emitInstructions(block, index, live, this.checkedPlan(block, index));
         this.instructions = counted;
         this.charge();
         this.pushBranchCondition(last);
@@ -6077,6 +6089,7 @@ export class RegionEmitter {
             this.blockRetired++;
             this.instructions++;
             this.memPlan = plan.get(i) ?? null;
+            this.accessUsed[i] = 0;
             if (i === block.instructions.length - 1 && block.exit.kind !== 'fallthrough')
             {
                 // The block's way on: its vectors whole before any of it.
@@ -6105,7 +6118,7 @@ export class RegionEmitter {
                 this.context.expansion(instruction, this.b.length - bodyAt, done);
             }
             if (done && this.memPlan !== null && this.memPlan.access !== null
-                && !this.memPlan.used)
+                && this.accessUsed[i] === 0)
             {
                 throw new Error(`memory plan: ${instruction.op} at ${instruction.eip.toString(16)}`
                     + ' made no access');

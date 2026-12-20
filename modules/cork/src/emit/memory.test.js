@@ -9,8 +9,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
 import { PageFlag } from '../runtime/pages.js';
-import { planLoop, planRegion, readUndoLog, resetUndoLog, spansOf, wrappedAddress }
-    from './memory.js';
+import { random } from '../testing/sequences.js';
+import { closeTables, openTables } from './workspace.js';
+import {
+    describeAccesses, planLoop, planRegion, readUndoLog, resetUndoLog, seamStop, spansOf,
+    wrappedAddress,
+} from './memory.js';
 import {
     Exit, emitRegion, enterRegion, mathImports, planStructure, prepareModule,
 } from './region.js';
@@ -860,6 +864,50 @@ test('a window reaches a block only its block leads to, tested there only when e
         }
     });
 
+test('a distant access on one branch leaves the parent window open for its sibling', ()=>{
+    const bytes = [
+        0x8b, 0x03,                         // mov eax, [ebx]
+        0x85, 0xc9,                         // test ecx, ecx
+        0x74, 0x07,                         // jz near
+        0x8b, 0x83, 0, 0x20, 0, 0,          // mov eax, [ebx+8192]
+        0xf4,
+        0x89, 0x43, 0x08,                   // near: mov [ebx+8], eax
+        0xf4,
+    ];
+    const plan = planRegion(regionOf(bytes).blocks);
+    const parent = plan.blocks[0].get(0)?.checks[0];
+    assert.ok(parent);
+    assert.deepEqual([parent.lo, parent.width], [0, 12]);
+    assert.deepEqual(plan.entry[1], []);
+    assert.equal(plan.entry[2][0].origin, parent);
+    for (const ecx of [0, 1])
+    {
+        againstInterpreter(m=>{
+            m.write(CODE, bytes);
+            m.setReg('ebx', 0x4000);
+            m.setReg('ecx', ecx);
+            m.pages.markRange(0x6000, 0x1000, PageFlag.INACCESSIBLE);
+        }, CODE, `ecx ${ecx}`);
+    }
+});
+
+test('a seam follows the accesses of its window in instruction order', ()=>{
+    const plan = planRegion(regionOf([
+        0x8b, 0x03,                         // mov eax, [ebx]
+        0x8b, 0x0e,                         // mov ecx, [esi]
+        0x89, 0x43, 0x08,                   // mov [ebx+8], eax
+        0x89, 0x4e, 0x10,                   // mov [esi+16], ecx
+        0xf4,
+    ]).blocks);
+    const first = plan.blocks[0].get(0)?.checks[0];
+    const second = plan.blocks[0].get(1)?.checks[0];
+    assert.ok(first && second);
+    assert.equal(seamStop(first, 8), 2);
+    assert.equal(seamStop(second, 8), 3);
+    assert.equal(seamStop(first, 10), -1, 'the store itself straddles the seam');
+    assert.equal(seamStop(first, 12), -1, 'the entire group is below the seam');
+});
+
 test('a frame through esp and ebp, with the leave and ret closing it, is one window', ()=>{
     const bytes = [
         0x55,                               // push ebp
@@ -1204,6 +1252,46 @@ test('random programs of several blocks, entered at any block, match the interpr
 function le(value){
     return [value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
 }
+
+test('a loop and its checked body can reuse the region descriptors at either width', async()=>{
+    const { MODE_64 } = await import('../decode/decoder.js');
+    const next = random(0xacc355);
+    const disp = ()=>Math.floor(next() * 256);
+    for (const long of [false, true])
+    {
+        for (let turn = 0; turn < 32; turn++)
+        {
+            const bytes = [
+                0x85, 0xc0, 0x74, 0x0c,         // test eax, eax then jz past loop
+                0x8b, 0x43, disp(),             // mov eax, [ebx+d]
+                0xff, 0x73, disp(),             // push [ebx+d]
+                0x5a,                           // pop edx
+                0x89, 0x53, disp(),             // mov [ebx+d], edx
+                0x75, 0xf4, 0xf4,               // jnz back, hlt
+            ];
+            const { blocks } = formRegion(a=>bytes[a - CODE] ?? 0xf4, CODE,
+                long ? { mode: MODE_64 } : {});
+            const loop = blocks[1];
+            assert.equal(loop.exit.targets[0], loop.start);
+            const fresh = planLoop(loop.instructions, long);
+            assert.ok(fresh?.plan.has(1), 'the push uses both streams');
+            openTables();
+            try
+            {
+                const { descriptors, startOf } = describeAccesses(blocks, long);
+                const slice = descriptors.subarray(startOf[1], startOf[2]);
+                const sources = describeAccesses([loop], long, slice);
+                assert.deepEqual(planRegion([loop], { long, reach: false, sources }),
+                    planRegion([loop], { long, reach: false }));
+                assert.deepEqual(planLoop(loop.instructions, long, 0, slice), fresh);
+            }
+            finally
+            {
+                closeTables();
+            }
+        }
+    }
+});
 
 test('a self-loop of string instructions streams its pointers while DF is clear', ()=>{
     const loop = planLoop(regionOf([

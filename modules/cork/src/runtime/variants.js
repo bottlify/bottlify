@@ -15,7 +15,7 @@
  */
 
 import { FRAME_SEAM, frameBits } from '@bottlify/cellar';
-import { LISTED, planRegion } from '../emit/memory.js';
+import { planRegion, seamStop } from '../emit/memory.js';
 import { recorded } from '../region.js';
 import { keyOf } from './entries.js';
 import { flatAddressing, frameTableOf } from './layout.js';
@@ -378,24 +378,12 @@ export function createVariants(state, onStackChecks){
                 continue;
             }
             const boundary = (frame + 1) * 65536 - start + group.lo;
-            const { list } = group;
-            const below = list[2] < boundary;
-            for (let n = 0; n < list.length; n += LISTED)
+            const i = seamStop(group, boundary);
+            if (i > 0)
             {
-                const i = list[n + 1];
-                const off = list[n + 2];
-                if (off < boundary && off + list[n + 3] > boundary)
-                {
-                    // One instruction itself needs both frames.
-                    break;
-                }
-                if ((off < boundary) !== below && i > 0)
-                {
-                    seamStops.set(keyOf(record.entry, record.entryTop),
-                        block.instructions[i].eip);
-                    unpublish([record]);
-                    return record;
-                }
+                seamStops.set(keyOf(record.entry, record.entryTop), block.instructions[i].eip);
+                unpublish([record]);
+                return record;
             }
         }
     };

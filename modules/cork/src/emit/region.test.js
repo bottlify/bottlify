@@ -8,6 +8,8 @@ import { test } from 'node:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
+import { MODE_64 } from '../decode/decoder.js';
+import { random } from '../testing/sequences.js';
 import { formRegion, inlineReturns } from '../region.js';
 import { Body, ModuleBuilder } from '../wasm/encoder.js';
 import { ownLayout } from '../runtime/layout.js';
@@ -933,45 +935,63 @@ test('a loop onto itself inside another loop has an entry, through the head arou
     assert.deepEqual([m.reg('eax'), m.reg('ecx'), m.reg('edx')], [6, 0, 0]);
 });
 
-test('the function of a region\'s copies, planned from the region\'s own planning, is the one'
-    + ' planned afresh', ()=>{
-    const layout = ownLayout({ ramSize: 1 << 22, hashSlots: 1 << 16 });
+test('copies using the region plan match copies planned afresh at both widths', ()=>{
+    const next = random(0x5eed);
+    const disp = ()=>Math.floor(next() * 256);
     const features = { simd: true, tailCalls: true, defaultNaNNegative: false };
     // mov ecx, 5; L: fld1; fstp st0; test cl, 1; jz S; inc edx; S: dec ecx; jnz L; hlt
     const X87_LOOP = [0xb9, 5, 0, 0, 0, 0xd9, 0xe8, 0xdd, 0xd8, 0xf6, 0xc1, 0x01, 0x74, 0x01,
         0x42, 0x49, 0x75, 0xf3, 0xf4];
-    for (const program of [LOOP, NESTED, X87_LOOP])
+    // The branch skips a push through memory. Its read and its stack
+    // store share different windows with the other blocks of the loop.
+    const loops = Array.from({ length: 32 }, ()=>[
+        0xb9, 5, 0, 0, 0,                   // mov ecx, 5
+        0x8b, 0x43, disp(),                 // L: mov eax, [ebx+d]
+        0x85, 0xc0,                         // test eax, eax
+        0x74, 0x04,                         // jz S
+        0xff, 0x73, disp(), 0x5a,           // push [ebx+d], pop edx
+        0x89, 0x43, disp(),                 // S: mov [ebx+d], eax
+        0x83, 0xe9, 0x01,                   // sub ecx, 1
+        0x75, 0xed, 0xf4,                   // jnz L, hlt
+    ]);
+    for (const bits of /** @type {const} */ ([32, 64]))
     {
-        const region = formRegion(address=>program[address - CODE] ?? 0xf4, CODE);
-        /** @param {(context: ReturnType<typeof prepareModule>) => number} emit */
-        const functionOf = emit=>{
-            const m = new ModuleBuilder();
-            const index = emit(prepareModule(m, layout, features, {},
-                { hash: true, resume: true }));
-            const { locals, hints } = m.functions[index - m.importedFunctions];
-            return { locals, body: [...m.bodyOf(index)], hints };
-        };
-        const shared = functionOf(context=>emitRegion(context, region,
-            { entryTop: 0, checked: false }).copiesIndex);
-        // The copies go back to their loops through the region's function, whose index the
-        // region hands out before them: the one the fresh copies' module hands out next.
-        // Its tables in a scope of their own, as `emitRegion` opens one.
-        const fresh = functionOf(context=>{
-            openTables();
-            try
-            {
-                return new RegionEmitter(context, region,
-                    { entryTop: 0, checked: false, copyFunction: true,
-                        rejoin: context.m.importedFunctions + context.m.functions.length })
-                    .emit().functionIndex;
-            }
-            finally
-            {
-                closeTables();
-            }
-        });
-        assert.ok(fresh.body.length > 0);
-        assert.deepEqual(shared, fresh, `the copies of ${program.length} bytes of code`);
+        const layout = ownLayout({ ramSize: 1 << 22, hashSlots: 1 << 16, bits });
+        const programs = bits === 32 ? [LOOP, NESTED, X87_LOOP, ...loops] : loops;
+        for (const program of programs)
+        {
+            const region = formRegion(address=>program[address - CODE] ?? 0xf4, CODE,
+                bits === 64 ? { mode: MODE_64 } : {});
+            /** @param {(context: ReturnType<typeof prepareModule>) => number} emit */
+            const functionOf = emit=>{
+                const m = new ModuleBuilder();
+                const index = emit(prepareModule(m, layout, features, {},
+                    { hash: true, resume: true }));
+                const { locals, hints } = m.functions[index - m.importedFunctions];
+                return { locals, body: [...m.bodyOf(index)], hints };
+            };
+            const shared = functionOf(context=>emitRegion(context, region,
+                { entryTop: 0, checked: false }).copiesIndex);
+            // The copies go back to their loops through the region's function, whose index the
+            // region hands out before them: the one the fresh copies' module hands out next.
+            // Its tables in a scope of their own, as `emitRegion` opens one.
+            const fresh = functionOf(context=>{
+                openTables();
+                try
+                {
+                    return new RegionEmitter(context, region,
+                        { entryTop: 0, checked: false, copyFunction: true,
+                            rejoin: context.m.importedFunctions + context.m.functions.length })
+                        .emit().functionIndex;
+                }
+                finally
+                {
+                    closeTables();
+                }
+            });
+            assert.ok(fresh.body.length > 0);
+            assert.deepEqual(shared, fresh, `the copies of ${program.length} bytes of code`);
+        }
     }
 });
 
