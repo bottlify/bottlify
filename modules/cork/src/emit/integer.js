@@ -1271,14 +1271,15 @@ export function emitInstruction(e, instruction, flagsLive){
                 e.storeState();
                 e.resetRun();
                 getReg32(e, 0);
-                b.call(e.context.trap).localTee(Local.t1);
-                e.openGuard('moved');
+                // The state taken back once, before the test: both ways need it.
+                b.call(e.context.trap).localSet(Local.t1);
                 e.loadState();
+                b.localGet(Local.t1);
+                e.openGuard('moved');
                 atState(e.context, b).loadAt('i32', e.layout.eip).localSet(Local.eip);
                 endTurnIfAsked(e);
                 e.exitDynamic(Exit.UNTRANSLATED);
                 e.close();
-                e.loadState();
                 e.checkFrameAssumptions(next);
                 e.trapped = true;
                 return true;

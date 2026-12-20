@@ -234,6 +234,9 @@ const EMITTED = {
     211: '5cefe6d062df4ae9',
     // The same code: a record's summary lies apart from its header (`summaryOfShape`).
     212: '5cefe6d062df4ae9',
+    // Long mode's shared epilogue stores what the parameters do not carry once, and
+    // its `ret` to a call goes through it; a trap reloads the state once.
+    213: '39b17a88817147a4',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

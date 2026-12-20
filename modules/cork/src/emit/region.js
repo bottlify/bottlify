@@ -1348,7 +1348,7 @@ export class RegionEmitter {
             && !regionHasMmx(region, context.leaveOut ?? new Set());
         /** Whether the block's call returned here and went on. */
         this.returned = false;
-        /** Whether a `ret` returns to a waiting call through `returnedEpilogue`. */
+        /** Whether a `ret` returns to a waiting call through the shared epilogue. */
         this.returnsToCall = false;
         /** The emitting order and its loops, in a structured region (`planStructure`). */
         this.structure = planned !== null ? planned.structure
@@ -2114,17 +2114,12 @@ export class RegionEmitter {
             this.emitCopies(flagsOut, memoryPlan);
         }
         this.prologue();
-        // A `ret` back to the call waiting for it leaves through an epilogue of
-        // its own after the one every other exit shares (`returnToCaller`): its
-        // stores written once there, not in the loop's body at every `ret`, where
-        // they cost a hot loop of a function that ends in one its registers
-        // (long mode's: vm 2.2x slower with them inline; 32-bit code keeps them).
+        // Long mode's `ret` back to the call waiting for it leaves through the epilogue
+        // every other exit shares (`returnToCaller`): inline at every `ret`, its stores
+        // cost a hot loop its registers (vm-x64 2.2x slower). 32-bit code keeps them
+        // inline: through the shared one, switch-x87 ran 7-11 % slower on the stand.
         this.returnsToCall = this.context.callReturn === true && this.width.bits === 64
             && blocks.some(block=>block.instructions.at(-1)?.op === 'ret');
-        if (this.returnsToCall)
-        {
-            this.open('returned', EMPTY);
-        }
         this.deferred.push({ at: b.length, kind: 'open', regs: 'none', x87: false });
         this.open('out', EMPTY);
         // The ways out that hand on an empty record (`exitWithKind`) empty it
@@ -2164,12 +2159,6 @@ export class RegionEmitter {
             this.markBlock(BLOCK_MARK_END);
         }
         this.epilogue();
-        if (this.returnsToCall)
-        {
-            b.return();
-            this.close(); // returned
-            this.returnedEpilogue();
-        }
         this.fillDeferred();
         const functionIndex = this.context.m.function(
             this.context.regionType, this.localTypes, this.b,
@@ -2589,11 +2578,26 @@ export class RegionEmitter {
         if (this.context.hash)
         {
             // Under `planPaths` the registers, the record and the flags word went
-            // in before this, each way out storing what it needs (`kinds`).
+            // in before this, each way out storing what it needs (`kinds`); else
+            // here, before the transfer, and past it only what the parameters carry.
             this.storeMemoryState();
             this.storeUncarriedState(undefined, this.pathStores);
+            if (this.returnsToCall)
+            {
+                // A `ret` back to its call (`returnToCaller`): what the parameters
+                // carry, the budget left beside the calls waiting, and back to it.
+                const { b, layout } = this;
+                b.localGet(Local.t0).i32const(Exit.RETURNED).op(I32.eq);
+                this.openIf('returned');
+                this.deferred.push({ at: b.length, kind: 'store', regs: 'all', x87: false,
+                    record: true, chained: true });
+                atState(this.context, b).localGet(Local.budget)
+                    .storeAt('i32', layout.regs + CallStack.BUDGET);
+                b.i32const(Exit.RETURNED).return();
+                this.close();
+            }
             this.transfer();
-            this.storeCarriedState(this.pathStores);
+            this.storeCarriedState(true);
         }
         else
         {
@@ -2622,8 +2626,8 @@ export class RegionEmitter {
      * registers (all eight, whose unwritten ones came in as parameters and are
      * not in the block), the record, EIP and the count. `chained`: the
      * registers the parameters do not carry, the record and the flags word in
-     * already (`kinds`); `point`: a trap's, which `planPaths` knows stores
-     * them all.
+     * already (`kinds`, `storeUncarriedState`); `point`: a trap's, which
+     * `planPaths` knows stores them all.
      *
      * @param {boolean} [chained] @param {StorePoint} [point]
      */
@@ -2733,13 +2737,15 @@ export class RegionEmitter {
         }
         if (this.returnsToCall)
         {
-            this.b.br(this.depthOf('returned'));
+            // A way out like any other, its code `RETURNED` (`epilogue`).
+            this.b.i32const(Exit.RETURNED).localSet(Local.t0);
+            this.b.br(this.depthOf('out'));
             return;
         }
         this.returnedEpilogue();
     }
 
-    /** What `returnToCaller` leaves through, here or after the shared epilogue. */
+    /** What a 32-bit `returnToCaller` leaves through, its stores its own. */
     returnedEpilogue(){
         const { b, layout } = this;
         this.storeMemoryState();
