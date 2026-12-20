@@ -55,6 +55,12 @@ flowchart LR
    it under its bytes' hash, so each version is found. A block reached first in another order is
    taken as the stored region that holds it.
 
+A relink can reuse a function from the run's cache without forming its region again.
+The worker and the inline translator check the emitting options and the inputs that
+decided the shape. These include the pages allowed, predictions, stops, switch bases
+and every byte forming read, even in a callee it left out. A mismatch sends the job
+through forming again. The executor still checks for writes before publication.
+
 When a relink moves the last running region of a module to a different store key, the
 compiled cache lets the old module go as soon as its last user releases it. Other runtimes
 can finish using the old code without waiting for the replacement.

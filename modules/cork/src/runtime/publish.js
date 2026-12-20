@@ -17,7 +17,7 @@
  */
 
 import { formationOf, hashRegion, withRecords } from '../region.js';
-import { emitBatch, relinkJob } from './emit-built.js';
+import { emitBatch, inputsOf, relinkJob } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
 import { Tables } from './layout.js';
@@ -467,6 +467,8 @@ export function createPublish(state){
         }
     };
 
+    const formSignature = emitCache ? JSON.stringify(formOptions) : '';
+
     /**
      * A formed region as this thread emits it, with its records (`withRecords`); null,
      * answered `changed` as a worker answers it, where its code was written as it formed.
@@ -474,8 +476,12 @@ export function createPublish(state){
      */
     const emitJob = one=>{
         const region = withRecords(one.region, formOptions, one.targets);
-        return region === null ? null : { region, entryTop: one.entryTop, checked: one.checked,
-            copies: one.copies === true, ...precisionJob(one) };
+        // withRecords replayed this job from the executor's immutable source spans.
+        const inputs = !emitCache || !region || region === one.region ? undefined
+            : inputsOf(formationOf(one.region, one.targets), formSignature,
+                [...one.region.formable ?? one.region.pages]);
+        return region === null ? null : { region, inputs, entryTop: one.entryTop,
+            checked: one.checked, copies: one.copies === true, ...precisionJob(one) };
     };
 
     /**

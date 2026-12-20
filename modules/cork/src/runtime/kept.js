@@ -11,11 +11,9 @@
  * and a thread that leaves takes nothing with it.
  *
  * One body a function, named by a 64-bit hash of its key (`keptName`), laid
- * out as an entry (`entryOf`): the key itself, the region's shape, the
- * function's body and the rest the emitter answered. A take reads the entry in
- * place, and hands it back only where the key and the shape are the ones
- * asked: two keys of one name are two misses, never one's function for the
- * other's.
+ * out as an entry (`entryOf`). The key itself rules out name collisions.
+ * The shape can be checked directly or proved by the inputs that formed
+ * it, kept alongside the function in the same loan.
  *
  * A thread keeps through what its host gives it (`KeptSpace`). The thread
  * that holds a reader which may write (a process's) puts the body itself; a
@@ -38,9 +36,10 @@ const ENTRY_WORDS = 5;
  * @typedef {Object} KeptFunction  A hit: the region's function and its copies', in module order.
  * @property {[number, number[], number[], number][]} functions  type, locals, hints, body length
  * @property {number} own  which of them is the region's
- * @property {number[]} calls  where `body` names one of them, as triples: the index's LEB128
- *     offset, its bytes, which of them
+ * @property {number[]} calls  triples of LEB128 offset, length and function in this group
  * @property {Uint8Array} body  their bodies, one after another
+ * @property {{ inputs: string, sources: NonNullable<import('../region.js').Region['sources']> }}
+ *     [formation]  written directly after the emitter's answer, read only on a relink
  * @property {any} region  what the emitter answered for the region
  */
 
@@ -108,14 +107,24 @@ function matches(bytes, at, part){
  * @returns {{ length: number, write: (target: Uint8Array, at?: number) => void,
  *     same: (bytes: Uint8Array) => boolean }}
  */
-export function entryOf(key, shape, { functions, own, calls, body, region }){
+export function entryOf(key, shape, { functions, own, calls, body, region, formation }){
     const keyBytes = encoder.encode(key);
     const shaped = listBytes(shape).slice();
     const rest = valueBytes([functions, own, calls, region]);
     const shapeAt = ENTRY_WORDS * 4 + keyBytes.length;
     const bodyAt = shapeAt + shaped.length;
     const restAt = bodyAt + body.length;
-    const length = restAt + rest.length;
+    const proofAt = restAt + rest.length;
+    const inputs = formation && encoder.encode(formation.inputs);
+    let length = proofAt;
+    if (inputs && formation)
+    {
+        length += 4 + inputs.length;
+        for (const { bytes } of formation.sources)
+        {
+            length += 12 + bytes.length;
+        }
+    }
     return {
         length,
         same(bytes){
@@ -127,7 +136,9 @@ export function entryOf(key, shape, { functions, own, calls, body, region }){
             return view.getUint32(8, true) === shaped.length
                 && view.getUint32(12, true) === body.length
                 && view.getUint32(16, true) === rest.length && matches(bytes, shapeAt, shaped)
-                && matches(bytes, bodyAt, body) && matches(bytes, restAt, rest);
+                && matches(bytes, bodyAt, body) && matches(bytes, restAt, rest)
+                && (!inputs || !formation || sameFormation(view, bytes, proofAt, inputs,
+                    formation.sources));
         },
         write(target, at = 0){
             const view = new DataView(target.buffer, target.byteOffset + at, length);
@@ -140,8 +151,82 @@ export function entryOf(key, shape, { functions, own, calls, body, region }){
             target.set(shaped, at + shapeAt);
             target.set(body, at + bodyAt);
             target.set(rest, at + restAt);
+            if (inputs && formation)
+            {
+                view.setUint32(proofAt, inputs.length, true);
+                target.set(inputs, at + proofAt + 4);
+                let pos = proofAt + 4 + inputs.length;
+                for (const { start, bytes } of formation.sources)
+                {
+                    view.setFloat64(pos, start, true);
+                    view.setUint32(pos + 8, bytes.length, true);
+                    target.set(bytes, at + pos + 12);
+                    pos += 12 + bytes.length;
+                }
+            }
         },
     };
+}
+
+/**
+ * @param {DataView} view @param {Uint8Array} bytes @param {number} at
+ * @param {Uint8Array} inputs @param {NonNullable<import('../region.js').Region['sources']>} sources
+ */
+function sameFormation(view, bytes, at, inputs, sources){
+    if (view.getUint32(at, true) !== inputs.length || !matches(bytes, at + 4, inputs))
+    {
+        return false;
+    }
+    at += 4 + inputs.length;
+    for (const source of sources)
+    {
+        if (view.getFloat64(at, true) !== source.start
+            || view.getUint32(at + 8, true) !== source.bytes.length
+            || !matches(bytes, at + 12, source.bytes))
+        {
+            return false;
+        }
+        at += 12 + source.bytes.length;
+    }
+    return true;
+}
+
+/**
+ * @typedef {{ inputs: string, read: (address: number) => number }} Replay
+ * @param {DataView} view @param {Uint8Array} bytes @param {number} at @param {Replay} replay
+ */
+function verified(view, bytes, at, { inputs, read }){
+    if (at + 4 > bytes.length || !matchesText(bytes, at + 4, view.getUint32(at, true), inputs))
+    {
+        return false;
+    }
+    at += 4 + view.getUint32(at, true);
+    if (at >= bytes.length)
+    {
+        return false;
+    }
+    while (at < bytes.length)
+    {
+        if (at + 12 > bytes.length)
+        {
+            return false;
+        }
+        const start = view.getFloat64(at, true);
+        const length = view.getUint32(at + 8, true);
+        at += 12;
+        if (!length || at + length > bytes.length)
+        {
+            return false;
+        }
+        for (let i = 0; i < length; i++)
+        {
+            if (read(start + i) !== bytes[at++])
+            {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 /**
@@ -157,8 +242,11 @@ function holdsKey(bytes, key){
     {
         return false;
     }
-    const length = view.getUint32(4, true);
-    const from = ENTRY_WORDS * 4;
+    return matchesText(bytes, ENTRY_WORDS * 4, view.getUint32(4, true), key);
+}
+
+/** @param {Uint8Array} bytes @param {number} from @param {number} length @param {string} key */
+function matchesText(bytes, from, length, key){
     let i = 0;
     for (; i < key.length; i++)
     {
@@ -197,7 +285,7 @@ function holdsKey(bytes, key){
  */
 export function takeEntry(bytes, key, shape){
     const kept = entryView(bytes, key, shape);
-    return kept && ownFunction(kept);
+    return kept ? ownFunction(kept) : undefined;
 }
 
 /** @param {KeptFunction} kept */
@@ -209,8 +297,8 @@ function ownFunction(kept){
 /**
  * The body borrows the cache entry until the reader returns. The other
  * fields are decoded values independent of the cache.
- * @param {Uint8Array} bytes @param {string} key @param {ArrayLike<number>} shape
- * @returns {KeptFunction | undefined}
+ * @param {Uint8Array} bytes @param {string} key @param {ArrayLike<number> | Replay} shape
+ * @returns {KeptFunction | undefined | null} null when only the numeric shape is available
  */
 function entryView(bytes, key, shape){
     if (!holdsKey(bytes, key))
@@ -221,10 +309,25 @@ function entryView(bytes, key, shape){
     const shapeAt = ENTRY_WORDS * 4 + view.getUint32(4, true);
     const bodyAt = shapeAt + view.getUint32(8, true);
     const restAt = bodyAt + view.getUint32(12, true);
-    const asked = listBytes(shape);
-    if (asked.length !== bodyAt - shapeAt || !matches(bytes, shapeAt, asked))
+    if ('read' in shape)
     {
-        return undefined;
+        const at = restAt + view.getUint32(16, true);
+        if (at === bytes.length)
+        {
+            return null;
+        }
+        if (!verified(view, bytes, at, shape))
+        {
+            return undefined;
+        }
+    }
+    else
+    {
+        const asked = listBytes(shape);
+        if (asked.length !== bodyAt - shapeAt || !matches(bytes, shapeAt, asked))
+        {
+            return undefined;
+        }
     }
     const [functions, own, calls, region] = valueAt(bytes, restAt);
     return { functions, own, calls, body: bytes.subarray(bodyAt, restAt), region };
@@ -280,7 +383,8 @@ export function keptEmitCache(space, counts){
                 const kept = entryView(bytes, key, shape);
                 if (!kept)
                 {
-                    cache.missed = holdsKey(bytes, key) ? 'shape' : 'other key';
+                    cache.missed = kept === null ? 'unverified'
+                        : holdsKey(bytes, key) ? 'shape' : 'other key';
                     return undefined;
                 }
                 cache.missed = '';

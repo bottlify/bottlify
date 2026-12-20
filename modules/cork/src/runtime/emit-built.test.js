@@ -7,6 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { MODE_64 } from '../decode/decoder.js';
+import { buildHelpersModule } from '../emit/helpers.js';
+import { enterRegion, mathImports } from '../emit/region.js';
+import { random } from '../testing/seeded-pieces.js';
 import { formRegion } from '../region.js';
 import { emitBatch, relinkBatch, relinkPages } from './emit-built.js';
 import { keptEmitCache } from './kept.js';
@@ -446,6 +450,17 @@ test('a relink reads mapped code through the live tables even for a placed emiss
         assert.equal(direct.results[0].ok, true);
         assert.deepEqual(direct.module, copied.module);
     }
+    const cache = roomyCache();
+    const batch = { ...request, ram };
+    measured(batch, live, FEATURES, {}, cache);
+    const before = meter.formMs;
+    measured(batch, live, FEATURES, {}, cache);
+    assert.equal(meter.formMs, before);
+    bytes[pageFlagsAt(live) + page] = PageFlag.NO_EXECUTE;
+    const restricted = measured(batch, live, FEATURES, {}, cache);
+    assert.ok(meter.formMs > before);
+    assert.equal(cache.hits, 1);
+    assert.deepEqual(restricted.module, relinkBatch(batch, live, FEATURES).module);
     bytes[pageFlagsAt(live) + page] = PageFlag.INACCESSIBLE;
     markFrameClosed(table, empty, 3, true);
     const closed = relinkBatch({ ...request, ram }, placedLayout(live), FEATURES);
@@ -483,3 +498,122 @@ test('a cache hit reaches the builder during the loan, with no detached body cop
     assert.deepEqual(next.module, first.module);
     assert.ok([...storage.values()].every(bytes=>bytes.every(byte=>byte === 0)));
 });
+
+const meter = await import('../../../../tools/bench/emit-probes.mjs');
+const { relink: measured } = await meter.probes();
+
+test('verified kept functions need no forming on relink', ()=>{
+    const batch = relinkOf('load-x87', 20);
+    const cache = roomyCache();
+    const before = meter.formMs;
+    const first = measured(batch, layout, FEATURES, OPTIONS, cache);
+    const formed = meter.formMs;
+    assert.ok(formed > before);
+    const again = measured(batch, layout, FEATURES, OPTIONS, cache);
+    assert.equal(cache.hits, 20);
+    assert.deepEqual(again.module, first.module);
+    assert.equal(meter.formMs - formed, 0);
+});
+
+for (const change of ['byte', 'permission', 'stop', 'switch base', 'prediction', 'form', 'emit'])
+{
+    test(`a changed ${change} makes the relink form and emit again`, ()=>{
+        // A leaf inspected but left out by the block limit. Its bytes and permission
+        // matter to forming even though neither changes the caller's hash.
+        const page = BASE >>> 12;
+        const code = new Uint8Array(4096);
+        code.set([0xe8, 0xfb, 0x0f, 0, 0, 0xc3]);
+        const leaf = new Uint8Array(4096);
+        leaf.set([0xb8, 1, 0, 0, 0, 0xc3]);
+        const form = { ...FORM, maxBlocks: 1 };
+        const region = formRegion(at=>at < BASE + 4096 ? code[at - BASE] : leaf[at & 4095],
+            BASE, form);
+        assert.ok(region.reads?.has(page + 1) && !region.pages.has(page + 1));
+        /** @type {import('./emit-built.js').RelinkJob} */
+        const job = { entry: BASE, entryTop: 0, hash: region.hash, formable: [page, page + 1] };
+        /** @type {Parameters<typeof relinkBatch>[0]} */
+        const batch = { jobs: [job], pages: [[page, code], [page + 1, leaf]], form };
+        const cache = roomyCache();
+        assert.ok(measured(batch, layout, FEATURES, OPTIONS, cache).results[0].ok);
+        const options = { ...OPTIONS };
+        switch (change)
+        {
+            case 'byte': leaf[1]++; break;
+            case 'permission': job.formable = [page]; break;
+            case 'stop': job.stops = [BASE + 4096]; break;
+            case 'switch base': job.bases = [[1, BASE]]; break;
+            case 'prediction': job.targets = [[BASE, [BASE + 4096]]]; break;
+            case 'form': form.leafCalls = false; break;
+            case 'emit': options.profileCalls = false; break;
+        }
+        const before = meter.formMs;
+        const next = measured(batch, layout, FEATURES, options, cache);
+        assert.ok(meter.formMs > before);
+        const fresh = relinkBatch(batch, layout, FEATURES, options);
+        assert.ok(fresh.results[0].ok);
+        assert.deepEqual(next.results, fresh.results);
+        assert.deepEqual(next.module, fresh.module);
+        assert.equal(cache.hits, 0);
+        assert.ok(next.keptHow[0].startsWith('emitted:'));
+    });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`seeded ${bits}-bit relinks execute alike with and without forming`, ()=>{
+        const next = random(0xb077 + bits);
+        const state = ownLayout({ bits, ramSize: 1 << 20 });
+        const form = { ...FORM, mode: bits === 64 ? MODE_64 : undefined };
+        const entry = 0x2000;
+        const page = entry >>> 12;
+        const data = 0x5000;
+        const code = new Uint8Array(4096);
+        const cache = roomyCache();
+        const pages = pagesFor(state, tablesSize(state));
+        const memory = new WebAssembly.Memory({ initial: pages });
+        const shared = new SharedArrayBuffer(memory.buffer.byteLength);
+        const bytes = new Uint8Array(memory.buffer);
+        const helpers = new WebAssembly.Instance(new WebAssembly.Module(
+            buildHelpersModule(state).slice()), { env: { memory } }).exports;
+        const env = { memory, ...helpers, ...mathImports(), trap: ()=>0, rdtsc: ()=>0 };
+        /** @param {import('./emit-built.js').BuiltBatch} built */
+        const run = built=>{
+            bytes.fill(0);
+            bytes.set(code, state.ramBase + entry);
+            const result = built.results[0];
+            assert.ok(result.ok);
+            const instance = new WebAssembly.Instance(new WebAssembly.Module(built.module.slice()),
+                { env });
+            const fn = /** @type {import('./entries.js').Entry['fn']} */ (instance.exports.r0);
+            const exit = enterRegion(fn, result.region.labels[0][1], 1000,
+                new DataView(memory.buffer), state);
+            assert.ok(bytes[state.ramBase + data] || bytes[state.ramBase + data + 1]);
+            return { exit, memory: bytes.slice() };
+        };
+        for (let i = 0; i < 12; i++)
+        {
+            // mov edi, data; mov eax, seed; mov ecx, count; loop over arithmetic
+            // and a store through edi, then halt.
+            const word = ()=>Math.floor(next() * 256);
+            code.set([0xbf, 0, 0x50, 0, 0, 0xb8, word(), word(), word(), word(),
+                0xb9, 2 + word() % 30, 0, 0, 0, next() < 0.5 ? 0x05 : 0x35,
+                word(), word(), word(), word(), 0x89, 0x07, 0xff, 0xc9, 0x75, 0xf5, 0xf4]);
+            const { hash } = formRegion(at=>code[at - entry], entry, form);
+            const job = { entry, hash, entryTop: 0, copies: i % 2 === 0, formable: [page] };
+            /** @type {Parameters<typeof relinkBatch>[0]} */
+            const batch = { jobs: [job], form, pages: [[page, code]] };
+            const fresh = relinkBatch(batch, state, FEATURES);
+            const ram = relinkPages(shared, state, [page]);
+            new Uint8Array(shared).set(code, state.ramBase + entry);
+            const live = { jobs: [job], form, ram };
+            measured(i % 2 ? live : batch, state, FEATURES, {}, cache);
+            const before = meter.formMs;
+            const taken = measured(i % 2 ? batch : live, state, FEATURES, {}, cache);
+            assert.equal(meter.formMs, before);
+            assert.deepEqual(taken.keptHow, ['taken']);
+            assert.deepEqual(taken.module, fresh.module);
+            assert.deepEqual(taken.results, fresh.results);
+            assert.deepEqual(run(taken), run(fresh));
+        }
+    });
+}

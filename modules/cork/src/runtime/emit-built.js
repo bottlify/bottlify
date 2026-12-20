@@ -22,7 +22,8 @@ import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { functionReferences } from '../wasm/calls.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
-import { readableFrameOffset } from './pages.js';
+import { pageFlagsAt } from './layout.js';
+import { PageFlag, readableFrameOffset } from './pages.js';
 import { RECORD_ROOM } from './cache.js';
 
 /**
@@ -80,32 +81,21 @@ import { RECORD_ROOM } from './cache.js';
  */
 
 /**
- * Region functions already emitted, kept by the module's context, the region's
- * entry and hash, and what its job asked of the emitter (`jobKey`); a hit must
- * also match the region's `shapeOf`. Kept in the run's cache every thread of
- * the run shares (`keptEmitCache`), and nowhere else.
- *
- * A region's function is a pure function of the formed region, the x87 top and
- * shape test it is compiled for, and the module it is emitted into - and a
- * module prepared with the same layout, features and options indexes its types,
- * imports, helpers and transfer function alike, whatever other regions it
- * holds. So a relink or a merge, which emits running regions again into a
- * bigger module, takes each one's function as it was emitted before: a merge
- * that gathers one more region into a module of hundreds otherwise emitted all
- * of them again. A region with copies is two functions naming each other by
- * index, renumbered where they land (`installKept`). The region is still formed
- * from the pages first: that is the check its bytes are what they were.
+ * The same module context assigns the same helper and import indices.
+ * A formed region can match its numeric shape directly. A relink proves
+ * that shape by checking the inputs to forming before it builds any blocks.
  *
  * @typedef {Object} EmitCache
  * @property {(signature: string) => string} context  what keys name a module's context by
  * @property {(key: string, shape: ArrayLike<number>) => KeptFunction | undefined} take
- * @property {<T>(key: string, shape: ArrayLike<number>, consume: (kept: KeptFunction) => T)
+ * @property {<T>(key: string, shape: ArrayLike<number> | import('./kept.js').Replay,
+ *     consume: (kept: KeptFunction) => T)
  *     => T | undefined} withFunction  borrow the body for a synchronous call
  * @property {(key: string, shape: ArrayLike<number>, kept: KeptFunction) => void} keep  `kept.body`
  *     may be the module builder's, read during the call only
  * @property {number} hits  the functions this cache handed back
  * @property {string} missed  why the last lookup found nothing: `absent`, `cold` (on the
- *     run's disk), `other key` (its name holds another key's function) or `shape`; '' after a hit
+ *     run's disk), `other key`, `unverified` (shape only) or `shape`; '' after a hit
  * @property {(key: string) => string} nameOf  the name a key's function is kept under
  */
 
@@ -122,7 +112,7 @@ import { RECORD_ROOM } from './cache.js';
 function contextKey(layout, features, options, leaveOut){
     return JSON.stringify([layout.id ?? layout, features.simd, features.tailCalls,
         features.defaultNaNNegative === true, features.armHost === true,
-        options.hash === true,
+        options.hash === true, options.memory?.shared === true, options.memory?.maxPages,
         options.trapPort ?? null, options.countTransfers === true, options.blockProfile === true,
         options.wide === true, options.narrow === true,
         options.precise === true, options.place === true, options.profileCalls === true,
@@ -196,23 +186,22 @@ function shapeOf(region){
 }
 
 /**
- * What a job asks of the emitter besides its region -- the x87 top, the shape
- * test and whatever else a job carries -- every one of them part of the key; a
- * flag left out and one that is false ask the same.
- *
- * @param {Record<string, unknown>} job
+ * A job already formed and a request to form it name the same function.
+ * @param {EmitJob | RelinkJob} job
  */
-function jobKey(job){
-    let key = '';
-    for (const name of Object.keys(job).sort())
-    {
-        const value = job[name];
-        if (name !== 'region' && value !== undefined && value !== false)
-        {
-            key += `${name}=${JSON.stringify(value)};`;
-        }
-    }
-    return key;
+function jobKey({ entryTop, checked, copies, precision, floats, ownWindows, frameFallback }){
+    return JSON.stringify([entryTop, !!checked, !!copies, precision, !!floats, !!ownWindows,
+        frameFallback || 0]);
+}
+
+/**
+ * A relink's form options are the data sent to the worker. Include the whole page
+ * allowance, so a newly permitted branch or callee also forces formation.
+ * @param {Pick<RelinkJob, 'targets' | 'stops' | 'bases'>} job
+ * @param {string} form @param {number[]} pages
+ */
+export function inputsOf(job, form, pages){
+    return form + JSON.stringify([pages, job.targets, job.stops, job.bases]);
 }
 
 /** A body renumbered for its module, written here and copied by the module (`installKept`). */
@@ -342,8 +331,9 @@ function keptOf(m, first, own, prepared, region){
  * @param {({ region: import('../region.js').Region, entryTop: number, checked?: boolean,
  *     frameFallback?: number, ownWindows?: boolean,
  *     copies?: boolean, precision?: import('../emit/region.js').X87Precision,
- *     floats?: boolean } | null)[]} jobs  null: a region whose bytes changed, answered
- *     `changed`; checked: an x87 region whose entries test nothing of the stack's shape;
+ *     floats?: boolean, inputs?: string } | null)[]} jobs  null for changed bytes;
+ *     inputs: the replay signature of a region formed from snapshots;
+ *     checked: an x87 region whose entries test nothing of the stack's shape;
  *     copies: the blocks inside a structured region's loops are entered through copies of
  *     them, where without they have no entry; precision: the precision control its x87 is
  *     compiled for, the options' wide and narrow when not given; floats: compiled for
@@ -380,16 +370,18 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
 /** @typedef {NonNullable<Parameters<typeof emitBatch>[0][number]>} EmitJob */
 
 /**
- * `emitBatch` over `count` jobs, each asked for as its emitting begins: a relink forms its
- * region then, so one formed region is held at a time rather than a chunk's hundreds. A job
- * answered null is a region whose bytes changed: answered `changed`, its arm left empty.
- * `before`: a relink's, each job's last `keptAs`, which says why its function is not taken.
- * @param {number} count @param {(index: number) => EmitJob | null} jobAt
+ * A relink forms one miss at a time so only one region needs to fit.
+ * `before` gives each job's last `keptAs` for diagnosing misses.
+ * @param {number} count @param {(index: number) => EmitJob | RelinkJob | null} jobAt
+ * @param {{ form: (index: number) => import('../region.js').Region,
+ *     inputs: (job: RelinkJob) => string, read: (address: number) => number }} [replay]
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {Parameters<typeof emitBatch>[2]} features @param {EmitCache | undefined} cache
  * @param {NonNullable<Parameters<typeof emitBatch>[3]>} options
  * @param {(string | undefined)[]} [before] @returns {BuiltBatch} */
-function emitJobs(count, jobAt, layout, features, options, cache, before = undefined){
+function emitJobs(count, jobAt, layout, features, options, cache, before = undefined,
+    replay = undefined)
+{
     const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && options.timings === true
         ? ()=>performance.now() : ()=>0;
     const leaveOut = options.leaveOut instanceof Set
@@ -430,29 +422,48 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
     const functions = new Array(count).fill(null);
     /** @param {KeptFunction} kept */
     const install = kept=>installKept(m, kept);
+    /** @param {number} index @returns {BuiltBatch['results'][number]} */
+    const changed = index=>{
+        keptAs[index] = before?.[index] ?? '!changed';
+        keptHow[index] = 'emitted: changed';
+        return { ok: false, message: 'changed' };
+    };
     /** @type {BuiltBatch['results']} */
     const results = Array.from({ length: count }, (_, index)=>{
         options.progress?.(index);
         const job = jobAt(index);
         if (job === null)
         {
-            keptAs[index] = before?.[index] ?? '!changed';
-            keptHow[index] = 'emitted: changed';
-            return { ok: false, message: 'changed' };
+            return changed(index);
         }
-        const { region, entryTop, checked, copies, precision, floats, ownWindows,
-            frameFallback } = job;
+        const { entryTop, checked, copies, precision, floats, ownWindows, frameFallback } = job;
+        const { entry, hash } = 'region' in job ? job.region : job;
         try
         {
-            const shape = cache === undefined ? null : shapeOf(region);
-            const key = shape === null ? ''
-                : `${prepared}:${region.entry}:${region.hash}:${jobKey(job)}`;
-            const kept = shape === null ? undefined : cache?.withFunction(key, shape, install);
+            const key = cache === undefined ? '' : `${prepared}:${entry}:${hash}:${jobKey(job)}`;
+            const inputs = 'region' in job ? job.inputs : replay?.inputs(job);
+            let kept = replay && inputs !== undefined
+                ? cache?.withFunction(key, { inputs, read: replay.read }, install) : undefined;
+            let region = 'region' in job ? job.region : undefined;
+            let shape = null;
+            if (kept === undefined)
+            {
+                region ??= replay?.form(index);
+                if (!region || region.hash !== hash)
+                {
+                    return changed(index);
+                }
+                shape = cache === undefined ? null : shapeOf(region);
+                if (shape && (!replay || cache?.missed === 'unverified'))
+                {
+                    kept = cache?.withFunction(key, shape, install);
+                }
+            }
             let functionIndex;
             let copiesIndex = -1;
             /** @type {Omit<BatchRegion, 'exportName'>} */
             let built;
-            const here = shape === null ? '' : `${contextName} ${cache?.nameOf(key)}`;
+            const here = !kept && shape === null ? '' : `${contextName} ${cache?.nameOf(key)}`;
             if (kept !== undefined)
             {
                 functionIndex = kept.index;
@@ -470,7 +481,8 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
                 const had = [made.length, types.length, globals.length, imports.length];
                 // The emitter adds the function only once the region is written,
                 // so a region it fails on leaves the module as it was.
-                const translation = emitRegion(context, region,
+                const formed = /** @type {import('../region.js').Region} */ (region);
+                const translation = emitRegion(context, formed,
                     { entryTop, checked: checked === true, copies: copies === true,
                         ...(precision === undefined ? {} : { precision }),
                         ...(floats === true ? { floats } : {}),
@@ -508,6 +520,10 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
                 }
                 else
                 {
+                    if (inputs !== undefined && formed.sources?.length)
+                    {
+                        keeping.formation = { inputs, sources: formed.sources };
+                    }
                     cache?.keep(key, /** @type {Float64Array} */ (shape), keeping);
                     keptAs[index] = here;
                 }
@@ -518,7 +534,7 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
             // Named by its address, so a browser's CPU profile of the engine
             // says which regions the time went to; the names in the order of
             // the functions, the copies' first (`emitCopies`).
-            const named = `r${region.entry.toString(16).padStart(8, '0')}`;
+            const named = `r${entry.toString(16).padStart(8, '0')}`;
             if (copiesIndex >= 0)
             {
                 m.nameFunction(copiesIndex, `${named}-copies`);
@@ -613,16 +629,9 @@ export function relinkJob(region, one, precision){
 }
 
 /**
- * Regions already running, formed again from a copy of their pages and emitted
- * into one module: the relink that gathers the regions of many small batch
- * modules into a few big ones. A region whose bytes no longer hash as they did
- * is answered as a failure (`changed`) and keeps the function it has. A job's
- * `targets` are the callees its indirect calls were predicted to (`callTargets`),
- * its `formable` the pages it was formed over: each region is formed again over
- * its own, as the runtime formed it. Told the pages of every region of the batch,
- * one beside a page of stubs (which holds only regions entered there) went on
- * into it, hashed otherwise and was answered `changed` -- its entry barren for
- * good, as its bytes were never written: CLR's hottest functions in a .NET game.
+ * A relink gathers running regions into one module. Each job keeps its own
+ * allowed pages: another job's may let it follow a branch into a stub page.
+ * A region that forms with another hash is answered `changed` and keeps its function.
  *
  * @param {{ jobs: RelinkJob[],
  *     pages?: [number, Uint8Array][], ram?: RelinkPages, formable?: number[],
@@ -649,6 +658,9 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
     const memory = ram === undefined ? null : new Uint8Array(ram.buffer);
     // The pages a region may be formed over: its own, else the batch's, else the given.
     const batchFormable = formable === undefined ? given : new Set(formable);
+    let allowed = formable;
+    const signature = cache && JSON.stringify(form);
+    const flags = ram && pageFlagsAt(ram);
     // The page read last, kept: forming reads a region's bytes in runs.
     let lastPage = -1;
     /** @type {Uint8Array | undefined} */
@@ -680,35 +692,77 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
         }
         return lastBytes?.[address & 0xfff] ?? 0;
     };
+    // A denied page can read as all zeros. Those zeros cannot prove permission.
+    /** @param {number} address */
+    const verify = address=>{
+        if (ram && memory && flags !== undefined && address >>> 12 !== lastPage)
+        {
+            const page = address >>> 12;
+            const flag = memory[flags + Math.floor(ram.codeBase / 4096) + page];
+            if (!given.has(page) || flag === undefined
+                || (flag & (PageFlag.INACCESSIBLE | PageFlag.NO_EXECUTE | PageFlag.VOLATILE)) !== 0)
+            {
+                return -1;
+            }
+        }
+        return read(address);
+    };
+    // A writer could change a byte between its decoding and its inclusion in
+    // sources. On shared memory misses give both the first value observed.
+    /** @type {Map<number, number> | null} */
+    const seen = cache && ram && typeof SharedArrayBuffer !== 'undefined'
+        && ram.buffer instanceof SharedArrayBuffer ? new Map() : null;
+    /** @param {number} address */
+    const stable = address=>{
+        let byte = seen?.get(address);
+        if (byte === undefined)
+        {
+            byte = read(address);
+            seen?.set(address, byte);
+        }
+        return byte;
+    };
     // What forming found is shared between the regions told the same pages: a callee
     // looked at for one is the same callee for the other only where both may form on it.
     /** @type {Map<string, ReturnType<typeof formShared>>} */
     const sharedBy = new Map();
     /** @param {number} index */
     const formAt = index=>{
+        lastPage = -1;
         const job = jobs[index];
         const formablePages = job.formable === undefined ? batchFormable : new Set(job.formable);
-        const key = job.formable === undefined ? '' : [...job.formable].sort((a, b)=>a - b).join();
-        let shared = sharedBy.get(key);
-        if (shared === undefined)
+        // A shared leaf must describe the very same reads. A new snapshot
+        // for each job can see another thread's writes between jobs.
+        let shared;
+        if (seen)
         {
-            shared = formShared();
-            sharedBy.set(key, shared);
+            seen.clear();
+        }
+        else
+        {
+            const key = job.formable === undefined ? '*' : [...job.formable].sort((a, b)=>a - b)
+                .join();
+            shared = sharedBy.get(key);
+            if (shared === undefined)
+            {
+                shared = formShared();
+                sharedBy.set(key, shared);
+            }
         }
         // The pages the region was formed over are the translatable ones: a page
         // it was refused at is not among them.
         const translatable = (/** @type {number} */ address)=>formablePages.has(address >>> 12);
-        const region = formRegion(read, job.entry, { ...form, translatable, shared,
-            ...formedWith(job) });
-        return region.hash === job.hash
-            ? { region, entryTop: job.entryTop, checked: job.checked === true,
-                copies: job.copies === true,
-                ...(job.precision === undefined ? {} : { precision: job.precision }),
-                ...(job.floats === true ? { floats: true } : {}),
-                ...(job.frameFallback ? { frameFallback: job.frameFallback } : {}),
-                ...(job.ownWindows === true ? { ownWindows: true } : {}) } : null;
+        return formRegion(seen ? stable : read, job.entry, { ...form, translatable,
+            shared, ...formedWith(job) });
     };
-    return emitJobs(jobs.length, formAt, layout, features, options, cache, kept);
+    return emitJobs(jobs.length, index=>{
+        lastPage = -1;
+        return jobs[index];
+    }, layout, features, options, cache, kept, {
+        form: formAt, read: verify,
+        inputs: job=>signature === undefined ? ''
+            : inputsOf(job, signature, job.formable ?? (allowed ??= [...given.keys()])),
+    });
 }
 
 /**
