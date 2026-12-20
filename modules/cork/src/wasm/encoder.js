@@ -1796,8 +1796,9 @@ class Sections extends Body {
         this.u32(functions.length);
         let hinted = 0;
         let codeLength = 0;
-        for (const fn of functions)
+        for (let i = 0; i < functions.length; i++)
         {
+            const fn = functions[i];
             this.u32(fn.typeIndex);
             if (fn.hints.length)
             {
@@ -1816,18 +1817,21 @@ class Sections extends Body {
         this.entries(6, m.globals);
         const exports = this.begin(7);
         this.u32(m.exports.length);
-        for (const entry of m.exports)
+        for (let i = 0; i < m.exports.length; i++)
         {
+            const entry = m.exports[i];
             this.text(entry.field).byte(entry.kind).u32(entry.index);
         }
         this.finish(exports);
         const elements = this.begin(9);
         this.u32(m.elements.length);
-        for (const entry of m.elements)
+        for (let i = 0; i < m.elements.length; i++)
         {
+            const entry = m.elements[i];
             this.byte(0).i32const(entry.offset).byte(0x0b).u32(entry.functions.length);
-            for (const index of entry.functions)
+            for (let k = 0; k < entry.functions.length; k++)
             {
+                const index = entry.functions[k];
                 this.u32(index);
             }
         }
@@ -1843,9 +1847,9 @@ class Sections extends Body {
                 if (marked.length)
                 {
                     this.u32(m.importedFunctions + i).u32(marked.length);
-                    for (const offset of marked)
+                    for (let k = 0; k < marked.length; k++)
                     {
-                        this.u32(locals.length + offset).byte(1).byte(0);
+                        this.u32(locals.length + marked[k]).byte(1).byte(0);
                     }
                 }
             }
@@ -1889,8 +1893,9 @@ class Sections extends Body {
             if (i === code)
             {
                 out.span(this, bodiesAt);
-                for (const { locals, body } of functions)
+                for (let k = 0; k < functions.length; k++)
                 {
+                    const { locals, body } = functions[k];
                     out.u32(locals.length + body.length);
                     bytes.set(locals, out.size);
                     out.size += locals.length;

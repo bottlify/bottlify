@@ -16,6 +16,11 @@
 /** Tables start on 8 bytes, so an f64 table lies aligned whatever came before it. */
 const ALIGN = 8;
 
+// A view can serve the same span again after its scope closes. Bound the
+// number of headers independently of the range size and drop them with it.
+/** @type {(Int32Array | undefined)[]} */
+const views = new Array(1024);
+
 /**
  * @typedef {{ buffer: ArrayBufferLike, offset: number, bytes: number }} Range
  * @typedef {(bytesNeeded: number) => Range} Grow
@@ -102,6 +107,7 @@ export function releaseWorkspace(){
     fixed = false;
     const give = giveRange;
     const held = buffer === null ? -1 : base;
+    views.fill(undefined);
     buffer = null;
     growRange = null;
     giveRange = null;
@@ -189,9 +195,12 @@ export function closeTables(){
     spent = 0;
     used = 0;
     top = size;
-    for (const offset of outgrown.splice(0))
+    if (outgrown.length)
     {
-        /** @type {Give} */ (giveRange)(offset);
+        for (const offset of outgrown.splice(0))
+        {
+            /** @type {Give} */ (giveRange)(offset);
+        }
     }
 }
 
@@ -274,6 +283,7 @@ function take(bytes, lasting = false){
     spent += used + size - top;
     high = Math.max(high, spent + whole);
     epoch++;
+    views.fill(undefined);
     buffer = range.buffer;
     base = range.offset;
     size = range.bytes;
@@ -282,12 +292,21 @@ function take(bytes, lasting = false){
     return base + (lasting ? top : 0);
 }
 
+/** @param {number} at @param {number} length */
+function wordsAt(at, length){
+    const slot = ((at - base) / ALIGN + length * 31) & (views.length - 1);
+    let view = views[slot];
+    if (view === undefined || view.byteOffset !== at || view.length !== length)
+    {
+        view = new Int32Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
+        views[slot] = view;
+    }
+    return view;
+}
+
 /** @param {number} length @returns {Int32Array} */
 export function i32Table(length){
-    const at = take(length * 4);
-    const view = new Int32Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
-    view.fill(0);
-    return view;
+    return wordsAt(take(length * 4), length).fill(0);
 }
 
 /**
@@ -296,8 +315,7 @@ export function i32Table(length){
  * Not zeroed. @param {number} length @returns {Int32Array}
  */
 export function lastingI32Table(length){
-    const at = take(length * 4, true);
-    return new Int32Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
+    return wordsAt(take(length * 4, true), length);
 }
 
 /** @param {number} length @returns {Uint32Array} */
