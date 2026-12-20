@@ -101,10 +101,11 @@ class RecordWords {
         {
             for (let i = 0; i < pairs.length; i++)
             {
-                const [key, value] = pairs[i];
+                const pair = pairs[i];
+                const key = pair[0];
                 this.put(typeof key === 'number' ? key
                     : /** @type {string[]} */ (text).push(key) - 1);
-                this.put(value);
+                this.put(pair[1]);
             }
         }
     }
@@ -223,21 +224,29 @@ export function readRequest(words, { count, end, tail, text, copies, ram }, form
 /** @param {Float64Array | null} words @param {Batch} batch @param {Handed[]} handed */
 export function writeAnswer(words, batch, handed){
     const row = new RecordWords(words);
-    const text = [];
     const count = batch.results.length;
+    // Each result has three strings, including a failure. Diagnostics follow
+    // them and the kept names stay at the end for readAnswer.
+    /** @type {string[]} */
+    const text = new Array(3 * count);
     row.at = count;
     for (let i = 0; i < count; i++)
     {
         row.set(i, row.at);
         const result = batch.results[i];
-        row.put(text.push(batch.keptAs[i], batch.keptHow[i]) - 2);
+        const at = i * 3;
+        text[at] = batch.keptAs[i];
+        text[at + 1] = batch.keptHow[i];
+        row.put(at);
         if (!result.ok)
         {
-            row.put(-text.push(result.message));
+            text[at + 2] = result.message;
+            row.put(-at - 3);
             continue;
         }
         const r = result.region;
-        row.put(text.push(r.exportName) - 1);
+        text[at + 2] = r.exportName;
+        row.put(at + 2);
         row.put(r.entryTop);
         row.put(r.instructions);
         row.put(r.x87RelaxedReads);
@@ -248,11 +257,12 @@ export function writeAnswer(words, batch, handed){
         row.pairs(r.refusals, text);
         row.pairs(r.relaxedReads, text);
     }
-    const bodies = [];
-    for (const { name, bytes } of handed)
+    /** @type {Uint8Array[]} */
+    const bodies = new Array(handed.length);
+    for (let i = 0; i < handed.length; i++)
     {
-        text.push(name);
-        bodies.push(bytes);
+        text.push(handed[i].name);
+        bodies[i] = handed[i].bytes;
     }
     const { module, packed, digest, emitMs, encodeMs } = batch;
     return { module, packed, digest, emitMs, encodeMs, count, text, tail: row.tail, bodies };

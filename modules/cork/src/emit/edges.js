@@ -17,6 +17,10 @@ export const CARRY = 16;
 export const TEST = 32;
 export const HINT = 64;
 
+/** @type {never[]} */
+const empty = [];
+Object.freeze(empty);
+
 /**
  * Edges stay in the original order. Only the two permutations change when
  * the loop planner chooses the order of the emitted blocks.
@@ -152,7 +156,7 @@ export class BlockEdges {
     /** @param {number} mask @param {boolean} [reverse] */
     lists(mask, reverse = false){
         /** @type {number[][]} */
-        const lists = this.order.map(()=>[]);
+        const lists = new Array(this.order.length).fill(empty);
         for (let i = 0; i < this.order.length; i++)
         {
             const from = this.order[i];
@@ -161,9 +165,14 @@ export class BlockEdges {
                 if (this.use[e] & mask)
                 {
                     const to = this.placed[this.to[e]];
-                    const list = lists[reverse ? to : i];
+                    const at = reverse ? to : i;
+                    const list = lists[at];
                     const value = reverse ? i : to;
-                    if (reverse ? list[list.length - 1] !== i : !list.includes(value))
+                    if (list === empty)
+                    {
+                        lists[at] = [value];
+                    }
+                    else if (reverse ? list[list.length - 1] !== i : !list.includes(value))
                     {
                         list.push(value);
                     }

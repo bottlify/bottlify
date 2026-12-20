@@ -13,13 +13,19 @@ test('one allocation site belongs to different stages in sample order', ()=>{
     const marker = 16 + 8 * markerLength;
     const profile = {
         head: { id: 1, selfSize: 3 * marker, children: [
-            { id: 2, selfSize: 400, children: [], callFrame: { functionName: 'toBytes' } },
+            { id: 3, selfSize: 0, callFrame: { url: 'file:///cork/src/wasm/encoder.js',
+                functionName: 'toBytes', lineNumber: 23 }, children: [
+                { id: 2, selfSize: 400, children: [], callFrame: { functionName: 'set' } },
+            ] },
         ] },
         samples: [marker, 30, marker, 10, marker].map((size, ordinal)=>({
             size, ordinal, nodeId: size === marker ? 1 : 2,
         })).reverse(),
     };
-    assert.deepEqual(attribute(profile, ['emit', 'encode', '']), { emit: 300, encode: 100 });
+    const sites = {};
+    assert.deepEqual(attribute(profile, ['emit', 'encode', ''], sites), { emit: 300, encode: 100 });
+    assert.deepEqual(sites, { 'emit wasm/encoder.js:24 toBytes': 300,
+        'encode wasm/encoder.js:24 toBytes': 100 });
     assert.throws(()=>attribute(profile, ['emit', '']), /not measured/);
 });
 

@@ -35,7 +35,7 @@ const compileInterval = 128;
 const margin = 0.06;
 /** @typedef {32 | 64} Bits */
 /** @typedef {Record<string, number>} Counts */
-/** @typedef {{id: number, selfSize: number, children: HeapNode[]}} HeapNode */
+/** @typedef {{id: number, selfSize: number, callFrame?: {url?: string, functionName: string, lineNumber?: number}, children: HeapNode[]}} HeapNode */
 /** @typedef {{head: HeapNode, samples: {ordinal: number, nodeId: number, size: number}[]}} Profile */
 
 // As in gl-ring-draws, a large elements store survives inlining as a sample in allocation order.
@@ -52,15 +52,27 @@ function mark(stage){
     }
 }
 
-/** @param {Profile} profile @param {string[]} order */
-export function attribute({ head, samples }, order){
+/** @type {Counts} */
+let sites = {};
+
+/** @param {Profile} profile @param {string[]} order @param {Counts} [detail] */
+export function attribute({ head, samples }, order, detail){
     // V8 estimates bytes per site. Divide each site's estimate among the windows it ran in.
     /** @type {Map<number, number>} */
     const weights = new Map();
-    /** @param {HeapNode} node */
-    function visit(node){
+    /** @type {Map<number, string>} */
+    const owners = new Map();
+    /** @param {HeapNode} node @param {string} [owner] */
+    function visit(node, owner = ''){
+        // Charge native calls such as Map.set to the nearest script frame.
+        const frame = node.callFrame;
+        if (frame?.url)
+        {
+            owner = `${frame.url.split('/cork/src/').at(-1)}:${Number(frame.lineNumber) + 1} ${frame.functionName}`;
+        }
+        owners.set(node.id, owner);
         weights.set(node.id, node.selfSize);
-        node.children.forEach(visit);
+        node.children.forEach(child=>visit(child, owner));
     }
     visit(head);
     /** @type {Map<number, number>} */
@@ -85,8 +97,13 @@ export function attribute({ head, samples }, order){
         const stage = order[at - 1];
         if (stage)
         {
-            bytes[stage] = (bytes[stage] ?? 0)
-                + size * Number(weights.get(nodeId)) / Number(sums.get(nodeId));
+            const estimate = size * Number(weights.get(nodeId)) / Number(sums.get(nodeId));
+            bytes[stage] = (bytes[stage] ?? 0) + estimate;
+            if (detail)
+            {
+                const key = `${stage} ${owners.get(nodeId)}`;
+                detail[key] = (detail[key] ?? 0) + estimate;
+            }
         }
     }
     if (at !== order.length || !at || order.at(-1) !== '')
@@ -110,7 +127,7 @@ async function sample(session, work, samplingInterval = interval){
     {
         throw new Error('not measured - the heap profile has no sample order');
     }
-    return attribute(/** @type {Profile} */ (/** @type {unknown} */ (profile)), order);
+    return attribute(/** @type {Profile} */ (/** @type {unknown} */ (profile)), order, sites);
 }
 
 /** @param {Counts} values @param {Counts} more */
@@ -320,8 +337,8 @@ function workload(bits, hooks){
                 emitMs: clocks.emit - before.emit || null };
         });
     }
-    // Deliver the fresh answers after emission so the sampler never charges the
-    // compiler or sender to either receiver. The port gives the same buffers back.
+    // The port gives the same buffers back. Measure writing the answer apart
+    // from posting it and reading it so the two ends have separate budgets.
     /** @param {Session} session */
     async function delivery(session){
         const run = workspaceRun();
@@ -341,11 +358,13 @@ function workload(bits, hooks){
             const space = readingSpace(()=>undefined);
             const cache = keptEmitCache(space);
             const options = { hash: true, callReturn: true, looseStacks: true, timings: true };
+            const guest = new Uint8Array(new SharedArrayBuffer(ramSize + PAGE));
             const messages = batches.map(({ jobs: list, pages }, id)=>{
                 for (const job of list)
                 {
                     job.copies = false;
                 }
+                const ram = relinkPages(guest.buffer, layout, pages.map(([page])=>page));
                 const batch = hooks.relink({ jobs: list, pages, form }, layout, HOST,
                     options, cache);
                 if (batch.results.some(result=>!result.ok))
@@ -357,13 +376,42 @@ function workload(bits, hooks){
                 batch.digest = moduleDigest(batch.module);
                 batch.packed = packRegion({ module: batch.module, labels: [], cut: [],
                     entryTop: 0, instructions: 0 }, CACHE_VERSION, true);
-                const ram = relinkPages(run.memory.buffer, layout, pages.map(([page])=>page));
-                return { id, request: { jobs: list, ram, form }, compiled, batch,
+
+                return { id, pages, request: { jobs: list, ram, form }, compiled, batch,
                     kept: space.taken() };
             });
+            // A worker snapshots first reads only when forming over shared pages.
+            const shared = ()=>{
+                const store = readingSpace(()=>undefined);
+                const fresh = keptEmitCache(store);
+                let ms = 0;
+                for (const { request, pages, batch } of messages)
+                {
+                    for (const [page, data] of pages)
+                    {
+                        const offset = PAGE + page * 4096;
+                        guest.set(data, offset);
+                        guest.fill(0, offset + data.length, offset + 4096);
+                    }
+                    mark('shared');
+                    const start = performance.now();
+                    const built = hooks.relink(request, layout, HOST, options, fresh);
+                    ms += performance.now() - start;
+                    mark('');
+                    if (moduleDigest(built.module) !== batch.digest || built.results.some(r=>!r.ok))
+                    {
+                        throw new Error('shared relink differs from copied pages');
+                    }
+                    store.taken();
+                }
+                return ms;
+            };
+            shared();
+            const sharedTimes = Array.from({ length: 3 }, shared);
+            const sharedBytes = await sample(session, shared);
             const receive = ()=>receiveMessageOnPort(port2)?.message;
             const deliver = ()=>{
-                let worker = 0, executor = 0;
+                let worker = 0, executor = 0, answerMs = 0;
                 for (const item of messages)
                 {
                     const { id, request, batch, compiled, kept: handed } = item;
@@ -379,7 +427,12 @@ function workload(bits, hooks){
                     {
                         throw new Error('delivery lost a job');
                     }
-                    port1.postMessage({ id, record: writeAnswer(words, batch, handed), compiled,
+                    mark('answer');
+                    const writing = performance.now();
+                    const replyRecord = writeAnswer(words, batch, handed);
+                    answerMs += performance.now() - writing;
+                    mark('');
+                    port1.postMessage({ id, record: replyRecord, compiled,
                         busyMs: 1, compileMs: 1, packMs: 1, keptHits: 0 },
                     transferOf(batch, handed));
                     mark('executor');
@@ -396,7 +449,7 @@ function workload(bits, hooks){
                     item.batch = answer.batch;
                     item.kept = answer.kept;
                 }
-                return { worker, executor };
+                return { worker, executor, answerMs };
             };
             deliver();
             const times = Array.from({ length: 5 }, deliver);
@@ -407,7 +460,8 @@ function workload(bits, hooks){
                     deliver();
                 }
             }, 256);
-            return { times, worker: bytes.worker / repeats, executor: bytes.executor / repeats };
+            return { times, repeats, sharedTimes, shared: sharedBytes.shared,
+                answer: bytes.answer / repeats, worker: bytes.worker / repeats, executor: bytes.executor / repeats };
         }
         finally
         {
@@ -530,10 +584,13 @@ async function main(){
             = workload(bits, hooks);
         sweep();
         const sweeps = Array.from({ length: runs }, sweep);
+        sites = {};
         const bytes = await allocations(session);
-        const { times: received, worker, executor } = await delivery(session);
-        add(bytes, { worker, executor });
-        raw.push({ bits, regions, jobs, batches, digest, sweeps, bytes, delivery: received });
+        const { times: received, repeats, sharedTimes, shared, answer, worker, executor }
+            = await delivery(session);
+        add(bytes, { shared, answer, worker, executor });
+        raw.push({ bits, regions, jobs, batches, digest, sweeps, bytes, delivery: received,
+            repeats, sites, sharedTimes });
         /** @param {string} stage @param {number} count @param {number[]} times @param {string} [detail] */
         function row(stage, count, times, detail = ''){
             const value = bytes[stage] / count;
@@ -556,6 +613,8 @@ async function main(){
             row(arm[0].arm, jobs, arm.map(a=>a.ms),
                 ` ${String(arm[0].hits).padStart(6)}   ${percent}`);
         }
+        row('shared', jobs, sharedTimes);
+        row('answer', jobs, received.map(one=>one.answerMs));
         row('worker', jobs, received.map(one=>one.worker));
         row('executor', jobs, received.map(one=>one.executor));
         const stages = /** @type {const} */ (['formMs', 'lookupMs', 'prepareMs', 'emitMs',

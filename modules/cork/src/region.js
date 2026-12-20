@@ -673,27 +673,21 @@ export const guestOf = key=>(key < SITE ? key : key % SITE);
  */
 export function sited(region, room = SITE_BLOCKS){
     const index = blockIndex(region.blocks);
-    /** @type {Map<number, number[]>} by callee, the blocks that call it */
-    const callers = new Map();
+    /** @type {Map<number, number>} calls still sharing each callee */
+    const sharing = new Map();
     let shared = false;
     for (let s = 0; s < region.blocks.length; s++)
     {
-        const { start, exit } = region.blocks[s];
+        const { exit } = region.blocks[s];
         const callees = calleesOf(exit);
         for (let k = 0; k < callees.length && index.has(exit.next); k++)
         {
-            if (index.has(callees[k]))
+            const callee = callees[k];
+            if (index.has(callee))
             {
-                const list = callers.get(callees[k]);
-                if (list === undefined)
-                {
-                    callers.set(callees[k], [start]);
-                }
-                else
-                {
-                    list.push(start);
-                    shared = true;
-                }
+                const count = (sharing.get(callee) ?? 0) + 1;
+                sharing.set(callee, count);
+                shared ||= count > 1;
             }
         }
     }
@@ -702,7 +696,11 @@ export function sited(region, room = SITE_BLOCKS){
         return region;
     }
     /** @type {Map<number, Block>} */
-    const byKey = new Map(region.blocks.map(block=>[block.start, block]));
+    const byKey = new Map();
+    for (const block of region.blocks)
+    {
+        byKey.set(block.start, block);
+    }
     /** @param {Block} block  the callees its call returns from to a block of the region */
     const formedIn = block=>(byKey.has(block.exit.next)
         ? calleesOf(block.exit).filter(callee=>byKey.has(callee)) : []);
@@ -722,7 +720,7 @@ export function sited(region, room = SITE_BLOCKS){
         const size = /** @type {number} */ (looped.get(at));
         for (const callee of formedIn(/** @type {Block} */ (byKey.get(at))))
         {
-            for (const start of callers.get(callee)?.length === 1 ? bodyOf(callee) : [])
+            for (const start of sharing.get(callee) === 1 ? bodyOf(callee) : [])
             {
                 if ((looped.get(start) ?? Infinity) > size)
                 {
@@ -787,14 +785,20 @@ export function sited(region, room = SITE_BLOCKS){
         }
         return callee + shift;
     };
-    /** @type {Map<number, number>} by callee, the calls of it with no copy of their own */
-    const sharing = new Map([...callers].map(([callee, sites])=>[callee, sites.length]));
-    // The tightest loops first: the room goes to the code that turns most.
-    const sites = [...region.blocks.entries()].filter(([, site])=>looped.has(site.start))
-        .sort(([a, one], [b, other])=>/** @type {number} */ (looped.get(one.start))
-            - /** @type {number} */ (looped.get(other.start)) || a - b);
-    for (const [at, site] of sites)
+    // Stable sort leaves equally tight loops in block order.
+    const sites = [];
+    for (let i = 0; i < region.blocks.length; i++)
     {
+        if (looped.has(region.blocks[i].start))
+        {
+            sites.push(i);
+        }
+    }
+    const sizeOf = (/** @type {number} */ i)=>Number(looped.get(region.blocks[i].start));
+    sites.sort((a, b)=>sizeOf(a) - sizeOf(b));
+    for (const at of sites)
+    {
+        const site = region.blocks[at];
         /** @type {number[] | null} */
         let targets = null;
         for (const callee of formedIn(site))
@@ -1194,20 +1198,6 @@ function withRoom(array, length){
 }
 
 /**
- * The first `length` numbers of a typed array, as an array of that length.
- * @param {Float64Array | Uint16Array} array @param {number} length
- */
-function exactly(array, length){
-    /** @type {number[]} */
-    const out = new Array(length);
-    for (let i = 0; i < length; i++)
-    {
-        out[i] = array[i];
-    }
-    return out;
-}
-
-/**
  * Notes a read of `[address, address + length)` in spans of two numbers each, in the order
  * met: the last one extended where the read meets it.
  * @param {number[]} into @param {number} address @param {number} length
@@ -1345,7 +1335,7 @@ function foldStack(block){
  * besides the records, and a block split moves none of them.
  */
 class Notes {
-    /** @param {Float64Array | number[]} starts @param {Uint16Array | number[]} marks */
+    /** @param {Float64Array} starts @param {Uint16Array} marks */
     constructor(starts, marks){
         this.starts = starts;
         this.marks = marks;
@@ -1766,17 +1756,18 @@ function newForming(){
     const dword = at=>(read(at) | read(at + 1) << 8 | read(at + 2) << 16
         | read(at + 3) << 24) >>> 0;
     /** @type {Map<number, Block>} by start */
-    let blocks = new Map();
+    const blocks = new Map();
     /** @type {Notes | null} */
     let notes = null;
     /** The starts still to decode, by how many callees deep they were reached:
      * the entry's own function first, so the callees formed into it take only
      * what the caps leave rather than cutting the caller's own loops. A callee
      * that makes calls of its own is formed into the entry's function alone,
-     * a leaf into that callee too. @type {number[][]} */
-    const pendingAt = [[], [], []];
+     * a leaf into that callee too. Keep each queue's storage between regions.
+     * @type {{starts: number[], read: number, end: number}[]} */
+    const pendingAt = Array.from({ length: 3 }, ()=>({ starts: [], read: 0, end: 0 }));
     /** @type {Map<number, number>} */
-    let depthOf = new Map();
+    const depthOf = new Map();
     // The sets and maps below hold nothing for most regions: emptied where one did, made
     // once.
     /** The starts reached through a callee `callTargets` named, which may take
@@ -1790,7 +1781,8 @@ function newForming(){
         {
             predictedStarts.add(at);
         }
-        pendingAt[Math.min(depth, 2)].push(at);
+        const queue = pendingAt[Math.min(depth, 2)];
+        queue.starts[queue.end++] = at;
         if (!((depthOf.get(at) ?? Infinity) <= depth))
         {
             depthOf.set(at, depth);
@@ -1799,9 +1791,10 @@ function newForming(){
     const next = ()=>{
         for (let depth = 0; depth < pendingAt.length; depth++)
         {
-            if (pendingAt[depth].length > 0)
+            const queue = pendingAt[depth];
+            if (queue.read < queue.end)
             {
-                return pendingAt[depth].shift();
+                return queue.starts[queue.read++];
             }
         }
         return undefined;
@@ -2094,16 +2087,16 @@ function newForming(){
         granted = new Set();
         noting = null;
         spanCount = 0;
-        blocks = new Map();
+        blocks.clear();
         notes = records ? null : new Notes(scratch.starts, scratch.marks);
         for (const queue of pendingAt)
         {
-            queue.length = 0;
+            queue.read = 0;
+            queue.end = 0;
         }
-        pendingAt[0].push(entry);
-        depthOf = new Map();
-        depthOf.set(entry, 0);
+        depthOf.clear();
         inPredicted = false;
+        follow(entry, 0);
         bytes = 0;
         predictedBlocks = 0;
         predictedBytes = 0;
@@ -2468,11 +2461,9 @@ function newForming(){
         }
         if (notes !== null)
         {
-            // The region keeps its notes at their size, as arrays: a typed array is a buffer
-            // and a view, more than its numbers for a region's hundred. The scratch keeps its
-            // room.
-            notes.starts = exactly(scratch.starts, notes.count);
-            notes.marks = exactly(scratch.marks, notes.count);
+            // The next region may overwrite both scratch columns.
+            notes.starts = scratch.starts.slice(0, notes.count);
+            notes.marks = scratch.marks.slice(0, notes.count);
         }
         const pages = new Set();
         for (const block of ordered)

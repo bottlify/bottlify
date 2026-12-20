@@ -925,14 +925,13 @@ export function addFrameHitHelper(m, layout){
 }
 
 /**
- * Offsets depend on the entry path. Keep them in visit order in one array
- * that survives the planning scope. Each row links to the next in its window.
- * @param {Group} group @param {number} instruction @param {number} off
+ * Offsets depend on the entry path. Each row links to the next in visit
+ * order so a window can use its members after the planning scope closes.
+ * @param {Group} group @param {number} at @param {number} instruction @param {number} off
  * @param {number} size @param {boolean} store
  */
-function addMember(group, instruction, off, size, store){
+function addMember(group, at, instruction, off, size, store){
     const { members, tail } = group;
-    const at = members.length;
     if (tail < 0)
     {
         group.head = at;
@@ -943,7 +942,10 @@ function addMember(group, instruction, off, size, store){
     }
     group.tail = at;
     group.stores ||= store;
-    members.push(-1, instruction, off, store ? size : -size);
+    members[at] = -1;
+    members[at + 1] = instruction;
+    members[at + 2] = off;
+    members[at + 3] = store ? size : -size;
 }
 
 /**
@@ -1358,12 +1360,21 @@ function planInTables(blocks, options){
     // Most blocks take nothing and give nothing: what each keeps is made
     // only when it has something to keep.
     /** @type {(number[] | undefined)[]} */
-    const children = [];
+    const children = new Array(count);
     for (let s = 0; s < count; s++)
     {
         if (inherit[s] >= 0)
         {
-            (children[inherit[s]] ??= []).push(s);
+            const parent = inherit[s];
+            const list = children[parent];
+            if (list)
+            {
+                list.push(s);
+            }
+            else
+            {
+                children[parent] = [s];
+            }
         }
     }
     const { startOf, descriptors } = options.sources ?? describeAccesses(blocks, long);
@@ -1379,7 +1390,7 @@ function planInTables(blocks, options){
         most += accessCount(descriptors[n]);
     }
     /** @type {Accesses} */
-    const accesses = { joined: i32Table(most), groups, members: [] };
+    const accesses = { joined: i32Table(most), groups, members: new Array(4 * most) };
     /**
      * Values split off at a block's start (`split`): the value each was, the
      * amount it was moved by, and that block's depth.
@@ -1485,7 +1496,7 @@ function planInTables(blocks, options){
                 }
                 group.lo = Math.min(group.lo, off);
                 group.hi = Math.max(group.hi, off + size);
-                addMember(group, n, off, size, store);
+                addMember(group, 4 * (firstOf[n] + k), n, off, size, store);
                 accesses.joined[firstOf[n] + k] = group.n * 2 + (store ? 1 : 0);
             }
             effect(ins, values, false, word);
@@ -1522,11 +1533,13 @@ function planInTables(blocks, options){
         }
     };
     const open = new Map();
+    // Roots and entry checks run in sequence. Only a branch needs its own copy.
+    const registers = { sym: new Array(regs), delta: new Array(regs), next };
     for (let s = 0; s < count; s++)
     {
         if (inherit[s] < 0)
         {
-            walk(s, freshValues(next, regs), open, 0);
+            walk(s, freshValues(next, regs, registers), open, 0);
         }
     }
     // A wrapped read needs no page test. With a frame table, two reads
@@ -1545,6 +1558,7 @@ function planInTables(blocks, options){
     // What each block's entry test covers: every access of a kept group in
     // the block or after it whose window was opened before it (`reaches`).
     const reached = u8Table(count);
+    let inherited = 0;
     for (let block = 0; block < count; block++)
     {
         for (let n = startOf[block]; n < startOf[block + 1]; n++)
@@ -1556,6 +1570,7 @@ function planInTables(blocks, options){
                     s = inherit[s])
                 {
                     reached[s] = 1;
+                    inherited++;
                 }
             }
         }
@@ -1563,15 +1578,10 @@ function planInTables(blocks, options){
     /** Accesses left to their own test, by `n` (`entryTests`). */
     const dropped = u8Table(most);
     const planning = { blocks, children, inherit, accesses, startOf, firstOf, descriptors, kept,
-        next, word, codeBase, copyAt, leads: u8Table(count), roots: /** @type {Growing[]} */ ([]) };
-    /** @type {Group[][]} */
-    const entries = [];
-    for (let s = 0; s < count; s++)
-    {
-        entries.push(reached[s] === 0 ? NO_TESTS : entryTests(planning, s, dropped));
-    }
-    /** @type {(Map<number, Planned> | undefined)[]} */
-    const plans = [];
+        registers, word, codeBase, copyAt, inherited };
+    const entries = entryTests(planning, reached, dropped);
+    /** @type {Map<number, Planned>[]} */
+    const plans = new Array(count);
     /** @param {number} s @param {number} i */
     const at = (s, i)=>{
         const plan = plans[s] ??= new Map();
@@ -1593,9 +1603,12 @@ function planInTables(blocks, options){
             const slot = at(group.block, group.first);
             if (slot.checks === NO_TESTS)
             {
-                slot.checks = [];
+                slot.checks = [group];
             }
-            slot.checks.push(group);
+            else
+            {
+                slot.checks.push(group);
+            }
         }
     }
     for (let s = 0; s < count; s++)
@@ -1642,13 +1655,11 @@ function planInTables(blocks, options){
     const skips = ways.into === undefined ? []
         : passersBy({ blocks, inherit, into: ways.into, entries, depths, walked, endSym, endDelta,
             regs, accesses, firstOf, descriptors, kept });
-    /** @type {Map<number, Planned>[]} */
-    const byBlock = [];
     for (let s = 0; s < count; s++)
     {
-        byBlock.push(plans[s] ?? NO_PLAN);
+        plans[s] ??= NO_PLAN;
     }
-    return { blocks: byBlock, entry: entries, inherit, skips };
+    return { blocks: plans, entry: entries, inherit, skips };
 }
 
 /**
@@ -1915,18 +1926,23 @@ function loopsOnto(block){
  * An access unreachable from entry registers needs its own test on every path.
  * @param {{ blocks: import('../region.js').Block[], children: (number[] | undefined)[],
  *     inherit: number[], accesses: Accesses, startOf: Int32Array, firstOf: Int32Array,
- *     descriptors: Uint8Array, kept: Uint8Array, next: { n: number }, word: 4 | 8,
- *     codeBase: number, copyAt: (values: Values, depth: number) => Values,
- *     leads: Uint8Array, roots: Growing[] }} planning
- * @param {number} s @param {Uint8Array} dropped  by access
- * @returns {Group[]}
+ *     descriptors: Uint8Array, kept: Uint8Array, registers: Values, word: 4 | 8, inherited: number,
+ *     codeBase: number, copyAt: (values: Values, depth: number) => Values }} planning
+ * @param {Uint8Array} reached @param {Uint8Array} dropped  by access
+ * @returns {Group[][]}
  */
-function entryTests(planning, s, dropped){
-    const { blocks, children, inherit, accesses, startOf, firstOf, descriptors, kept, next, word,
-        codeBase, copyAt, leads, roots } = planning;
+function entryTests(planning, reached, dropped){
+    const { blocks, children, inherit, accesses, startOf, firstOf, descriptors, kept, registers,
+        word, codeBase, copyAt } = planning;
     const regs = word === 8 ? 16 : 8;
-    const values = freshValues(next, regs);
-    const first = values.sym[0];
+    // Every inherited access can appear once per entry on its path.
+    const members = new Array(4 * planning.inherited);
+    let used = 0;
+    const leads = u8Table(blocks.length);
+    /** @type {Growing[]} */
+    const roots = [];
+    let first = 0;
+    let s = 0;
     /** The register a value was in at the start, or -1. @param {number} sym */
     const held = sym=>(sym >= first && sym < first + regs ? sym - first : -1);
     /**
@@ -1951,7 +1967,6 @@ function entryTests(planning, s, dropped){
     };
     // Prune paths with no inherited access. Reuse one table across all
     // entries so that a long chain does not need a square table.
-    leads.fill(0);
     /** @param {number} t @returns {boolean} */
     const needed = t=>{
         if (leads[t] === 0)
@@ -2006,7 +2021,7 @@ function entryTests(planning, s, dropped){
                 if (!window)
                 {
                     window = { base: from, index: by, scale, db: 0, di: 0, first: 0,
-                        members: accesses.members, head: -1, tail: -1, stores: false,
+                        members, head: -1, tail: -1, stores: false,
                         lo: off, width: size, origin: group, framesOnly: group.framesOnly };
                     if (last)
                     {
@@ -2018,7 +2033,8 @@ function entryTests(planning, s, dropped){
                         roots.push(group);
                     }
                 }
-                addMember(window, startOf[t] + i, off, size, store);
+                addMember(window, used, startOf[t] + i, off, size, store);
+                used += 4;
                 const hi = Math.max(window.lo + window.width, off + size);
                 window.lo = Math.min(window.lo, off);
                 window.width = hi - window.lo;
@@ -2034,42 +2050,56 @@ function entryTests(planning, s, dropped){
             }
         }
     };
-    visit(s, values, 0);
-    /** @type {Group[]} */
-    const tests = [];
-    for (let i = 0; i < roots.length; i++)
+    /** @type {Group[][]} */
+    const entries = new Array(blocks.length).fill(NO_TESTS);
+    for (; s < blocks.length; s++)
     {
-        const group = roots[i];
-        for (let window = group.window; window; window = window.nextWindow)
+        if (!reached[s])
         {
-            tests.push(window);
+            continue;
         }
-        group.window = undefined;
+        leads.fill(0);
+        const values = freshValues(registers.next, regs, registers);
+        first = values.sym[0];
+        visit(s, values, 0);
+        /** @type {Group[]} */
+        const tests = [];
+        for (let i = 0; i < roots.length; i++)
+        {
+            const group = roots[i];
+            for (let window = group.window; window; window = window.nextWindow)
+            {
+                tests.push(window);
+            }
+            group.window = undefined;
+        }
+        roots.length = 0;
+        entries[s] = tests;
     }
-    roots.length = 0;
-    return tests;
+    return entries;
 }
 
 /**
  * The registers -- eight, or long mode's sixteen -- holding values of their own.
  *
  * @param {{ n: number }} next  the count the values are numbered from
- * @param {number} [regs]
+ * @param {number} [regs] @param {Values} [values]
  * @returns {Values}
  */
-function freshValues(next, regs = 8){
+function freshValues(next, regs = 8,
+    values = { sym: new Array(regs), delta: new Array(regs), next })
+{
     const n = next.n;
     next.n += regs;
     // A loop, not `Array.from` with a mapping function: that is V8's generic path,
     // a twelfth as fast, and every block's plan starts from these.
-    const sym = new Array(regs);
-    const delta = new Array(regs);
+    const { sym, delta } = values;
     for (let r = 0; r < regs; r++)
     {
         sym[r] = n + r;
         delta[r] = 0;
     }
-    return { sym, delta, next };
+    return values;
 }
 
 /** Instructions that move the stack pointer by what they push, pop or name. */
@@ -2118,8 +2148,8 @@ export function stackWindow(block, word, moves){
     let entry = values.sym[4];
     let low = 0;
     let high = 0;
-    /** @type {{ delta: number, low: number, high: number }[]} */
-    const segments = [];
+    /** @type {{ delta: number, low: number, high: number }[] | undefined} */
+    let segments;
     for (let q = 0; q < block.instructions.length; q++)
     {
         const instruction = block.instructions[q];
@@ -2148,7 +2178,7 @@ export function stackWindow(block, word, moves){
         if (moves(instruction))
         {
             // Proven again after it (`RegionEmitter.checkStack`): a new segment.
-            segments.push({ delta: before, low, high });
+            (segments ??= []).push({ delta: before, low, high });
             startWindow(word === 8 ? 16 : 8);
             entry = values.sym[4];
             low = 0;
@@ -2162,7 +2192,12 @@ export function stackWindow(block, word, moves){
         low = Math.min(low, values.delta[4]);
         high = Math.max(high, values.delta[4]);
     }
-    segments.push({ delta: values.delta[4], low, high });
+    const last = { delta: values.delta[4], low, high };
+    if (!segments)
+    {
+        return [last];
+    }
+    segments.push(last);
     return segments;
 }
 

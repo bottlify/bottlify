@@ -1662,6 +1662,8 @@ export class RegionEmitter {
         this.sites = [];
         /** The ways out and the other stores `planPaths` decides. @type {StorePoint[]} */
         this.points = [];
+        /** Unwritten snapshots stay empty throughout planning. @type {LocalSet | undefined} */
+        this.unwritten = undefined;
         /** The code being emitted, as `planPaths` follows it. @type {Segment | null} */
         this.segment = null;
         /** By block, what its code reads before writing it. @type {(LocalSet | undefined)[]} */
@@ -5325,9 +5327,10 @@ export class RegionEmitter {
         }
         /** @type {StorePoint} */
         const point = { kind, segment,
-            written: segment?.entry === true || this.b.written === null ? new LocalSet()
+            written: segment === null || segment.entry || this.b.written === null
+                ? this.unwritten ??= new LocalSet()
                 : this.b.written.copy(),
-            must: segment?.must.copy() ?? new LocalSet() };
+            must: segment?.must.copy() ?? (this.unwritten ??= new LocalSet()) };
         this.points.push(point);
         return point;
     }
@@ -7102,8 +7105,14 @@ function structureOf(successors, roots, fallOf, original, placed){
         }
         return true;
     };
-    if (around !== undefined && surrounds(around)
-        && [...found.bodies].some(([head, body])=>head !== entry && surrounds(body)))
+    let nested = false;
+    if (around !== undefined && surrounds(around))
+    {
+        found.bodies.forEach((body, head)=>{
+            nested ||= head !== entry && surrounds(body);
+        });
+    }
+    if (nested)
     {
         virtual = count;
         graph = [...successors, successors[entry]];
@@ -7206,24 +7215,31 @@ function structureOf(successors, roots, fallOf, original, placed){
     const loops = new Map();
     /** @type {number[]} */
     const ontoItself = [];
-    for (const [head, body] of bodies)
-    {
+    // The dependency counts are dead. Mark the interior of each placed loop
+    // there so a self-loop need not enumerate all the other loops.
+    waiting.fill(0);
+    bodies.forEach((body, head)=>{
         if (broken.has(head) || head === virtual)
         {
-            continue;
-        }
-        if (body.size < 2)
-        {
-            ontoItself.push(placed[head]);
-            continue;
+            return;
         }
         const first = placed[head];
-        const end = first + body.size - 1;
-        if ([...body].every(at=>placed[at] >= first && placed[at] <= end))
+        if (body.size < 2)
         {
-            loops.set(first, end);
+            ontoItself.push(first);
+            return;
         }
-    }
+        const end = first + body.size - 1;
+        for (const at of body)
+        {
+            if (placed[at] < first || placed[at] > end)
+            {
+                return;
+            }
+        }
+        loops.set(first, end);
+        waiting.fill(1, first + 1, end + 1);
+    });
     // A loop of one block is the block's own loop onto itself (`selfLoop`),
     // and a loop here only inside another: there it is entered through that
     // loop's head, where as one of its blocks it would have no entry and the
@@ -7232,7 +7248,7 @@ function structureOf(successors, roots, fallOf, original, placed){
     for (let n = 0; n < ontoItself.length; n++)
     {
         const at = ontoItself[n];
-        if ([...loops].some(([lo, hi])=>lo < at && at <= hi))
+        if (waiting[at])
         {
             loops.set(at, at);
         }

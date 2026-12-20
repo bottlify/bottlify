@@ -210,16 +210,17 @@ export const memory64Of = (layout, scratch, place = false)=>(layout.address === 
  * @returns {(type: number, second?: number) => number}
  */
 export function scratchLocals(locals, first){
-    /** @type {Map<string, number>} */
-    const made = new Map();
+    // Memory32 helpers never ask for a scratch local.
+    /** @type {Map<number, number> | undefined} */
+    let made;
     return (type, second = 0)=>{
-        const key = `${type}:${second}`;
-        let local = made.get(key);
+        const key = type * 2 + second;
+        let local = made?.get(key);
         if (local === undefined)
         {
             local = first + locals.length;
             locals.push(type);
-            made.set(key, local);
+            (made ??= new Map()).set(key, local);
         }
         return local;
     };

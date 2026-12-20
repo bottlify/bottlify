@@ -635,3 +635,50 @@ for (const bits of /** @type {const} */ ([32, 64]))
         }
     });
 }
+
+test('shared misses see the same bytes as copied pages across jobs and reused scratch', ()=>{
+    const memory = new Uint8Array(new SharedArrayBuffer(2 << 20));
+    const pages = [0, 1, 17, 33];
+    const next = random(413);
+    for (const bits of /** @type {const} */ ([32, 64]))
+    {
+        const state = ownLayout({ bits, ramSize: memory.length, ramBase: 0 });
+        const ram = relinkPages(memory.buffer, state, pages);
+        const form = { ...FORM, mode: bits === 64 ? MODE_64 : undefined };
+        const jobs = [];
+        for (const entry of [4090, 17 * 4096, 33 * 4096])
+        {
+            for (let i = 0; i < 2048; i++)
+            {
+                memory[entry + i] = next() < 0.5 ? 0x90 : 0xf8;
+            }
+            memory[entry + 2048] = 0xf4;
+            const { hash } = formRegion(address=>memory[address], entry, form);
+            jobs.push({ entry, entryTop: 0, hash });
+        }
+        const copied = relinkBatch({ jobs, form, pages: pages.map(page=>
+            [page, memory.slice(page * 4096, (page + 1) * 4096)]) }, state, FEATURES, OPTIONS);
+        const shared = relinkBatch({ jobs, form, ram }, state, FEATURES, OPTIONS, roomyCache());
+        assert.ok(shared.results.every(r=>r.ok));
+        assert.deepEqual(shared.module, copied.module);
+        assert.deepEqual(shared.results, copied.results);
+
+        // A writer may change the same address between two jobs of one batch.
+        const entry = jobs[0].entry;
+        const before = memory[entry];
+        memory[entry] = 0xf4;
+        const changed = formRegion(address=>memory[address], entry, form);
+        memory[entry] = before;
+        assert.notEqual(changed.hash, jobs[0].hash);
+        const pair = [jobs[0], { entry, entryTop: 0, hash: changed.hash }];
+        const mixed = relinkBatch({ jobs: pair, form, ram }, state, FEATURES, {
+            progress(index){
+                if (index === 1)
+                {
+                    memory[entry] = 0xf4;
+                }
+            },
+        }, roomyCache());
+        assert.ok(mixed.results[0].ok && mixed.results[1].ok);
+    }
+});

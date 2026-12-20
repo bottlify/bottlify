@@ -624,7 +624,7 @@ export function relinkJob(region, one, precision){
 }
 
 /** A nested relink must leave the outer job's instructions intact.
- * @type {DecodeWorkspace[]} */
+ * @type {{workspace: DecodeWorkspace, chunks: Int16Array[]}[]} */
 const idleDecoders = [];
 
 /**
@@ -710,26 +710,46 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
         }
         return read(address);
     };
+    const decoder = idleDecoders.pop() ?? { workspace: new DecodeWorkspace(), chunks: [] };
+    const { workspace, chunks } = decoder;
     // A writer could change a byte between its decoding and its inclusion in
     // sources. On shared memory misses give both the first value observed.
-    /** @type {Map<number, number> | null} */
+    /** @type {Map<number, Int16Array> | null} */
     const seen = cache && ram && typeof SharedArrayBuffer !== 'undefined'
         && ram.buffer instanceof SharedArrayBuffer ? new Map() : null;
+    // Keep only small runs of observed bytes. A jump to a distant page need
+    // not copy a page, and an unread byte (-1) may still change.
+    let lastRun = NaN;
+    /** @type {Int16Array} */
+    let bytes;
     /** @param {number} address */
     const stable = address=>{
-        let byte = seen?.get(address);
-        if (byte === undefined)
+        const run = Math.floor(address / 256);
+        if (run !== lastRun)
         {
-            byte = read(address);
-            seen?.set(address, byte);
+            const runs = /** @type {Map<number, Int16Array>} */ (seen);
+            let held = runs.get(run);
+            if (!held)
+            {
+                const index = runs.size;
+                held = chunks[index] ?? new Int16Array(256);
+                if (index < 64)
+                {
+                    chunks[index] = held;
+                }
+                runs.set(run, held.fill(-1));
+            }
+            bytes = held;
+            lastRun = run;
         }
-        return byte;
+        const offset = address & 255;
+        const byte = bytes[offset];
+        return byte < 0 ? bytes[offset] = read(address) : byte;
     };
     // What forming found is shared between the regions told the same pages: a callee
     // looked at for one is the same callee for the other only where both may form on it.
     /** @type {Map<string, ReturnType<typeof formShared>>} */
     const sharedBy = new Map();
-    const workspace = idleDecoders.pop() ?? new DecodeWorkspace();
     /** @param {number} index */
     const formAt = index=>{
         lastPage = -1;
@@ -741,6 +761,7 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
         if (seen)
         {
             seen.clear();
+            lastRun = NaN;
         }
         else
         {
@@ -778,7 +799,7 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
     }
     finally
     {
-        idleDecoders.push(workspace);
+        idleDecoders.push(decoder);
     }
 }
 
