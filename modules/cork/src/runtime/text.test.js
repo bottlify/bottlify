@@ -56,7 +56,9 @@ test('a cache record and a kept entry read from shared memory, as the run\'s cac
         assert.equal(asBrowser(()=>unpackRegion(record))?.instructions, 42);
         const entry = entryOf('ké:4198400', [3], { functions: [[1, [1], [1], 8]], own: 0,
             calls: [], body: new Uint8Array(8),
-            region: { labels: [[1, 0]], cut: [], entryTop: 0, instructions: 1 } });
+            region: { labels: [[1, 0]], cut: [], entryTop: 0, instructions: 1,
+                closed: [], unsupported: [], refusals: [], relaxedReads: [],
+                x87RelaxedReads: 0 } });
         const bytes = new Uint8Array(new SharedArrayBuffer(entry.length));
         entry.write(bytes, 0);
         assert.equal(asBrowser(()=>readEntry(bytes)).key, 'ké:4198400');

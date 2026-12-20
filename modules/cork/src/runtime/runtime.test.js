@@ -2600,12 +2600,21 @@ test('a stored region names the module its code is in, the relinked one once rel
         m.runtime.noteHot(CODE + 0x104);
         await m.runtime.translatePending();
         await settle();
+        // Whitespace makes a parse and rewrite visible in the replacement record.
+        const { unpackRegion } = await import('./cache.js');
+        const live = /** @type {any} */ (m.runtime).recordOf(m.runtime.entryOf(CODE + 0x104));
+        const text = ` ${live.summaryText} `;
+        live.summaryText = text;
         m.runtime.noteHot(CODE + 0x100, 0, 64);
         await m.runtime.translatePending();
         await settle();
         await m.runtime.translatePending();
         await settle();
         assert.ok((m.runtime.diagnostics().relinked ?? 0) >= 2, 'relinked');
+        assert.ok(puts.some(put=>{
+            const record = unpackRegion(put.bytes);
+            return record?.linked && record.shape?.summaryText === text;
+        }), 'the relink passed the live summary through unchanged');
         const modules = new Set(puts.filter(put=>put.key.includes('/module/')).map(put=>put.key));
         /** The module each region's last record names. @type {Map<string, string | undefined>} */
         const last = new Map();

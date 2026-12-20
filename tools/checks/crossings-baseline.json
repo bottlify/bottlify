@@ -524,14 +524,9 @@
   },
   "cork/src/runtime/publish.js": {
    "JSON.stringify": {
-    "count": 3,
+    "count": 2,
     "repeating": 0,
-    "reason": "a region's labels and plan summary once per compile published, its labels compared on relink"
-   },
-   "JSON.parse": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "a relinked region's plan summary read back once per relink"
+    "reason": "a region's labels once per compile published, its labels compared on relink"
    }
   },
   "cork/src/runtime/text.js": {

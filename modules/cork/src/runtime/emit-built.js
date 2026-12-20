@@ -21,7 +21,6 @@
 import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { DecodeWorkspace } from '../decode/decoder.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
-import { functionReferences } from '../wasm/calls.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { pageFlagsAt } from './layout.js';
 import { PageFlag, readableFrameOffset } from './pages.js';
@@ -79,6 +78,7 @@ import { RECORD_ROOM } from './cache.js';
  */
 
 /**
+ * @typedef {import('./kept.js').FunctionLoan} FunctionLoan
  * @typedef {import('./kept.js').KeptFunction} KeptFunction
  */
 
@@ -91,7 +91,7 @@ import { RECORD_ROOM } from './cache.js';
  * @property {(signature: string) => string} context  what keys name a module's context by
  * @property {(key: string, shape: ArrayLike<number>) => KeptFunction | undefined} take
  * @property {<T>(key: string, shape: ArrayLike<number> | import('./kept.js').Replay,
- *     consume: (kept: KeptFunction) => T)
+ *     consume: (kept: FunctionLoan) => T)
  *     => T | undefined} withFunction  borrow the body for a synchronous call
  * @property {(key: string, shape: ArrayLike<number>, kept: KeptFunction) => void} keep  `kept.body`
  *     may be the module builder's, read during the call only
@@ -223,18 +223,20 @@ let scratch = new Uint8Array(1 << 16);
  * each other renumbered for where they land, and the branch hints past a renumbered index
  * moved by the bytes it grew or shrank.
  *
- * @param {ModuleBuilder} m @param {KeptFunction} kept
- * @returns {{ index: number, copies: number, region: any }}  the region's function, its
- *     copies' (-1 when none) and what the emitter answered for it
+ * @param {ModuleBuilder} m @param {FunctionLoan} kept
+ * @returns {{ index: number, copies: number, region: KeptFunction['region'] }}
  */
-function installKept(m, { functions, own, calls, body, region }){
+function installKept(m, kept){
+    const { count, own, calls, body } = kept;
     const base = m.importedFunctions + m.functions.length;
     let from = 0;
     let call = 0;
-    for (const [typeIndex, locals, hints, length] of functions)
+    for (let i = 0; i < count; i++)
     {
+        const typeIndex = kept.uint(), length = kept.uint();
+        const declared = kept.numbers(), hints = kept.numbers();
         const end = from + length;
-        let bytes = body.subarray(from, end);
+        let bytes = count === 1 ? body : body.subarray(from, end);
         let moved = hints;
         if (call < calls.length && calls[call] < end)
         {
@@ -267,69 +269,48 @@ function installKept(m, { functions, own, calls, body, region }){
             scratch.set(body.subarray(read, end), out);
             bytes = scratch.subarray(0, out + end - read);
         }
-        m.function(typeIndex, locals, bytes, { hints: moved });
+        m.defined(typeIndex, declared, bytes, moved);
         from = end;
     }
-    return { index: base + own, copies: functions.length > 1 ? base + 1 - own : -1, region };
+    return { index: base + own, copies: count > 1 ? base + 1 - own : -1,
+        region: kept.region() };
 }
 
 /**
- * What a region emitted as `first` and the functions after it is kept as, or why it
- * cannot go into another module: they name a function neither prepared alike in every
- * module (below `prepared`) nor theirs, or an instruction `functionReferences` cannot step over.
+ * Only prepared functions have stable indices. Any other call must name a
+ * function in this group so it can move with the caller.
  *
  * @param {ModuleBuilder} m @param {number} first @param {number} own  the region's function
- * @param {number} prepared  the module's functions before its first region's
- * @param {any} region @returns {KeptFunction | string}
+ * @param {KeptFunction['region']} region @returns {KeptFunction | string}
  */
-function keptOf(m, first, own, prepared, region){
+function keptOf(m, first, own, region){
     const count = m.importedFunctions + m.functions.length - first;
     /** @type {KeptFunction['functions']} */
     const functions = [];
     /** @type {number[]} */
     const calls = [];
-    /** @type {number[]} */
-    const found = [];
     let length = 0;
     for (let index = first; index < first + count; index++)
     {
-        const { typeIndex, locals, hints } = m.functions[index - m.importedFunctions];
-        const body = m.bodyOf(index);
+        const { typeIndex, locals, hints, body, calls: found } =
+            m.functions[index - m.importedFunctions];
         functions.push([typeIndex, locals, hints, body.length]);
-        // One function alone names none but the prepared ones (`prepareModule`).
-        if (count > 1)
+        if (found)
         {
-            found.length = 0;
-            if (!functionReferences(body, found))
-            {
-                return 'unknown instruction';
-            }
             for (let k = 0; k < found.length; k += 3)
             {
-                const named = found[k + 2];
-                if (named >= first)
-                {
-                    calls.push(length + found[k], found[k + 1], named - first);
-                }
-                else if (named >= prepared)
+                const relative = found[k + 2] - first;
+                if (relative < 0 || relative >= count)
                 {
                     return 'names another region\'s function';
                 }
+                calls.push(length + found[k], found[k + 1], relative);
             }
         }
         length += body.length;
     }
-    let body = m.bodyOf(first);
-    if (count > 1)
-    {
-        body = new Uint8Array(length);
-        for (let index = first, at = 0; index < first + count; index++)
-        {
-            body.set(m.bodyOf(index), at);
-            at += m.bodyOf(index).length;
-        }
-    }
-    return { functions, own: own - first, calls, body, region };
+    return { functions, own: own - first, calls, body: m.bodyOf(first),
+        second: count > 1 ? m.bodyOf(first + 1) : undefined, region };
 }
 
 /**
@@ -421,7 +402,10 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
         ...(options.trapPort === undefined ? {} : { trapPort: options.trapPort }),
     });
     const emitAt = clock();
-    const preparedFunctions = m.importedFunctions + m.functions.length;
+    if (cache)
+    {
+        m.relocateFrom = m.importedFunctions + m.functions.length;
+    }
     const prepared = cache === undefined ? ''
         : cache.context(contextKey(layout, features, options, leaveOut));
     const contextName = cache === undefined ? '' : cache.nameOf(prepared);
@@ -431,7 +415,7 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
     const keptHow = new Array(count).fill('emitted: failed');
     /** Each job's function, for the dispatcher. @type {(number | null)[]} */
     const functions = new Array(count).fill(null);
-    /** @param {KeptFunction} kept */
+    /** @param {FunctionLoan} kept */
     const install = kept=>installKept(m, kept);
     /** @param {number} index @returns {BuiltBatch['results'][number]} */
     const changed = index=>{
@@ -523,7 +507,7 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
                             && functionIndex >= first
                             && types.length === had[1] && globals.length === had[2]
                             && imports.length === had[3]
-                            ? keptOf(m, first, functionIndex, preparedFunctions, built)
+                            ? keptOf(m, first, functionIndex, built)
                             : 'adds more to the module';
                 if (typeof keeping === 'string')
                 {

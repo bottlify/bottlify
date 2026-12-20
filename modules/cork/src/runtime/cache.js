@@ -120,6 +120,21 @@ export function moduleKey({ version, features, variant = '', layoutId, bundleId 
  *     summaryText?: string }} RegionShape
  */
 
+/** A summary is immutable. Its text lives only as long as its view or a live record.
+ * @type {WeakMap<import('./summary.js').RegionSummary, string>} */
+const serialized = new WeakMap();
+
+/** @param {import('./summary.js').RegionSummary} summary */
+export function textOfSummary(summary){
+    let text = serialized.get(summary);
+    if (text === undefined)
+    {
+        text = JSON.stringify(summary);
+        serialized.set(summary, text);
+    }
+    return text;
+}
+
 /**
  * A shape's summary, parsed from its text the first time it is asked for.
  * @param {RegionShape} shape @returns {import('./summary.js').RegionSummary | undefined}
@@ -127,7 +142,9 @@ export function moduleKey({ version, features, variant = '', layoutId, bundleId 
 export function summaryOfShape(shape){
     if (shape.summary === undefined && shape.summaryText !== undefined)
     {
-        shape.summary = JSON.parse(shape.summaryText);
+        const summary = JSON.parse(shape.summaryText);
+        serialized.set(summary, shape.summaryText);
+        shape.summary = summary;
     }
     return shape.summary;
 }
@@ -162,7 +179,7 @@ export const RECORD_ROOM = 128;
 export function packRegion(region, version = CACHE_VERSION, inPlace = false){
     const { summary, summaryText, ...shape } = region.shape ?? {};
     // The summary apart, after the header: a lookup reads it as text, unparsed.
-    const summed = summaryText ?? (summary === undefined ? undefined : JSON.stringify(summary));
+    const summed = summaryText ?? (summary === undefined ? undefined : textOfSummary(summary));
     const summaryBytes = summed === undefined ? new Uint8Array(0) : encoder.encode(summed);
     const header = encoder.encode(JSON.stringify({
         labels: region.labels, cut: region.cut, entryTop: region.entryTop,

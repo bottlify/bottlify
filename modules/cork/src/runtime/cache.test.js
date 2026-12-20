@@ -41,6 +41,11 @@ test('a record round-trips, and bytes of another version or shape are a miss', (
     assert.equal(summed?.shape?.summary, undefined, 'not parsed by a lookup');
     assert.deepEqual(summaryOfShape(/** @type {any} */ (summed?.shape)), summary);
     assert.deepEqual([...summed?.module ?? []], [...region.module]);
+    const original = ' { "bytes": 16, "plan": { "spans": [] } } ';
+    const saved = packRegion({ ...region, shape: { ...shape, summaryText: original } });
+    const parsed = summaryOfShape(/** @type {any} */ (unpackRegion(saved)?.shape));
+    assert.deepEqual(packRegion({ ...region, shape: { ...shape, summary: parsed } }), saved,
+        'the lazy view carries the original text through publication');
     const cutShort = packRegion({ ...region, shape: { ...shape, summary } });
     assert.equal(unpackRegion(cutShort.subarray(0, cutShort.length - region.module.length - 4)),
         null, 'a summary past the end');

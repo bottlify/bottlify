@@ -122,10 +122,15 @@ export const spansOf = region=>(/** @type {SummedRegion} */ (region).summary?.pl
 /**
  * The bytes a region's code is made of (`codeSpans`): its blocks' spans, and
  * the runtime helpers and stubs formed in.
+ * @param {RegionSummary | null} [summary]
  * @param {import('../region.js').Region} region @returns {[number, number][]}
  */
-export function codeSpansOf(region){
-    const summed = /** @type {SummedRegion} */ (region).summary;
+export function codeSpansOf(region, summary = undefined){
+    const summed = summary ?? /** @type {SummedRegion} */ (region).summary;
+    if (summed && !summed.plan.helpers.length)
+    {
+        return summed.plan.spans;
+    }
     return summed === undefined ? codeSpans(region)
         : [...summed.plan.spans,
             ...summed.plan.helpers.map(([address, length])=>

@@ -22,7 +22,8 @@
 import { formRegion, formationOf, formedWith } from '../region.js';
 import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
-import { cacheKey, moduleKey, packRegion, summaryOfShape, unpackRegion } from './cache.js';
+import { cacheKey, moduleKey, packRegion, summaryOfShape, textOfSummary,
+    unpackRegion } from './cache.js';
 import { regionOfSummary, summaryOf } from './summary.js';
 import { usesX87 } from './variants.js';
 import { StoredBlocks } from './stored-blocks.js';
@@ -179,7 +180,7 @@ export function createStore(state){
      *     targets?: [number, number[]][],
      *     wide?: boolean, narrow?: boolean, floats?: boolean, checked?: boolean,
      *     frameFallback?: number, ownWindows?: boolean,
-     *     copies?: boolean, summary?: import('./summary.js').RegionSummary }} one
+     *     copies?: boolean, summaryText?: string }} one
      * @returns {import('./cache.js').RegionShape}
      */
     const shapeOf = one=>({ hash: one.region.hash,
@@ -201,13 +202,13 @@ export function createStore(state){
         ...(one.ownWindows === true ? { ownWindows: true } : {}),
         ...(one.copies === true ? { copies: true } : {}) });
     /**
-     * A running region as its record is stored, but for its summary: what `storeKey` and
-     * `codeShapeOf` read of it.
+     * A relink stores the running record's summary verbatim.
      * @param {import('./state.js').RegionRecord} record
      */
     const storedOf = record=>({
         region: { entry: record.entry, hash: record.hash, stops: record.stops,
             bases: record.bases },
+        summaryText: record.summaryText,
         entryTop: record.entryTop, wide: record.wide, narrow: record.narrow,
         floats: record.floats, checked: record.checked, copies: record.copies,
         frameFallback: record.frameFallback, ownWindows: record.ownWindows,
@@ -288,11 +289,18 @@ export function createStore(state){
     /** A region's summary as its record's shape holds it: the formed region's, or
      * the one a running region's record kept (`RegionRecord.summaryText`).
      * @param {{ region: any, entryTop: number,
-     *     summary?: import('./summary.js').RegionSummary }} one */
+     *     summaryText?: string }} one */
     const summed = one=>{
-        const summary = settings.summaries === false ? null
-            : one.summary ?? summaryOf(one.region, one.entryTop);
-        return summary === null ? {} : { summary };
+        if (settings.summaries === false)
+        {
+            return {};
+        }
+        if (one.summaryText !== undefined)
+        {
+            return { summaryText: one.summaryText };
+        }
+        const summary = summaryOf(one.region, one.entryTop);
+        return summary === null ? {} : { summaryText: textOfSummary(summary) };
     };
     /**
      * A region formed at `eip` as a record, job or shape says it was (`formedWith`).

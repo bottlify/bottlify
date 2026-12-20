@@ -22,7 +22,7 @@ import { ANY_TOP, keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
 import { Tables } from './layout.js';
 import { valueBytes } from './values.js';
-import { packRegion } from './cache.js';
+import { packRegion, textOfSummary } from './cache.js';
 import { codeSpansOf, crtOf, emptiesOf, spansOf, summaryOf } from './summary.js';
 import { usesX87 } from './variants.js';
 import { flatSpans } from './spans.js';
@@ -159,9 +159,9 @@ export function createPublish(state){
         }
         const fn = /** @type {(label: number, budget: number) => number} */ (
             instance.exports[built.exportName ?? 'r0']);
-        const cut = new Set(built.cut);
+        const cut = built.cut.length ? new Set(built.cut) : null;
         const closed = built.closed ?? [];
-        const closedSet = new Set(closed);
+        const closedSet = closed.length ? new Set(closed) : null;
         // Entries for every block start but the cut ones; a region with x87
         // in it is keyed by the top it was compiled for. A block closed in a
         // loop is no x87 matter.
@@ -171,9 +171,10 @@ export function createPublish(state){
         // stored top left the asked one with no entry, and the exit came again.
         const withX87 = usesX87(region);
         const top = withX87 ? built.entryTop
-            : built.labels.some(([start, label])=>cut.has(label) && !closedSet.has(start))
+            : cut && built.labels.some(([start, label])=>cut.has(label) && !closedSet?.has(start))
                 ? one.entryTop : ANY_TOP;
-        const starts = built.labels.filter(([, label])=>!cut.has(label));
+        const starts = cut === null ? built.labels
+            : built.labels.filter(([, label])=>!cut.has(label));
         if (starts.length === 0)
         {
             // Every block leaves at once (an instruction the other executor's
@@ -184,7 +185,10 @@ export function createPublish(state){
         }
         /** @type {Map<number, [number, number]>} */
         const extents = new Map();
-        const code = codeSpansOf(region);
+        // Kept for the record a relink stores this region under again.
+        const summary = settings.summaries === false ? null
+            : summaryOf(region, one.entryTop);
+        const code = codeSpansOf(region, summary);
         for (const [start, end] of code)
         {
             // A helper or a stored plan also has to fit. No entry, page
@@ -221,15 +225,12 @@ export function createPublish(state){
                 }
             }
         }
-        // Kept for the record a relink stores this region under again.
-        const summary = settings.summaries === false ? null
-            : summaryOf(region, one.entryTop);
         /** @type {RegionRecord} */
         const record = {
             entry: region.entry, pages: region.pages, reads: region.reads,
             formable: region.formable, slots: [], table: -1,
             spans: flatSpans(summary?.plan.spans ?? spansOf(region)), extents,
-            ...(summary === null ? {} : { summaryText: JSON.stringify(summary) }),
+            ...(summary === null ? {} : { summaryText: textOfSummary(summary) }),
             entryTop: one.entryTop, hash: region.hash, labels: JSON.stringify(built.labels),
             linked: built.linked === true, wide: one.wide === true, loose: one.loose === true,
             wrapped: one.wrapped === true, flat: one.flat === true,
@@ -238,7 +239,7 @@ export function createPublish(state){
             ownWindows: one.ownWindows === true,
             ...(one.kept === undefined ? {} : { kept: one.kept }),
             copies: one.copies === true, closed, blocks: built.labels.length,
-            anyTop: one.anyTop ?? !usesX87(region),
+            anyTop: one.anyTop ?? !withX87,
             ...((one.byHash ?? one.replaces?.byHash) === true ? { byHash: true } : {}),
             ...formationOf(region, one.targets),
         };
@@ -338,7 +339,7 @@ export function createPublish(state){
         // runs through it to the loop's head, which has an entry.
         for (const [start, label] of built.labels)
         {
-            if (cut.has(label) && !closedSet.has(start))
+            if (cut?.has(label) && !closedSet?.has(start))
             {
                 entries.noteStart(start);
             }
@@ -706,8 +707,7 @@ export function createPublish(state){
         }
         if (store !== null)
         {
-            const one = { ...storedOf(record), ...(record.summaryText === undefined ? {}
-                : { summary: JSON.parse(record.summaryText) }) };
+            const one = storedOf(record);
             const put = store.put(storeKey(one), packRegion({ ...region,
                 module: new Uint8Array(0), moduleKey: key, linked: true, shape: shapeOf(one) },
             cacheVersion), key === undefined ? undefined : { needs: key }).catch(()=>{});

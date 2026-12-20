@@ -32,6 +32,7 @@ const layout = ownLayout({ ramSize: 16 << 20 });
 /** @param {number} n @returns {import('./kept.js').KeptFunction} */
 const kept = n=>({ functions: [[n % 7, [n, n + 1], [n], 64]], own: 0, calls: [],
     body: new Uint8Array(64).fill(n & 0xff), region: { labels: [[n, 0]], cut: [], entryTop: 0,
+        closed: [], unsupported: [], refusals: [], relaxedReads: [], x87RelaxedReads: 0,
         instructions: n } });
 
 /**
@@ -106,6 +107,72 @@ test('an entry read whole is the key, the shape and the function kept', ()=>{
     entry.write(bytes, 0);
     assert.deepEqual(readEntry(bytes), { key: 'cl\u00e9:4198400', shape: [2 ** 31 + 4, -1.5],
         kept: kept(6) });
+});
+
+test('a reservation and a handoff keep the same fields, including wide starts and names', ()=>{
+    const next = random(37);
+    for (let i = 0; i < 128; i++)
+    {
+        const address = Math.floor(next() * 2 ** 46);
+        const key = i % 2 ? `clé:${address}` : `key:${address}`;
+        const shape = [address, -1, i / 2, -0];
+        const fn = kept(i);
+        fn.region.labels.push([address, i]);
+        fn.region.entryTop = -1;
+        fn.region.cut.push(i);
+        fn.region.closed.push(address);
+        fn.region.unsupported.push(['é', 1]);
+        fn.region.refusals.push(['unknown', i]);
+        fn.region.relaxedReads.push(['adc', 2]);
+        fn.region.x87RelaxedReads = i;
+        const entry = entryOf(key, shape, fn);
+        const bytes = new Uint8Array(new SharedArrayBuffer(entry.length + 11)).fill(31);
+        entry.write(bytes, 7);
+        const loan = bytes.subarray(7, -4);
+        const space = readingSpace(()=>undefined);
+        keptEmitCache(space).keep(key, shape, fn);
+        assert.deepEqual(space.taken()[0].bytes, loan);
+        assert.equal(bytes[6], 31);
+        assert.equal(bytes.at(-4), 31);
+        assert.ok(entry.same(loan));
+        assert.deepEqual(readEntry(loan), { key, shape, kept: fn });
+        const cache = keptEmitCache(readingSpace((_, read)=>read(loan)));
+        assert.deepEqual(cache.take(key, shape), fn);
+        assert.equal(cache.take(key.slice(0, -1) + 'x', shape), undefined);
+        assert.equal(cache.take(key + 'x', shape), undefined);
+        assert.equal(cache.take(key, [address, -1, i / 2, 0]), undefined);
+        loan[3] ^= 1;
+        assert.equal(entry.same(loan), false);
+        assert.equal(cache.take(key, shape), undefined);
+    }
+});
+
+test('nested and throwing consumers release their own function loans', ()=>{
+    const records = new Map();
+    const cache = keptEmitCache({
+        with: (name, read)=>records.has(name) ? read(records.get(name)) : undefined,
+        put: (name, bytes)=>Boolean(records.set(name, bytes)),
+    });
+    cache.keep('a', [], kept(1));
+    cache.keep('b', [], kept(2));
+    /** @type {import('./kept.js').FunctionLoan[]} */
+    const loans = [];
+    assert.throws(()=>cache.withFunction('a', [], outer=>{
+        loans.push(outer);
+        cache.withFunction('b', [], inner=>{
+            loans.push(inner);
+            assert.equal(inner.body[0], 2);
+        });
+        assert.equal(outer.body[0], 1);
+        throw new Error('stop');
+    }), /stop/);
+    assert.equal(loans.length, 2);
+    for (const loan of loans)
+    {
+        assert.equal(loan.bytes.length, 0);
+        assert.equal(loan.body.length, 0);
+    }
+    assert.deepEqual(cache.take('a', []), kept(1));
 });
 
 test('two keys of one name, never one\'s function for the other\'s', async()=>{
@@ -315,7 +382,7 @@ test('translators on threads of their own read what the writing thread keeps, ne
                     if (got !== undefined)
                     {
                         found++;
-                        if (got.functions[0][0] !== n || got.region.own !== n
+                        if (got.functions[0][0] !== n || got.region.instructions !== n
                             || got.body.length !== 200 + (n % 300)
                             || got.body.some(byte=>byte !== (n & 0xff)))
                         {
@@ -340,7 +407,7 @@ test('translators on threads of their own read what the writing thread keeps, ne
         {
             cache.keep(`k${n}`, [n], { functions: [[n, [], [], 200 + (n % 300)]], own: 0,
                 calls: [], body: new Uint8Array(200 + (n % 300)).fill(n & 0xff),
-                region: { own: n } });
+                region: kept(n).region });
             Atomics.store(counter, 0, n + 1);
             // The writer yields between keeps, as a thread does.
             if (n % 100 === 0)

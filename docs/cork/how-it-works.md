@@ -72,6 +72,14 @@ decided the shape. These include the pages allowed, predictions, stops, switch b
 and every byte forming read, even in a callee it left out. A mismatch sends the job
 through forming again. The executor still checks for writes before publication.
 
+The run's [function record](../../modules/cork/src/runtime/kept.js) has its own version.
+It holds the complete key, numeric shape, wasm bodies, declarations, hints, publication
+data and optional formation proof. The encoder records the call operands that may move
+as it writes them. A hit copies the bodies into the new module before the loan ends.
+The persistent [region record](../../modules/cork/src/runtime/cache.js) keeps its summary
+as text. Publication and relinking pass that text through. Only a reader that needs
+the summary's fields parses it.
+
 When a relink moves the last running region of a module to a different store key, the
 compiled cache lets the old module go as soon as its last user releases it. Other runtimes
 can finish using the old code without waiting for the replacement.

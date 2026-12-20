@@ -5,12 +5,8 @@
  */
 
 /**
- * The function indices a wasm body names: where each `call`, `return_call`
- * and `ref.func` in it puts its index. A function kept to be put into another
- * module (`runtime/kept.js`) names the functions written beside it by their
- * index in the module it was emitted into, and only those are renumbered:
- * finding them takes walking the body instruction by instruction, as an
- * index's bytes may stand anywhere in an immediate.
+ * The relocation gate walks finished wasm independently of the encoder.
+ * A byte that looks like a call can be part of an immediate.
  */
 
 /** @param {Uint8Array} body @param {number} at  where a LEB128 starts @returns {number} where it ends */

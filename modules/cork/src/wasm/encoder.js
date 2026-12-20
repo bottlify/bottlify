@@ -36,6 +36,30 @@ export const ValType = Object.freeze({
 /** The block type of a block that leaves nothing on the stack. */
 export const EMPTY = 0x40;
 
+/** Wasm declares runs of equal types. The run count precedes their lengths.
+ * @param {number[]} locals */
+function declarations(locals){
+    let runs = 0;
+    for (let i = 0; i < locals.length; i++)
+    {
+        if (i === 0 || locals[i] !== locals[i - 1])
+        {
+            runs++;
+        }
+    }
+    const declared = leb128u(runs);
+    for (let i = 0; i < locals.length;)
+    {
+        const first = i++;
+        while (i < locals.length && locals[i] === locals[first])
+        {
+            i++;
+        }
+        appendUnsigned(declared, i - first).push(locals[first]);
+    }
+    return declared;
+}
+
 /**
  * Unsigned LEB128.
  *
@@ -43,11 +67,15 @@ export const EMPTY = 0x40;
  * @returns {number[]}
  */
 export function leb128u(value){
+    return appendUnsigned([], value);
+}
+
+/** @param {number[]} out @param {number} value */
+function appendUnsigned(out, value){
     if (!Number.isInteger(value) || value < 0 || value > 0xffffffff)
     {
         throw new Error(`encoder: ${value} is not an unsigned 32-bit integer`);
     }
-    const out = [];
     let rest = value;
     for (;;)
     {
@@ -296,6 +324,11 @@ export class Body {
         this.owner = owner;
         this.buffer = typeof capacity === 'number' ? bufferOf(capacity) : capacity;
         this.spanStart = 0;
+        this.spanCall = 0;
+        this.relocateFrom = Infinity;
+        /** Call operands that move with their group, as offset, width and index.
+         * @type {number[] | undefined} */
+        this.calls = undefined;
         this.spanHint = 0;
         /** Bytes written. */
         this.size = 0;
@@ -467,6 +500,8 @@ export class Body {
         this.owner = null;
         this.buffer = NONE;
         this.spanStart = 0;
+        this.spanCall = 0;
+        this.calls = undefined;
         this.spanHint = 0;
         this.size = 0;
         this.setEnd = -1;
@@ -620,6 +655,16 @@ export class Body {
         while (source.spanHint < hints.length && hints[source.spanHint] < end)
         {
             this.hints.push(hints[source.spanHint++] + shift);
+        }
+        const calls = source.calls;
+        if (calls)
+        {
+            while (source.spanCall < calls.length && calls[source.spanCall] < end)
+            {
+                const at = source.spanCall;
+                (this.calls ??= []).push(calls[at] + shift, calls[at + 1], calls[at + 2]);
+                source.spanCall += 3;
+            }
         }
         source.spanStart = end;
         this.size = end + shift;
@@ -881,9 +926,21 @@ export class Body {
         return this.byte(0x0f);
     }
 
+    /** @param {number} opcode @param {number} index */
+    directCall(opcode, index){
+        this.byte(opcode);
+        const at = this.size;
+        this.u32(index);
+        if (index >= this.relocateFrom)
+        {
+            (this.calls ??= []).push(at, this.size - at, index);
+        }
+        return this;
+    }
+
     /** @param {number} functionIndex */
     call(functionIndex){
-        return this.byte(0x10).u32(functionIndex);
+        return this.directCall(0x10, functionIndex);
     }
 
     /** @param {number} typeIndex @param {number} table */
@@ -893,7 +950,7 @@ export class Body {
 
     /** A tail call. @param {number} functionIndex */
     returnCall(functionIndex){
-        return this.byte(0x12).u32(functionIndex);
+        return this.directCall(0x12, functionIndex);
     }
 
     /** @param {number} typeIndex @param {number} table */
@@ -1221,10 +1278,13 @@ export class ModuleBuilder {
         /** @type {number[][]} import entries, in declaration order */
         this.imports = [];
         this.importedFunctions = 0;
+        // Prepared helpers keep their indices in every module with the same context.
+        this.relocateFrom = Infinity;
         this.importedGlobals = 0;
         /** By function, its body, `end` included: a view of `held` (`stored`).
+         * Locals are the wasm declarations, shared with the function record.
          * @type {{ typeIndex: number, locals: number[], body: Uint8Array,
-         *     hints: number[] }[]} */
+         *     hints: number[], calls?: number[] }[]} */
         this.functions = [];
         /**
          * The buffers the bodies lie in until `toBytes` lays them out into the module and
@@ -1378,7 +1438,7 @@ export class ModuleBuilder {
      */
     reserveFunction(typeIndex){
         const index = this.importedFunctions + this.functions.length;
-        this.functions.push({ typeIndex, locals: [], body: this.stored(TRAPS), hints: [] });
+        this.functions.push({ typeIndex, locals: [0], body: this.stored(TRAPS), hints: [] });
         return index;
     }
 
@@ -1399,8 +1459,17 @@ export class ModuleBuilder {
             throw new Error('encoder: a body reads where the process\'s range lies, and the'
                 + ' module does not import it as its first global (`RANGE_GLOBAL`)');
         }
+        return this.defined(typeIndex, declarations(locals), body, hints, at, exportAs);
+    }
+
+    /** The cache keeps declarations in their wasm form. A hit can install them
+     * without expanding each run into locals and grouping it again.
+     * @param {number} typeIndex @param {number[]} declared @param {Body | Uint8Array} body
+     * @param {number[]} hints @param {number} [at] @param {string} [exportAs] */
+    defined(typeIndex, declared, body, hints, at, exportAs){
         const index = at ?? this.importedFunctions + this.functions.length;
-        const entry = { typeIndex, locals, body: this.stored(body), hints };
+        const calls = body instanceof Body ? body.calls : undefined;
+        const entry = { typeIndex, locals: declared, body: this.stored(body), hints, calls };
         if (at === undefined)
         {
             this.functions.push(entry);
@@ -1467,7 +1536,9 @@ export class ModuleBuilder {
     draft(capacity){
         const buffer = this.scratch;
         this.scratch = NONE;
-        return new Body(buffer.length ? buffer : capacity);
+        const draft = new Body(buffer.length ? buffer : capacity);
+        draft.relocateFrom = this.relocateFrom;
+        return draft;
     }
 
     /** @param {Body} source @param {Body} out */
@@ -1496,6 +1567,7 @@ export class ModuleBuilder {
         }
         this.room(source.length + 1);
         const out = new Body(this.chunk.subarray(this.chunkUsed), this);
+        out.relocateFrom = this.relocateFrom;
         this.chunkUsed = this.chunk.length;
         return out;
     }
@@ -1633,27 +1705,7 @@ export class ModuleBuilder {
         let codeLength = 0;
         for (let at = 0; at < this.functions.length; at++)
         {
-            const { locals, body, hints: marked } = this.functions[at];
-            // Runs of one type are one entry: "3 × i32, 1 × f64".
-            /** @type {number[][]} */
-            const runs = [];
-            for (const local of locals)
-            {
-                const last = runs[runs.length - 1];
-                if (last && last[1] === local)
-                {
-                    last[0]++;
-                }
-                else
-                {
-                    runs.push([1, local]);
-                }
-            }
-            const declared = leb128u(runs.length);
-            for (const [count, type] of runs)
-            {
-                append(declared, leb128u(count)).push(type);
-            }
+            const { locals: declared, body, hints: marked } = this.functions[at];
             if (marked.length > 0)
             {
                 // Hint offsets include the local declarations before the first instruction.

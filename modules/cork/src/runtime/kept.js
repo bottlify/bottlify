@@ -5,46 +5,34 @@
  */
 
 /**
- * The functions a run's translation emitted, kept as bodies of the run's
- * Cellar cache, so every thread working for the run - its executors, their
- * translation workers - takes what any of them emitted, read where it lies,
- * and a thread that leaves takes nothing with it.
- *
- * One body a function, named by a 64-bit hash of its key (`keptName`), laid
- * out as an entry (`entryOf`). The key itself rules out name collisions.
- * The shape can be checked directly or proved by the inputs that formed
- * it, kept alongside the function in the same loan.
- *
- * A thread keeps through what its host gives it (`KeptSpace`). The thread
- * that holds a reader which may write (a process's) puts the body itself; a
- * thread that only reads (a translation worker, an executor) collects the
- * entries it would have kept and hands them to that thread with its answer,
- * which puts them (`readingSpace`): the run's keeper is one thread's, and a
- * worker never waits on it.
+ * A run shares emitted functions through Cellar. The owner writes a reservation
+ * and workers hand over the same record in a transfer buffer. Only the full key
+ * and shape or its formation proof authorize a hit under a hashed name.
  */
 
 import { FNV_OFFSET, FNV_PRIME, fnv1aStep } from '../hash.js';
 import { decodeText } from './text.js';
-import { encoder, listBytes, matchNumbers, valueAt, valueBytes } from './values.js';
+import { Reader, Writer, matchNumbers, valueAt } from './values.js';
 
 
-/** An entry's leading words: its whole length, the key's bytes, the shape's bytes,
- * the body's bytes, the rest's bytes. */
-const ENTRY_WORDS = 5;
+// The run cache has its own format. The persistent module record is independent.
+const VERSION = 0x01464b43;
+const HEADER = 24;
 
 /**
- * @typedef {Object} KeptFunction  A hit: the region's function and its copies', in module order.
- * @property {[number, number[], number[], number][]} functions  type, locals, hints, body length
+ * @typedef {Object} KeptFunction
+ * @property {[number, number[], number[], number][]} functions  type, declarations, hints, bytes
  * @property {number} own  which of them is the region's
  * @property {number[]} calls  triples of LEB128 offset, length and function in this group
- * @property {Uint8Array} body  their bodies, one after another
+ * @property {Uint8Array} body  the first body, or both on an owned read
+ * @property {Uint8Array} [second]  a second body borrowed from the builder
  * @property {{ inputs: import('./emit-built.js').Inputs,
  *     sources: NonNullable<import('../region.js').Region['sources']> }} [formation]
- * @property {any} region  what the emitter answered for the region
+ * @property {Omit<import('./emit-built.js').BatchRegion, 'exportName'>} region
  */
 
 /**
- * The run's function cache. Only the owner can fill a reservation directly.
+ * Only the owner can fill a reservation directly.
  * @typedef {Object} KeptSpace
  * @property {<T>(name: string, read: (body: Uint8Array) => T) => T | undefined} with
  *     the body read in place inside `read`, never kept past it; undefined on a miss
@@ -99,71 +87,133 @@ function matches(bytes, at, part){
     return true;
 }
 
-/**
- * An entry laid out: its length, and how to write it at an offset of a
- * buffer's bytes, each part once, where it goes.
- *
- * @param {string} key @param {ArrayLike<number>} shape @param {KeptFunction} kept
- * @returns {{ length: number, write: (target: Uint8Array, at?: number) => void,
- *     same: (bytes: Uint8Array) => boolean }}
- */
-export function entryOf(key, shape, { functions, own, calls, body, region, formation }){
-    const keyBytes = encoder.encode(key);
-    const shaped = listBytes(shape).slice();
-    const rest = valueBytes([functions, own, calls, region]);
-    const shapeAt = ENTRY_WORDS * 4 + keyBytes.length;
-    const bodyAt = shapeAt + shaped.length;
-    const restAt = bodyAt + body.length;
-    const proofAt = restAt + rest.length;
-    const lists = formation && valueBytes(formation.inputs.lists);
-    let length = proofAt;
-    if (lists && formation)
+/** @param {Writer} out @param {number[]} list */
+function numbers(out, list){
+    out.uint(list.length);
+    for (let i = 0; i < list.length; i++)
     {
-        length += formation.inputs.form.length + lists.length;
-        for (const { bytes } of formation.sources)
+        out.uint(list[i]);
+    }
+}
+
+/** @param {Writer} out @param {[string, number][]} pairs */
+function writeCounts(out, pairs){
+    out.uint(pairs.length);
+    for (let i = 0; i < pairs.length; i++)
+    {
+        out.text(pairs[i][0]);
+        out.uint(pairs[i][1]);
+    }
+}
+
+/** Only the names in diagnostics need text. The module takes declarations and hints
+ * before the loan ends, so their ranges need no enclosing lists.
+ * @param {Writer} out @param {KeptFunction} kept */
+function metadata(out, { functions, own, calls, region }){
+    out.uint(own);
+    numbers(out, calls);
+    out.uint(functions.length);
+    for (let i = 0; i < functions.length; i++)
+    {
+        const fn = functions[i];
+        out.uint(fn[0]);
+        out.uint(fn[3]);
+        numbers(out, fn[1]);
+        numbers(out, fn[2]);
+    }
+    out.int(region.entryTop);
+    out.uint(region.instructions);
+    out.uint(region.x87RelaxedReads);
+    out.uint(region.labels.length);
+    for (let i = 0; i < region.labels.length; i++)
+    {
+        out.uint(region.labels[i][0]);
+        out.uint(region.labels[i][1]);
+    }
+    numbers(out, region.cut);
+    numbers(out, region.closed);
+    writeCounts(out, region.unsupported);
+    writeCounts(out, region.refusals);
+    writeCounts(out, region.relaxedReads);
+}
+
+/** @param {string} key @param {ArrayLike<number>} shape @param {KeptFunction} kept */
+export function entryOf(key, shape, kept){
+    const { body, second, formation } = kept;
+    const size = new Writer(undefined, HEADER);
+    size.text(key, false);
+    const shapeAt = size.at;
+    size.list(shape);
+    const bodyAt = size.at;
+    size.at += body.length + (second?.length ?? 0);
+    const metaAt = size.at;
+    metadata(size, kept);
+    const proofAt = size.at;
+    if (formation)
+    {
+        size.at += formation.inputs.form.length;
+        size.list(formation.inputs.lists);
+        for (const source of formation.sources)
         {
-            length += 12 + bytes.length;
+            size.at += 12 + source.bytes.length;
         }
     }
-    return {
-        length,
-        same(bytes){
-            if (bytes.length !== length || !holdsKey(bytes, key))
+    const length = size.at;
+    /** @param {Uint8Array} target @param {number} at @param {boolean} compare */
+    function visit(target, at, compare){
+        const view = new DataView(target.buffer, target.byteOffset + at, length);
+        if (compare)
+        {
+            if (!headerMatches(view, length) || view.getUint32(8, true) !== shapeAt
+                || view.getUint32(12, true) !== bodyAt || view.getUint32(16, true) !== metaAt
+                || view.getUint32(20, true) !== proofAt)
             {
                 return false;
             }
-            const view = new DataView(bytes.buffer, bytes.byteOffset, length);
-            return view.getUint32(8, true) === shaped.length
-                && view.getUint32(12, true) === body.length
-                && view.getUint32(16, true) === rest.length && matches(bytes, shapeAt, shaped)
-                && matches(bytes, bodyAt, body) && matches(bytes, restAt, rest)
-                && (!formation || sameFormation(view, bytes, proofAt, formation));
-        },
-        write(target, at = 0){
-            const view = new DataView(target.buffer, target.byteOffset + at, length);
-            view.setUint32(0, length, true);
-            view.setUint32(4, keyBytes.length, true);
-            view.setUint32(8, shaped.length, true);
-            view.setUint32(12, body.length, true);
-            view.setUint32(16, rest.length, true);
-            target.set(keyBytes, at + ENTRY_WORDS * 4);
-            target.set(shaped, at + shapeAt);
-            target.set(body, at + bodyAt);
-            target.set(rest, at + restAt);
-            if (lists && formation)
+        }
+        else
+        {
+            view.setUint32(0, VERSION, true);
+            view.setUint32(4, length, true);
+            view.setUint32(8, shapeAt, true);
+            view.setUint32(12, bodyAt, true);
+            view.setUint32(16, metaAt, true);
+            view.setUint32(20, proofAt, true);
+        }
+        const out = new Writer(target, at + HEADER, compare);
+        out.text(key, false);
+        out.list(shape);
+        out.raw(body);
+        if (second)
+        {
+            out.raw(second);
+        }
+        metadata(out, kept);
+        if (formation)
+        {
+            if (compare)
             {
-                const { form } = formation.inputs;
-                target.set(form, at + proofAt);
-                target.set(lists, at + proofAt + form.length);
-                let pos = proofAt + form.length + lists.length;
-                for (const { start, bytes } of formation.sources)
-                {
-                    view.setFloat64(pos, start, true);
-                    view.setUint32(pos + 8, bytes.length, true);
-                    target.set(bytes, at + pos + 12);
-                    pos += 12 + bytes.length;
-                }
+                return out.same && sameFormation(view, target, proofAt, formation);
             }
+            out.raw(formation.inputs.form);
+            out.list(formation.inputs.lists);
+            for (const source of formation.sources)
+            {
+                view.setFloat64(out.at - at, source.start, true);
+                view.setUint32(out.at - at + 8, source.bytes.length, true);
+                out.at += 12;
+                out.raw(source.bytes);
+            }
+        }
+        return out.same;
+    }
+    return {
+        length,
+        /** @param {Uint8Array} bytes */
+        same: bytes=>bytes.length === length && visit(bytes, 0, true),
+        /** @param {Uint8Array} target */
+        write(target, at = 0){
+            visit(target, at, false);
         },
     };
 }
@@ -233,124 +283,187 @@ function verified(view, bytes, at, { inputs, read }){
     return true;
 }
 
-/**
- * Whether the entry in `bytes` is kept under `key`, compared where it lies: a
- * key is ASCII as the emitter makes it, its units the bytes; one that is not
- * is encoded to compare.
- *
- * @param {Uint8Array} bytes @param {string} key
- */
-function holdsKey(bytes, key){
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-    if (bytes.length < ENTRY_WORDS * 4 || view.getUint32(0, true) !== bytes.length)
+/** @param {DataView} view @param {number} length */
+function headerMatches(view, length){
+    return length >= HEADER && view.getUint32(0, true) === VERSION
+        && view.getUint32(4, true) === length;
+}
+
+/** @param {Uint8Array} bytes @param {string} key @param {DataView} view */
+function holdsKey(bytes, key, view){
+    if (!headerMatches(view, bytes.length))
     {
         return false;
     }
-    return matchesText(bytes, ENTRY_WORDS * 4, view.getUint32(4, true), key);
-}
-
-/** @param {Uint8Array} bytes @param {number} from @param {number} length @param {string} key */
-function matchesText(bytes, from, length, key){
-    let i = 0;
-    for (; i < key.length; i++)
+    const end = view.getUint32(8, true);
+    // Emitter keys are ASCII. Equal byte and unit counts rule out multibyte text.
+    if (end === HEADER + key.length)
     {
-        const unit = key.charCodeAt(i);
-        if (unit >= 0x80)
+        for (let i = 0; i < key.length; i++)
         {
-            break;
+            const unit = key.charCodeAt(i);
+            if (unit >= 128 || unit !== bytes[HEADER + i])
+            {
+                return false;
+            }
         }
-        if (i >= length || bytes[from + i] !== unit)
+        return true;
+    }
+    const check = new Writer(bytes, HEADER, true);
+    check.text(key, false);
+    return check.same && check.at === end;
+}
+
+/** @type {never[]} */
+const empty = [];
+Object.freeze(empty);
+const none = new Uint8Array(0);
+
+/** A cursor valid only during the reader's call. The module owns all lists
+ * that outlive it. */
+export class FunctionLoan extends Reader {
+    constructor(){
+        super(none, 0, 0);
+        /** @type {Uint8Array} */
+        this.body = none;
+        this.own = 0;
+        /** @type {number[]} */
+        this.calls = empty;
+        this.count = 0;
+    }
+
+    release(){
+        this.bytes = this.body = none;
+        this.calls = empty;
+        this.at = this.end = 0;
+    }
+
+    /** @param {Uint8Array} bytes @param {number} at @param {number} end
+     * @param {Uint8Array} body */
+    open(bytes, at, end, body){
+        this.bytes = bytes;
+        this.at = at;
+        this.end = end;
+        this.body = body;
+        this.own = this.uint();
+        this.calls = this.numbers();
+        this.count = this.uint();
+        return this;
+    }
+
+    /** @returns {number[]} */
+    numbers(){
+        const length = this.length();
+        if (!length)
         {
-            return false;
+            return empty;
         }
-    }
-    if (i === key.length)
-    {
-        return length === key.length;
-    }
-    const encoded = encoder.encode(key);
-    if (encoded.length !== length)
-    {
-        return false;
-    }
-    for (let j = i; j < length; j++)
-    {
-        if (bytes[from + j] !== encoded[j])
+        const list = new Array(length);
+        for (let i = 0; i < length; i++)
         {
-            return false;
+            list[i] = this.uint();
         }
+        return list;
     }
-    return true;
+
+    /** @returns {[string, number][]} */
+    counts(){
+        const length = this.length();
+        if (!length)
+        {
+            return empty;
+        }
+        const pairs = new Array(length);
+        for (let i = 0; i < length; i++)
+        {
+            pairs[i] = [this.text(), this.uint()];
+        }
+        return pairs;
+    }
+
+    /** @returns {KeptFunction['region']} */
+    region(){
+        const entryTop = this.int();
+        const instructions = this.uint();
+        const x87RelaxedReads = this.uint();
+        const labels = new Array(this.length());
+        for (let i = 0; i < labels.length; i++)
+        {
+            labels[i] = [this.uint(), this.uint()];
+        }
+        return { entryTop, instructions, x87RelaxedReads,
+            labels, cut: this.numbers(), closed: this.numbers(), unsupported: this.counts(),
+            refusals: this.counts(), relaxedReads: this.counts() };
+    }
 }
 
-/**
- * A function the caller keeps after the cache loan ends.
- * @param {Uint8Array} bytes @param {string} key @param {ArrayLike<number>} shape
- */
-export function takeEntry(bytes, key, shape){
-    const kept = entryView(bytes, key, shape);
-    return kept ? ownFunction(kept) : undefined;
+/** @param {FunctionLoan} loan @returns {KeptFunction} */
+function ownFunction(loan){
+    /** @type {KeptFunction['functions']} */
+    const functions = [];
+    for (let i = 0; i < loan.count; i++)
+    {
+        const type = loan.uint(), length = loan.uint();
+        functions.push([type, loan.numbers(), loan.numbers(), length]);
+    }
+    return { functions, own: loan.own, calls: loan.calls, body: loan.body.slice(),
+        region: loan.region() };
 }
 
-/** @param {KeptFunction} kept */
-function ownFunction(kept){
-    kept.body = kept.body.slice();
-    return kept;
-}
-
-/**
- * The body borrows the cache entry until the reader returns. The other
- * fields are decoded values independent of the cache.
- * @param {Uint8Array} bytes @param {string} key @param {ArrayLike<number> | Replay} shape
- * @returns {KeptFunction | undefined | null} null when only the numeric shape is available
- */
-function entryView(bytes, key, shape){
-    if (!holdsKey(bytes, key))
+/** @param {Uint8Array} bytes @param {string} key @param {ArrayLike<number> | Replay} shape
+ * @param {DataView} view @param {FunctionLoan} loan */
+function entryView(bytes, key, shape, view, loan){
+    if (!holdsKey(bytes, key, view))
     {
         return undefined;
     }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-    const shapeAt = ENTRY_WORDS * 4 + view.getUint32(4, true);
-    const bodyAt = shapeAt + view.getUint32(8, true);
-    const restAt = bodyAt + view.getUint32(12, true);
+    const shapeAt = view.getUint32(8, true);
+    const bodyAt = view.getUint32(12, true);
+    const metaAt = view.getUint32(16, true);
+    const proofAt = view.getUint32(20, true);
+    if (bodyAt <= shapeAt || metaAt < bodyAt || proofAt <= metaAt || proofAt > bytes.length)
+    {
+        return undefined;
+    }
     if ('read' in shape)
     {
-        const at = restAt + view.getUint32(16, true);
-        if (at === bytes.length)
+        if (proofAt === bytes.length)
         {
             return null;
         }
-        if (!verified(view, bytes, at, shape))
+        if (!verified(view, bytes, proofAt, shape))
         {
             return undefined;
         }
     }
     else
     {
-        const asked = listBytes(shape);
-        if (asked.length !== bodyAt - shapeAt || !matches(bytes, shapeAt, asked))
+        const check = new Writer(bytes, shapeAt, true);
+        check.list(shape);
+        if (!check.same || check.at !== bodyAt)
         {
             return undefined;
         }
     }
-    const [functions, own, calls, region] = valueAt(bytes, restAt);
-    return { functions, own, calls, body: bytes.subarray(bodyAt, restAt), region };
+    return loan.open(bytes, metaAt, proofAt, bytes.subarray(bodyAt, metaAt));
 }
 
-/**
- * An entry read whole, its key included: what a store holds, listed (the
- * bench that weighs keepers on the functions a run emitted).
- *
- * @param {Uint8Array} bytes
- * @returns {{ key: string, shape: number[], kept: KeptFunction }}
- */
+/** @param {Uint8Array} bytes */
 export function readEntry(bytes){
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-    const keyLength = view.getUint32(4, true);
-    const key = decodeText(bytes.subarray(ENTRY_WORDS * 4, ENTRY_WORDS * 4 + keyLength));
-    const shape = valueAt(bytes, ENTRY_WORDS * 4 + keyLength);
-    return { key, shape, kept: /** @type {KeptFunction} */ (takeEntry(bytes, key, shape)) };
+    const shapeAt = view.getUint32(8, true);
+    const key = decodeText(bytes.subarray(HEADER, shapeAt));
+    const shape = valueAt(bytes, shapeAt);
+    const loan = entryView(bytes, key, shape, view, new FunctionLoan());
+    if (!loan)
+    {
+        throw new Error('kept: invalid entry');
+    }
+    return { key, shape, kept: ownFunction(loan) };
 }
+
+// Keep the cursor between batches, never the bytes. A nested reader needs its own.
+const cursor = new FunctionLoan();
 
 /**
  * The functions kept in `space`: what any thread of the run kept under a
@@ -384,16 +497,25 @@ export function keptEmitCache(space, counts){
             cache.missed = 'absent';
             const name = nameOf(key);
             const taken = space.with(name, bytes=>{
-                const kept = entryView(bytes, key, shape);
-                if (!kept)
+                const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+                const loan = cursor.bytes === none ? cursor : new FunctionLoan();
+                try
                 {
-                    cache.missed = kept === null ? 'unverified'
-                        : holdsKey(bytes, key) ? 'shape' : 'other key';
-                    return undefined;
+                    const kept = entryView(bytes, key, shape, view, loan);
+                    if (!kept)
+                    {
+                        cache.missed = kept === null ? 'unverified'
+                            : holdsKey(bytes, key, view) ? 'shape' : 'other key';
+                        return undefined;
+                    }
+                    cache.missed = '';
+                    cache.hits++;
+                    return consume(kept);
                 }
-                cache.missed = '';
-                cache.hits++;
-                return consume(kept);
+                finally
+                {
+                    loan.release();
+                }
             });
             if (cache.missed === 'absent' && space.look?.(name) === 'cold')
             {

@@ -112,7 +112,12 @@ test('a region with copies is taken again as its two functions, renumbered where
     let groups = 0;
     const keep = cache.keep;
     cache.keep = (key, shape, kept)=>{
-        groups += kept.functions.length > 1 ? 1 : 0;
+        if (kept.functions.length > 1)
+        {
+            assert.equal(kept.body.length, kept.functions[0][3]);
+            assert.equal(kept.second?.length, kept.functions[1][3]);
+            groups++;
+        }
         keep(key, shape, kept);
     };
     const few = { ...relink, jobs: relink.jobs.slice(0, 24) };
@@ -411,10 +416,11 @@ test('a function kept is read from the module being built, not copied for the ca
     const cache = roomyCache();
     const keep = cache.keep;
     cache.keep = (key, shape, kept)=>{
-        // A region with copies keeps its two bodies, made one.
-        if (kept.functions.length === 1)
+        bodies.push(kept.body);
+        if (kept.functions.length === 2)
         {
-            bodies.push(kept.body);
+            assert.ok(kept.second);
+            bodies.push(kept.second);
         }
         keep(key, shape, kept);
     };
