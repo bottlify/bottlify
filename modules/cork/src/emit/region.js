@@ -46,7 +46,7 @@
  */
 
 import { CF, DF, PF, ZF, ARITH_FLAGS } from '../decode/table.js';
-import { Body, EMPTY, ValType } from '../wasm/encoder.js';
+import { Body, EMPTY, ValType, leb128Length, signedLength } from '../wasm/encoder.js';
 import { LocalSet } from '../wasm/local-set.js';
 import {
     ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
@@ -1275,8 +1275,118 @@ function controlId(name){
     return id;
 }
 
+/**
+ * The bytes that differ between the two switches. Each case opens a block and
+ * writes end, const and br. Zero in the input table denotes the default.
+ * @param {Int32Array} table @param {Int32Array} low @param {Int32Array | null} high
+ * @param {number} count
+ */
+function switchSize(table, low, high, count){
+    let size = leb128Length(table.length) + leb128Length(count);
+    for (let i = 0; i < table.length; i++)
+    {
+        table[i] = table[i] ? table[i] - 1 : count;
+        size += leb128Length(table[i]);
+    }
+    for (let i = 0; i < count; i++)
+    {
+        size += 5 + signedLength(low[i], high?.[i]) + leb128Length(count - i);
+    }
+    return size;
+}
+
+/**
+ * Select the delta by entry label. Four signed 16-bit lanes per word save cases
+ * when they repay the shift of the label and the extraction of the lane.
+ * @param {Body} b @param {Int32Array} table @param {Int32Array} deltas @param {number} count
+ */
+export function entrySwitch(b, table, deltas, count){
+    const plain = switchSize(table, deltas, null, count);
+    /** @type {Int32Array | null} */
+    let high = null;
+    if (plain > 15 && deltas.every(delta=>delta === (delta << 16) >> 16))
+    {
+        const words = Math.ceil(table.length / 4);
+        const lows = i32Table(words), highs = i32Table(words), cases = i32Table(words);
+        let kept = 0;
+        for (let i = 0; i < words; i++)
+        {
+            const at = i * 4;
+            const lo = deltas[table[at]] & 0xffff | deltas[table[at + 1]] << 16;
+            const hi = deltas[table[at + 2]] & 0xffff | deltas[table[at + 3]] << 16;
+            if (lo === 0 && hi === 0)
+            {
+                continue;
+            }
+            let k = 0;
+            while (k < kept && (lows[k] !== lo || highs[k] !== hi))
+            {
+                k++;
+            }
+            if (k === kept)
+            {
+                lows[k] = lo;
+                highs[k] = hi;
+                kept++;
+            }
+            cases[i] = k + 1;
+        }
+        // Three bytes to divide the label by four and twelve to extract the lane.
+        if (switchSize(cases, lows, highs, kept) + 15 < plain)
+        {
+            high = highs;
+            deltas = lows;
+            count = kept;
+            table = cases;
+        }
+    }
+    b.block(high ? ValType.i64 : ValType.i32);
+    for (let i = 0; i <= count; i++)
+    {
+        b.block(EMPTY);
+    }
+    b.localGet(Local.label);
+    if (high)
+    {
+        b.i32const(2).op(I32.shrU);
+    }
+    b.brTable(table, count);
+    for (let i = 0; i < count; i++)
+    {
+        b.end();
+        if (high)
+        {
+            b.i64Parts(deltas[i], high[i]);
+        }
+        else
+        {
+            b.i32const(deltas[i]);
+        }
+        b.br(count - i);
+    }
+    if (high)
+    {
+        b.end().i64const(0n).end();
+        b.localGet(Local.label).i32const(3).op(I32.and).i32const(4).op(I32.shl)
+            .op(I64_EXTEND_U).op(I64_SHR_U).op(I64_WRAP).op(I32_EXTEND16_S);
+    }
+    else
+    {
+        b.end().i32const(0).end();
+    }
+}
+
 /** No addresses, read, never written. @type {readonly number[]} */
 const NO_ADDRESSES = Object.freeze([]);
+
+// A numeric fixup names a row in the workspace. Its last word holds the
+// dirty mask during planning, then a link between exits sharing a tail,
+// then the tail's branch depth.
+const AT = 0, DEPTH = 1, CODE = 2, EMPTY_RECORD = 3, POINT = 4, LINK = 5, EXIT_WORDS = 6;
+const DYNAMIC = -1;
+
+/** @typedef {{ below: Int32Array, above: Int32Array, labels: Int32Array,
+ *     count: number, reach: number }} StackWindows */
 
 export class RegionEmitter {
     /**
@@ -1362,7 +1472,7 @@ export class RegionEmitter {
             : analyseX87(this.region, context.leaveOut, entryTop, checked, this.callReturn);
         // Room for what a region's code comes to, a good sixteen bytes of wasm
         // for each of its bytes, rather than doubling up to it.
-        this.b = new Body(Math.min(1 << 16, 2 ** Math.ceil(Math.log2(Math.max(64,
+        this.b = context.m.draft(Math.min(1 << 16, 2 ** Math.ceil(Math.log2(Math.max(64,
             (region.bytes ?? 0) * 16)))));
         /**
          * A space past 4 GiB (`Body.space`): the local holding an access's whole
@@ -1831,29 +1941,16 @@ export class RegionEmitter {
         }
         /** The x87 emission state: the tracker's states per block and the locals. */
         this.x87 = prepareX87(this, entryTop, checked, this.x87Plan);
-        /**
-         * Where the registers' loads and stores go, filled once the body is
-         * written and the locals it uses are known (`fillDeferred`): the
-         * integer registers, the x87 ones, or both. `regs`: every register the
-         * body names (`all`), only the ones the parameters do not carry
-         * (`uncarried`), or none. `site`: a guest call's stores, which leave out
-         * what the state block already holds (`fillDeferred`). `record`: the flag
-         * record's fields and the flags word too. Under `planPaths`
-         * also the blocks a way out's stores are entered by and those stores; a
-         * `point`'s stores are what it decides, and `chained` ones leave out what
-         * the kinds stored. A way out's code and branch (`exit`, `depth` its branch
-         * to `$out`, `code` its kind where it is a constant, `emptied` whether it
-         * hands on an empty record), which ways out of one code share as a tail
-         * where that is shorter (`exitTails`), and the blocks the tails and the
-         * kinds are entered by (`open`) and their code (`kinds`). And a read's
-         * taking of a record left in the state block (`record`, `recordHere`).
-         * @type {{ at: number,
-         *     kind: 'load' | 'store' | 'exit' | 'open' | 'kinds' | 'record' | 'frames'
+        this.exits = i32Table(EXIT_WORDS * Math.max(8, this.region.blocks.length));
+        this.exitWords = 0;
+        /** Fixups in body order. An exit needs only its row index. Stores at
+         * calls and returns also need the register plan at that point.
+         * @type {(number | { at: number,
+         *     kind: 'load' | 'store' | 'open' | 'kinds' | 'record' | 'frames'
          *         | 'fixedCheck' | 'stackCheck',
          *     regs: 'all' | 'uncarried' | 'none', x87: boolean, site?: CallSite,
-         *     record?: true, depth?: number, point?: StorePoint, code?: number,
-         *     emptied?: boolean, tail?: number,
-         *     chained?: boolean, window?: 'exact' | 'entry', stackAt?: number }[]}
+         *     record?: true, point?: StorePoint,
+         *     chained?: boolean, window?: 'exact' | 'entry', stackAt?: number })[]}
          */
         this.deferred = [];
     }
@@ -2371,6 +2468,22 @@ export class RegionEmitter {
         }
     }
 
+    /** Internal labels skip the entry checks. The copies after them take
+     * the same cases as their original blocks. */
+    labelTable(){
+        const count = this.region.blocks.length;
+        return i32Table(this.copies.length ? count * 2 + this.copies.length : count);
+    }
+
+    /** @param {Int32Array} labels */
+    copyLabels(labels){
+        const first = 2 * this.region.blocks.length;
+        for (let i = 0; i < this.copies.length; i++)
+        {
+            labels[first + i] = labels[this.copies[i]];
+        }
+    }
+
     /**
      * An assumption failed before dispatch. Preserve the PC of the block that
      * was actually entered, including a copied interior entry.
@@ -2381,124 +2494,27 @@ export class RegionEmitter {
         const { b } = this;
         const blocks = this.region.blocks;
         const count = blocks.length;
-        // By start, the labels entering there: one case each in a `br_table` on the
-        // label, the region's entry the default. A compare and `if` a label was twice
-        // the bytes, and this runs once a function, at most twice, on no hot path.
-        /** @type {Map<number, number[]>} */
-        const cases = new Map();
-        for (let entry = 0; entry < count + this.copies.length; entry++)
-        {
-            const index = entry < count ? entry : this.copies[entry - count];
-            const { start } = blocks[index];
-            if (start !== this.region.entry)
-            {
-                // Copied entries follow the internal labels that skip entry checks.
-                const label = entry < count ? entry : entry + count;
-                const labels = cases.get(start);
-                if (labels === undefined)
-                {
-                    cases.set(start, [label]);
-                }
-                else
-                {
-                    labels.push(label);
-                }
-            }
-        }
-        const starts = [...cases.keys()];
-        const table = new Array(this.copies.length > 0 ? 2 * count + this.copies.length : count)
-            .fill(starts.length);
-        for (let k = 0; k < starts.length; k++)
-        {
-            const labels = /** @type {number[]} */ (cases.get(starts[k]));
-            for (let n = 0; n < labels.length; n++)
-            {
-                table[labels[n]] = k;
-            }
-        }
-        // Each start as its distance from the entry: two bytes where an address is four.
         const { entry } = this.region;
-        const deltas = starts.map(start=>guestOf(start) - entry | 0);
-        const byCase = new Body();
-        byCase.block(ValType.i32);
-        for (let k = 0; k <= starts.length; k++)
+        const table = this.labelTable();
+        const deltas = i32Table(count);
+        const cases = i32Table(count);
+        let used = 0;
+        for (let i = 0; i < count; i++)
         {
-            byCase.block(EMPTY);
+            const { start } = blocks[i];
+            if (start !== entry)
+            {
+                const index = /** @type {number} */ (this.labels.get(start));
+                if (!cases[index])
+                {
+                    deltas[used++] = guestOf(start) - entry;
+                    cases[index] = used;
+                }
+                table[i] = cases[index];
+            }
         }
-        byCase.localGet(Local.label).brTable(table, starts.length);
-        deltas.forEach((delta, k)=>byCase.end().i32const(delta).br(starts.length - k));
-        byCase.end().i32const(0).end();
-        // A big region's distances four to an i64 by label, where each fits 16 bits: a case
-        // of four labels, not one of each start.
-        const packed = deltas.every(delta=>delta === (delta << 16) >> 16) ? new Body() : null;
-        if (packed !== null)
-        {
-            // Each word as its two halves, two lanes each: a bigint made only for the
-            // words kept, where each lane's shift and or made one.
-            const words = Math.ceil(table.length / 4);
-            const lows = i32Table(words);
-            const highs = i32Table(words);
-            for (let at = 0; at < table.length; at++)
-            {
-                const delta = (deltas[table[at]] ?? 0) & 0xffff;
-                const lane = at & 3;
-                if (lane < 2)
-                {
-                    lows[at >> 2] |= delta << 16 * lane;
-                }
-                else
-                {
-                    highs[at >> 2] |= delta << 16 * (lane - 2);
-                }
-            }
-            /** The words other than zero, each once, in the order met. @type {number[]} */
-            const kept = [];
-            /** By word, its case: its place in `kept`, or `kept.length` for zero. */
-            const caseOf = new Array(words);
-            for (let w = 0; w < words; w++)
-            {
-                let k = 0;
-                while (k < kept.length
-                    && (lows[kept[k]] !== lows[w] || highs[kept[k]] !== highs[w]))
-                {
-                    k++;
-                }
-                if (lows[w] === 0 && highs[w] === 0)
-                {
-                    caseOf[w] = -1;
-                    continue;
-                }
-                if (k === kept.length)
-                {
-                    kept.push(w);
-                }
-                caseOf[w] = k;
-            }
-            for (let w = 0; w < words; w++)
-            {
-                caseOf[w] = caseOf[w] < 0 ? kept.length : caseOf[w];
-            }
-            packed.block(ValType.i64);
-            for (let k = 0; k <= kept.length; k++)
-            {
-                packed.block(EMPTY);
-            }
-            packed.localGet(Local.label).i32const(2).op(I32.shrU).brTable(caseOf, kept.length);
-            for (let k = 0; k < kept.length; k++)
-            {
-                const word = BigInt.asIntN(64, BigInt(highs[kept[k]] >>> 0) << 32n
-                    | BigInt(lows[kept[k]] >>> 0));
-                packed.end().i64const(word).br(kept.length - k);
-            }
-            packed.end().i64const(0n).end();
-            packed.localGet(Local.label).i32const(3).op(I32.and).i32const(4).op(I32.shl)
-                .op(I64_EXTEND_U).op(I64_SHR_U).op(I64_WRAP).op(I32_EXTEND16_S);
-        }
-        const shorter = packed !== null && packed.length < byCase.length ? packed : byCase;
-        b.touch(Local.label, 1);
-        b.insert(b.length, shorter);
-        byCase.release();
-        packed?.release();
+        this.copyLabels(table);
+        entrySwitch(b, table, deltas, used);
         b.i32const(entry).op(I32.add).localSet(Local.eip);
         this.charge();
         this.exitWithKind(Exit.UNTRANSLATED, vector, ARITH_FLAGS, local < 0 ? undefined : ()=>{
@@ -2826,15 +2842,95 @@ export class RegionEmitter {
         }
     }
 
+    /** Stack windows at dispatch, by label. The internal labels between
+     * normal and copied entries take the first window.
+     * @returns {StackWindows}
+     */
+    entryWindows(){
+        const { blocks } = this.region;
+        const n = blocks.length;
+        const labels = this.labelTable();
+        const below = i32Table(n), above = i32Table(n);
+        const span = this.stackHighOffset - this.stackLowOffset;
+        let count = 0, reach = 0;
+        for (let i = 0; i < n; i++)
+        {
+            const own = /** @type {number} */ (this.labels.get(blocks[i].start));
+            const offset = this.stackOffsetOf[own];
+            const known = this.stackReached[own] === 1;
+            const low = known ? offset - this.stackLowOffset : span;
+            const high = known ? this.stackHighOffset - offset : span;
+            let k = 0;
+            while (k < count && (below[k] !== low || above[k] !== high))
+            {
+                k++;
+            }
+            if (k === count)
+            {
+                below[k] = low;
+                above[k] = high;
+                reach = Math.max(reach, low, high);
+                count++;
+            }
+            labels[i] = k;
+        }
+        this.copyLabels(labels);
+        return { below, above, labels, count, reach };
+    }
+
+    /** Keep scratch indices stable in cached functions. The epilogue's
+     * memory64 stores take their scratch first, then the checks from the last
+     * one back to the entry switch.
+     */
+    planFixupLocals(){
+        if (this.memory64 && this.x87.active && !this.x87.hasMmx)
+        {
+            for (let k = 0; k < 8; k++)
+            {
+                if (this.b.writes(this.x87.base + k))
+                {
+                    this.memory64.scratch(ValType.f64);
+                    break;
+                }
+            }
+            if (this.x87.dyn >= 0 && (this.layout.x87Exact ?? -1) >= 0)
+            {
+                this.memory64.scratch(ValType.i64);
+            }
+        }
+        /** @type {StackWindows | undefined} */
+        let windows;
+        for (let i = this.deferred.length - 1; i >= 0; i--)
+        {
+            const check = this.deferred[i];
+            if (typeof check === 'number')
+            {
+                continue;
+            }
+            if (check.kind === 'frames' || (check.kind === 'fixedCheck' && this.fixedFrames.size))
+            {
+                this.lazyLocal(ValType.i32, 'fixedBits');
+            }
+            if (check.kind === 'stackCheck' && this.usesStackDelta
+                && this.layout.stackLo !== undefined && this.layout.stackHi !== undefined)
+            {
+                if (check.window === 'entry')
+                {
+                    windows = this.entryWindows();
+                    if (windows.count > 1)
+                    {
+                        this.lazyLocal(ValType.i32, 'stackMissed');
+                    }
+                }
+                this.lazyLocal(ValType.i32, 'stackLimit');
+            }
+        }
+        return windows;
+    }
+
     /**
-     * The register loads and stores `loadState` and `storeState` left a place
-     * for, now that the whole body is written: a register the region never
-     * names is neither loaded nor stored, and one it only reads is not
-     * stored. A transfer between regions is a store and a load of the state
-     * block, so what a region leaves alone costs it nothing there. A
-     * register written is also loaded: a path that leaves before its write
-     * stores the value it came in with. The same for the x87 registers
-     * outside a region with MMX (whose two views need all eight).
+     * Read spans and local usage from the finished instruction stream. Write
+     * each fixup between its spans directly into the module's function storage.
      */
     fillDeferred(){
         const main = this.b;
@@ -2846,20 +2942,20 @@ export class RegionEmitter {
         const { width } = this;
         const carried = width.carried;
         const kind64 = width.bits === 64 ? 'i64' : 'i32';
-        const onEntry = this.pathStores || this.deferred.some(one=>one.site !== undefined)
+        const onEntry = this.pathStores
+            || this.deferred.some(one=>typeof one !== 'number' && one.site !== undefined)
             ? this.writtenOnEntry() : [];
         const kinds = this.pathStores ? this.planPaths(onEntry) : [];
         const tails = this.exitTails();
         /** The blocks between `$out` and the kinds', the tails' and the one past them. */
         const tailBlocks = tails.length > 0 ? tails.length + 1 : 0;
-        // Every piece written into one body, the last place's first, each one's place and
-        // span in it noted from the end of `places`, which is then by place.
-        const b = this.b = new Body(1024);
+        const { exits } = this;
+        const entryWindows = this.planFixupLocals();
+        const b = this.b = this.context.m.layout(main);
         b.space = this.space;
         b.frames = this.frames;
         b.range = this.width.range ?? -1;
         b.memory64 = this.memory64;
-        const places = new Array(this.deferred.length * 3);
         /**
          * Whether a store of `local` is due at a piece: of a `ret` back to its call what
          * its point stores; chained, what the state block does not hold between
@@ -2878,38 +2974,32 @@ export class RegionEmitter {
         const x87Used = k=>main.uses(this.x87.base + k);
         /** @param {number} k */
         const x87Written = k=>main.writes(this.x87.base + k);
-        let placed = places.length;
-        /** @param {number} at @param {number} start */
-        const piece = (at, start)=>{
-            places[--placed] = b.length;
-            places[--placed] = start;
-            places[--placed] = at;
-        };
-        for (let next = this.deferred.length - 1; next >= 0; next--)
+        for (let next = 0; next < this.deferred.length; next++)
         {
             const one = this.deferred[next];
-            const { at, kind, regs, x87, site, record, point, chained } = one;
-            const start = b.length;
-            if (kind === 'exit')
+            if (typeof one === 'number')
             {
-                const depth = /** @type {number} */ (one.depth);
-                if (one.tail !== undefined)
+                b.span(main, exits[one + AT]);
+                const depth = exits[one + DEPTH];
+                const tail = exits[one + LINK];
+                if (tail)
                 {
-                    b.br(depth + one.tail);
+                    b.br(depth + tail);
+                    continue;
                 }
-                else
+                const code = exits[one + CODE];
+                const emptied = exits[one + EMPTY_RECORD] !== 0;
+                if (code !== DYNAMIC)
                 {
-                    if (one.code !== undefined)
-                    {
-                        this.exitCode(one.code, one.emptied === true && this.pathStores);
-                    }
-                    const entry = point?.entry ?? 0;
-                    b.br(point === undefined && one.emptied ? depth - 1
-                        : entry === 0 ? depth : depth + tailBlocks + entry);
+                    this.exitCode(code, emptied && this.pathStores);
                 }
-                piece(at, start);
+                const entry = this.exitEntry(one);
+                b.br(!this.pathStores && emptied ? depth - 1
+                    : entry === 0 ? depth : depth + tailBlocks + entry);
                 continue;
             }
+            const { at, kind, regs, x87, site, record, point, chained } = one;
+            b.span(main, at);
             if (kind === 'stackCheck')
             {
                 const { window, stackAt } = one;
@@ -2920,58 +3010,16 @@ export class RegionEmitter {
                 }
                 else
                 {
-                    // The window below esp and above it: at a proof the offsets as they are;
-                    // at a block, less esp's offset there from its proof (`stackOffsetOf`);
-                    // the span both ways where that is not known. The thread's stack is one
-                    // run, readable, of one delta (decisions B13): its bounds are all to check;
-                    // a thread starts at its stack's top, where only its own window fits.
+                    // At a proof use the offsets as they are. At a block subtract
+                    // esp's offset there, or allow the whole span if unknown.
+                    const windows = window === 'entry' ? entryWindows : undefined;
                     const span = this.stackHighOffset - this.stackLowOffset;
-                    /** @param {number | undefined} address @returns {[number, number]} */
-                    const windowAt = address=>{
-                        const block = address === undefined ? undefined
-                            : this.labels.get(address);
-                        return block === undefined || this.stackReached[block] === 0
-                            ? [span, span] : [this.stackOffsetOf[block] - this.stackLowOffset,
-                                this.stackHighOffset - this.stackOffsetOf[block]];
-                    };
-                    /** The windows, and by window the labels the dispatch enters with it.
-                     * @type {[number, number][]} */
-                    const windows = [];
-                    /** @type {number[][]} */
-                    const labelsOf = [];
-                    if (window === 'entry')
-                    {
-                        const blocks = this.region.blocks;
-                        const count = blocks.length;
-                        for (let entry = 0; entry < count + this.copies.length; entry++)
-                        {
-                            const index = entry < count ? entry : this.copies[entry - count];
-                            const label = entry < count ? entry : entry + count;
-                            const own = /** @type {number} */ (
-                                this.labels.get(blocks[index].start));
-                            const offset = this.stackOffsetOf[own];
-                            const known = this.stackReached[own] === 1;
-                            const below = known ? offset - this.stackLowOffset : span;
-                            const above = known ? this.stackHighOffset - offset : span;
-                            let k = 0;
-                            while (k < windows.length
-                                && (windows[k][0] !== below || windows[k][1] !== above))
-                            {
-                                k++;
-                            }
-                            if (k === windows.length)
-                            {
-                                windows.push([below, above]);
-                                labelsOf.push([]);
-                            }
-                            labelsOf[k].push(label);
-                        }
-                    }
-                    else
-                    {
-                        windows.push(window === 'exact'
-                            ? [-this.stackLowOffset, this.stackHighOffset] : windowAt(stackAt));
-                    }
+                    const block = stackAt === undefined ? undefined : this.labels.get(stackAt);
+                    const offset = window === 'exact' ? 0
+                        : block === undefined || !this.stackReached[block] ? undefined
+                            : this.stackOffsetOf[block];
+                    const low = offset === undefined ? span : offset - this.stackLowOffset;
+                    const high = offset === undefined ? span : this.stackHighOffset - offset;
                     const esp32 = ()=>{
                         b.localGet(registerLocal(this, 4));
                         if (this.width.bits === 64)
@@ -2996,30 +3044,26 @@ export class RegionEmitter {
                             .op(I32.sub).localGet(limit).op(I32.gtU).op(I32.or);
                     };
                     const bounds = ()=>{
-                        if (windows.length === 1)
+                        if (!windows || windows.count === 1)
                         {
-                            leaves(windows[0][0], windows[0][1]);
+                            leaves(windows?.below[0] ?? low, windows?.above[0] ?? high);
                             return;
                         }
-                        // A switch on the label entered, each window its own case.
                         const missed = this.lazyLocal(ValType.i32, 'stackMissed');
-                        const labels = labelsOf;
-                        const depthOf = new Map(labels.flatMap((list, k)=>
-                            list.map(label=>[label, k])));
-                        const top = Math.max(...depthOf.keys());
-                        b.block(EMPTY);
-                        labels.forEach(()=>b.block(EMPTY));
-                        b.localGet(Local.label).brTable(Array.from({ length: top + 1 },
-                            (_, label)=>depthOf.get(label) ?? 0), 0);
-                        windows.forEach(([below, above], k)=>{
+                        for (let i = 0; i <= windows.count; i++)
+                        {
+                            b.block(EMPTY);
+                        }
+                        b.localGet(Local.label).brTable(windows.labels, 0);
+                        for (let i = 0; i < windows.count; i++)
+                        {
                             b.end();
-                            leaves(below, above);
-                            b.localSet(missed).br(windows.length - 1 - k);
-                        });
-                        b.end();
-                        b.localGet(missed);
+                            leaves(windows.below[i], windows.above[i]);
+                            b.localSet(missed).br(windows.count - 1 - i);
+                        }
+                        b.end().localGet(missed);
                     };
-                    const reach = Math.max(...windows.flat());
+                    const reach = windows?.reach ?? Math.max(low, high);
                     if (reach <= STACK_SLACK && layout.stackSafe !== undefined
                         && layout.stackRoom !== undefined)
                     {
@@ -3045,7 +3089,6 @@ export class RegionEmitter {
                             .op(I64.wrap).op(I32.or);
                     }
                 }
-                piece(at, start);
                 continue;
             }
             if (kind === 'fixedCheck')
@@ -3059,7 +3102,6 @@ export class RegionEmitter {
                 {
                     b.i32const(0);
                 }
-                piece(at, start);
                 continue;
             }
             if (kind === 'frames')
@@ -3094,7 +3136,6 @@ export class RegionEmitter {
                     b.localGet(bits).op(I32.or).localSet(bits);
                     b.localGet(local).i32const(~FRAME_ENTRY_BITS).op(I32.and).localSet(local);
                 }
-                piece(at, start);
                 continue;
             }
             if (kind === 'record')
@@ -3112,7 +3153,6 @@ export class RegionEmitter {
                     }
                     b.end();
                 }
-                piece(at, start);
                 continue;
             }
             if (kind === 'open' || kind === 'kinds')
@@ -3167,7 +3207,6 @@ export class RegionEmitter {
                         b.byte(0x0b);
                     }
                 }
-                piece(at, start);
                 continue;
             }
             // At a guest call, what the state block holds already stays: only
@@ -3290,11 +3329,8 @@ export class RegionEmitter {
                     }
                 }
             }
-            piece(at, start);
         }
-        main.insertFrom(b, places);
-        b.release();
-        this.b = main;
+        this.context.m.finishLayout(main, b);
     }
 
     /**
@@ -3561,14 +3597,14 @@ export class RegionEmitter {
             }
             return due;
         };
-        const exits = this.points.filter(point=>point.kind === 'exit');
-        const needs = exits.map(dirty);
+        const { exits, points, sites } = this;
         // The sets most ways out need, besides all of them, by how many need each.
         /** @type {Map<number, { mask: number, ways: number }>} */
         const sets = new Map();
-        for (let k = 0; k < needs.length; k++)
+        for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
-            const need = needs[k];
+            const need = dirty(points[exits[row + POINT]]);
+            exits[row + LINK] = need;
             if (need === all)
             {
                 // All of them: the first kind, whatever the rest.
@@ -3589,11 +3625,12 @@ export class RegionEmitter {
             stores.addAll(carried);
             return stores;
         });
-        for (let k = 0; k < exits.length; k++)
+        for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
             // The least of the kinds that stores all this way out needs (none needs a
             // carried one: `stored` has none).
-            const need = needs[k];
+            const need = exits[row + LINK];
+            exits[row + LINK] = 0;
             let entry = 0;
             for (let j = 1; j < kinds.length; j++)
             {
@@ -3602,10 +3639,10 @@ export class RegionEmitter {
                     entry = j;
                 }
             }
-            exits[k].entry = entry;
-            exits[k].stores = kindStores[entry];
+            const point = points[exits[row + POINT]];
+            point.entry = entry;
+            point.stores = kindStores[entry];
         }
-        const { points, sites } = this;
         for (let k = 0; k < points.length; k++)
         {
             const point = points[k];
@@ -4346,75 +4383,69 @@ export class RegionEmitter {
         this.b.localGet(Local.flags).i32const(~mask).op(I32.and).localSet(Local.flags);
     }
 
-    /**
-     * An empty record, the six flags taken as the word's: on a way out whose
-     * next code writes them before it reads them, which then are no one's.
-     */
-    /**
-     * The ways out of one constant code, one emptying of the record and one kind
-     * of stores that share a tail: its code set once, after `$out`, and each
-     * of them a branch there. Taken where that is shorter than each setting
-     * it itself: ten bytes or more saved. Each way out that takes one is given
-     * its place among them (`tail`).
-     *
-     * @returns {{ code: number, emptied: boolean, entry: number }[]}
+    /** @param {number} row */
+    exitEntry(row){
+        return this.pathStores ? this.points[this.exits[row + POINT]].entry ?? 0 : 0;
+    }
+
+    /** Group equal constant exits in encounter order. The most frequent tails
+     * get the shallowest branches. Sharing on returns to a call costs lua-x64
+     * an eighth of its speed (cork-bench, 3 runs of 5 rounds).
      */
     exitTails(){
-        /** @typedef {{ code: number, emptied: boolean, entry: number,
-         *     ways: { tail?: number }[] }} Tail */
-        /** By code, its groups, a few; and every group in the order met.
-         * @type {Map<number, Tail[]>} */
-        const byCode = new Map();
-        /** @type {Tail[]} */
+        /** @type {{ code: number, emptied: boolean, entry: number, head: number, ways: number }[]} */
         const groups = [];
-        // A region that returns to its call keeps its ways out apart: tails there
-        // cost lua-x64 an eighth of its speed (cork-bench, 3 runs of 5 rounds).
         if (this.returnsToCall)
         {
-            return [];
+            return groups;
         }
-        for (let m = 0; m < this.deferred.length; m++)
+        const { exits } = this;
+        for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
-            const one = this.deferred[m];
-            if (one.kind !== 'exit' || one.code === undefined)
+            const code = exits[row + CODE];
+            if (code === DYNAMIC)
             {
                 continue;
             }
-            // Emptied after `$out` in the tail: a way out to `$emptied` takes its tail too.
-            const emptied = one.emptied === true;
-            const entry = one.point?.entry ?? 0;
-            let same = byCode.get(one.code);
-            if (same === undefined)
-            {
-                same = [];
-                byCode.set(one.code, same);
-            }
+            const emptied = exits[row + EMPTY_RECORD] !== 0;
+            const entry = this.exitEntry(row);
             let k = 0;
-            while (k < same.length && (same[k].emptied !== emptied || same[k].entry !== entry))
+            while (k < groups.length && (groups[k].code !== code
+                || groups[k].emptied !== emptied || groups[k].entry !== entry))
             {
                 k++;
             }
-            if (k === same.length)
+            if (k === groups.length)
             {
-                same.push({ code: one.code, emptied, entry, ways: [] });
-                groups.push(same[k]);
+                groups.push({ code, emptied, entry, head: -1, ways: 0 });
             }
-            same[k].ways.push(one);
+            const group = groups[k];
+            exits[row + LINK] = group.head;
+            group.head = row;
+            group.ways++;
         }
+        groups.sort((x, y)=>y.ways - x.ways);
         const recordBytes = this.recordFields.length * 2 + 1;
-        const tails = groups.filter(({ code, emptied, ways })=>{
-            const own = (code < 64 ? 2 : 3) + 2 + (emptied ? recordBytes : 0);
-            return (ways.length - 1) * own - 6 >= 10;
-        }).sort((x, y)=>y.ways.length - x.ways.length);
-        for (let k = 0; k < tails.length; k++)
+        let kept = 0;
+        for (let k = 0; k < groups.length; k++)
         {
-            const { ways } = tails[k];
-            for (let w = 0; w < ways.length; w++)
+            const group = groups[k];
+            const own = (group.code < 64 ? 2 : 3) + 2 + (group.emptied ? recordBytes : 0);
+            const share = (group.ways - 1) * own - 6 >= 10;
+            if (share)
             {
-                ways[w].tail = k + 1;
+                groups[kept++] = group;
+            }
+            let row = group.head;
+            while (row >= 0)
+            {
+                const next = exits[row + LINK];
+                exits[row + LINK] = share ? kept : 0;
+                row = next;
             }
         }
-        return tails;
+        groups.length = kept;
+        return groups;
     }
 
     /**
@@ -6932,9 +6963,25 @@ export class RegionEmitter {
         {
             // Into the shared epilogue past the stores this way needs no part of:
             // which, once every way out is known (`planPaths`).
-            this.deferred.push({ at: this.b.length, kind: 'exit', regs: 'none', x87: false,
-                depth: this.depthOf('out'), code, emptied,
-                point: this.pathStores ? this.notePoint('exit') : undefined });
+            const row = this.exitWords;
+            if (row === this.exits.length)
+            {
+                const grown = i32Table(row * 2);
+                grown.set(this.exits);
+                this.exits = grown;
+            }
+            this.exitWords += EXIT_WORDS;
+            const { exits } = this;
+            exits[row + AT] = this.b.length;
+            exits[row + DEPTH] = this.depthOf('out');
+            exits[row + CODE] = code ?? DYNAMIC;
+            exits[row + EMPTY_RECORD] = +emptied;
+            exits[row + POINT] = this.pathStores ? this.points.length : -1;
+            if (this.pathStores)
+            {
+                this.notePoint('exit');
+            }
+            this.deferred.push(row);
             return;
         }
         this.b.br(this.depthOf(emptied ? 'emptied' : 'out'));

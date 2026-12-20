@@ -201,10 +201,10 @@ test('a hinted branch past an import names its function by index and its offset 
     m.importFunction('env', 'ignored', type);
     // f(x) = x ? 2 : 3, the if hinted unlikely; a register load put in ahead
     // of it afterwards, as the region emitter's deferred loads are.
-    const b = new Body().localGet(0).unlikely().if(ValType.i32).i32const(2).else().i32const(3)
+    const source = new Body().localGet(0).unlikely().if(ValType.i32).i32const(2).else().i32const(3)
         .end();
-    const at = b.hints[0];
-    b.insert(0, new Body().i32const(0).localSet(1));
+    const at = source.hints[0];
+    const b = new Body().i32const(0).localSet(1).span(source, source.length);
     assert.equal(b.hints[0], at + 4, 'moved with the bytes put in ahead of it');
     const bytes = b.toBytes();
     assert.equal(bytes[b.hints[0]], 0x04, 'the hint names the if');
@@ -233,9 +233,10 @@ test('a branch marked unlikely is named in the branch-hint section, at its offse
         const b = new Body().i32const(5).localSet(1);
         const at = b.length;
         b.localGet(0).unlikely().if(EMPTY).i32const(7).localSet(1).end().localGet(1);
-        b.insert(at, new Body().i32const(0).drop());
-        const body = b.toBytes();
-        m.function(type, [ValType.i32], body, { exportAs: 'f', hints: b.hints });
+        const out = m.layout(b).span(b, at).i32const(0).drop();
+        m.finishLayout(b, out);
+        const fn = m.function(type, [ValType.i32], out, { exportAs: 'f', hints: out.hints });
+        const body = m.bodyOf(fn).slice();
         const bytes = m.toBytes();
         const module = new WebAssembly.Module(bytes);
         const [section] = WebAssembly.Module.customSections(module, 'metadata.code.branch_hint');
@@ -261,8 +262,7 @@ test('pieces put in at their places in one pass leave what inserting each, last 
                 return (x >>> 0) % below;
             };
             // A body of nops with hinted branches, and pieces of drops and hinted ifs at
-            // places in order, two sometimes at one place, past the copy by hand's 32
-            // bytes sometimes: through one source body, and inserted one at a time.
+            // places in order. A hint at a shared place follows every insertion there.
             const main = ()=>{
                 const b = new Body(1);
                 for (let i = 0; i < 40; i++)
@@ -282,7 +282,7 @@ test('pieces put in at their places in one pass leave what inserting each, last 
             const one = main();
             /** @type {{ at: number, body: Body }[]} */
             const pieces = [];
-            for (let at = next(4); at < one.length; at += 1 + next(6))
+            for (let at = next(4); at < one.length; at += next(6))
             {
                 const body = new Body();
                 for (let k = next(40); k > 0; k--)
@@ -300,30 +300,25 @@ test('pieces put in at their places in one pass leave what inserting each, last 
             }
             x = start;
             const many = main();
-            // The source the pieces are written into, the last place's first.
-            const source = new Body();
-            const places = [];
+            const m = new ModuleBuilder();
+            const out = m.layout(one);
+            for (const { at, body } of pieces)
+            {
+                out.span(one, at);
+                out.span(body, body.length);
+            }
+            out.span(one, one.length);
+            const bytes = [...many.toBytes()];
+            let hints = many.hints;
             for (let k = pieces.length - 1; k >= 0; k--)
             {
-                const from = source.length;
-                const { body } = pieces[k];
-                for (let i = 0; i < body.length; i++)
-                {
-                    if (body.hints.includes(i))
-                    {
-                        source.hints.push(source.length);
-                    }
-                    source.byte(body.buffer[i]);
-                }
-                places.unshift(pieces[k].at, from, source.length);
+                const { at, body } = pieces[k];
+                bytes.splice(at, 0, ...body.buffer.subarray(0, body.length));
+                hints = [...hints.filter(h=>h < at), ...body.hints.map(h=>h + at),
+                    ...hints.filter(h=>h >= at).map(h=>h + body.length)];
             }
-            one.insertFrom(source, places);
-            for (let k = pieces.length - 1; k >= 0; k--)
-            {
-                many.insert(pieces[k].at, pieces[k].body);
-            }
-            assert.deepEqual([...one.toBytes()], [...many.toBytes()], `seed ${seed}`);
-            assert.deepEqual(one.hints, many.hints, `seed ${seed}`);
+            assert.deepEqual([...out.toBytes()], bytes, `seed ${seed}`);
+            assert.deepEqual(out.hints, hints, `seed ${seed}`);
         }
     });
 
@@ -592,8 +587,9 @@ test('placed addresses read where the range lies from the first global, one modu
     // (load [0 + placed 8]) + placed 16, a nop inserted before both.
     b.i32const(0).load('i32', { offset: { place: 8 } }).i32const({ place: 16 })
         .op(0x6a);
-    b.insert(0, new Body().nop());
-    m.exportFunction('f', m.function(type, [], b));
+    const out = m.layout(b).nop();
+    m.finishLayout(b, out);
+    m.exportFunction('f', m.function(type, [], out));
     const module = new WebAssembly.Module(m.toBytes());
     const words = new Int32Array(memory.buffer);
     words[8 / 4] = 1;
@@ -747,7 +743,7 @@ function seeded(/** @type {number} */ seed){
 
 /**
  * A batch's module as the region emitter makes one: hundreds of functions, a body each
- * written from a guess at its size, with pieces put in at its end (`insertFrom`), some
+ * written from a guess at its size, with pieces put in at its end (`layout`), some
  * written into an index reserved before (a region calling itself), named and exported.
  *
  * @param {number} seed @param {number} regions
@@ -761,7 +757,7 @@ function batchModule(seed, regions){
         const at = next(3) === 0 ? m.reserveFunction(type) : undefined;
         // Most regions come to tens of kilobytes, a few to hundreds.
         const size = next(20) === 0 ? 100_000 + next(150_000) : 2_000 + next(50_000);
-        const b = new Body(Math.min(1 << 16, 2 ** Math.ceil(Math.log2(Math.max(64,
+        const b = m.draft(Math.min(1 << 16, 2 ** Math.ceil(Math.log2(Math.max(64,
             size / 4)))));
         while (b.length < size)
         {
@@ -774,21 +770,17 @@ function batchModule(seed, regions){
                 b.localGet(next(3)).i32const(next(1 << 20)).op(0x6a).localSet(next(3));
             }
         }
-        const pieces = new Body(1024);
-        const places = [];
+        const out = m.layout(b);
+        m.finishLayout(b, out);
         for (let k = next(8); k > 0; k--)
         {
-            const from = pieces.length;
             for (let i = next(200); i > 0; i--)
             {
-                pieces.i32const(i).drop();
+                out.i32const(i).drop();
             }
-            places.push(b.length, from, pieces.length);
         }
-        b.insertFrom(pieces, places);
-        pieces.release();
-        const index = m.function(type, [ValType.i32, ValType.i32, ValType.i64], b,
-            { hints: b.hints, ...(at === undefined ? {} : { at }) });
+        const index = m.function(type, [ValType.i32, ValType.i32, ValType.i64], out,
+            { hints: out.hints, ...(at === undefined ? {} : { at }) });
         m.exportFunction(`r${r}`, index);
         m.nameFunction(index, `r${r.toString(16).padStart(8, '0')}`);
     }
@@ -934,4 +926,52 @@ test('a module\'s bytes are what they were before the bodies\' buffer changed', 
     hash.update(batchModule(3, 60).toBytes(128));
     assert.equal(hash.digest('hex'),
         'e2f25b396cd6508373c2402c9de93cc00c3ecfc69df4ebfc398c185511e4f4f1');
+});
+
+test('a layout keeps its bytes through chunk growth and other functions until encoding', ()=>{
+    /** @param {boolean} layout */
+    const build = layout=>{
+        const m = new ModuleBuilder();
+        const type = m.type({ params: [], results: [ValType.i32] });
+        const next = seeded(107);
+        const first = m.reserveFunction(type);
+        const source = new Body().i32const(1).unlikely().if(ValType.i32)
+            .i32const(17).else().i32const(23).end();
+        const out = layout ? m.layout(source) : new Body();
+        // Another function can be stored while a reserved index is being filled.
+        const other = m.function(type, [], new Body().i32const(42));
+        if (layout)
+        {
+            m.finishLayout(source, out);
+        }
+        m.function(type, [], layout ? out : source, { at: first, hints: layout
+            ? out.hints : source.hints, exportAs: 'first' });
+        const saved = m.bodyOf(first).slice();
+        for (let i = 0; i < 12; i++)
+        {
+            const draft = m.draft(64).call(other);
+            const body = layout ? m.layout(draft) : new Body();
+            const count = next(2) ? next(64) : 150000 + next(1000);
+            for (let j = 0; j < count; j++)
+            {
+                body.nop();
+            }
+            if (layout)
+            {
+                m.finishLayout(draft, body);
+            }
+            else
+            {
+                body.call(other);
+            }
+            m.function(type, [], body);
+            assert.deepEqual(m.bodyOf(first), saved);
+        }
+        return m.toBytes();
+    };
+    const bytes = build(true);
+    assert.deepEqual(bytes, build(false));
+    const { first } = /** @type {any} */ (new WebAssembly.Instance(
+        new WebAssembly.Module(bytes)).exports);
+    assert.equal(first(), 17);
 });

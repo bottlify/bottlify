@@ -11,11 +11,12 @@ import { createTestMachine } from '../testing/machine.js';
 import { MODE_64 } from '../decode/decoder.js';
 import { random } from '../testing/sequences.js';
 import { formRegion, inlineReturns } from '../region.js';
-import { Body, ModuleBuilder } from '../wasm/encoder.js';
+import { Body, EMPTY, ModuleBuilder, ValType, leb128s64 } from '../wasm/encoder.js';
 import { ownLayout } from '../runtime/layout.js';
 import { blockState, interpret } from '../interp.js';
 import {
-    Exit, RegionEmitter, deadFlagPass, emitRegion, liveFlagsOut, planStructure, prepareModule,
+    Exit, RegionEmitter, deadFlagPass, emitRegion, entrySwitch, liveFlagsOut, planStructure,
+    prepareModule,
 } from './region.js';
 import { closeTables, openTables } from './workspace.js';
 
@@ -1168,5 +1169,111 @@ test('a region writes back as MMX only the mm registers the path it ran wrote', 
         assert.equal(m.translate(CODE).run(CODE, 1000).kind, Exit.HALT);
         assert.equal(new Uint8Array(m.memory.buffer)[exact], eax === 0 ? 0b10 : 0,
             `exact marks with eax ${eax}`);
+    }
+});
+
+test('entry labels use the smaller switch, keeping the plain one on a tie', ()=>{
+    const next = random(8191);
+    let packed = 0, plain = 0, ties = 0;
+    openTables();
+    try
+    {
+        for (let n = 1; n <= 160; n++)
+        {
+            const values = Array.from({ length: n }, (_, i)=>i === 0 ? 0
+                : n % 11 === 0 ? 32768 + i : (next() * 65536 | 0) - 32768);
+            // Aliases, copied labels and the gap for internal entries.
+            if (n % 3 === 0)
+            {
+                values.push(...Array(n).fill(0), ...values.slice(0, 7));
+            }
+            /** @param {bigint[]} list @param {boolean} wide */
+            const encode = (list, wide)=>{
+                const cases = [...new Set(list)].filter(value=>value !== 0n);
+                const labels = list.map(value=>value === 0n ? cases.length : cases.indexOf(value));
+                const b = new Body().block(wide ? ValType.i64 : ValType.i32);
+                for (let i = 0; i <= cases.length; i++)
+                {
+                    b.block(EMPTY);
+                }
+                b.localGet(0);
+                if (wide)
+                {
+                    b.i32const(2).op(0x76);
+                }
+                b.brTable(labels, cases.length);
+                for (const [i, value] of [...cases, 0n].entries())
+                {
+                    b.end();
+                    if (wide)
+                    {
+                        b.byte(0x42);
+                        for (const byte of leb128s64(value))
+                        {
+                            b.byte(byte);
+                        }
+                    }
+                    else
+                    {
+                        b.i32const(Number(value));
+                    }
+                    if (i < cases.length)
+                    {
+                        b.br(cases.length - i);
+                    }
+                }
+                b.end();
+                if (wide)
+                {
+                    b.localGet(0).i32const(3).op(0x71).i32const(4).op(0x74)
+                        .op(0xad).op(0x88).op(0xa7).op(0xc1);
+                }
+                return b.toBytes();
+            };
+            const deltas = [...new Set(values)].filter(value=>value !== 0);
+            const table = Int32Array.from(values, value=>deltas.indexOf(value) + 1);
+            const actual = new Body();
+            entrySwitch(actual, table, Int32Array.from([...deltas, 0]), deltas.length);
+            const byCase = encode(values.map(BigInt), false);
+            const words = Array.from({ length: Math.ceil(values.length / 4) }, (_, k)=>
+                values.slice(k * 4, k * 4 + 4).reduceRight((word, lane)=>
+                    word << 16n | BigInt(lane & 65535), 0n));
+            const byWord = encode(words, true);
+            const fits = values.every(value=>value >= -32768 && value < 32768);
+            const use = fits && byWord.length < byCase.length;
+            packed += +use;
+            plain += +!use;
+            ties += +(fits && byWord.length === byCase.length);
+            assert.deepEqual(actual.toBytes(), use ? byWord : byCase, `labels ${n}`);
+        }
+        assert.ok(packed && plain && ties, JSON.stringify({ packed, plain, ties }));
+    }
+    finally
+    {
+        closeTables();
+    }
+});
+
+test('memory64 numbers the x87 store scratch before the frame checks in cached bodies', ()=>{
+    const layout = ownLayout({ ramSize: 64 << 20, ramBase: 0, stateAt: 0x10000,
+        address: 'i64', entryBytes: 8 });
+    const features = { simd: true, tailCalls: true, defaultNaNNegative: false };
+    const context = prepareModule(new ModuleBuilder(), layout, features);
+    // fld1, hlt. The value reaches the state block only on exit.
+    const code = [0xd9, 0xe8, 0xf4];
+    const region = formRegion(address=>code[address - CODE] ?? 0xf4, CODE);
+    openTables();
+    try
+    {
+        const emitter = new RegionEmitter(context, region, { entryTop: 0 });
+        emitter.emit();
+        const locals = emitter.lazyLocals;
+        const value = locals.get(`scratch${ValType.f64}`);
+        const bits = locals.get(`fixedBits${ValType.i32}`);
+        assert.ok(value !== undefined && bits !== undefined && value < bits);
+    }
+    finally
+    {
+        closeTables();
     }
 });

@@ -109,8 +109,16 @@ export function leb128s64(value){
 const UTF8 = new TextEncoder();
 
 /** The bytes `leb128u` writes for `value`, below 2^32. @param {number} value */
-const leb128Length = value=>(value < 0x80 ? 1 : value < 0x4000 ? 2 : value < 0x200000 ? 3
+export const leb128Length = value=>(value < 0x80 ? 1 : value < 0x4000 ? 2 : value < 0x200000 ? 3
     : value < 0x10000000 ? 4 : 5);
+
+/** Signed LEB128 needs one sign bit after the last bit unlike the sign.
+ * @param {number} low @param {number} [high] */
+export function signedLength(low, high = low >> 31){
+    const sign = high >> 31;
+    const bits = high === sign ? 32 - Math.clz32(low ^ sign) : 64 - Math.clz32(high ^ sign);
+    return 1 + Math.floor(bits / 7);
+}
 
 /** @param {string} text @returns {number[]} a name as the format writes one */
 function name(text){
@@ -183,8 +191,6 @@ const HIGH_HALF = -(2n ** 32n);
 const NONE = new Uint8Array(0);
 /** A reserved function's body until it is written: `unreachable`. */
 const TRAPS = Uint8Array.of(0x00, 0x0b);
-/** Up to how many bytes `insertFrom` copies a piece by hand. */
-const SMALL_COPY = 32;
 
 /**
  * The buffers of big bodies done with (`Body.release`), by size, for the next body that
@@ -284,16 +290,13 @@ export const RANGE_GLOBAL = 0;
 export const RANGE_IMPORT = Object.freeze({ module: 'env', field: 'rangeAt' });
 
 export class Body {
-    /**
-     * @param {number} [capacity]  bytes to start with: sixty-four by default,
-     *     which V8 keeps in the object itself, as a region makes a body for
-     *     every exit's register stores; a body known to grow big starts big,
-     *     where doubling from sixty-four copied a region's tens of kilobytes
-     *     ten times over.
-     */
-    constructor(capacity = 64){
-        /** @type {Uint8Array} */
-        this.buffer = bufferOf(capacity);
+    /** @param {number | Uint8Array} [capacity] Initial capacity or storage from the module.
+     * @param {ModuleBuilder | null} [owner] A chunk stays with its module when the body grows. */
+    constructor(capacity = 64, owner = null){
+        this.owner = owner;
+        this.buffer = typeof capacity === 'number' ? bufferOf(capacity) : capacity;
+        this.spanStart = 0;
+        this.spanHint = 0;
         /** Bytes written. */
         this.size = 0;
         /**
@@ -380,10 +383,7 @@ export class Body {
         this.memory64 = null;
     }
 
-    /**
-     * Bytes written. Reading it notes a place in the body, which code may later be put
-     * at (`insert`): a `local.set` before it is no longer made a tee by a get after it.
-     */
+    /** A position may mark a fixup, so a tee cannot fuse across it. */
     get length(){
         this.setEnd = -1;
         return this.size;
@@ -446,7 +446,11 @@ export class Body {
         }
         const grown = bufferOf(size);
         grown.set(this.buffer.subarray(0, this.size));
-        spare(this.buffer);
+        if (this.owner === null)
+        {
+            spare(this.buffer);
+        }
+        this.owner = null;
         this.buffer = grown;
     }
 
@@ -456,8 +460,14 @@ export class Body {
      * written again.
      */
     release(){
-        spare(this.buffer);
+        if (this.owner === null)
+        {
+            spare(this.buffer);
+        }
+        this.owner = null;
         this.buffer = NONE;
+        this.spanStart = 0;
+        this.spanHint = 0;
         this.size = 0;
         this.setEnd = -1;
         this.constantEnd = -1;
@@ -590,123 +600,30 @@ export class Body {
     }
 
     /**
-     * Another body's bytes put in at `at`, a place this one kept for them
-     * (the locals they name are not added to this one's).
-     *
-     * @param {number} at @param {Body} other
+     * Consume through `end` in order. A hint at the boundary belongs to the next span,
+     * after any fixups there. No tee can cross a fixup, even an empty one.
+     * @param {Body} source @param {number} end
      */
-    insert(at, other){
-        this.reserve(other.length);
-        this.buffer.copyWithin(at + other.length, at, this.size);
-        this.buffer.set(other.buffer.subarray(0, other.length), at);
-        this.size += other.length;
-        this.ranged ||= other.ranged;
-        if (other.hints.length > 0)
+    span(source, end){
+        const start = source.spanStart;
+        if (end < start || end > source.size)
         {
-            // In order still: the ones before, the other's, the ones moved on.
-            this.hints = [...this.hints.filter(hint=>hint < at),
-                ...other.hints.map(hint=>hint + at),
-                ...this.hints.filter(hint=>hint >= at).map(hint=>hint + other.length)];
+            throw new RangeError('encoder: span outside the remaining body');
         }
-        else
+        const shift = this.size - start;
+        this.reserve(end - start);
+        const { buffer, hints } = source;
+        for (let i = start; i < end; i++)
         {
-            for (let i = this.hints.length - 1; i >= 0 && this.hints[i] >= at; i--)
-            {
-                this.hints[i] += other.length;
-            }
+            this.buffer[i + shift] = buffer[i];
         }
-        return this;
-    }
-
-    /**
-     * Pieces of another body put in at the places this one kept for them, in one pass:
-     * what `insert` of each would leave, from the last place to the first, where each
-     * `insert` moved the whole rest of the body along. The pieces are written one after
-     * another into `source`, so a body with hundreds of them makes no body of each.
-     *
-     * @param {Body} source
-     * @param {readonly number[]} places  three numbers a piece: its place in this body,
-     *     and where it starts and ends in `source`; by place, and where two share one, in
-     *     the order they are to follow each other
-     */
-    insertFrom(source, places){
-        let added = 0;
-        for (let i = 0; i < places.length; i += 3)
+        while (source.spanHint < hints.length && hints[source.spanHint] < end)
         {
-            added += places[i + 2] - places[i + 1];
+            this.hints.push(hints[source.spanHint++] + shift);
         }
-        // In this body's own buffer, from the last place to the first: what follows a
-        // place moves on before anything is written over it, and a big body grown into a
-        // second buffer for each insert left one it could not keep each time.
-        this.reserve(added);
-        const out = this.buffer;
-        const { buffer } = source;
-        let tail = this.size;
-        let to = this.size + added;
-        for (let i = places.length - 3; i >= 0; i -= 3)
-        {
-            const at = places[i];
-            const start = places[i + 1];
-            const end = places[i + 2];
-            const shift = to - tail;
-            // Most stretches and pieces are a few loads or stores: copied by hand, not
-            // through a call or a view made of each.
-            if (tail - at <= SMALL_COPY)
-            {
-                for (let k = tail - 1; k >= at; k--)
-                {
-                    out[k + shift] = out[k];
-                }
-            }
-            else
-            {
-                out.copyWithin(at + shift, at, tail);
-            }
-            to = at + shift - (end - start);
-            tail = at;
-            if (end - start <= SMALL_COPY)
-            {
-                for (let k = start; k < end; k++)
-                {
-                    out[to + k - start] = buffer[k];
-                }
-            }
-            else
-            {
-                out.set(buffer.subarray(start, end), to);
-            }
-        }
-        const pieceHints = source.hints;
-        /** @type {number[]} */
-        const hints = [];
-        let shift = 0;
-        let hint = 0;
-        for (let i = 0; i < places.length; i += 3)
-        {
-            const at = places[i];
-            const start = places[i + 1];
-            const end = places[i + 2];
-            // The body's own hints before the ones at its place: an insert puts
-            // what was there after what it puts in.
-            for (; hint < this.hints.length && this.hints[hint] < at; hint++)
-            {
-                hints.push(this.hints[hint] + shift);
-            }
-            for (let k = 0; k < pieceHints.length; k++)
-            {
-                if (pieceHints[k] >= start && pieceHints[k] < end)
-                {
-                    hints.push(pieceHints[k] - start + at + shift);
-                }
-            }
-            shift += end - start;
-        }
-        for (; hint < this.hints.length; hint++)
-        {
-            hints.push(this.hints[hint] + shift);
-        }
-        this.size += added;
-        this.hints = hints;
+        source.spanStart = end;
+        this.size = end + shift;
+        this.setEnd = this.constantEnd = -1;
         this.ranged ||= source.ranged;
         return this;
     }
@@ -950,12 +867,12 @@ export class Body {
         return this.byte(0x0d).u32(depth);
     }
 
-    /** @param {number[]} depths @param {number} fallback */
+    /** @param {ArrayLike<number>} depths @param {number} fallback */
     brTable(depths, fallback){
         this.byte(0x0e).u32(depths.length);
-        for (const depth of depths)
+        for (let i = 0; i < depths.length; i++)
         {
-            this.u32(depth);
+            this.u32(depths[i]);
         }
         return this.u32(fallback);
     }
@@ -1209,6 +1126,21 @@ export class Body {
             : this.rangeAt().byte(0x41).s32(value.place).byte(0x6a);
     }
 
+    /** A signed immediate assembled from lanes, without a bigint per byte.
+     * @param {number} low @param {number} high */
+    i64Parts(low, high){
+        let n = signedLength(low, high);
+        this.byte(0x42).reserve(n);
+        while (--n > 0)
+        {
+            this.buffer[this.size++] = low & 127 | 128;
+            low = low >>> 7 | high << 25;
+            high >>= 7;
+        }
+        this.buffer[this.size++] = low & 127;
+        return this;
+    }
+
     /** @param {bigint} value */
     i64const(value){
         // A value an i32 holds has the same signed LEB128 at 64 bits: written as one,
@@ -1222,14 +1154,8 @@ export class Body {
             this.constantEnd = this.size;
             return this;
         }
-        const bytes = leb128s64(value);
-        this.reserve(1 + bytes.length);
-        this.buffer[this.size++] = 0x42;
-        for (const byte of bytes)
-        {
-            this.buffer[this.size++] = byte;
-        }
-        return this;
+        return this.i64Parts(Number(BigInt.asIntN(32, value)),
+            Number(BigInt.asIntN(32, value >> 32n)));
     }
 
     /** @param {number} value */
@@ -1311,6 +1237,8 @@ export class ModuleBuilder {
         /** The chunk bodies are copied into now, and its bytes taken. @type {Uint8Array} */
         this.chunk = NONE;
         this.chunkUsed = 0;
+        /** @type {Uint8Array} */
+        this.scratch = NONE;
         /** Whether `toBytes` has been asked: the bodies' buffers are given back then. */
         this.encoded = false;
         /** @type {number[][]} */
@@ -1508,6 +1436,19 @@ export class ModuleBuilder {
         }
         body.byte(0x0b);
         const bytes = body.buffer.subarray(0, body.length);
+        if (body.owner !== null)
+        {
+            if (body.owner !== this)
+            {
+                throw new Error('encoder: layout belongs to another module');
+            }
+            if (body.buffer.buffer === this.chunk.buffer)
+            {
+                this.chunkUsed = body.buffer.byteOffset + bytes.length;
+            }
+            body.release();
+            return bytes;
+        }
         if (body.buffer.length <= SPARE_LARGEST)
         {
             const placed = this.place(bytes);
@@ -1521,15 +1462,57 @@ export class ModuleBuilder {
         return bytes;
     }
 
-    /** Bytes copied after the others into a chunk, a view of them there returned.
-     * @param {Uint8Array} bytes */
-    place(bytes){
-        if (this.chunkUsed + bytes.length > this.chunk.length)
+    /** A large draft can serve the next function in this batch without
+     * raising the ceiling for buffers kept between batches. @param {number} capacity */
+    draft(capacity){
+        const buffer = this.scratch;
+        this.scratch = NONE;
+        return new Body(buffer.length ? buffer : capacity);
+    }
+
+    /** @param {Body} source @param {Body} out */
+    finishLayout(source, out){
+        out.span(source, source.length);
+        if (source.buffer.length > SPARE_LARGEST)
         {
-            this.chunk = bufferOf(Math.max(CHUNK, bytes.length));
+            this.scratch = source.buffer;
+        }
+        source.release();
+    }
+
+    /**
+     * Reserve the free end until `function` takes the body. A body that outgrows it
+     * finishes in its own buffer. The module keeps all earlier functions in place.
+     * @param {Body} source
+     */
+    layout(source){
+        if (source.depth !== 0)
+        {
+            throw new Error(`encoder: block left open (${source.depth} deep)`);
+        }
+        if (this.encoded)
+        {
+            throw new Error('encoder: layout after encoding');
+        }
+        this.room(source.length + 1);
+        const out = new Body(this.chunk.subarray(this.chunkUsed), this);
+        this.chunkUsed = this.chunk.length;
+        return out;
+    }
+
+    /** @param {number} length */
+    room(length){
+        if (this.chunkUsed + length > this.chunk.length)
+        {
+            this.chunk = bufferOf(Math.max(CHUNK, length));
             this.chunkUsed = 0;
             this.held.push(this.chunk);
         }
+    }
+
+    /** @param {Uint8Array} bytes */
+    place(bytes){
+        this.room(bytes.length);
         const at = this.chunkUsed;
         this.chunk.set(bytes, at);
         this.chunkUsed += bytes.length;
@@ -1673,8 +1656,7 @@ export class ModuleBuilder {
             }
             if (marked.length > 0)
             {
-                // In the order the body was written, which inserts keep; an offset
-                // counts from the body's start, its local declarations included.
+                // Hint offsets include the local declarations before the first instruction.
                 hinted++;
                 hints.u32(this.importedFunctions + at).u32(marked.length);
                 for (const offset of marked)
@@ -1758,6 +1740,7 @@ export class ModuleBuilder {
         }
         this.held = [];
         this.chunk = NONE;
+        this.scratch = NONE;
         hints.release();
         return out;
     }
