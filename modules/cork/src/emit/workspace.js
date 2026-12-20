@@ -49,6 +49,9 @@ let placedBytes = 0;
 let most = 0;
 let high = 0;
 let spent = 0;
+let fixed = false;
+let limit = Infinity;
+const FULL = Symbol('optional tables full');
 
 /** @returns {string} */
 function threadName(){
@@ -96,6 +99,7 @@ export function placeWorkspace(at, offset, bytes, grow, give){
 /** Gives every range this thread holds back; translating after it is an error. */
 export function releaseWorkspace(){
     placedIn = null;
+    fixed = false;
     const give = giveRange;
     const held = buffer === null ? -1 : base;
     buffer = null;
@@ -201,6 +205,39 @@ export function workspaceMost(){
 }
 
 /**
+ * Leave half a worker range for emission. If a speculative analysis runs
+ * out, discard both ends of its allocation and use the ordinary checks.
+ * @template T
+ * @param {() => T} build
+ * @returns {T | null}
+ */
+export function optionalTables(build){
+    const bottom = used;
+    const end = top;
+    const range = epoch;
+    const previous = limit;
+    const budget = Math.min(WORKER_WORKSPACE_BYTES, fixed ? top - used : Infinity) / 2;
+    limit = Math.min(previous, spent + used + size - top + budget);
+    try
+    {
+        return build();
+    }
+    catch (e){
+        if (e !== FULL)
+        {
+            throw e;
+        }
+        used = range === epoch ? bottom : 0;
+        top = range === epoch ? end : size;
+        return null;
+    }
+    finally
+    {
+        limit = previous;
+    }
+}
+
+/**
  * `bytes` more of the workspace, at their offset in `buffer`: from the bottom, given back
  * when its scope closes, or `lasting` from the top, given back when the translation ends.
  * @param {number} bytes @param {boolean} [lasting]
@@ -212,6 +249,10 @@ function take(bytes, lasting = false){
         throw new Error('cork: a table taken outside a scope of tables (openTables)');
     }
     const whole = bytes + (ALIGN - 1) & ~(ALIGN - 1);
+    if (spent + used + size - top + whole > limit)
+    {
+        throw FULL;
+    }
     if (used + whole <= top)
     {
         if (lasting)
@@ -265,6 +306,12 @@ export function u32Table(length){
     const view = new Uint32Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
     view.fill(0);
     return view;
+}
+
+/** @param {number} length @returns {Uint16Array} */
+export function u16Table(length){
+    const at = take(length * 2);
+    return new Uint16Array(/** @type {ArrayBufferLike} */ (buffer), at, length).fill(0);
 }
 
 /** @param {number} length @returns {Uint8Array} */
@@ -329,10 +376,8 @@ export function workspaceRun(){
 }
 
 /**
- * A translation worker's range, which it cannot grow: the largest region forming makes -
- * its caps with every predicted callee formed in, of instructions that each make two
- * accesses - takes 346 KB in long mode (`workspace-caps.itest.js`, the gate for this
- * size); the stand's workloads took at most 53 KB (2026-12-19).
+ * A worker cannot grow its range. The cap tests include the predicted
+ * callees and regions where individual checks need extra ways out.
  */
 export const WORKER_WORKSPACE_BYTES = 512 * 1024;
 
@@ -348,4 +393,5 @@ export function placeWorkerWorkspace(memory, offset, bytes){
         throw new Error(`cork: a translation wanted ${wanted} bytes of tables past the`
             + ` ${bytes} its worker was given`);
     }, ()=>{});
+    fixed = true;
 }

@@ -42,7 +42,7 @@ import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, mechanismAt } from '../runti
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
 import { emitSimd } from './simd.js';
 import { SIMD } from '../wasm/simd.js';
-import { atState, atTables, intoState, intoTables, memory64Of, pageFlagsAt, scratchLocals }
+import { atState, atTables, intoState, intoTables, pageFlagsAt, helperMemory }
     from './bases.js';
 import { ANY_TOP, slotOf } from '../runtime/entries.js';
 import { emitLocked, emitLockedLong, isLocked, lockHeld } from './locked.js';
@@ -513,7 +513,7 @@ export function addSlowCall(context){
     const locals = [ValType.i32, ValType.i64];
     const b = new Body();
     b.range = context.width.range ?? -1;
-    b.memory64 = memory64Of(layout, scratchLocals(locals, STATE_PARAMS));
+    b.memory64 = helperMemory(layout, locals, STATE_PARAMS);
     const pass = ()=>{
         for (let local = Local.budget; local < STATE_PARAMS; local++)
         {
@@ -2772,7 +2772,7 @@ function stackRun(e, kind){
 /**
  * How many instructions from `from` on make a run of `kind` (`stackRun`).
  *
- * @param {Instruction[]} instructions @param {Map<number, { checks: unknown[] }>} plan
+ * @param {Instruction[]} instructions @param {import('./memory.js').WindowPlan | null} plan
  * @param {number} from @param {'push' | 'pop'} kind
  */
 function stackRunLength(instructions, plan, from, kind){
@@ -2780,7 +2780,7 @@ function stackRunLength(instructions, plan, from, kind){
     for (; j < instructions.length; j++)
     {
         const { op, operands: [operand] } = instructions[j];
-        if (j > from && (plan.get(j)?.checks.length ?? 0) > 0)
+        if (j > from && plan?.hasChecks(j))
         {
             break;
         }

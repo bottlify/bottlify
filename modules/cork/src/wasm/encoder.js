@@ -206,6 +206,9 @@ const HIGH_HALF = -(2n ** 32n);
 /** No bytes, shared and never written: a body's touched locals before it touches one, a
  * released body's buffer. */
 const NONE = new Uint8Array(0);
+const NO_LOCALS = new Int32Array(0);
+/** Standalone bodies live outside translation scopes. @param {number} words */
+const localWords = words=>new Int32Array(words);
 /** A reserved function's body until it is written: `unreachable`. */
 const TRAPS = Uint8Array.of(0x00, 0x0b);
 
@@ -308,8 +311,9 @@ export const RANGE_IMPORT = Object.freeze({ module: 'env', field: 'rangeAt' });
 
 export class Body {
     /** @param {number | Uint8Array} [capacity] Initial capacity or storage from the module.
-     * @param {ModuleBuilder | null} [owner] A chunk stays with its module when the body grows. */
-    constructor(capacity = 64, owner = null){
+     * @param {ModuleBuilder | null} [owner] A chunk stays with its module when the body grows.
+     * @param {(words: number)=>Int32Array} [allocate] */
+    constructor(capacity = 64, owner = null, allocate = localWords){
         this.owner = owner;
         this.buffer = typeof capacity === 'number' ? bufferOf(capacity) : capacity;
         this.spanStart = 0;
@@ -341,10 +345,10 @@ export class Body {
         /** @type {number | bigint | undefined} */
         this.constantKey = undefined;
         this.depth = 0;
-        /** By local index: 1 when the body reads or writes it, 2 when it writes it; made at
-         * the first local touched, as a region makes a body for every way out and most
-         * touch none. */
-        this.touched = NONE;
+        // A pair of bits per local, read or written and written.
+        this.allocate = allocate;
+        /** @type {Int32Array} */
+        this.touched = NO_LOCALS;
         /** Where the branches marked unlikely start, in bytes. @type {number[]} */
         this.hints = [];
         /** Whether the body reads where the process's range lies from the global (`rangeAt`). */
@@ -413,23 +417,25 @@ export class Body {
 
     /** Whether the body reads or writes a local. @param {number} index */
     uses(index){
-        return index < this.touched.length && (this.touched[index] & 1) !== 0;
+        return (this.touched[index >>> 4] & 1 << ((index & 15) * 2)) !== 0;
     }
 
     /** Whether the body writes a local. @param {number} index */
     writes(index){
-        return index < this.touched.length && (this.touched[index] & 2) !== 0;
+        return (this.touched[index >>> 4] & 2 << ((index & 15) * 2)) !== 0;
     }
 
     /** @param {number} index @param {number} how  1 read, 3 written */
     touch(index, how){
-        if (index >= this.touched.length)
+        const word = index >>> 4;
+        if (word >= this.touched.length)
         {
-            const grown = new Uint8Array(Math.max(index + 1, 64, this.touched.length * 2));
+            const grown = this.allocate(Math.max(word + 1, 4, this.touched.length * 2));
             grown.set(this.touched);
+            grown.fill(0, this.touched.length);
             this.touched = grown;
         }
-        this.touched[index] |= how;
+        this.touched[word] |= how << ((index & 15) * 2);
         if (how === 3)
         {
             this.written?.add(index);
@@ -1556,11 +1562,12 @@ export class ModuleBuilder {
     }
 
     /** A large draft can serve the next function in this batch without
-     * raising the ceiling for buffers kept between batches. @param {number} capacity */
-    draft(capacity){
+     * raising the ceiling for buffers kept between batches. @param {number} capacity
+     * @param {(words: number)=>Int32Array} [allocate] Scratch for this function only. */
+    draft(capacity, allocate){
         const buffer = this.scratch;
         this.scratch = NONE;
-        const draft = new Body(buffer.length ? buffer : capacity);
+        const draft = new Body(buffer.length ? buffer : capacity, null, allocate);
         draft.relocateFrom = this.relocateFrom;
         return draft;
     }
@@ -1590,7 +1597,7 @@ export class ModuleBuilder {
             throw new Error('encoder: layout after encoding');
         }
         this.room(source.length + 1);
-        const out = new Body(this.chunk.subarray(this.chunkUsed), this);
+        const out = new Body(this.chunk.subarray(this.chunkUsed), this, source.allocate);
         out.relocateFrom = this.relocateFrom;
         this.chunkUsed = this.chunk.length;
         return out;

@@ -17,9 +17,7 @@ export const CARRY = 16;
 export const TEST = 32;
 export const HINT = 64;
 
-/** @type {never[]} */
-const empty = [];
-Object.freeze(empty);
+/** @typedef {{ first: Int32Array, to: Int32Array }} Paths */
 
 /**
  * Edges stay in the original order. Only the two permutations change when
@@ -33,11 +31,11 @@ export class BlockEdges {
      */
     constructor(blocks, returns, callReturn){
         const count = blocks.length;
-        /** @type {number[][] | null} */
+        /** @type {Paths | null} */
         this.incoming = null;
         this.original = blockIndex(blocks);
         this.placed = i32Table(count);
-        this.order = Array.from({ length: count }, (_, i)=>i);
+        this.order = i32Table(count);
         this.first = i32Table(count + 1);
         this.exposed = u8Table(count);
         let bound = 0;
@@ -54,7 +52,7 @@ export class BlockEdges {
         {
             const block = blocks[i];
             const { kind, targets, next, table, predicted } = block.exit;
-            this.placed[i] = i;
+            this.order[i] = this.placed[i] = i;
             const branch = kind === 'jcc' || kind === 'loop';
             const falls = branch || kind === 'fallthrough';
             const direct = falls || kind === 'jump';
@@ -155,30 +153,69 @@ export class BlockEdges {
 
     /** @param {number} mask @param {boolean} [reverse] */
     lists(mask, reverse = false){
-        /** @type {number[][]} */
-        const lists = new Array(this.order.length).fill(empty);
-        for (let i = 0; i < this.order.length; i++)
+        const count = this.order.length;
+        const first = i32Table(count + 1);
+        const to = i32Table(this.first[count]);
+        let end = 0;
+        // Predecessors must stay in emitting order. Count them first, then
+        // fill each row backwards so its cursor becomes its start again.
+        for (let pass = reverse ? 1 : 0; pass >= 0; pass--)
         {
-            const from = this.order[i];
-            for (let e = this.first[from]; e < this.first[from + 1]; e++)
+            for (let k = 0; k < count; k++)
             {
-                if (this.use[e] & mask)
+                const i = reverse && !pass ? count - k - 1 : k;
+                const from = this.order[i];
+                for (let e = this.first[from]; e < this.first[from + 1]; e++)
                 {
-                    const to = this.placed[this.to[e]];
-                    const at = reverse ? to : i;
-                    const list = lists[at];
-                    const value = reverse ? i : to;
-                    if (list === empty)
+                    if (!(this.use[e] & mask))
                     {
-                        lists[at] = [value];
+                        continue;
                     }
-                    else if (reverse ? list[list.length - 1] !== i : !list.includes(value))
+                    const target = this.placed[this.to[e]];
+                    if (pass)
                     {
-                        list.push(value);
+                        first[target]++;
                     }
+                    else if (reverse)
+                    {
+                        to[--first[target]] = i;
+                    }
+                    else
+                    {
+                        to[end++] = target;
+                    }
+                }
+                if (!reverse)
+                {
+                    first[i + 1] = end;
+                }
+            }
+            if (pass)
+            {
+                for (let i = 1; i <= count; i++)
+                {
+                    first[i] += first[i - 1];
                 }
             }
         }
-        return lists;
+        // A branch and its fallthrough can name the same block.
+        end = 0;
+        const seen = i32Table(count);
+        for (let i = 0; i < count; i++)
+        {
+            let at = first[i];
+            first[i] = end;
+            for (; at < first[i + 1]; at++)
+            {
+                const value = to[at];
+                if (seen[value] !== i + 1)
+                {
+                    seen[value] = i + 1;
+                    to[end++] = value;
+                }
+            }
+        }
+        first[count] = end;
+        return { first, to };
     }
 }

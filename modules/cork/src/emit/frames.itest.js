@@ -26,7 +26,8 @@ import { MODE_64 } from '../decode/decoder.js';
 import { emitRegion, enterRegion, Exit, finishModule, mathImports, prepareModule }
     from './region.js';
 import { createTestMachine } from '../testing/machine.js';
-import { FIXED_FRAME_MISS, STACK_FRAME_MISS, stackWindow } from './memory.js';
+import { FIXED_FRAME_MISS, STACK_FRAME_MISS, registerValues, stackWindow } from './memory.js';
+import { closeTables, f64Table, openTables } from './workspace.js';
 import { buildHelpersModule } from './helpers.js';
 import { BlockMemory } from '../interp.js';
 import { Tables, mmuAt, nullFrameOf, ownLayout, pagesFor, pageFlagsAt, tablesSize,
@@ -758,8 +759,18 @@ for (const word of /** @type {const} */ ([4, 8]))
         const bytes = [0x50, 0x51, 0x59, 0x58, 0xf4];
         const region = formRegion(address=>bytes[address] ?? 0xf4, 0,
             word === 8 ? { mode: MODE_64 } : {});
-        assert.deepEqual(stackWindow(region.blocks[0], word, ()=>false),
-            [{ delta: 0, low: -2 * word, high: 0 }]);
+        openTables();
+        try
+        {
+            const row = f64Table(6);
+            assert.ok(stackWindow(region.blocks[0], word, ()=>false, row, 0,
+                registerValues(word * 2)));
+            assert.deepEqual(Array.from(row), [-2 * word, 0, 0, 0, 0, 1]);
+        }
+        finally
+        {
+            closeTables();
+        }
     });
 
     test(`esp moved anywhere starts a segment of its own (slot ${word})`, ()=>{
@@ -768,8 +779,18 @@ for (const word of /** @type {const} */ ([4, 8]))
         const region = formRegion(address=>bytes[address] ?? 0xf4, 0,
             word === 8 ? { mode: MODE_64 } : {});
         const moves = (/** @type {{ op: string }} */ ins)=>ins.op === 'mov';
-        assert.deepEqual(stackWindow(region.blocks[0], word, moves),
-            [{ delta: -word, low: -word, high: 0 }, { delta: 0, low: -word, high: 0 }]);
+        openTables();
+        try
+        {
+            const row = f64Table(6);
+            assert.ok(stackWindow(region.blocks[0], word, moves, row, 0,
+                registerValues(word * 2)));
+            assert.deepEqual(Array.from(row), [-word, 0, -word, 0, 0, 2]);
+        }
+        finally
+        {
+            closeTables();
+        }
     });
 }
 

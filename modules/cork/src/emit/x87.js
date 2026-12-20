@@ -61,7 +61,7 @@ import { I32, floatConditionOf } from './flags.js';
 import { Local, Exit, STATE_PARAMS, controlName } from './region.js';
 import { accessAddress, prepare, writeReg } from './integer.js';
 import { PRECISION, noPlace, noteStore, placedAddress, ram, ramAt } from './memory.js';
-import { memory64Of, scratchLocals } from './bases.js';
+import { helperMemory } from './bases.js';
 import { blockIndex, callsOut, endsInCall, inlineReturns, instructionCount } from '../region.js';
 import { exactWrites } from '../ir-x87.js';
 import { atState } from './bases.js';
@@ -5184,7 +5184,7 @@ export function addInvalidHelper(m, layout){
     const b = new Body();
     /** @type {number[]} */
     const locals = [];
-    b.memory64 = memory64Of(layout, scratchLocals(locals, 4));
+    b.memory64 = helperMemory(layout, locals, 4);
     const at = layout.nanFirst ?? -1;
     b.localGet(0).localGet(0).op(F64.eq).localGet(1).localGet(1).op(F64.eq).op(I32.and);
     b.if(EMPTY);

@@ -9,6 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
+import { random } from '../testing/sequences.js';
 import { WORKER_WORKSPACE_BYTES } from './workspace.js';
 
 const AT = 0x400000;
@@ -38,10 +39,11 @@ function blocksOf(instruction, per, bytes, code = []){
 /**
  * The caps with the predicted callees' room: an indirect call at the entry told
  * thirty-two callees, each a leaf of fifteen blocks near its 512 bytes.
+ * @param {number[]} [instruction]
  * @returns {{ code: number[], targets: number[] }}
  */
-function predictedCaps(){
-    const code = blocksOf(PUSH_MEMORY, 30, 8256, [0xff, 0xd0]);
+function predictedCaps(instruction = PUSH_MEMORY){
+    const code = blocksOf(instruction, 60 / instruction.length, 8256, [0xff, 0xd0]);
     code.push(0xc3);
     /** @type {number[]} */
     const targets = [];
@@ -53,7 +55,7 @@ function predictedCaps(){
         }
         targets.push(AT + code.length);
         const start = code.length;
-        blocksOf(PUSH_MEMORY, 16, 15 * 34, code);
+        blocksOf(instruction, 32 / instruction.length, 15 * 34, code);
         while (code.length - start < 511)
         {
             code.push(0x90);
@@ -177,6 +179,56 @@ function translateInWorker(program, bits){
 
 for (const bits of /** @type {const} */ ([32, 64]))
 {
+    test(`inherited disjoint pushes share storage, ${bits}-bit`, async()=>{
+        const code = blocksOf([0x50, 0x83, 0xec, 4], 4, 120 * 18);
+        code.push(0xf4);
+        const { peak, blocks } = await translateInWorker(code, bits, WORKER_WORKSPACE_BYTES);
+        assert.equal(blocks, 121);
+        assert.ok(peak <= 82_000, `${peak} bytes`);
+    });
+
+    test(`loads replacing their own base at predicted caps, ${bits}-bit`, async()=>{
+        const { code, targets } = predictedCaps([0x8b, 0x00]);
+        const { peak, blocks, instructions } = await translateInWorker(code, bits,
+            WORKER_WORKSPACE_BYTES, targets);
+        assert.ok(blocks > 600 && instructions > 12000, `${blocks} blocks, ${instructions}`);
+        assert.ok(peak <= 235_000, `${peak} bytes`);
+    });
+
+    test(`the worker can leave excess stores to individual checks, ${bits}-bit`, async()=>{
+        const { code, targets } = predictedCaps([0x89, 0x10, 0x8b, 0x00]);
+        const { blocks, instructions } = await translateInWorker(code, bits,
+            WORKER_WORKSPACE_BYTES, targets);
+        assert.ok(blocks > 600 && instructions > 12000, `${blocks} blocks, ${instructions}`);
+    });
+
+    test(`mixed store chains use linear workspace, ${bits}-bit`, async()=>{
+        const next = random(0x5eed);
+        for (const length of [32, 64, 120])
+        {
+            const code = [];
+            for (let t = 0; t < length; t++)
+            {
+                for (let k = 0; k < 4; k++)
+                {
+                    code.push(0x8b, 0x00, 0x50);
+                    if (bits === 64)
+                    {
+                        code.push(0x48);
+                    }
+                    code.push(0x83, 0xec, 1 + Math.floor(next() * 4));
+                }
+                code.push(0x74, 0);
+            }
+            code.push(0xf4);
+            const { peak, blocks, instructions } = await translateInWorker(code, bits,
+                WORKER_WORKSPACE_BYTES);
+            assert.equal(blocks, length + 1);
+            assert.equal(instructions, 13 * length + 1);
+            assert.ok(peak <= 16_384 + 512 * length, `${length} blocks, ${peak} bytes`);
+        }
+    });
+
     test(`the region's own caps of one-access instructions fit a worker's range, ${bits}-bit`,
         async()=>{
             const { peak, instructions, blocks } = await translateInWorker(
@@ -191,8 +243,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const { peak, instructions } = await translateInWorker(
                 { code: blocksOf(PUSH_MEMORY, 30, 8256) }, bits);
             assert.ok(instructions > 4000, `${instructions} instructions`);
-            // Measured: 88.8 KB and 101.8 KB.
-            assert.ok(peak <= (bits === 64 ? 108_000 : 94_000), `${peak} bytes`);
+            assert.ok(peak <= 82_000, `${peak} bytes`);
         });
 
     test(`the caps with every predicted callee formed in, ${bits}-bit`, async()=>{
@@ -200,7 +251,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const { peak, instructions, blocks } = await translateInWorker(
             { code, calls: new Map([[AT, targets]]) }, bits);
         assert.ok(blocks > 600 && instructions > 12000, `${blocks} blocks, ${instructions}`);
-        assert.ok(peak <= (bits === 64 ? 365_000 : 300_000), `${peak} bytes`);
+        assert.ok(peak <= 300_000, `${peak} bytes`);
     });
 
     test(`four full switches fit while forming, ${bits}-bit`, async()=>{

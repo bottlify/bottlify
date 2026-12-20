@@ -12,6 +12,7 @@ import { MODE_64 } from '../decode/decoder.js';
 import { random } from '../testing/sequences.js';
 import { formRegion, inlineReturns } from '../region.js';
 import { Body, EMPTY, ModuleBuilder, ValType, leb128s64 } from '../wasm/encoder.js';
+import { LocalSet } from '../wasm/local-set.js';
 import { ownLayout } from '../runtime/layout.js';
 import { blockState, interpret } from '../interp.js';
 import {
@@ -773,7 +774,9 @@ test('the flag liveness over a region is the walk of every instruction to a fixe
                 {
                     const plan = planFlags(blocks, edges, startOf, precise);
                     assert.deepEqual({ liveIn: [...plan.liveIn], out: [...plan.out],
-                        after: [...plan.after], live: [...plan.live] }, walked(blocks, precise));
+                        after: Array.from(plan.after, flags=>flags & 0x7fff),
+                        live: Array.from(plan.after, flags=>flags >>> 15) },
+                    walked(blocks, precise));
                 }
             }
             finally
@@ -808,12 +811,18 @@ test('a call, return, trap and switch pass different facts in emitting order', (
         for (const callReturn of [false, true])
         {
             const edges = new BlockEdges(blocks, new Map([[40, [30]]]), callReturn);
-            edges.order = [0, 1, 3, 2, 4, 5];
+            edges.order.set([0, 1, 3, 2, 4, 5]);
             edges.placed.set(edges.order);
-            assert.deepEqual(edges.lists(JUMP), [callReturn ? [1] : [], [2], [3], [4], [1], [2]]);
-            assert.deepEqual(edges.lists(WINDOW), [[], [2], [3], [], [], [2]]);
-            assert.deepEqual(edges.lists(RESET), [[], [], [], [4], [1], []]);
-            assert.deepEqual(edges.lists(FLAGS), [[], [], [], [], [], [2]]);
+            const lists = (/** @type {number} */ mask, reverse = false)=>{
+                const { first, to } = edges.lists(mask, reverse);
+                return blocks.map((_, i)=>Array.from(to.subarray(first[i], first[i + 1])));
+            };
+            assert.deepEqual(lists(JUMP, true), [[], callReturn ? [0, 4] : [4], [1, 5],
+                [2], [3], []]);
+            assert.deepEqual(lists(JUMP), [callReturn ? [1] : [], [2], [3], [4], [1], [2]]);
+            assert.deepEqual(lists(WINDOW), [[], [2], [3], [], [], [2]]);
+            assert.deepEqual(lists(RESET), [[], [], [], [4], [1], []]);
+            assert.deepEqual(lists(FLAGS), [[], [], [], [], [], [2]]);
             assert.equal(edges.exposed[5], 1);
             assert.equal(edges.get(40), 2);
             assert.equal(edges.original.get(40), 3);
@@ -832,11 +841,11 @@ test('a shared callee returns to its callers in the order the x87 tracker sees',
         shaped(30, 'call', [50], 40), shaped(40, 'hlt', [], 50), shaped(50, 'ret', [], 60)];
     const original = inlineReturns(regionOf(blocks));
     const edges = new BlockEdges(blocks, original, false);
-    edges.order = [2, 4, 3, 0, 1];
+    edges.order.set([2, 4, 3, 0, 1]);
     edges.order.forEach((at, i)=>{
         edges.placed[at] = i;
     });
-    const emitted = regionOf(edges.order.map(at=>blocks[at]));
+    const emitted = regionOf(Array.from(edges.order, at=>blocks[at]));
     assert.deepEqual(inlineReturns(emitted, edges).get(50), [40, 20]);
     assert.deepEqual(original.get(50), [20, 40]);
 });
@@ -1351,10 +1360,11 @@ test('memory64 numbers the x87 store scratch before the frame checks in cached b
     {
         const emitter = new RegionEmitter(context, region, { entryTop: 0 });
         emitter.emit();
-        const locals = emitter.lazyLocals;
-        const value = locals.get(`scratch${ValType.f64}`);
-        const bits = locals.get(`fixedBits${ValType.i32}`);
-        assert.ok(value !== undefined && bits !== undefined && value < bits);
+        const count = emitter.localTypes.length;
+        const value = emitter.lazyLocal(ValType.f64, 'scratch');
+        const bits = emitter.lazyLocal(ValType.i32, 'fixedBits');
+        assert.equal(emitter.localTypes.length, count, 'both locals were already assigned');
+        assert.ok(value < bits);
     }
     finally
     {
@@ -1422,5 +1432,38 @@ test('each change to the imported memory, globals, table or functions separates 
     {
         assert.deepEqual(encoded(), original);
         assert.notDeepEqual(change(), original);
+    }
+});
+
+test('a point keeps each register distinct when the range takes the place of ebx', ()=>{
+    const region = formRegion(()=>0xf4, CODE);
+    openTables();
+    try
+    {
+        for (const placed of [false, true])
+        {
+            const layout = { ...ownLayout({ ramSize: 16 << 20 }), placed };
+            const context = prepareModule(new ModuleBuilder(), layout,
+                { simd: true, tailCalls: true }, {}, { hash: true, callReturn: true });
+            const emitter = new RegionEmitter(context, region);
+            assert.ok(emitter.pathStores);
+            const { range, regLocal } = emitter.width;
+            for (let mask = 0; mask < 256; mask++)
+            {
+                const written = new LocalSet(range === undefined ? [] : [range]);
+                for (let r = 0; r < 8; r++)
+                {
+                    if (mask & 1 << r)
+                    {
+                        written.add(regLocal[r]);
+                    }
+                }
+                assert.equal(emitter.snapshot(written), mask << 2);
+            }
+        }
+    }
+    finally
+    {
+        closeTables();
     }
 });

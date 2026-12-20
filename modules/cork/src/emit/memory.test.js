@@ -10,7 +10,8 @@ import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
 import { PageFlag } from '../runtime/pages.js';
 import { random } from '../testing/sequences.js';
-import { closeTables, openTables } from './workspace.js';
+import { closeTables, openTables, placeWorkerWorkspace, releaseWorkspace } from './workspace.js';
+import { placeTestWorkspace } from '../testing/workspace.fixture.js';
 import {
     describeAccesses, planLoop, planRegion, readUndoLog, resetUndoLog, seamStop, spansOf,
     wrappedAddress,
@@ -359,6 +360,29 @@ test('a group whose stores land in code leaves before it; code beside them does 
     const beside = once(bytes, { regs: { ebx: 0x3000, eax: 9 }, code: [[0x3800, 0x20]] });
     assert.equal(beside.exit.kind, Exit.HALT, 'the page holds code, the stores\' granules not');
     assert.equal(beside.m.readU32(0x3004), 9);
+});
+
+test('a window tests exactly its stores after merging spans in any order', ()=>{
+    const next = random(0x5ca7);
+    const DATA = 0x3000;
+    for (let trial = 0; trial < 12; trial++)
+    {
+        const offsets = [0, 4, 8, 2, 256, 512, 516, 520, 768, 1024];
+        for (let i = offsets.length - 1; i > 0; i--)
+        {
+            const j = Math.floor(next() * (i + 1));
+            [offsets[i], offsets[j]] = [offsets[j], offsets[i]];
+        }
+        const bytes = offsets.flatMap(offset=>[0x89, 0x83, ...le(offset)]);
+        const at = trial % 2 ? 384 : offsets[trial % offsets.length];
+        const { exit, m } = once(bytes, { regs: { ebx: DATA, eax: -1 }, code: [[DATA + at, 1]] });
+        const hit = offsets.some(offset=>at >= offset && at < offset + 4);
+        assert.equal(exit.kind, hit ? Exit.UNTRANSLATED : Exit.HALT);
+        for (const offset of offsets)
+        {
+            assert.equal(m.readU32(DATA + offset), hit ? 0 : 0xffffffff);
+        }
+    }
 });
 
 test('pushes and pops are one group off esp, checked once', ()=>{
@@ -830,6 +854,69 @@ function againstInterpreter(setup, entry, what){
     return exit;
 }
 
+test('entering a store chain tests only the rebased suffix, including gaps', ()=>{
+    const offsets = [768, 256, 1024, 0, 512];
+    const bytes = offsets.flatMap(offset=>[
+        0x89, 0x83, ...le(offset),  // mov [ebx+offset], eax
+        0x83, 0xc3, 32,            // add ebx, 32
+        0x74, 0,                   // jz next
+    ]);
+    bytes.push(0xf4);
+    for (let first = 0; first < offsets.length; first++)
+    {
+        const entry = CODE + first * 11;
+        for (const marked of [first - 1, first, offsets.length - 1])
+        {
+            const address = 0x4000 + (offsets[marked] ?? 1856) + 32 * marked;
+            const exit = againstInterpreter(m=>{
+                m.write(CODE, bytes);
+                m.setReg('eax', -1);
+                m.setReg('ebx', 0x4000 + 32 * first);
+                m.pages.markCode(address, 1);
+            }, entry, `entry ${first}, store ${marked}`);
+            assert.equal(exit.kind, marked < first ? Exit.HALT : Exit.UNTRANSLATED);
+        }
+    }
+});
+
+test('a full planner gives back its rows and checks each access', async()=>{
+    const next = random(0xb10c);
+    try
+    {
+        for (let trial = 0; trial < 3; trial++)
+        {
+            /** @type {number[]} */
+            const bytes = [];
+            for (let i = 0; i < 600; i++)
+            {
+                // mov [eax+disp], edx then mov eax, [eax]. Each pair
+                // qualifies, but the next pair needs its own window.
+                bytes.push(0x89, 0x50, 4 + Math.floor(next() * 120), 0x8b, 0);
+            }
+            bytes.push(0xf4);
+            const value = Math.floor(next() * 0x80000000);
+            for (const pages of [8, 1])
+            {
+                placeWorkerWorkspace(new WebAssembly.Memory({ initial: pages }), 0, pages << 16);
+                const plan = planRegion(regionOf(bytes).blocks);
+                assert.equal(plan.blocks[0].size, pages === 1 ? 0 : 1200);
+                const exit = againstInterpreter(m=>{
+                    m.write(CODE, bytes);
+                    m.write(0x4000, le(0x4000));
+                    m.setReg('eax', 0x4000);
+                    m.setReg('edx', value);
+                }, CODE, `trial ${trial}, ${pages} pages`);
+                assert.equal(exit.kind, Exit.HALT);
+            }
+        }
+    }
+    finally
+    {
+        releaseWorkspace();
+        await placeTestWorkspace();
+    }
+});
+
 test('a window reaches a block only its block leads to, tested there only when entered elsewhere',
     ()=>{
         const bytes = [
@@ -1273,11 +1360,11 @@ test('a loop and its checked body can reuse the region descriptors at either wid
                 long ? { mode: MODE_64 } : {});
             const loop = blocks[1];
             assert.equal(loop.exit.targets[0], loop.start);
-            const fresh = planLoop(loop.instructions, long);
-            assert.ok(fresh?.plan.has(1), 'the push uses both streams');
             openTables();
             try
             {
+                const fresh = planLoop(loop.instructions, long);
+                assert.ok(fresh?.plan.slots[1], 'the push uses both streams');
                 const { descriptors, startOf } = describeAccesses(blocks, long);
                 const slice = descriptors.subarray(startOf[1], startOf[2]);
                 const sources = describeAccesses([loop], long, slice);
@@ -1294,29 +1381,38 @@ test('a loop and its checked body can reuse the region descriptors at either wid
 });
 
 test('a self-loop of string instructions streams its pointers while DF is clear', ()=>{
-    const loop = planLoop(regionOf([
-        0xa4,                               // movsb
-        0x39, 0xc7,                         // cmp edi, eax
-        0x75, 0xfb,                         // jne back
-    ]).blocks[0].instructions);
-    assert.ok(loop !== null && loop.forward, 'planned for DF clear');
-    assert.deepEqual(loop.streams.map(s=>[s.base, s.stride, s.store]).sort(),
-        [[6, 1, false], [7, 1, true]]);
-    assert.ok(loop.plan.get(0)?.store, 'the movs is planned, its store with it');
-    assert.equal(loop.turns, 4097);
-    // A loop that writes DF itself is planned for no direction.
-    const flips = planLoop(regionOf([0xfd, 0xa5, 0x39, 0xc7, 0x75, 0xfa]).blocks[0].instructions);
-    assert.ok(flips === null || !flips.plan.has(1));
-    // A register copied from a pointer moves with it: lea ecx, [ebx+1];
-    // mov ebx, ecx is ebx moved by one a turn.
-    const copied = planLoop(regionOf([
-        0x0f, 0xb6, 0x43, 0x01,             // movzx eax, byte [ebx+1]
-        0x8d, 0x4b, 0x01,                   // lea ecx, [ebx+1]
-        0x89, 0xcb,                         // mov ebx, ecx
-        0x84, 0xc0,                         // test al, al
-        0x75, 0xf3,                         // jnz back
-    ]).blocks[0].instructions);
-    assert.deepEqual(copied?.streams.map(s=>[s.base, s.stride, s.lo]), [[3, 1, 1]]);
+    openTables();
+    try
+    {
+        const loop = planLoop(regionOf([
+            0xa4,                               // movsb
+            0x39, 0xc7,                         // cmp edi, eax
+            0x75, 0xfb,                         // jne back
+        ]).blocks[0].instructions);
+        assert.ok(loop !== null && loop.forward, 'planned for DF clear');
+        assert.deepEqual(loop.streams.map(s=>[s.base, s.stride, s.store]).sort(),
+            [[6, 1, false], [7, 1, true]]);
+        assert.ok(loop.plan.select(0)?.store, 'the movs is planned, its store with it');
+        assert.equal(loop.turns, 4097);
+        // A loop that writes DF itself is planned for no direction.
+        const flipped = regionOf([0xfd, 0xa5, 0x39, 0xc7, 0x75, 0xfa]);
+        const flips = planLoop(flipped.blocks[0].instructions);
+        assert.ok(flips === null || !flips.plan.slots[1]);
+        // A register copied from a pointer moves with it: lea ecx, [ebx+1];
+        // mov ebx, ecx is ebx moved by one a turn.
+        const copied = planLoop(regionOf([
+            0x0f, 0xb6, 0x43, 0x01,             // movzx eax, byte [ebx+1]
+            0x8d, 0x4b, 0x01,                   // lea ecx, [ebx+1]
+            0x89, 0xcb,                         // mov ebx, ecx
+            0x84, 0xc0,                         // test al, al
+            0x75, 0xf3,                         // jnz back
+        ]).blocks[0].instructions);
+        assert.deepEqual(copied?.streams.map(s=>[s.base, s.stride, s.lo]), [[3, 1, 1]]);
+    }
+    finally
+    {
+        closeTables();
+    }
 });
 
 test('an address past a RAM short of it is found at its distance from RAM\'s end, whatever the'

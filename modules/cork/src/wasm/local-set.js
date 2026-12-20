@@ -69,6 +69,11 @@ export class LocalSet {
         return this;
     }
 
+    /** The first 32 locals as a mask for a snapshot of the i386 state. */
+    lowWord(){
+        return this.length === 0 ? 0 : this.rows[this.at];
+    }
+
     /** @param {number} local */
     has(local){
         const word = local >>> 5;

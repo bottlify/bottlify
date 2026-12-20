@@ -203,27 +203,27 @@ export const memory64Of = (layout, scratch, place = false)=>(layout.address === 
     ? { ranged: layout.placed === true, scratch, place } : null);
 
 /**
- * Scratch locals made as a body asks (`Body.memory64`): one of each type, and a second,
- * pushed onto the function's `locals`, the first of which is local `first`.
- *
- * @param {number[]} locals @param {number} first
- * @returns {(type: number, second?: number) => number}
+ * Helpers append only scratch after their declared locals. A compare-exchange
+ * asks for its first operand before the second, so the suffix is the index.
+ * @param {StateLayout} layout @param {number[]} locals @param {number} first
  */
-export function scratchLocals(locals, first){
-    // Memory32 helpers never ask for a scratch local.
-    /** @type {Map<number, number> | undefined} */
-    let made;
-    return (type, second = 0)=>{
-        const key = type * 2 + second;
-        let local = made?.get(key);
-        if (local === undefined)
+export function helperMemory(layout, locals, first){
+    if (layout.address !== 'i64')
+    {
+        return null;
+    }
+    const start = locals.length;
+    return memory64Of(layout, (type, second = 0)=>{
+        for (let i = start; i < locals.length; i++)
         {
-            local = first + locals.length;
-            locals.push(type);
-            (made ??= new Map()).set(key, local);
+            if (locals[i] === type && second-- === 0)
+            {
+                return first + i;
+            }
         }
-        return local;
-    };
+        locals.push(type);
+        return first + locals.length - 1;
+    });
 }
 
 /** The type of a frame's delta a module holds: a memory64's i64. @param {StateLayout} layout */

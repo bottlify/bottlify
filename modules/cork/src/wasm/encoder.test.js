@@ -1004,3 +1004,46 @@ test('section sizes include nested UTF-8 lengths and leave the record header fre
     const exported = /** @type {any} */ (new WebAssembly.Instance(module).exports);
     assert.equal(exported[label](), 42);
 });
+
+test('drafts track the same local bits with dirty scratch and owned storage', ()=>{
+    const next = seeded(0x5ca7);
+    for (let trial = 0; trial < 64; trial++)
+    {
+        const m = new ModuleBuilder();
+        const owned = m.draft(64);
+        const borrowed = m.draft(64, words=>new Int32Array(words).fill(-1));
+        const used = new Set(), written = new Set();
+        for (let k = 0; k < 100; k++)
+        {
+            const local = k < 4 ? [15, 16, 63, 64][k] : next(320);
+            const write = next(2);
+            used.add(local);
+            if (write)
+            {
+                written.add(local);
+            }
+            for (const body of [owned, borrowed])
+            {
+                if (write)
+                {
+                    body.i32const(k).localSet(local);
+                }
+                else
+                {
+                    body.localGet(local).drop();
+                }
+            }
+        }
+        for (const body of [owned, borrowed])
+        {
+            for (let i = 0; i < 350; i++)
+            {
+                assert.equal(body.uses(i), used.has(i));
+                assert.equal(body.writes(i), written.has(i));
+            }
+        }
+        assert.deepEqual(borrowed.toBytes(), owned.toBytes());
+        owned.release();
+        borrowed.release();
+    }
+});

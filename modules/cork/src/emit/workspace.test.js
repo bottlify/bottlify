@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import {
-    closeTables, f64Table, i32Table, lastingI32Table, openTables, placeWorkspace, placeWorkspaceIn,
+    closeTables, f64Table, i32Table, lastingI32Table, openTables, optionalTables, placeWorkspace,
+    placeWorkspaceIn, placeWorkerWorkspace,
     releaseWorkspace, u8Table, workspaceMost, workspacePlaced, workspaceTranslation,
 } from './workspace.js';
 
@@ -62,6 +63,31 @@ test('tables are zeroed and aligned; a scope gives back what was taken in it, th
             releaseWorkspace();
         }
     });
+
+test('optional tables roll back both ends without hiding other errors', ()=>{
+    placeWorkerWorkspace(new WebAssembly.Memory({ initial: 1 }), 0, 256);
+    openTables();
+    try
+    {
+        const low = i32Table(8).fill(1);
+        const high = lastingI32Table(8).fill(2);
+        assert.equal(optionalTables(()=>{
+            i32Table(8);
+            lastingI32Table(16);
+            return i32Table(1);
+        }), null);
+        assert.throws(()=>optionalTables(()=>{ throw new Error('broken'); }), /broken/);
+        const middle = i32Table(48).fill(3);
+        assert.equal(middle.byteOffset, 32);
+        assert.ok(low.every(word=>word === 1));
+        assert.ok(high.every(word=>word === 2));
+    }
+    finally
+    {
+        closeTables();
+        releaseWorkspace();
+    }
+});
 
 test('a translation past its range goes on in a larger one, the first given back at the end',
     ()=>{
