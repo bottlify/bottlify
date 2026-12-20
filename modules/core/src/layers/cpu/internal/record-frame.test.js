@@ -6,8 +6,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deflateRawSync } from 'node:zlib';
-import { frame, inflateRaw, plain, unframe, unframeLater } from './record-frame.js';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import { regionModule } from '../../../../../cork/src/region-module.js';
+import { allocationPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
+import { deflateRaw, frame, framing, inflateRaw, plain, unframe, unframeLater }
+    from './record-frame.js';
 
 /** Bytes of a kind deflate meets in translated code: repeats near and far, and noise. */
 const sample = (/** @type {number} */ seed, /** @type {number} */ length)=>{
@@ -72,40 +75,79 @@ test('a framed record reads back whole; a small one is kept as it is, a bad one 
         assert.equal(unframe(new Uint8Array(0)), null);
     });
 
-test('a compressed record is copied once, its pieces straight behind the kind byte', async()=>{
-    const big = sample(5, 300000);
-    const joined = Response.prototype.arrayBuffer;
-    const set = Uint8Array.prototype.set;
-    let joins = 0;
-    let copied = 0;
-    Response.prototype.arrayBuffer = function(){
-        joins++;
-        return joined.call(this);
-    };
-    /** @type {ArrayBufferLike[]} */
-    const targets = [];
-    /** @type {(this: Uint8Array, source: ArrayLike<number>, at?: number) => void} */
-    const counted = function(source, at){
-        targets.push(this.buffer);
-        copied += source.length;
-        return set.call(this, source, at);
-    };
-    Uint8Array.prototype.set = /** @type {any} */ (counted);
-    /** @type {Uint8Array} */
-    let framed;
-    try
+test('stored, fixed and dynamic blocks agree with both inflaters', ()=>{
+    const noise = new Uint8Array(100000);
+    let seed = 43;
+    for (let i = 0; i < noise.length; i++)
     {
-        framed = await frame(big);
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        noise[i] = seed >>> 24;
     }
-    finally
+    const mixed = new Uint8Array(200000);
+    mixed.set(noise, 65535);
+    const kinds = new Set();
+    for (const raw of [new Uint8Array(), Uint8Array.of(255), noise, mixed,
+        new Uint8Array(2 << 20).fill(127),
+        ...Array.from({ length: 30 }, (_, i)=>sample(i + 1, i * i * 233))])
     {
-        Response.prototype.arrayBuffer = joined;
-        Uint8Array.prototype.set = set;
+        const { output, length } = deflateRaw(raw);
+        const packed = output.subarray(0, length);
+        kinds.add((packed[0] >> 1) & 3);
+        assert.deepEqual(inflateRaw(packed), raw);
+        assert.deepEqual(new Uint8Array(inflateRawSync(packed)), raw);
+        const framed = frame(raw);
+        assert.ok(framed instanceof Uint8Array);
+        assert.equal(framed[0], raw === noise || raw.length < 1024 ? 0 : 2);
+        assert.deepEqual(unframe(framed), raw);
     }
-    assert.equal(framed[0], 2, 'compressed');
-    assert.equal(joins, 0, 'no join of the stream before the frame is laid');
-    assert.ok(copied >= framed.length - 1 && targets.includes(framed.buffer), 'laid by set');
-    assert.deepEqual(unframe(framed), big);
+    assert.deepEqual(kinds, new Set([0, 1, 2]));
+});
+
+test('cork modules round trip through the store and an independent inflater', ()=>{
+    for (const bits of /** @type {const} */ ([32, 64]))
+    {
+        const { wasm } = regionModule({ code: [0xe8, 16, 0, 0, 0, 0x8b, 0xc3, 0xc3],
+            at: 0x400000, bits, hash: true, callReturn: true, looseStacks: true });
+        const packed = frame(wasm);
+        assert.ok(packed instanceof Uint8Array);
+        assert.equal(packed[0], 2);
+        assert.deepEqual(unframe(packed), wasm);
+        assert.deepEqual(new Uint8Array(inflateRawSync(packed.subarray(5))), wasm);
+    }
+});
+
+test('a burst needs no streams and delayed writers survive reuse of the workspace', async t=>{
+    const original = globalThis.CompressionStream;
+    t.after(()=>{ globalThis.CompressionStream = original; });
+    let streams = 0;
+    globalThis.CompressionStream = new Proxy(original, { construct(target, args){
+        streams++;
+        return Reflect.construct(target, args);
+    } });
+    const records = Array.from({ length: 200 }, (_, i)=>sample(i + 1, 1024 + i));
+    const frames = await Promise.all(records.map(framing));
+    assert.equal(streams, 0);
+    for (const [i, framed] of frames.entries())
+    {
+        const out = new Uint8Array(framed.length);
+        framed.write(out);
+        assert.equal(out[0], 2);
+        assert.deepEqual(unframe(out), records[i]);
+    }
+    const body = new Uint8Array(2048);
+    let index = 0;
+    const { heap, buffers } = await allocationPerCall(()=>{
+        const next = framing(records[index++ % records.length]);
+        next.write(body);
+    }, { calls: 200 });
+    t.diagnostic(`bytes per record: ${heap} heap, ${buffers} buffers`);
+    assert.ok(heap < 256 && buffers < 1);
+
+    // Exclude the caller's length and writer to measure the compressor alone.
+    const large = sample(35, 65536);
+    const raw = await allocationPerCall(()=>{ deflateRaw(large); }, { calls: 200 });
+    t.diagnostic(`bytes per deflate: ${raw.heap} heap, ${raw.buffers} buffers`);
+    assert.ok(raw.heap < 32 && raw.buffers < 1);
 });
 
 test('a record compressed before it carried its length still reads back', async()=>{

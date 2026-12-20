@@ -51,9 +51,13 @@ test('the store says whether its translators share: a key put again, a miss of a
     assert.equal(store.getNow('later'), null);
     await store.put('later', SMALL.slice());
     assert.equal(store.getNow('never'), null);
-    const coming = store.put('coming', LARGE.slice());
+    const packed = await frame(LARGE);
+    const coming = store.roomFor?.('coming', packed.length);
+    assert.ok(coming);
     assert.equal(store.getNow('coming'), null, 'asked before the put was kept');
-    await coming;
+    coming.view.set(packed);
+    assert.ok(coming.done(true));
+    assert.deepEqual(store.getNow('coming'), LARGE);
     assert.deepEqual(store.stats().sharing, { putAgain: 1, missedInFlight: 1, missedThenPut: 2,
         missedNeverPut: 1 });
     await store.close();

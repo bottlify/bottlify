@@ -5,20 +5,16 @@
  */
 
 /**
- * A translation store's record as it lies in the records file: a byte that says
- * how, then the bytes. 0: as they are; 2: compressed, raw deflate (RFC 1951),
- * behind the record's own length (a 32-bit word); 1: compressed with no length,
- * as records were written before, still read.
+ * Translation records have a one-byte kind so a store can read old bodies
+ * alongside the ones it writes now.
  *
- * Translated code is wasm, which deflate makes five to six times smaller (a
- * cold run of Crysis's CPU benchmark: 1.19 GB of records, its first 200 MB to
- * 30.6 MB at the default level). A record is compressed by the platform's
- * `CompressionStream` as it is written, which is asynchronous as the write is,
- * and read back by `unframe` here, synchronously: an executor reads records
- * through a synchronous handle of its own between two slices, and the
- * platform's `DecompressionStream` has no synchronous form. The length lets the
- * record be read into one array of its size: guessed and grown, a read made
- * three of them (Doom 3: 900 MB of arrays over a run).
+ *   0   the record as it is
+ *   1   raw deflate without a length (read only)
+ *   2   a little-endian uint32 length followed by raw deflate
+ *
+ * The length lets an executor reserve the exact room in the cache before
+ * inflating between slices. Both directions run synchronously so a worker
+ * can reuse its tables as soon as the call returns.
  */
 
 /** Records under this many bytes are kept as they are: a region's few hundred. */
@@ -37,61 +33,49 @@ const asIs = bytes=>({ length: bytes.length + 1, write: into=>{
 } });
 
 /**
- * The record framed directly into the body the store reserves. A shared lend
- * expires before CompressionStream can read it. Write it plain on this turn.
+ * The store lends the input until write. A relay may wait for room across
+ * another compression, so only the latest writer can use the bytes in place.
  *
  * @param {Uint8Array} bytes
- * @returns {Framed | Promise<Framed>}
+ * @returns {Framed}
  */
 export function framing(bytes){
-    if (!(bytes.buffer instanceof ArrayBuffer) || bytes.length < SMALLEST_COMPRESSED
-        || typeof CompressionStream !== 'function')
+    if (bytes.length < SMALLEST_COMPRESSED)
     {
         return asIs(bytes);
     }
-    return compressed(bytes);
-}
-
-/** @param {Uint8Array} bytes @returns {Promise<Framed>} */
-async function compressed(bytes){
-    const reader = new ReadableStream({
-        start(controller){
-            controller.enqueue(bytes);
-            controller.close();
-        },
-    }).pipeThrough(new CompressionStream('deflate-raw')).getReader();
-    /** @type {Uint8Array[]} */
-    const pieces = [];
-    let length = HEAD;
-    for (let read = await reader.read(); !read.done; read = await reader.read())
+    const packed = deflateRaw(bytes);
+    const length = HEAD + packed.length;
+    if (length >= bytes.length)
     {
-        pieces.push(read.value);
-        length += read.value.length;
+        return asIs(bytes);
     }
-    if (length < bytes.length)
-    {
-        return { length, write: into=>{
-            into[0] = 2;
-            new DataView(into.buffer, into.byteOffset, HEAD).setUint32(1, bytes.length, true);
-            let at = HEAD;
-            for (const piece of pieces)
-            {
-                into.set(piece, at);
-                at += piece.length;
-            }
-        } };
-    }
-    return asIs(bytes);
+    const generation = packed.generation;
+    return { length, write: into=>{
+        if (generation !== packed.generation)
+        {
+            deflateRaw(bytes);
+        }
+        into[0] = 2;
+        into[1] = bytes.length;
+        into[2] = bytes.length >>> 8;
+        into[3] = bytes.length >>> 16;
+        into[4] = bytes.length >>> 24;
+        for (let i = HEAD; i < length; i++)
+        {
+            into[i] = packed.output[i - HEAD];
+        }
+    } };
 }
 
 /**
  * The record framed, in an array of its own: a seed's record.
  *
  * @param {Uint8Array} bytes
- * @returns {Promise<Uint8Array>}
+ * @returns {Uint8Array}
  */
-export async function frame(bytes){
-    const framed = await framing(bytes);
+export function frame(bytes){
+    const framed = framing(bytes);
     const out = new Uint8Array(framed.length);
     framed.write(out);
     return out;
@@ -216,29 +200,32 @@ const LENGTH_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35
 const LENGTH_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4,
     5, 5, 5, 5, 0];
 /** Distances 0-29: base and extra bits. */
-const DISTANCE_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513,
-    769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
-const DISTANCE_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10,
-    11, 11, 12, 12, 13, 13];
+const DISTANCE_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385,
+    513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+const DISTANCE_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10,
+    10, 11, 11, 12, 12, 13, 13];
 /** The order the code length code's lengths come in. */
 const CODE_LENGTH_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 /** The longest code deflate allows. */
 const MAX_BITS = 15;
 
-/**
- * A canonical Huffman code as a lookup table over its longest code's bits (the
- * symbol low, its length above, 0 for none), made in a reused `table`: a table
- * per block was most of what an inflate made.
- *
- * @param {Uint8Array} lengths  a code length per symbol, 0 for none
- * @param {Int32Array} [table]  where to make it; a new array where not given
- * @returns {{ table: Int32Array, bits: number }}
- */
-function huffman(lengths, table){
+/** A code's counts by length and next code, made once. */
+const count = new Uint16Array(MAX_BITS + 1);
+const next = new Uint16Array(MAX_BITS + 2);
+
+const fixedLiterals = new Uint8Array(288).fill(8);
+fixedLiterals.fill(9, 144, 256);
+fixedLiterals.fill(7, 256, 280);
+const fixedDistances = new Uint8Array(30).fill(5);
+
+/** RFC 1951 section 3.2.2, reversed for a low-bit-first buffer in either direction.
+ * @param {Uint8Array} lengths @param {Uint16Array} codes */
+function canonical(lengths, codes){
     let bits = 0;
     count.fill(0);
-    for (const length of lengths)
+    for (let i = 0; i < lengths.length; i++)
     {
+        const length = lengths[i];
         count[length]++;
         bits = Math.max(bits, length);
     }
@@ -249,9 +236,6 @@ function huffman(lengths, table){
         code = (code + count[length - 1]) << 1;
         next[length] = code;
     }
-    const size = 1 << Math.max(bits, 1);
-    const made = table && table.length >= size ? table : new Int32Array(size);
-    made.fill(0, 0, size);
     for (let symbol = 0; symbol < lengths.length; symbol++)
     {
         const length = lengths[symbol];
@@ -265,7 +249,37 @@ function huffman(lengths, table){
         {
             reversed = (reversed << 1) | (c & 1);
         }
-        for (let fill = reversed; fill < size; fill += 1 << length)
+        codes[symbol] = reversed;
+    }
+    return bits;
+}
+
+/* Read a block through a table indexed by its longest code. */
+
+const codes = new Uint16Array(288);
+
+/**
+ * A canonical Huffman code as a lookup table over its longest code's bits (the
+ * symbol low, its length above, 0 for none), made in a reused `table`: a table
+ * per block was most of what an inflate made.
+ *
+ * @param {Uint8Array} lengths  a code length per symbol, 0 for none
+ * @param {Int32Array} [table]  where to make it; a new array where not given
+ * @returns {{ table: Int32Array, bits: number }}
+ */
+function huffman(lengths, table){
+    const bits = canonical(lengths, codes);
+    const size = 1 << Math.max(bits, 1);
+    const made = table && table.length >= size ? table : new Int32Array(size);
+    made.fill(0, 0, size);
+    for (let symbol = 0; symbol < lengths.length; symbol++)
+    {
+        const length = lengths[symbol];
+        if (length === 0)
+        {
+            continue;
+        }
+        for (let fill = codes[symbol]; fill < size; fill += 1 << length)
         {
             made[fill] = (length << 16) | symbol;
         }
@@ -273,9 +287,6 @@ function huffman(lengths, table){
     return { table: made, bits };
 }
 
-/** A code's counts by length and next code, made once. */
-const count = new Uint16Array(MAX_BITS + 1);
-const next = new Uint16Array(MAX_BITS + 2);
 // A worker may never read a compressed record. Grow only to the longest code seen.
 /** @type {{ lengths?: Int32Array, literals?: Int32Array, distances?: Int32Array }} */
 const tables = {};
@@ -358,6 +369,8 @@ export function inflateRaw(input, into){
         if (type === 0)
         {
             // Stored: to the byte, then a length and its complement.
+            // A lookup in the preceding block may have read past the padding.
+            at -= bitCount >>> 3;
             bitBuffer = 0;
             bitCount = 0;
             if (at + 4 > input.length)
@@ -386,13 +399,7 @@ export function inflateRaw(input, into){
         {
             if (fixed === null)
             {
-                const lengths = new Uint8Array(288);
-                lengths.fill(8, 0, 144);
-                lengths.fill(9, 144, 256);
-                lengths.fill(7, 256, 280);
-                lengths.fill(8, 280, 288);
-                fixed = { literals: huffman(lengths),
-                    distances: huffman(new Uint8Array(30).fill(5)) };
+                fixed = { literals: huffman(fixedLiterals), distances: huffman(fixedDistances) };
             }
             ({ literals, distances } = fixed);
         }
@@ -503,4 +510,431 @@ export function inflateRaw(input, into){
         throw new Error('deflate: shorter than the record says');
     }
     return out.subarray(0, written);
+}
+
+/* Write one block at a time, keeping the window across blocks. */
+
+class Alphabet {
+    /** @param {Uint8Array} lengths */
+    constructor(lengths){
+        this.lengths = lengths;
+        this.codes = new Uint16Array(lengths.length);
+        this.counts = new Uint16Array(lengths.length);
+        this.used = lengths.length;
+        canonical(lengths, this.codes);
+    }
+
+    /** @param {Uint8Array} lengths */
+    cost(lengths){
+        let bits = 0;
+        for (let i = 0; i < this.used; i++)
+        {
+            bits += this.counts[i] * lengths[i];
+        }
+        return bits;
+    }
+}
+
+// Sorted leaves and the parents in creation order are two queues by weight.
+// The low ten bits name a node, so equal weights favour the shallower leaves.
+class Tree {
+    leaves = new Uint32Array(286);
+    parents = new Uint32Array(286);
+    parent = new Uint16Array(572);
+    depth = new Uint16Array(572);
+    leaf = 0;
+    branch = 0;
+    end = 0;
+
+    take(){
+        return this.branch === this.end || this.leaves[this.leaf] < this.parents[this.branch]
+            ? this.leaves[this.leaf++] : this.parents[this.branch++];
+    }
+
+    /** @param {Alphabet} alphabet @param {number} limit */
+    build(alphabet, limit){
+        const { counts, lengths } = alphabet;
+        let used = counts.length;
+        while (used > 1 && !counts[used - 1])
+        {
+            used--;
+        }
+        alphabet.used = used;
+        lengths.fill(0);
+        // Flatten skewed weights until the longest code fits. At equal weights
+        // the depth is at most nine (five for the code length alphabet).
+        for (let shift = 0; ; shift++)
+        {
+            let size = 0;
+            for (let i = 0; i < used; i++)
+            {
+                if (counts[i])
+                {
+                    this.leaves[size++] = ((((counts[i] - 1) >> shift) + 1) << 10) | i;
+                }
+            }
+            if (size <= 1)
+            {
+                lengths[size ? this.leaves[0] & 1023 : 0] = 1;
+                return;
+            }
+            // A sentinel above every weight that still fits a small integer.
+            this.leaves.fill(0x3fffffff, size);
+            this.leaves.sort();
+            this.leaf = this.branch = this.end = 0;
+            for (let node = used; node < used + size - 1; node++)
+            {
+                const a = this.take();
+                const b = this.take();
+                this.parent[a & 1023] = this.parent[b & 1023] = node;
+                this.parents[this.end++] = ((a & ~1023) + (b & ~1023)) | node;
+            }
+            const root = used + size - 2;
+            this.depth[root] = 0;
+            for (let i = root - 1; i >= used; i--)
+            {
+                this.depth[i] = this.depth[this.parent[i]] + 1;
+            }
+            let longest = 0;
+            for (let i = 0; i < size; i++)
+            {
+                const symbol = this.leaves[i] & 1023;
+                const depth = this.depth[this.parent[symbol]] + 1;
+                lengths[symbol] = depth;
+                longest = Math.max(longest, depth);
+            }
+            if (longest <= limit)
+            {
+                return;
+            }
+        }
+    }
+}
+
+const WINDOW = 32768;
+const TOKENS = 16384;
+
+/** @param {number[]} bases @param {number} max */
+function indices(bases, max){
+    const table = new Uint8Array(max + 1);
+    for (let i = 0; i < bases.length; i++)
+    {
+        table.fill(i, bases[i], bases[i + 1]);
+    }
+    return table;
+}
+
+class Deflater {
+    heads = new Int32Array(WINDOW);
+    previous = new Int32Array(WINDOW);
+    tokens = new Uint32Array(TOKENS);
+    lengthIndex = indices(LENGTH_BASE, 258);
+    distanceIndex = indices(DISTANCE_BASE, WINDOW);
+    tree = new Tree();
+    fixedLiteral = new Alphabet(fixedLiterals);
+    fixedDistance = new Alphabet(fixedDistances);
+    literals = new Alphabet(new Uint8Array(286));
+    distances = new Alphabet(new Uint8Array(30));
+    header = new Alphabet(new Uint8Array(19));
+    runs = new Uint16Array(316);
+    runCount = 0;
+    headerSize = 0;
+    // Room for one full stored block before a larger body needs to grow.
+    output = new Uint8Array(65535 + 5);
+    bound = 0;
+    generation = 0;
+    length = 0;
+    buffer = 0;
+    bits = 0;
+    distance = 0;
+
+    /** @param {number} value @param {number} width */
+    put(value, width){
+        this.buffer |= value << this.bits;
+        this.bits += width;
+        while (this.bits >= 8)
+        {
+            this.output[this.length++] = this.buffer;
+            this.buffer >>>= 8;
+            this.bits -= 8;
+        }
+    }
+
+    /** @param {Alphabet} alphabet @param {number} symbol */
+    send(alphabet, symbol){
+        this.put(alphabet.codes[symbol], alphabet.lengths[symbol]);
+    }
+
+    /** @param {Uint8Array} input @param {number} at */
+    insert(input, at){
+        const key = (input[at] << 16) | (input[at + 1] << 8) | input[at + 2];
+        const hash = Math.imul(key, 0x9e3779b1) >>> 17;
+        const head = this.heads[hash];
+        this.previous[at & (WINDOW - 1)] = head;
+        this.heads[hash] = at;
+        return head;
+    }
+
+    // The record is its own window. Stop at the oldest slot before following
+    // the link that inserting this position has just overwritten.
+    /** @param {Uint8Array} input @param {number} at @param {number} end */
+    match(input, at, end){
+        const limit = Math.min(258, end - at);
+        if (limit < 3)
+        {
+            return 0;
+        }
+        let from = this.insert(input, at);
+        let best = 2;
+        let tries = 64;
+        while (from >= 0 && at - from <= WINDOW && tries-- > 0)
+        {
+            if (input[from + best] === input[at + best] && input[from] === input[at])
+            {
+                let n = 1;
+                while (n < limit && input[from + n] === input[at + n])
+                {
+                    n++;
+                }
+                if (n > best && (n > 3 || at - from <= 4096))
+                {
+                    best = n;
+                    this.distance = at - from;
+                    if (best >= 128 || best === limit)
+                    {
+                        break;
+                    }
+                }
+            }
+            if (at - from === WINDOW)
+            {
+                break;
+            }
+            from = this.previous[from & (WINDOW - 1)];
+        }
+        return best > 2 ? best : 0;
+    }
+
+    /** @param {number} symbol @param {number} [extra] */
+    run(symbol, extra = 0){
+        this.runs[this.runCount++] = symbol | (extra << 5);
+        this.header.counts[symbol]++;
+    }
+
+    /** RFC 1951 section 3.2.7. @param {Alphabet} alphabet */
+    describe(alphabet){
+        const { lengths, used } = alphabet;
+        for (let i = 0; i < used;)
+        {
+            const value = lengths[i++];
+            let n = 1;
+            while (i < used && lengths[i] === value)
+            {
+                i++;
+                n++;
+            }
+            if (value)
+            {
+                this.run(value);
+                n--;
+            }
+            while (n >= 3)
+            {
+                if (value)
+                {
+                    const repeat = Math.min(n, 6);
+                    this.run(16, repeat - 3);
+                    n -= repeat;
+                }
+                else if (n >= 11)
+                {
+                    const repeat = Math.min(n, 138);
+                    this.run(18, repeat - 11);
+                    n -= repeat;
+                }
+                else
+                {
+                    this.run(17, n - 3);
+                    n = 0;
+                }
+            }
+            while (n-- > 0)
+            {
+                this.run(value);
+            }
+        }
+    }
+
+    dynamicCost(){
+        const { literals, distances, header, tree } = this;
+        literals.counts[256]++;
+        tree.build(literals, 15);
+        tree.build(distances, 15);
+        this.runCount = 0;
+        header.counts.fill(0);
+        this.describe(literals);
+        this.describe(distances);
+        tree.build(header, 7);
+        let used = 19;
+        while (used > 4 && !header.lengths[CODE_LENGTH_ORDER[used - 1]])
+        {
+            used--;
+        }
+        const repeats = header.counts;
+        this.headerSize = used;
+        return 14 + 3 * used + header.cost(header.lengths)
+            + 2 * repeats[16] + 3 * repeats[17] + 7 * repeats[18]
+            + literals.cost(literals.lengths) + distances.cost(distances.lengths);
+    }
+
+    sendHeader(){
+        const { header, literals, distances } = this;
+        canonical(header.lengths, header.codes);
+        canonical(literals.lengths, literals.codes);
+        canonical(distances.lengths, distances.codes);
+        this.put(literals.used - 257, 5);
+        this.put(distances.used - 1, 5);
+        this.put(this.headerSize - 4, 4);
+        for (let i = 0; i < this.headerSize; i++)
+        {
+            this.put(header.lengths[CODE_LENGTH_ORDER[i]], 3);
+        }
+        for (let i = 0; i < this.runCount; i++)
+        {
+            const run = this.runs[i];
+            const symbol = run & 31;
+            this.send(header, symbol);
+            if (symbol >= 16)
+            {
+                this.put(run >> 5, symbol === 16 ? 2 : symbol === 17 ? 3 : 7);
+            }
+        }
+    }
+
+    /** @param {number} tokens @param {number} bytes @param {number} extra */
+    block(tokens, bytes, extra){
+        const { literals, distances } = this;
+        const dynamic = this.dynamicCost();
+        const fixedCost = literals.cost(fixedLiterals) + distances.cost(fixedDistances);
+        const padding = (8 - ((this.bits + 2) & 7)) & 7;
+        const stored = 32 + padding + bytes * 8;
+        const coded = Math.min(dynamic, fixedCost) + extra;
+        // A large record can still have a tiny body. Grow once, only if the
+        // chosen blocks actually exceed the room left by earlier records.
+        const needed = this.length + Math.ceil((this.bits + 2 + Math.min(stored, coded)) / 8);
+        if (needed > this.output.length)
+        {
+            const grown = new Uint8Array(2 ** Math.ceil(Math.log2(this.bound)));
+            grown.set(this.output);
+            this.output = grown;
+        }
+        if (stored <= coded)
+        {
+            this.put(0, 2 + padding);
+            this.put(bytes, 16);
+            this.put(bytes ^ 65535, 16);
+            return false;
+        }
+        this.put(dynamic < fixedCost ? 2 : 1, 2);
+        if (dynamic < fixedCost)
+        {
+            this.sendHeader();
+        }
+        const lit = dynamic < fixedCost ? literals : this.fixedLiteral;
+        const dist = dynamic < fixedCost ? distances : this.fixedDistance;
+        for (let i = 0; i < tokens; i++)
+        {
+            const token = this.tokens[i];
+            if (token < 256)
+            {
+                this.send(lit, token);
+                continue;
+            }
+            const n = token >>> 16;
+            const distance = token & 65535;
+            const l = this.lengthIndex[n];
+            const d = this.distanceIndex[distance];
+            this.send(lit, 257 + l);
+            this.put(n - LENGTH_BASE[l], LENGTH_EXTRA[l]);
+            this.send(dist, d);
+            this.put(distance - DISTANCE_BASE[d], DISTANCE_EXTRA[d]);
+        }
+        this.send(lit, 256);
+        return true;
+    }
+
+    /** @param {Uint8Array} input */
+    encode(input){
+        // Stored blocks bound the expansion to five bytes per block.
+        this.bound = input.length + 5 * (1 + Math.floor(input.length / TOKENS));
+        this.generation++;
+        this.bits = this.buffer = this.length = 0;
+        this.heads.fill(-1);
+        let at = 0;
+        do {
+            const start = at;
+            const end = Math.min(input.length, at + 65535);
+            this.literals.counts.fill(0);
+            this.distances.counts.fill(0);
+            let tokens = 0;
+            let extra = 0;
+            while (at < end && tokens < TOKENS)
+            {
+                let n = this.match(input, at, end);
+                let inserted = at + 1;
+                if (n === 0)
+                {
+                    const value = input[at++];
+                    this.tokens[tokens++] = value;
+                    this.literals.counts[value]++;
+                    continue;
+                }
+                let distance = this.distance;
+                // A short match can hide a much longer one a byte later.
+                if (n < 16 && tokens + 1 < TOKENS)
+                {
+                    const longer = this.match(input, at + 1, end);
+                    inserted++;
+                    if (longer > n)
+                    {
+                        const value = input[at++];
+                        this.tokens[tokens++] = value;
+                        this.literals.counts[value]++;
+                        n = longer;
+                        distance = this.distance;
+                    }
+                }
+                const l = this.lengthIndex[n];
+                const d = this.distanceIndex[distance];
+                this.tokens[tokens++] = (n << 16) | distance;
+                this.literals.counts[257 + l]++;
+                this.distances.counts[d]++;
+                extra += LENGTH_EXTRA[l] + DISTANCE_EXTRA[d];
+                at += n;
+                while (inserted < at && inserted + 2 < input.length)
+                {
+                    this.insert(input, inserted++);
+                }
+            }
+            this.put(at === input.length ? 1 : 0, 1);
+            if (!this.block(tokens, at - start, extra))
+            {
+                for (let i = start; i < at; i++)
+                {
+                    this.output[this.length++] = input[i];
+                }
+            }
+        } while (at < input.length);
+        this.put(0, (8 - this.bits) & 7);
+        return this;
+    }
+}
+
+/** @type {Deflater | undefined} */
+let workspace;
+
+/** Borrowed until the next call on this thread. @param {Uint8Array} input */
+export function deflateRaw(input){
+    workspace ??= new Deflater();
+    return workspace.encode(input);
 }
