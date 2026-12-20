@@ -31,6 +31,14 @@ flowchart LR
    a small function already translated is called rather than built in, unless the call is on a
    loop of the new region, and a loop translated before the function around it is entered
    there rather than copied.
+
+   The entry function can use another 128 blocks and 8 KiB. Predicted calls can bring the
+   total to 640 blocks and 24 KiB. [Formation](../../modules/cork/src/region.js) reserves
+   block slots only for code it takes in, including whole callees of up to 16 blocks each.
+   It visits switch cases in table order. Cases that do not fit return to the runtime.
+   Whether it keeps decoded instructions or just their locations and marks, formation
+   stops at 24,576 instructions. If a helper expansion would cross that limit, the region
+   ends before the call.
 3. **Translation.** Each batch makes one WebAssembly module. By default the translator takes
    32 candidates or a quarter of the queue, whichever is larger, up to 256. When fewer than
    64 remain, it takes them together to save a round trip and a second module.

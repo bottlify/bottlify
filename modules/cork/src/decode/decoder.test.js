@@ -455,3 +455,26 @@ test('borrowed decodes preserve reads and refusals as slots change width and ope
         assert.deepEqual(actual, expected);
     }
 });
+
+test('borrowed immediates and offsets reuse their slot without carrying a high word', ()=>{
+    const workspace = new DecodeWorkspace();
+    for (const bytes of [[0xb8, 1, 2, 3, 4], [0x48, 0xb8, 1, 2, 3, 4, 5, 6, 7, 8],
+        [0xa1, 1, 2, 3, 4, 5, 6, 7, 8], [0x67, 0xa1, 1, 2, 3, 4], [0xa5], [0xd7]])
+    {
+        const read = (/** @type {number} */ address)=>bytes[address];
+        const expected = decode(read, 0, MODE_64);
+        assert.ok(!('refused' in expected));
+        workspace.used = 0;
+        const first = workspace.decode(read, 0, MODE_64);
+        assert.ok(!('refused' in first));
+        const held = first.operands.slice();
+        workspace.used = 0;
+        const again = workspace.decode(read, 0, MODE_64);
+        assert.ok(!('refused' in again));
+        assert.deepEqual(again, { cc: undefined, ...expected });
+        for (let i = 0; i < held.length; i++)
+        {
+            assert.equal(again.operands[i], held[i]);
+        }
+    }
+});

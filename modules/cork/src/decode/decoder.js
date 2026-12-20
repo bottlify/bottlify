@@ -43,9 +43,8 @@ export const REGISTERS64 = Object.freeze(['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rb
 const SEGMENTS = Object.freeze(['es', 'cs', 'ss', 'ds', 'fs', 'gs']);
 
 /**
- * An operand that names a register (of any kind, segment and x87 ones too) is frozen and
- * shared by every instruction that names it at that size; the rest are an instruction's own.
- * Two operands are compared by their fields, never by identity.
+ * Registers, implicit string and XLAT addresses and small immediates are frozen
+ * and shared. Compare operands by their fields, never by identity.
  *
  * @typedef {Object} Operand
  * @property {'reg' | 'mem' | 'imm' | 'rel' | 'seg' | 'x87' | 'mm' | 'xmm'} kind
@@ -314,6 +313,12 @@ class DecodeSlot {
     rip;
     /** @type {Operand | undefined} */
     relative;
+    /** ENTER's second immediate is a byte, always shared. @type {Operand | undefined} */
+    immediate;
+    /** @type {Operand | undefined} */
+    immediate64;
+    /** @type {Operand | undefined} */
+    offset64;
 }
 
 /** @type {DecodeSlot | undefined} */
@@ -703,16 +708,25 @@ function decodeAt(eip){
                 const disp = addressSize === 32 || addressSize === 64 ? readU32(next)
                     : readU16(next);
                 const at = segment >= 0 ? segment : 3;
-                // Past 2^30 in a shape of its own (`isSmall`).
-                operand = isSmall(disp)
-                    ? { kind: 'mem', size, base: -1, index: -1, scale: 1, disp, segment: at,
-                        addressSize }
-                    : { kind: 'mem', disp, size, base: -1, index: -1, scale: 1, segment: at,
-                        addressSize };
-                // A 64-bit offset's high half apart (`upper`), as an 8-byte immediate's is.
+                // Only a quadword offset has an upper half. Keep its shape separate.
                 if (addressSize === 64)
                 {
-                    operand.upper = readU32(next);
+                    const upper = readU32(next);
+                    operand = scratch?.offset64 ?? { kind: 'mem', size, base: -1, index: -1,
+                        scale: 1, disp, segment: at, addressSize, upper };
+                    if (scratch)
+                    {
+                        scratch.offset64 = operand;
+                        operand.size = size;
+                        operand.disp = disp;
+                        operand.segment = at;
+                        operand.upper = upper;
+                    }
+                }
+                else
+                {
+                    operand = memoryOperand(false, -1, -1, 1, disp, at, addressSize);
+                    operand.size = size;
                 }
                 break;
             }
@@ -999,9 +1013,18 @@ const SMALL_IMMEDIATES = [];
 
 /** @param {number} size @param {number} value @returns {Operand} */
 function imm(size, value){
-    return value >= 0 && value < 256
-        ? SMALL_IMMEDIATES[size << 8 | value] ??= Object.freeze({ kind: 'imm', size, value })
-        : isSmall(value) ? { kind: 'imm', size, value } : { kind: 'imm', value, size };
+    if (value >= 0 && value < 256)
+    {
+        return SMALL_IMMEDIATES[size << 8 | value] ??= Object.freeze({ kind: 'imm', size, value });
+    }
+    if (scratch)
+    {
+        const operand = scratch.immediate ??= { kind: 'imm', size, value };
+        operand.size = size;
+        operand.value = value;
+        return operand;
+    }
+    return isSmall(value) ? { kind: 'imm', size, value } : { kind: 'imm', value, size };
 }
 
 /**
@@ -1020,8 +1043,17 @@ const isSmall = value=>value >= -0x40000000 && value < 0x40000000;
  * half fits (`isSmall`).
  * @param {number} value @param {number} upper @returns {Operand}
  */
-const imm64 = (value, upper)=>(isSmall(value) ? { kind: 'imm', size: 8, value, upper }
-    : { kind: 'imm', value, size: 8, upper });
+function imm64(value, upper){
+    if (scratch)
+    {
+        const operand = scratch.immediate64 ??= { kind: 'imm', size: 8, value, upper };
+        operand.value = value;
+        operand.upper = upper;
+        return operand;
+    }
+    return isSmall(value) ? { kind: 'imm', size: 8, value, upper }
+        : { kind: 'imm', value, size: 8, upper };
+}
 
 /**
  * @param {string} letter  b: unsigned byte; bs: sign-extended byte; w: word;
@@ -1238,19 +1270,23 @@ function memory16(modrm, byte, segmentOverride){
 }
 
 /**
- * A string instruction's operand: [esi] for the source, [edi] for the
- * destination (always ES, no override).
+ * Implicit addresses for strings and XLAT have no displacement.
  *
  * @param {number} reg @param {number} size @param {number} override @param {number} fallback
  * @param {16 | 32 | 64} addressSize
  * @returns {Operand}
  */
 function stringOperand(reg, size, override, fallback, addressSize){
-    return {
-        kind: 'mem', size, base: reg, index: -1, scale: 1, disp: 0,
-        segment: override >= 0 ? override : fallback, addressSize,
-    };
+    const segment = override >= 0 ? override : fallback;
+    const key = ((addressSize | size) << 6) | reg << 3 | segment;
+    return STRING_OPERANDS[key] ??= Object.freeze({
+        kind: 'mem', size, base: reg, index: reg === 3 ? 0 : -1, scale: 1, disp: 0,
+        segment, addressSize,
+    });
 }
+
+/** Like registers, implicit addresses have only a fixed set of forms. @type {Operand[]} */
+const STRING_OPERANDS = [];
 
 /**
  * The forms that name a fixed register.
@@ -1275,10 +1311,7 @@ function fixedOperand(form, operandSize, segmentOverride, addressSize){
         case 'ES': case 'CS': case 'SS': case 'DS': case 'FS': case 'GS':
             return registerOf('seg', 2, SEGMENTS.indexOf(form.toLowerCase()));
         case 'Xlat':
-            return {
-                kind: 'mem', size: 1, base: 3, index: 0, scale: 1, disp: 0,
-                segment: segmentOverride >= 0 ? segmentOverride : 3, addressSize,
-            };
+            return stringOperand(3, 1, segmentOverride, 3, addressSize);
         default:
             return null;
     }

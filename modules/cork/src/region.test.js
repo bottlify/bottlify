@@ -8,8 +8,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DecodeWorkspace, MODE_64 } from './decode/decoder.js';
+import { fingerprint } from './helpers.js';
 import { random } from './testing/sequences.js';
-import { emptyCode, formRegion, formShared, inlineReturns } from './region.js';
+import { emptyCode, formRegion, formShared, inlineReturns, instructionCount } from './region.js';
 
 /** A region over bytes placed at `base`. @param {number[]} bytes @param {number} [base] */
 function regionOf(bytes, base = 0x1000, options = {}){
@@ -725,6 +726,30 @@ for (const mode of [undefined, MODE_64])
     });
 }
 
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a helper fits whole or leaves its call for the next region, ${bits}-bit`, ()=>{
+        const limit = 24 * 1024;
+        const helper = { bits, name: 'two nops', length: 3, body: [0x90, 0x90],
+            hash: fingerprint(at=>at === 2 ? 0xc3 : 0x90, 0, 3) };
+        for (const room of [1, 2])
+        {
+            const call = limit - room;
+            const code = [...new Array(call).fill(0x90), 0xe8, ...le32(1), 0xf4, 0x90, 0x90, 0xc3];
+            for (const records of [true, false])
+            {
+                const { blocks } = regionOf(code, 0x1000, { mode: { bits }, records,
+                    maxBytes: code.length, helpers: [helper] });
+                assert.equal(blocks.length, 1);
+                const [block] = blocks;
+                assert.equal(instructionCount(block), room === 2 ? limit : call);
+                assert.equal(block.exit.kind, 'cut');
+                assert.equal(block.exit.next, 0x1000 + call + (room === 2 ? 5 : 0));
+            }
+        }
+    });
+}
+
 test('a long worker job keeps every record distinct and bounds scratch across jobs', ()=>{
     const workspace = new DecodeWorkspace();
     const read = (/** @type {number} */ at)=>at < 2048 ? 0x90 : 0xc3;
@@ -734,4 +759,39 @@ test('a long worker job keeps every record distinct and bounds scratch across jo
     assert.ok(workspace.slots.length < block.instructions.length);
     assert.equal(formRegion(read, 2048, { workspace }).blocks[0].instructions[0],
         block.instructions[0]);
+});
+
+test('worker blocks and exits are borrowed across jobs, including split tails', ()=>{
+    const workspace = new DecodeWorkspace();
+    const code = [0x90, 0x90, 0x75, 0xfd, 0xc3];
+    const read = (/** @type {number} */ at)=>code[at] ?? 0xcc;
+    const first = formRegion(read, 0, { workspace });
+    const blocks = first.blocks.slice();
+    const exits = new Set(blocks.map(block=>block.exit));
+    assert.deepEqual(first.entries, [0, 1, 4]);
+    const second = formRegion(read, 0, { workspace });
+    for (const block of second.blocks)
+    {
+        assert.ok(blocks.includes(block));
+        assert.ok(exits.has(block.exit));
+    }
+    const last = formRegion(read, 4, { workspace });
+    assert.deepEqual(last.blocks[0].exit, { kind: 'ret', targets: [], next: 5, backEdge: false });
+});
+
+test('nested and failed formation leave the outer tables and owned results intact', ()=>{
+    const bytes = [...Array(200).fill([0x75, 0]).flat(), 0xc3];
+    const expected = regionOf(bytes);
+    let nested = false;
+    const actual = formRegion(at=>{
+        if (!nested && at === 0x1100)
+        {
+            nested = true;
+            assert.throws(()=>formRegion(()=>{ throw new Error('read'); }, 0), /read/);
+            assert.deepEqual(regionOf(bytes), expected);
+        }
+        return bytes[at - 0x1000] ?? 0xcc;
+    }, 0x1000);
+    assert.ok(nested);
+    assert.deepEqual(actual, expected);
 });

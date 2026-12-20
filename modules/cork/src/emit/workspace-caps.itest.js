@@ -4,15 +4,7 @@
  * See LICENSE for details
  */
 
-/**
- * A translation worker's workspace is a range it cannot grow (`WORKER_WORKSPACE_BYTES`):
- * a translation past it is lost. The largest regions forming makes - its own caps of
- * 8192 bytes and 128 blocks, and past them the room of thirty-two predicted callees -
- * formed and emitted at both widths in a worker, each its own thread so the peak
- * (`workspaceMost`) is its translation's alone. The bounds sit a few percent over what
- * the tables take: the planner's access table sized for two accesses an instruction
- * where it makes one (`planInTables`) goes past them.
- */
+/** Each case has a fresh thread so its workspace peak belongs to that translation alone. */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -71,27 +63,103 @@ function predictedCaps(){
     return { code, targets };
 }
 
+/** Every switch has a different full table. The first three cases reach the other switches.
+ * @param {32 | 64} bits */
+function switches(bits){
+    const size = bits / 8;
+    const cases = 4096 + 4 * 1024 * size;
+    const code = Buffer.alloc(cases + 4096);
+    code.fill(0xc3, cases);
+    for (let i = 0; i < 4; i++)
+    {
+        const table = 4096 + i * 1024 * size;
+        code.set([0x25, 0xff, 3, 0, 0, 0xff, 0x24, bits === 64 ? 0xc5 : 0x85], i * 16);
+        code.writeUInt32LE(AT + table, i * 16 + 8);
+        for (let j = 0; j < 1024; j++)
+        {
+            const target = i === 0 && j < 3 ? (j + 1) * 16 : cases + i * 1024 + j;
+            code.writeUInt32LE(AT + target, table + j * size);
+        }
+    }
+    return [...code];
+}
+
+/** @typedef {{ code: number[], calls?: Map<number, number[]>, forming?: boolean }} Program */
+
+/** Each call names a fresh set of leaves. Only the ones that fit can join their caller. */
+function manyCalls(){
+    const code = new Array(4096 + 4 * 4096).fill(0xc3);
+    const calls = new Map();
+    for (let i = 0; i < 128; i++)
+    {
+        code[2 * i] = 0xff;
+        code[2 * i + 1] = 0xd0;
+        const targets = [];
+        for (let j = 0; j < 32; j++)
+        {
+            const offset = 4096 + 4 * (i * 32 + j);
+            code[offset] = j % 2 ? 0xc3 : 0xf4;
+            targets.push(AT + offset);
+        }
+        calls.set(AT + 2 * i, targets);
+    }
+    return { code, calls };
+}
+
 /**
- * Forms and emits `code` in a worker whose workspace is `bytes` it cannot grow.
- * @param {number[]} code @param {32 | 64} bits @param {number} bytes
- * @param {number[]} [targets]  the callees of the call at the entry
- * @returns {Promise<{ peak: number, instructions: number, blocks: number }>}
+ * @param {Program} program @param {32 | 64} bits
+ * @returns {Promise<{ peak: number, instructions: number, blocks: number,
+ *     tables?: number, sources?: number }>}
  */
-function translateInWorker(code, bits, bytes, targets){
+function translateInWorker(program, bits){
     const source = `
         const { parentPort, workerData } = require('node:worker_threads');
         (async()=>{
             const { placeWorkerWorkspace, workspaceMost } = await import(workerData.workspace);
             const { regionModule } = await import(workerData.module);
-            const { code, bits, bytes, targets, at } = workerData;
+            const { code, bits, bytes, calls, at } = workerData;
             placeWorkerWorkspace(new WebAssembly.Memory({ initial: Math.ceil(bytes / 65536) }),
                 0, bytes);
-            const form = targets === undefined ? {} : { callTargets: new Map([[at, targets]]) };
+            const form = { callTargets: calls };
+            if (workerData.forming)
+            {
+                const { formRegion, instructionCount } = await import(workerData.region);
+                const { DecodeWorkspace } = await import(workerData.decoder);
+                const read = address=>code[address - at] ?? 0xf4;
+                const mode = { bits };
+                const workspace = new DecodeWorkspace();
+                const full = formRegion(read, at, { ...form, mode, workspace });
+                const recordedPeak = workspaceMost();
+                const lean = formRegion(read, at, { ...form, mode, records: false });
+                const assert = require('node:assert/strict');
+                assert.ok(recordedPeak <= 53_000, recordedPeak + ' bytes with records');
+                assert.ok(workspaceMost() <= 299_000, workspaceMost() + ' bytes with notes');
+                assert.deepEqual(lean.entries, full.entries);
+                assert.equal(lean.hash, full.hash);
+                for (const table of full.tables)
+                {
+                    assert.equal(table.entries.length, 1024);
+                    assert.equal(new Set(table.entries).size, 1024);
+                }
+                assert.deepEqual(lean.sources, full.sources);
+                for (const { start, bytes } of full.sources)
+                {
+                    assert.deepEqual([...bytes], code.slice(start - at, start - at + bytes.length));
+                }
+                assert.deepEqual(lean.blocks.map(instructionCount),
+                    full.blocks.map(instructionCount));
+                parentPort.postMessage({ peak: workspaceMost(), blocks: full.blocks.length,
+                    tables: full.tables.length, sources: full.sources.length,
+                    instructions: full.blocks.reduce((n, b)=>n + instructionCount(b), 0) });
+                return;
+            }
             const m = regionModule({ code, at, bits, form });
             parentPort.postMessage({ peak: workspaceMost(), blocks: m.blocks.length,
                 instructions: m.blocks.reduce((n, b)=>n + b.instructions, 0) });
-        })().catch(error=>parentPort.postMessage({ error: String(error) }));`;
-    const worker = new Worker(source, { eval: true, workerData: { code, bits, bytes, targets,
+        })().catch(error=>parentPort.postMessage({ error: error.stack }));`;
+    const worker = new Worker(source, { eval: true, workerData: { ...program, bits,
+        bytes: WORKER_WORKSPACE_BYTES, region: new URL('../region.js', import.meta.url).href,
+        decoder: new URL('../decode/decoder.js', import.meta.url).href,
         at: AT, workspace: new URL('./workspace.js', import.meta.url).href,
         module: new URL('../region-module.js', import.meta.url).href } });
     return new Promise((resolve, reject)=>{
@@ -112,28 +180,61 @@ for (const bits of /** @type {const} */ ([32, 64]))
     test(`the region's own caps of one-access instructions fit a worker's range, ${bits}-bit`,
         async()=>{
             const { peak, instructions, blocks } = await translateInWorker(
-                blocksOf(LOAD, 20, 8256), bits, WORKER_WORKSPACE_BYTES);
+                { code: blocksOf(LOAD, 20, 8256) }, bits);
             assert.ok(blocks >= 128 && instructions > 2800, `${blocks} blocks, ${instructions}`);
-            // Measured 2026-12-19: 55.3 KB and 68.2 KB; an access table of two an
-            // instruction takes 11 KB more.
+            // Budgeting two accesses per instruction here would take another 11 KB.
             assert.ok(peak <= (bits === 64 ? 72_000 : 59_000), `${peak} bytes`);
         });
 
     test(`the region's own caps of two-access instructions fit a worker's range, ${bits}-bit`,
         async()=>{
             const { peak, instructions } = await translateInWorker(
-                blocksOf(PUSH_MEMORY, 30, 8256), bits, WORKER_WORKSPACE_BYTES);
+                { code: blocksOf(PUSH_MEMORY, 30, 8256) }, bits);
             assert.ok(instructions > 4000, `${instructions} instructions`);
             // Measured: 88.8 KB and 101.8 KB.
             assert.ok(peak <= (bits === 64 ? 108_000 : 94_000), `${peak} bytes`);
         });
 
     test(`the caps with every predicted callee formed in, ${bits}-bit`, async()=>{
-        // The worst case a worker's range is sized for: measured 285 KB and 346 KB.
         const { code, targets } = predictedCaps();
-        const { peak, instructions, blocks } = await translateInWorker(code, bits,
-            WORKER_WORKSPACE_BYTES, targets);
+        const { peak, instructions, blocks } = await translateInWorker(
+            { code, calls: new Map([[AT, targets]]) }, bits);
         assert.ok(blocks > 600 && instructions > 12000, `${blocks} blocks, ${instructions}`);
         assert.ok(peak <= (bits === 64 ? 365_000 : 300_000), `${peak} bytes`);
+    });
+
+    test(`four full switches fit while forming, ${bits}-bit`, async()=>{
+        const result = await translateInWorker({ code: switches(bits), forming: true }, bits);
+        assert.equal(result.tables, 4);
+        assert.equal(result.blocks, 256);
+    });
+
+    test(`predictions at every call fill the block cap, ${bits}-bit`, async()=>{
+        const result = await translateInWorker({ ...manyCalls(), forming: true }, bits);
+        assert.equal(result.blocks, 640);
+        assert.equal(result.sources, 1 + 2 * (640 - 129));
+    });
+
+    test(`fallthroughs fill the byte cap with single-byte instructions, ${bits}-bit`, async()=>{
+        const code = blocksOf([0x90], 126, 16512);
+        const result = await translateInWorker({ code, forming: true }, bits);
+        assert.equal(result.instructions, 128 * 127);
+    });
+
+    test(`one-byte callees fill the instruction table, ${bits}-bit`, async()=>{
+        const code = new Array(24576).fill(0x90);
+        code[0] = 0xff;
+        code[1] = 0xd0;
+        code[8191] = 0xc3;
+        const targets = [];
+        for (let i = 8192; i < code.length; i += 512)
+        {
+            targets.push(AT + i);
+            code[i + 511] = 0xc3;
+        }
+        const calls = new Map([[AT, targets]]);
+        const result = await translateInWorker({ code, calls, forming: true }, bits);
+        assert.equal(result.instructions, code.length - 1);
+        assert.equal(result.blocks, 34);
     });
 }
