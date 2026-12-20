@@ -314,16 +314,15 @@ export function topAfterCall(block, top){
 }
 
 /**
- * The edges the emitter takes from one block to another without leaving the function,
- * as block indices: block i's are `to[first[i]]` up to `to[first[i + 1]]`, each once, in
- * the order its exit names them. With `callsAway` a call made as a wasm call has none.
- *
- * @param {import('../region.js').Region['blocks']} blocks
- * @param {Map<number, number>} index @param {Map<number, number[]>} returns
- * @param {Int32Array} first  `blocks.length + 1` long, filled here
- * @param {boolean} callsAway
+ * The tracker follows targets in exit order. A return visits its callers
+ * in emitting order, which can differ from the loop planner's order.
+ * @param {import('../region.js').Region} region
+ * @param {Pick<Map<number, number>, 'get' | 'has'>} index
  */
-function successorTable(blocks, index, returns, first, callsAway){
+function successorTable(region, index){
+    const { blocks } = region;
+    const returns = inlineReturns(region, index);
+    const first = i32Table(blocks.length + 1);
     let bound = 0;
     for (let i = 0; i < blocks.length; i++)
     {
@@ -336,10 +335,6 @@ function successorTable(blocks, index, returns, first, callsAway){
         const block = blocks[i];
         const { kind, targets, next } = block.exit;
         first[i] = count;
-        if (callsAway && callsOut(block, index))
-        {
-            continue;
-        }
         const back = kind === 'ret' ? returns.get(block.start) : undefined;
         const named = targets.length
             + (kind === 'fallthrough' || kind === 'jcc' || kind === 'loop' ? 1 : back?.length ?? 0);
@@ -360,49 +355,30 @@ function successorTable(blocks, index, returns, first, callsAway){
         }
     }
     first[blocks.length] = count;
-    return to;
+    return { first, to, index };
 }
 
 /**
- * The tracker over a region: the state at each block's start, propagated
- * from the entry along the region's edges. The entry block's state is the
- * identity mapping at `entryTop`.
- *
- * A block met with two different tops is not given up: it keeps the state
- * that reached it first -- which it has already handed on -- and an edge
- * that arrives with another top leaves at the block instead (`x87Edge`), as
- * one into the entry does. A block reached with no state known -- past a
- * call that leaves the region, past an instruction the tracker cannot
- * follow -- is compiled for a top it guesses: the one a call's return is
- * taken to leave (`topAfterCall`), or else the entry's, with the registers in
- * their own locals. Both are `guarded`: each tests the top the machine has at
- * its start and leaves for the host when it is another (`x87BlockStart`), as
- * the code after a wasm call does, and seeds its successors as the entry
- * does. Only when `guess` is off is such a block cut (null), left to the
- * other executor whole.
- *
- * With `callReturn` a call that leaves the region (`callsOut`) is a wasm call
- * the region goes on after: an edge to its return address, the top the
- * callee is taken to leave (`topAfterCall`) and the registers in their own
- * locals, which the state block hands back -- the code after the call tests
- * that the callee left the top so.
- *
+ * A block keeps the first top it propagated. A conflicting edge exits
+ * at that block. An unknown top needs a guard or, without guessing, a cut.
  * @param {import('../region.js').Region} region
  * @param {number} entryTop
  * @param {boolean} [callReturn]
  * @param {boolean} [guess]
+ * @param {ReturnType<typeof successorTable>} [paths]
  * @returns {{ states: (StackState | null)[], cut: Set<number>, ends: (StackState | null)[],
  *     guarded: Map<number, number> }}
  *     `ends`: the state at each block's end (null when the block is cut or tracking stops in
  *     it); `guarded`: the blocks compiled for a guessed top, by index, with that top
  */
-export function trackRegion(region, entryTop, callReturn = false, guess = true){
+export function trackRegion(region, entryTop, callReturn = false, guess = true, paths){
     // Its tables are its own: what it answers is decoded out of them, so the runtime's
     // summaries and stops (`summary.js`, `translated-once.js`) take none outside a region.
     openTables();
     try
     {
-        return trackTables(region, entryTop, callReturn, guess);
+        return trackTables(region, entryTop, callReturn, guess,
+            paths ?? successorTable(region, blockIndex(region.blocks)));
     }
     finally
     {
@@ -415,21 +391,18 @@ export function trackRegion(region, entryTop, callReturn = false, guess = true){
  *
  * @param {import('../region.js').Region} region @param {number} entryTop
  * @param {boolean} callReturn @param {boolean} guess
+ * @param {ReturnType<typeof successorTable>} paths
  * @returns {ReturnType<typeof trackRegion>}
  */
-function trackTables(region, entryTop, callReturn, guess){
+function trackTables(region, entryTop, callReturn, guess, paths){
     const blocks = region.blocks;
     const count = blocks.length;
-    const index = blockIndex(blocks);
+    const { index, first, to } = paths;
     // The entry's block by its address, not by its place: the blocks are in
     // address order, and a region formed at a return address has the call
     // site's block below it -- seeding the first block left the entry's own
     // x87 with no state and every form in it refused.
     const entry = index.get(region.entry) ?? 0;
-    // Where a return of the region may jump inside it: a leaf callee's.
-    const returns = inlineReturns(region);
-    const first = i32Table(count + 1);
-    const to = successorTable(blocks, index, returns, first, false);
     // By call block, its return address's block when the call is a wasm call, or -1; by
     // block, the call block whose return address it is, or -1.
     const returnOf = i32Table(count).fill(-1);
@@ -710,39 +683,21 @@ const advance = (known, use, top)=>unpackShape(advancePacked(packShape(known), u
 const movesMask = instruction=>instruction.op === 'emms' || hasMm(instruction.operands);
 
 /**
- * The stack words over a region, for the checks translation can decide.
- *
- * A block is entered from outside only through the function's head (the
- * host, or another region through the entry hash), and only at a block
- * compiled for the entry's shape (`shapedBlocks` in `region.js`); from inside
- * the region, only along its edges. So what is known at a block's start is
- * what every predecessor in the region left, met with -- where the block can
- * be entered -- what the entry tests: nothing when `speculate` is off, and
- * otherwise the shape the block needs on every path from it before the
- * path itself pushes or pops the register (read: held; pushed into: empty).
- * Compiled code keeps the stack in one shape at each place, so that test
- * passes; a program that faults on purpose fails it before the block and is
- * run by the host.
- *
- * With `callReturn` a call that leaves the region comes back to its return
- * address inside it (`trackRegion`), and the callee may have left the stack
- * words in any shape: the return knows nothing of them, but what the block
- * tests as an entry, which the return tests as well (`x87AfterCall`); and no
- * need of the code after the call is the call's.
- *
+ * Only stack facts shared by every predecessor survive at a join.
+ * External entries and wasm returns know only what their entry tests prove.
  * @param {import('../region.js').Region} region
  * @param {(StackState | null)[]} states  the tracker's, a cut block's null
  * @param {Set<number>} cut
  * @param {boolean} speculate
+ * @param {ReturnType<typeof successorTable>} paths
  * @param {boolean} [callReturn]
  * @returns {{ known: Shape[], needs: (Shape | null)[] }}  `known`: at each block's start;
  *     `needs`: what each block the region can be entered at tests, null where it tests nothing
  */
-function planStack(region, states, cut, speculate, callReturn = false){
+function planStack(region, states, cut, speculate, paths, callReturn = false){
     const blocks = region.blocks;
     const count = blocks.length;
-    const index = blockIndex(blocks);
-    const returns = inlineReturns(region);
+    const { index, first, to } = paths;
     // The tracker's states packed, -1 for none.
     const packed = i32Table(count);
     for (let i = 0; i < count; i++)
@@ -751,10 +706,6 @@ function planStack(region, states, cut, speculate, callReturn = false){
         packed[i] = state === null ? -1 : packState(state);
     }
     const entryState = packed[index.get(region.entry) ?? 0];
-    // The edges `trackRegion` follows, which are every way the emitter goes
-    // from one block to another without leaving the function.
-    const first = i32Table(count + 1);
-    const to = successorTable(blocks, index, returns, first, false);
     // By block, its predecessors (`before[from[i]]` up to `before[from[i + 1]]`), then the
     // calls made as wasm calls whose return comes back to it (up to `from[i + 1]` in
     // `returned`, from `returnedFrom[i]`).
@@ -1061,37 +1012,19 @@ function walkAfter(instructions, state, known){
 }
 
 /**
- * Where a region compiled for one precision control (`wide`, `narrow`) knows
- * at a block's start that the control word is the one it was compiled for, so
- * the block's rounding needs no test of its own: every way into the block
- * tested it. An entry from outside tests it once in the function's head
- * (`x87EntryCheck`), the return of a call made as a wasm call after the call
- * (`x87AfterCall`) -- the callee may set it -- and an edge from a block that
- * did not test it, or wrote the word after, on the edge (`x87Edge`). Only a
- * block from which a path reaches a rounding instruction before a control word
- * written is one: elsewhere the test would only leave for the host where
- * nothing needs it. A loop's body then tests nothing per turn, and a loop
- * whose way in writes the word (a float stored as an integer: `fldcw`, `fistp`,
- * `fldcw` before it) tests on that way in, once a time round the loop around
- * it. A block that loops onto itself with the word written after its last
- * rounding tests in itself: its back edge is a branch with no edge's code.
- *
+ * Test precision only on paths reaching a rounding operation before
+ * the next control write. A self-loop has no edge code for the test.
  * @param {import('../region.js').Region} region
  * @param {(StackState | null)[]} states  the tracker's, a cut block's null
  * @param {Set<number>} cut
+ * @param {ReturnType<typeof successorTable>} paths
  * @param {boolean} [callReturn]
  * @returns {boolean[]}  by block, whether its start knows the control word
  */
-function planPrecision(region, states, cut, callReturn = false){
+function planPrecision(region, states, cut, paths, callReturn = false){
     const blocks = region.blocks;
     const count = blocks.length;
-    const index = blockIndex(blocks);
-    const returns = inlineReturns(region);
-    // The edges the emitter takes from one block to another without leaving
-    // the function, as `planStack` follows them; a call made as a wasm call
-    // is no edge to its return, which tests after it.
-    const first = i32Table(count + 1);
-    const to = successorTable(blocks, index, returns, first, callReturn);
+    const { index, first, to } = paths;
     // Per block: a rounding form before any control word written (bit 0), a control
     // word written (bit 1), and a rounding form after the last one written (bit 2: the
     // block's own test then holds at its end).
@@ -1125,7 +1058,9 @@ function planPrecision(region, states, cut, callReturn = false){
         changed = false;
         for (let i = count - 1; i >= 0; i--)
         {
-            if (ahead[i] !== 0 || states[i] === null || cut.has(i) || (own[i] & 2) !== 0)
+            // The return of a wasm call tests its own control word.
+            if (ahead[i] !== 0 || states[i] === null || cut.has(i) || (own[i] & 2) !== 0
+                || callReturn && callsOut(blocks[i], index))
             {
                 continue;
             }
@@ -1149,35 +1084,27 @@ function planPrecision(region, states, cut, callReturn = false){
         {
             loops ||= to[e] === i;
         }
-        known[i] = ahead[i] !== 0 && !(loops && (own[i] & 6) === 2);
+        known[i] = ahead[i] !== 0 && !(loops && (own[i] & 6) === 2
+            && !(callReturn && callsOut(blocks[i], index)));
     }
     return known;
 }
 
 /**
- * Which stack words a block may leave unwritten for the blocks after it
- * (`Known`): the empty mask and the top are written where something reads
- * them -- a way out of the region, a check, a form that is not plain, a call
- * -- not at every block's end, so a loop's turn keeps neither in a local it
- * writes. A block whose start the plan knows (`planStack`) takes on the bits
- * it knows there as stale, since whichever way it is reached the mask holds
- * them so, and the top it is compiled for; a block reached otherwise (one the
- * tracker does not follow, cut, or entered at a guessed top, which tests the
- * top local) takes nothing on, and every edge into it writes what is stale.
- * A region with MMX, and the function of a region's copies, carry nothing.
- *
+ * A block may leave a stack bit stale only if every successor knows it.
+ * A cut or guessed top needs the actual state on every incoming edge.
  * @param {import('../region.js').Region} region
  * @param {(StackState | null)[]} states @param {Set<number>} cut
  * @param {Map<number, number>} guarded @param {Shape[]} shapes
+ * @param {ReturnType<typeof successorTable>} paths
  * @returns {{ takes: number[], keeps: { mask: number, top: boolean }[] }}  takes: by block,
  *     the empty-mask bits it takes on stale, or -1 where it takes nothing, not the top
  *     either; keeps: by block, what its end may leave stale for every block it goes on to
  */
-function planCarried(region, states, cut, guarded, shapes){
+function planCarried(region, states, cut, guarded, shapes, paths){
     const blocks = region.blocks;
     const count = blocks.length;
-    const index = blockIndex(blocks);
-    const returns = inlineReturns(region);
+    const { first, to } = paths;
     /** @type {number[]} */
     const takes = new Array(count);
     for (let i = 0; i < count; i++)
@@ -1186,8 +1113,6 @@ function planCarried(region, states, cut, guarded, shapes){
             ? -1 : (shapes[i].held | shapes[i].empty) & 0xff;
     }
     // A way out of the region writes everything itself: only the edges into it count.
-    const first = i32Table(count + 1);
-    const to = successorTable(blocks, index, returns, first, false);
     /** @type {{ mask: number, top: boolean }[]} */
     const keeps = new Array(count);
     for (let i = 0; i < count; i++)
@@ -1406,39 +1331,47 @@ function x87WriteSingles(e, commit){
 }
 
 /**
- * Whether a region translates an MMX instruction: one with an mm operand that
- * the run does not leave out. Such a region, when it also has x87, is the one
- * the two register views meet inside.
- *
- * @param {import('../region.js').Region} region
- * @param {Set<string>} leaveOut
+ * A call may return in place only without MMX. Both functions need the
+ * same answer before planning their loops and the x87 stack.
+ * @param {import('../region.js').Region} region @param {Set<string>} leaveOut
  */
-export function regionHasMmx(region, leaveOut){
-    return !leaveOut.has('mmx') && anyInstruction(region, mmForm);
-}
-
-/** @param {Instruction} instruction */
-const mmForm = instruction=>hasMm(instruction.operands);
-
-/**
- * Whether an instruction of the region passes a test.
- *
- * @param {import('../region.js').Region} region @param {(instruction: Instruction) => boolean} test
- */
-function anyInstruction(region, test){
-    const { blocks } = region;
-    for (let i = 0; i < blocks.length; i++)
+export function instructionFacts(region, leaveOut){
+    /** @type {number[]} */
+    const mm = [];
+    /** @type {number[]} */
+    const xmm = [];
+    let fixed = false;
+    let ret = false;
+    let controlWritten = false;
+    let active = false;
+    let load = false;
+    let store = false;
+    for (let i = 0; i < region.blocks.length; i++)
     {
-        const { instructions } = blocks[i];
+        const { instructions } = region.blocks[i];
+        ret ||= instructions[instructions.length - 1]?.op === 'ret';
         for (let n = 0; n < instructions.length; n++)
         {
-            if (test(instructions[n]))
+            const ins = instructions[n];
+            for (let k = 0; k < ins.operands.length; k++)
             {
-                return true;
+                const operand = ins.operands[k];
+                const { kind, reg } = operand;
+                fixed ||= kind === 'mem' && (operand.base ?? -1) < 0 && (operand.index ?? -1) < 0;
+                const list = kind === 'xmm' ? xmm : kind === 'mm' ? mm : null;
+                if (list !== null && reg !== undefined && !list.includes(reg))
+                {
+                    list.push(reg);
+                }
             }
+            controlWritten ||= CONTROL_WRITERS.has(ins.op);
+            active ||= isX87(ins);
+            load ||= quadwordLoad(ins);
+            store ||= quadwordStore(ins);
         }
     }
-    return false;
+    return { mm, xmm, fixed, ret, controlWritten, hasMmx: mm.length > 0 && !leaveOut.has('mmx'),
+        active: active && !leaveOut.has('x87'), exact: load && store };
 }
 
 /** @param {Instruction} instruction */
@@ -1448,39 +1381,37 @@ const quadwordStore = ({ op, operands })=>(op === 'fistp' || op === 'fisttp')
     && operands[0].size === 8;
 
 /**
- * What a region's x87 emission is planned from, the same for the function of
- * its copies as for its own (`analyseX87`): whether it uses x87, whether it has
- * MMX too, whether it tracks a quadword `fild` exactly, the tracker's states at
- * each block's start and end with the blocks it cuts, and the stack words' shape
- * each block start knows and each entry tests. Null for a region with no x87.
- *
+ * The plan borrows its successor table for the lifetime of both functions.
  * @typedef {{ hasMmx: boolean, tracksExact: boolean, states: (StackState | null)[],
  *     ends: (StackState | null)[], cut: Set<number>, guarded: Map<number, number>,
+ *     paths: ReturnType<typeof successorTable>, controlWritten: boolean,
  *     shapes: Shape[], needs: (Shape | null)[] } | null} X87Analysis
  */
 
 /**
- * The planning of a region's x87 (`X87Analysis`), a pure function of the region
- * in its emitting order, the classes left out, the entry's top and `checked`.
- *
  * @param {import('../region.js').Region} region
  * @param {Set<string>} leaveOut @param {number} entryTop @param {boolean} checked
  * @param {boolean} [callReturn]  a call that leaves the region is a wasm call (`trackRegion`)
+ * @param {ReturnType<typeof instructionFacts>} [use]
+ * @param {Pick<Map<number, number>, 'get' | 'has'>} [index]
  * @returns {X87Analysis}
  */
-export function analyseX87(region, leaveOut, entryTop, checked, callReturn = false){
-    if (leaveOut.has('x87') || !anyInstruction(region, isX87))
+export function analyseX87(region, leaveOut, entryTop, checked, callReturn = false,
+    use = instructionFacts(region, leaveOut), index = blockIndex(region.blocks))
+{
+    if (!use.active)
     {
         return null;
     }
-    const hasMmx = regionHasMmx(region, leaveOut);
-    const tracksExact = !hasMmx && anyInstruction(region, quadwordLoad)
-        && anyInstruction(region, quadwordStore);
-    const { states, cut, ends, guarded } = trackRegion(region, entryTop, callReturn);
+    const { hasMmx, controlWritten } = use;
+    const paths = successorTable(region, index);
+    const tracksExact = !hasMmx && use.exact;
+    const { states, cut, ends, guarded } = trackRegion(region, entryTop, callReturn, true, paths);
     const { known: shapes, needs } = hasMmx
         ? { known: region.blocks.map(()=>NOTHING), needs: [] }
-        : planStack(region, states, cut, !checked, callReturn);
-    return { hasMmx, tracksExact, states, ends, cut, guarded, shapes, needs };
+        : planStack(region, states, cut, !checked, paths, callReturn);
+    return { hasMmx, tracksExact, states, ends, cut, guarded, shapes, needs, paths,
+        controlWritten };
 }
 
 /**
@@ -1508,7 +1439,7 @@ function planFloats(region, analysis, returns){
     const { states, shapes, cut, guarded } = analysis;
     const { blocks } = region;
     const count = blocks.length;
-    const indexOf = blockIndex(blocks);
+    const indexOf = analysis.paths.index;
     const packed = i32Table(count);
     for (let index = 0; index < count; index++)
     {
@@ -1819,12 +1750,7 @@ export function prepareX87(e, entryTop, checked = false,
             e.localTypes.push(ValType.i64);
         }
     }
-    // Known before any block is compiled: blocks are compiled in their order,
-    // not the order they run in, and a call compiled ahead of the block that
-    // loads the word would hand its callee the word the region came in with,
-    // and take that one back with the state after the call.
-    const controlWritten = e.region.blocks.some(block=>block.instructions.some(
-        instruction=>CONTROL_WRITERS.has(instruction.op)));
+    const { controlWritten, paths } = analysis;
     return {
         active: true, hasMmx, base, form, temp: base + 8, temp2: base + 9, temp3: base + 10,
         states, ends, cut, guarded, current: null, landed: null, controlWritten,
@@ -1832,12 +1758,12 @@ export function prepareX87(e, entryTop, checked = false,
         // The function of a region's copies tests in each block, as it is entered
         // otherwise than the region's own blocks are.
         precisionIn: (e.wide || e.narrow) && !e.copyFunction
-            ? planPrecision(e.region, states, cut, e.callReturn) : null,
+            ? planPrecision(e.region, states, cut, paths, e.callReturn) : null,
         known: unknown(), shapes, needs, stack: NOTHING, guards: 0, relaxedReads: 0,
         tracksExact, exact: 0, exactNaN: 0, shadow, dyn,
         compared: !hasMmx,
         carried: hasMmx || e.copyFunction ? null
-            : planCarried(e.region, states, cut, guarded, shapes),
+            : planCarried(e.region, states, cut, guarded, shapes, paths),
         singles: noSingles(), single: new Array(8).fill(-1), floatTemps: [],
         floatsIn: e.floats === true && !hasMmx && e.context.precise !== true
             ? planFloats(e.region, analysis, e.returns) : null,

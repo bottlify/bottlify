@@ -84,11 +84,12 @@ const I64_WRAP = 0xa7;
 const I32_REINTERPRET_F32 = 0xbc;
 const I32_EXTEND16_S = 0xc1;
 const I64_REINTERPRET_F64 = 0xbd;
-import { SITE, blockIndex, callsOut, guestOf, inlineReturns, sited } from '../region.js';
+import { BlockEdges, CARRY, FLAGS, JUMP, TEST } from './edges.js';
+import { SITE, callsOut, guestOf, inlineReturns, sited } from '../region.js';
 import {
     analyseX87, floatCondition, prepareX87, sameState, x87BlockEnd, x87BlockStart,
     x87Edge, x87EntryCheck, x87Epilogue, x87LoadRegisters, x87Normalise,
-    x87Prologue, x87StoreRegisters, x87DropExact, regionHasMmx,
+    x87Prologue, x87StoreRegisters, x87DropExact, instructionFacts,
 } from './x87.js';
 import { isX87 } from './x87-stack.js';
 
@@ -1134,18 +1135,21 @@ export function emitRegion(context, region, options = {}){
 }
 
 /**
- * What a region's function plans of the region before it emits, a pure
- * function of the formed region, the module's options and the x87 top and
- * `checked` it is compiled for -- so the same for the function of its copies,
- * which takes it (`emitCopies`). Each function tracks its own access use.
- *
+ * Both functions borrow the same plan until the emission scope closes.
+ * Locals, writes and access use belong to the function that emits them.
  * @typedef {Object} RegionPlanning
  * @property {Map<number, number[]>} returns  by ret block, the return addresses it jumps to
- * @property {ReturnType<typeof planStructure>} structure
+ * @property {ReturnType<typeof layoutBlocks>} structure
  * @property {import('../region.js').Region} sited  the region with its callees' copies (`sited`)
  * @property {import('../region.js').Region} region  the same in its emitting order
  * @property {import('./x87.js').X87Analysis} x87
- * @property {number[]} flagsOut  the flags live at each block's end
+ * @property {ReturnType<typeof planFlags>} flags
+ * @property {ReturnType<typeof instructionFacts>} use
+ * @property {ReturnType<typeof recordFieldsOf>} recordFields
+ * @property {LocalSet} recordLocals
+ * @property {Set<number>} entered
+ * @property {Set<number>} interior
+ * @property {Map<number, number>} copyIndex
  * @property {ReturnType<typeof describeAccesses>} sources  the instruction descriptors
  * @property {import('./memory.js').RegionPlan | null} memoryPlan  the access groups
  */
@@ -1189,18 +1193,6 @@ function movesStackAnywhere(instruction){
         return false;
     }
     return !((op === 'add' || op === 'sub' || op === 'and') && operands[1]?.kind === 'imm');
-}
-
-/** @param {import('../decode/decoder.js').Instruction} instruction */
-function hasFixedOperand(instruction){
-    for (const operand of instruction.operands)
-    {
-        if (operand.kind === 'mem' && (operand.base ?? -1) < 0 && (operand.index ?? -1) < 0)
-        {
-            return true;
-        }
-    }
-    return false;
 }
 
 /** The kinds of an item of a range (`ranges`): a block, a loop, a copy, a pair's second turn. */
@@ -1421,8 +1413,6 @@ export class RegionEmitter {
         const region = planned?.sited ?? sited(formed);
         this.sited = region;
         this.options = { entryTop, checked, precision, floats, frameFallback, ownWindows };
-        /** Each block tests its own windows: none is taken from the block before. */
-        this.ownWindows = ownWindows;
         /** Its x87 compiled for the wide precision controls, or for single (`X87Precision`). */
         this.wide = precision === 'wide';
         this.narrow = precision === 'narrow';
@@ -1435,11 +1425,10 @@ export class RegionEmitter {
         /** Where the layout keeps the flag record between regions (`prepareModule` asks one). */
         this.flagRecord = /** @type {number} */ (context.layout.flagRecord);
         /** The record's fields there. */
-        this.recordFields = recordFieldsOf(context.layout);
+        this.recordFields = planned?.recordFields ?? recordFieldsOf(context.layout);
         /** Their locals (`isRecordField`). */
-        this.recordLocals = new LocalSet(this.recordFields.map(field=>field.local));
-        /** What the function of the region's copies takes of this one's planning. */
-        this.planned = planned;
+        this.recordLocals = planned?.recordLocals
+            ?? new LocalSet(this.recordFields.map(field=>field.local));
         /** This function's index, handed out before its copies are written (`emitCopies`). */
         this.selfIndex = -1;
         /** The region's own function, in the function of its copies (`rejoinAt`). */
@@ -1454,22 +1443,34 @@ export class RegionEmitter {
         this.returns = planned?.returns ?? inlineReturns(region);
         /** A call out of this region is a wasm call it goes on after: no MMX state
          * to carry across one (the x87 stack goes through the state block). */
-        this.callReturn = context.callReturn === true
-            && !regionHasMmx(region, context.leaveOut ?? new Set());
+        this.use = planned?.use ?? instructionFacts(region, context.leaveOut);
+        this.callReturn = context.callReturn === true && !this.use.hasMmx;
         /** Whether the block's call returned here and went on. */
         this.returned = false;
         /** Whether a `ret` returns to a waiting call through the shared epilogue. */
         this.returnsToCall = false;
         /** The emitting order and its loops, in a structured region (`planStructure`). */
         this.structure = planned !== null ? planned.structure
-            : planStructure(region, this.returns, this.callReturn);
+            : layoutBlocks(region, this.returns, this.callReturn);
         // A structured region's blocks in the order they are emitted, which
         // is their labels' order too.
-        this.region = planned?.region ?? (this.structure.order.every((at, k)=>at === k)
+        this.region = planned?.region ?? (!this.structure.reordered
             ? region : { ...region, blocks: this.structure.order.map(at=>region.blocks[at]) });
         /** The planning of the region's x87 (`analyseX87`). */
         this.x87Plan = planned !== null ? planned.x87
-            : analyseX87(this.region, context.leaveOut, entryTop, checked, this.callReturn);
+            : analyseX87(this.region, context.leaveOut, entryTop, checked, this.callReturn,
+                this.use, this.structure.edges);
+        // A worker has a fixed range. Release group membership before allocating
+        // per-instruction flags, stack proofs and exit fixups.
+        this.labels = this.structure.edges;
+        this.sources = planned?.sources
+            ?? describeAccesses(this.region.blocks, this.width.bits === 64);
+        this.memoryPlan = planned !== null ? planned.memoryPlan
+            : planRegion(this.region.blocks, { entry: this.region.entry, sources: this.sources,
+                edges: this.labels, returns: this.returns, masked: readsWrapped(context),
+                heads: new Set([...this.structure.loops.keys(), ...(this.x87Plan?.cut ?? [])]),
+                long: this.width.bits === 64, reach: !ownWindows,
+                frames: context.flat !== true, codeBase: this.layout.codeBase ?? 0 });
         // Room for what a region's code comes to, a good sixteen bytes of wasm
         // for each of its bytes, rather than doubling up to it.
         this.b = context.m.draft(Math.min(1 << 16, 2 ** Math.ceil(Math.log2(Math.max(64,
@@ -1522,14 +1523,8 @@ export class RegionEmitter {
         this.fixedPages = new Map();
         /** Locals made at their first use, by use and type (`lazyLocal`). @type {Map<string, number>} */
         this.lazyLocals = new Map();
-        /** @type {Map<number, number>} */
-        this.labels = blockIndex(this.region.blocks);
-        /** `successorsOf`, once asked. @type {number[][] | null} */
-        this.successors = null;
-        /** By block, `jumpsOf` it, once asked (`jumpsAt`). @type {(readonly number[])[]} */
-        this.jumps = [];
         this.hasFixedOperands = this.frames !== null && !(frameFallback & 2)
-            && region.blocks.some(block=>block.instructions.some(hasFixedOperand));
+            && this.use.fixed;
         this.stackLowOffset = 0;
         this.stackHighOffset = 0;
         /** Blocks the stack's window is proven again at (`boundedStack`). @type {Set<number>} */
@@ -1670,14 +1665,7 @@ export class RegionEmitter {
          */
         this.memPlan = null;
         // Only one block emits at a time. A repeated turn must prove its uses anew.
-        this.sources = planned?.sources
-            ?? describeAccesses(this.region.blocks, this.width.bits === 64);
         this.accessUsed = u8Table(this.sources.longest);
-        /**
-         * The region's access groups (`planRegion`), once `emit` has planned them.
-         * @type {import('./memory.js').RegionPlan | null}
-         */
-        this.memoryPlan = null;
         /**
          * By block, the local that says its entry test passed for what the
          * registers it tests from hold now (`planTestedOnce`).
@@ -1690,17 +1678,8 @@ export class RegionEmitter {
         this.loops = 0;
         /** Calls of the flag helper emitted. */
         this.folds = 0;
-        /** The flags live at each block's end (`liveFlagsOut`), which the dead-flag pass
-         * takes and which decides a fused compare. @type {number[]} */
-        this.flagsOut = [];
-        /** The flags live at each block's start, what a way out to it hands on. @type {number[]} */
-        this.flagsIn = [];
-        /** The flags live after each instruction of the block being emitted, and 1 where
-         * its own written flags are (`deadFlagPass`): tables of the translation, taken for
-         * the longest block once. @type {Int32Array<ArrayBufferLike>} */
-        this.flagsAfterEach = new Int32Array(0);
-        /** @type {Int32Array<ArrayBufferLike>} */
-        this.liveEach = new Int32Array(0);
+        this.flags = planned?.flags ?? planFlags(this.region.blocks, this.labels,
+            this.sources.startOf, context.precise === true);
         /** The instruction of the block being emitted, by its place in the block; -1 between. */
         this.at = -1;
         /** The instruction `flagsAfter` is of. @type {import('../decode/decoder.js').Instruction | null} */
@@ -1733,9 +1712,6 @@ export class RegionEmitter {
         this.resultOwed = null;
         /** Branches that compared a float compare's operands themselves, for the tests. */
         this.fusedCompares = 0;
-        /** By block, the blocks whose way on goes there, in order, once a guess needs them.
-         * @type {number[][] | null} */
-        this.flowsInto = null;
         /** Each loop head's last block (`planStructure`). @type {Map<number, number>} */
         this.loopEnds = this.structure.loops;
         /**
@@ -1746,48 +1722,47 @@ export class RegionEmitter {
          */
         this.copies = [];
         /** The heads of the loops that hold loops, whose head takes an entry into one. @type {Set<number>} */
-        this.entered = new Set();
-        for (const [lo, hi] of this.loopEnds)
-        {
-            for (let at = lo + 1; at <= hi; at++)
-            {
-                if (this.loopEnds.has(at))
-                {
-                    this.entered.add(lo);
-                }
-                else
-                {
-                    this.copies.push(at);
-                }
-            }
-        }
-        this.copies = [...new Set(this.copies)].sort((a, b)=>a - b);
-        /** Every block inside a loop but a loop's head, copied or not. */
-        this.interior = new Set(this.copies);
-        /** Those with no entry, the region emitted without copies. @type {number[]} */
+        this.entered = planned?.entered ?? new Set();
+        this.interior = planned?.interior ?? new Set();
+        /** Those with no entry when emitted without copies. @type {number[]} */
         this.closed = [];
-        // A predicted call's return inside a loop comes back from outside
-        // whenever the call goes elsewhere: such a region has its copies from
-        // the start.
-        const reentered = new Set(this.structure.reentered
-            .map(at=>this.region.blocks.indexOf(region.blocks[at])));
+        this.copyIndex = planned?.copyIndex ?? new Map();
         if (copied !== undefined)
         {
             this.copies = copied;
         }
-        else if (!copies)
+        else if (this.loopEnds.size > 0)
         {
-            // Copies of the blocks a way in from outside reaches before a loop's
-            // head, and only those: from a copy every other one is past a head,
-            // which the region's function is entered at. The rest have no entry.
-            // The region's entry is a way in from outside too, wherever its loops put it.
-            const kept = this.reachedInLoops([...reentered,
-                this.region.blocks.findIndex(block=>block.start === this.region.entry)]);
-            this.closed = this.copies.filter(at=>!kept.has(at));
-            this.copies = this.copies.filter(at=>kept.has(at));
+            for (const [lo, hi] of this.loopEnds)
+            {
+                for (let at = lo + 1; at <= hi; at++)
+                {
+                    if (this.loopEnds.has(at))
+                    {
+                        this.entered.add(lo);
+                    }
+                    else
+                    {
+                        this.interior.add(at);
+                    }
+                }
+            }
+            const starts = this.structure.reentered.map(at=>this.labels.placed[at]);
+            starts.push(this.labels.get(region.entry) ?? -1);
+            const kept = copies ? this.interior : this.reachedInLoops(starts);
+            for (let at = 0; at < this.region.blocks.length; at++)
+            {
+                if (kept.has(at))
+                {
+                    this.copyIndex.set(at, this.copies.length);
+                    this.copies.push(at);
+                }
+                else if (this.interior.has(at))
+                {
+                    this.closed.push(at);
+                }
+            }
         }
-        /** Each copied block's place among the copies. @type {Map<number, number>} */
-        this.copyIndex = new Map(this.copies.map((at, k)=>[at, k]));
         /** The function of the copies, once emitted (`emitCopies`). */
         this.copiesIndex = -1;
         /** Whether the block being emitted is a copy, and which. */
@@ -1887,56 +1862,21 @@ export class RegionEmitter {
         /** @type {number[]} */
         this.localTypes = [...this.width.locals];
         this.entryTop = entryTop;
-        // A region that translates both classes keeps the eight registers as one
-        // set with two views, so every register needs an mm local (the mantissa)
-        // beside its x87 local (the value): an exchange or a write of either
-        // class moves the other's, and a register only one class touches is
-        // still written back in the form the other left it. Allocate all eight
-        // mm locals there; elsewhere only the operands'.
-        const mixed = context.features.simd && this.x87Plan !== null && this.x87Plan.hasMmx;
         if (context.features.simd)
         {
             this.localTypes.push(ValType.v128, ValType.v128, ValType.v128, ...this.width.upper);
-            // The operands' registers, in one pass of index loops: this constructor runs
-            // once a region, much of it before V8 optimizes it, and unoptimized a `for...of`
-            // makes an iterator and a result for every element it steps over.
-            /** @type {number[]} */
-            const mms = [];
-            for (let k = 0; k < region.blocks.length; k++)
+            const { xmm, mm } = this.use;
+            for (let k = 0; k < xmm.length; k++)
             {
-                const { instructions } = region.blocks[k];
-                for (let i = 0; i < instructions.length; i++)
-                {
-                    const { operands } = instructions[i];
-                    for (let o = 0; o < operands.length; o++)
-                    {
-                        const { kind, reg } = operands[o];
-                        if (kind === 'xmm' && !this.xmmLocals.has(/** @type {number} */ (reg)))
-                        {
-                            this.xmmLocals.set(/** @type {number} */ (reg),
-                                this.localTypes.length + STATE_PARAMS);
-                            this.localTypes.push(ValType.v128);
-                        }
-                        else if (kind === 'mm' && !mixed)
-                        {
-                            mms.push(/** @type {number} */ (reg));
-                        }
-                    }
-                }
+                this.xmmLocals.set(xmm[k], this.localTypes.length + STATE_PARAMS);
+                this.localTypes.push(ValType.v128);
             }
-            // The mm locals after every xmm one.
-            for (let p = 0; p < (mixed ? 8 : 0); p++)
+            // Mixed code can reach any mantissa through the x87 stack.
+            const mixed = this.x87Plan?.hasMmx === true;
+            for (let k = 0; k < (mixed ? 8 : mm.length); k++)
             {
-                this.mmLocals.set(p, this.localTypes.length + STATE_PARAMS);
+                this.mmLocals.set(mixed ? k : mm[k], this.localTypes.length + STATE_PARAMS);
                 this.localTypes.push(ValType.i64);
-            }
-            for (const reg of mms)
-            {
-                if (!this.mmLocals.has(reg))
-                {
-                    this.mmLocals.set(reg, this.localTypes.length + STATE_PARAMS);
-                    this.localTypes.push(ValType.i64);
-                }
             }
         }
         /** The x87 emission state: the tracker's states per block and the locals. */
@@ -2190,20 +2130,37 @@ export class RegionEmitter {
 
     /** @returns {Translation} */
     emit(){
+        const functionIndex = this.emitFunction();
+        const { blocks } = this.region;
+        // A callee's copy has no entry. Only guest addresses escape this scope.
+        const labels = new Map();
+        for (let at = 0; at < blocks.length; at++)
+        {
+            const { start } = blocks[at];
+            if (start < SITE)
+            {
+                labels.set(start, this.entryLabel(at));
+            }
+        }
+        return {
+            functionIndex, copiesIndex: this.copiesIndex, labels,
+            unsupported: this.unsupported, refusals: this.refusals, relaxedReads: this.relaxedReads,
+            instructions: this.instructions,
+            cut: new Set([...this.x87.cut, ...this.unknownBlocks(), ...this.leaving,
+                ...this.shapedBlocks(), ...this.closed].map(at=>this.entryLabel(at))),
+            closed: new Set(this.closed.map(at=>this.region.blocks[at].start)
+                .filter(start=>start < SITE)),
+            entryTop: this.entryTop, loops: this.loops, x87Guards: this.x87.guards,
+            x87RelaxedReads: this.x87.relaxedReads, fusedCompares: this.fusedCompares,
+            folds: this.folds, stackProofs: this.stackRebased ? -1 : this.stackProofs.size,
+        };
+    }
+
+    /** A copy needs only the function index. Entry metadata belongs to the region. */
+    emitFunction(){
         const { b } = this;
         const blocks = this.region.blocks;
-        const { planned } = this;
-        const flagsOut = planned?.flagsOut
-            ?? liveFlagsOut(blocks, this.labels, this.context.precise === true);
-        // A block the x87 plan cuts runs nothing to take windows for.
-        const memoryPlan = planned !== null ? planned.memoryPlan
-            : planRegion(blocks, { entry: this.region.entry, sources: this.sources,
-                heads: new Set([...this.loopEnds.keys(), ...this.x87.cut]),
-                returns: this.returns, masked: readsWrapped(this.context),
-                long: this.width.bits === 64, reach: !this.ownWindows,
-                frames: this.frames !== null, codeBase: this.layout.codeBase ?? 0 });
-        this.flagsIn = blocks.map((block, i)=>block.instructions.reduceRight((live, instruction)=>
-            liveBefore(instruction, live, this.context.precise === true), flagsOut[i]));
+        const memoryPlan = this.memoryPlan;
         if (this.copies.length > 0 && !this.copyFunction)
         {
             // The copies go back to their loops' heads by a call of this
@@ -2212,7 +2169,7 @@ export class RegionEmitter {
             {
                 this.selfIndex = this.context.m.reserveFunction(this.context.regionType);
             }
-            this.emitCopies(flagsOut, memoryPlan);
+            this.emitCopies(memoryPlan);
         }
         this.prologue();
         // Long mode's `ret` back to the call waiting for it leaves through the epilogue
@@ -2220,7 +2177,7 @@ export class RegionEmitter {
         // cost a hot loop its registers (vm-x64 2.2x slower). 32-bit code keeps them
         // inline: through the shared one, switch-x87 ran 7-11 % slower on the stand.
         this.returnsToCall = this.context.callReturn === true && this.width.bits === 64
-            && blocks.some(block=>block.instructions.at(-1)?.op === 'ret');
+            && this.use.ret;
         this.deferred.push({ at: b.length, kind: 'open', regs: 'none', x87: false });
         this.open('out', EMPTY);
         // The ways out that hand on an empty record (`exitWithKind`) empty it
@@ -2233,9 +2190,6 @@ export class RegionEmitter {
         }
         this.checkFrameAssumptions();
         this.openLoop('dispatch');
-        this.flowsInto = null;
-        this.flagsOut = flagsOut;
-        this.memoryPlan = memoryPlan;
         if (memoryPlan !== null && !this.copyFunction)
         {
             this.planTestedOnce(memoryPlan);
@@ -2261,24 +2215,9 @@ export class RegionEmitter {
         }
         this.epilogue();
         this.fillDeferred();
-        const functionIndex = this.context.m.function(
+        return this.context.m.function(
             this.context.regionType, this.localTypes, this.b,
             { hints: this.b.hints, ...this.selfIndex >= 0 ? { at: this.selfIndex } : {} });
-        return {
-            functionIndex, copiesIndex: this.copiesIndex,
-            // A callee's copy has no entry: its blocks are no labels of the region's.
-            labels: new Map([...this.labels].filter(([start])=>start < SITE)
-                .map(([start, at])=>[start, this.entryLabel(at)])),
-            unsupported: this.unsupported, refusals: this.refusals, relaxedReads: this.relaxedReads,
-            instructions: this.instructions,
-            cut: new Set([...this.x87.cut, ...this.unknownBlocks(), ...this.leaving,
-                ...this.shapedBlocks(), ...this.closed].map(at=>this.entryLabel(at))),
-            closed: new Set(this.closed.map(at=>this.region.blocks[at].start)
-                .filter(start=>start < SITE)),
-            entryTop: this.entryTop, loops: this.loops, x87Guards: this.x87.guards,
-            x87RelaxedReads: this.x87.relaxedReads, fusedCompares: this.fusedCompares,
-            folds: this.folds, stackProofs: this.stackRebased ? -1 : this.stackProofs.size,
-        };
     }
 
     // --- control structure bookkeeping ---
@@ -3334,34 +3273,6 @@ export class RegionEmitter {
     }
 
     /**
-     * By block, the blocks of this function its jumps reach (`jumpsOf`), worked out
-     * once: the store and live passes walk the same edges.
-     *
-     * @returns {number[][]}
-     */
-    successorsOf(){
-        if (this.successors === null)
-        {
-            this.successors = this.region.blocks.map((block, s)=>{
-                /** @type {number[]} */
-                const reached = [];
-                const items = this.jumpsAt(s);
-                for (let q = 0; q < items.length; q++)
-                {
-                    const target = items[q];
-                    const at = this.labels.get(target);
-                    if (at !== undefined)
-                    {
-                        reached.push(at);
-                    }
-                }
-                return reached;
-            });
-        }
-        return this.successors;
-    }
-
-    /**
      * The stack's window over the region: each block's esp as an offset from a proof
      * (the region's entry, after an instruction that moved it anywhere, `checkStack`,
      * or a call's return), one offset from each proof that reaches the block. False
@@ -3462,12 +3373,12 @@ export class RegionEmitter {
             // final stack pointer in checkFrameAssumptions, including ret n.
             const returned = this.callReturn && callsOut(block, this.labels)
                 ? block.exit.next : undefined;
-            const list = this.jumpsAt(at);
+            const list = this.structure.successors[at];
             for (let m = 0; m < list.length; m++)
             {
-                const target = list[m];
-                const index = this.labels.get(target);
-                if (index === undefined || this.stackProofs.has(target))
+                const index = list[m];
+                const target = blocks[index].start;
+                if (this.stackProofs.has(target))
                 {
                     // A proof's block takes esp as it comes.
                     continue;
@@ -3510,18 +3421,6 @@ export class RegionEmitter {
             }
         }
         return null;
-    }
-
-    /**
-     * `jumpsOf` the block at `at`, worked out once: the passes over the function walk the
-     * same edges, and each walk made the lists again.
-     *
-     * @param {number} at  of the block in the emitting order
-     * @returns {readonly number[]}
-     */
-    jumpsAt(at){
-        return this.jumps[at] ??= jumpsOf(this.region.blocks[at], this.returns, this.callReturn,
-            this.labels);
     }
 
     /**
@@ -3696,7 +3595,7 @@ export class RegionEmitter {
         // What is read before written from the start of each block on, the way a
         // call's return goes on into its block after the call, its reloads.
         const blocks = this.region.blocks;
-        const next = this.successorsOf();
+        const next = this.structure.successors;
         /** @type {Map<number, CallSite[]>} */
         const sitesOf = new Map();
         for (let k = 0; k < sites.length; k++)
@@ -3819,7 +3718,7 @@ export class RegionEmitter {
     writtenOnEntry(){
         const blocks = this.region.blocks;
         const into = blocks.map(()=>new LocalSet());
-        const ways = this.successorsOf();
+        const ways = this.structure.successors;
         const work = blocks.map((_, i)=>i);
         /** By block, whether it is in `work`: a byte, not a set's entry made each time. */
         const queued = new Uint8Array(blocks.length).fill(1);
@@ -3911,7 +3810,6 @@ export class RegionEmitter {
      * @returns {Set<number>}
      */
     reachedInLoops(starts){
-        const index = this.labels;
         const seen = new Set();
         const work = starts.filter(at=>this.interior.has(at));
         while (work.length > 0)
@@ -3922,12 +3820,11 @@ export class RegionEmitter {
                 continue;
             }
             seen.add(at);
-            const list = this.jumpsAt(at);
+            const list = this.structure.successors[at];
             for (let k = 0; k < list.length; k++)
             {
-                const target = list[k];
-                const to = index.get(target);
-                if (to !== undefined && this.interior.has(to))
+                const to = list[k];
+                if (this.interior.has(to))
                 {
                     work.push(to);
                 }
@@ -4131,8 +4028,7 @@ export class RegionEmitter {
         }
         const index = this.blockIndex;
         const blocks = this.region.blocks;
-        this.flowsInto ??= flowsInto(blocks, this.labels);
-        const from = this.flowsInto[index];
+        const from = this.labels.hints()[index];
         this.hint = null;
         for (const i of from)
         {
@@ -4227,7 +4123,7 @@ export class RegionEmitter {
      */
     fusesCompare(at, between){
         return this.branchReads(at, between)
-            && (this.flagsOut[this.blockIndex] & ARITH_FLAGS) === 0;
+            && (this.flags.out[this.blockIndex] & ARITH_FLAGS) === 0;
     }
 
     /**
@@ -5015,29 +4911,22 @@ export class RegionEmitter {
     }
 
     /**
-     * The function of a structured region's copies: the blocks inside its
-     * loops but the heads (`copies`), each as a block of a flat dispatch, which
-     * go on among themselves and leave by the entry hash at the first jump to
-     * a block that has no copy -- a loop's head, or a block after the loops --
-     * where the region's own function takes over. A copy's label sends the
-     * region's function there before anything of it runs, with the state as
-     * it came in. Kept out of the region's function, whose loops then join no
-     * way in but their heads': cold copies inside it make TurboFan keep less of
-     * a loop in registers. The same region's plans -- its order and loops, its
-     * returns, its x87, its flags' liveness and its access groups -- are this
-     * function's, taken rather than made again.
-     *
-     * @param {number[]} flagsOut  the flags live at each block's end (`liveFlagsOut`)
+     * Cold entries into a loop use a separate dispatch so the loop keeps
+     * its registers. A copy rejoins the main function at a loop head or
+     * when it reaches a block without a copy.
      * @param {import('./memory.js').RegionPlan | null} memoryPlan  the access groups
      */
-    emitCopies(flagsOut, memoryPlan){
+    emitCopies(memoryPlan){
         const copies = new RegionEmitter(this.context, this.formed, { ...this.options,
             copyFunction: true, copied: this.copies,
             planned: { returns: this.returns, structure: this.structure, sited: this.sited,
-                region: this.region, x87: this.x87Plan, flagsOut, memoryPlan,
+                region: this.region, x87: this.x87Plan, flags: this.flags, memoryPlan,
+                use: this.use, interior: this.interior, entered: this.entered,
+                recordFields: this.recordFields, recordLocals: this.recordLocals,
+                copyIndex: this.copyIndex,
                 sources: this.sources },
             rejoin: this.selfIndex });
-        const { functionIndex } = copies.emit();
+        const functionIndex = copies.emitFunction();
         this.copiesIndex = functionIndex;
         const { b } = this;
         b.localGet(Local.label).i32const(2 * this.region.blocks.length).op(I32.geU);
@@ -5115,30 +5004,8 @@ export class RegionEmitter {
         const changedOf = [];
         const changed = (/** @type {number} */ s)=>changedOf[s] ??= blocks[s].instructions
             .some(ins=>HOST_OPS.has(ins.op)) ? -1 : registersChanged(blocks[s].instructions, word);
-        const index = this.labels;
-        /** @type {number[][]} by block, the blocks its ways out reach, calls and returns too */
-        const ways = [];
-        for (let s = 0; s < blocks.length; s++)
-        {
-            /** @type {number[]} */
-            const reached = [];
-            const items = this.jumpsAt(s);
-            const { targets, next } = blocks[s].exit;
-            for (let q = 0; q <= items.length + targets.length; q++)
-            {
-                const target = q < items.length ? items[q]
-                    : q < items.length + targets.length ? targets[q - items.length] : next;
-                const t = index.get(target ?? -1);
-                if (t !== undefined)
-                {
-                    reached.push(t);
-                }
-            }
-            ways.push(reached);
-        }
-        /** @type {number[][]} */
-        const from = blocks.map(()=>[]);
-        ways.forEach((targets, s)=>targets.forEach(t=>from[t].push(s)));
+        const ways = this.labels.lists(TEST);
+        const from = this.labels.lists(TEST, true);
         plan.entry.forEach((windows, t)=>{
             if (windows.length === 0 || this.testedOnce.size >= TESTED_ONCE_MAX)
             {
@@ -5153,7 +5020,7 @@ export class RegionEmitter {
                 const mask = changed(s);
                 return mask !== -1 && (mask & regs) === 0;
             };
-            const past = [...new Set(from[t])].filter(s=>s !== plan.inherit[t] && s !== t);
+            const past = from[t].filter(s=>s !== plan.inherit[t] && s !== t);
             if (!past.some(s=>keeps(s) && blocks[s].start >= blocks[t].start))
             {
                 return;
@@ -5197,32 +5064,30 @@ export class RegionEmitter {
      */
     planCarries(){
         const blocks = this.region.blocks;
-        const index = this.labels;
-        /** @type {number[][]} by block, the blocks whose ways reach it, once a way */
-        const from = blocks.map(()=>[]);
+        if (this.interior.size === 0)
+        {
+            return;
+        }
+        // Repeated ways from the same block still have one predecessor.
+        const { order, first, to, placed, use } = this.labels;
+        const from = i32Table(blocks.length).fill(-1);
         for (let s = 0; s < blocks.length; s++)
         {
-            const { kind, targets, next } = blocks[s].exit;
-            const list = this.jumpsAt(s);
-            const ways = list.length + targets.length + (CARRY_NEXT.has(kind) ? 1 : 0);
-            for (let n = 0; n < ways; n++)
+            const source = order[s];
+            for (let k = first[source]; k < first[source + 1]; k++)
             {
-                const target = n < list.length ? list[n]
-                    : n < list.length + targets.length ? targets[n - list.length] : next;
-                // Each block reached once: a way to it is pushed unless this block's is
-                // there already, the last pushed, as `from` is filled block by block.
-                const t = index.get(target ?? -1);
-                if (t !== undefined && from[t][from[t].length - 1] !== s)
+                if (use[k] & CARRY)
                 {
-                    from[t].push(s);
+                    const t = placed[to[k]];
+                    from[t] = from[t] === -1 || from[t] === s ? s : -2;
                 }
             }
         }
         for (const t of this.interior)
         {
-            const s = from[t][0];
+            const s = from[t];
             // A block emitted twice (a hoisted loop's copies) has two ways out.
-            if (from[t].length === 1 && s < t && !this.loopEnds.has(t)
+            if (s >= 0 && s < t && !this.loopEnds.has(t)
                 && !this.loopsOntoItself(t) && !this.loopsOntoItself(s)
                 && blocks[t].instructions.every(ins=>!CARRY_STOPS.has(ins.op)
                     && !ins.prefixes.rep && !ins.prefixes.repne))
@@ -5514,14 +5379,6 @@ export class RegionEmitter {
         // in, so the edge needs no moves.
         const x = this.x87;
         this.selfLoop = this.loopsOntoItself(index);
-        if (this.flagsAfterEach.length < block.instructions.length)
-        {
-            const most = this.sources.longest;
-            this.flagsAfterEach = lastingI32Table(most);
-            this.liveEach = lastingI32Table(most);
-        }
-        const live = deadFlagPass(block, this.flagsOut[index], this.flagsAfterEach,
-            this.context.precise === true, this.liveEach);
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && this.context.precise !== true)
         {
             relaxedFlagReads(block, this.relaxedReads);
@@ -5541,12 +5398,12 @@ export class RegionEmitter {
             || !readsWrapped(this.context)) ? planned : null;
         if (streams !== null && reads)
         {
-            this.emitReadLoop(block, index, live, streams);
+            this.emitReadLoop(block, index, streams);
             return;
         }
         if (streams !== null)
         {
-            this.emitHoistedLoop(block, index, live, streams);
+            this.emitHoistedLoop(block, index, streams);
             return;
         }
         if (this.selfLoop)
@@ -5563,7 +5420,7 @@ export class RegionEmitter {
             }
         }
         const plan = this.memoryPlan?.blocks[index] ?? new Map();
-        if (!this.emitInstructions(block, index, live, plan))
+        if (!this.emitInstructions(block, index, plan))
         {
             this.closeSelfLoop();
             return;
@@ -5603,11 +5460,10 @@ export class RegionEmitter {
      * early (an instruction with no lowering) ends before a second copy.
      *
      * @param {import('../region.js').Block} block @param {number} index
-     * @param {Int32Array} live
      * @param {{ plan: Map<number, any>, streams: import('./memory.js').Stream[],
      *     turns: number, forward: boolean, ranges: import('./memory.js').Range[] }} streams
      */
-    emitHoistedLoop(block, index, live, streams){
+    emitHoistedLoop(block, index, streams){
         const { b } = this;
         const last = block.instructions[block.instructions.length - 1];
         const turns = this.localTypes.length + STATE_PARAMS;
@@ -5625,9 +5481,10 @@ export class RegionEmitter {
             const at = indexed?.compare ?? 1;
             const emitCompare = ()=>{
                 this.current = block.instructions[at];
-                this.flagsAfter = this.flagsAfterEach[at];
+                this.flagsAfter = this.flags.after[this.sources.startOf[index] + at];
                 this.memPlan = null;
-                emitInstruction(this, block.instructions[at], live[at] === 1);
+                emitInstruction(this, block.instructions[at],
+                    this.flags.live[this.sources.startOf[index] + at] === 1);
             };
             const profile = import.meta.BOTTLIFY_DIAGNOSTICS !== false && this.context.blockProfile
                 ? (/** @type {number} */ times)=>this.countBlock(block.start, times) : null;
@@ -5652,7 +5509,7 @@ export class RegionEmitter {
         this.blockDepth = this.controls.length;
         this.blockRetired = 0;
         // Long mode's accesses are tested one by one outside the streams (no groups yet).
-        if (!this.emitInstructions(block, index, live,
+        if (!this.emitInstructions(block, index,
             this.width.bits === 64 ? new Map() : this.checkedPlan(block, index)))
         {
             while (this.controls.length > depth)
@@ -5671,7 +5528,7 @@ export class RegionEmitter {
             this.resultOwed = null;
             this.dead = false;
             const counted = this.instructions;
-            this.emitInstructions(block, index, live, this.memoryPlan?.blocks[index] ?? new Map());
+            this.emitInstructions(block, index, this.memoryPlan?.blocks[index] ?? new Map());
             this.instructions = counted;
             return;
         }
@@ -5726,7 +5583,7 @@ export class RegionEmitter {
         this.pending = null;
         this.dead = false;
         const counted = this.instructions;
-        this.emitInstructions(block, index, live, streams.plan);
+        this.emitInstructions(block, index, streams.plan);
         this.instructions = counted;
         if (shared)
         {
@@ -5757,7 +5614,7 @@ export class RegionEmitter {
                 this.pending = null;
                 this.fcmp = null;
                 this.carryBit = -1;
-                this.emitInstructions(block, index, live, streams.plan);
+                this.emitInstructions(block, index, streams.plan);
                 this.instructions = counted;
                 if (this.blockRetired !== 2 * turn)
                 {
@@ -5847,11 +5704,10 @@ export class RegionEmitter {
      * faster than one that went checked past its first reach.
      *
      * @param {import('../region.js').Block} block @param {number} index
-     * @param {Int32Array} live
      * @param {{ plan: Map<number, any>, streams: import('./memory.js').Stream[],
      *     turns: number, forward: boolean, ranges: import('./memory.js').Range[] }} streams
      */
-    emitReadLoop(block, index, live, streams){
+    emitReadLoop(block, index, streams){
         const { b } = this;
         const last = block.instructions[block.instructions.length - 1];
         const turns = this.localTypes.length + STATE_PARAMS;
@@ -5886,7 +5742,7 @@ export class RegionEmitter {
         this.blockDepth = this.controls.length;
         this.blockRetired = 0;
         const counted = this.instructions;
-        if (!this.emitInstructions(block, index, live, streams.plan))
+        if (!this.emitInstructions(block, index, streams.plan))
         {
             throw new Error(`emit: block ${index}'s read loop ended early`);
         }
@@ -5909,7 +5765,7 @@ export class RegionEmitter {
             this.resultOwed = null;
             this.pending = null;
             this.fcmp = null;
-            this.emitInstructions(block, index, live, streams.plan);
+            this.emitInstructions(block, index, streams.plan);
             this.instructions = counted;
             if (this.blockRetired !== 2 * turn)
             {
@@ -5959,7 +5815,7 @@ export class RegionEmitter {
         this.pending = null;
         this.fcmp = null;
         this.dead = false;
-        this.emitInstructions(block, index, live, this.checkedPlan(block, index));
+        this.emitInstructions(block, index, this.checkedPlan(block, index));
         this.instructions = counted;
         this.charge();
         this.pushBranchCondition(last);
@@ -6073,9 +5929,9 @@ export class RegionEmitter {
      * that leaves unconditionally -- and nothing after it is reached.
      *
      * @param {import('../region.js').Block} block @param {number} index
-     * @param {Int32Array} live @param {Map<number, any>} plan
+     * @param {Map<number, any>} plan
      */
-    emitInstructions(block, index, live, plan){
+    emitInstructions(block, index, plan){
         this.emitting = { instructions: block.instructions, plan };
         this.stackRun = null;
         if (this.pendingLows.size > 0)
@@ -6107,8 +5963,8 @@ export class RegionEmitter {
         for (let i = 0; i < block.instructions.length; i++)
         {
             const instruction = block.instructions[i];
-            const flagsLive = live[i] === 1;
-            this.flagsAfter = this.flagsAfterEach[i];
+            const flagsLive = this.flags.live[this.sources.startOf[index] + i] === 1;
+            this.flagsAfter = this.flags.after[this.sources.startOf[index] + i];
             this.flagsAfterOf = instruction;
             this.current = instruction;
             this.at = i;
@@ -6797,9 +6653,9 @@ export class RegionEmitter {
         // copy's block, whose ways on are not this one's.
         const mine = eip >= SITE || this.wayAt(eip) !== eip
             || !(this.region.blocks[this.blockIndex]?.start >= SITE);
-        if (mine && at !== undefined && this.flagsIn.length > at)
+        if (mine && at !== undefined && this.flags.liveIn.length > at)
         {
-            return this.flagsIn[at];
+            return this.flags.liveIn[at];
         }
         const of = this.flagsAfterOf;
         if (of !== null && of === this.current)
@@ -7001,79 +6857,68 @@ export function keepsFlags(instruction){
 }
 
 /**
- * The flags live at each block's end, over the region: the union of what its
- * successors inside the region read before they write, and all of them where
- * a way out of the block leaves the region -- the host, or another region,
- * reads the whole word. A block's own exits before its end continue the same
- * code the analysis followed, or leave at an instruction the host runs from:
- * a jump back that finds the budget spent leaves at its target, which reads
- * what it reads when the jump is taken.
- *
- * @param {import('../region.js').Block[]} blocks
- * @param {Map<number, number>} labels  the region's block starts, to their indices
- * @param {boolean} [precise]  undefined flags as the instruction model leaves them (`killedBy`)
- * @returns {number[]}
+ * Only direct branches with every successor inside can discard flags.
+ * Save the transfer after each instruction while summarising the block.
+ * Once the exits converge, both functions use the same resolved masks.
+ * @param {import('../region.js').Block[]} blocks @param {BlockEdges} edges
+ * @param {Int32Array} startOf @param {boolean} precise
  */
-export function liveFlagsOut(blocks, labels, precise = true){
-    const ALL = ARITH_FLAGS | DF;
-    /** @type {(number[] | null)[]} the successors inside the region, null when one leaves */
-    const successors = blocks.map(block=>{
-        const { kind, targets, next } = block.exit;
-        if (kind !== 'jump' && kind !== 'jcc' && kind !== 'loop' && kind !== 'fallthrough')
+export function planFlags(blocks, edges, startOf, precise){
+    const count = blocks.length;
+    const size = startOf[count];
+    const after = i32Table(size);
+    const live = i32Table(size);
+    const killed = i32Table(count);
+    const read = i32Table(count);
+    for (let i = 0; i < count; i++)
+    {
+        const { instructions } = blocks[i];
+        let kills = 0;
+        let reads = 0;
+        for (let k = instructions.length - 1; k >= 0; k--)
         {
-            return null;
-        }
-        /** @type {number[]} */
-        const to = [];
-        for (let n = 0; n < targets.length; n++)
-        {
-            const target = targets[n];
-            const label = labels.get(target);
-            if (label === undefined)
+            const instruction = instructions[k];
+            const at = startOf[i] + k;
+            // Each flag mask fits in the low 16 bits of the flags word.
+            after[at] = kills << 16 | reads;
+            const shift = shiftCount(instruction);
+            if (shift !== 0)
             {
-                return null;
+                live[at] = instruction.flagsWritten | instruction.flagsUndefined;
+                const kill = killedBy(instruction, precise, shift);
+                kills |= kill;
+                reads = (reads & ~kill) | flagsReadBy(instruction);
             }
-            to.push(label);
         }
-        if (kind !== 'jump')
-        {
-            const label = labels.get(next);
-            if (label === undefined)
-            {
-                return null;
-            }
-            to.push(label);
-        }
-        return to;
-    });
-    // A block's live-in is (out & ~killed) | read, what it kills and what it reads
-    // before it writes taken once over its instructions -- the pass's own walk.
-    const killed = blocks.map(()=>0);
-    const read = blocks.map(()=>0);
-    blocks.forEach((block, i)=>{
-        for (let k = block.instructions.length - 1; k >= 0; k--)
-        {
-            const instruction = block.instructions[k];
-            const count = shiftCount(instruction);
-            if (count === 0)
-            {
-                continue;
-            }
-            const kills = killedBy(instruction, precise, count);
-            killed[i] |= kills;
-            read[i] = (read[i] & ~kills) | flagsReadBy(instruction);
-        }
-    });
-    const liveIn = blocks.map(()=>0);
-    const out = blocks.map(()=>ALL);
+        killed[i] = kills;
+        read[i] = reads;
+    }
+    const liveIn = i32Table(count);
+    const out = i32Table(count);
+    const { first, order, to, placed, use, exposed } = edges;
     for (let changed = true; changed;)
     {
         changed = false;
-        for (let i = blocks.length - 1; i >= 0; i--)
+        for (let i = count - 1; i >= 0; i--)
         {
-            const next = successors[i];
-            out[i] = next === null ? ALL : next.reduce((flags, j)=>flags | liveIn[j], 0);
-            const flags = (out[i] & ~killed[i]) | read[i];
+            const from = order[i];
+            let flags = 0;
+            if (exposed[from])
+            {
+                flags = ARITH_FLAGS | DF;
+            }
+            else
+            {
+                for (let e = first[from]; e < first[from + 1]; e++)
+                {
+                    if (use[e] & FLAGS)
+                    {
+                        flags |= liveIn[placed[to[e]]];
+                    }
+                }
+            }
+            out[i] = flags;
+            flags = (flags & ~killed[i]) | read[i];
             if (flags !== liveIn[i])
             {
                 liveIn[i] = flags;
@@ -7081,71 +6926,59 @@ export function liveFlagsOut(blocks, labels, precise = true){
             }
         }
     }
-    return out;
+    for (let i = 0; i < count; i++)
+    {
+        for (let at = startOf[i]; at < startOf[i + 1]; at++)
+        {
+            const transfer = after[at];
+            after[at] = (out[i] & ~(transfer >>> 16)) | (transfer & 0xffff);
+            live[at] = (live[at] & after[at]) !== 0 ? 1 : 0;
+        }
+    }
+    return { liveIn, out, after, live };
 }
 
 /** The exits that go on into the block after theirs. */
 const FALLS_THROUGH = new Set(['fallthrough', 'jcc', 'loop']);
 
 /**
- * The blocks of a region in the order a structured function emits them, and
- * the loops that order holds as wasm loops.
- *
- * Address order is the compiler's layout, not the program's control flow: a
- * switch's cases laid after the loop's latch jump back to it, a callee laid
- * below its caller is reached by a jump back, and a loop entered at its test
- * at the bottom is jumped into from above -- each of those a jump back that
- * closes no loop, which as a wasm loop would widen the real ones into a nest
- * the code does not have. So the loops are the control flow's own: a jump to
- * a block that dominates it -- every way into the region reaches the jumper
- * through the target -- closes a natural loop, whose blocks are those that
- * reach the jump without passing its head. The ways in are the region's entry
- * and the return addresses of the calls that leave it, where the callee's
- * return comes back from outside: a loop with such a return inside it is
- * entered in its middle every turn -- through a copy of its blocks and the
- * entry hash back to its head (`emitCopies`), dearer than the flat dispatch's
- * one branch -- so it is no natural loop and its jumps back go through the
- * function's dispatch. Under `callReturn` a call that leaves is a wasm call
- * whose return comes back in place: its return address is no way in but a
- * block the runtime enters when the call went otherwise (`reentered`), and a
- * loop around it stays a loop. The blocks are then emitted in a
- * topological order of the jumps that close no loop, a loop's blocks together
- * after its head, so that every other jump is a branch forward; ties go to
- * the block the last one falls through to, then to the lowest address.
- *
+ * An external return enters the loop in its middle and breaks dominance.
+ * A wasm call returns in place, so only an unexpected return needs a copy.
+ * Order and reentry use original indices. Loop bounds use emitted positions.
  * @param {import('../region.js').Region} region
- * @param {Map<number, number[]>} returns  by ret block, the return addresses it jumps to
- *     (`inlineReturns`)
- * @returns {{ order: number[], loops: Map<number, number>, reentered: number[] }}  order: the
- *     blocks as they are emitted, each by its index in `region.blocks`; loops: by the place
- *     in `order` of each loop's head, the place of its last block (a loop of one block only
- *     inside another: elsewhere the block's own loop onto itself, `selfLoop`, is all it
- *     needs); reentered: by index in `region.blocks`, blocks the runtime enters that may be
- *     inside a loop: the return addresses of the predicted indirect calls, which a call to
- *     another target comes back to from outside, and under `callReturn` of the calls that
- *     leave (`comesBackAt`)
+ * @param {Map<number, number[]>} returns
+ * @param {boolean} [callReturn]
+ * @returns {{ order: number[], loops: Map<number, number>, reentered: number[] }}
  */
 export function planStructure(region, returns, callReturn = false){
+    openTables();
+    try
+    {
+        const { order, loops, reentered } = layoutBlocks(region, returns, callReturn);
+        return { order, loops, reentered };
+    }
+    finally
+    {
+        closeTables();
+    }
+}
+
+/**
+ * @param {import('../region.js').Region} region
+ * @param {Map<number, number[]>} returns @param {boolean} callReturn
+ */
+function layoutBlocks(region, returns, callReturn){
     const { blocks } = region;
-    const index = blockIndex(blocks);
+    const edges = new BlockEdges(blocks, returns, callReturn);
+    const index = edges.original;
     /** @type {number[]} the blocks entered from outside the region besides its entry */
     const roots = [index.get(region.entry) ?? 0];
     /** @type {number[]} the return addresses of calls that leave only when they go elsewhere */
     const reentered = [];
-    /** @type {number[][]} the blocks each jumps to inside the region, once each */
-    const successors = blocks.map(block=>{
-        /** @type {number[]} */
-        const out = [];
-        const list = jumpsOf(block, returns, callReturn, index);
-        for (let k = 0; k < list.length; k++)
-        {
-            const target = list[k];
-            const at = index.get(target);
-            if (at !== undefined && !out.includes(at))
-            {
-                out.push(at);
-            }
-        }
+    const successors = edges.lists(JUMP);
+    for (let i = 0; i < blocks.length; i++)
+    {
+        const block = blocks[i];
         // A callee's copy has no entry (`sited`): what leaves it comes back at the address,
         // into the callee's own blocks, whose `ret` then leaves for the return address of
         // the call the copy was made for -- from outside, like a call that went elsewhere.
@@ -7167,27 +7000,47 @@ export function planStructure(region, returns, callReturn = false){
         {
             reentered.push(again);
         }
-        return out;
-    });
+    }
     /** @param {number} at */
     const fallOf = at=>(FALLS_THROUGH.has(blocks[at].exit.kind)
         ? index.get(blocks[at].exit.next) : undefined);
-    return { ...structureOf(successors, roots, fallOf), reentered };
+    // Dominators and traversal stacks have no use after placing the blocks.
+    openTables();
+    let layout;
+    try
+    {
+        layout = structureOf(successors, roots, fallOf, edges.order, edges.placed);
+    }
+    finally
+    {
+        closeTables();
+    }
+    const { order, loops } = layout;
+    edges.order = order;
+    const reordered = !order.every((at, i)=>at === i);
+    const emitted = reordered ? order.map(at=>successors[at]) : successors;
+    if (emitted !== successors)
+    {
+        for (const list of emitted)
+        {
+            for (let k = 0; k < list.length; k++)
+            {
+                list[k] = edges.placed[list[k]];
+            }
+        }
+    }
+    return { order, loops, reentered, edges, reordered, successors: emitted };
 }
 
 /**
- * The order and the loops of `planStructure` from the region's graph alone,
- * at either width: the loops are the natural loops of the jumps from the
- * roots, and the blocks are in a topological order of the jumps that close
- * no loop, a loop's blocks together after its head, ties going to the block
- * the last one falls through to, then to the lowest index.
- *
+ * Keep a loop together and break ties in favour of fallthrough, then address order.
  * @param {number[][]} successors  by block, the blocks it jumps to inside the region, once each
  * @param {number[]} roots  the blocks entered from outside, the region's entry first
  * @param {(at: number) => number | undefined} fallOf  the block `at` falls through into, if any
+ * @param {number[]} original @param {Int32Array} placed
  * @returns {{ order: number[], loops: Map<number, number> }}  as `planStructure`'s
  */
-function structureOf(successors, roots, fallOf){
+function structureOf(successors, roots, fallOf, original, placed){
     const count = successors.length;
     // With no jump back in address order but a block's onto itself there is
     // no loop of more than one block, and the address order is one the jumps
@@ -7204,7 +7057,7 @@ function structureOf(successors, roots, fallOf){
     }
     if (forward)
     {
-        return { order: successors.map((_, at)=>at), loops: new Map() };
+        return { order: original, loops: new Map() };
     }
     const entry = roots[0];
     let graph = successors;
@@ -7220,9 +7073,19 @@ function structureOf(successors, roots, fallOf){
     // that has no copy.
     let virtual = -1;
     const around = found.bodies.get(entry);
-    if (around !== undefined && found.predecessors[entry].every(p=>around.has(p))
-        && [...found.bodies].some(([head, body])=>head !== entry
-            && found.predecessors[entry].every(p=>body.has(p))))
+    /** @param {Set<number>} body */
+    const surrounds = body=>{
+        for (let k = found.first[entry]; k < found.first[entry + 1]; k++)
+        {
+            if (!body.has(found.before[k]))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (around !== undefined && surrounds(around)
+        && [...found.bodies].some(([head, body])=>head !== entry && surrounds(body)))
     {
         virtual = count;
         graph = [...successors, successors[entry]];
@@ -7230,22 +7093,9 @@ function structureOf(successors, roots, fallOf){
     }
     const { number, bodies } = found;
     const nodes = graph.length;
-    // Each block's loops, innermost first: natural loops nest or are apart.
-    /** @type {number[][]} */
-    const loopsOf = graph.map(()=>[]);
-    const heads = [...bodies.keys()].sort((a, b)=>(bodies.get(a)?.size ?? 0)
-        - (bodies.get(b)?.size ?? 0));
-    for (let n = 0; n < heads.length; n++)
-    {
-        const head = heads[n];
-        for (const at of /** @type {Set<number>} */ (bodies.get(head)))
-        {
-            loopsOf[at].push(head);
-        }
-    }
     // The order: a block is ready once every block that jumps to it forward
     // is placed, and while a loop is open only its own blocks are taken.
-    const waiting = new Int32Array(nodes);
+    const waiting = i32Table(nodes);
     for (let from = 0; from < nodes; from++)
     {
         const to = graph[from];
@@ -7258,7 +7108,7 @@ function structureOf(successors, roots, fallOf){
         }
     }
     /** By block, whether it is ready: the lowest ready is the one taken. */
-    const ready = new Uint8Array(nodes);
+    const ready = u8Table(nodes);
     for (let at = 0; at < nodes; at++)
     {
         ready[at] = waiting[at] === 0 ? 1 : 0;
@@ -7276,7 +7126,7 @@ function structureOf(successors, roots, fallOf){
         const fall = last >= 0 && last !== virtual ? fallOf(last) : undefined;
         let pick = -1;
         if (fall !== undefined && ready[fall] === 1
-            && (inner < 0 || loopsOf[fall].includes(inner)))
+            && (inner < 0 || bodies.get(inner)?.has(fall)))
         {
             pick = fall;
         }
@@ -7284,7 +7134,7 @@ function structureOf(successors, roots, fallOf){
         {
             for (let at = 0; at < nodes && pick < 0; at++)
             {
-                if (ready[at] === 1 && (inner < 0 || loopsOf[at].includes(inner)))
+                if (ready[at] === 1 && (inner < 0 || bodies.get(inner)?.has(at)))
                 {
                     pick = at;
                 }
@@ -7312,7 +7162,7 @@ function structureOf(successors, roots, fallOf){
         for (let m = 0; m < open.length; m++)
         {
             const one = open[m];
-            if (loopsOf[pick].includes(one.head))
+            if (bodies.get(one.head)?.has(pick))
             {
                 one.left--;
             }
@@ -7330,8 +7180,7 @@ function structureOf(successors, roots, fallOf){
             }
         }
     }
-    const blockOrder = order.filter(at=>at !== virtual);
-    const placed = new Int32Array(count).fill(-1);
+    const blockOrder = virtual < 0 ? order : order.filter(at=>at !== virtual);
     blockOrder.forEach((at, k)=>{
         placed[at] = k;
     });
@@ -7374,24 +7223,19 @@ function structureOf(successors, roots, fallOf){
 }
 
 /**
- * The natural loops of a region's jumps (`planStructure`): a depth-first
- * search from the ways in, then from any block only the runtime enters, each
- * in address order, whose reverse finishing order numbers the blocks so that
- * only a jump to an ancestor goes back; the dominators under a root above
- * every way in -- a block a search starts from is one, dominated by nothing
- * of the region; and for each jump to a block that dominates the jumper, the
- * blocks that reach the jump without passing that head.
- *
+ * Only a jump to a dominator closes a natural loop. Treat every entry
+ * and every disconnected component as a child of the same virtual root.
  * @param {number[][]} successors  by block, the blocks it jumps to
  * @param {number[]} roots  the ways in
- * @returns {{ number: Int32Array, predecessors: number[][], bodies: Map<number, Set<number>> }}
+ * @returns {{ number: Int32Array, first: Int32Array, before: Int32Array,
+ *     bodies: Map<number, Set<number>> }}
  */
 function naturalLoops(successors, roots){
     const count = successors.length;
-    /** @type {number[]} */
-    const finished = [];
-    const state = new Uint8Array(count);
-    const isRoot = new Uint8Array(count);
+    const rpo = i32Table(count);
+    let left = count;
+    const state = u8Table(count);
+    const isRoot = u8Table(count);
     for (let u = 0; u < roots.length; u++)
     {
         const root = roots[u];
@@ -7399,8 +7243,8 @@ function naturalLoops(successors, roots){
     }
     // The depth-first walk's stack as two typed columns, the block and how many of its
     // successors it went to: no pair made for every block it enters.
-    const stackAt = new Int32Array(count);
-    const stackNext = new Int32Array(count);
+    const stackAt = i32Table(count);
+    const stackNext = i32Table(count);
     for (let k = 0; k < roots.length + count; k++)
     {
         const start = k < roots.length ? roots[k] : k - roots.length;
@@ -7431,27 +7275,38 @@ function naturalLoops(successors, roots){
                 continue;
             }
             state[at] = 2;
-            finished.push(at);
+            rpo[--left] = at;
             depth--;
         }
     }
-    const rpo = finished.reverse();
-    const number = new Int32Array(count);
-    rpo.forEach((at, k)=>{
-        number[at] = k;
-    });
-    /** @type {number[][]} */
-    const predecessors = successors.map(()=>[]);
+    const number = i32Table(count);
+    const first = i32Table(count + 1);
+    for (let i = 0; i < count; i++)
+    {
+        number[rpo[i]] = i;
+        const to = successors[i];
+        for (let k = 0; k < to.length; k++)
+        {
+            first[to[k] + 1]++;
+        }
+    }
+    for (let i = 0; i < count; i++)
+    {
+        first[i + 1] += first[i];
+    }
+    const before = i32Table(first[count]);
+    const cursor = stackNext;
+    cursor.set(first.subarray(0, count));
     for (let from = 0; from < count; from++)
     {
         const to = successors[from];
         for (let k = 0; k < to.length; k++)
         {
-            predecessors[to[k]].push(from);
+            before[cursor[to[k]]++] = from;
         }
     }
     // The iterative algorithm over that numbering; -1 is the root above the ways in.
-    const idom = new Int32Array(count).fill(-2);
+    const idom = i32Table(count).fill(-2);
     /** @param {number} a @param {number} b */
     const meet = (a, b)=>{
         let x = a;
@@ -7492,9 +7347,9 @@ function naturalLoops(successors, roots){
                 continue;
             }
             let dom = -2;
-            for (let n = 0; n < predecessors[at].length; n++)
+            for (let n = first[at]; n < first[at + 1]; n++)
             {
-                const p = predecessors[at][n];
+                const p = before[n];
                 if (idom[p] !== -2)
                 {
                     dom = dom === -2 ? p : meet(p, dom);
@@ -7538,53 +7393,15 @@ function naturalLoops(successors, roots){
                     continue;
                 }
                 body.add(at);
-                work.push(...predecessors[at]);
+                for (let k = first[at]; k < first[at + 1]; k++)
+                {
+                    work.push(before[k]);
+                }
             }
         }
     });
-    return { number, predecessors, bodies };
+    return { number, first, before, bodies };
 }
-
-/**
- * Where a block's way on goes inside its region, as the emitter jumps there:
- * its branches' targets, a switch's cases, a call's formed-in callee or a
- * predicted call's, the return addresses of a formed-in callee's `ret`, and
- * past a port write the host's call channel answers from inside the region.
- *
- * @param {import('../region.js').Block} block @param {Map<number, number[]>} returns
- * @param {boolean} [callReturn]  a call that leaves the region is a wasm call, its return
- *     address its way on
- * @param {Map<number, number>} [index]  the region's blocks by start, with `callReturn`
- * @returns {readonly number[]} addresses, some perhaps outside the region
- */
-function jumpsOf(block, returns, callReturn = false, index = NO_INDEX){
-    const { kind, targets, next, table, predicted } = block.exit;
-    // A call whose callee is formed in jumps there and its `ret` jumps back
-    // (`returns`): its return address is no way on of its own, and an edge to
-    // it could make the callee's first block one inside a loop, with no entry
-    // for the callers in other regions.
-    if (callReturn && callsOut(block, index))
-    {
-        return targets.concat(next);
-    }
-    if (kind === 'fallthrough' || kind === 'jump' || kind === 'call'
-        || kind === 'indirect' && (table !== undefined || predicted))
-    {
-        return targets;
-    }
-    if (kind === 'jcc' || kind === 'loop')
-    {
-        return targets.concat(next);
-    }
-    if (kind === 'trap')
-    {
-        return [next];
-    }
-    return kind === 'ret' ? returns.get(block.start) ?? NO_ADDRESSES : NO_ADDRESSES;
-}
-
-/** No blocks by start, read, never written. @type {Map<number, number>} */
-const NO_INDEX = new Map();
 
 /**
  * The blocks reached from `starts`, themselves among them, along `edges`,
@@ -7658,45 +7475,6 @@ function comesBackAt(block, index, callReturn){
 }
 
 /**
- * Which instructions of a block need their flag record: an instruction's
- * flags are needed when some flag it writes is read before the next
- * instruction that writes it -- or by whatever follows the block, which is
- * assumed to read everything.
- *
- * @param {import('../region.js').Block} block
- * @param {number} [liveOut]  the flags live after the block: all of them unless the
- *     region's own analysis (`liveFlagsOut`) says fewer
- * @param {Int32Array} [after]  filled with the flags live after each instruction
- * @param {boolean} [precise]  undefined flags as the instruction model leaves them (`killedBy`)
- * @param {Int32Array} [live]  filled, per instruction, with 1 where its written flags are live
- * @returns {Int32Array}  `live`
- */
-export function deadFlagPass(block, liveOut = ARITH_FLAGS | DF,
-    after = new Int32Array(block.instructions.length), precise = true,
-    live = new Int32Array(block.instructions.length))
-{
-    let liveAfter = liveOut;
-    for (let i = block.instructions.length - 1; i >= 0; i--)
-    {
-        const instruction = block.instructions[i];
-        // A shift or rotate by a count of zero writes no flag at all; by a
-        // count in cl it may or may not, so it kills nothing an earlier
-        // record holds, though its own writes are live when read later.
-        const count = shiftCount(instruction);
-        after[i] = liveAfter;
-        if (count === 0)
-        {
-            live[i] = 0;
-            continue;
-        }
-        live[i] = ((instruction.flagsWritten | instruction.flagsUndefined) & liveAfter) !== 0
-            ? 1 : 0;
-        liveAfter = liveBefore(instruction, liveAfter, precise);
-    }
-    return live;
-}
-
-/**
  * The flags live before an instruction, from those live after it.
  *
  * @param {import('../decode/decoder.js').Instruction} instruction
@@ -7743,35 +7521,6 @@ function killedBy(instruction, precise, count){
         : instruction.flagsWritten | instruction.flagsUndefined;
 }
 
-/**
- * By block, the blocks that go on to it -- falling through, by a conditional
- * branch or a jump -- in address order: where a guess at the record it is
- * entered with comes from.
- *
- * @param {import('../region.js').Block[]} blocks @param {Map<number, number>} labels
- * @returns {number[][]}
- */
-function flowsInto(blocks, labels){
-    /** @type {number[][]} */
-    const into = blocks.map(()=>[]);
-    blocks.forEach((block, i)=>{
-        const { kind, next, targets } = block.exit;
-        const to = kind === 'fallthrough' || kind === 'jcc' || kind === 'loop' ? [next, ...targets]
-            : kind === 'jump' ? [targets[0]] : [];
-        for (let m = 0; m < to.length; m++)
-        {
-            const target = to[m];
-            const label = labels.get(target);
-            const list = label === undefined ? null : into[label];
-            if (list !== null && list[list.length - 1] !== i)
-            {
-                list.push(i);
-            }
-        }
-    });
-    return into;
-}
-
 /** What a loop that only reads may be made of (`readsOnlyLoop`): forms that lower inline. */
 const READ_LOOP_OPS = new Set(['mov', 'movzx', 'movsx', 'add', 'sub', 'adc', 'sbb', 'and', 'or',
     'xor', 'cmp', 'test', 'inc', 'dec', 'neg', 'not', 'lea', 'shl', 'shr', 'sar', 'rol', 'ror',
@@ -7780,12 +7529,6 @@ const READ_LOOP_OPS = new Set(['mov', 'movzx', 'movsx', 'add', 'sub', 'adc', 'sb
 
 /** How a block of a loop run two turns a wasm turn may leave (`pairs`). */
 const PAIRED_EXITS = new Set(['fallthrough', 'jump', 'jcc', 'loop']);
-
-/**
- * The exits after which the code at the next address may run in the region:
- * a way in that `jumpsOf` leaves out where the call is not formed in.
- */
-const CARRY_NEXT = new Set(['fallthrough', 'jcc', 'loop', 'call', 'trap']);
 
 /** Instructions that look at the budget before they charge it (`planCarries`). */
 const CARRY_STOPS = new Set(['movs', 'stos', 'lods', 'cmps', 'scas', 'ins', 'outs', 'in', 'out',

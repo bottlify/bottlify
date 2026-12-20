@@ -457,20 +457,13 @@ export function callsOut(block, starts){
 }
 
 /**
- * Where each `ret` of the region may come back to inside it: the return
- * addresses of the calls -- direct, or indirect with their callees predicted
- * -- whose callee is formed into the region with them (the callee's start and
- * the return address both blocks), for the rets the callee reaches by its own
- * branches. Such a ret that comes back to one of them jumps there rather than
- * leaving; the region's other rets are no edge to them.
- *
- * Asked again of the same blocks, the answer is the one made the last time: the
- * emitter and its x87 analyses each ask it of a region. Read only.
- *
+ * A formed callee can return to several callers. Keep their order in
+ * this block array because the x87 tracker takes the first top it sees.
  * @param {Region} region
- * @returns {Map<number, number[]>}  ret block start -> return addresses
+ * @param {Pick<Map<number, number>, 'get' | 'has'>} [index]
+ * @returns {Map<number, number[]>} by ret block start, its return addresses
  */
-export function inlineReturns(region){
+export function inlineReturns(region, index){
     const { blocks } = region;
     for (let k = 0; k < RETURNS_KEPT.length; k += 3)
     {
@@ -480,7 +473,7 @@ export function inlineReturns(region){
             return /** @type {Map<number, number[]>} */ (RETURNS_KEPT[k + 2]);
         }
     }
-    const out = returnsOf(region);
+    const out = returnsOf(region, index ?? blockIndex(blocks));
     RETURNS_KEPT.splice(0, 3);
     RETURNS_KEPT.push(blocks, blocks.slice(), out);
     return out;
@@ -559,10 +552,12 @@ function indexes(index, blocks){
     return true;
 }
 
-/** `inlineReturns` made anew. @param {Region} region @returns {Map<number, number[]>} */
-function returnsOf(region){
+/**
+ * @param {Region} region @param {Pick<Map<number, number>, 'get' | 'has'>} index
+ * @returns {Map<number, number[]>}
+ */
+function returnsOf(region, index){
     const { blocks } = region;
-    const index = blockIndex(blocks);
     /** @type {Map<number, number[]>} */
     const out = new Map();
     /** By block, the caller (its index + 1) whose callees' walk reached it last. */

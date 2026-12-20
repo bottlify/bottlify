@@ -15,9 +15,11 @@ import { Body, EMPTY, ModuleBuilder, ValType, leb128s64 } from '../wasm/encoder.
 import { ownLayout } from '../runtime/layout.js';
 import { blockState, interpret } from '../interp.js';
 import {
-    Exit, RegionEmitter, deadFlagPass, emitRegion, entrySwitch, liveFlagsOut, planStructure,
+    Exit, RegionEmitter, emitRegion, entrySwitch, planFlags, planStructure,
     prepareModule,
 } from './region.js';
+import { BlockEdges, FLAGS, JUMP, RESET, WINDOW } from './edges.js';
+import { describeAccesses } from './memory.js';
 import { closeTables, openTables } from './workspace.js';
 
 /**
@@ -696,15 +698,14 @@ test('the page test of a loop\'s access is a branch hinted unlikely, its budget 
 });
 
 test('the flag liveness over a region is the walk of every instruction to a fixed point', ()=>{
-    // Each block's kills and early reads are taken once; the answer is the one a
-    // walk of every instruction on every round gives, `deadFlagPass`'s own: with
-    // a nop put first, what it finds live after that nop is the block's live-in.
-    const nop = { op: 'nop', operands: [], flagsWritten: 0, flagsUndefined: 0, flagsRead: 0 };
+    // Walk the actual instructions on every round, independently of the block summaries.
     /** @param {import('../region.js').Block[]} blocks @param {boolean} precise */
     const walked = (blocks, precise)=>{
         const labels = new Map(blocks.map((block, i)=>[block.start, i]));
         const liveIn = blocks.map(()=>0);
         const out = blocks.map(()=>0);
+        const after = blocks.map(block=>block.instructions.map(()=>0));
+        const live = blocks.map(block=>block.instructions.map(()=>0));
         for (let changed = true; changed;)
         {
             changed = false;
@@ -716,30 +717,69 @@ test('the flag liveness over a region is the walk of every instruction to a fixe
                 // A way out of the region reads every arithmetic flag and DF.
                 out[i] = edges === null || edges.some(t=>!labels.has(t)) ? 0xcd5
                     : edges.reduce((f, t)=>f | liveIn[/** @type {number} */ (labels.get(t))], 0);
-                const after = new Int32Array(blocks[i].instructions.length + 1);
-                deadFlagPass(/** @type {any} */ ({ ...blocks[i],
-                    instructions: [nop, ...blocks[i].instructions] }), out[i], after, precise);
-                if (after[0] !== liveIn[i])
+                let flags = out[i];
+                const { instructions } = blocks[i];
+                for (let k = instructions.length - 1; k >= 0; k--)
                 {
-                    liveIn[i] = after[0];
+                    const ins = instructions[k];
+                    const { flagsWritten, flagsUndefined, flagsRead, op, prefixes } = ins;
+                    after[i][k] = flags;
+                    const count = op === 'shl' ? ins.operands.at(-1) : undefined;
+                    if (count?.kind === 'imm' && (Number(count.value) & 31) === 0)
+                    {
+                        continue;
+                    }
+                    const writes = flagsWritten | flagsUndefined;
+                    live[i][k] = Number((writes & flags) !== 0);
+                    if (count?.kind !== 'reg' && !(op === 'cmps' && prefixes.rep))
+                    {
+                        flags &= ~(precise ? flagsWritten & ~flagsUndefined : writes);
+                    }
+                    flags |= flagsRead | (ins.faults === 'divide' ? 0x8d5 : 0);
+                }
+                if (flags !== liveIn[i])
+                {
+                    liveIn[i] = flags;
                     changed = true;
                 }
             }
         }
-        return out;
+        return { liveIn, out, after: after.flat(), live: live.flat() };
     };
     const hash = [0xba, ...u32(DATA - 1), 0xb9, ...u32(0x811c9dc5), 0x31, 0xc0, 0x42, 0x31, 0xc1,
         0x0f, 0xb6, 0x02, 0x69, 0xc9, ...u32(0x1000193), 0x84, 0xc0, 0x75, 0xf0, 0xf4];
-    for (const program of [LOOP, hash])
+    const faults = [0x01, 0xd8, 0xc1, 0xe0, 32, 0xd3, 0xe0, 0xf3, 0xa6, 0xf7, 0xf1,
+        0x31, 0xc0, 0xf4];
+    const next = random(0xbeef);
+    const forms = [[0x01, 0xd8], [0xf7, 0xf1], [0x11, 0xc8], [0xd3, 0xe0], [0xc1, 0xe0, 0],
+        [0x31, 0xc0], [0x0f, 0xaf, 0xc1], [0xf3, 0xa6]];
+    const loops = Array.from({ length: 32 }, ()=>{
+        const body = Array.from({ length: 6 }, ()=>forms[Math.floor(next() * forms.length)]).flat();
+        return [0x74, 2, 0x11, 0xc8, ...body, 0x75, 250 - body.length, 0xf4];
+    });
+    for (const long of [false, true])
     {
-        const m = createTestMachine();
-        m.write(CODE, program);
-        const { region } = m.translate(CODE);
-        const labels = new Map(region.blocks.map((block, i)=>[block.start, i]));
-        for (const precise of [false, true])
+        for (const program of long ? [faults, ...loops] : [LOOP, hash, faults, ...loops])
         {
-            assert.deepEqual(liveFlagsOut(region.blocks, labels, precise),
-                walked(region.blocks, precise));
+            const region = formRegion(address=>program[address - CODE] ?? 0xf4, CODE,
+                long ? { mode: MODE_64 } : {});
+            openTables();
+            try
+            {
+                const { blocks } = region;
+                const edges = new BlockEdges(blocks, inlineReturns(region), true);
+                const { startOf } = describeAccesses(blocks, long);
+                for (const precise of [false, true])
+                {
+                    const plan = planFlags(blocks, edges, startOf, precise);
+                    assert.deepEqual({ liveIn: [...plan.liveIn], out: [...plan.out],
+                        after: [...plan.after], live: [...plan.live] }, walked(blocks, precise));
+                }
+            }
+            finally
+            {
+                closeTables();
+            }
         }
     }
 });
@@ -756,6 +796,50 @@ const shaped = (start, kind, targets, next, more = {})=>/** @type {any} */ ({
 /** @param {any[]} blocks */
 const regionOf = blocks=>/** @type {import('../region.js').Region} */ (/** @type {any} */ (
     { entry: blocks[0].start, blocks }));
+
+test('a call, return, trap and switch pass different facts in emitting order', ()=>{
+    const blocks = [shaped(10, 'call', [90], 20), shaped(20, 'call', [40], 30),
+        shaped(30, 'trap', [], 50), shaped(40, 'ret', [], 50),
+        shaped(50, 'indirect', [20], 60, { table: { entries: [20, 20] } }),
+        shaped(60, 'jcc', [40, 90], 90)];
+    openTables();
+    try
+    {
+        for (const callReturn of [false, true])
+        {
+            const edges = new BlockEdges(blocks, new Map([[40, [30]]]), callReturn);
+            edges.order = [0, 1, 3, 2, 4, 5];
+            edges.placed.set(edges.order);
+            assert.deepEqual(edges.lists(JUMP), [callReturn ? [1] : [], [2], [3], [4], [1], [2]]);
+            assert.deepEqual(edges.lists(WINDOW), [[], [2], [3], [], [], [2]]);
+            assert.deepEqual(edges.lists(RESET), [[], [], [], [4], [1], []]);
+            assert.deepEqual(edges.lists(FLAGS), [[], [], [], [], [], [2]]);
+            assert.equal(edges.exposed[5], 1);
+            assert.equal(edges.get(40), 2);
+            assert.equal(edges.original.get(40), 3);
+        }
+    }
+    finally
+    {
+        closeTables();
+    }
+});
+
+test('a shared callee returns to its callers in the order the x87 tracker sees', t=>{
+    openTables();
+    t.after(closeTables);
+    const blocks = [shaped(10, 'call', [50], 20), shaped(20, 'hlt', [], 30),
+        shaped(30, 'call', [50], 40), shaped(40, 'hlt', [], 50), shaped(50, 'ret', [], 60)];
+    const original = inlineReturns(regionOf(blocks));
+    const edges = new BlockEdges(blocks, original, false);
+    edges.order = [2, 4, 3, 0, 1];
+    edges.order.forEach((at, i)=>{
+        edges.placed[at] = i;
+    });
+    const emitted = regionOf(edges.order.map(at=>blocks[at]));
+    assert.deepEqual(inlineReturns(emitted, edges).get(50), [40, 20]);
+    assert.deepEqual(original.get(50), [20, 40]);
+});
 
 test('a loop is the control flow\'s, not the layout\'s: cases laid after the latch are in it', ()=>{
     // 0: the head's switch to 3 or 4; 1: the latch, back to 0; 2: hlt; 3, 4: cases, each a

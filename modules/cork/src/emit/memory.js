@@ -31,7 +31,8 @@ import { FRAME_CHECK, FRAME_CLOSED, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRA
     from '@bottlify/cellar';
 import { I32, I64 } from './flags.js';
 import { Exit, Local } from './region.js';
-import { blockIndex, guestOf } from '../region.js';
+import { BlockEdges, RESET, WINDOW } from './edges.js';
+import { guestOf } from '../region.js';
 import { closeTables, f64Table, i32Table, openTables, u8Table } from './workspace.js';
 import {
     atTables, codeRangesAt, deltaType, fixedAt, intoRange, memory64Of, mmuAt, offsetPast,
@@ -1318,7 +1319,7 @@ export function describeAccesses(blocks, long, known){
  * @param {{ entry?: number, heads?: Set<number>,
  *     returns?: Map<number, number[]>, reach?: boolean, masked?: boolean,
  *     long?: boolean, frames?: boolean, codeBase?: number,
- *     sources?: ReturnType<typeof describeAccesses> }} [options]
+ *     edges?: BlockEdges, sources?: ReturnType<typeof describeAccesses> }} [options]
  *     Heads start new windows. Only a frame lookup can group masked reads.
  * @returns {RegionPlan}
  */
@@ -1351,7 +1352,8 @@ function planInTables(blocks, options){
     const count = blocks.length;
     /** @type {{ into?: Ways }} */
     const ways = {};
-    const inherit = reach ? inheritance(blocks, entry, heads, returns, ways)
+    const inherit = reach ? inheritance(blocks, entry, heads,
+        options.edges ?? new BlockEdges(blocks, returns, false), ways)
         : blocks.map(()=>-1);
     // Most blocks take nothing and give nothing: what each keeps is made
     // only when it has something to keep.
@@ -1767,28 +1769,17 @@ function groupKey(baseSym, indexSym, scale){
 }
 
 /**
- * Which block each block takes windows from, or -1. Every other way into
- * the block -- the dispatch, another region, the way on past a trap, another
- * block of the region -- goes through its entry test, so the choice is only
- * of the way in the test is spared: the one way in where there is one; else,
- * unless a jump back reaches the block too, the block before it, else the
- * first block before it that jumps there. A call carries windows into its
- * callee with its push, and a formed-in return back to the block after the
- * call; a switch's jump carries none (it is taken from within its
- * instruction), nor a trap's way on, whose host call may change what is
- * accessible. The entry and a block that loops onto itself take none, and the
- * latter gives none either (its registers at its end are many turns'); a
- * jump back carries none.
- *
+ * Only the chosen way in may skip the entry test. Prefer a sole predecessor,
+ * then the preceding block, then the first earlier block that jumps here.
+ * A jump back or a self-loop invalidates the register offsets.
  * @param {import('../region.js').Block[]} blocks @param {number} entry
  * @param {Set<number>} heads
- * @param {Map<number, number[]>} returns  by ret block's start: the return
- *     addresses it jumps to inside the region
+ * @param {BlockEdges} edges
  * @param {{ into?: Ways }} [out]  given, each block's ways in, as `2 * p + 1` for
  *     one from block p that carries windows and `2 * p` for one that does not
  * @returns {number[]}
  */
-function inheritance(blocks, entry, heads, returns, out = undefined){
+function inheritance(blocks, entry, heads, edges, out = undefined){
     const count = blocks.length;
     /** @type {number[]} */
     const inherit = new Array(count).fill(-1);
@@ -1796,7 +1787,7 @@ function inheritance(blocks, entry, heads, returns, out = undefined){
     {
         return inherit;
     }
-    const index = blockIndex(blocks);
+    const { order, placed, first: start, to, use } = edges;
     const loops = u8Table(count);
     for (let s = 0; s < count; s++)
     {
@@ -1804,62 +1795,30 @@ function inheritance(blocks, entry, heads, returns, out = undefined){
     }
     // Each block's ways in, counted and then written (`Ways`).
     const first = i32Table(count + 1);
-    /** @type {Int32Array} */
-    let ways = first;
-    /** @param {number} p @param {number | undefined} target @param {boolean} carries */
-    const edge = (p, target, carries)=>{
-        const s = target === undefined ? undefined : index.get(target);
-        if (s !== undefined)
+    for (let e = 0; e < start[count]; e++)
+    {
+        if (use[e] & (WINDOW | RESET))
         {
-            if (ways === first)
-            {
-                first[s + 1]++;
-            }
-            else
-            {
-                ways[first[s]++] = 2 * p + (carries ? 1 : 0);
-            }
+            first[placed[to[e]] + 1]++;
         }
-    };
-    const edges = ()=>{
-        for (let p = 0; p < count; p++)
-        {
-            const block = blocks[p];
-            const { kind, targets, next, table } = block.exit;
-            if (kind === 'fallthrough' || kind === 'jump' || kind === 'call')
-            {
-                // The block after a call is reached by the callee's return.
-                edge(p, targets[0], true);
-            }
-            else if (kind === 'jcc' || kind === 'loop')
-            {
-                edge(p, targets[0], true);
-                edge(p, targets[1] ?? next, true);
-            }
-            else if (kind === 'trap')
-            {
-                edge(p, next, false);
-            }
-            const back = returns.get(block.start) ?? NO_TARGETS;
-            for (let k = 0; k < back.length; k++)
-            {
-                edge(p, back[k], true);
-            }
-            const cases = table?.entries ?? NO_TARGETS;
-            for (let k = 0; k < cases.length; k++)
-            {
-                edge(p, cases[k], false);
-            }
-        }
-    };
-    edges();
+    }
     for (let s = 0; s < count; s++)
     {
         first[s + 1] += first[s];
     }
-    ways = i32Table(first[count]);
-    // Written from each block's first way on, which leaves `first[s]` at the next one's.
-    edges();
+    const ways = i32Table(first[count]);
+    // The first predecessor in emitting order wins a tie. Keep repeated ways.
+    for (let p = 0; p < count; p++)
+    {
+        const from = order[p];
+        for (let e = start[from]; e < start[from + 1]; e++)
+        {
+            if (use[e] & (WINDOW | RESET))
+            {
+                ways[first[placed[to[e]]]++] = 2 * p + (use[e] & WINDOW ? 1 : 0);
+            }
+        }
+    }
     for (let s = count; s > 0; s--)
     {
         first[s] = first[s - 1];
