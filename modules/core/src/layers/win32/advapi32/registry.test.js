@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { allocationPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -741,4 +742,34 @@ test('the profile list has the user\'s profile by its token\'s SID, where the sh
     assert.equal(valueOf(seven, HKEY_LOCAL_MACHINE, PROFILE_LIST, 'ProfilesDirectory'),
         'C:\\Users');
     assert.equal(valueOf(seven, HKEY_LOCAL_MACHINE, PROFILE_LIST, 'Public'), 'C:\\Users\\Public');
+});
+
+for (const machine64 of [false, true])
+{
+    test(`allocation for furnishing a ${machine64 ? 64 : 32}-bit hive`, async()=>{
+        const hive = createHive({ machine64 });
+        const { heap } = await allocationPerCall(()=>hive.fromJSON(null), { calls: 20 });
+        assert.ok(heap < (machine64 ? 500000 : 405000), `${heap} B/restore`);
+    });
+}
+
+test('empty path segments and a restore preserve the same machine keys', ()=>{
+    let seed = 31;
+    const next = ()=>seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    for (const machine64 of [false, true])
+    {
+        const hive = createHive({ machine64 });
+        const initial = hive.toJSON();
+        const root = /** @type {any} */ (hive.root(HKEY_CURRENT_USER));
+        for (let i = 0; i < 80; i++)
+        {
+            const parts = Array.from({ length: 1 + next() % 8 }, ()=>String(next() % 10));
+            const name = parts.join('\\');
+            const padded = parts.map(part=>'\\'.repeat(1 + next() % 4) + part).join('')
+                + '\\'.repeat(next() % 4);
+            assert.equal(hive.create(root, padded).key, hive.open(root, name));
+        }
+        hive.fromJSON(null);
+        assert.deepEqual(hive.toJSON(), initial);
+    }
 });

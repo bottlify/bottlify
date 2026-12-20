@@ -51,14 +51,20 @@ const flagsOf = (features, variant)=>(features.simd ? 's' : '-') + (features.tai
     + (features.defaultNaNNegative ? 'n' : '-') + (features.armHost ? 'a' : '') + variant;
 
 /**
- * @param {{ version: number, features: { simd: boolean, tailCalls: boolean,
- *     defaultNaNNegative?: boolean,
- *     armHost?: boolean }, variant?: string, layoutId: string, bundleId: string,
- *     entry: number, kept: string }} of  kept: what the region is kept under at its entry
+ * @typedef {{ version: number, features: Parameters<typeof flagsOf>[0],
+ *     variant?: string, layoutId: string, bundleId: string }} Namespace
  */
-export function cacheKey({ version, features, variant = '', layoutId, bundleId, entry, kept }){
-    return `cork/${version}${flagsOf(features, variant)}/${layoutId}/${bundleId}/`
-        + `${entry.toString(16)}/${kept}`;
+
+/** @param {Namespace} of */
+function prefixOf({ version, features, variant = '', layoutId, bundleId }){
+    return `cork/${version}${flagsOf(features, variant)}/${layoutId}/${bundleId}/`;
+}
+
+/** The namespace is shared by every lookup of a run. @param {Namespace} of */
+export function cacheKeys(of){
+    const prefix = prefixOf(of);
+    /** @param {number} entry @param {string} kept */
+    return (entry, kept)=>prefix + entry.toString(16) + '/' + kept;
 }
 
 /**
@@ -86,17 +92,13 @@ export function moduleDigest(bytes){
  * so every region record of the batch names the same bytes, and a batch of
  * other regions later never takes a record's name.
  *
- * @param {{ version: number, features: { simd: boolean, tailCalls: boolean,
- *     defaultNaNNegative?: boolean,
- *     armHost?: boolean }, variant?: string, layoutId: string, bundleId: string }} of
+ * @param {Namespace} of
  * @param {Uint8Array} bytes
  * @param {string} [digest]  `moduleDigest` of the bytes, where it was taken already (a
  *     translation worker takes it: over a module of megabytes it held the engine thread)
  */
-export function moduleKey({ version, features, variant = '', layoutId, bundleId }, bytes,
-    digest = moduleDigest(bytes))
-{
-    return `cork/${version}${flagsOf(features, variant)}/${layoutId}/${bundleId}/module/${digest}`;
+export function moduleKey(of, bytes, digest = moduleDigest(bytes)){
+    return prefixOf(of) + `module/${digest}`;
 }
 
 /**

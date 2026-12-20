@@ -385,10 +385,12 @@ export function storeClient({ call, tell }){
             };
             // Each read gets its own name. A replaceable record can change
             // while another executor is still compiling from its room.
+            const prefix = `inflate/${crypto.randomUUID()}/`;
+            let sequence = 0;
             /** @template T @param {string} key
              * @param {(bytes: Uint8Array, lent: boolean) => T} take */
             const inflated = async(key, take)=>{
-                const room = `inflate/${crypto.randomUUID()}`;
+                const room = prefix + sequence++;
                 if (!await call('inflate', [key, room]).catch(()=>false))
                 {
                     return null;

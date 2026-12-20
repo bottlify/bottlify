@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    CACHE_VERSION, RECORD_ROOM, cacheKey, memoryTranslationStore, moduleKey, packRegion,
+    CACHE_VERSION, RECORD_ROOM, cacheKeys, memoryTranslationStore, moduleKey, packRegion,
     seedRecords, summaryOfShape, unpackRegion,
 } from './cache.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
@@ -64,7 +64,7 @@ test('the key changes with every input', ()=>{
         version: 1, features: { simd: true, tailCalls: true }, layoutId: 'abc', bundleId: 'game',
         entry: 0x401000, kept: '3-s',
     };
-    const key = cacheKey(base);
+    const key = cacheKeys(base)(base.entry, base.kept);
     assert.equal(key, 'cork/1st-/abc/game/401000/3-s');
     for (const change of [
         { version: 2 }, { features: { simd: false, tailCalls: true } }, { layoutId: 'abd' },
@@ -73,7 +73,8 @@ test('the key changes with every input', ()=>{
         { variant: 'S' }, { variant: 'pb077' },
     ])
     {
-        assert.notEqual(cacheKey({ ...base, ...change }), key, JSON.stringify(change));
+        const other = { ...base, ...change };
+        assert.notEqual(cacheKeys(other)(other.entry, other.kept), key, JSON.stringify(change));
     }
 });
 

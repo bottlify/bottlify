@@ -499,7 +499,7 @@ export function guestDirectory(guest, image, base){
  */
 export function readImports(bytes, image){
     const file = fileBytes(bytes);
-    return parseImports(image, rva=>rvaToFileOffset(image, rva), at=>u32At(file, at),
+    return parseImports(image, rva=>rvaToFileOffset(image, rva), at=>u32At(bytes, at),
         at=>nameAt(file, at));
 }
 
@@ -1012,8 +1012,9 @@ export function readMapped(bytes, image, rva, length){
  * @returns {number}
  */
 export function rvaToFileOffset(image, rva){
-    for (const section of image.sections)
+    for (let i = 0; i < image.sections.length; i++)
     {
+        const section = image.sections[i];
         // A section occupies the larger of its two sizes: the tail past rawSize is
         // valid mapped memory (zero-filled), even though no bytes back it in the file.
         const span = Math.max(section.virtualSize, section.rawSize);
@@ -1049,8 +1050,14 @@ function nameAt(file, offset){
     }
 }
 
-/** The dword at `offset`, zero past the file's end. @param {FileBytes} file @param {number} offset */
+/**
+ * A truncated dword ends the table. A contiguous file already holds the
+ * whole thunk array, so it needs no view per word.
+ * @param {Uint8Array | FileBytes} file @param {number} offset
+ */
 const u32At = (file, offset)=>{
-    const word = file.at(offset, 4);
-    return word.length < 4 ? 0 : (word[0] | word[1] << 8 | word[2] << 16 | word[3] << 24) >>> 0;
+    const bytes = file instanceof Uint8Array ? file : file.at(offset, 4);
+    const at = file instanceof Uint8Array ? offset : 0;
+    return at + 4 > bytes.length ? 0 : (bytes[at] | bytes[at + 1] << 8
+        | bytes[at + 2] << 16 | bytes[at + 3] << 24) >>> 0;
 };

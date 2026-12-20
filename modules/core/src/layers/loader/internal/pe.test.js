@@ -9,6 +9,7 @@
  * assertions describe a genuine executable rather than our own idea of one.
  */
 
+import { allocationPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -22,6 +23,13 @@ import { buildImage, mapImage } from './image.js';
 
 const FIXTURE = new URL('../../../../test/fixtures/hello.exe', import.meta.url);
 const file = new Uint8Array(readFileSync(FIXTURE));
+
+test('allocation for locating a section', async()=>{
+    const image = parsePe(file);
+    const rva = image.directories[DIR_IMPORT].address;
+    const { heap } = await allocationPerCall(()=>rvaToFileOffset(image, rva), { calls: 100 });
+    assert.ok(heap < 32, `${heap} B/RVA`);
+});
 
 test('headers of a real 32-bit console executable', ()=>{
     const image = parsePe(file);
@@ -679,3 +687,46 @@ test('readMapped fills only the file-backed prefix of its final destination', ()
     assert.deepEqual([...readMapped(reader, image, end, 3)], [0, 0, 0]);
     assert.equal(spans.length, 2, 'the virtual tail does not read the file');
 });
+
+for (const raw of [file, file64])
+{
+    test(`allocation for PE${raw === file ? 32 : 64} imports`, async()=>{
+        const image = parsePe(raw, { wide: true });
+        const { heap } = await allocationPerCall(()=>readImports(raw, image), { calls: 1500 });
+        assert.ok(heap < 2950, `${heap} B/image`);
+    });
+}
+
+for (const raw of [file, file64])
+{
+    test(`raw and windowed import tables agree at ${raw === file ? 32 : 64} bits`, ()=>{
+        const image = parsePe(raw, { wide: true });
+        const descriptor = rvaToFileOffset(image, image.directories[DIR_IMPORT].address);
+        const width = image.bits / 8;
+        let seed = 87;
+        const next = ()=>seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        for (let i = 0; i < 100; i++)
+        {
+            const bytes = new Uint8Array(raw.length + 3).subarray(3);
+            bytes.set(raw);
+            const view = new DataView(bytes.buffer, bytes.byteOffset);
+            const slot = rvaToFileOffset(image, view.getUint32(descriptor, true)
+                || view.getUint32(descriptor + 16, true));
+            const end = slot + width * (1 + next() % 6);
+            for (let at = slot; at < end; at += width)
+            {
+                view.setUint32(at, (width === 8 ? next() & 255 : next()) | 0x80000000, true);
+                if (width === 8)
+                {
+                    view.setUint32(at + 4, 0x80000000, true);
+                }
+            }
+            bytes.fill(0, end, end + width);
+            const part = bytes.subarray(0, end + width - next() % (2 * width));
+            const windowed = { length: part.length,
+                at: (/** @type {number} */ at, /** @type {number} */ length)=>
+                    part.subarray(at, at + length) };
+            assert.deepEqual(readImports(part, image), readImports(windowed, image));
+        }
+    });
+}

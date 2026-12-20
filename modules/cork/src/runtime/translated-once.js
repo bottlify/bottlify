@@ -21,6 +21,17 @@ import { MARK_X87, anyMarked, calleeBlocks, instructionCount, markAt, startAt, w
 import { trackedAt } from './summary.js';
 import { spansHold } from './spans.js';
 
+/** @param {import('../region.js').Block[]} blocks */
+function blocksByStart(blocks){
+    /** @type {Map<number, import('../region.js').Block>} */
+    const byStart = new Map();
+    for (const block of blocks)
+    {
+        byStart.set(block.start, block);
+    }
+    return byStart;
+}
+
 /**
  * The addresses a region formed at its entry is to stop at, each one `holderAt` names
  * held at the x87 top the region has there: a start of the entry's own code (not inside
@@ -37,7 +48,12 @@ import { spansHold } from './spans.js';
  */
 export function stopsOf(region, entryTop, holderAt){
     const { blocks, entry } = region;
-    const index = new Map(blocks.map((block, at)=>[block.start, at]));
+    /** @type {Map<number, number>} */
+    const index = new Map();
+    for (let at = 0; at < blocks.length; at++)
+    {
+        index.set(blocks[at].start, at);
+    }
     /** The callees formed in, by their entries. */
     const callees = new Set();
     for (const block of blocks)
@@ -51,7 +67,7 @@ export function stopsOf(region, entryTop, holderAt){
             }
         }
     }
-    const byStart = new Map(blocks.map(block=>[block.start, block]));
+    const byStart = blocksByStart(blocks);
     /** By callee, its blocks as its own branches reach them, past its calls. */
     const bodies = new Map([...callees].map(callee=>[callee, calleeBlocks(byStart, callee)]));
     const inCallee = new Set([...bodies.values()].flat());
@@ -73,9 +89,7 @@ export function stopsOf(region, entryTop, holderAt){
             }
         }
     }
-    const loopOf = loops(blocks, index, at=>[...waysOn(blocks[at]),
-        ...blocks[at].exit.targets.filter(target=>callees.has(target)),
-        ...returns.get(blocks[at].start) ?? []]);
+    const loopOf = loops(blocks, index, callees, returns);
     // A callee with a loop of its own is no short routine: its copy is the code its loop
     // was formed best as, and a call to wherever else it is held ran the loop at half speed.
     const looping = new Set([...bodies].filter(([, body])=>body.some(start=>{
@@ -134,13 +148,42 @@ export function stopsOf(region, entryTop, holderAt){
  *
  * @param {import('../region.js').Block[]} blocks
  * @param {Map<number, number>} index  by start, the block's place
- * @param {(at: number) => number[]} next  the addresses a block goes on to
+ * @param {Set<number>} callees
+ * @param {Map<number, number[]>} returns
  * @returns {(number[] | null)[]}
  */
-function loops(blocks, index, next){
+function loops(blocks, index, callees, returns){
     const count = blocks.length;
-    const edges = blocks.map((_, at)=>[...new Set(next(at).map(address=>index.get(address))
-        .filter(to=>to !== undefined))]);
+    // Repeated edges have the same low link. Keep them instead of building
+    // a set per block to remove them.
+    const edges = blocks.map(block=>{
+        /** @type {number[]} */
+        const out = [];
+        for (const address of waysOn(block))
+        {
+            const to = index.get(address);
+            if (to !== undefined)
+            {
+                out.push(to);
+            }
+        }
+        for (const address of block.exit.targets)
+        {
+            if (callees.has(address))
+            {
+                out.push(/** @type {number} */ (index.get(address)));
+            }
+        }
+        const back = returns.get(block.start);
+        if (back)
+        {
+            for (const address of back)
+            {
+                out.push(/** @type {number} */ (index.get(address)));
+            }
+        }
+        return out;
+    });
     const order = new Array(count).fill(-1);
     const low = new Array(count).fill(0);
     const onStack = new Array(count).fill(false);
@@ -148,6 +191,9 @@ function loops(blocks, index, next){
     const out = new Array(count).fill(null);
     /** @type {number[]} */
     const stack = [];
+    const cursor = new Array(count).fill(0);
+    /** @type {number[]} */
+    const work = [];
     let counter = 0;
     for (let root = 0; root < count; root++)
     {
@@ -155,25 +201,24 @@ function loops(blocks, index, next){
         {
             continue;
         }
-        /** @type {[number, number][]} block, next edge to look at */
-        const work = [[root, 0]];
+        work.push(root);
         order[root] = low[root] = counter++;
         stack.push(root);
         onStack[root] = true;
         while (work.length > 0)
         {
-            const top = work[work.length - 1];
-            const [at, edge] = top;
+            const at = work[work.length - 1];
+            const edge = cursor[at];
             if (edge < edges[at].length)
             {
-                top[1]++;
+                cursor[at]++;
                 const to = /** @type {number} */ (edges[at][edge]);
                 if (order[to] < 0)
                 {
                     order[to] = low[to] = counter++;
                     stack.push(to);
                     onStack[to] = true;
-                    work.push([to, 0]);
+                    work.push(to);
                 }
                 else if (onStack[to])
                 {
@@ -184,7 +229,7 @@ function loops(blocks, index, next){
             work.pop();
             if (work.length > 0)
             {
-                const parent = work[work.length - 1][0];
+                const parent = work[work.length - 1];
                 low[parent] = Math.min(low[parent], low[at]);
             }
             if (low[at] === order[at])
@@ -225,13 +270,16 @@ function loops(blocks, index, next){
  * @returns {number[]}
  */
 export function unrunStops({ blocks, entry }, seen){
-    const byStart = new Map(blocks.map(block=>[block.start, block]));
+    /** @type {Map<number, import('../region.js').Block>} */
+    const byStart = new Map();
     /** The callees formed in, by their entries. @type {Set<number>} */
     const callees = new Set();
     /** Starts some block falls through to. @type {Set<number>} */
     const fallen = new Set();
-    for (const { exit } of blocks)
+    for (const block of blocks)
     {
+        byStart.set(block.start, block);
+        const { exit } = block;
         const { kind, targets, predicted, next } = exit;
         if (kind === 'call' || kind === 'indirect' && predicted)
         {
@@ -264,9 +312,11 @@ export function unrunStops({ blocks, entry }, seen){
             continue;
         }
         const { kind, targets, predicted } = block.exit;
-        const calls = kind === 'call' || kind === 'indirect' && predicted ? targets : [];
-        for (const at of [...waysOn(block), ...calls])
+        const ways = waysOn(block);
+        const calls = kind === 'call' || kind === 'indirect' && predicted ? targets.length : 0;
+        for (let i = 0; i < ways.length + calls; i++)
         {
+            const at = i < ways.length ? ways[i] : targets[i - ways.length];
             if (!met.has(at) && byStart.has(at))
             {
                 met.add(at);
@@ -292,7 +342,7 @@ export function unrunStops({ blocks, entry }, seen){
  * @returns {[number, number]}
  */
 export function ownSpan({ blocks }){
-    const byStart = new Map(blocks.map(block=>[block.start, block]));
+    const byStart = blocksByStart(blocks);
     const inCallee = new Set(blocks.flatMap(({ exit })=>(exit.kind === 'call'
         || exit.kind === 'indirect' && exit.predicted ? exit.targets : []))
         .flatMap(callee=>calleeBlocks(byStart, callee)));

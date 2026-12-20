@@ -22,7 +22,7 @@
 import { formRegion, formationOf, formedWith } from '../region.js';
 import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
-import { cacheKey, moduleKey, packRegion, summaryOfShape, textOfSummary,
+import { cacheKeys, moduleKey, packRegion, summaryOfShape, textOfSummary,
     unpackRegion } from './cache.js';
 import { regionOfSummary, summaryOf } from './summary.js';
 import { usesX87 } from './variants.js';
@@ -131,6 +131,14 @@ export function createStore(state){
         + (settings.crossTailCalls === false ? 'X' : '')
         + (settings.atomic === true ? 'A' : '')
         + `p${(settings.trapPort ?? 0).toString(16)}`;
+    const namespace = { version: cacheVersion, features: found, variant,
+        layoutId: emitLayout.id, bundleId: settings.bundleId ?? 'unknown' };
+    const keyAt = cacheKeys(namespace);
+    /** @param {number} entry @param {number} top @param {boolean} any
+     * @param {boolean} [loose] @param {boolean} [wrapped] @param {boolean} [flat] */
+    const keyFor = (entry, top, any, loose, wrapped, flat)=>keyAt(entry,
+        `${any ? 'x' : top}${loose ? '-s' : ''}${wrapped === false ? '-q' : ''}`
+        + (flat ? '-f' : ''));
     /**
      * The store key of one formed region: its entry, its top, and the run's modes its
      * code is made for -- what a run knows before it forms the region. The region stored
@@ -145,12 +153,7 @@ export function createStore(state){
         // A candidate not formed yet is named by its entry alone, and asked at both.
         one.anyTop ??= ('summary' in one.region || one.region.blocks !== undefined)
             && !usesX87(/** @type {import('../region.js').Region} */ (one.region));
-        return cacheKey({
-            version: cacheVersion, features: found, variant, layoutId: emitLayout.id,
-            bundleId: settings.bundleId ?? 'unknown', entry: one.region.entry,
-            kept: `${one.anyTop ? 'x' : one.entryTop}${one.loose ? '-s' : ''}`
-                + `${one.wrapped === false ? '-q' : ''}${one.flat === true ? '-f' : ''}`,
-        });
+        return keyFor(one.region.entry, one.entryTop, one.anyTop, one.loose, one.wrapped, one.flat);
     };
     /**
      * Where a region's record is put: under its key, or beside the record there under its
@@ -592,9 +595,7 @@ export function createStore(state){
      * @type {StoredBlocks | null}
      */
     let storedBlocks = null;
-    const blocksKey = ()=>cacheKey({ version: cacheVersion, features: found, variant,
-        layoutId: emitLayout.id, bundleId: settings.bundleId ?? 'unknown', entry: 0,
-        kept: 'blocks' });
+    const blocksKey = ()=>keyAt(0, 'blocks');
     /**
      * The store this runtime keeps its translations in: none for a diagnostic run
      * with classes left out or a block profile.
@@ -756,9 +757,7 @@ export function createStore(state){
      * @returns {string}
      */
     const storeModule = (store, batch)=>{
-        const key = moduleKey({ version: cacheVersion, features: found, variant,
-            layoutId: emitLayout.id, bundleId: settings.bundleId ?? 'unknown' }, batch.module,
-        batch.digest);
+        const key = moduleKey(namespace, batch.module, batch.digest);
         store.put(key, batch.packed ?? packRegion({ module: batch.module, labels: [], cut: [],
             entryTop: 0, instructions: 0 }, cacheVersion, true)).catch(()=>{});
         return key;
@@ -1032,8 +1031,8 @@ export function createStore(state){
 
     /** A candidate's store key at the top it is entered at, or at any top.
      * @param {number} eip @param {number} entryTop @param {boolean} anyTop */
-    const candidateKey = (eip, entryTop, anyTop)=>regionKey({ region: { entry: eip }, entryTop,
-        loose: rt.loose, wrapped: !rt.readsChecked, flat: !rt.mapped, anyTop });
+    const candidateKey = (eip, entryTop, anyTop)=>keyFor(eip, entryTop, anyTop,
+        rt.loose, !rt.readsChecked, !rt.mapped);
     /**
      * The keys of the batch's candidates from `from` on, both of each (its top's and
      * any top's), that the step has no answer for yet.
@@ -1045,12 +1044,14 @@ export function createStore(state){
         const keys = [];
         for (let at = from; at < step.batch.length; at++)
         {
-            const [key, eip] = step.batch[at];
+            const key = step.batch[at][0];
+            const eip = step.batch[at][1];
             const owner = storedOwner(eip, key % 16);
             const entry = owner >= 0 ? Math.floor(owner / 16) : eip;
             const top = owner >= 0 ? owner % 16 : key % 16;
-            for (const one of [candidateKey(entry, top, false), candidateKey(entry, top, true)])
+            for (let choice = 0; choice < 2; choice++)
             {
+                const one = candidateKey(entry, top, choice === 1);
                 if (step.known?.has(one) !== true)
                 {
                     keys.push(one);
@@ -1143,9 +1144,9 @@ export function createStore(state){
         {
             return null;
         }
-        for (const anyTop of [false, true])
+        for (let choice = 0; choice < 2; choice++)
         {
-            const key = candidateKey(eip, entryTop, anyTop);
+            const key = candidateKey(eip, entryTop, choice === 1);
             if (typeof store.getNow !== 'function' && !known.has(key))
             {
                 continue;

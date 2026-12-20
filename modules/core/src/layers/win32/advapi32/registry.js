@@ -133,7 +133,25 @@ export function detachedKey(){
  * @returns {string[]}
  */
 function segments(path){
-    return typeof path === 'string' ? path.split('\\').filter(part=>part.length > 0) : [];
+    if (typeof path !== 'string')
+    {
+        return [];
+    }
+    const parts = path.split('\\');
+    const empty = parts.indexOf('');
+    if (empty >= 0)
+    {
+        let count = empty;
+        for (let i = empty + 1; i < parts.length; i++)
+        {
+            if (parts[i].length > 0)
+            {
+                parts[count++] = parts[i];
+            }
+        }
+        parts.length = count;
+    }
+    return parts;
 }
 
 /**
@@ -871,7 +889,7 @@ const bothViews = keys=>{
         {
             return [key];
         }
-        const narrow = inView(HKEY_LOCAL_MACHINE, key.path.split('\\').filter(Boolean), 32)
+        const narrow = inView(HKEY_LOCAL_MACHINE, segments(key.path), 32)
             .join('\\');
         return narrow.toLowerCase() === key.path.toLowerCase() || own.has(narrow.toLowerCase())
             ? [key] : [key, { ...key, path: narrow }];
@@ -1027,9 +1045,9 @@ export function createHive(
         {
             roots.set(id, makeKey(name));
         }
-        furnish();
     };
     reset();
+    furnish();
 
     /**
      * Walks to the parent of the last path segment, which is where both

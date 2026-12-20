@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { allocationPerAwait } from '../../../../../../tools/fixtures/allocation.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE, UNDER_WAY, answerStoreAsks, storeClient }
@@ -547,4 +548,31 @@ test('executor loans match owned reads as the same key changes between frames', 
         await client.store.get('none');
     }
     assert.equal(made.keeper.under(STORE_SPACE + '/').bodies, 0);
+});
+
+test('allocation for requesting an inflation room', async t=>{
+    const made = await testCache();
+    const store = createCacheTranslationStore({
+        reader: made.reader, persistent: false, persist: ()=>{}, join: made.join,
+        under: prefix=>made.keeper.under(prefix),
+    }, 'requests');
+    t.after(()=>store.close());
+    await store.put('compressed', new Uint8Array(4096).fill(17));
+    // Refuse the reservation to isolate the executor's request from the
+    // link and the process that would inflate the record.
+    const refused = Promise.resolve(false);
+    let last = '';
+    const client = storeClient({ call(method, args){
+        assert.equal(method, 'inflate');
+        assert.notEqual(args[1], last);
+        last = args[1];
+        return refused;
+    }, tell: ()=>assert.fail() });
+    const joined = made.join();
+    client.join(joined, sharedRecords(store, joined));
+    const { heap } = await allocationPerAwait(async()=>{
+        assert.equal(await client.store.readCurrent?.('compressed', ()=>0), null);
+    }, { calls: 1000 });
+    assert.ok(last);
+    assert.ok(heap < 2350, `${heap} B/request`);
 });

@@ -819,20 +819,26 @@ function keepFrames(app, state){
         {
             return;
         }
+        // A later window can revise a frame's counters. Keep its latest
+        // values, including only the notes used by the drop report.
+        const notes = /** @type {Record<string, number | undefined>} */ ({
+            interpreted: frame.notes?.interpreted ?? 0,
+            instructions: frame.notes?.instructions ?? 0,
+            translateMs: frame.notes?.translateMs ?? 0,
+            exits: frame.notes?.exits ?? 0,
+            heapDelta: frame.notes?.heapDelta,
+        });
+        for (const name in frame.notes)
+        {
+            if ((name.startsWith('idle-') || name.startsWith('gfx'))
+                && Object.hasOwn(frame.notes, name))
+            {
+                notes[name] = frame.notes[name];
+            }
+        }
         state.frameRecords.set(frame.index, { index: frame.index, startedAt: frame.startedAt,
-            ms: frame.ms,
-            byKind: frame.byKind, idleMs: frame.idleMs, waits: frame.waits,
-            compiles: frame.compiles, instructions: frame.instructions,
-            notes: { interpreted: frame.notes?.interpreted ?? 0,
-                instructions: frame.notes?.instructions ?? 0,
-                translateMs: frame.notes?.translateMs ?? 0,
-                exits: frame.notes?.exits ?? 0,
-                // Absent where the heap cannot be read, which the drops say.
-                heapDelta: frame.notes?.heapDelta,
-                // The idle time by what it waited on, and what the graphics
-                // worker finished meanwhile (drop-repeat --freeze).
-                ...Object.fromEntries(Object.entries(frame.notes ?? {})
-                    .filter(([name])=>name.startsWith('idle-') || name.startsWith('gfx'))) },
+            ms: frame.ms, byKind: frame.byKind, idleMs: frame.idleMs, waits: frame.waits,
+            compiles: frame.compiles, instructions: frame.instructions, notes,
             longest: frame.longest });
     }
 }

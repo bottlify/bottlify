@@ -12,6 +12,7 @@
  * counters, and what an emitted event becomes in the collected report.
  */
 
+import { allocationPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -415,4 +416,19 @@ test('the game report keeps pin and page-file counts without exporting nested st
         holds: 15, outstanding: 4, copied: 2, stalled: true, working: [] } } }]);
     assert.deepEqual(cpu.metrics.frames, { pinsNow: 3, pinned: 1, badReleases: 0 });
     assert.deepEqual(fs.metrics.pageFile, { holds: 15, outstanding: 4, copied: 2 });
+});
+
+test('allocation for a window of profiler frames', async()=>{
+    const frames = Array.from({ length: 240 }, (_, index)=>({ index,
+        notes: { interpreted: 2, gfxDone: 3, 'idle-gpu': 4, extra: 5 } }));
+    const app = { log: { frames: ()=>frames } };
+    const state = /** @type {any} */ ({ gaps: [], times: [], lastPresent: 0, firstPresent: 0 });
+    const { heap } = await allocationPerCall(()=>{
+        state.presents = 199;
+        presentFrame(app, {}, state, {});
+    }, { calls: 24 });
+    assert.equal(state.frameRecords.size, 240);
+    assert.deepEqual(state.frameRecords.get(1).notes, { interpreted: 2, instructions: 0,
+        translateMs: 0, exits: 0, heapDelta: undefined, gfxDone: 3, 'idle-gpu': 4 });
+    assert.ok(heap < 115000, `${heap} B/window`);
 });

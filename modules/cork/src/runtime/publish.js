@@ -37,6 +37,19 @@ const tally = (counted, label)=>{
     counted[label] = (counted[label] ?? 0) + 1;
 };
 
+/** @param {Record<string, number>} counted @param {[string, number][] | undefined} pairs */
+function addCounts(counted, pairs){
+    if (!pairs)
+    {
+        return;
+    }
+    for (let i = 0; i < pairs.length; i++)
+    {
+        const pair = pairs[i];
+        counted[pair[0]] = (counted[pair[0]] ?? 0) + pair[1];
+    }
+}
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
@@ -71,18 +84,9 @@ export function createPublish(state){
      *     relaxedReads?: [string, number][], x87RelaxedReads?: number }} built */
     const foldTranslation = built=>{
         counts.x87RelaxedReads += built.x87RelaxedReads ?? 0;
-        for (const [opcode, times] of built.relaxedReads ?? [])
-        {
-            relaxedFlagReads[opcode] = (relaxedFlagReads[opcode] ?? 0) + times;
-        }
-        for (const [opcode, times] of built.unsupported ?? [])
-        {
-            refused[opcode] = (refused[opcode] ?? 0) + times;
-        }
-        for (const [key, times] of built.refusals ?? [])
-        {
-            refusedWhy[key] = (refusedWhy[key] ?? 0) + times;
-        }
+        addCounts(relaxedFlagReads, built.relaxedReads);
+        addCounts(refused, built.unsupported);
+        addCounts(refusedWhy, built.refusals);
     };
     /** Batch modules instantiated since the last relink began. */
     let modulesSinceRelink = 0;
@@ -92,6 +96,18 @@ export function createPublish(state){
     // What the translated code had retired when the last of them was published: a
     // relink waits until none has come for a while (`relinkQuiet`).
     let modulePublishedAt = 0;
+
+    /** @param {Set<number>} pages */
+    const touched = pages=>{
+        for (const page of pages)
+        {
+            if (dropped.has(page))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
 
     /**
      * Stamps a built or stored region and publishes every block start as an
@@ -121,20 +137,9 @@ export function createPublish(state){
         inFlight.delete(keyOf(region.entry, one.entryTop));
         const eip = region.entry;
         const publishAt = clock();
-        // An x87 region built for a precision control before another was seen
-        // would only leave at once: its bytes are translated again for that.
-        // So would one built to test the stack's shape once its test had failed.
-        // A write moves a page's generation only once code is published on it,
-        // so a region the guest ran past before this -- its lookups out, its
-        // batch on the worker -- is also read again: a guest store into a page
-        // whose first region was in flight is otherwise seen by nothing.
-        // A region that keeps the bytes it read (`storedInto`) is checked
-        // against them whatever its stamp says: another executor's store moves
-        // this one's generations only when it next looks (`takeCodeWrites`).
-        // The bytes are every one forming read, a jump's target looked past
-        // included, which its hash does not cover.
-        const keepsSources = region.sources !== undefined
-            && [...region.pages].some(page=>dropped.has(page));
+        // A store before publication need not move a generation. Recheck
+        // regions the guest ran past and keep sources on previously dropped pages.
+        const keepsSources = region.sources !== undefined && touched(region.pages);
         const moved = one.stamp !== stamp(region.pages) || one.waited === true || keepsSources;
         if ((moved && (region.sources !== undefined
             ? sourcesChanged(region.sources, 0, 0x100000000)
@@ -171,10 +176,10 @@ export function createPublish(state){
         // stored top left the asked one with no entry, and the exit came again.
         const withX87 = usesX87(region);
         const top = withX87 ? built.entryTop
-            : cut && built.labels.some(([start, label])=>cut.has(label) && !closedSet?.has(start))
+            : cut && built.labels.some(pair=>cut.has(pair[1]) && !closedSet?.has(pair[0]))
                 ? one.entryTop : ANY_TOP;
         const starts = cut === null ? built.labels
-            : built.labels.filter(([, label])=>!cut.has(label));
+            : built.labels.filter(pair=>!cut.has(pair[1]));
         if (starts.length === 0)
         {
             // Every block leaves at once (an instruction the other executor's
@@ -189,8 +194,10 @@ export function createPublish(state){
         const summary = settings.summaries === false ? null
             : summaryOf(region, one.entryTop);
         const code = codeSpansOf(region, summary);
-        for (const [start, end] of code)
+        for (let i = 0; i < code.length; i++)
         {
+            const start = code[i][0];
+            const end = code[i][1];
             // A helper or a stored plan also has to fit. No entry, page
             // or holder has been published at this point.
             if (start < 0 || start >= 2 ** 32 || end < start || end > 2 ** 32)
@@ -291,8 +298,10 @@ export function createPublish(state){
             joinModule(record, placed);
         }
         const empties = settings.emptyCalls !== false ? emptiesOf(region) : null;
-        for (const [start, label] of starts)
+        for (let i = 0; i < starts.length; i++)
         {
+            const start = starts[i][0];
+            const label = starts[i][1];
             // A block that left held when entered at its start (`heldOnEntry`) is
             // no entry of a region that formed it in, published again or relinked.
             if (start !== region.entry && heldStarts.has(start * 16 + top))
@@ -337,11 +346,16 @@ export function createPublish(state){
         // loop is this region's to answer for, formed again with copies once
         // translated code keeps leaving for it (`missAt`); the interpreter
         // runs through it to the loop's head, which has an entry.
-        for (const [start, label] of built.labels)
+        if (cut)
         {
-            if (cut?.has(label) && !closedSet?.has(start))
+            for (let i = 0; i < built.labels.length; i++)
             {
-                entries.noteStart(start);
+                const start = built.labels[i][0];
+                const label = built.labels[i][1];
+                if (cut.has(label) && !closedSet?.has(start))
+                {
+                    entries.noteStart(start);
+                }
             }
         }
         for (const start of closed)
@@ -357,8 +371,10 @@ export function createPublish(state){
             }
             holders.add(record);
         }
-        for (const [start, end] of code)
+        for (let i = 0; i < code.length; i++)
         {
+            const start = code[i][0];
+            const end = code[i][1];
             codePages.markCode(start, end - start);
         }
         // Only a low code page can coincide with an unchecked stack store.
@@ -386,10 +402,7 @@ export function createPublish(state){
         }
         countExtents(record, 1);
         regions.add(record);
-        for (const [name, times] of crtOf(region))
-        {
-            crtFormed[name] = (crtFormed[name] ?? 0) + times;
-        }
+        addCounts(crtFormed, crtOf(region));
         if (record.loose && !rt.loose && throughStack(region))
         {
             // Its own code lies on a stack (`stackCodeSeen` above, which ran before

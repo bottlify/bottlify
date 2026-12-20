@@ -15,6 +15,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMachine } from '../machine.js';
 import { formRegion } from '../region.js';
+import { allocationPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { stopsOf, unrunStops } from './translated-once.js';
 
 const MAIN = 0x1000;
 const CALLERS = 0x2000;
@@ -142,8 +144,8 @@ async function dispatch(maxRegionBlocks){
             await m.runtime.translatePending();
             assert.ok(m.runtime.entryOf(entry, 0) >= 0);
         }
-        const { overlap, unrunStops } = /** @type {any} */ (m.diagnostics());
-        assert.equal(unrunStops, 1);
+        const { overlap, unrunStops: stopped } = /** @type {any} */ (m.diagnostics());
+        assert.equal(stopped, 1);
         m.setReg('eip', hot);
         assert.equal((await m.run({ maxInstructions: 100 })).reason, 'halt');
         assert.equal(m.reg('eax'), 2);
@@ -163,3 +165,23 @@ test('a call off the dispatch loop after an unrun stop uses the held callee', as
 test('a callee that fits only after the unrun stop is checked for a copy too', async()=>{
     assert.equal(await dispatch(5), 0);
 });
+
+for (const loops of [true, false])
+{
+    test(`allocation for ${loops ? 'loop' : 'unrun'} stops`, async()=>{
+        const bytes = new Uint8Array(64);
+        for (let at = 0; at < bytes.length; at += 2)
+        {
+            bytes.set([0x75, 0xfe], at);
+        }
+        bytes[62] = 0xc3;
+        const region = formRegion(at=>bytes[at], 0);
+        assert.equal(region.blocks.length, 32);
+        const holder = ()=>null;
+        const seen = ()=>true;
+        const analyze = loops ? ()=>stopsOf(region, 0, holder) : ()=>unrunStops(region, seen);
+        assert.deepEqual(analyze(), []);
+        const { heap } = await allocationPerCall(analyze, { calls: 160 });
+        assert.ok(heap < (loops ? 63000 : 19000), `${heap} B/region`);
+    });
+}
