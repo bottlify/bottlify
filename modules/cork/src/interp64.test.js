@@ -18,6 +18,7 @@ import {
     pageFlagsAt, pagesFor, tablesSize,
 } from './runtime/layout.js';
 import { Fault } from './ir.js';
+import { Kind, kindOf, eflagsOf } from './emit/flags.js';
 import { blockState64, interpret64 } from './interp64.js';
 
 const TRAP_PORT = 0xb077;
@@ -77,6 +78,23 @@ test('the 64-bit state block holds every field inside its 1024 bytes', ()=>{
     }
     assert.equal(layout.xmm + 16 * 16 <= layout.mxcsr, true);
     assert.notEqual(layout.id, ownLayout({ ramSize: 1 << 20, ramBase: 0 }).id);
+});
+
+test('a long-mode interpreter handoff consumes the translated flag record once', ()=>{
+    const { layout, view, state } = machine();
+    // A translated dec edi left 1. The interpreter reads ZF, then decrements to zero.
+    const at = /** @type {number} */ (layout.flagRecord);
+    view.setUint32(at, kindOf(Kind.DEC, 4), true);
+    view.setBigUint64(at + 8, 1n, true);
+    view.setBigUint64(at + 16, 2n, true);
+    view.setUint32(layout.eflags, 0x242, true);
+    view.setBigUint64(layout.regs + 7 * 8, 1n, true);
+    new Uint8Array(view.buffer).set([0x0f, 0x94, 0xc0, 0xff, 0xcf, 0xf4], CODE);
+    state.syncIn();
+    interpret64(state, 3);
+    state.syncOut();
+    assert.equal(view.getUint8(layout.regs), 0, 'setz read the translated result');
+    assert.equal(eflagsOf(view, layout) & 0x44, 0x44, 'the last dec set ZF and PF');
 });
 
 test('a long-mode program runs over the block and stops at the trap port', ()=>{

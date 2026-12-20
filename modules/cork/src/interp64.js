@@ -20,6 +20,7 @@
  */
 
 import { MODE_64, decodeScratch } from './decode/decoder.js';
+import { eflagsOf } from './emit/flags.js';
 import { blockMemoryOf } from './interp.js';
 
 /** @typedef {import('./interp.js').BlockMemory} BlockMemory */
@@ -334,7 +335,7 @@ class BlockState64 {
         this.r = new BigUint64Array(memory.buffer, layout.regs, 16);
         this.xmm = new Uint32Array(memory.buffer, layout.xmm, 64);
         this.rip = this.view.getBigUint64(layout.eip, true);
-        this.rflags = this.view.getUint32(layout.eflags, true);
+        this.rflags = eflagsOf(this.view, layout);
         this.faultEip = 0;
         /**
          * The host's answer to a frame paged out or trimmed (Cellar's frames): true
@@ -432,10 +433,10 @@ class BlockState64 {
         this.rip = BigInt(value);
     }
 
-    /** Takes RIP and the flags word from the block. */
+    /** Takes RIP and folds any pending translated flags before the interpreter writes the word. */
     syncIn(){
         this.rip = this.view.getBigUint64(this.layout.eip, true);
-        this.rflags = this.view.getUint32(this.layout.eflags, true);
+        this.rflags = eflagsOf(this.view, this.layout);
     }
 
     /** Writes them back. */

@@ -23,7 +23,6 @@ import {
     Exit, emitRegion, enterRegion, finishModule, mathImports, prepareModule,
 } from '../emit/region.js';
 import { buildHelpersModule } from '../emit/helpers.js';
-import { eflagsOf } from '../emit/flags.js';
 import { translatesLong } from '../emit/integer.js';
 import { pageFlagsAt } from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
@@ -94,7 +93,6 @@ export function createSharedRunner64({ memory, layout, precise = true, leafCalls
      * @param {any} state
      */
     const step = state=>{
-        eflagsOf(view(), layout);
         state.syncIn();
         stats.interpreted += interpret64(state, 1, { force: true, shouldStop: ()=>true });
         state.syncOut();
@@ -139,7 +137,6 @@ export function createSharedRunner64({ memory, layout, precise = true, leafCalls
                     step(state);
                 }
             }
-            eflagsOf(view(), layout);
             state.syncIn();
             return state.retired - before;
         },
