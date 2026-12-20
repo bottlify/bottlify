@@ -391,7 +391,7 @@ function slotCallee(dword, call, leafOf, wide){
  *
  * @param {Block['exit']} exit
  */
-const calleesOf = exit=>(exit.kind === 'call' || exit.kind === 'indirect' && exit.predicted
+export const calleesOf = exit=>(exit.kind === 'call' || exit.kind === 'indirect' && exit.predicted
     ? exit.targets : NO_TARGETS);
 
 /** @type {number[]} */
@@ -956,19 +956,24 @@ function components(among, ways){
  * switch's cases, and past a call or a trap where that comes back.
  *
  * @param {Block} block
- * @returns {number[]}
+ * @param {number[]} [scratch]  room for the continuation of a call or trap
+ * @returns {number[]}  borrowed until the next use of scratch
  */
-export function waysOn(block){
+export function waysOn(block, scratch){
     const { kind, targets, next, table } = block.exit;
-    if (kind === 'fallthrough' || kind === 'jcc' || kind === 'loop')
-    {
-        return [...targets, next];
-    }
-    if (kind === 'jump' || kind === 'indirect' && table !== undefined)
+    // Conditional branches and fall-throughs already name next in their targets.
+    if (kind === 'fallthrough' || kind === 'jcc' || kind === 'loop' || kind === 'jump'
+        || kind === 'indirect' && table !== undefined)
     {
         return targets;
     }
-    return kind === 'trap' || kind === 'call' || endsInCall(block) ? [next] : [];
+    if (kind === 'trap' || kind === 'call' || endsInCall(block))
+    {
+        const way = scratch ?? [];
+        way[0] = next;
+        return way;
+    }
+    return NO_TARGETS;
 }
 
 /**
@@ -1483,6 +1488,67 @@ class Unrecorded {
     get instructions(){
         throw new Error(`cork: the block at 0x${this.start.toString(16)} was formed without`
             + ' its instructions (recorded, withRecords)');
+    }
+}
+
+// Blocks survive guest turns until publication or replacement by a summary.
+// Keep at most one full region of shells, with no reference to its code.
+const NO_NOTES = new Notes(EMPTY, NO_MARKS);
+/** @type {Unrecorded[]} */
+const idleBlocks = [];
+
+/** @param {Region} region  no further reader may use its blocks */
+export function releaseBlocks(region){
+    if ('summary' in region)
+    {
+        return;
+    }
+    const { blocks } = region;
+    for (let i = 0; i < blocks.length && idleBlocks.length < BLOCK_LIMIT; i++)
+    {
+        const block = blocks[i];
+        if (block instanceof Unrecorded)
+        {
+            block.notes = NO_NOTES;
+            block.kept = undefined;
+            resetExit(block.exit);
+            idleBlocks.push(block);
+        }
+    }
+}
+
+/** @param {number} start @param {Notes} notes */
+function unrecordedBlock(start, notes){
+    const held = idleBlocks.pop();
+    if (!held)
+    {
+        return new Unrecorded(start, notes);
+    }
+    held.start = held.end = start;
+    held.notes = notes;
+    held.first = notes.count;
+    held.count = 0;
+    return held;
+}
+
+/** @param {Block} block */
+function reusableExit(block){
+    return block.exit === DECODING ? undefined : block.exit;
+}
+
+/** @param {Block['exit']} exit */
+function resetExit(exit){
+    exit.backEdge = false;
+    if (exit.table !== undefined || exit.refusal !== undefined
+        || exit.apart !== undefined || exit.predicted !== undefined
+        || exit.quiet !== undefined || exit.cold !== undefined)
+    {
+        delete exit.table;
+        delete exit.refusal;
+        delete exit.apart;
+        delete exit.predicted;
+        delete exit.quiet;
+        delete exit.cold;
     }
 }
 
@@ -2189,7 +2255,7 @@ function newForming(){
         let block;
         if (notes !== null)
         {
-            block = new Unrecorded(start, notes);
+            block = unrecordedBlock(start, notes);
         }
         else
         {
@@ -2198,19 +2264,7 @@ function newForming(){
             {
                 block = held;
                 block.start = block.end = start;
-                const { exit } = block;
-                exit.backEdge = false;
-                if (exit.table !== undefined || exit.refusal !== undefined
-                    || exit.apart !== undefined || exit.predicted !== undefined
-                    || exit.quiet !== undefined || exit.cold !== undefined)
-                {
-                    delete exit.table;
-                    delete exit.refusal;
-                    delete exit.apart;
-                    delete exit.predicted;
-                    delete exit.quiet;
-                    delete exit.cold;
-                }
+                resetExit(block.exit);
             }
             else
             {
@@ -2248,7 +2302,7 @@ function newForming(){
         }
         const tail = addBlock(at);
         tail.end = block.end;
-        const fresh = tail.exit;
+        const fresh = reusableExit(tail);
         tail.exit = block.exit;
         if (notes === null)
         {
@@ -2279,7 +2333,7 @@ function newForming(){
             }
         }
         block.end = at;
-        block.exit = exitRecord(notes ? undefined : fresh, 'fallthrough', at, at);
+        block.exit = exitRecord(fresh, 'fallthrough', at, at);
         if (starts.rows[starts.find(block.start) + FLAGS] & HELD)
         {
             starts.rows[starts.find(at) + FLAGS] |= HELD;
@@ -2431,7 +2485,7 @@ function newForming(){
             }
             const block = addBlock(start);
             written = 0;
-            const probe = notes === null ? block.exit : undefined;
+            const probe = reusableExit(block);
             if (inPredicted)
             {
                 starts.rows[starts.find(start) + FLAGS] |= HELD;

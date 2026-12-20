@@ -176,26 +176,13 @@ export class Writer {
         }
         else if (typeof value === 'object')
         {
-            // The length precedes the fields. Walk the plain record twice so
-            // sizing, comparison and writing need no array of name/value pairs.
-            const record = /** @type {Record<string, unknown>} */ (value);
-            let count = 0;
-            for (const name in record)
-            {
-                if (Object.hasOwn(record, name) && record[name] !== undefined)
-                {
-                    count++;
-                }
-            }
+            const fields = Object.entries(value).filter(([, field])=>field !== undefined);
             this.byte(RECORD);
-            this.int(count);
-            for (const name in record)
+            this.int(fields.length);
+            for (const [name, field] of fields)
             {
-                if (Object.hasOwn(record, name) && record[name] !== undefined)
-                {
-                    this.text(name);
-                    this.value(record[name]);
-                }
+                this.text(name);
+                this.value(field);
             }
         }
         else

@@ -344,12 +344,11 @@ function callAndReturn(e, next, target, mechanism){
         : { block: e.blockIndex, written: e.b.written.copy() };
     if (call !== undefined)
     {
-        call.previous = e.callSites[e.blockIndex];
-        e.callSites[e.blockIndex] = call;
+        e.callSites.set(e.blockIndex, call);
         if (e.pathStores)
         {
             call.must = e.segment?.must.copy() ?? new LocalSet();
-            call.exposed = e.segment?.exposed;
+            call.segment = e.segment;
             call.after = new LocalSet();
             e.sites.push(call);
         }
@@ -1086,7 +1085,6 @@ export function emitInstruction(e, instruction, flagsLive){
             e.dead = true;
             return true;
         case 'ret':
-        {
             if (isLong(e))
             {
                 returnLong(e, instruction);
@@ -1109,10 +1107,8 @@ export function emitInstruction(e, instruction, flagsLive){
             {
                 returnToCall(e);
             }
-            const returns = e.returnsAt(e.region.blocks[e.blockIndex].start);
-            for (let i = 0; i < returns.length; i++)
+            for (const at of e.returns.get(e.region.blocks[e.blockIndex].start) ?? [])
             {
-                const at = returns[i];
                 b.localGet(Local.eip).i32const(guestOf(at)).op(I32.eq);
                 e.openIf('return');
                 e.countMechanism(Mechanism.RET_FORMED);
@@ -1123,7 +1119,6 @@ export function emitInstruction(e, instruction, flagsLive){
             e.exitDynamic(Exit.UNTRANSLATED);
             e.dead = true;
             return true;
-        }
         case 'leave':
             // esp <- ebp, then bp or ebp popped: a word pop merges into ebp.
             // The pop's access is checked before esp moves.
@@ -1350,25 +1345,29 @@ export function emitInstruction(e, instruction, flagsLive){
             }
             if (dst.kind === 'seg')
             {
-                b.i32const(SELECTORS[/** @type {number} */ (dst.reg)]);
+                push(e, size, SELECTORS[/** @type {number} */ (dst.reg)]);
             }
             else
             {
-                readOp(e, dst);
+                push(e, dst.kind === 'imm' ? dst.size : dst.size, dst);
             }
-            push(e, dst.kind === 'seg' ? size : dst.size);
             return true;
         case 'movnti':
             // A non-temporal store is a store.
             prepare(e, dst);
             writeOp(e, dst, src);
             return true;
+        // The cases that hand a lowering its value as a function, and the rest.
         default:
             return emitValueCase(e, instruction, flagsLive);
     }
 }
 
 /**
+ * `emitInstruction`'s cases that hand a lowering its value as a function (`writeOp`,
+ * `push`): apart, as a function whose variables such a function captures is given a
+ * context at every call, which every other instruction then paid for too.
+ *
  * @param {E} e @param {Instruction} instruction @param {boolean} flagsLive
  * @returns {boolean}
  */
@@ -1386,61 +1385,51 @@ function emitValueCase(e, instruction, flagsLive){
             const value = instruction.op === 'sldt' ? SYSTEM_TABLES.ldt
                 : instruction.op === 'str' ? SYSTEM_TABLES.tr : SYSTEM_TABLES.cr0 & 0xffff;
             prepare(e, dst);
-            writeOp(e, dst, value);
+            writeOp(e, dst, ()=>b.i32const(value));
             return true;
         }
         case 'movzx':
-        {
             prepare(e, src);
-            const offset = beginWrite(e, dst);
-            readOp(e, src);
-            if (dst.size === 8)
-            {
-                b.op(I64.extendU);
-            }
-            finishWrite(e, dst, offset, true);
+            writeOp(e, dst, ()=>{
+                readOp(e, src);
+                if (dst.size === 8)
+                {
+                    b.op(I64.extendU);
+                }
+            }, true);
             return true;
-        }
         case 'movsx':
-        {
             prepare(e, src);
-            const offset = beginWrite(e, dst);
-            readOp(e, src);
-            b.op(src.size === 1 ? I32_EXTRA.extend8s : I32_EXTRA.extend16s);
-            if (dst.size === 8)
-            {
-                b.op(I64.extendS);
-            }
-            finishWrite(e, dst, offset);
+            writeOp(e, dst, ()=>{
+                readOp(e, src);
+                b.op(src.size === 1 ? I32_EXTRA.extend8s : I32_EXTRA.extend16s);
+                if (dst.size === 8)
+                {
+                    b.op(I64.extendS);
+                }
+            });
             return true;
-        }
         case 'movsxd':
-        {
             // A dword sign-extended into a quadword; into a dword (no REX.W) a move.
             prepare(e, src);
-            const offset = beginWrite(e, dst);
-            readOp(e, src);
-            if (dst.size === 8)
-            {
-                b.op(I64.extendS);
-            }
-            finishWrite(e, dst, offset, true);
+            writeOp(e, dst, ()=>{
+                readOp(e, src);
+                if (dst.size === 8)
+                {
+                    b.op(I64.extendS);
+                }
+            }, true);
             return true;
-        }
         case 'lea':
-        {
-            const offset = beginWrite(e, dst);
-            if (dst.size === 8)
-            {
-                emitAddress64(e, src, false);
-            }
-            else
-            {
+            writeOp(e, dst, ()=>{
+                if (dst.size === 8)
+                {
+                    emitAddress64(e, { ...src, segment: 3 });
+                    return;
+                }
                 emitAddress(e, src, false);
-            }
-            finishWrite(e, dst, offset);
+            });
             return true;
-        }
         case 'xchg':
         {
             const held = size === 8 ? Local.t64b : Local.t1;
@@ -1448,7 +1437,7 @@ function emitValueCase(e, instruction, flagsLive){
             readOp(e, dst);
             b.localSet(held);
             writeOp(e, dst, src, true);
-            writeOp(e, src, size === 8 ? HELD_64 : HELD_32, true);
+            writeOp(e, src, ()=>b.localGet(held), true);
             return true;
         }
         case 'inc': case 'dec':
@@ -1478,72 +1467,68 @@ function emitValueCase(e, instruction, flagsLive){
             {
                 b.localSet(value);
             }
-            const offset = beginWrite(e, dst);
-            if (value === Local.op1)
-            {
-                getOperand(e, value, size);
-            }
-            else
-            {
-                b.localGet(size === 8 ? Local.t64b : value);
-            }
-            if (size === 8)
-            {
-                b.i64const(1n).op(op === 'inc' ? I64.add : I64.sub);
-            }
-            else
-            {
-                b.i32const(1).op(op === 'inc' ? I32.add : I32.sub);
-            }
-            mask(e, size);
-            if (flagsLive)
-            {
-                e.record(op === 'inc' ? Kind.INC : Kind.DEC, size);
-            }
-            finishWrite(e, dst, offset);
+            writeOp(e, dst, ()=>{
+                if (value === Local.op1)
+                {
+                    getOperand(e, value, size);
+                }
+                else
+                {
+                    b.localGet(size === 8 ? Local.t64b : value);
+                }
+                if (size === 8)
+                {
+                    b.i64const(1n).op(op === 'inc' ? I64.add : I64.sub);
+                }
+                else
+                {
+                    b.i32const(1).op(op === 'inc' ? I32.add : I32.sub);
+                }
+                mask(e, size);
+                if (flagsLive)
+                {
+                    e.record(op === 'inc' ? Kind.INC : Kind.DEC, size);
+                }
+            });
             return true;
         }
         case 'neg':
-        {
             prepare(e, dst);
             readOp(e, dst);
             setOperand(e, Local.op2, size);
-            const offset = beginWrite(e, dst);
-            if (size === 8)
-            {
-                b.i64const(0n).localGet(Local.op2).op(I64.sub);
-            }
-            else
-            {
-                b.i32const(0);
-                getOperand(e, Local.op2, size);
-                b.op(I32.sub);
-            }
-            mask(e, size);
-            if (flagsLive)
-            {
-                e.record(Kind.NEG, size);
-            }
-            finishWrite(e, dst, offset);
+            writeOp(e, dst, ()=>{
+                if (size === 8)
+                {
+                    b.i64const(0n).localGet(Local.op2).op(I64.sub);
+                }
+                else
+                {
+                    b.i32const(0);
+                    getOperand(e, Local.op2, size);
+                    b.op(I32.sub);
+                }
+                mask(e, size);
+                if (flagsLive)
+                {
+                    e.record(Kind.NEG, size);
+                }
+            });
             return true;
-        }
         case 'not':
-        {
             prepare(e, dst);
-            const offset = beginWrite(e, dst);
-            readOp(e, dst);
-            if (size === 8)
-            {
-                b.i64const(-1n).op(I64.xor);
-            }
-            else
-            {
-                b.i32const(-1).op(I32.xor);
-            }
-            mask(e, size);
-            finishWrite(e, dst, offset);
+            writeOp(e, dst, ()=>{
+                readOp(e, dst);
+                if (size === 8)
+                {
+                    b.i64const(-1n).op(I64.xor);
+                }
+                else
+                {
+                    b.i32const(-1).op(I32.xor);
+                }
+                mask(e, size);
+            });
             return true;
-        }
         case 'pop':
             if (dst.kind === 'seg')
             {
@@ -1560,7 +1545,7 @@ function emitValueCase(e, instruction, flagsLive){
             stackAccess(e, dst.size);
             {
                 const popped = dst.size === 8 ? Local.t64b : Local.t1;
-                const value = dst.size === 8 ? HELD_64 : HELD_32;
+                const value = dst.size === 8 ? POPPED_64 : POPPED_32;
                 const run = stackRun(e, 'pop');
                 if (run !== null)
                 {
@@ -1603,19 +1588,19 @@ function emitValueCase(e, instruction, flagsLive){
             checkAccess(e, 8 * size);
             for (let r = 0; r < 8; r++)
             {
-                b.localGet(r === 4 ? Local.t1 : registerLocal(e, r));
-                push(e, size);
+                push(e, size, ()=>b.localGet(r === 4 ? Local.t1 : registerLocal(e, r)));
             }
             return true;
         }
         case 'pushf':
             e.materialise();
-            b.localGet(Local.flags).i32const(2).op(I32.or);
-            if (size === 8)
-            {
-                b.op(I64.extendU);
-            }
-            push(e, size);
+            push(e, size, ()=>{
+                b.localGet(Local.flags).i32const(2).op(I32.or);
+                if (size === 8)
+                {
+                    b.op(I64.extendU);
+                }
+            });
             return true;
         case 'call':
             if (dst.kind !== 'rel')
@@ -1644,13 +1629,11 @@ function emitValueCase(e, instruction, flagsLive){
             }
             if (isLong(e))
             {
-                b.i64const(codeAddress(e, next));
-                push(e, 8);
+                push(e, 8, ()=>b.i64const(codeAddress(e, next)));
             }
             else
             {
-                b.i32const(next);
-                push(e, 4);
+                push(e, 4, ()=>b.i32const(next));
             }
             if (instruction.thunk !== undefined)
             {
@@ -1666,7 +1649,8 @@ function emitValueCase(e, instruction, flagsLive){
                 b.localGet(LONG_WIDE);
                 outsideBlock(e);
                 e.openGuard('far', EMPTY);
-                leaveFarCall(e, instruction);
+                leaveFar(e, LONG_WIDE, ()=>e.exitBefore(instruction.eip, Exit.UNTRANSLATED, RARE),
+                    ()=>addStack(e, 8));
                 e.close();
             }
             if (dst.kind === 'rel' && dst.target === next && !instruction.prefixes.operand)
@@ -1718,7 +1702,8 @@ function emitValueCase(e, instruction, flagsLive){
                     b.localGet(LONG_WIDE);
                     outsideBlock(e);
                     e.openGuard('far', EMPTY);
-                    leaveFarCall(e, instruction);
+                    leaveFar(e, LONG_WIDE, ()=>e.exitBefore(instruction.eip, Exit.UNTRANSLATED,
+                        RARE), ()=>addStack(e, 8));
                     e.close();
                 }
                 profileCall(e, instruction.eip);
@@ -1738,8 +1723,7 @@ function emitValueCase(e, instruction, flagsLive){
             // With a 66 prefix: bp is pushed as a word and only bp is written.
             // (The instruction's own size is its imm16's; the prefix decides.)
             const width = instruction.prefixes.operand ? 2 : 4;
-            b.localGet(registerLocal(e, 5));
-            push(e, width);
+            push(e, width, ()=>b.localGet(registerLocal(e, 5)));
             b.localGet(registerLocal(e, 4));
             writeReg(e, 5, width, false);
             b.localGet(registerLocal(e, 4)).i32const(/** @type {number} */ (dst.value)).op(I32.sub)
@@ -1747,7 +1731,6 @@ function emitValueCase(e, instruction, flagsLive){
             return true;
         }
         case 'bsf': case 'bsr':
-        {
             if (size === 8)
             {
                 return bitScanQuad(e, instruction, flagsLive);
@@ -1769,20 +1752,19 @@ function emitValueCase(e, instruction, flagsLive){
                 b.localGet(Local.t1);
                 e.openIf('nonzero', EMPTY);
             }
-            const offset = beginWrite(e, dst);
-            b.localGet(Local.t1);
-            if (op === 'bsf')
-            {
-                b.op(I32_EXTRA.ctz);
-            }
-            else
-            {
-                b.op(I32_EXTRA.clz).i32const(31).op(I32.xor);
-            }
-            finishWrite(e, dst, offset);
+            writeOp(e, dst, ()=>{
+                b.localGet(Local.t1);
+                if (op === 'bsf')
+                {
+                    b.op(I32_EXTRA.ctz);
+                }
+                else
+                {
+                    b.op(I32_EXTRA.clz).i32const(31).op(I32.xor);
+                }
+            });
             e.close();
             return true;
-        }
         case 'movbe':
         {
             // A load or a store with its bytes reversed.
@@ -1795,25 +1777,23 @@ function emitValueCase(e, instruction, flagsLive){
             {
                 prepare(e, dst, STORE_ONLY);
             }
-            const offset = beginWrite(e, dst);
-            readOp(e, src);
-            b.localSet(Local.t1);
-            if (size === 2)
-            {
-                b.localGet(Local.t1).i32const(8).op(I32.shrU).i32const(0xff).op(I32.and);
-                b.localGet(Local.t1).i32const(8).op(I32.shl).i32const(0xff00).op(I32.and)
-                    .op(I32.or);
-            }
-            else
-            {
+            writeOp(e, dst, ()=>{
+                readOp(e, src);
+                b.localSet(Local.t1);
+                if (size === 2)
+                {
+                    b.localGet(Local.t1).i32const(8).op(I32.shrU).i32const(0xff).op(I32.and);
+                    b.localGet(Local.t1).i32const(8).op(I32.shl).i32const(0xff00).op(I32.and)
+                        .op(I32.or);
+                    return;
+                }
                 b.localGet(Local.t1).i32const(24).op(I32.shrU);
                 b.localGet(Local.t1).i32const(8).op(I32.shrU).i32const(0xff00).op(I32.and)
                     .op(I32.or);
                 b.localGet(Local.t1).i32const(8).op(I32.shl).i32const(0xff0000).op(I32.and)
                     .op(I32.or);
                 b.localGet(Local.t1).i32const(24).op(I32.shl).op(I32.or);
-            }
-            finishWrite(e, dst, offset);
+            });
             return true;
         }
         case 'cmpxchg':
@@ -1849,9 +1829,8 @@ function emitValueCase(e, instruction, flagsLive){
             e.eagerWrite(ZF);
             b.localGet(Local.t1).i32const(3).op(I32.and).localGet(Local.t2).op(I32.ltU);
             e.openIf('raise', EMPTY);
-            const offset = beginWrite(e, dst);
-            b.localGet(Local.t1).i32const(~3).op(I32.and).localGet(Local.t2).op(I32.or);
-            finishWrite(e, dst, offset);
+            writeOp(e, dst, ()=>b.localGet(Local.t1).i32const(~3).op(I32.and)
+                .localGet(Local.t2).op(I32.or));
             b.localGet(Local.flags).i32const(ZF).op(I32.or).localSet(Local.flags);
             e.close();
             return true;
@@ -1862,9 +1841,7 @@ function emitValueCase(e, instruction, flagsLive){
                 if (op.startsWith('set'))
                 {
                     prepare(e, dst);
-                    const offset = beginWrite(e, dst);
-                    e.pushCondition(/** @type {number} */ (instruction.cc));
-                    finishWrite(e, dst, offset);
+                    writeOp(e, dst, ()=>e.pushCondition(/** @type {number} */ (instruction.cc)));
                     return true;
                 }
                 if (op.startsWith('cmov'))
@@ -1886,17 +1863,17 @@ function emitValueCase(e, instruction, flagsLive){
                         // a branch: the host holds the source live for its move
                         // across the loop, a clamp's constant too, and spilled
                         // others for it (game +4.3 %).
-                        const offset = beginWrite(e, dst);
-                        b.localGet(Local.t1);
-                        readOp(e, dst);
-                        e.pushCondition(/** @type {number} */ (instruction.cc));
-                        b.select();
-                        finishWrite(e, dst, offset);
+                        writeOp(e, dst, ()=>{
+                            b.localGet(Local.t1);
+                            readOp(e, dst);
+                            e.pushCondition(/** @type {number} */ (instruction.cc));
+                            b.select();
+                        });
                         return true;
                     }
                     e.pushCondition(/** @type {number} */ (instruction.cc));
                     e.openIf('move', EMPTY);
-                    writeOp(e, dst, HELD_32);
+                    writeOp(e, dst, ()=>b.localGet(Local.t1));
                     e.close();
                     return true;
                 }
@@ -1911,12 +1888,6 @@ function emitValueCase(e, instruction, flagsLive){
             }
             return emitSimd(e, instruction, flagsLive);
     }
-}
-
-/** @param {E} e @param {Instruction} instruction */
-function leaveFarCall(e, instruction){
-    leaveFar(e, LONG_WIDE, ()=>e.exitBefore(instruction.eip, Exit.UNTRANSLATED, RARE),
-        ()=>addStack(e, 8));
 }
 
 /**
@@ -2007,10 +1978,8 @@ function returnLong(e, instruction){
     {
         returnToCall(e, ()=>addStack(e, popped));
     }
-    const returns = e.returnsAt(e.region.blocks[e.blockIndex].start);
-    for (let i = 0; i < returns.length; i++)
+    for (const at of e.returns.get(e.region.blocks[e.blockIndex].start) ?? [])
     {
-        const at = returns[i];
         b.localGet(Local.t64b).i64const(codeAddress(e, guestOf(at))).op(I64.eq);
         e.openIf('return');
         addStack(e, popped);
@@ -2323,9 +2292,9 @@ function windowed(e, operand, store){
  * registers', the displacement and the segment's base, wrapped to 32 bits
  * under an address-size prefix (the base past it).
  *
- * @param {E} e @param {Operand} operand @param {boolean} [withSegment]
+ * @param {E} e @param {Operand} operand
  */
-export function emitAddress64(e, operand, withSegment = true){
+export function emitAddress64(e, operand){
     const { b } = e;
     let pushed = false;
     if ((operand.base ?? -1) >= 0)
@@ -2360,7 +2329,7 @@ export function emitAddress64(e, operand, withSegment = true){
     {
         b.i64const(0xffffffffn).op(I64.and);
     }
-    if (withSegment && (operand.segment === 4 || operand.segment === 5))
+    if (operand.segment === 4 || operand.segment === 5)
     {
         atState(e.context, b).load('i64',
             { offset: operand.segment === 4 ? e.layout.fsBase : /** @type {number} */ (e.layout.gsBase) })
@@ -2494,16 +2463,16 @@ export function readOp(e, operand){
 }
 
 /**
- * A value as `writeOp` takes it: pushed by a function, read from an operand, or
+ * A value as `writeOp` and `push` take it: pushed by a function, read from an operand, or
  * a constant - the last two with no function made for them, as a `mov` or a `push` of
  * a register would make one for every instruction.
  *
  * @typedef {((e: E) => void) | Operand | number} Value
  */
 
-/** A value held across a write, by width. */
-const HELD_32 = (/** @type {E} */ e)=>e.b.localGet(Local.t1);
-const HELD_64 = (/** @type {E} */ e)=>e.b.localGet(Local.t64b);
+/** The value a `pop` took, in its local by its size: made once, where each `pop` made one. */
+const POPPED_32 = (/** @type {E} */ e)=>e.b.localGet(Local.t1);
+const POPPED_64 = (/** @type {E} */ e)=>e.b.localGet(Local.t64b);
 
 /** Pushes a `Value`. @param {E} e @param {Value} value */
 function pushOf(e, value){
@@ -2529,40 +2498,28 @@ function pushOf(e, value){
  * @param {E} e @param {Operand} operand @param {Value} pushValue
  */
 export function writeOp(e, operand, pushValue, exact = false){
-    const offset = beginWrite(e, operand);
-    pushOf(e, pushValue);
-    finishWrite(e, operand, offset, exact);
-}
-
-/**
- * A store needs its address below the result. Keep only the displacement
- * across the computation so multi-step values need no closure.
- * @param {E} e @param {Operand} operand
- */
-function beginWrite(e, operand){
-    if (operand.kind !== 'mem')
-    {
-        return 0;
-    }
-    noteStore(e, operand.size);
-    if (operand.size === 8)
-    {
-        e.b.localGet(Local.addr);
-        return e.layout.ramBase;
-    }
-    return accessAddress(e, operand);
-}
-
-/** @param {E} e @param {Operand} operand @param {number} offset @param {boolean} [exact] */
-function finishWrite(e, operand, offset, exact = false){
+    const { b } = e;
     switch (operand.kind)
     {
         case 'reg':
+            pushOf(e, pushValue);
             writeReg(e, /** @type {number} */ (operand.reg), operand.size, operand.high === true,
                 exact);
             return;
         case 'mem':
-            e.b.store(operand.size === 8 ? 'i64' : storeKind(operand.size), ramAt(offset));
+            noteStore(e, operand.size);
+            if (operand.size === 8)
+            {
+                b.localGet(Local.addr);
+                pushOf(e, pushValue);
+                b.store('i64', ram(e));
+                return;
+            }
+            {
+                const offset = accessAddress(e, operand);
+                pushOf(e, pushValue);
+                b.store(storeKind(operand.size), ramAt(offset));
+            }
             return;
         default:
             throw new Error(`emit: cannot write a ${operand.kind} operand`);
@@ -2703,16 +2660,16 @@ export function mask(e, size){
 }
 
 /**
- * Pushes the value already on the wasm stack. A push of esp reads it before
- * the decrement, which waits for the access check so a fault leaves esp as it was.
+ * Pushes `size` bytes onto the guest stack.
  *
- * @param {E} e @param {number} size
+ * @param {E} e @param {number} size @param {Value} pushValue
  */
-function push(e, size){
+function push(e, size, pushValue){
     const { b } = e;
     if (isLong(e))
     {
         const rsp = registerLocal(e, 4);
+        pushOf(e, pushValue);
         b.localSet(size === 8 ? Local.t64b : Local.t2);
         if (e.context.looseStacks === true)
         {
@@ -2734,6 +2691,9 @@ function push(e, size){
         addStack(e, -size);
         return;
     }
+    // The value first: `push esp` pushes the value before the decrement,
+    // which itself waits for the access check so a fault leaves esp as it was.
+    pushOf(e, pushValue);
     b.localSet(Local.t2);
     const run = stackRun(e, 'push');
     if (run !== null && looseStackStore(e, size))
