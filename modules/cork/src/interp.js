@@ -496,9 +496,14 @@ export class BlockMemory {
      * @param {number} address
      */
     place(address){
-        const entry = this.frames[address >>> Tables.MMU_SHIFT];
-        return (address + deltaOf((entry & (FRAME_OUT | FRAME_TRIMMED)) === 0 ? entry
-            : this.faultFrameIn(address))) >>> 0;
+        const frame = address >>> Tables.MMU_SHIFT;
+        let entry = this.frames[frame];
+        while ((entry & (FRAME_OUT | FRAME_TRIMMED)) !== 0)
+        {
+            this.faultFrameIn(address);
+            entry = this.frames[frame];
+        }
+        return (address + deltaOf(entry)) >>> 0;
     }
 
     /**
@@ -511,7 +516,7 @@ export class BlockMemory {
     widePlace(address){
         const frames = /** @type {BigInt64Array} */ (this.wideFrames);
         let entry = Atomics.load(frames, address >>> Tables.MMU_SHIFT);
-        if ((Number(entry & 0xffffn) & (FRAME_OUT | FRAME_TRIMMED)) !== 0)
+        while ((Number(entry & 0xffffn) & (FRAME_OUT | FRAME_TRIMMED)) !== 0)
         {
             this.faultFrameIn(address);
             entry = Atomics.load(/** @type {BigInt64Array} */ (this.wideFrames),
@@ -521,8 +526,8 @@ export class BlockMemory {
     }
 
     /**
-     * The entry of `address`'s frame, paged out or trimmed, once the host faulted
-     * it in (`frameAway`, the owner's); the access's fault where it did not.
+     * Ask the host to bring the frame back. Another thread can evict it again
+     * before we load its entry, so the caller checks each new delta.
      *
      * @param {number} address
      */
@@ -533,7 +538,6 @@ export class BlockMemory {
         }
         // Faulted in, the frame may lie past where this thread's views end.
         this.fit();
-        return this.frames[address >>> Tables.MMU_SHIFT];
     }
 
     /**

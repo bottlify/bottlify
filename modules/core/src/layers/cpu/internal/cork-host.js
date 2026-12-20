@@ -28,8 +28,8 @@
  */
 
 import { writeMade } from '../../../system/port.js';
-import { ACCOUNT_UNIT, FRAME_OUT, FRAME_TRIMMED, RUN_HOLDER, deltaOf, frameDelta, framesBytes,
-    isUnmapped, mapFrame,
+import { ACCOUNT_UNIT, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_TRIMMED, RUN_HOLDER, deltaOf,
+    framesBytes, isUnmapped, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
     bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
 import { exceptionName, hostFault } from './faults.js';
@@ -1003,16 +1003,31 @@ export function createCorkHost(config){
      */
     const entryOf = address=>{
         const frame = frameOf(address);
-        if ((ramWords[mmuWord + frame * entryWords] & FRAME_AWAY) !== 0 && frames !== null
-            && !faultIn(frame))
-        {
-            // The frame table does not say whether the host meant to write: told as a read.
-            throw Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
-                { vector: PAGE_FAULT, address, code: 'GUEST_ACCESS', length: 1, mode: 'read' });
+        // A fault can wake while the frame is still out, or an eviction can win
+        // immediately after it. Test the entry that supplies the delta.
+        do {
+            if (entryWords === 2)
+            {
+                const entry = Atomics.load(/** @type {BigInt64Array} */ (frameTable()), frame);
+                const flags = entry & BigInt(FRAME_ENTRY_BITS);
+                if ((Number(flags) & FRAME_AWAY) === 0 || frames === null)
+                {
+                    return Number(entry - flags);
+                }
+            }
+            else
+            {
+                const entry = ramWords[mmuWord + frame];
+                if ((entry & FRAME_AWAY) === 0 || frames === null)
+                {
+                    return deltaOf(entry);
+                }
+            }
         }
-        // An 8-byte entry read whole, its delta of the whole address.
-        return entryWords === 2 ? frameDelta(frameTable(), frame)
-            : deltaOf(ramWords[mmuWord + frame]);
+        while (faultIn(frame));
+        // The frame table does not say whether the host meant to write: told as a read.
+        throw Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
+            { vector: PAGE_FAULT, address, code: 'GUEST_ACCESS', length: 1, mode: 'read' });
     };
     /** A space's memory: every frame of it given its own place in the run's memory. */
     const mapped = spaced && mmuWord >= 0;

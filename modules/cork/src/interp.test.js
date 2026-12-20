@@ -11,13 +11,14 @@
  * what a program leaves is what the translator would leave.
  */
 
+import { FRAME_OUT, mapFrame } from '@bottlify/cellar';
 import { test } from 'node:test';
 import { bytesPerCall } from '../../../tools/fixtures/allocation.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { Fault, interpret, blockState } from './interp.js';
 import { createState } from './ir.js';
-import { Tables, ownLayout, pagesFor, tablesSize } from './runtime/layout.js';
+import { Tables, mmuAt, nullFrameOf, ownLayout, pagesFor, tablesSize } from './runtime/layout.js';
 import { PageFlag } from './runtime/pages.js';
 
 /** A little machine and a state over it. */
@@ -186,6 +187,33 @@ test('an instruction with no model throws Unsupported', ()=>{
     // host answers the throw for the instruction, not for the count.
     assert.throws(()=>interpret(m.state, 1), /no model for/);
 });
+
+for (const wide of [false, true])
+{
+    test(`a fault can wake before the read is ready, ${wide ? 8 : 4}-byte entries`, ()=>{
+        const layout = ownLayout({ ramBase: 0, ramSize: 1 << 20, stateAt: 1 << 20,
+            hashSlots: 1 << 16, address: wide ? 'i64' : 'i32', entryBytes: wide ? 8 : 4 });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const table = new (wide ? BigInt64Array : Int32Array)(memory.buffer, mmuAt(layout), 16);
+        const state = blockState({ memory, layout });
+        const missing = nullFrameOf(layout);
+        mapFrame(table, missing, 5, -1, FRAME_OUT);
+        new Uint8Array(memory.buffer)[layout.ramBase + 0x30004] = 87;
+        let calls = 0;
+        // The host's answer to a frame away: in, but put out again before the read.
+        const owner = /** @type {{ frameAway: (frame: number) => boolean }} */ (
+            /** @type {unknown} */ (state));
+        owner.frameAway = frame=>{
+            if (++calls === 2)
+            {
+                mapFrame(table, missing, frame, 0x30000);
+            }
+            return calls <= 2;
+        };
+        assert.equal(state.memory.read(0x50004, 1), 87);
+        assert.equal(calls, 2);
+    });
+}
 
 test('blockState runs over cork\'s own state block', ()=>{
     const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16 });

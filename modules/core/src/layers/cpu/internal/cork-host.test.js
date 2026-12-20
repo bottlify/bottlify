@@ -754,6 +754,115 @@ function testSource({ writable = [], later = [] } = {}){
     };
 }
 
+// A fault answers for the instant it finished. Let another opening evict the run
+// before the reader takes its delta, even while the old pages wait for quiet.
+for (const bits of [32, 64])
+{
+    for (const race of ['object', 'target', 'host'])
+    {
+        test(`eviction after a successful fault on the ${race} read, ${bits}-bit`, async()=>{
+            const { Worker } = await import('node:worker_threads');
+            const run = await spaceRun();
+            const pageFile = testPageFile();
+            const h = spaceHost({ run, pageFile, ...bits === 64 ? { bits, space: SPACE_64 } : {} });
+            const object = bits === 64 ? DATA_64 : 0x40000000;
+            const table = object + 0x10000;
+            const first = object / 0x10000;
+            const frames = h.frames();
+            const target = 0x20080;
+            let ready = false;
+            const source = {
+                writable: (/** @type {number} */ frame)=>frame === first,
+                fill: (/** @type {number} */ frame, /** @type {Uint8Array} */ bytes)=>{
+                    bytes.fill(0);
+                    if (frame !== first && !ready)
+                    {
+                        return /** @type {const} */ ('later');
+                    }
+                    new DataView(bytes.buffer, bytes.byteOffset).setBigUint64(
+                        frame === first ? 0 : 0x1c, BigInt(frame === first ? table : target), true);
+                    return true;
+                },
+                wait: ()=>{
+                    ready = true;
+                    return true;
+                },
+            };
+            assert.equal(h.back(0x20000, 0x40000), true);
+            // mov edx,[ecx]; call [edx+0x1c] (a qword pointer in long mode)
+            h.writePhysical(0x20000, Uint8Array.of(...bits === 64 ? [0x48] : [],
+                0x8b, 0x11, 0xff, 0x52, 0x1c));
+            h.writePhysical(target, Uint8Array.of(0xb8, 42, 0, 0, 0, 0xf4));
+            assert.equal(h.source(object, object + 0x20000, source), true);
+            assert.equal(frames.pin(object, 0x20000), 'later');
+            ready = true;
+            assert.equal(frames.pin(object, 0x20000), 'ok');
+            frames.release(object, 0x20000);
+            assert.equal(frames.evictNow(object, 0x20000), 2);
+            assert.equal(pageFile.out.size, 1);
+            ready = false;
+            const signal = new Int32Array(new SharedArrayBuffer(4));
+            const worker = new Worker(`
+                const { workerData: { memory, signal, object } } = require('node:worker_threads');
+                const { openMemory, openFrames } = require('@bottlify/cellar');
+                const { pages } = openMemory(memory);
+                const peer = openFrames({ pages, space: 0, pageFile: { evict: ()=>false } });
+                Atomics.wait(signal, 0, 0, 5000);
+                const count = peer.evictNow(object, 0x20000);
+                Atomics.store(signal, 0, 2 + count);
+                Atomics.notify(signal, 0);
+            `, { eval: true, workerData: { memory: run.memory, signal, object } });
+            try
+            {
+                const fault = frames.fault;
+                frames.fault = (/** @type {number} */ frame)=>{
+                    const answer = fault(frame);
+                    if (frame === first + (race === 'object' ? 0 : 1) && answer === 'ok')
+                    {
+                        frames.fault = fault;
+                        Atomics.store(signal, 0, 1);
+                        Atomics.notify(signal, 0);
+                        Atomics.wait(signal, 0, 1, 5000);
+                    }
+                    return answer;
+                };
+                if (race === 'host')
+                {
+                    assert.equal(h.readByte(table + 0x1c), target & 0xff);
+                }
+                else
+                {
+                    if (bits === 64)
+                    {
+                        h.writeReg64('rcx', BigInt(object));
+                        h.writeReg64('rsp', 0x40000n);
+                        h.writeReg64('rip', 0x20000n);
+                    }
+                    else
+                    {
+                        h.writeReg32('ecx', object);
+                        h.writeReg32('esp', 0x40000);
+                        h.writeReg32('eip', 0x20000);
+                    }
+                    h.runSlice(100);
+                    const seen = bits === 64 ? Number(h.readReg64('rdx'))
+                        : h.readReg32('edx') >>> 0;
+                    assert.equal(seen, table);
+                    assert.equal(h.readReg32('eax'), 42);
+                    assert.equal(h.fault(), null);
+                }
+                assert.ok(Atomics.load(signal, 0) > 2, 'the peer evicted the frame');
+                assert.ok(frames.figures().fillLater >= 2);
+                assert.equal(h.readU32(table + 0x1c), target);
+            }
+            finally
+            {
+                await worker.terminate();
+            }
+        });
+    }
+}
+
 // A range backed by a source - an image mapped from its file - is read a frame at a time as
 // it is touched, never before; a clean frame let go of is filled again, one the host or the
 // program made its own is kept through the page file.
