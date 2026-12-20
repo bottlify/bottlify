@@ -41,7 +41,7 @@ export function createForming(state){
     const { HOT_BUCKET, barrenAdd, batchesOut, buckets, checkedAt, closedIn, compileOn, copiesStep,
         copiesWanted, counts, coverKeys, coveredIn, coveredOut, dropKey, finishBatch, formAt,
         formNew,
-        dropTranslator, freeTranslator, giveUp, inFlight, lookUpLater, lookUpOn, noteWay, overdue,
+        dropTranslator, freeTranslator, inFlight, lookUpLater, lookUpOn, noteWay, overdue,
         precisionFlags,
         askBefore, prefetch, profileAt, publishOn, queue, readModules, recordBefore, reformStep,
         refused,
@@ -248,11 +248,16 @@ export function createForming(state){
         {
             const translator = translators[i];
             const { pending } = translator;
-            // By its last word, not by when the batch went: a worker short of a
-            // processor answers late, and a batch given up by the clock alone had
-            // its work thrown away while the next waited behind it - past its own
-            // limit by the time the worker reached it, and so on with every batch
-            // after: nothing published again, the program left to the interpreter.
+            // The loan counts jobs from one. Only a change proves the worker advanced.
+            if (pending && translator.progress)
+            {
+                const job = Atomics.load(translator.progress, 0) - 1;
+                if (job >= 0 && job !== pending.doing)
+                {
+                    pending.doing = job;
+                    pending.heard = performance.now();
+                }
+            }
             if (pending !== null && overdue(pending.heard ?? pending.at))
             {
                 refused['worker: no answer'] = (refused['worker: no answer'] ?? 0) + 1;
@@ -271,7 +276,6 @@ export function createForming(state){
                     : `a batch of ${entriesOf((metas ?? []).map(one=>one.region))}`}${
                     at === undefined ? '' : `, silent at ${(at >>> 0).toString(16)}`}`;
                 refusedWhy[what] = (refusedWhy[what] ?? 0) + 1;
-                giveUp(translator);
                 if (stuck !== undefined)
                 {
                     barrenAdd(stuck.region.entry, stuck.entryTop,

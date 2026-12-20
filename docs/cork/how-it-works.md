@@ -55,6 +55,17 @@ flowchart LR
    it under its bytes' hash, so each version is found. A block reached first in another order is
    taken as the stored region that holds it.
 
+A translator takes one batch at a time. Its [record](../../modules/cork/src/runtime/batch-record.js)
+uses the worker's shared workspace before and after emission. The worker reads the request
+before taking any tables. The executor reads the answer before sending another batch.
+Numbers that do not fit travel in the same order in the message. Text travels as a list.
+The compiled module travels by handle. Each backing buffer changes hands once.
+
+A pool loan has a word for the current job. A runtime’s own worker keeps that word
+after its tables and reports progress at job boundaries on a clock. A silent worker loses its batch after the timeout and two event loop turns.
+Recall lets the last batch finish. A cancelled worker's workspace stays reserved while it
+could still write to it.
+
 A relink can reuse a function from the run's cache without forming its region again.
 The worker and the inline translator check the emitting options and the inputs that
 decided the shape. These include the pages allowed, predictions, stops, switch bases

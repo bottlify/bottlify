@@ -327,15 +327,10 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  */
 
 /**
- * A batch with a translator: the regions it publishes (`metas`) or the
- * running ones it relinks, and whether nothing else may be out beside it
- * (`alone`: a relink, a merge, regions formed again with their callees or
- * copies -- each takes over regions that are running, and a batch
- * publishing beside it could publish one of them).
+ * A batch replacing running regions goes alone so a competing publication
+ * cannot claim their entries. A new job advances the silence clock.
  * @typedef {{ id: number, metas?: any[], relink?: RegionRecord[], store: any,
  *     at: number, alone: boolean, covers?: number[], heard?: number, doing?: number }} Pending
- *     covers: what its regions cover until they are published (`coveredOut`); heard: when
- *     its worker last said it goes on, and `doing` the job it was then beginning
  */
 
 /**
@@ -343,7 +338,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * (`ready`), with at most one batch out (`pending`); one asked to go
  * (`leaving`) takes no batch and goes when its last one is back.
  * @typedef {{ adapter: import('./translator.js').WorkerAdapter, ready: boolean,
- *     workspace: number | null,
+ *     workspace: number | null, words?: Float64Array | null, progress?: Int32Array,
  *     pending: Pending | null, leaving: boolean }} Translator
  */
 

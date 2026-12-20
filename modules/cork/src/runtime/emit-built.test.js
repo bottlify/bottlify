@@ -12,6 +12,7 @@ import { buildHelpersModule } from '../emit/helpers.js';
 import { enterRegion, mathImports } from '../emit/region.js';
 import { random } from '../testing/seeded-pieces.js';
 import { formRegion } from '../region.js';
+import { readAnswer, readRequest, writeAnswer, writeRequest } from './batch-record.js';
 import { emitBatch, relinkBatch, relinkPages } from './emit-built.js';
 import { keptEmitCache } from './kept.js';
 import { frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, placedLayout,
@@ -568,6 +569,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const page = entry >>> 12;
         const data = 0x5000;
         const code = new Uint8Array(4096);
+        const words = new Float64Array(256);
         const cache = roomyCache();
         const pages = pagesFor(state, tablesSize(state));
         const memory = new WebAssembly.Memory({ initial: pages });
@@ -609,6 +611,12 @@ for (const bits of /** @type {const} */ ([32, 64]))
             measured(i % 2 ? live : batch, state, FEATURES, {}, cache);
             const before = meter.formMs;
             const taken = measured(i % 2 ? batch : live, state, FEATURES, {}, cache);
+            const request = structuredClone(writeRequest(words, i % 2 ? batch : live));
+            const replay = measured(readRequest(words, request, form), state, FEATURES, {}, cache);
+            const reply = readAnswer(words, structuredClone(writeAnswer(words, replay, [])));
+            assert.deepEqual(reply.batch.results, taken.results);
+            assert.deepEqual(reply.batch.module, taken.module);
+            assert.deepEqual(reply.batch.keptHow, taken.keptHow);
             assert.equal(meter.formMs, before);
             assert.deepEqual(taken.keptHow, ['taken']);
             assert.deepEqual(taken.module, fresh.module);

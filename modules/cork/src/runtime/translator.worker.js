@@ -5,26 +5,15 @@
  */
 
 /**
- * The translation worker: the runtime forms regions on the engine thread and
- * sends the ones the store did not hold here, so the emitting and encoding
- * happen off the frame thread. The engine thread never waits: it posts a
- * batch and publishes the answer when it arrives, between frames.
- *
- * The worker holds no machine state -- it reads the region the runtime
- * formed, the layout and the host's features out of the message and runs
- * `emitBatch`, the same function the runtime uses when no worker is
- * attached: the whole batch in one module. A region whose emission throws is
- * answered as a failure, so the engine names it in `refused` rather than
- * losing it.
- *
- * The same file runs under a page's `Worker` and Node's `worker_threads`,
- * which differ only in how the scope receives and sends messages.
+ * A worker forms jobs from the pages the executor read. It emits and compiles
+ * one module for the batch, leaving publication to the executor.
  */
 
 import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
+import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
 import { moduleDigest, packRegion } from './cache.js';
-import { emitBatch, relinkBatch } from './emit-built.js';
+import { relinkBatch } from './emit-built.js';
 import { keptEmitCache, readingSpace } from './kept.js';
 
 /**
@@ -34,7 +23,7 @@ import { keptEmitCache, readingSpace } from './kept.js';
  * @typedef {ReturnType<typeof openWords>} Loan
  * @typedef {{ memory: WebAssembly.Memory | SharedArrayBuffer, at: number, count: number }} Place
  */
-const WORKED = 0, REGIONS = 1, BEGAN = 2, STATE = 3;
+const WORKED = 0, REGIONS = 1, BEGAN = 2, STATE = 3, JOB = 4;
 const SERVING = 1, FORGET = 0, RETURNED = -1;
 
 
@@ -57,29 +46,8 @@ export function compileHere(bytes){
 }
 
 /**
- * The buffers an answer hands over, each once: a batch's record lies in its
- * module's buffer (`packRegion` in place), and a buffer named twice makes
- * `postMessage` throw - the answer never went.
- *
- * @param {{ module: Uint8Array, packed?: Uint8Array }} batch
- * @param {{ bytes: Uint8Array }[]} handed
- * @returns {ArrayBuffer[]}
- */
-export function transferOf(batch, handed){
-    return [...new Set([batch.module.buffer, batch.packed?.buffer,
-        ...handed.map(one=>one.bytes.buffer)])].filter(buffer=>buffer instanceof ArrayBuffer);
-}
-
-/**
- * One runtime this worker serves: the worker's own scope, when a runtime
- * opened it, or a port a pool handed it, when the pool lends it to a process.
- * Each keeps what its runtime gave: the functions emitted before (the run's
- * cache, and none where the runtime has none),
- * whose layout, features and options key them, and the doorbell to ring once
- * an answer is posted -- an engine thread that is never handed its
- * event loop on a timer hears the answer by it at its next turn, rather than
- * at its next yield.
- *
+ * A lent worker can serve several runtimes. Only the active batch may use
+ * this thread's tables, and each connection owns its cache reader and clock.
  * @param {(message: any, transfer: any[]) => void} send
  * @param {Loan | null} [loan]
  */
@@ -94,6 +62,27 @@ function connection(send, loan = null){
      *     space: ReturnType<typeof readingSpace> } | null}
      */
     let kept = null;
+    /** @type {Float64Array | null} */
+    let words = null;
+    /** @type {any} */
+    let setup;
+    const progress = loan && loan.place.count > JOB ? loan.view.subarray(JOB, JOB + 1) : undefined;
+    /** @type {Int32Array | undefined} */
+    let job;
+    let current = 0, next = 0, interval = 0;
+    /** Job numbers increase within a batch. A long job must still time out.
+     * @param {number} index */
+    const began = index=>{
+        if (job)
+        {
+            Atomics.store(job, 0, index + 1);
+        }
+        if (!progress && performance.now() >= next)
+        {
+            send({ id: current, alive: index }, []);
+            next = performance.now() + interval;
+        }
+    };
     /** The workspace its runtime gave (`placeWorkerWorkspace`).
      * @type {{ memory: WebAssembly.Memory, at: number, bytes: number } | null} */
     let workspace = null;
@@ -112,11 +101,8 @@ function connection(send, loan = null){
         }
     };
     /**
-     * A batch of formed regions (`jobs`), or a relink of running ones (`relink`:
-     * formed here again from a copy of their pages); with `storeVersion`, the
-     * module is to be stored, and is answered digested and packed for it.
-     * @param {{ id: number, jobs?: { region: any, entryTop: number }[], relink?: any,
-     *     layout: any, features: any, options: any, ready?: boolean,
+     * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
+     *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
      *     doorbell?: any, storeVersion?: number,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     kept?: { shared: import('@bottlify/cellar').SharedIndex, prefix: string } | null }} data
@@ -128,6 +114,10 @@ function connection(send, loan = null){
             // The range of the run's memory its runtime took for this worker's
             // translations: placed at each of its batches, as a lent worker serves others.
             workspace = data.workspace ?? null;
+            setup = data.setup;
+            words = batchWords(workspace);
+            job = progress ?? data.current;
+            interval = Math.min(250, (setup?.inFlightMs ?? 1000) / 4);
             // Joined to the run's cache where its runtime keeps its functions there.
             if (data.kept)
             {
@@ -147,11 +137,12 @@ function connection(send, loan = null){
                 bell: openDoorbell(given.bell),
             } : null;
             // Loaded: the runtime sends batches from here on.
-            send({ ready: true }, []);
+            send(setup ? { ready: true, indexed: true, progress } : { ready: true }, []);
             ring();
             return;
         }
-        const { id, jobs, relink, layout, features, options, storeVersion } = data;
+        const { id, storeVersion } = data;
+        const { layout, features, options } = setup;
         // The whole of what the batch held this worker for, forming a relink and
         // compiling included: how busy the worker is, which its parts do not say.
         const started = performance.now();
@@ -160,24 +151,21 @@ function connection(send, loan = null){
             // The low word of the shared clock, with zero reserved for idle.
             loan.store(BEGAN, (Math.floor(performance.timeOrigin + started) | 0) || 1);
         }
-        // A word before each region: the runtime gives up a batch only when its
-        // worker has said nothing for long, and knows the region it stopped at.
-        const telling = { ...options, progress: (/** @type {number} */ index)=>
-            send({ id, alive: index }, []) };
+        current = id;
+        next = job ? started + interval : 0;
+        Object.assign(options, data.options);
+        options.progress = began;
         const hitsBefore = cache?.hits ?? 0;
         try
         {
-            if (workspace !== null)
+            if (!workspace)
             {
-                placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
+                throw new Error('cork: no workspace for this translator');
             }
-            const batch = relink
-                ? relinkBatch(relink, layout, features, telling, cache)
-                : emitBatch(jobs ?? [], layout, features, telling, cache);
-            // Compiled here too: a WebAssembly.Module travels in the message
-            // (structured clone shares the compiled code), so the engine thread
-            // only instantiates -- the compile was most of its cost on a loading
-            // phase.
+            placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
+            const request = readRequest(words, data.record, setup.form);
+            const batch = relinkBatch(request, layout, features, options, cache);
+            // The executor only has to instantiate the compiled handle.
             const compileAt = performance.now();
             const { compiled, compileError } = compileHere(batch.module);
             const packAt = performance.now();
@@ -190,23 +178,21 @@ function connection(send, loan = null){
                 batch.packed = packRegion({ module: batch.module, labels: [], cut: [],
                     entryTop: 0, instructions: 0 }, storeVersion, true);
             }
+            const handed = kept?.space.taken() ?? [];
+            const record = writeAnswer(words, batch, handed);
             const busyMs = performance.now() - started;
             // The parts of `busyMs` the batch does not time itself (its emitting
             // and encoding are `emitMs` and `encodeMs`).
             const compileMs = packAt - compileAt;
             const packMs = started + busyMs - packAt;
+            send({ id, record, compiled, compileError, busyMs, compileMs, packMs,
+                keptHits: (cache?.hits ?? 0) - hitsBefore }, transferOf(batch, handed));
             if (loan)
             {
                 loan.add(WORKED, Math.round(busyMs * 10));
                 loan.add(REGIONS, batch.results.length);
                 loan.store(BEGAN, 0);
             }
-            // The functions this batch emitted, for the runtime's thread to keep.
-            const handed = kept?.space.taken() ?? [];
-            send({ id, batch, compiled, ...compileError === undefined ? {} : { compileError },
-                busyMs, compileMs, packMs,
-                keptHits: (cache?.hits ?? 0) - hitsBefore,
-                ...handed.length > 0 ? { kept: handed } : {} }, transferOf(batch, handed));
         }
         catch (e){
             if (loan)
@@ -221,6 +207,25 @@ function connection(send, loan = null){
     };
 }
 
+/** @type {WeakMap<MessagePort, {loan: Loan, serve: ReturnType<typeof connection>}>} */
+const borrowers = new WeakMap();
+
+/** @this {MessagePort} @param {MessageEvent} event */
+function receive(event){
+    const borrower = borrowers.get(this);
+    if (!borrower || borrower.loan.load(STATE) !== SERVING)
+    {
+        return;
+    }
+    if (event.data?.done === true)
+    {
+        borrower.loan.store(STATE, FORGET);
+        borrower.loan.wake(STATE);
+        return;
+    }
+    borrower.serve(event.data);
+}
+
 /**
  * The pool transfers only a native port and the place of its Cellar words.
  * The run revokes a dead process's loan there even if the transfer is still
@@ -231,20 +236,8 @@ function connection(send, loan = null){
 async function receivePort(port, place){
     const loan = openWords(place);
     const serve = connection((message, transfer)=>port.postMessage(message, transfer), loan);
-    let closed = false;
-    port.onmessage = event=>{
-        if (closed || loan.load(STATE) !== SERVING)
-        {
-            return;
-        }
-        if (event.data?.done === true)
-        {
-            loan.store(STATE, FORGET);
-            loan.wake(STATE);
-            return;
-        }
-        serve(event.data);
-    };
+    borrowers.set(port, { loan, serve });
+    port.onmessage = receive;
     try
     {
         await loan.waitAsync(STATE, SERVING);
@@ -252,7 +245,7 @@ async function receivePort(port, place){
     finally
     {
         // A queued callback must never touch a place after the run reuses it.
-        closed = true;
+        borrowers.delete(port);
         port.onmessage = null;
         port.close();
         loan.store(STATE, RETURNED);

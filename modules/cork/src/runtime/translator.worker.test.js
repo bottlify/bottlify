@@ -7,7 +7,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { compileHere, transferOf } from './translator.worker.js';
+import { transferOf } from './batch-record.js';
+import { compileHere } from './translator.worker.js';
 import { RECORD_ROOM, packRegion } from './cache.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 

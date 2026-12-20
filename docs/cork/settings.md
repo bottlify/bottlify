@@ -21,7 +21,7 @@ page or the core's `EngineConfig` parts from it.
 | `trapPort` | none | The I/O port whose `out` is the host's call. |
 | `worker` | on where `Worker` exists, unless `feed` is `'slice'` | Emit and compile in translation workers; `false` translates on the calling thread. |
 | `workerUrl` | beside the runtime | Where `translator.worker.js` is, when a bundler moves it. |
-| `translators` | 1 | Workers the runtime opens itself; 0 when a host's pool lends them. Each takes 512 KiB of the run's memory for its translation tables. |
+| `translators` | 1 | Workers the runtime opens itself; 0 when a host's pool lends them. Each takes 512 KiB of the run's memory for its translation tables and one word for progress. |
 | `kept` | none | The run's cache the functions emitted are kept in (`KeptStore`), read in place by every thread of the run; absent, none is kept and a relink emits each again. |
 | `run` | none | The run's memory as this thread opened it (Cellar's `MemoryHandle`): this thread and its translation workers each take one range of it for a translation's working tables; without it a thread that translates fails. |
 | `sharedCode` | none | Where the process's record of code shared between its executors lies, which executor this runtime is, and its thread's identity in the run's memory (a writer of the record's journal), when other executors share its page flags. |
@@ -100,7 +100,7 @@ default is the product's.
 | `batchRegions` | 32 | Regions per wasm module. |
 | `maxBatchRegions` | 256 | The most regions a deep queue's batch takes. |
 | `holdMs` | 4 | The engine thread's time the translator's work may take at a stretch where a worker is wanted (0: a batch formed and published whole in one call). |
-| `inFlightMs` | 10000 | How long a batch may be with a worker before it is given up. |
+| `inFlightMs` | 10000 | How long a worker may go without reporting progress before its batch is given up. |
 | `formingMarkMs` | 1000 | How long another executor's mark that it forms a region holds: a miss at it waits for that executor's record, interpreted (0: each forms what it misses). |
 | `volatileAfter` | 8 | Writes dropping a page's code within `volatileWindowMs` of each other before the page is left to the interpreter. |
 | `volatileWindowMs` | 100 | The window those writes are counted in. |

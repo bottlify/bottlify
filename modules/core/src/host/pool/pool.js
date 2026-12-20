@@ -256,7 +256,8 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
         try
         {
             channel = new MessageChannel();
-            place = placeWords(run, 4);
+            // The fifth word is the job number the borrower watches for progress.
+            place = placeWords(run, 5);
             loan = { id, at: place.at, words: openWords(place) };
             loan.words.store(STATE, SERVING);
             entry.loans.add(loan);

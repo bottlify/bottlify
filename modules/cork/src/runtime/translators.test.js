@@ -13,6 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CACHE_VERSION, moduleDigest, packRegion, unpackRegion } from './cache.js';
+import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { relinkBatch } from './emit-built.js';
 import { machine, observe, piece, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
@@ -123,10 +124,11 @@ test('a module a translator answers is stored under what its bytes hash to, pack
 
 /**
  * A translator a test answers for: the batches posted to it, and the word it sends back.
+ * @param {Int32Array} [progress]
  * @returns {{ adapter: import('./translator.js').WorkerAdapter, batches: any[],
  *     say: (data: any) => void, terminated: () => boolean }}
  */
-function fakeTranslator(){
+function fakeTranslator(progress = undefined){
     /** @type {(data: any) => void} */
     let heard = ()=>{};
     /** @type {any[]} */
@@ -140,7 +142,7 @@ function fakeTranslator(){
             post(message, transfer){
                 if (message.ready === true)
                 {
-                    setTimeout(()=>heard({ ready: true }), 0);
+                    setTimeout(()=>heard({ ready: true, indexed: !!progress, progress }), 0);
                     return;
                 }
                 batches.push({ ...message, transfer });
@@ -304,5 +306,53 @@ test('a batch and a relink hand a worker the pages where they lie when the memor
         {
             await m.runtime.flush();
         }
+    }
+});
+
+test('a silent loan names the current job and a late answer cannot read its workspace', async()=>{
+    const run = workspaceRun();
+    assert.ok(run);
+    const at = run.place(4);
+    const progress = new Int32Array(run.memory.buffer, at, 1);
+    const fake = fakeTranslator(progress);
+    let returned = false;
+    const space = run.place(WORKER_WORKSPACE_BYTES);
+    const m = machine({ worker: true, translators: 0, inFlightMs: 100, holdMs: 0,
+        batchRegions: 2, maxBatchRegions: 2, run: { memory: run.memory, place: ()=>space,
+            give(){ returned = true; } } });
+    try
+    {
+        m.runtime.attachTranslator?.(fake.adapter);
+        await untilTranslatorsLoaded(m, 1);
+        for (const address of [0x2000, 0x3000])
+        {
+            m.write(address, piece(2, 100, 3).code);
+            m.runtime.noteHot(address, 0, address === 0x2000 ? 8 : 2);
+        }
+        await translateUntil(m, ()=>fake.batches.length > 0);
+        const [{ id, record }] = fake.batches;
+        assert.equal(record.count, 2);
+        assert.equal(Atomics.load(progress, 0), 0);
+        for (let job = 1; job <= 2; job++)
+        {
+            Atomics.store(progress, 0, job);
+            await later(60);
+            await m.runtime.translatePending();
+            assert.ok(!fake.terminated());
+        }
+        await translateUntil(m, fake.terminated);
+        const { refusedWhy } = /** @type {any} */ (m.runtime.diagnostics());
+        assert.match(Object.keys(refusedWhy).join(), /silent at 3000/);
+        assert.equal(returned, false);
+        fake.say({ id, get record(){
+            return { get count(){ throw new Error('read a cancelled record'); } };
+        } });
+        assert.ok(m.runtime.entryOf(0x3000) < 0);
+    }
+    finally
+    {
+        await m.runtime.flush();
+        run.give(space);
+        run.give(at);
     }
 });

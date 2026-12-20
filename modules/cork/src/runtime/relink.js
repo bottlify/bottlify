@@ -120,7 +120,7 @@ export function createRelink(state){
         ramOf, read, settings, table, view } = /** @type {import('./state.js').Base} */ (state);
     const { CALL_SITES_CAP, applyRelink, byPage, copiesWanted, counts, emitCache, emitOptions, kept,
         finishBatch, forgetClosed, formableFrom, freeTranslator, logOf, placedLive,
-        precisionFlags, precisionJob, recordAt, regions, stamp, storeVersionFor, translatorReady
+        precisionFlags, precisionJob, recordAt, regions, stamp, translatorReady
     } = rt;
     /** By the address of an indirect call in translated code, its targets sampled and how
      * often, and its samples in all. @type {Map<number, { total: number,
@@ -996,9 +996,7 @@ export function createRelink(state){
         {
             const pending = { id: ++rt.workerRequest, relink: chunk, store, at: performance.now(),
                 alone: true };
-            translator.pending = pending;
-            translator.adapter.post({ id: pending.id, relink, layout: emitLayout,
-                features: found, options: emitOptions(), ...storeVersionFor(store) }, transfer);
+            rt.postBatch(translator, pending, relink, transfer);
             return true;
         }
         const relinkedAt = performance.now();

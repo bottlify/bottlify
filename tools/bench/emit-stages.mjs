@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector/promises';
+import { MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { parseArgs } from 'node:util';
 import { decode, decodeScratch, MODE_64 } from '../../modules/cork/src/decode/decoder.js';
 import { formRegion, REGION_BLOCKS } from '../../modules/cork/src/region.js';
@@ -14,7 +15,11 @@ import { ModuleBuilder } from '../../modules/cork/src/wasm/encoder.js';
 import { features } from '../../modules/cork/src/wasm/features.js';
 import { emitRegion, finishModule, prepareModule } from '../../modules/cork/src/emit/region.js';
 import { ownLayout, PAGE } from '../../modules/cork/src/runtime/layout.js';
-import { relinkJob } from '../../modules/cork/src/runtime/emit-built.js';
+import { workspaceRun, WORKER_WORKSPACE_BYTES } from '../../modules/cork/src/emit/workspace.js';
+import { batchWords, readAnswer, readRequest, transferOf, writeAnswer, writeRequest }
+    from '../../modules/cork/src/runtime/batch-record.js';
+import { CACHE_VERSION, moduleDigest, packRegion } from '../../modules/cork/src/runtime/cache.js';
+import { relinkJob, relinkPages } from '../../modules/cork/src/runtime/emit-built.js';
 import { keptEmitCache, readingSpace } from '../../modules/cork/src/runtime/kept.js';
 import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
 import { isMain, median } from '../lib/common.mjs';
@@ -282,6 +287,102 @@ function workload(bits, hooks){
             return { arm, ms, hits, compileMs, formMs: formMs - before || null };
         });
     }
+    // Deliver the fresh answers after emission so the sampler never charges the
+    // compiler or sender to either receiver. The port gives the same buffers back.
+    /** @param {Session} session */
+    async function delivery(session){
+        const run = workspaceRun();
+        if (!run)
+        {
+            throw new Error('delivery not measured - no workspace');
+        }
+        const { port1, port2 } = new MessageChannel();
+        const at = run.place(WORKER_WORKSPACE_BYTES);
+        try
+        {
+            const words = batchWords({ memory: run.memory, at, bytes: WORKER_WORKSPACE_BYTES });
+            if (!words)
+            {
+                throw new Error('delivery not measured - no shared memory');
+            }
+            const space = readingSpace(()=>undefined);
+            const cache = keptEmitCache(space);
+            const options = { hash: true, callReturn: true, looseStacks: true, timings: true };
+            const messages = batches.map(({ jobs: list, pages }, id)=>{
+                for (const job of list)
+                {
+                    job.copies = false;
+                }
+                const batch = hooks.relink({ jobs: list, pages, form }, layout, HOST,
+                    options, cache);
+                if (batch.results.some(result=>!result.ok))
+                {
+                    throw new Error('delivery not measured - failed job');
+                }
+                const compiled = new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (
+                    batch.module));
+                batch.digest = moduleDigest(batch.module);
+                batch.packed = packRegion({ module: batch.module, labels: [], cut: [],
+                    entryTop: 0, instructions: 0 }, CACHE_VERSION, true);
+                const ram = relinkPages(run.memory.buffer, layout, pages.map(([page])=>page));
+                return { id, request: { jobs: list, ram, form }, compiled, batch,
+                    kept: space.taken() };
+            });
+            const receive = ()=>receiveMessageOnPort(port2)?.message;
+            const deliver = ()=>{
+                let worker = 0, executor = 0;
+                for (const item of messages)
+                {
+                    const { id, request, batch, compiled, kept: handed } = item;
+                    const record = writeRequest(words, request);
+                    port1.postMessage({ id, record, storeVersion: CACHE_VERSION,
+                        options: { checkReads: false, flat: true, looseStacks: true } });
+                    mark('worker');
+                    const start = performance.now();
+                    const asked = readRequest(words, receive().record, form);
+                    worker += performance.now() - start;
+                    mark('');
+                    if (asked.jobs.length !== request.jobs.length)
+                    {
+                        throw new Error('delivery lost a job');
+                    }
+                    port1.postMessage({ id, record: writeAnswer(words, batch, handed), compiled,
+                        busyMs: 1, compileMs: 1, packMs: 1, keptHits: 0 },
+                    transferOf(batch, handed));
+                    mark('executor');
+                    const sent = performance.now();
+                    const reply = receive();
+                    const answer = readAnswer(words, reply.record);
+                    executor += performance.now() - sent;
+                    mark('');
+                    if (!(reply.compiled instanceof WebAssembly.Module)
+                        || answer.batch.results.length !== asked.jobs.length)
+                    {
+                        throw new Error('delivery lost a result');
+                    }
+                    item.batch = answer.batch;
+                    item.kept = answer.kept;
+                }
+                return { worker, executor };
+            };
+            deliver();
+            const times = Array.from({ length: 5 }, deliver);
+            const repeats = 6;
+            const bytes = await sample(session, ()=>{
+                for (let i = 0; i < repeats; i++)
+                {
+                    deliver();
+                }
+            }, 256);
+            return { times, worker: bytes.worker / repeats, executor: bytes.executor / repeats };
+        }
+        finally
+        {
+            port1.close();
+            port2.close();
+            run.give(at);
+        }
+    }
     function sweep(){
         const start = performance.now();
         replay();
@@ -327,7 +428,7 @@ function workload(bits, hooks){
         hash.update(wasm);
     }
     return { regions, jobs, batches: batches.length, digest: hash.digest('hex'),
-        sweep, allocations };
+        sweep, allocations, delivery };
 }
 
 /** @param {Counts} keptBytes @param {Counts} measured @param {number} tolerance */
@@ -376,11 +477,14 @@ async function main(){
     console.log('bits stage         regions   us/region    B/region   hits   form share');
     for (const bits of /** @type {const} */ ([32, 64]))
     {
-        const { regions, jobs, batches, digest, sweep, allocations } = workload(bits, hooks);
+        const { regions, jobs, batches, digest, sweep, allocations, delivery }
+            = workload(bits, hooks);
         sweep();
         const sweeps = Array.from({ length: runs }, sweep);
         const bytes = await allocations(session);
-        raw.push({ bits, regions, jobs, batches, digest, sweeps, bytes });
+        const { times: received, worker, executor } = await delivery(session);
+        add(bytes, { worker, executor });
+        raw.push({ bits, regions, jobs, batches, digest, sweeps, bytes, delivery: received });
         /** @param {string} stage @param {number} count @param {number[]} times @param {string} [detail] */
         function row(stage, count, times, detail = ''){
             const value = bytes[stage] / count;
@@ -402,6 +506,8 @@ async function main(){
             row(arm[0].arm, jobs, arm.map(a=>a.ms),
                 ` ${String(arm[0].hits).padStart(6)}   ${percent}`);
         }
+        row('worker', jobs, received.map(one=>one.worker));
+        row('executor', jobs, received.map(one=>one.executor));
     }
     session.disconnect();
     if (values.json)

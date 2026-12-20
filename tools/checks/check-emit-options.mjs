@@ -84,7 +84,11 @@ function keysOf(text){
 // below are found by their lines.
 const runtime = readFileSync(RUNTIME, 'utf8').replace(/\r\n/g, '\n');
 const built = readFileSync(BUILT, 'utf8').replace(/\r\n/g, '\n');
-const given = keysOf(body(runtime, 'const emitOptions = ()=>({'));
+const given = new Set([
+    ...keysOf(body(runtime, 'const fixedOptions = {')),
+    ...keysOf(body(runtime, 'const optionsNow = ()=>({')),
+    ...keysOf(body(runtime, 'const emitOptions = ()=>({')),
+]);
 /** A function's whole text, from its name to the brace that closes it. @param {string} name */
 const functionText = name=>{
     const start = built.indexOf(name);

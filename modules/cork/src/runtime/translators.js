@@ -5,18 +5,12 @@
  */
 
 /**
- * The translation workers: which one takes a batch (`freeTranslator`), what
- * a batch out covers until it is published (`coveredOut`), the options the
- * emitter is given here and on a worker (`emitOptions`), the run's cache
- * their functions are kept in, and a worker's whole life - attached when it loads or a
- * host's pool lends it, its answers taken (`onWorkerResults`), given up on
- * when overdue, detached when the pool takes it back. Forming and the store's
- * lookups stay on the engine thread, where the memory and the store are; the
- * emitting and encoding of what the store did not hold go to a worker, and
- * the engine never waits for one.
+ * A runtime owns or borrows translators. Each takes one batch, which holds
+ * its entries until publication or cancellation.
  */
 
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
+import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { keptEmitCache, putAll } from './kept.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { spansOf } from './summary.js';
@@ -49,22 +43,12 @@ export function translatorWorkerUrl(){
  */
 export function createTranslators(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { clock, leaveOut, profiling, resumable, settings, sharedMemory, table, transfersCounted
+    const { clock, emitLayout, formOptions, found, leaveOut, profiling, resumable, settings,
+        sharedMemory, table, transfersCounted
     } = /** @type {import('./state.js').Base} */ (state);
     const { counts, inFlight, noteStall, noteWay, refused } = rt;
 
-    // The translation worker: forming and the store lookup stay on the engine
-    // thread, where the memory and the store are, and the emitting and
-    // encoding of what the store did not hold go to a worker. The engine
-    // never waits for it -- a batch not back yet is simply not published this
-    // call, and the answer is picked up between frames. Where no worker can
-    // be opened (a test process, a bundler that did not carry the file), the
-    // same `emitBuilt` runs inline and the split's `emitMs`/`encodeMs` are the
-    // engine's own, as before.
-    // A worker only pays where something paces the run: its answer is picked
-    // up between frames, and a run with no frames (`feed: 'slice'`, a test)
-    // has none to hide the round trip behind, so it translates inline as it
-    // always did unless a worker is asked for outright.
+    // A run without frames has no work to hide the round trip behind.
     const workerWanted = settings.workerUrl !== undefined
         || (settings.worker ?? (settings.feed !== 'slice'
             && typeof globalThis.Worker === 'function'));
@@ -88,16 +72,8 @@ export function createTranslators(state){
         || (awaitingLend && translators.length === 0);
     const batchesOut = ()=>translators.some(one=>one.pending !== null);
     /**
-     * The entries regions formed and not yet published will have, by `keyOf`
-     * (`coverKeys`), and how many such regions hold each: a candidate among
-     * them is not formed again beside them, as one a batch's own region
-     * covers is not. A region covers its blocks from when it goes to a
-     * translator, or its record comes back from the store, until it is
-     * published -- with several batches out, every block of a loop met while
-     * its region was with one translator otherwise became a region of its own
-     * with the next, and a block met while the translator's module compiled
-     * still did: in Far Cry's load, 8 768 of 22 000 regions began at a block
-     * of a region formed and not yet published.
+     * Count entries covered through publication. A loop met while its module
+     * compiles would otherwise be formed again by the next free worker.
      * @type {Map<number, number>}
      */
     const coveredOut = new Map();
@@ -135,11 +111,6 @@ export function createTranslators(state){
             }
         }
     };
-    /** @param {Pending} pending */
-    const uncover = pending=>{
-        uncoverKeys(pending.covers);
-        pending.covers = [];
-    };
     /** Whether a region formed and not published will have an entry at an address and top.
      * @param {Set<number> | Map<number, number>} keys @param {number} eip @param {number} top */
     const coveredIn = (keys, eip, top)=>keys.has(keyOf(eip, ANY_TOP)) || keys.has(keyOf(eip, top));
@@ -152,16 +123,18 @@ export function createTranslators(state){
      * A worker's translation workspace, a range of the run's memory this thread takes
      * for it; none where the run has no room, which each of its batches then fails
      * on, counted in `refused`.
+     * @param {boolean} own
      * @returns {number | null}
      */
-    const workerWorkspace = ()=>{
+    const workerWorkspace = own=>{
         if (runOfWorkspace === null)
         {
             return null;
         }
         try
         {
-            return runOfWorkspace.place(WORKER_WORKSPACE_BYTES);
+            // An owned worker has no loan word. Keep its exact job past the tables.
+            return runOfWorkspace.place(WORKER_WORKSPACE_BYTES + (own ? 4 : 0));
         }
         catch (e){
             refused[`worker workspace: ${String(e).slice(0, 120)}`] = 1;
@@ -175,7 +148,7 @@ export function createTranslators(state){
      * diagnostics say (`kept`). */
     const emitCache = kept !== null ? keptEmitCache(kept.space, keptCounts) : undefined;
     /** The options both the inline emitter and the worker's take. */
-    const emitOptions = ()=>({
+    const fixedOptions = {
         countTransfers: transfersCounted,
         blockProfile: profiling,
         hash: table !== null,
@@ -186,21 +159,42 @@ export function createTranslators(state){
         crossTailCalls: settings.crossTailCalls !== false,
         resume: resumable,
         precise: settings.precise === true,
-        checkReads: rt.readsChecked,
-        flat: !rt.mapped,
         atomic: settings.atomic === true,
-        looseStacks: rt.loose,
         leaveOut,
         timings: import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true,
         ...(settings.trapPort === undefined ? {} : { trapPort: settings.trapPort }),
         ...(sharedMemory ? { memory: sharedMemory } : {}),
+    };
+    // These can change between batches on the same connection.
+    const optionsNow = ()=>({
+        checkReads: rt.readsChecked,
+        flat: !rt.mapped,
+        looseStacks: rt.loose,
     });
+    const emitOptions = ()=>({ ...fixedOptions, ...optionsNow() });
 
     /**
-     * A worker's answer: one module for the batch, published. Runs on the
-     * engine thread when the message arrives, which is between the frames the
-     * host asked for.
-     *
+     * A host adapter that did not acknowledge the setup still needs a self-contained request.
+     * @param {Translator} translator @param {Pending} pending
+     * @param {Parameters<typeof writeRequest>[1]} relink @param {ArrayBuffer[]} transfer
+     */
+    const postBatch = (translator, pending, relink, transfer)=>{
+        translator.pending = pending;
+        const { id, store } = pending;
+        const version = rt.storeVersionFor(store);
+        if (translator.progress)
+        {
+            Atomics.store(translator.progress, 0, 0);
+        }
+        translator.adapter.post(translator.words === undefined
+            ? { id, relink, layout: emitLayout, features: found, options: emitOptions(),
+                ...version }
+            : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
+                ...version }, transfer);
+    };
+
+    /**
+     * A matching answer returns the workspace before publication can dispatch again.
      * @param {Translator} translator
      * @param {{ id: number, batch: import('./emit-built.js').BuiltBatch | null,
      *     compiled?: WebAssembly.Module | null, compileError?: string, message?: string,
@@ -216,7 +210,6 @@ export function createTranslators(state){
         translator.pending = null;
         // The regions cover their blocks until they are published.
         const covers = pending.covers ?? [];
-        pending.covers = [];
         if (translator.leaving)
         {
             dropTranslator(translator);
@@ -242,9 +235,9 @@ export function createTranslators(state){
         {
             for (const one of pending.metas ?? [])
             {
-                for (const block of one.region.blocks)
+                for (const start of one.region.entries)
                 {
-                    noteWay(block.start, 'answered');
+                    noteWay(start, 'answered');
                 }
             }
             counts.workerBusyMs += data.busyMs ?? 0;
@@ -275,26 +268,18 @@ export function createTranslators(state){
         rt.sendNext();
     };
 
-    /**
-     * A batch given up: its answer, should it come, no longer matches, and
-     * the candidates it held are free to be taken again.
-     * @param {Translator} translator
-     */
-    const giveUp = translator=>{
-        const { pending } = translator;
-        if (pending === null)
-        {
-            return;
-        }
-        for (const one of pending.metas ?? [])
-        {
-            inFlight.delete(keyOf(one.region.entry, one.entryTop));
-        }
-        uncover(pending);
-        translator.pending = null;
-    };
     /** @param {Translator} translator */
     const dropTranslator = translator=>{
+        const { pending } = translator;
+        if (pending)
+        {
+            translator.pending = null;
+            for (const one of pending.metas ?? [])
+            {
+                inFlight.delete(keyOf(one.region.entry, one.entryTop));
+            }
+            uncoverKeys(pending.covers);
+        }
         const at = translators.indexOf(translator);
         if (at >= 0)
         {
@@ -303,7 +288,7 @@ export function createTranslators(state){
         translator.adapter.terminate();
         // A worker given up on a batch may still be writing its tables: its range
         // stays taken rather than be handed to another.
-        if (translator.workspace !== null && translator.pending === null)
+        if (translator.workspace !== null && !pending)
         {
             /** @type {NonNullable<typeof runOfWorkspace>} */ (runOfWorkspace).give(
                 translator.workspace);
@@ -319,9 +304,9 @@ export function createTranslators(state){
      * only once it has answered a first message of its own, and are emitted
      * inline until then (while no other translator is ready).
      *
-     * @param {import('./translator.js').WorkerAdapter} adapter
+     * @param {import('./translator.js').WorkerAdapter} adapter @param {boolean} [own]
      */
-    const attachTranslator = adapter=>{
+    const attachTranslator = (adapter, own = false)=>{
         if (workerClosed)
         {
             adapter.terminate();
@@ -329,12 +314,28 @@ export function createTranslators(state){
         }
         /** @type {Translator} */
         const translator = { adapter, ready: false, pending: null, leaving: false,
-            workspace: workerWorkspace() };
+            workspace: workerWorkspace(own) };
         awaitingLend = false;
         translators.push(translator);
+        const workspace = translator.workspace === null || !runOfWorkspace ? null
+            : { memory: runOfWorkspace.memory, at: translator.workspace,
+                bytes: WORKER_WORKSPACE_BYTES };
+        const current = own && workspace && typeof SharedArrayBuffer === 'function'
+            && workspace.memory.buffer instanceof SharedArrayBuffer
+            ? new Int32Array(workspace.memory.buffer, workspace.at + workspace.bytes, 1)
+            : undefined;
         adapter.onMessage(data=>{
-            // The functions it emitted, kept here for every thread of the run,
-            // a batch given up or not: each is what its key says.
+            if (data?.record)
+            {
+                if (!translator.pending || translator.pending.id !== data.id)
+                {
+                    return;
+                }
+                const answer = readAnswer(translator.words ?? null, data.record);
+                data.batch = answer.batch;
+                data.kept = answer.kept;
+            }
+            // Only the executor writes the run's cache.
             if (kept !== null && data?.kept !== undefined)
             {
                 keptCounts.notStored += putAll(kept.space, data.kept);
@@ -343,6 +344,11 @@ export function createTranslators(state){
             keptCounts.workerHits += data?.keptHits ?? 0;
             if (data?.ready === true)
             {
+                if (data.indexed)
+                {
+                    translator.words = batchWords(workspace);
+                    translator.progress = data.progress ?? current;
+                }
                 translator.ready = true;
                 // What waited for it goes now.
                 rt.sendNext();
@@ -355,7 +361,8 @@ export function createTranslators(state){
                 if (pending !== null && data.id === pending.id)
                 {
                     pending.heard = performance.now();
-                    pending.doing = data.alive;
+                    pending.doing = translator.progress
+                        ? Atomics.load(translator.progress, 0) - 1 : data.alive;
                 }
                 return;
             }
@@ -373,14 +380,13 @@ export function createTranslators(state){
                 return;
             }
             refused[`worker: ${reason}`] = 1;
-            giveUp(translator);
             dropTranslator(translator);
         });
         // Joined to the run's cache, to read every thread's functions in place.
         const joined = kept?.join?.() ?? null;
         adapter.post({ ready: true, doorbell: settings.doorbell ?? null,
-            workspace: translator.workspace === null ? null : { memory: runOfWorkspace?.memory,
-                at: translator.workspace, bytes: WORKER_WORKSPACE_BYTES },
+            workspace, current, setup: { layout: emitLayout, features: found, form: formOptions,
+                options: fixedOptions, inFlightMs: settings.inFlightMs },
             kept: joined === null ? null : { shared: joined.shared,
                 prefix: /** @type {import('./kept.js').KeptStore} */ (kept).prefix } }, []);
     };
@@ -395,7 +401,7 @@ export function createTranslators(state){
         openTranslationWorker(workerUrl).then(adapter=>{
             if (adapter !== null)
             {
-                attachTranslator(adapter);
+                attachTranslator(adapter, true);
             }
         }, ()=>{});
     };
@@ -422,7 +428,6 @@ export function createTranslators(state){
         workerClosed = true;
         for (const translator of [...translators])
         {
-            giveUp(translator);
             dropTranslator(translator);
         }
     };
@@ -444,7 +449,7 @@ export function createTranslators(state){
         keptCounts,
         emitCache,
         emitOptions,
-        giveUp,
+        postBatch,
         dropTranslator,
         attachTranslator,
         openTranslator,

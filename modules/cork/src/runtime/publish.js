@@ -52,7 +52,7 @@ export function createPublish(state){
         ownKeys, placedOf,
         precisionFlags, precisionJob, precisionOf, recordAt, recordOf, refused, refusedWhy,
         regions, relaxedFlagReads, roundedKeys, shapeOf, share, sourcesChanged, stackCodeSeen,
-        stackPages, stamp, storeKey, storedOf, storeModule, storeVersionFor, throughStack, trace,
+        stackPages, stamp, storeKey, storedOf, storeModule, throughStack, trace,
         uncoverKeys, unpublish, watch } = rt;
     // The milliseconds emitted on this thread, read on every build: what a
     // host's pool takes as a want for a worker (`translatedHere`). The
@@ -1005,18 +1005,26 @@ export function createPublish(state){
         const translator = unbuilt.length > 0 ? freeTranslator() : null;
         if (translator !== null)
         {
-            // Off the frame thread: post the batch and answer with it later.
-            // The records are kept until then; nothing here waits.
-            // The worker forms the regions again from their pages, as a relink
-            // does (`pagesFor`), and keeps each one only when its bytes hash as
-            // they did here.
+            // Keep the entries covered until publication, even while the worker is busy.
             /** @type {Pending} */
             const pending = { id: ++workerRequest, metas: unbuilt, store, at: performance.now(),
                 alone: rt.postingAlone, covers: cover(unbuilt.flatMap(coverKeys)) };
-            translator.pending = pending;
             for (const one of unbuilt)
             {
                 one.waited = true;
+                // Publication reads the summary. Only a retry needs blocks, replayed from
+                // the original sources so writes during the wait still invalidate the job.
+                const region = one.region;
+                const summary = settings.summaries === false ? null
+                    : summaryOf(region, one.entryTop);
+                if (summary)
+                {
+                    const { entry, hash, pages, reads, formable, sources, stops, bases,
+                        bytes } = region;
+                    one.region = { entry, hash, entries: region.entries, pages, reads, formable,
+                        sources, stops, bases, bytes, summary };
+                    one.formedRegion = undefined;
+                }
                 // By its block starts: a region a record stands for answers them unformed.
                 for (const start of one.region.entries)
                 {
@@ -1025,15 +1033,9 @@ export function createPublish(state){
             }
             const { given, transfer } = rt.pagesFor(unbuilt.map(one=>one.region.reads
                 ?? one.region.pages));
-            translator.adapter.post({
-                id: pending.id,
-                relink: {
-                    jobs: unbuilt.map(one=>relinkJob(one.region, one, precisionJob(one))),
-                    ...given,
-                    form: formOptions,
-                },
-                layout: emitLayout, features: found, options: emitOptions(),
-                ...storeVersionFor(store),
+            rt.postBatch(translator, pending, {
+                jobs: unbuilt.map(one=>relinkJob(one.region, one, precisionJob(one))),
+                ...given, form: formOptions,
             }, transfer);
             return published;
         }

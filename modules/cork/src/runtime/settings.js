@@ -53,7 +53,8 @@ export const SETTINGS = {
     // pool lends them (`attachTranslator`).
     translators: { kind: 'host', value: 1,
         doc: 'Workers the runtime opens itself; 0 when a host\'s pool lends them. Each takes'
-            + ' 512 KiB of the run\'s memory for its translation tables.' },
+            + ' 512 KiB of the run\'s memory for its translation tables and one word'
+            + ' for progress.' },
     // The run's cache the functions emitted are kept in (`kept.js`): every
     // thread of the run reads them in place; absent, nothing is kept and a relink
     // emits every function again (`diagnostics().kept` says so).
@@ -349,7 +350,7 @@ export const SETTINGS = {
             + ' worker is wanted (0: a batch formed and published whole in one call).' },
     // On time the engine thread was free to hear its answer.
     inFlightMs: { kind: 'test', value: 10_000,
-        doc: 'How long a batch may be with a worker before it is given up.' },
+        doc: 'How long a worker may go without reporting progress before its batch is given up.' },
     // Two executors running one thread met its new code together and each made a module of
     // it: in node, two executors with workers made 18 % less with marks held 1000 ms (none less
     // with 300: a batch's round trip is longer), the run no slower.

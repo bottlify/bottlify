@@ -1565,15 +1565,16 @@ export function recorded(region){
 }
 
 /**
- * A region with its records: itself, or one formed without them formed again from the
- * bytes it read (`sources`) over its pages, as a worker forms it; null where that is another
- * region - another thread wrote its code while it was formed.
- * @param {Region} region @param {Parameters<typeof formRegion>[2]} form  `formOptions`
+ * A pending publication can release its blocks. Replay the original sources
+ * for a retry, refusing a different hash if the code changed during forming.
+ * @param {Region | Pick<Region, 'sources' | 'entry' | 'formable' | 'pages' | 'hash'
+ *     | 'stops' | 'bases'>} region
+ * @param {Parameters<typeof formRegion>[2]} form
  * @param {[number, number[]][]} [targets]  the callees it was formed with (`formationOf`)
  * @returns {Region | null}
  */
 export function withRecords(region, form, targets){
-    if (!region.blocks.some(unrecorded))
+    if ('blocks' in region && !region.blocks.some(unrecorded))
     {
         return region;
     }

@@ -124,6 +124,14 @@ function returnTranslator(port){
     port.close();
 }
 
+/** @type {WeakMap<MessagePort, (data: any) => void>} */
+const listeners = new WeakMap();
+
+/** @this {MessagePort} @param {MessageEvent} event */
+function deliver(event){
+    listeners.get(this)?.(event.data);
+}
+
 /**
  * A compiled WebAssembly.Module and the ownership of a buffer can only
  * cross by structured clone. The pool handles worker loss separately.
@@ -135,17 +143,15 @@ export function portTranslator(port){
         post: (message, transfer)=>port.postMessage(message, transfer),
         /** @param {(data: any) => void} handler */
         onMessage(handler){
-            if ('on' in port && typeof /** @type {any} */ (port).on === 'function')
-            {
-                /** @type {any} */ (port).on('message', handler);
-            }
-            else
-            {
-                port.onmessage = event=>handler(event.data);
-            }
+            listeners.set(port, handler);
+            port.onmessage = deliver;
             port.start?.();
         },
         onLost: ()=>{},
-        terminate: ()=>returnTranslator(port),
+        terminate(){
+            listeners.delete(port);
+            port.onmessage = null;
+            returnTranslator(port);
+        },
     };
 }
