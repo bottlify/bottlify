@@ -238,7 +238,8 @@ export const SETTINGS = {
     // A region formed where others hold its code goes to them (`translated-once.js`).
     translateOnce: { kind: 'debug', value: true,
         doc: '`false` forms a region whole wherever other regions hold its code, rather than'
-            + ' stopping where they have an entry outside its own loops.' },
+            + ' stopping where they have an entry outside the loops left once it stops at code'
+            + ' that never ran.' },
     // `helpers.js`, `emit/crt.js`; a list of entries: those alone (a test's).
     helpers: { kind: 'debug', value: true,
         doc: '`false` makes every call to a compiler\'s or C runtime\'s function the dictionary'
