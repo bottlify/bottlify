@@ -158,7 +158,9 @@ reads, which do not test their page, are not made to test from then on.
   ([`translated-once.js`](../../modules/cork/src/runtime/translated-once.js)): at a loop translated
   before the function around it, which the holder holds whole, and at a small callee another
   region holds, called rather than copied, unless the call is on a loop of the new region or the
-  callee has a loop of its own. A region is formed of code that ran: a block of its function
+  callee has a loop of its own. Cork judges those loops after stopping at code that never ran.
+  A stop can break the path back to a call or leave room for another callee under the block cap.
+  A region is formed of code that ran: a block of its function
   or a callee reached only by a jump, a call or a return the interpreters never took there is a
   way out too, and a callee is batched with its caller only once it ran; a stop that runs is
   interpreted and formed once it is hot. A fall-through is kept, as the interpreters count only

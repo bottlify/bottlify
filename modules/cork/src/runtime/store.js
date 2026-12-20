@@ -358,16 +358,17 @@ export function createStore(state){
         counts.formedBlocks += region.blocks.length;
         counts.formedHeld += region.blocks.filter(block=>block.start !== eip
             && holderAt(block.start, entryTop) !== null).length;
-        const held = settings.translateOnce === false ? [] : stopsOf(region, entryTop, holderAt);
+        // A stop can break a loop or leave room under the caps for another path.
+        // Judge copies on the blocks forming actually takes.
         const unrun = seen === null ? [] : unrunStops(region, seen);
-        if (held.length === 0 && unrun.length === 0)
-        {
-            return region;
-        }
+        const reachable = unrun.length === 0 ? region : formAt(eip, {
+            stops: region.stops === undefined ? unrun : [...unrun, ...region.stops],
+            bases: region.bases }, shared);
+        const held = settings.translateOnce === false ? [] : stopsOf(reachable, entryTop, holderAt);
         counts.onceStops += held.length;
         counts.unrunStops += unrun.length;
-        const stops = [...new Set([...held, ...unrun, ...region.stops ?? []])].sort((a, b)=>a - b);
-        const stopped = formAt(eip, { stops, bases: region.bases }, shared);
+        const stopped = held.length === 0 ? reachable : formAt(eip, {
+            stops: [...held, ...reachable.stops ?? []], bases: region.bases }, shared);
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && unrun.length > 0)
         {
             const [from, to] = ownSpan(stopped);

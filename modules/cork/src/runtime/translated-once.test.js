@@ -119,3 +119,47 @@ test('a stopped callee is called, and a fall-through into stopped code leaves th
         [[OUTER, INNER, 'fallthrough']]);
     assert.notEqual(outer.hash, formRegion(read, OUTER).hash);
 });
+
+/** @param {number} maxRegionBlocks */
+async function dispatch(maxRegionBlocks){
+    const m = createMachine({ ramSize: 4 << 20, config: { hashSlots: 1 << 12, maxRegionBlocks } });
+    try
+    {
+        // Only the cold handler leads from the dispatcher back to the hot one.
+        const hot = MAIN + 5;
+        const cold = hot + 7;
+        m.load(MAIN, [0x85, 0xc9, 0x74, cold - MAIN - 4, 0xf4,
+            ...call(hot, CALLEE), 0xeb, MAIN - cold + 256,
+            0xff, 0xc1, 0xeb, hot - cold - 4 + 256]);
+        m.load(CALLEE, CALLEE_CODE);
+        m.setReg('esp', STACK);
+        m.setReg('ecx', 1);
+        m.setReg('eip', hot);
+        assert.equal((await m.run({ maxInstructions: 100 })).reason, 'halt');
+        for (const entry of [CALLEE, hot])
+        {
+            m.runtime.noteHot(entry);
+            await m.runtime.translatePending();
+            assert.ok(m.runtime.entryOf(entry, 0) >= 0);
+        }
+        const { overlap, unrunStops } = /** @type {any} */ (m.diagnostics());
+        assert.equal(unrunStops, 1);
+        m.setReg('eip', hot);
+        assert.equal((await m.run({ maxInstructions: 100 })).reason, 'halt');
+        assert.equal(m.reg('eax'), 2);
+        return overlap.bytes - overlap.distinctBytes;
+    }
+    finally
+    {
+        m.dispose();
+    }
+}
+
+// Five blocks fill the cap before the callee fits. Cutting the cold handler frees one.
+test('a call off the dispatch loop after an unrun stop uses the held callee', async()=>{
+    assert.equal(await dispatch(6), 0);
+});
+
+test('a callee that fits only after the unrun stop is checked for a copy too', async()=>{
+    assert.equal(await dispatch(5), 0);
+});

@@ -28,7 +28,7 @@ import { spansHold } from './spans.js';
  * a callee formed in, with no loop of its own, that is on no loop of the region, or on one
  * the holder holds whole.
  *
- * @param {import('../region.js').Region} region  formed without stops
+ * @param {import('../region.js').Region} region  formed with stops at code that never ran
  * @param {number} entryTop
  * @param {(address: number, top: number) => import('./spans.js').Spans | null} holderAt  the
  *     blocks' spans of the region with an entry at the address and top, in address order,
