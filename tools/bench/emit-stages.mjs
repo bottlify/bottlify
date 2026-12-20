@@ -30,9 +30,9 @@ const budget = new URL('./emit-stages.json', import.meta.url);
 const missing = 'not measured';
 const interval = 4096;
 const compileInterval = 128;
-// Three runs on Node 26 arm64 spread by at most 4.18% (max/min - 1, 32-bit compile).
-// Allow a quarter more for sampling noise, rounded up to a whole percent.
-const margin = 0.06;
+// Ten Node 26 arm64 sweeps peaked 3.08% above budget outside compilation and
+// formation on misses. Round up with one percentage point for another run.
+export const margin = 0.05;
 /** @typedef {32 | 64} Bits */
 /** @typedef {Record<string, number>} Counts */
 /** @typedef {{id: number, selfSize: number, callFrame?: {url?: string, functionName: string, lineNumber?: number}, children: HeapNode[]}} HeapNode */
@@ -55,8 +55,9 @@ function mark(stage){
 /** @type {Counts} */
 let sites = {};
 
-/** @param {Profile} profile @param {string[]} order @param {Counts} [detail] */
-export function attribute({ head, samples }, order, detail){
+/** @param {Profile} profile @param {string[]} order @param {Counts} [detail]
+ * @param {number} [passes] */
+export function attribute({ head, samples }, order, detail, passes = 1){
     // V8 estimates bytes per site. Divide each site's estimate among the windows it ran in.
     /** @type {Map<number, number>} */
     const weights = new Map();
@@ -97,7 +98,7 @@ export function attribute({ head, samples }, order, detail){
         const stage = order[at - 1];
         if (stage)
         {
-            const estimate = size * Number(weights.get(nodeId)) / Number(sums.get(nodeId));
+            const estimate = size * Number(weights.get(nodeId)) / Number(sums.get(nodeId)) / passes;
             bytes[stage] = (bytes[stage] ?? 0) + estimate;
             if (detail)
             {
@@ -110,24 +111,62 @@ export function attribute({ head, samples }, order, detail){
     {
         throw new Error(`not measured - found ${at} of ${order.length} heap markers`);
     }
+    for (const stage of order)
+    {
+        if (stage && !(bytes[stage] > 0))
+        {
+            throw new Error(`${stage} not measured - no allocation samples`);
+        }
+    }
     return bytes;
 }
 
-/** @param {Session} session @param {() => void} work @param {number} [samplingInterval] */
-async function sample(session, work, samplingInterval = interval){
+/** @param {Session} session @param {() => void} work
+ * @param {{samplingInterval?: number, passes?: number, cold?: boolean}} [settings] */
+async function sample(session, work,
+    { samplingInterval = interval, passes = 1, cold = false } = {})
+{
     const options = { samplingInterval, includeObjectsCollectedByMinorGC: true,
         includeObjectsCollectedByMajorGC: true };
-    await session.post('HeapProfiler.startSampling', options);
-    marks = [];
-    work();
-    const order = marks;
-    marks = undefined;
-    const { profile } = await session.post('HeapProfiler.stopSampling');
-    if (!('samples' in profile))
+    // Stopping the previous profile forces a collection. Warm this workload
+    // afterwards so V8 can reoptimise it before the first marker.
+    if (!cold)
     {
-        throw new Error('not measured - the heap profile has no sample order');
+        work();
     }
-    return attribute(/** @type {Profile} */ (/** @type {unknown} */ (profile)), order, sites);
+    /** @type {Counts} */
+    const bytes = {};
+    // Give cold passes a collection between them so a live module from one
+    // pass cannot turn compilation into a cache hit on the next.
+    const profiles = cold ? passes : 1;
+    for (let i = 0; i < profiles; i++)
+    {
+        await session.post('HeapProfiler.startSampling', options);
+        marks = [];
+        for (let j = 0; j < passes / profiles; j++)
+        {
+            work();
+        }
+        const order = marks;
+        marks = undefined;
+        const { profile } = await session.post('HeapProfiler.stopSampling');
+        if (!('samples' in profile))
+        {
+            throw new Error('not measured - the heap profile has no sample order');
+        }
+        add(bytes, attribute(/** @type {Profile} */ (/** @type {unknown} */ (profile)),
+            order, sites, passes));
+    }
+    return bytes;
+}
+
+/** @param {Session} session @param {() => void} work */
+export function sampleCompilation(session, work){
+    return sample(session, ()=>{
+        mark('compile');
+        work();
+        mark('');
+    }, { samplingInterval: compileInterval, passes: 3, cold: true });
 }
 
 /** @param {Counts} values @param {Counts} more */
@@ -454,14 +493,10 @@ function workload(bits, hooks){
             deliver();
             const times = Array.from({ length: 5 }, deliver);
             const repeats = 6;
-            const bytes = await sample(session, ()=>{
-                for (let i = 0; i < repeats; i++)
-                {
-                    deliver();
-                }
-            }, 256);
+            const bytes = await sample(session, deliver,
+                { samplingInterval: compileInterval, passes: repeats });
             return { times, repeats, sharedTimes, shared: sharedBytes.shared,
-                answer: bytes.answer / repeats, worker: bytes.worker / repeats, executor: bytes.executor / repeats };
+                answer: bytes.answer, worker: bytes.worker, executor: bytes.executor };
         }
         finally
         {
@@ -489,19 +524,14 @@ function workload(bits, hooks){
         {
             add(bytes, await sample(session, ()=>translate(rows.slice(i, i + 80))));
         }
-        for (let i = 0; i < rows.length; i += 80)
-        {
-            add(bytes, await sample(session, ()=>unrecorded(rows.slice(i, i + 80))));
-        }
+        add(bytes, await sample(session, ()=>unrecorded(rows)));
         // Compilation allocates little on the JS heap, so sample its own pass more densely.
-        add(bytes, await sample(session, ()=>{
-            mark('compile');
+        add(bytes, await sampleCompilation(session, ()=>{
             for (const wasm of modules)
             {
                 new WebAssembly.Module(wasm);
             }
-            mark('');
-        }, compileInterval));
+        }));
         const compiled = modules.map(wasm=>new WebAssembly.Module(wasm));
         add(bytes, await sample(session, ()=>{
             mark('instantiate');
@@ -510,10 +540,10 @@ function workload(bits, hooks){
                 new WebAssembly.Instance(module, imports);
             }
             mark('');
-        }, compileInterval));
+        }, { samplingInterval: compileInterval }));
         for (const copies of [false, true])
         {
-            add(bytes, await sample(session, ()=>relink(copies)));
+            add(bytes, await sample(session, ()=>relink(copies), { passes: 3 }));
         }
         bytes.fresh += bytes.freshForm;
         return bytes;
