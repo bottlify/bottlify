@@ -1,0 +1,169 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { heapPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { MODE_64 } from '../decode/decoder.js';
+import { formRegion, releaseBlocks, waysOn } from '../region.js';
+import { createStore } from './store.js';
+import { StoredBlocks } from './stored-blocks.js';
+import { keyOf } from './entries.js';
+import { random } from '../testing/sequences.js';
+import { stopsOf, unrunStops } from './translated-once.js';
+import { flatSpans } from './spans.js';
+
+const ENTRY = 0x401000;
+const absent = ()=>null;
+const seen = ()=>true;
+const spans = flatSpans([[ENTRY, ENTRY + 512]]);
+const held = ()=>spans;
+
+// A chain of conditional branches, calling the same leaf from each arm.
+const code = new Uint8Array(512);
+for (let at = 0; at < 224; at += 7)
+{
+    code.set([0x75, 5, 0xe8, 224 - at, 0, 0, 0], at);
+}
+code[224] = code[231] = 0xc3;
+/** @param {number} address */
+const read = address=>code[address - ENTRY] ?? 0xf4;
+
+for (const bits of [32, 64])
+{
+    const formHere = { records: false, mode: bits === 64 ? MODE_64 : undefined };
+    const region = formRegion(read, ENTRY, formHere);
+    const state = { settings: { translateOnce: false }, found: {}, emitLayout: { ramSize: 1 << 20 },
+        leaveOut: new Set(), counts: { formedBlocks: 0, formedHeld: 0, onceStops: 0,
+            unrunStops: 0, askedBefore: 0 }, entries: { entryOf: ()=>-1 }, seamStops: new Map(),
+        stubPage: ()=>false, formableFrom: ()=>seen, formHere, read, loose: false };
+    const store = createStore(state);
+
+    test(`${bits}-bit resuming an answered batch asks only for changed keys`, async t=>{
+        const batch = Array.from({ length: 32 }, (_, i)=>{
+            const at = ENTRY + 16 * i;
+            return /** @type {[number, number]} */ ([at * 16 + i % 8, at]);
+        });
+        const step = /** @type {import('./state.js').Forming} */ ({ batch, known: new Map() });
+        const remote = { get: async()=>null };
+        const ask = ()=>new Promise(resolve=>{
+            assert.ok(store.askBefore(step, remote, 0, ()=>resolve(null)));
+        });
+        await ask();
+        assert.equal(step.known?.size, 64);
+        const resume = ()=>store.askBefore(step, remote, 0, seen);
+        assert.equal(resume(), false);
+        const heap = await heapPerCall(()=>{ resume(); }, { calls: 400 });
+        t.diagnostic(`${heap} B/resume`);
+        state.loose = true;
+        await ask();
+        assert.equal(step.known?.size, 128);
+        assert.ok(heap < 300);
+    });
+
+    test(`${bits}-bit executor forming after releasing a region`, async t=>{
+        const form = ()=>{
+            const formed = store.formNew(ENTRY, 0);
+            const count = formed.blocks.length;
+            releaseBlocks(formed);
+            return count;
+        };
+        assert.equal(form(), 66);
+        const heap = await heapPerCall(()=>{ form(); }, { calls: 120 });
+        t.diagnostic(`${heap} B/region`);
+        assert.ok(heap < 18000);
+    });
+
+    test(`${bits}-bit walking conditional exits`, async t=>{
+        const block = region.blocks[0];
+        assert.equal(block.exit.kind, 'jcc');
+        let ways = waysOn(block);
+        const heap = await heapPerCall(()=>{ ways = waysOn(block); });
+        assert.ok(ways.includes(ENTRY + 7) && ways.includes(ENTRY + 2));
+        t.diagnostic(`${heap} B/branch`);
+        assert.ok(heap < 16);
+    });
+
+    for (const [name, analyze] of /** @type {const} */ ([
+        ['unrun', ()=>unrunStops(region, seen)],
+        ['loops', ()=>stopsOf(region, 0, absent)],
+        ['held', ()=>stopsOf(region, 0, held)],
+    ]))
+    {
+        test(`${bits}-bit ${name} stops with a shared callee`, async t=>{
+            // The leaf returns to every caller, closing the loop after the first call.
+            assert.deepEqual(analyze(), name === 'held'
+                ? region.entries.filter(at=>at >= ENTRY + 7 && at !== ENTRY + 224) : []);
+            const heap = await heapPerCall(()=>{ analyze(); }, { calls: 80 });
+            t.diagnostic(`${heap} B/region`);
+            assert.ok(heap < (name === 'held' ? 18000 : 6000));
+        });
+    }
+}
+
+test('resumed async lookups ask for the same keys as a fresh scan after publication', async()=>{
+    const next = random(0xb107);
+    const owners = new Map();
+    /** @type {[number, number][]} */
+    const batch = [];
+    for (let i = 0; i < 32; i++)
+    {
+        const at = ENTRY + 32 * i;
+        const key = keyOf(at, Math.floor(next() * 8));
+        batch.push([key, at]);
+        owners.set(key, keyOf(at + 16, Math.floor(next() * 8)));
+    }
+    const bytes = StoredBlocks.fromMap(owners).bytes();
+    const inFlight = new Set();
+    const state = { settings: { store: { get: async()=>bytes } }, found: {},
+        emitLayout: { ramSize: 1 << 20 }, leaveOut: new Set(), counts: { askedBefore: 0 },
+        entries: { entryOf: ()=>-1 }, translatable: seen, inFlight,
+        loose: false, mapped: false, readsChecked: false, formHere: {} };
+    const store = createStore(state);
+    await Promise.resolve();
+    const step = ()=>/** @type {import('./state.js').Forming} */ ({ batch, known: new Map() });
+    const asyncStep = step();
+    const syncStep = step();
+    /** @type {string[]} */
+    const asked = [];
+    const remote = { get: async(/** @type {string} */ key)=>{
+        asked.push(key);
+        return null;
+    } };
+    /** @type {string[]} */
+    const expected = [];
+    const local = { getManyNow(/** @type {string[]} */ keys){
+        expected.push(...keys);
+        return keys.map(absent);
+    } };
+    for (let turn = 0; turn < 32; turn++)
+    {
+        const from = turn >> 1;
+        store.prefetch(syncStep, local, from);
+        await new Promise(resolve=>{
+            if (!store.askBefore(asyncStep, remote, from, ()=>resolve(null)))
+            {
+                resolve(null);
+            }
+        });
+        assert.deepEqual(asked, expected);
+        assert.deepEqual(asyncStep.known, syncStep.known);
+        for (const owner of owners.values())
+        {
+            if (next() < 0.3)
+            {
+                if (!inFlight.delete(owner))
+                {
+                    inFlight.add(owner);
+                }
+            }
+        }
+        state.loose = (turn & 4) !== 0;
+        state.mapped = (turn & 8) !== 0;
+        state.readsChecked = (turn & 16) !== 0;
+    }
+    assert.ok(asked.length > 64 * 8);
+});

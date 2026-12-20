@@ -406,7 +406,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @typedef {{ batch: [number, number][], next: number, formed: any[],
  *     covered: Set<number>, ceiling: number, takenAt: number,
  *     forTranslator: boolean, lookup?: Lookup | null,
- *     known?: Map<string, Candidate>, asking?: boolean }} Forming
+ *     known?: Map<string, Candidate>, asked?: number[], askedMode?: number,
+ *     asking?: boolean }} Forming
  */
 
 /**
