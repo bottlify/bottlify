@@ -1361,3 +1361,66 @@ test('memory64 numbers the x87 store scratch before the frame checks in cached b
         closeTables();
     }
 });
+
+test('prepared imports depend only on the ABI and stay independent of later declarations', ()=>{
+    const next = random(719);
+    const flag = ()=>next() < 0.5;
+    for (let i = 0; i < 80; i++)
+    {
+        const bits = flag() ? 32 : 64;
+        const layout = { ...ownLayout({ bits, ramSize: (2 + i) << 20 }),
+            placed: flag(), shared: flag() };
+        const features = { simd: bits === 64 || flag(), tailCalls: flag() };
+        const options = { hash: flag(), trapPort: flag() ? 0x80 : undefined };
+        const memory = { shared: flag(), maxPages: 512 + i };
+        const first = new ModuleBuilder();
+        const a = prepareModule(first, layout, features, memory, options);
+        const second = new ModuleBuilder();
+        const b = prepareModule(second, { ...layout }, features, memory,
+            { ...options, trapPort: options.trapPort === undefined ? undefined : 0x81 });
+        assert.equal(a.math, b.math);
+        assert.equal(a.regionType, b.regionType);
+        assert.equal(a.trap, b.trap);
+        first.type({ params: [ValType.v128], results: [] });
+        const third = new ModuleBuilder();
+        prepareModule(third, layout, features, memory, options);
+        const bytes = second.toBytes();
+        assert.deepEqual(bytes, third.toBytes());
+        assert.notDeepEqual(first.toBytes(), bytes);
+    }
+});
+
+test('each change to the imported memory, globals, table or functions separates the ABI', ()=>{
+    const layout = ownLayout({ ramSize: 16 << 20 });
+    const host = { simd: true, tailCalls: true };
+    const memory = { maxPages: 512 };
+    /** @param {typeof layout} [state] @param {Parameters<typeof prepareModule>[3]} [limits]
+     * @param {Parameters<typeof prepareModule>[4]} [options] @param {typeof host} [features] */
+    const encoded = (state = layout, limits = memory, options = {}, features = host)=>{
+        const m = new ModuleBuilder();
+        prepareModule(m, state, features, limits, options);
+        return m.toBytes();
+    };
+    const original = encoded();
+    assert.deepEqual(encoded(layout, memory, { hash: true }, { ...host, tailCalls: false }),
+        original);
+    const space = ownLayout({ ramSize: 16 << 20, ramBase: 0, stateAt: 0, bits: 64,
+        space: 2 ** 33 });
+    const wide = ownLayout({ ramSize: 16 << 20, ramBase: 0, stateAt: 0, bits: 64,
+        space: 2 ** 33, address: 'i64', entryBytes: 8 });
+    assert.notDeepEqual(encoded(space), encoded(wide));
+    for (const change of [
+        ()=>encoded(layout, { maxPages: 513 }),
+        ()=>encoded(layout, { ...memory, shared: true }),
+        ()=>encoded({ ...layout, ramSize: 8 << 20 }),
+        ()=>encoded({ ...layout, shared: true }),
+        ()=>encoded({ ...layout, placed: true }),
+        ()=>encoded({ ...layout, bits: 64 }),
+        ()=>encoded(layout, memory, { trapPort: 0 }),
+        ()=>encoded(layout, memory, { hash: true }),
+    ])
+    {
+        assert.deepEqual(encoded(), original);
+        assert.notDeepEqual(change(), original);
+    }
+});

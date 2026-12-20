@@ -6,7 +6,8 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { attribute, compare, markerLength } from './emit-stages.mjs';
+import { clocks, timeLookup } from './emit-probes.mjs';
+import { attribute, compare, markerLength, stageTime } from './emit-stages.mjs';
 
 test('one allocation site belongs to different stages in sample order', ()=>{
     const marker = 16 + 8 * markerLength;
@@ -33,4 +34,35 @@ test('a budget allows its margin and fails on a regression or absent measurement
     }
     assert.equal(compare(base, { emit: 100 }, 0.05).length, 1);
     assert.equal(compare({ emit: 100 }, base, 0.05).length, 1);
+});
+
+test('a missing stage in any sweep leaves the clock unanswered', ()=>{
+    assert.equal(stageTime([2, 1, 3], 100), '20.00');
+    for (const absent of [null, 0, NaN, Infinity])
+    {
+        assert.equal(stageTime([1, absent, 3], 100), 'not measured');
+    }
+});
+
+test('lookup stops when the loan arrives and measures a miss to its return', t=>{
+    let now = 0;
+    t.mock.method(performance, 'now', ()=>now);
+    const cache = {
+        /** @param {string} key @param {number[]} shape @param {() => number} consume */
+        withFunction(key, shape, consume){
+            now += shape.length;
+            return key === 'hit' ? consume() : undefined;
+        },
+    };
+    timeLookup(/** @type {any} */ (cache));
+    const before = clocks.lookup;
+    const install = ()=>{
+        now += 20;
+        return 42;
+    };
+    assert.equal(cache.withFunction('hit', [1, 2], install), 42);
+    assert.equal(clocks.lookup - before, 2);
+    assert.equal(cache.withFunction('miss', [3], install), undefined);
+    assert.equal(clocks.lookup - before, 3);
+    assert.equal(now, 23);
 });

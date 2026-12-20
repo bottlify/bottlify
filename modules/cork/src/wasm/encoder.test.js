@@ -843,11 +843,11 @@ test('a batch\'s module is made with its own bytes and little beside them', ()=>
  * table, globals, functions written as bodies or as bytes, past the biggest buffer a body
  * spares, reserved and written later, hints, names, exports and elements.
  *
- * @param {number} seed
+ * @param {number} seed @param {boolean} [prepared]
  */
-function randomModule(seed){
+function randomModule(seed, prepared = false){
     const next = seeded(seed);
-    const m = new ModuleBuilder();
+    let m = new ModuleBuilder();
     const types = Array.from({ length: 1 + next(4) }, ()=>m.type({
         params: Array.from({ length: next(4) },
             ()=>[ValType.i32, ValType.i64, ValType.f64][next(3)]),
@@ -861,6 +861,12 @@ function randomModule(seed){
     for (let k = next(3); k > 0; k--)
     {
         m.importFunction('env', `f${k}`, types[next(types.length)]);
+    }
+    if (prepared)
+    {
+        const prefix = m.preparedImports();
+        m = new ModuleBuilder();
+        m.useImports(prefix);
     }
     if (next(2) === 0)
     {
@@ -921,7 +927,9 @@ test('a module\'s bytes are what they were before the bodies\' buffer changed', 
     const hash = createHash('sha256');
     for (let seed = 1; seed <= 60; seed++)
     {
-        hash.update(randomModule(seed));
+        const bytes = randomModule(seed);
+        assert.deepEqual(randomModule(seed, true), bytes, `prepared imports at seed ${seed}`);
+        hash.update(bytes);
     }
     hash.update(batchModule(3, 60).toBytes(128));
     assert.equal(hash.digest('hex'),
@@ -974,4 +982,25 @@ test('a layout keeps its bytes through chunk growth and other functions until en
     const { first } = /** @type {any} */ (new WebAssembly.Instance(
         new WebAssembly.Module(bytes)).exports);
     assert.equal(first(), 17);
+});
+
+test('section sizes include nested UTF-8 lengths and leave the record header free', ()=>{
+    const m = new ModuleBuilder();
+    const type = m.type({ params: [], results: [ValType.i32] });
+    const first = m.reserveFunction(type);
+    const last = m.function(type, [], new Body().i32const(19));
+    const label = 'r'.repeat(126) + '\u{10437}';
+    m.nameFunction(last, 'last').nameFunction(first, label);
+    m.function(type, [], new Body().i32const(42), { at: first, exportAs: label });
+    const bytes = m.toBytes(129);
+    assert.equal(bytes.byteOffset, 129);
+    assert.equal(bytes.byteLength + 129, bytes.buffer.byteLength);
+    new Uint8Array(bytes.buffer, 0, 129).fill(0xff);
+    const module = new WebAssembly.Module(bytes);
+    const [names] = WebAssembly.Module.customSections(module, 'name');
+    const text = [...new TextEncoder().encode(label)];
+    const map = [2, first, ...leb128u(text.length), ...text, last, 4, 108, 97, 115, 116];
+    assert.deepEqual([...new Uint8Array(names)], [1, ...leb128u(map.length), ...map]);
+    const exported = /** @type {any} */ (new WebAssembly.Instance(module).exports);
+    assert.equal(exported[label](), 42);
 });

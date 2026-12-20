@@ -5,6 +5,7 @@
  */
 
 import { registerHooks } from 'node:module';
+import * as emitter from '../../modules/cork/src/emit/region.js';
 import * as decoder from '../../modules/cork/src/decode/decoder.js';
 import * as region from '../../modules/cork/src/region.js';
 
@@ -33,6 +34,47 @@ export function markFormation(record){
 }
 
 export let formMs = 0;
+export const clocks = { get form(){ return formMs; }, prepare: 0, emit: 0, lookup: 0 };
+
+/** @param {import('../../modules/cork/src/runtime/emit-built.js').EmitCache} cache */
+export function timeLookup(cache){
+    const lookup = cache.withFunction;
+    cache.withFunction = (key, shape, consume)=>{
+        const start = performance.now();
+        // A hit installs the function inside the loan. Stop at delivery.
+        let found;
+        const result = lookup(key, shape, loan=>{
+            found = performance.now();
+            return consume(loan);
+        });
+        clocks.lookup += (found ?? performance.now()) - start;
+        return result;
+    };
+}
+
+/** @type {typeof emitter.prepareModule} */
+export function prepareModule(m, layout, features, memory, options){
+    const start = performance.now();
+    const context = emitter.prepareModule(m, layout, features, memory, options);
+    clocks.prepare += performance.now() - start;
+    return context;
+}
+
+/** @type {typeof emitter.emitRegion} */
+export function emitRegion(context, formed, options){
+    const start = performance.now();
+    const result = emitter.emitRegion(context, formed, options);
+    clocks.emit += performance.now() - start;
+    return result;
+}
+
+/** @type {typeof emitter.finishModule} */
+export function finishModule(context, functions){
+    const start = performance.now();
+    emitter.finishModule(context, functions);
+    clocks.emit += performance.now() - start;
+}
+
 /** @type {typeof region.formRegion} */
 export function formRegion(read, entry, options){
     mark?.('freshForm');
@@ -51,7 +93,7 @@ export async function probes(){
     const hook = registerHooks({
         resolve(specifier, context, next){
             if ((context.parentURL === traced && specifier === './decode/decoder.js')
-                || (context.parentURL === timed && specifier === '../region.js'))
+                || (context.parentURL === timed && ['../region.js', '../emit/region.js'].includes(specifier)))
             {
                 return { url: import.meta.url, shortCircuit: true };
             }

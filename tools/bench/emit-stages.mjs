@@ -12,8 +12,8 @@ import { parseArgs } from 'node:util';
 import { decode, decodeScratch, MODE_64 } from '../../modules/cork/src/decode/decoder.js';
 import { formRegion, REGION_BLOCKS } from '../../modules/cork/src/region.js';
 import { ModuleBuilder } from '../../modules/cork/src/wasm/encoder.js';
-import { features } from '../../modules/cork/src/wasm/features.js';
-import { emitRegion, finishModule, prepareModule } from '../../modules/cork/src/emit/region.js';
+import { buildHelpersModule } from '../../modules/cork/src/emit/helpers.js';
+import { emitRegion, finishModule, mathImports, prepareModule } from '../../modules/cork/src/emit/region.js';
 import { ownLayout, PAGE } from '../../modules/cork/src/runtime/layout.js';
 import { workspaceRun, WORKER_WORKSPACE_BYTES } from '../../modules/cork/src/emit/workspace.js';
 import { batchWords, readAnswer, readRequest, transferOf, writeAnswer, writeRequest }
@@ -24,7 +24,7 @@ import { keptEmitCache, readingSpace } from '../../modules/cork/src/runtime/kept
 import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
 import { isMain, median } from '../lib/common.mjs';
 import { corpus, HOST, IMAGE_BASE, images, OPTIONS } from '../lib/emit-corpus.mjs';
-import { formMs, markFormation, probes, trace } from './emit-probes.mjs';
+import { clocks, markFormation, probes, timeLookup, trace } from './emit-probes.mjs';
 
 const budget = new URL('./emit-stages.json', import.meta.url);
 const missing = 'not measured';
@@ -154,11 +154,20 @@ function workload(bits, hooks){
         }
     };
 
+    const ramSize = 16 << 20;
+    const layout = ownLayout({ ramSize, bits, ramBase: PAGE });
+    const memory = new WebAssembly.Memory({ initial: (ramSize + PAGE) / PAGE });
+    const helpers = new WebAssembly.Module(
+        /** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout)));
+    const imports = { env: { memory, rdtsc: ()=>0, ...mathImports(),
+        ...new WebAssembly.Instance(helpers, { env: { memory } }).exports,
+        table: new WebAssembly.Table({ element: 'anyfunc', initial: 0 }) } };
+
     /** @type {Uint8Array<ArrayBuffer>[]} */
     const modules = [];
     /** @param {typeof rows} inputs @param {boolean} [save] */
     function translate(inputs, save = false){
-        const ms = { form: 0, emit: 0, encode: 0, compile: 0 };
+        const ms = { form: 0, prepare: 0, emit: 0, encode: 0, compile: 0, instantiate: 0 };
         for (const { read, entry } of inputs)
         {
             for (const { processors = 1, checked = true, hostFeatures, ...options } of OPTIONS)
@@ -167,11 +176,13 @@ function workload(bits, hooks){
                 const start = performance.now();
                 const region = formRegion(read, entry, form);
                 const formed = performance.now();
-                mark('emit');
+                mark('prepare');
                 const builder = new ModuleBuilder();
-                const layout = ownLayout({ ramSize: 16 << 20, processors, ramBase: PAGE, bits });
-                const context = prepareModule(builder, layout,
-                    { ...features(), ...hostFeatures }, {}, options);
+                const state = ownLayout({ ramSize, processors, ramBase: PAGE, bits });
+                // Probing the real host would compile and instantiate a module inside prepare.
+                const context = prepareModule(builder, state, hostFeatures, {}, options);
+                const prepared = performance.now();
+                mark('emit');
                 const { functionIndex } = emitRegion(context, region, { entryTop: 0, checked });
                 finishModule(context, [functionIndex]);
                 builder.exportFunction('region', functionIndex);
@@ -182,15 +193,19 @@ function workload(bits, hooks){
                 mark('');
                 if (!marks)
                 {
-                    new WebAssembly.Module(wasm);
-                    ms.compile += performance.now() - encoded;
+                    const module = new WebAssembly.Module(wasm);
+                    const compiled = performance.now();
+                    new WebAssembly.Instance(module, imports);
+                    ms.instantiate += performance.now() - compiled;
+                    ms.compile += compiled - encoded;
                 }
                 if (save)
                 {
                     modules.push(wasm);
                 }
                 ms.form += formed - start;
-                ms.emit += emitted - formed;
+                ms.prepare += prepared - formed;
+                ms.emit += emitted - prepared;
                 ms.encode += encoded - emitted;
             }
         }
@@ -236,7 +251,6 @@ function workload(bits, hooks){
             batches.push({ jobs: list.slice(i, i + 32), pages, form });
         }
     }
-    const layout = ownLayout({ ramSize: 16 << 20, bits, ramBase: PAGE });
     /** @param {boolean} copies */
     function relink(copies){
         for (const batch of batches)
@@ -253,12 +267,16 @@ function workload(bits, hooks){
             return bytes && read(bytes);
         });
         const cache = keptEmitCache(space);
+        if (!marks)
+        {
+            timeLookup(cache);
+        }
         return ['fresh', 'replay'].map(kind=>{
             const arm = copies ? `${kind}+copies` : kind;
-            const before = formMs;
+            const before = { ...clocks };
             const initial = cache.hits;
             let ms = 0;
-            let compileMs = 0;
+            let compileMs = 0, instantiateMs = 0, encodeMs = 0;
             // The whole batch can hide a regression in the worker's decoder.
             if (marks && arm === 'fresh')
             {
@@ -276,9 +294,14 @@ function workload(bits, hooks){
                 {
                     throw new Error(`${bits} ${arm} relink failed`);
                 }
+                encodeMs += built.encodeMs;
                 const encoded = performance.now();
-                new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (built.module));
-                compileMs += performance.now() - encoded;
+                const module = new WebAssembly.Module(
+                    /** @type {Uint8Array<ArrayBuffer>} */ (built.module));
+                const compiled = performance.now();
+                new WebAssembly.Instance(module, imports);
+                instantiateMs += performance.now() - compiled;
+                compileMs += compiled - encoded;
                 for (const { name, bytes } of space.taken())
                 {
                     map.set(name, bytes);
@@ -290,7 +313,11 @@ function workload(bits, hooks){
             {
                 throw new Error('replay not measured - no kept hits');
             }
-            return { arm, ms, hits, compileMs, formMs: formMs - before || null };
+            return { arm, ms, hits, compileMs, instantiateMs, encodeMs: encodeMs || null,
+                formMs: clocks.form - before.form || null,
+                lookupMs: clocks.lookup - before.lookup || null,
+                prepareMs: clocks.prepare - before.prepare || null,
+                emitMs: clocks.emit - before.emit || null };
         });
     }
     // Deliver the fresh answers after emission so the sampler never charges the
@@ -421,6 +448,15 @@ function workload(bits, hooks){
             }
             mark('');
         }, compileInterval));
+        const compiled = modules.map(wasm=>new WebAssembly.Module(wasm));
+        add(bytes, await sample(session, ()=>{
+            mark('instantiate');
+            for (const module of compiled)
+            {
+                new WebAssembly.Instance(module, imports);
+            }
+            mark('');
+        }, compileInterval));
         for (const copies of [false, true])
         {
             add(bytes, await sample(session, ()=>relink(copies)));
@@ -465,6 +501,12 @@ export function compare(keptBytes, measured, tolerance){
 /** @param {number} n @param {number} digits */
 const show = (n, digits)=>Number.isFinite(n) && n > 0 ? n.toFixed(digits) : missing;
 
+/** @param {(number | null)[]} times @param {number} count */
+export function stageTime(times, count){
+    return times.length && times.every(t=>t !== null && t > 0 && Number.isFinite(t))
+        ? show(median(times.map(Number)) * 1000 / count, 2) : missing;
+}
+
 async function main(){
     const { values } = parseArgs({ options: { runs: { type: 'string', default: '3' },
         json: { type: 'string' }, check: { type: 'boolean' }, write: { type: 'boolean' } } });
@@ -497,11 +539,11 @@ async function main(){
             const value = bytes[stage] / count;
             measured[`${bits}.${stage}`] = value > 0 ? value : NaN;
             console.log(`${bits}   ${stage.padEnd(13)} ${String(count).padStart(7)}`
-                + ` ${show(median(times) * 1000 / count, 2).padStart(11)}`
+                + ` ${stageTime(times, count).padStart(11)}`
                 + ` ${show(value, 1).padStart(11)}${detail}`);
         }
-        for (const stage of /** @type {const} */ (['decode', 'unrecorded', 'form', 'emit', 'encode',
-            'compile']))
+        for (const stage of /** @type {const} */ (['decode', 'unrecorded', 'form', 'prepare',
+            'emit', 'encode', 'compile', 'instantiate']))
         {
             row(stage, regions, sweeps.map(s=>s.ms[stage]));
         }
@@ -516,6 +558,16 @@ async function main(){
         }
         row('worker', jobs, received.map(one=>one.worker));
         row('executor', jobs, received.map(one=>one.executor));
+        const stages = /** @type {const} */ (['formMs', 'lookupMs', 'prepareMs', 'emitMs',
+            'encodeMs', 'compileMs', 'instantiateMs']);
+        console.log('us/job'.padEnd(15) + stages.map(key=>key.slice(0, -2).padStart(14)).join(''));
+        for (const [i, { arm }] of sweeps[0].relink.entries())
+        {
+            console.log(arm.padEnd(15) + stages.map(key=>{
+                const times = sweeps.map(s=>s.relink[i][key]);
+                return stageTime(times, jobs).padStart(14);
+            }).join(''));
+        }
     }
     session.disconnect();
     if (values.json)

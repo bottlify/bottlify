@@ -46,7 +46,7 @@
  */
 
 import { CF, DF, PF, ZF, ARITH_FLAGS } from '../decode/table.js';
-import { Body, EMPTY, ValType, leb128Length, signedLength } from '../wasm/encoder.js';
+import { Body, EMPTY, ModuleBuilder, ValType, leb128Length, signedLength } from '../wasm/encoder.js';
 import { LocalSet } from '../wasm/local-set.js';
 import {
     ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
@@ -432,6 +432,60 @@ const recordFieldsOf = layout=>{
  * @property {number} [trap]           the host's trap import, called from inside a region
  */
 
+/** Only the declarations and indices survive preparation. Keep room for alternating
+ * table and trap imports without retaining every memory limit ever seen.
+ * @type {Map<string, ReturnType<typeof declareImports>>} */
+const signatures = new Map();
+
+/** @param {ModuleContext['layout']} layout @param {ModuleContext['width']} width
+ * @param {number} min @param {number | undefined} max @param {boolean} shared
+ * @param {boolean} hashed @param {boolean} hasTrap */
+function declareImports(layout, width, min, max, shared, hashed, hasTrap){
+    const m = new ModuleBuilder();
+    m.importMemory('env', 'memory', {
+        min, max, shared, index64: layout.address === 'i64',
+    });
+    const bases = importBases(m, layout);
+    if (hashed)
+    {
+        m.importTable('env', 'table', 0);
+    }
+    // The host's call channel, when the layout has a port for it: called
+    // from inside a region with the state block written back, it answers
+    // whether the handler moved EIP.
+    const trap = !hasTrap
+        ? undefined
+        : m.importFunction('env', 'trap',
+            m.type({ params: [ValType.i32], results: [ValType.i32] }));
+    // A double carries the host clock exactly below 2^53 and avoids a BigInt per read.
+    const rdtsc = m.importFunction('env', 'rdtsc',
+        m.type({ params: [], results: [ValType.f64] }));
+    // The transcendentals wasm has no operation for, as the host's Math.
+    const unary = m.type({ params: [ValType.f64], results: [ValType.f64] });
+    /** @type {Record<string, number>} the others' types, by name */
+    const types = {
+        atan2: m.type({ params: [ValType.f64, ValType.f64], results: [ValType.f64] }),
+        libm: m.type({ params: [ValType.i32, ValType.f64, ValType.f64],
+            results: [ValType.f64] }),
+    };
+    /** @type {Record<string, number>} */
+    const math = {};
+    for (const name of MATH_IMPORTS)
+    {
+        math[name] = m.importFunction('env', name, types[name] ?? unary);
+    }
+    const regionType = m.type({
+        params: [ValType.i32, ValType.i32, ...width.carried.map(()=>width.regType),
+            ...width.range === undefined ? [] : [layout.address === 'i64' ? ValType.i64
+                : ValType.i32]],
+        results: [ValType.i32],
+    });
+    const helpers = importHelpers(m, width.bits === 64, layout.space !== undefined,
+        layout.address === 'i64');
+    return { prefix: m.preparedImports(), bases, trap, rdtsc, math: Object.freeze(math),
+        regionType, helpers };
+}
+
 /**
  * Prepares a module for region functions: the memory import, the flag
  * helper, the region function type.
@@ -506,71 +560,35 @@ export function prepareModule(m, layout, features, memory = {},
         : layout.tables + tablesSize(layout);
     const heldPages = layout.ramFloor !== undefined ? ramPages
         : Math.min(ramPages, Math.ceil(tablesEnd / 65536));
-    m.importMemory('env', 'memory', {
-        min: Math.max(1, Math.min(heldPages, memory.maxPages ?? heldPages)),
-        ...(memory.maxPages === undefined ? {} : { max: memory.maxPages }),
-        shared: memory.shared ?? false,
-        index64: layout.address === 'i64',
-    });
-    const bases = importBases(m, layout);
+    const max = memory.maxPages;
+    const min = Math.max(1, Math.min(heldPages, max ?? heldPages));
+    const shared = memory.shared ?? false;
     const hashed = hash && features.tailCalls;
-    if (hashed)
+    const hasTrap = trapPort !== undefined;
+    const key = `${min}/${max}/${shared}/${hashed}/${hasTrap}/${width.bits}/${width.range}`
+        + `/${layout.placed === true}/${layout.shared === true}/${layout.address === 'i64'}`
+        + `/${layout.space !== undefined}`;
+    let signature = signatures.get(key);
+    if (!signature)
     {
-        m.importTable('env', 'table', 0);
+        signature = declareImports(layout, width, min, max, shared, hashed, hasTrap);
+        if (signatures.size === 4)
+        {
+            signatures.delete(/** @type {string} */ (signatures.keys().next().value));
+        }
+        signatures.set(key, signature);
     }
-    // The host's call channel, when the layout has a port for it: called
-    // from inside a region with the state block written back, it answers
-    // whether the handler moved EIP.
-    const trap = trapPort === undefined
-        ? undefined
-        : m.importFunction('env', 'trap',
-            m.type({ params: [ValType.i32], results: [ValType.i32] }));
-    // Imports come before the helpers, which are functions. The time-stamp
-    // counter is the host's clock, so `rdtsc` needs no crossing and the
-    // interpreter and translated code read one counter. Its count comes as a
-    // double, whole and below 2^53: an i64 result would be a BigInt the host
-    // makes for every rdtsc, and a program reading the counter in every frame's
-    // timing made the collector the engine thread's largest cost.
-    const rdtsc = m.importFunction('env', 'rdtsc',
-        m.type({ params: [], results: [ValType.f64] }));
-    // The transcendentals wasm has no operation for, as the host's Math.
-    const unary = m.type({ params: [ValType.f64], results: [ValType.f64] });
-    /** @type {Record<string, number>} the others' types, by name */
-    const types = {
-        atan2: m.type({ params: [ValType.f64, ValType.f64], results: [ValType.f64] }),
-        libm: m.type({ params: [ValType.i32, ValType.f64, ValType.f64],
-            results: [ValType.f64] }),
-    };
-    /** @type {Record<string, number>} */
-    const math = {};
-    for (const name of MATH_IMPORTS)
-    {
-        math[name] = m.importFunction('env', name, types[name] ?? unary);
-    }
-    const regionType = m.type({
-        params: [ValType.i32, ValType.i32, ...width.carried.map(()=>width.regType),
-            ...width.range === undefined ? [] : [layout.address === 'i64' ? ValType.i64
-                : ValType.i32]],
-        results: [ValType.i32],
-    });
-    // The helpers are one shared module every region imports, rather than a
-    // copy in each; the host instantiates it once with the same memory (they
-    // are defined in `./helpers.js`).
-    const {
-        materialise, f80ToF64, f64ToF80, round, codeHit, f64ToBcd, x87Invalid, remainder, spanHit,
-        windowHit, frameHit,
-    } = importHelpers(m, width.bits === 64, layout.space !== undefined,
-        layout.address === 'i64');
+    m.useImports(signature.prefix);
+    const { bases, trap, rdtsc, math, regionType, helpers } = signature;
+    const { materialise } = helpers;
     // Whether the module ran since the host last looked, whoever entered it: the
     // host's loop or a tail call from another module, which the host never sees.
     const entered = m.global(ValType.i32, true, 0);
     m.exportGlobal('entered', entered);
     /** @type {ModuleContext} */
     const context = {
-        m, width, regionType, entered, materialise, layout, features, f80ToF64, f64ToF80, round,
-        math, hash: hashed, codeHit, spanHit, windowHit, frameHit, f64ToBcd, x87Invalid, remainder,
-        rdtsc,
-        leaveOut, ...bases,
+        m, width, regionType, entered, layout, features, math, hash: hashed, rdtsc,
+        leaveOut, ...bases, ...helpers,
     };
     if (trapPort !== undefined)
     {

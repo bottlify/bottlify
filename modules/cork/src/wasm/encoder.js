@@ -72,10 +72,7 @@ export function leb128u(value){
 
 /** @param {number[]} out @param {number} value */
 function appendUnsigned(out, value){
-    if (!Number.isInteger(value) || value < 0 || value > 0xffffffff)
-    {
-        throw new Error(`encoder: ${value} is not an unsigned 32-bit integer`);
-    }
+    unsigned(value);
     let rest = value;
     for (;;)
     {
@@ -86,6 +83,14 @@ function appendUnsigned(out, value){
         {
             return out;
         }
+    }
+}
+
+/** @param {number} value */
+function unsigned(value){
+    if (!Number.isInteger(value) || value < 0 || value > 0xffffffff)
+    {
+        throw new Error(`encoder: ${value} is not an unsigned 32-bit integer`);
     }
 }
 
@@ -150,24 +155,8 @@ export function signedLength(low, high = low >> 31){
 
 /** @param {string} text @returns {number[]} a name as the format writes one */
 function name(text){
-    // A batch names every function and export: ASCII, the names cork makes, is
-    // its own UTF-8 without an encoder's round trip.
-    let ascii = true;
-    for (let i = 0; i < text.length && ascii; i++)
-    {
-        ascii = text.charCodeAt(i) < 0x80;
-    }
-    if (!ascii)
-    {
-        const bytes = [...UTF8.encode(text)];
-        return [...leb128u(bytes.length), ...bytes];
-    }
-    const out = leb128u(text.length);
-    for (let i = 0; i < text.length; i++)
-    {
-        out.push(text.charCodeAt(i));
-    }
-    return out;
+    const bytes = UTF8.encode(text);
+    return vector([...bytes], bytes.length);
 }
 
 /** @param {number[]} bytes @param {number} count @returns {number[]} a vector with its count */
@@ -524,7 +513,10 @@ export class Body {
 
     /** Unsigned LEB128, 0 .. 2^32 - 1. @param {number} value */
     u32(value){
-        this.reserve(5);
+        if (this.size + 5 > this.buffer.length)
+        {
+            this.reserve(leb128Length(value >>> 0));
+        }
         let rest = value >>> 0;
         while (rest >= 0x80)
         {
@@ -1273,6 +1265,8 @@ export class ModuleBuilder {
     constructor(){
         /** @type {string[]} signatures, as "params|results" keys, by type index */
         this.types = [];
+        /** @type {ReturnType<ModuleBuilder['preparedImports']> | undefined} */
+        this.prefix = undefined;
         /** @type {number[][]} */
         this.typeBytes = [];
         /** @type {number[][]} import entries, in declaration order */
@@ -1305,15 +1299,45 @@ export class ModuleBuilder {
         this.globals = [];
         /** Whether its first global is where the process's range lies (`RANGE_GLOBAL`). */
         this.importsRange = false;
-        /** @type {number[][]} */
+        /** @type {{field: string, kind: number, index: number}[]} */
         this.exports = [];
         /** @type {number | null} */
         this.tableMin = null;
         this.importedTable = false;
         /** @type {{ offset: number, functions: number[] }[]} */
         this.elements = [];
-        /** @type {[number, string][]} function index and name, for the `name` section */
+        /** Reserved functions can be named out of order. @type {string[]} */
         this.functionNames = [];
+        this.named = 0;
+    }
+
+    /** Pack the common prefix once. More types or imports follow it in each module. */
+    preparedImports(){
+        if (this.prefix)
+        {
+            throw new Error('encoder: imports already prepared');
+        }
+        return {
+            types: this.types.slice(), typeBytes: Uint8Array.from(this.typeBytes.flat()),
+            count: this.imports.length, imports: Uint8Array.from(this.imports.flat()),
+            importedFunctions: this.importedFunctions, importedGlobals: this.importedGlobals,
+            importsRange: this.importsRange, importedTable: this.importedTable,
+        };
+    }
+
+    /** @param {ReturnType<ModuleBuilder['preparedImports']>} prefix */
+    useImports(prefix){
+        if (this.prefix || this.types.length || this.imports.length || this.functions.length
+            || this.globals.length || this.tableMin !== null)
+        {
+            throw new Error('encoder: prepared imports need an empty module');
+        }
+        this.prefix = prefix;
+        this.types = prefix.types.slice();
+        this.importedFunctions = prefix.importedFunctions;
+        this.importedGlobals = prefix.importedGlobals;
+        this.importsRange = prefix.importsRange;
+        this.importedTable = prefix.importedTable;
     }
 
     /**
@@ -1480,7 +1504,7 @@ export class ModuleBuilder {
         }
         if (exportAs !== undefined)
         {
-            this.exports.push([...name(exportAs), 0x00, ...leb128u(index)]);
+            this.exportFunction(exportAs, index);
         }
         return index;
     }
@@ -1609,31 +1633,34 @@ export class ModuleBuilder {
      * @param {number} functionIndex @param {string} functionName
      */
     nameFunction(functionIndex, functionName){
-        this.functionNames.push([functionIndex, functionName]);
+        if (functionIndex >= this.importedFunctions + this.functions.length)
+        {
+            throw new Error('encoder: name for an unknown function');
+        }
+        unsigned(functionIndex);
+        if (this.functionNames[functionIndex] === undefined)
+        {
+            this.named++;
+        }
+        this.functionNames[functionIndex] = functionName;
         return this;
     }
 
     /** @param {string} field @param {number} functionIndex */
     exportFunction(field, functionIndex){
-        const entry = name(field);
-        entry.push(0x00);
-        for (const byte of leb128u(functionIndex))
-        {
-            entry.push(byte);
-        }
-        this.exports.push(entry);
+        this.exports.push({ field, kind: 0, index: functionIndex });
         return this;
     }
 
     /** @param {string} field @param {number} globalIndex */
     exportGlobal(field, globalIndex){
-        this.exports.push([...name(field), 0x03, ...leb128u(globalIndex)]);
+        this.exports.push({ field, kind: 3, index: globalIndex });
         return this;
     }
 
     /** @param {string} field */
     exportTable(field){
-        this.exports.push([...name(field), 0x01, 0x00]);
+        this.exports.push({ field, kind: 1, index: 0 });
         return this;
     }
 
@@ -1656,135 +1683,10 @@ export class ModuleBuilder {
         {
             throw new Error('encoder: a module encoded twice');
         }
-        // The module's pieces, laid out once into its bytes at the end: a body is
-        // a typed array and stays one, never spread through a JavaScript array
-        // nor copied into a buffer of its own function's first (a batch of
-        // hundreds of regions spent longer being assembled than compiled).
-        /** @type {(number[] | Uint8Array)[]} */
-        const parts = [];
-        let total = 0;
-        /** @param {number[] | Uint8Array} piece */
-        const put = piece=>{
-            parts.push(piece);
-            total += piece.length;
-        };
-        /** @param {number[]} out @param {ArrayLike<number>} bytes */
-        const append = (out, bytes)=>{
-            for (let i = 0; i < bytes.length; i++)
-            {
-                out.push(bytes[i]);
-            }
-            return out;
-        };
-        /** A section with its id and size, or nothing when its content is empty.
-         * @param {number} id @param {number[]} content */
-        const section = (id, content)=>{
-            if (content.length > 0)
-            {
-                put(append([id], leb128u(content.length)));
-                put(content);
-            }
-        };
-        /** @param {number[][]} entriesOf */
-        const entries = entriesOf=>{
-            const out = leb128u(entriesOf.length);
-            for (const entry of entriesOf)
-            {
-                append(out, entry);
-            }
-            return out;
-        };
-
-        // The branch hints, by function: its index and count, then an offset, a size of
-        // 1 and 0 (unlikely) each -- written into one buffer, as a region can have
-        // hundreds and a batch hundreds of regions.
-        const hints = new Body();
-        let hinted = 0;
-        /** Each function's size, local declarations and body, in order. @type {(number[] | Uint8Array)[]} */
-        const codes = [];
-        let codeLength = 0;
-        for (let at = 0; at < this.functions.length; at++)
-        {
-            const { locals: declared, body, hints: marked } = this.functions[at];
-            if (marked.length > 0)
-            {
-                // Hint offsets include the local declarations before the first instruction.
-                hinted++;
-                hints.u32(this.importedFunctions + at).u32(marked.length);
-                for (const offset of marked)
-                {
-                    hints.u32(declared.length + offset).byte(1).byte(0);
-                }
-            }
-            const size = leb128u(declared.length + body.length);
-            codes.push(size, declared, body);
-            codeLength += size.length + declared.length + body.length;
-        }
-        const functionTypes = leb128u(this.functions.length);
-        for (const { typeIndex } of this.functions)
-        {
-            append(functionTypes, leb128u(typeIndex));
-        }
-        const table = this.tableMin === null
-            ? []
-            : [ValType.funcref, 0x00, ...leb128u(this.tableMin)];
-        const elements = this.elements.map(({ offset, functions })=>[
-            0x00, ...new Body().i32const(offset).toBytes(),
-            ...vector(functions.flatMap(index=>leb128u(index)), functions.length),
-        ]);
-
-        put([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
-        section(1, entries(this.typeBytes));
-        section(2, entries(this.imports));
-        section(3, functionTypes);
-        section(4, this.tableMin === null ? [] : vector(table, 1));
-        section(6, entries(this.globals));
-        section(7, entries(this.exports));
-        section(9, entries(elements));
-        if (hinted > 0)
-        {
-            // Custom, but before the code section: an engine reads it while it compiles.
-            const title = name('metadata.code.branch_hint');
-            const count = leb128u(hinted);
-            const content = hints.buffer.subarray(0, hints.length);
-            put(append([0x00], leb128u(title.length + count.length + content.length)));
-            put(title);
-            put(count);
-            put(content);
-        }
-        if (this.functions.length > 0)
-        {
-            const count = leb128u(this.functions.length);
-            put(append([10], leb128u(count.length + codeLength)));
-            put(count);
-            for (const piece of codes)
-            {
-                put(piece);
-            }
-        }
-        if (this.functionNames.length > 0)
-        {
-            // The custom `name` section, last: its function-names subsection (1)
-            // maps indices to names.
-            // In the order of the indices, as the section has them: a function
-            // written into a reserved index is named after the ones above it.
-            const map = leb128u(this.functionNames.length);
-            for (const [index, functionName] of [...this.functionNames].sort((a, b)=>a[0] - b[0]))
-            {
-                append(append(map, leb128u(index)), name(functionName));
-            }
-            const head = append(append(name('name'), [0x01]), leb128u(map.length));
-            put(append([0x00], leb128u(head.length + map.length)));
-            put(head);
-            put(map);
-        }
-        const out = new Uint8Array(before + total).subarray(before);
-        let at = 0;
-        for (const piece of parts)
-        {
-            out.set(piece, at);
-            at += piece.length;
-        }
+        const writer = idle ?? new Sections();
+        idle = undefined;
+        const out = writer.encode(this, before);
+        idle = writer;
         this.encoded = true;
         for (const buffer of this.held)
         {
@@ -1793,7 +1695,211 @@ export class ModuleBuilder {
         this.held = [];
         this.chunk = NONE;
         this.scratch = NONE;
-        hints.release();
         return out;
+    }
+}
+
+/** One synchronous assembly at a time. Only the cursors stay here between modules.
+ * @type {Sections | undefined} */
+let idle;
+
+/** Section sizes precede the bytes they measure. Leave those positions for the
+ * final span pass, just as for exits in a function. Bodies stay in their chunks. */
+class Sections extends Body {
+    constructor(){
+        super(NONE);
+        this.out = new Body(NONE);
+        /** @type {number[]} */
+        this.positions = [];
+        /** @type {number[]} */
+        this.lengths = [];
+        this.count = 0;
+        this.extra = 0;
+    }
+
+    /** @param {number} value */
+    u32(value){
+        unsigned(value);
+        return super.u32(value);
+    }
+
+    /** @param {number} id */
+    begin(id){
+        this.byte(id);
+        this.positions[this.count] = this.size;
+        this.lengths[this.count] = this.size + this.extra;
+        return this.count++;
+    }
+
+    /** Inner lengths count towards the enclosing section.
+     * @param {number} slot */
+    finish(slot){
+        const length = this.size + this.extra - this.lengths[slot];
+        this.lengths[slot] = length;
+        this.extra += leb128Length(length);
+    }
+
+    /** @param {number} id @param {number[][]} entries @param {number} [count]
+     * @param {Uint8Array} [prefix] */
+    entries(id, entries, count = 0, prefix = NONE){
+        const slot = this.begin(id);
+        this.u32(count + entries.length);
+        this.reserve(prefix.length);
+        this.buffer.set(prefix, this.size);
+        this.size += prefix.length;
+        for (const entry of entries)
+        {
+            this.reserve(entry.length);
+            this.buffer.set(entry, this.size);
+            this.size += entry.length;
+        }
+        this.finish(slot);
+    }
+
+    /** @param {string} text */
+    text(text){
+        const start = this.size;
+        this.u32(text.length).reserve(text.length);
+        for (let i = 0; i < text.length; i++)
+        {
+            const code = text.charCodeAt(i);
+            if (code > 127)
+            {
+                const bytes = UTF8.encode(text);
+                this.size = start;
+                this.u32(bytes.length).reserve(bytes.length);
+                this.buffer.set(bytes, this.size);
+                this.size += bytes.length;
+                return this;
+            }
+            this.buffer[this.size++] = code;
+        }
+        return this;
+    }
+
+    /** @param {ModuleBuilder} m @param {number} before */
+    encode(m, before){
+        this.buffer = bufferOf(1024);
+        this.size = this.spanStart = this.count = this.extra = 0;
+        this.byte(0).byte(0x61).byte(0x73).byte(0x6d).byte(1).byte(0).byte(0).byte(0);
+        this.entries(1, m.typeBytes, m.prefix?.types.length, m.prefix?.typeBytes);
+        this.entries(2, m.imports, m.prefix?.count, m.prefix?.imports);
+        const functions = m.functions;
+        const types = this.begin(3);
+        this.u32(functions.length);
+        let hinted = 0;
+        let codeLength = 0;
+        for (const fn of functions)
+        {
+            this.u32(fn.typeIndex);
+            if (fn.hints.length)
+            {
+                hinted++;
+            }
+            const length = fn.locals.length + fn.body.length;
+            codeLength += leb128Length(length) + length;
+        }
+        this.finish(types);
+        if (m.tableMin !== null)
+        {
+            const table = this.begin(4);
+            this.u32(1).byte(ValType.funcref).byte(0).u32(m.tableMin);
+            this.finish(table);
+        }
+        this.entries(6, m.globals);
+        const exports = this.begin(7);
+        this.u32(m.exports.length);
+        for (const entry of m.exports)
+        {
+            this.text(entry.field).byte(entry.kind).u32(entry.index);
+        }
+        this.finish(exports);
+        const elements = this.begin(9);
+        this.u32(m.elements.length);
+        for (const entry of m.elements)
+        {
+            this.byte(0).i32const(entry.offset).byte(0x0b).u32(entry.functions.length);
+            for (const index of entry.functions)
+            {
+                this.u32(index);
+            }
+        }
+        this.finish(elements);
+        if (hinted)
+        {
+            // An engine reads hints before code. Its offsets include local declarations.
+            const hints = this.begin(0);
+            this.text('metadata.code.branch_hint').u32(hinted);
+            for (let i = 0; i < functions.length; i++)
+            {
+                const { locals, hints: marked } = functions[i];
+                if (marked.length)
+                {
+                    this.u32(m.importedFunctions + i).u32(marked.length);
+                    for (const offset of marked)
+                    {
+                        this.u32(locals.length + offset).byte(1).byte(0);
+                    }
+                }
+            }
+            this.finish(hints);
+        }
+        let code = -1;
+        if (functions.length)
+        {
+            code = this.begin(10);
+            this.u32(functions.length);
+            this.extra += codeLength;
+            this.finish(code);
+        }
+        const bodiesAt = this.size;
+        if (m.named)
+        {
+            const names = this.begin(0);
+            this.text('name');
+            const map = this.begin(1);
+            this.u32(m.named);
+            for (let i = 0; i < m.functionNames.length; i++)
+            {
+                const text = m.functionNames[i];
+                if (text !== undefined)
+                {
+                    this.u32(i);
+                    this.text(text);
+                }
+            }
+            this.finish(map);
+            this.finish(names);
+        }
+
+        const bytes = new Uint8Array(before + this.size + this.extra);
+        const out = this.out;
+        out.buffer = bytes;
+        out.size = before;
+        for (let i = 0; i < this.count; i++)
+        {
+            out.span(this, this.positions[i]).u32(this.lengths[i]);
+            if (i === code)
+            {
+                out.span(this, bodiesAt);
+                for (const { locals, body } of functions)
+                {
+                    out.u32(locals.length + body.length);
+                    bytes.set(locals, out.size);
+                    out.size += locals.length;
+                    bytes.set(body, out.size);
+                    out.size += body.length;
+                }
+            }
+        }
+        out.span(this, this.size);
+        if (out.size !== bytes.length || out.buffer !== bytes)
+        {
+            throw new Error('encoder: section layout disagrees with module length');
+        }
+        out.buffer = NONE;
+        spare(this.buffer);
+        this.buffer = NONE;
+        return before ? bytes.subarray(before) : bytes;
     }
 }
