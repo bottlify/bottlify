@@ -1052,6 +1052,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-bundle-characters.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Every built Core JavaScript file fits in Latin-1, including regular expressions",
+   "command": "npm run build && node tools/checks/check-bundle-characters.mjs",
+   "tests": [
+    "tools/checks/check-bundle-characters.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-package-files.mjs",
    "category": "checks",
    "kind": "check",

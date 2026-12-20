@@ -74,3 +74,15 @@ test('a sort key\'s levels end in 0x01, the key in 0x00, and order as the compar
     assert.deepEqual(sortKey('\tJUST! A\r\n', NORM_IGNORESYMBOLS | NORM_IGNORECASE),
         sortKey('justa', 0));
 });
+
+test('word sorting keeps both direction marks and ignores a zero-width space', ()=>{
+    for (const mark of ['\u200e', '\u200f'])
+    {
+        assert.notEqual(compareText('a' + mark, 'a', 0), 0);
+    }
+    assert.equal(compareText('a\u200b', 'a', 0), 0);
+});
+
+test('numeric sorting counts all three Latin-1 superscripts as digits', ()=>{
+    assert.equal(compareText('¹²³', '123', SORT_DIGITSASNUMBERS), 0);
+});

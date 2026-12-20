@@ -60,8 +60,8 @@ export class XmlError extends Error {
 }
 
 const NAMED = Object.freeze({ lt: '<', gt: '>', amp: '&', quot: '"', apos: '\'' });
-const NAME_START = /[A-Za-z_:À-�]/;
-const NAME_CHAR = /[A-Za-z0-9_:.\-·À-�]/;
+const NAME_START = /[A-Za-z_:\u00c0-\ufffd]/;
+const NAME_CHAR = /[A-Za-z0-9_:.\-\u00b7\u00c0-\ufffd]/;
 
 /**
  * Text as a document's bytes say it is: a byte-order mark first, then UTF-16

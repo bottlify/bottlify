@@ -87,7 +87,7 @@ const isLetter = character=>/\p{L}/u.test(character);
 const isMark = character=>/\p{M}/u.test(character);
 /** @param {string} character */
 const isIgnorable = character=>/[\p{Cf}\p{Cs}\p{Co}\p{Cn}]/u.test(character)
-    && !/[‎‏]/.test(character);
+    && !/[\u200e\u200f]/.test(character);
 
 /**
  * A script's band, from its letters' code points: Latin first, then Greek,
@@ -334,7 +334,7 @@ const markWeight = mark=>{
  * @returns {number | null}
  */
 function digitValue(character){
-    if (!/[\p{Nd}²³¹]/u.test(character))
+    if (!/[\p{Nd}\u00b2\u00b3\u00b9]/u.test(character))
     {
         return null;
     }

@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LOCALES, lcidOfName, localeByLcid, localeByName } from './locales.js';
+import { LCTYPE, localeValues } from './locale-data.js';
 
 test('an LCID names its locale and its pages; a neutral one stands for its default locale', ()=>{
     // Wine's codepage.c test_threadcp and locale.c's neutralsublang tables.
@@ -42,4 +43,15 @@ test('every locale has one LCID and one name', ()=>{
     assert.equal(new Set(LOCALES.map(locale=>locale.lcid)).size, LOCALES.length);
     assert.equal(new Set(LOCALES.map(locale=>locale.name.toLowerCase())).size, LOCALES.length);
     assert.ok(LOCALES.every(locale=>localeByLcid(locale.specific)?.neutral === false));
+});
+
+test('date pictures strip every direction mark from literal separators', t=>{
+    const locale = localeByName('fr-FR');
+    assert.ok(locale);
+    t.mock.method(Intl.DateTimeFormat.prototype, 'formatToParts', ()=>[
+        { type: 'day', value: '31' },
+        { type: 'literal', value: '\u200e/\u200f' },
+        { type: 'month', value: '12' },
+    ]);
+    assert.equal(localeValues(locale).strings.get(LCTYPE.SSHORTDATE), 'dd/MM');
 });

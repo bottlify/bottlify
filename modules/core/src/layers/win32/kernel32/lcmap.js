@@ -239,7 +239,7 @@ export function mapText(text, flags, isSymbol, turkish){
         out = [...out].map(character=>{
             const letter = /\p{L}/u.test(character);
             const mapped = letter ? caseOf(character, start, linguistic, turkish) : character;
-            start = !letter && !/['’]/.test(character);
+            start = !letter && !/['\u2019]/.test(character);
             return mapped;
         }).join('');
     }

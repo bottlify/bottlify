@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LCMAP_FULLWIDTH, LCMAP_HALFWIDTH, LCMAP_HIRAGANA, LCMAP_KATAKANA, LCMAP_LOWERCASE,
-    LCMAP_SORTKEY, LCMAP_UPPERCASE, mapText, validMapFlags } from './lcmap.js';
+    LCMAP_SORTKEY, LCMAP_TITLECASE, LCMAP_UPPERCASE, mapText, validMapFlags } from './lcmap.js';
 import { isSymbol } from './collation.js';
 
 const NORM_IGNORENONSPACE = 0x2;
@@ -63,4 +63,8 @@ test('flags taken alone or together as Windows takes them', ()=>{
     {
         assert.equal(validMapFlags(flags), true, flags.toString(16));
     }
+});
+
+test('title case keeps the word open across either apostrophe', ()=>{
+    assert.equal(map("DON'T DON\u2019T RE-DO", LCMAP_TITLECASE), "Don't Don\u2019t Re-Do");
 });

@@ -91,3 +91,18 @@ test('the paths a setup engine selects with', ()=>{
     assert.throws(()=>selectNodes(setup, 'a[@'), XPathError);
     assert.throws(()=>selectNodes(setup, 'count(//a)'), XPathError, 'not a node set');
 });
+
+test('an XML name can start with U+FFFD but not U+FFFE', ()=>{
+    assert.equal(parseXml('<\ufffd/>').children[0].name, '\ufffd');
+    assert.throws(()=>parseXml('<\ufffe/>'), XmlError);
+});
+
+test('an XML name can continue with U+FFFD but not U+FFFE', ()=>{
+    assert.equal(parseXml('<a\ufffd/>').children[0].name, 'a\ufffd');
+    assert.throws(()=>parseXml('<a\ufffe/>'), XmlError);
+});
+
+test('U+00C0 starts or continues a name and a middle dot only continues it', ()=>{
+    assert.equal(parseXml('<À·À/>').children[0].name, 'À·À');
+    assert.throws(()=>parseXml('<·/>'), XmlError);
+});

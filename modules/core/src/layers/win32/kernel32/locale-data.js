@@ -213,7 +213,7 @@ const SEPARATOR_FIXES = new Map([[' ', ' ']]);
 const picture = (parts, letters)=>parts.map(part=>{
     if (part.type === 'literal')
     {
-        const text = part.value.replace(/[‎‏]/g, '');
+        const text = part.value.replace(/[\u200e\u200f]/g, '');
         return /[A-Za-z']/.test(text) ? `'${text.replace(/'/g, '\'\'')}'` : text;
     }
     return letters[part.type] ?? '';

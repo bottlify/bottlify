@@ -4,22 +4,11 @@
  * See LICENSE for details
  */
 
-/**
- * Every source file @bottlify/core's package ships imports only files it ships.
- *
- * The package lists its source files one by one (`files` in its package.json),
- * and a file a listed one starts importing is not shipped unless someone adds
- * it: installed from the tarball, the package's entries then fail to import.
- * Twice a merge brought such an import (user32/display.js, programs/reg.js) and
- * only the packing integration test, minutes in, said so. This walks the
- * static imports of every listed file and fails on one that is not listed.
- *
- *   node tools/checks/check-package-files.mjs
- */
-
+// Core lists its source files individually. An unlisted import breaks the installed package.
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkBundles } from './check-bundle-characters.mjs';
 
 const CORE = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'modules', 'core');
 const manifest = JSON.parse(readFileSync(join(CORE, 'package.json'), 'utf8'));
@@ -62,3 +51,10 @@ if (missing.size > 0)
 }
 console.log(`check-package-files: the ${listed.size} files the package lists`
     + ' import only each other');
+
+// CI checks the source before building. The tools test checks a fresh build too.
+const dist = join(CORE, 'dist');
+if (existsSync(dist))
+{
+    console.log(`check-package-files: ${checkBundles(dist)} JavaScript bundles fit in Latin-1`);
+}
