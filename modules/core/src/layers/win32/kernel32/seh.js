@@ -869,11 +869,20 @@ export function createSeh(host){
             const slot = (registers.esp + index * 4) >>> 0;
             return host.isMapped(slot) ? hex(guest.u32(wholeAddress(slot))) : '?';
         };
+        // What each register points at now, read after the fault: a zero read
+        // there before and a value now is memory that changed under the access.
+        const pointedAt = ()=>['eax', 'ebx', 'ecx', 'edx', 'esi', 'edi']
+            .filter(name=>(registers[name] >>> 0) >= 0x10000 && host.isMapped(registers[name] >>> 0)
+                && host.isMapped((registers[name] + 31) >>> 0))
+            .map(name=>`, [${name}] ${Array.from({ length: 8 },
+                (_, index)=>hex(guest.u32(wholeAddress((registers[name] + index * 4) >>> 0))))
+                .join(' ')}`).join('');
         const state = reached && what.raisedFrom === undefined
             ? ` (${['eax', 'ebx', 'ecx', 'edx', 'esi', 'edi', 'ebp', 'esp']
                 .map(name=>`${name}=${hex(registers[name])}`).join(' ')}`
                 + `, code ${bytesAt(what.address, 8)}`
-                + `, stack ${Array.from({ length: 12 }, (_, index)=>stackWord(index)).join(' ')})`
+                + `, stack ${Array.from({ length: 12 }, (_, index)=>stackWord(index)).join(' ')}`
+                + `${pointedAt()})`
             : '';
         host.trace?.(`exception ${hex(what.code)}${told} at ${hex(what.address)}${reached}`
             + `${state}${refused}${caller}, `
