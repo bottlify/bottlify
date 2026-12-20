@@ -19,7 +19,7 @@
  */
 
 import { CRT_EFFECTS } from '../helpers.js';
-import { registerLocal } from './width.js';
+import { registerLocal, shiftCountMask } from './width.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { DF } from '../decode/table.js';
 import { isX87Opcode } from '../decode/decoder.js';
@@ -1223,7 +1223,7 @@ function accessOf(ins, word = 4){
     if (at === 0)
     {
         if ((op === 'shl' || op === 'shr' || op === 'sar') && operands[1].kind === 'imm'
-            && (/** @type {number} */ (operands[1].value) & 31) === 0)
+            && (/** @type {number} */ (operands[1].value) & shiftCountMask(ins.size)) === 0)
         {
             // A shift by a constant zero is no instruction at all to the emitter.
             return null;

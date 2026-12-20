@@ -124,3 +124,6 @@ export const widthOf = (layout, features = {})=>(layout.bits === 64 ? WIDTH_64
  * @param {{ width: Width }} e @param {number} r
  */
 export const registerLocal = (e, r)=>e.width.regLocal[r];
+
+/** What a shift or rotate takes of its count: mod 64 for a quadword, mod 32 else. @param {number} size */
+export const shiftCountMask = size=>(size === 8 ? 63 : 31);

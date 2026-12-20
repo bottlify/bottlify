@@ -1242,3 +1242,19 @@ test('an address past a RAM short of it is found at its distance from RAM\'s end
     }
     assert.equal(wrappedAddress(0x7ffe0000, 0x80000000), 0x7ffe0000, 'two gigabytes reach it');
 });
+
+test('a quadword shift by 32 through memory is planned like any shift, by 64 as none', async()=>{
+    const { MODE_64 } = await import('../decode/decoder.js');
+    /** The windows planned before a load and a shift by `count`. @param {number} count */
+    const windows = count=>{
+        // mov rax, [rbx]; shl qword [rbx+8], count; hlt
+        const bytes = [0x48, 0x8b, 0x03, 0x48, 0xc1, 0x63, 0x08, count, 0xf4];
+        const read = (/** @type {number} */ a)=>bytes[a - CODE] ?? 0xf4;
+        const region = formRegion(read, CODE, { mode: MODE_64 });
+        const plan = planRegion(region.blocks, { entry: CODE, long: true });
+        return [...plan.blocks[0].values()].flatMap(p=>p.checks.map(w=>[w.base, w.lo, w.width]));
+    };
+    assert.deepEqual(windows(1), [[3, 0, 16]], 'both accesses in one window');
+    assert.deepEqual(windows(32), windows(1), 'a count of 32 shifts a quadword');
+    assert.deepEqual(windows(64), [], 'a count of 64 is none for a quadword: no access');
+});

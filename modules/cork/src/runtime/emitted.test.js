@@ -237,6 +237,9 @@ const EMITTED = {
     // Long mode's shared epilogue stores what the parameters do not carry once, and
     // its `ret` to a call goes through it; a trap reloads the state once.
     213: '39b17a88817147a4',
+    // A quadword shift through memory by 32 to 63 is planned as a store (it was taken
+    // mod 32 there, as no instruction); the digest's code has none.
+    214: '39b17a88817147a4',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

@@ -61,7 +61,7 @@ import {
     HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS,
 } from './memory.js';
 import { importHelpers } from './helpers.js';
-import { LONG_SCRATCH, WIDTH_32, registerLocal, widthOf } from './width.js';
+import { LONG_SCRATCH, WIDTH_32, registerLocal, shiftCountMask, widthOf } from './width.js';
 import { atState, atTables, baseOf, importBases, intoState, intoTables, memory64Of, mmuAt,
     offsetPast, scratchLocals, deltaType,
     pageFlagsAt, usedAt } from './bases.js';
@@ -7817,5 +7817,5 @@ function shiftCount(instruction){
     {
         return -1;
     }
-    return /** @type {number} */ (count.value) & (instruction.size === 8 ? 63 : 31);
+    return /** @type {number} */ (count.value) & shiftCountMask(instruction.size);
 }

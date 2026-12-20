@@ -23,7 +23,7 @@
  */
 
 import { emitCrt } from './crt.js';
-import { LONG_WIDE, registerLocal } from './width.js';
+import { LONG_WIDE, registerLocal, shiftCountMask } from './width.js';
 
 export { translatesLong } from './long-ops.js';
 import { AF, CF, DF, OF, PF, SF, ZF } from '../decode/table.js';
@@ -2914,8 +2914,7 @@ function shift(e, instruction, flagsLive){
     const { op, operands, size } = instruction;
     const dst = operands[0], count = operands[1];
     const bits = size * 8;
-    // A quadword's count is taken mod 64, the others' mod 32.
-    const countMask = size === 8 ? 63 : 31;
+    const countMask = shiftCountMask(size);
     const staticCount = count.kind === 'imm' ? (/** @type {number} */ (count.value) & countMask)
         : -1;
     // Long mode's dword register is written by a shift of nothing too: its
@@ -3214,7 +3213,7 @@ function rotate(e, instruction, flagsLive){
  */
 function rotationCount(e, count, size){
     const { b } = e;
-    const countMask = size === 8 ? 63 : 31;
+    const countMask = shiftCountMask(size);
     if (count.kind === 'imm')
     {
         const raw = /** @type {number} */ (count.value) & countMask;
