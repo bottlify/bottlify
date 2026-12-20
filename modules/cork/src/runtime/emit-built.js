@@ -24,6 +24,7 @@ import { functionReferences } from '../wasm/calls.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { pageFlagsAt } from './layout.js';
 import { PageFlag, readableFrameOffset } from './pages.js';
+import { valueBytes } from './values.js';
 import { RECORD_ROOM } from './cache.js';
 
 /**
@@ -195,13 +196,22 @@ function jobKey({ entryTop, checked, copies, precision, floats, ownWindows, fram
 }
 
 /**
- * A relink's form options are the data sent to the worker. Include the whole page
- * allowance, so a newly permitted branch or callee also forces formation.
+ * Include every allowed page. Even an unread one can admit a new callee.
+ * @typedef {{ form: Uint8Array, lists: [number[], RelinkJob['targets'],
+ *     RelinkJob['stops'], RelinkJob['bases']] }} Inputs
  * @param {Pick<RelinkJob, 'targets' | 'stops' | 'bases'>} job
- * @param {string} form @param {number[]} pages
+ * @param {Uint8Array} form @param {number[]} pages @param {Inputs} [reuse]
+ * @returns {Inputs}
  */
-export function inputsOf(job, form, pages){
-    return form + JSON.stringify([pages, job.targets, job.stops, job.bases]);
+export function inputsOf(job, form, pages, reuse = undefined){
+    /** @type {Inputs} */
+    const inputs = reuse ?? { form, lists: [pages, undefined, undefined, undefined] };
+    inputs.form = form;
+    inputs.lists[0] = pages;
+    inputs.lists[1] = job.targets;
+    inputs.lists[2] = job.stops;
+    inputs.lists[3] = job.bases;
+    return inputs;
 }
 
 /** A body renumbered for its module, written here and copied by the module (`installKept`). */
@@ -331,7 +341,7 @@ function keptOf(m, first, own, prepared, region){
  * @param {({ region: import('../region.js').Region, entryTop: number, checked?: boolean,
  *     frameFallback?: number, ownWindows?: boolean,
  *     copies?: boolean, precision?: import('../emit/region.js').X87Precision,
- *     floats?: boolean, inputs?: string } | null)[]} jobs  null for changed bytes;
+ *     floats?: boolean, inputs?: Inputs } | null)[]} jobs  null for changed bytes;
  *     inputs: the replay signature of a region formed from snapshots;
  *     checked: an x87 region whose entries test nothing of the stack's shape;
  *     copies: the blocks inside a structured region's loops are entered through copies of
@@ -374,7 +384,7 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
  * `before` gives each job's last `keptAs` for diagnosing misses.
  * @param {number} count @param {(index: number) => EmitJob | RelinkJob | null} jobAt
  * @param {{ form: (index: number) => import('../region.js').Region,
- *     inputs: (job: RelinkJob) => string, read: (address: number) => number }} [replay]
+ *     inputs: (job: RelinkJob) => Inputs | undefined, read: (address: number) => number }} [replay]
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {Parameters<typeof emitBatch>[2]} features @param {EmitCache | undefined} cache
  * @param {NonNullable<Parameters<typeof emitBatch>[3]>} options
@@ -659,7 +669,11 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
     // The pages a region may be formed over: its own, else the batch's, else the given.
     const batchFormable = formable === undefined ? given : new Set(formable);
     let allowed = formable;
-    const signature = cache && JSON.stringify(form);
+    // The module context omits forming limits and helpers. Only the lists vary by job.
+    // The cache consumes them synchronously, including on a miss that keeps a function.
+    const signature = cache && valueBytes(form);
+    /** @type {Inputs | undefined} */
+    let inputs;
     const flags = ram && pageFlagsAt(ram);
     // The page read last, kept: forming reads a region's bytes in runs.
     let lastPage = -1;
@@ -760,8 +774,14 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
         return jobs[index];
     }, layout, features, options, cache, kept, {
         form: formAt, read: verify,
-        inputs: job=>signature === undefined ? ''
-            : inputsOf(job, signature, job.formable ?? (allowed ??= [...given.keys()])),
+        inputs(job){
+            if (signature)
+            {
+                inputs = inputsOf(job, signature, job.formable ?? (allowed ??= [...given.keys()]),
+                    inputs);
+            }
+            return inputs;
+        },
     });
 }
 

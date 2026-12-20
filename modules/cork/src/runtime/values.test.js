@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { listBytes, valueAt, valueBytes } from './values.js';
+import { listBytes, matchNumbers, valueAt, valueBytes } from './values.js';
 
 test('a value comes back as JSON would keep it, its numbers exact past 32 bits', ()=>{
     const value = { labels: [[0x140001000, 0], [-1, 2 ** 52 - 1]], cut: [], top: -0.5,
@@ -26,4 +26,21 @@ test('bytes that are no value throw, never read on past them', ()=>{
     assert.throws(()=>valueAt(new Uint8Array([42]), 0), /unknown tag/);
     assert.throws(()=>valueBytes(()=>{}), TypeError);
     assert.deepEqual(valueAt(bytes, 0), [1, 2, 3]);
+});
+
+test('numeric lists match in place through the last target and wide base', ()=>{
+    const targets = [[123, [1, 2]], [456, []]];
+    const bases = [[5, 0x140001000], [6, 2 ** 52]];
+    const lists = [[1025], targets, undefined, bases];
+    const bytes = valueBytes(lists);
+    const entry = new Uint8Array(bytes.length + 20);
+    entry.set(bytes, 7);
+    assert.equal(matchNumbers(entry, 7, lists), 7 + bytes.length);
+    assert.equal(matchNumbers(bytes.subarray(0, -1), 0, lists), -1);
+    assert.equal(matchNumbers(bytes, 0, [[1025], targets, [], bases]), -1);
+    targets[0][1] = [2, 1];
+    assert.equal(matchNumbers(bytes, 0, lists), -1);
+    targets[0][1] = [1, 2];
+    bases[0][1] = 0x40001000;
+    assert.equal(matchNumbers(bytes, 0, lists), -1);
 });

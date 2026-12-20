@@ -25,7 +25,7 @@
 
 import { FNV_OFFSET, FNV_PRIME, fnv1aStep } from '../hash.js';
 import { decodeText } from './text.js';
-import { encoder, listBytes, valueAt, valueBytes } from './values.js';
+import { encoder, listBytes, matchNumbers, valueAt, valueBytes } from './values.js';
 
 
 /** An entry's leading words: its whole length, the key's bytes, the shape's bytes,
@@ -38,8 +38,8 @@ const ENTRY_WORDS = 5;
  * @property {number} own  which of them is the region's
  * @property {number[]} calls  triples of LEB128 offset, length and function in this group
  * @property {Uint8Array} body  their bodies, one after another
- * @property {{ inputs: string, sources: NonNullable<import('../region.js').Region['sources']> }}
- *     [formation]  written directly after the emitter's answer, read only on a relink
+ * @property {{ inputs: import('./emit-built.js').Inputs,
+ *     sources: NonNullable<import('../region.js').Region['sources']> }} [formation]
  * @property {any} region  what the emitter answered for the region
  */
 
@@ -115,11 +115,11 @@ export function entryOf(key, shape, { functions, own, calls, body, region, forma
     const bodyAt = shapeAt + shaped.length;
     const restAt = bodyAt + body.length;
     const proofAt = restAt + rest.length;
-    const inputs = formation && encoder.encode(formation.inputs);
+    const lists = formation && valueBytes(formation.inputs.lists);
     let length = proofAt;
-    if (inputs && formation)
+    if (lists && formation)
     {
-        length += 4 + inputs.length;
+        length += formation.inputs.form.length + lists.length;
         for (const { bytes } of formation.sources)
         {
             length += 12 + bytes.length;
@@ -137,8 +137,7 @@ export function entryOf(key, shape, { functions, own, calls, body, region, forma
                 && view.getUint32(12, true) === body.length
                 && view.getUint32(16, true) === rest.length && matches(bytes, shapeAt, shaped)
                 && matches(bytes, bodyAt, body) && matches(bytes, restAt, rest)
-                && (!inputs || !formation || sameFormation(view, bytes, proofAt, inputs,
-                    formation.sources));
+                && (!formation || sameFormation(view, bytes, proofAt, formation));
         },
         write(target, at = 0){
             const view = new DataView(target.buffer, target.byteOffset + at, length);
@@ -151,11 +150,12 @@ export function entryOf(key, shape, { functions, own, calls, body, region, forma
             target.set(shaped, at + shapeAt);
             target.set(body, at + bodyAt);
             target.set(rest, at + restAt);
-            if (inputs && formation)
+            if (lists && formation)
             {
-                view.setUint32(proofAt, inputs.length, true);
-                target.set(inputs, at + proofAt + 4);
-                let pos = proofAt + 4 + inputs.length;
+                const { form } = formation.inputs;
+                target.set(form, at + proofAt);
+                target.set(lists, at + proofAt + form.length);
+                let pos = proofAt + form.length + lists.length;
                 for (const { start, bytes } of formation.sources)
                 {
                     view.setFloat64(pos, start, true);
@@ -170,14 +170,14 @@ export function entryOf(key, shape, { functions, own, calls, body, region, forma
 
 /**
  * @param {DataView} view @param {Uint8Array} bytes @param {number} at
- * @param {Uint8Array} inputs @param {NonNullable<import('../region.js').Region['sources']>} sources
+ * @param {NonNullable<KeptFunction['formation']>} formation
  */
-function sameFormation(view, bytes, at, inputs, sources){
-    if (view.getUint32(at, true) !== inputs.length || !matches(bytes, at + 4, inputs))
+function sameFormation(view, bytes, at, { inputs, sources }){
+    at = afterInputs(bytes, at, inputs);
+    if (at < 0)
     {
         return false;
     }
-    at += 4 + inputs.length;
     for (const source of sources)
     {
         if (view.getFloat64(at, true) !== source.start
@@ -192,16 +192,20 @@ function sameFormation(view, bytes, at, inputs, sources){
 }
 
 /**
- * @typedef {{ inputs: string, read: (address: number) => number }} Replay
+ * Both values carry their own lengths. Only a complete match reaches the source spans.
+ * @param {Uint8Array} bytes @param {number} at @param {import('./emit-built.js').Inputs} inputs
+ */
+function afterInputs(bytes, at, { form, lists }){
+    return matches(bytes, at, form) ? matchNumbers(bytes, at + form.length, lists) : -1;
+}
+
+/**
+ * @typedef {{ inputs: import('./emit-built.js').Inputs, read: (address: number) => number }} Replay
  * @param {DataView} view @param {Uint8Array} bytes @param {number} at @param {Replay} replay
  */
 function verified(view, bytes, at, { inputs, read }){
-    if (at + 4 > bytes.length || !matchesText(bytes, at + 4, view.getUint32(at, true), inputs))
-    {
-        return false;
-    }
-    at += 4 + view.getUint32(at, true);
-    if (at >= bytes.length)
+    at = afterInputs(bytes, at, inputs);
+    if (at < 0 || at >= bytes.length)
     {
         return false;
     }

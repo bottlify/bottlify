@@ -146,8 +146,9 @@ function writeValue(value){
     }
 }
 
+const EMPTY = new Uint8Array(0);
 /** Where values are read from (`readValue`). @type {Uint8Array} */
-let reading = new Uint8Array(0);
+let reading = EMPTY;
 let readingAt = 0;
 
 function readInt(){
@@ -200,16 +201,21 @@ function sameAt(bytes, at){
     return true;
 }
 
+function readFloat(){
+    for (let i = 0; i < 8; i++)
+    {
+        floatBytes[i] = reading[readingAt++];
+    }
+    return float[0];
+}
+
 /** @returns {any} */
 function readValue(){
     const tag = reading[readingAt++];
     switch (tag)
     {
         case INT: return readInt();
-        case FLOAT:
-            floatBytes.set(reading.subarray(readingAt, readingAt + 8));
-            readingAt += 8;
-            return float[0];
+        case FLOAT: return readFloat();
         case TEXT: return readText();
         case NULL: return null;
         case FALSE: return false;
@@ -250,7 +256,7 @@ export function valueAt(bytes, at){
     reading = bytes;
     readingAt = at;
     const value = readValue();
-    reading = new Uint8Array(0);
+    reading = EMPTY;
     return value;
 }
 
@@ -270,4 +276,50 @@ export function valueBytes(value){
     writtenAt = 0;
     writeValue(value);
     return written.slice(0, writtenAt);
+}
+
+/**
+ * Compare nested numeric lists where they lie. An absent list differs from an empty one.
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function sameNumbers(value){
+    const tag = reading[readingAt++];
+    if (value === undefined)
+    {
+        return tag === NULL;
+    }
+    if (typeof value === 'number')
+    {
+        return tag === INT ? readInt() === value : tag === FLOAT && readFloat() === value;
+    }
+    if (!Array.isArray(value) || (tag !== LIST && tag !== INTS) || readInt() !== value.length)
+    {
+        return false;
+    }
+    for (let i = 0; i < value.length; i++)
+    {
+        if (tag === INTS ? readInt() !== value[i] : !sameNumbers(value[i]))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * The offset after a matching value, or -1. No decoded lists escape the loan.
+ * @param {Uint8Array} bytes @param {number} at @param {unknown} value
+ */
+export function matchNumbers(bytes, at, value){
+    reading = bytes;
+    readingAt = at;
+    try
+    {
+        return sameNumbers(value) && readingAt <= bytes.length ? readingAt : -1;
+    }
+    finally
+    {
+        reading = EMPTY;
+    }
 }
