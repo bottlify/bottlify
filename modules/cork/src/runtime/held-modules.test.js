@@ -424,6 +424,86 @@ for (const [where, config] of RUNTIMES)
     });
 }
 
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`eviction leaves a shared block with its new owner, ${bits}-bit`, async t=>{
+        const m = machine({ translateOnce: false, cacheBytes: 1 }, undefined, bits);
+        t.after(()=>m.runtime.flush());
+        // Both regions include the target. Only one module fits at a time.
+        const target = 0x3000;
+        const start = 0x2000;
+        m.write(target, [0xb8, ...le32(42), 0xf4]);
+        m.write(start, [0xe9, ...le32(target - start - 5)]);
+        for (const at of [target, start])
+        {
+            m.runtime.noteHot(at, 0, 64);
+            await m.runtime.translatePending();
+            assert.ok(m.runtime.entryOf(at) >= 0);
+        }
+        assert.equal(diagnostics(m).evictions, 1);
+        const slot = m.runtime.entryOf(target);
+        assert.ok(slot >= 0);
+        assert.equal(m.runtime.run(slot, 100).kind, 'halt');
+        assert.equal(m.reg(0), 42);
+    });
+
+    test(`a relink releases replaced and evicted batches, ${bits}-bit`, async t=>{
+        setFlagsFromString('--expose-gc');
+        const gc = /** @type {() => void} */ (runInNewContext('gc'));
+        const starts = [0x2000, 0x3000, 0x4000, 0x5000];
+        const keys = [];
+        let cacheBytes = 0;
+        for (const bounded of [false, true])
+        {
+            /** @type {Set<string>} */
+            const stored = new Set();
+            const store = { ...memoryTranslationStore(),
+                hold: (/** @type {string} */ key)=>stored.add(key),
+                retire: (/** @type {string} */ key)=>stored.delete(key) };
+            const m = machine({ batchRegions: 1, maxBatchRegions: 1, relinkAfter: 4,
+                relinkQuiet: 0, store, bundleId: 'test', cacheBytes,
+                dispatch: true, crossTailCalls: false }, undefined, bits);
+            t.after(()=>m.runtime.flush());
+            for (const at of starts)
+            {
+                m.write(at, [0xb8, ...le32(at), 0xf4]);
+                m.runtime.noteHot(at, 0, 64);
+                await until(m, ()=>m.runtime.entryOf(at) >= 0);
+            }
+            const before = diagnostics(m);
+            assert.equal(before.heldModules, starts.length);
+            assert.equal(stored.size, starts.length);
+            await m.runtime.translatePending();
+            keys.push(diagnostics(m).batchModulesHeld);
+            for (let round = 0; round < 4; round++)
+            {
+                gc();
+                await turn();
+            }
+            const d = diagnostics(m);
+            const lives = d.moduleLives;
+            assert.equal(d.relinks, 1);
+            assert.equal(d.evictedRegions > 0, bounded);
+            assert.equal(d.relinked + d.evictedRegions, starts.length);
+            assert.equal(d.heldModules, 1);
+            assert.equal(lives.instances - lives.instancesCollected, 1);
+            assert.equal(lives.compiled - lives.compiledCollected, 1);
+            assert.equal(d.sharedHeld.held, 1);
+            assert.equal(stored.size, 1);
+            const running = starts.filter(at=>m.runtime.entryOf(at) >= 0);
+            assert.equal(running.length, d.relinked);
+            for (const at of running)
+            {
+                assert.equal(m.runtime.run(m.runtime.entryOf(at), 100).kind, 'halt');
+                assert.equal(m.reg(0), at);
+            }
+            // Leave room for the original batches alone on the second pass.
+            cacheBytes = before.heldBytes;
+        }
+        assert.deepEqual(keys, [1, 1], 'the old keys left before collection');
+    });
+}
+
 test('every module let go is told to the host by its bytes (`letGo`), none twice', async()=>{
     const free = await ceilingRun(62, { cacheBytes: 0 });
     const cacheBytes = Math.ceil(5 * free.heldBytes / free.heldModules);

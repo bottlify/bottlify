@@ -149,7 +149,7 @@ export function withHeldModules(store, cap, { holderOf, agent = undefined, charg
     {
         throw new Error('cpu: the engine made no holder for the modules of the run');
     }
-    // Modules let go because a relink replaced them (`retire`).
+    // Count only immediate releases. Another runtime can still be using the code.
     let retired = 0;
     return Object.assign(kept, {
         /** @type {NonNullable<TranslationStore['hold']>} */

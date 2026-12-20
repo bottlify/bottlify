@@ -4872,8 +4872,8 @@ async function startApp(options, onFailure){
             ?? `${NOT_MEASURED}: the run's cache is kept where the run is, not here`,
         /**
          * The compiled modules this thread keeps alive for the run's processes
-         * (`withHeldModules`): how many, their wasm bytes, those let go and of
-         * them those a relink replaced. A run that keeps none says so.
+         * (`withHeldModules`), including how many it dropped on a runtime's
+         * request after replacement or eviction. A run that keeps none says so.
          */
         storeModules: ()=>translationStore?.stats?.()?.heldModules
             ?? `${NOT_MEASURED}: this run keeps no compiled modules for its processes`,

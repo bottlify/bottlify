@@ -135,10 +135,12 @@ reads, which do not test their page, are not made to test from then on.
   millisecond. It releases a whole module after `coldMs` without an observed entry.
   Every function sets the same Wasm mark, even on a tail call the host never sees. One
   active function therefore keeps its neighbours, including any that went idle after relink.
-  The diagnostics' `moduleLives` count the instances and compiled modules made and those the
-  engine collected (a `FinalizationRegistry`): an instance alive past those held is code
-  something keeps after a relink replaced it, which a test after several relinks and
-  collections forbids (`held-modules.test.js`).
+  When the last region leaves a batch, the runtime removes the instance from its
+  lookup table immediately. Eviction and replacement by a different stored module
+  also retire the compiled code here and at the store. A paid shared module stays
+  charged until its last user releases it. [The lifetime test](../../modules/cork/src/runtime/held-modules.test.js)
+  checks the keys before collection and the `moduleLives` counts of live instances
+  and compiled modules after collection.
 - **The pool's driver.** Every 500 ms it reads from shared memory how long each translation thread
   worked and how many regions it emitted (the threads write it there). One more joins a process
   when the median load of those already working for it reaches 80 %, at most `hardwareConcurrency`

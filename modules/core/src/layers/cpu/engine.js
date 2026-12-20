@@ -511,8 +511,8 @@ export function engineContractProblem(engineModule, url){
  *     store is shared by threads: a runtime elsewhere compiling the same bytes is handed the code
  *     already compiled and tiered up, by the wasm engine's cache of live modules, rather than
  *     starting it over in its baseline tier. Optional.
- * @property {(key: string) => void} [retire]  Lets go of the module `hold` kept under `key`: a
- *     relink replaced it, and no region of the store names it any more. Optional.
+ * @property {(key: string) => void} [retire]  Releases compiled code after replacement or
+ *     eviction. The stored bytes remain available for a later visit.
  * @property {boolean} [alone]  Made for one runtime (a proxy a process or an executor in a
  *     worker made for itself): cork keeps compiled modules beside it for
  *     other runtimes of its thread (`sharedModuleBytes`) only from the second

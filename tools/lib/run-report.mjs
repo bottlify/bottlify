@@ -71,8 +71,7 @@ const heldKindsOf = kinds=>(kinds === null || typeof kinds !== 'object' ? 'not m
 
 /**
  * The compiled modules the run's thread keeps for its processes, in one line
- * (`app.storeModules()`): held past those its processes hold is code a relink
- * replaced that was never let go.
+ * (`app.storeModules()`). Retirement counts immediate drops on request.
  *
  * @param {any} figures  the holder's figures, or why there are none
  * @returns {string}
@@ -84,7 +83,7 @@ export function describeStoreModules(figures){
     }
     return `store modules: ${figures.held} held (${mib(figures.bytes)} MiB), ${figures.added}`
         + ` added, ${figures.hits} sent again, ${figures.dropped} let go, of them`
-        + ` ${figures.retired ?? 'not measured'} replaced by a relink`;
+        + ` ${figures.retired ?? 'not measured'} retired after replacement or eviction`;
 }
 
 /**

@@ -5,16 +5,9 @@
  */
 
 /**
- * The modules translated code lives in: instantiating one over the memory,
- * the helpers and the shared function table (`instantiate`); placing it in
- * the table (`placeModule`), a range of its own where modules are placed;
- * the modules some running region's function is in (`heldModules`), let go
- * past `cacheBytes` by when they last ran (`evict`), or once none of their
- * regions the engine has touched for `coldMs` (`evictCold`), and charged to the host's
- * bound (`charge`); and the compiled modules kept for the other runtimes
- * sharing the store (`share`, `sharedModule`). A region joins its module when
- * it is published and leaves it when it goes; a module no region holds is
- * the collector's.
+ * A region holds its module from publication until removal or replacement. The
+ * last region gives back the table range, the instance and its share of the
+ * compiled code, even when the engine has not collected anything yet.
  */
 
 import { TIER_SLOT, mathImports } from '../emit/region.js';
@@ -188,13 +181,8 @@ export function createModules(state){
             {
                 other.toward.delete(placed);
             }
-            // Its range goes back for another module to take: kept, the table
-            // would grow by every batch a run makes, and V8 grows the dispatch
-            // table of every instance that imports the table with it, so a run
-            // that keeps rewriting its code runs out of memory. The module no
-            // longer reaches that range directly (its base is out of every
-            // index's reach), and a region of it published again -- a stored one
-            // from its instance -- takes an index as an unplaced module's does.
+            // A pending publication can still use this instance. Disable its
+            // direct transfers before another module takes the range.
             placed.baseGlobal.value = 0x80000000 | 0;
             placedOf.delete(placed.instance);
             // Emptied too: a function left in a cell holds its whole instance,
@@ -214,10 +202,15 @@ export function createModules(state){
      * many each time again. */
     const EVICT_HOLD = 1 << 28;
 
+    /** Both the thread and the store can keep compiled code past its last instance.
+     * @param {string} key */
+    const retire = key=>{
+        sharedModules?.retire(key);
+        keepsModulesFor?.retire?.(key);
+    };
+
     /**
-     * A record into the module its function is in; a module not held yet is
-     * made room for first.
-     *
+     * A stored instance can join again after its last region left. Check room again then.
      * @param {RegionRecord} record @param {WebAssembly.Instance} instance
      */
     const joinHeld = (record, instance)=>{
@@ -233,8 +226,7 @@ export function createModules(state){
                 const to = instanceKeys.get(instance);
                 if (from !== undefined && to !== undefined && from !== to)
                 {
-                    sharedModules?.retire(from);
-                    keepsModulesFor?.retire?.(from);
+                    retire(from);
                 }
             }
             leaveHeld(record);
@@ -314,6 +306,11 @@ export function createModules(state){
         {
             heldModules.delete(held.instance);
             heldBytes -= held.bytes;
+            const key = instanceKeys.get(held.instance);
+            if (key !== undefined && batchInstances.get(key) === held.instance)
+            {
+                batchInstances.delete(key);
+            }
             takenBytes -= held.taken ? held.bytes : 0;
             unpin(held);
             if (held.charged > 0)
@@ -333,14 +330,8 @@ export function createModules(state){
     };
 
     /**
-     * A module's bytes taken from the host's bound (`charge`): where it has no
-     * room, the modules gone longest without running are let go until it has.
-     * Where none is left to let go and still none fits, the module is taken
-     * past the bound (`overdraw`), which the host counts and says, and counted
-     * here (`overdrawnBytes`): the module is the code the program runs now, and
-     * refused it would be translated again at every entry while nothing else
-     * could be let go for it.
-     *
+     * Evict until the host can pay for this module. If even the module alone
+     * exceeds the bound, count the overdraw so it can still run.
      * @param {number} bytes
      * @returns {number} the bytes taken
      */
@@ -356,10 +347,8 @@ export function createModules(state){
         }
         counts.chargeRefused++;
         trimBodyBuffers();
-        // A shared instance can be the last user of its code. Dropping
-        // the instance moves the module into the holder's idle list and
-        // only shrinking that list returns its charge. A module running
-        // in another runtime is still active and cannot be reclaimed.
+        // Try idle code before running code. Another runtime still using a
+        // retired module keeps its charge until its own last release.
         const take = ()=>charge.take(bytes);
         const shared = sharedModules?.paid ? sharedModules : null;
         if (shared?.shrink(take))
@@ -420,12 +409,14 @@ export function createModules(state){
             }
             evictedKeys.set(key, (evictedKeys.get(key) ?? 0) + 1);
         }
-        rt.unpublish(records);
+        // A cache eviction must also free idle compiled code. A second runtime
+        // still running it releases its own instance on its own schedule.
         const key = instanceKeys.get(held.instance);
-        if (key !== undefined && batchInstances.get(key) === held.instance)
+        if (key !== undefined)
         {
-            batchInstances.delete(key);
+            retire(key);
         }
+        rt.unpublish(records);
         counts.evictions++;
         counts.evictedRegions += records.length;
     };
@@ -469,18 +460,15 @@ export function createModules(state){
         ? compiledBytes.get(module) ?? 0 : module?.length ?? 0);
 
     /**
-     * One instance of a module of regions -- a batch's, or a stored region's
-     * own -- or null when it is refused (the program then runs on as it did).
-     * The worker compiles what it emitted and sends the module along; bytes
-     * from the store, or a build made here, are compiled here.
-     *
+     * Workers can send compiled code. A store hit or a local build may
+     * still need compilation here.
      * @param {Uint8Array | WebAssembly.Module} module
-     * @param {number} [bytes]  its wasm bytes, room made for under `cacheBytes` first
-     * @param {string} [shareAs]  the store key of a batch's module, under which the
-     *     runtimes sharing the store find it compiled (`share`)
+     * @param {number} [bytes]  its wasm bytes, charged at first publication
+     * @param {string} [shareAs]  the store key other runtimes use
      * @returns {WebAssembly.Instance | null}
      */
     const instantiate = (module, bytes = bytesOf(module), shareAs = undefined)=>{
+        // Evict old entry owners before publication assigns overlapping slots.
         makeRoom(bytes);
         const instantiateAt = clock();
         try
@@ -528,20 +516,11 @@ export function createModules(state){
         }
     };
 
-    /**
-     * Instances of the batch modules this run has, by their store key, so a
-     * stored region finds its batch's module already instantiated -- held
-     * weakly. What keeps a batch's instance is a region of it still in the
-     * table; one a relink took every region from is garbage, and with a store
-     * this map held every one of them for the run: each relink a module of
-     * thousands of regions again, past a gigabyte of modules in a level load.
-     * A record found here is pinned to its instance (`settle`) until it is
-     * published, since the instance may go between the look and the use.
-     */
+    // A lookup pins its instance until publication. Forget the key at
+    // last release, even if a pending lookup still has the old instance.
     /** @type {ReturnType<typeof createWeakInstances<WebAssembly.Instance>>} */
     const batchInstances = createWeakInstances();
-    /** A batch's instance under its store key, and the key by the instance, which
-     * an eviction forgets. @param {string} key @param {WebAssembly.Instance} instance */
+    /** @param {string} key @param {WebAssembly.Instance} instance */
     const keepBatch = (key, instance)=>{
         batchInstances.set(key, instance);
         instanceKeys.set(instance, key);
