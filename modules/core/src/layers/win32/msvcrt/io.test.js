@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { IOINFO_LAYOUTS, createDescriptors, createIoFunctions, ioinfoExport } from './io.js';
 import { fakeHandles, fakeMemory, fakeVolume } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { heapGuest } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const O_RDONLY = 0x0000;
@@ -1420,4 +1421,122 @@ test('a full volume rejects a BOM, descriptor writes and growth with ENOSPC', ()
     assert.equal(tell(text), 3);
     assert.equal(fns._write.handler([fd, data, 2]), 2);
     assert.equal(tell(fd), 2);
+});
+
+/** The most a text read asks the volume for at once, and the bytes past it a fold looks at. */
+const TEXT_PIECE = 0x10000 + 8;
+
+/**
+ * Descriptors and streams over one file, the longest range any read asked
+ * the volume to answer with an array kept in `asked`.
+ *
+ * @param {Uint8Array} bytes @param {4 | 8} width @param {boolean} [late]
+ */
+function largeFile(bytes, width, late = false){
+    const size = 0x10000 + bytes.length * 2;
+    const flat = new Uint8Array(size);
+    const guest = heapGuest(flat, width);
+    const files = fakeVolume({ 'C:\\game\\big.txt': bytes },
+        { late, directories: ['C:\\', 'C:\\game'] });
+    const asked = { largest: 0 };
+    const read = files.read;
+    files.read = (node, at, length)=>{
+        asked.largest = Math.max(asked.largest, length);
+        return read(node, at, length);
+    };
+    const heap = { allocate: ()=>0, free(){} };
+    const descriptors = createDescriptors({ files, errno: ()=>{}, guest, heap });
+    const fns = /** @type {Record<string, any>} */ (createIoFunctions({ guest, files,
+        errno: ()=>{} }, descriptors));
+    flat.set(bytesOf('C:\\game\\big.txt\0'), 0x100);
+    /** @param {number} flags */
+    const open = flags=>fns._open.handler([0x100, flags, 0]);
+    return { flat, fns, descriptors, asked, open, BUFFER: 0x1000 };
+}
+
+for (const width of /** @type {const} */ ([4, 8]))
+{
+    for (const late of [false, true])
+    {
+        const name = `${width * 8}-bit${late ? ', its bytes on their way' : ''}`;
+
+        test(`a text _read of a whole file holds a piece of it at a time, ${name}`, async()=>{
+            // Every seventh line's CR LF moves against the pieces, and lone
+            // CRs end some of them; 1 MiB and a piece's half past it.
+            const line = 'abcdefg\r\nhi\rj\r\r\nk\n';
+            const bytes = bytesOf(line.repeat(Math.ceil((1 << 20) / line.length) + 1900));
+            const text = line.replaceAll('\r\n', '\n');
+            const expected = bytesOf(text.repeat(bytes.length / line.length));
+            const { flat, fns, asked, open, BUFFER } = largeFile(bytes, width, late);
+            const fd = await open(O_RDONLY | O_TEXT);
+            const count = await fns._read.handler([fd, BUFFER, bytes.length]);
+            assert.equal(count, expected.length);
+            assert.ok(Buffer.from(flat.buffer, BUFFER, count).equals(expected));
+            assert.equal(fns._tell.handler([fd]), bytes.length);
+            assert.ok(asked.largest <= TEXT_PIECE, `${asked.largest} bytes held at once`);
+        });
+
+        test(`a Unicode _read of a whole file holds a piece of it at a time, ${name}`, async()=>{
+            const line = 'añ😀\r\nb\r';
+            const text = line.repeat(60000);
+            const bytes = new TextEncoder().encode(`\ufeff${text}`);
+            const expected = Buffer.from(text.replaceAll('\r\n', '\n'), 'utf16le');
+            const { flat, fns, asked, open, BUFFER } = largeFile(bytes, width, late);
+            const fd = await open(O_RDONLY | O_U8TEXT);
+            const count = await fns._read.handler([fd, BUFFER, expected.length]);
+            assert.equal(count, expected.length);
+            assert.ok(Buffer.from(flat.buffer, BUFFER, count).equals(expected));
+            assert.ok(asked.largest <= 2 * TEXT_PIECE, `${asked.largest} bytes held at once`);
+        });
+    }
+}
+
+test('a text _read in pieces answers what one fold of the same bytes does', ()=>{
+    // The reference is the one-piece path: the same bytes read by counts below
+    // a piece, at every way a CR, an LF or a ^Z can fall around its end.
+    const edge = 0x10000;
+    for (const tail of ['\r\n', '\r', '\r\r\n', 'x\r', '\r\nx', '\x1axy', '\r\x1a', 'xy'])
+    {
+        for (let shift = -3; shift <= 1; shift++)
+        {
+            for (let cut = -1; cut <= tail.length; cut++)
+            {
+                const bytes = bytesOf('a'.repeat(edge + shift) + tail);
+                const count = edge + shift + cut;
+                const long = largeFile(bytes, 4);
+                const fd = long.open(O_RDONLY | O_TEXT);
+                const got = long.fns._read.handler([fd, long.BUFFER, count]);
+                const skip = 0x100;
+                const short = largeFile(bytes.subarray(skip), 4);
+                const other = short.open(O_RDONLY | O_TEXT);
+                const want = short.fns._read.handler([other, short.BUFFER, count - skip]);
+                const what = JSON.stringify([tail, shift, cut]);
+                assert.equal(got, want + skip, what);
+                assert.deepEqual(long.flat.subarray(long.BUFFER + skip, long.BUFFER + got),
+                    short.flat.subarray(short.BUFFER, short.BUFFER + want), what);
+                assert.equal(long.fns._tell.handler([fd]),
+                    short.fns._tell.handler([other]) + skip, what);
+                assert.equal(long.fns._read.handler([fd, long.BUFFER, 1]),
+                    short.fns._read.handler([other, short.BUFFER, 1]), what);
+            }
+        }
+    }
+});
+
+test('a line read by a call with a large limit holds a piece of the line, not the limit', ()=>{
+    const { descriptors, open, asked } = largeFile(bytesOf(`${'x'.repeat(9000)}\r\nnext\r\n`), 4);
+    const descriptor = /** @type {any} */ (descriptors.get(open(O_RDONLY | O_TEXT)));
+    const line = ()=>{
+        let text = '';
+        const count = descriptors.pullInto(descriptor, 1 << 24, (bytes, at)=>{
+            assert.equal(at, text.length);
+            assert.ok(bytes.buffer.byteLength <= 4096, `${bytes.buffer.byteLength} held`);
+            text += String.fromCharCode(...bytes);
+        }, { line: true });
+        assert.equal(count, text.length);
+        return text;
+    };
+    assert.equal(line(), `${'x'.repeat(9000)}\n`);
+    assert.equal(line(), 'next\n');
+    assert.ok(asked.largest <= 4097, `${asked.largest} bytes asked for a line`);
 });

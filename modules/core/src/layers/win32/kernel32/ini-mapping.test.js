@@ -65,6 +65,10 @@ function setup(){
             nodes.set(node.path, data.slice());
             return data.length;
         },
+        /** @param {{ path: string }} node @param {number} size */
+        truncate(node, size){
+            nodes.set(node.path, /** @type {Uint8Array} */ (nodes.get(node.path)).slice(0, size));
+        },
         close(){},
         currentDirectory: ()=>'C:\\WORK',
     };

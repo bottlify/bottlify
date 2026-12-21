@@ -12,7 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, readIntoPieces } from '../common/guest.fixture.js';
 import { certificateTable, createImageCertificateFunctions } from './image-certificates.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 
@@ -50,6 +50,7 @@ function machine(image, writable = true){
                 reads.largest = Math.max(reads.largest, length);
                 return node.bytes.slice(offset, offset + length);
             },
+            readInto: readIntoPieces(node=>node.bytes),
             write: (node, offset, bytes)=>{
                 if (node.full)
                 {
@@ -160,4 +161,26 @@ test('certificate updates report full disks for a refused table or short directo
         assert.equal(error(), 112);
         assert.equal(view.getUint32(0x80, true), 0xfeed);
     }
+});
+
+test('a certificate table far larger than the headers is never read into a host array', ()=>{
+    const image = buildExe({ imports: {}, data: {}, codeSize: 0x10, code: ()=>[0xc3] });
+    const { memory, view, fns, reads } = machine(image);
+    const length = (3 << 20) + 5;
+    const large = winCertificate(length, 2);
+    large.set([1, 2, 3], length - 3);
+    memory.set(large, 0x1000);
+    assert.equal(fns.ImageAddCertificate.handler([4, 0x1000, 0]), 1);
+    memory.set(winCertificate(16, 2), 0x100);
+    assert.equal(fns.ImageAddCertificate.handler([4, 0x100, 0x80]), 1);
+    assert.equal(view.getUint32(0x80, true), 1, 'after the one there');
+    memory.fill(0, 0x1000);
+    view.setUint32(0x88, length, true);
+    assert.equal(fns.ImageGetCertificateData.handler([4, 0, 0x1000, 0x88]), 1);
+    assert.ok(Buffer.from(memory.buffer, 0x1000, length).equals(large));
+    assert.equal(fns.ImageRemoveCertificate.handler([4, 0]), 1);
+    view.setUint32(0x88, 64, true);
+    assert.equal(fns.ImageGetCertificateData.handler([4, 0, 0x200, 0x88]), 1);
+    assert.deepEqual(memory.subarray(0x200, 0x210), winCertificate(16, 2));
+    assert.ok(reads.largest <= 64 << 10, `${reads.largest} bytes in one array`);
 });

@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { saveFile } from '../common/save-file.js';
+import { ERROR_DISK_FULL } from '../kernel32/vfs.js';
 import { signed } from '../../../system/signature.js';
 
 /**
@@ -88,15 +90,8 @@ export function createSfcFunctions(host){
         {
             files.mkdir(parts.slice(0, depth).join('\\'));
         }
-        const output = files.open(`${CATALOG_STORE}\\${name}`,
-            { write: true, create: true, truncate: true });
-        if (!output)
-        {
-            return ERROR_ACCESS_DENIED;
-        }
-        files.write(output, 0, bytes);
-        files.close(output);
-        return ERROR_SUCCESS;
+        const saved = saveFile(files, `${CATALOG_STORE}\\${name}`, bytes);
+        return saved ? ERROR_SUCCESS : saved === null ? ERROR_ACCESS_DENIED : ERROR_DISK_FULL;
     };
 
     return {

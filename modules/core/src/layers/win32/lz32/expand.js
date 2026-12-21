@@ -17,6 +17,7 @@
  */
 
 import { decodeAnsi } from '../kernel32/locale.js';
+import { readInOrder, writeAt } from '../kernel32/vfs.js';
 
 /** The eight signature bytes: `SZDD` and four that spell nothing. */
 const SIGNATURE = [0x53, 0x5a, 0x44, 0x44, 0x88, 0xf0, 0x27, 0x33];
@@ -60,21 +61,19 @@ const PIECE = 0x10000;
  * A decoder fed a file's bytes in order, as LZCopy and VerInstallFile expand a
  * buffer at a time, handing `put` each piece (valid while it runs) and keeping
  * no copy; a file with no header goes on as it is. `end` answers the count handed
- * on: the header's length, a short expansion padded with zeros. With `into`, it
- * expands straight into it.
+ * on: the header's length, a short expansion padded with zeros.
  *
- * @param {(bytes: Uint8Array) => void} put @param {Uint8Array} [into]
+ * @param {(bytes: Uint8Array) => void} put
  */
-export function createExpander(put, into){
+export function createExpander(put){
     const head = new Uint8Array(HEADER_SIZE);
     let headAt = 0;
     /** @type {ExpandedHeader | null | undefined} Undefined until the head is read. */
     let header;
     // Room past a piece for the longest reference, written before the piece is
-    // handed on; past the end of `into` a typed array drops what is written.
-    const out = into ?? new Uint8Array(PIECE + 0x0f + MIN_MATCH);
-    /** Where the piece being filled starts in `out`, and where it is filled to. */
-    let base = 0;
+    // handed on.
+    const out = new Uint8Array(PIECE + 0x0f + MIN_MATCH);
+    /** Where the piece is filled to. */
     let outAt = 0;
     let done = 0;
     const ring = new Uint8Array(RING_SIZE).fill(0x20);
@@ -86,14 +85,13 @@ export function createExpander(put, into){
     let length = 0;
     /** Hands on what is expanded, none of it past the header's length. */
     const flush = ()=>{
-        const count = Math.min(outAt - base, length - done);
+        const count = Math.min(outAt, length - done);
         if (count > 0)
         {
-            put(out.subarray(base, base + count));
+            put(out.subarray(0, count));
             done += count;
         }
-        base = into ? done : 0;
-        outAt = base;
+        outAt = 0;
     };
     /** @param {Uint8Array} bytes */
     const passed = bytes=>{
@@ -133,7 +131,7 @@ export function createExpander(put, into){
         const piece = out;
         const window = ring;
         /** Where this piece is full: a piece, or the rest of the header's length. */
-        let room = base + Math.min(PIECE, length - done);
+        let room = Math.min(PIECE, length - done);
         let outIn = outAt;
         let ringIn = ringAt;
         let word = control;
@@ -193,12 +191,12 @@ export function createExpander(put, into){
                 }
             }
             next = b;
-            if (outIn - base >= PIECE)
+            if (outIn >= PIECE)
             {
                 outAt = outIn;
                 flush();
                 outIn = outAt;
-                room = base + Math.min(PIECE, length - done);
+                room = Math.min(PIECE, length - done);
             }
         }
         outAt = outIn;
@@ -217,34 +215,51 @@ export function createExpander(put, into){
         while (done < length)
         {
             const count = Math.min(PIECE, length - done);
-            put(out.fill(0, base, base + count).subarray(base, base + count));
+            put(out.fill(0, 0, count).subarray(0, count));
             done += count;
-            base = into ? done : 0;
         }
         return done;
     };
     return { push, end };
 }
 
+/** Unwinds the read of a source whose output the volume has no more room for. */
+const REFUSED = Symbol('no room for the output');
+
 /**
- * The bytes a compressed file stands for, in `into` where given (the
- * header's length of them); a file with no header is its own expansion,
- * which is what lets a program open either kind the same way.
+ * A file on the volume expanded into another as it is read, neither of them
+ * held: the count written, or null where the volume had no room for it all.
  *
- * @param {Uint8Array} bytes @param {Uint8Array} [into]
- * @returns {Uint8Array}
+ * @param {import('../kernel32/vfs.js').ReadsInto & import('../kernel32/vfs.js').Writer} files
+ * @param {any} input @param {number} size @param {any} output
+ * @returns {number | null | Promise<number | null>}
  */
-export function expand(bytes, into){
-    const header = readHeader(bytes);
-    if (!header)
+export function expandFile(files, input, size, output){
+    let at = 0;
+    const expander = createExpander(piece=>{
+        if (writeAt(files, output, at, piece) !== piece.length)
+        {
+            throw REFUSED;
+        }
+        at += piece.length;
+    });
+    /** @param {unknown} e */
+    const refused = e=>{
+        if (e !== REFUSED)
+        {
+            throw e;
+        }
+        return null;
+    };
+    try
     {
-        return bytes;
+        const read = readInOrder(files, input, 0, size, bytes=>expander.push(bytes));
+        return typeof read === 'number' ? expander.end()
+            : read.then(()=>expander.end()).catch(refused);
     }
-    const out = into ?? new Uint8Array(header.length);
-    const expander = createExpander(()=>{}, out);
-    expander.push(bytes);
-    expander.end();
-    return out;
+    catch (e){
+        return refused(e);
+    }
 }
 
 /**
