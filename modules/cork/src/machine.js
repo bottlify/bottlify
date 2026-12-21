@@ -23,6 +23,7 @@ import { blockState, interpret } from './interp.js';
 import { Fault, Unsupported } from './ir.js';
 import { PAGE, Tables, WRAP_SLACK, apicWord, ownLayout, pagesFor, tablesSize }
     from './runtime/layout.js';
+import { createWriteTrace, writeTraceBytes } from './runtime/write-trace.js';
 import { PageFlag } from './runtime/pages.js';
 import { createCorkRuntime } from './runtime/runtime.js';
 import { eflagsOf, setEflags } from './emit/flags.js';
@@ -82,9 +83,12 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
         ...(config.hashSlots === undefined ? {} : { hashSlots: config.hashSlots }),
         ...(growing === undefined ? {}
             : { ramBase: 0, tablesAt: growing.tablesAt, ramFloor: growing.floor }) });
-    const memory = new WebAssembly.Memory({ initial: pagesFor(layout,
-        tablesSize(layout) + (config.blockProfile === true ? Tables.BLOCK_PROFILE_SIZE : 0)),
-    ...(growing === undefined ? {} : { maximum: (ramSize + WRAP_SLACK) / PAGE }) });
+    const past = tablesSize(layout)
+        + (config.blockProfile === true ? Tables.BLOCK_PROFILE_SIZE : 0);
+    const traceSize = config.watchWrites === undefined ? 0
+        : writeTraceBytes(config.watchWrites, 2 ** 32);
+    const memory = new WebAssembly.Memory({ initial: pagesFor(layout, past + traceSize),
+        ...(growing === undefined ? {} : { maximum: (ramSize + WRAP_SLACK) / PAGE }) });
     const view = ()=>new DataView(memory.buffer);
     const bytes = ()=>new Uint8Array(memory.buffer);
     // Where each guest address lies, as the frame table says (`testing/frames.js`).
@@ -111,7 +115,12 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
     const trapped = [];
     /** Instructions retired by every run so far: the program's clock (`PROGRAM_MS`). */
     let elapsed = 0;
+    const trace = traceSize && config.watchWrites ? createWriteTrace({ memory, layout,
+        at: layout.tables + past, ranges: config.watchWrites,
+        read: address=>address < ramNow ? bytes()[layout.ramBase + place(address)] : undefined })
+        : undefined;
     const runtime = createCorkRuntime({
+        writeWatch: trace?.report,
         memory, layout, ...(features === undefined ? {} : { features }),
         now: now ?? (()=>elapsed * PROGRAM_MS),
         // Formed after every run of the interpreter: there are no frames to pace it.
@@ -133,6 +142,7 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
         runtime.pages.markRange(ramNow, ramSize - ramNow, PageFlag.INACCESSIBLE);
     }
     const state = blockState({
+        writeTrace: trace,
         memory, layout, rdtsc,
         // An interpreted store into translated code drops the regions there,
         // as a translated store's `stale` exit does.
@@ -230,6 +240,32 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
         return { retired, stop };
     };
 
+    // A region may leave at a store after retiring its prefix. Keep that
+    // store for the next interpreter step even if it has a translated entry.
+    let step = interpretFrom;
+    /** @type {Pick<typeof runtime, 'entryOf' | 'run'>} */
+    let runner = runtime;
+    if (trace)
+    {
+        let pending = false;
+        runner = {
+            entryOf: (address, x87Top)=>pending ? -1 : runtime.entryOf(address, x87Top),
+            run(entry, budget){
+                const exit = runtime.run(entry, budget);
+                pending = exit.kind === 'watch';
+                return exit;
+            },
+        };
+        step = (budget, force)=>{
+            if (!pending)
+            {
+                return interpretFrom(budget, force);
+            }
+            pending = false;
+            return trace.runAs('translated', ()=>interpretFrom(1, true));
+        };
+    }
+
     /**
      * Runs from eip until the program stops or `maxInstructions` are retired.
      * Awaits the translator between chunks, so a long run is translated as it goes.
@@ -255,10 +291,10 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
             }
             const at = eip();
             const remaining = maxInstructions - retired;
-            const entry = runtime.entryOf(at, top());
+            const entry = runner.entryOf(at, top());
             if (entry >= 0)
             {
-                const exit = runtime.run(entry, Math.min(remaining, regionChunk));
+                const exit = runner.run(entry, Math.min(remaining, regionChunk));
                 retired += exit.retired;
                 elapsed += exit.retired;
                 translated += exit.retired;
@@ -289,7 +325,7 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
                 // The region ran nothing here (cut for another x87 top, or
                 // leaving at its own entry): one instruction interpreted moves on.
             }
-            const { retired: stepped, stop } = interpretFrom(Math.min(remaining, INTERPRET_CHUNK),
+            const { retired: stepped, stop } = step(Math.min(remaining, INTERPRET_CHUNK),
                 entry >= 0);
             retired += stepped;
             elapsed += stepped;
@@ -301,7 +337,7 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
         return ended({ reason: 'limit' });
     };
 
-    return {
+    const machine = {
         memory, layout, runtime, run,
         /** Copies bytes into guest memory. @param {number} address @param {ArrayLike<number>} data */
         load(address, data){
@@ -369,4 +405,15 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
         /** Ends the translation workers the runtime opened. */
         dispose: ()=>runtime.flush(),
     };
+    if (trace)
+    {
+        const load = machine.load;
+        machine.load = (address, data)=>{
+            trace.write(address, data.length, 'host', 0, 'load', ()=>{
+                load(address, data);
+                return true;
+            });
+        };
+    }
+    return machine;
 }
