@@ -2634,14 +2634,12 @@ export function createGpuRenderer(services){
      * @param {import('./objects.js').TextureObject} texture @param {number} level
      */
     const levelAt = (texture, level)=>{
-        const own = texture.levels.get(levelKey(level));
-        if (own)
+        // Asked by every draw past the last level: walked by face, no entry made.
+        const faces = texture.target === GL.TEXTURE_CUBE_MAP ? 6 : 1;
+        for (let face = 0; face < faces; face++)
         {
-            return own;
-        }
-        for (const [key, image] of texture.levels)
-        {
-            if (key % FACE_STRIDE === level)
+            const image = texture.levels.get(levelKey(level, face));
+            if (image)
             {
                 return image;
             }
@@ -2878,6 +2876,15 @@ export function createGpuRenderer(services){
         && image.height === Math.max(1, base.height >> at);
 
     /**
+     * Whether a legacy copy of `base` with `levels` holds a level. Made apart: a closure in
+     * `textureFor` gave every draw's look at its textures a context.
+     *
+     * @param {import('./objects.js').TextureLevel} base @param {number} levels
+     * @returns {(image: import('./objects.js').TextureLevel, at: number) => boolean}
+     */
+    const legacyHomes = (base, levels)=>(image, at)=>at < levels && fitsLegacy(base, image, at);
+
+    /**
      * The GPU copy of a texture, uploaded or brought up to date for a command
      * of `recording`.
      *
@@ -2956,7 +2963,7 @@ export function createGpuRenderer(services){
                 cube,
                 format,
                 views: new Map(),
-                holds: (image, at)=>at < levels && fitsLegacy(base, image, at),
+                holds: legacyHomes(base, levels),
             };
             carried = installCopy(texture, record, recording);
         }
