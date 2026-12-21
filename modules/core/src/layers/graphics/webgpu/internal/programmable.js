@@ -366,17 +366,15 @@ const FRAGMENT_STAGE = 2;
  *             buildMs: number, latest: string[], churn: any[] } }}
  */
 export function createProgramCache({ backend }){
-    /** @type {Map<string, Promise<any>>} */
-    const pipelines = new Map();
+    /** @type {import('./object-cache.js').ObjectCache<string, Promise<any>>} */
+    const pipelines = backend.createCache('pipeline');
     /**
      * The samplers' dimensions -> the three group layouts and the pipeline layout.
      *
-     * @type {Map<string, any>}
+     * @type {import('./object-cache.js').ObjectCache<string, any>}
      */
-    const layouts = new Map();
-    let built = 0;
+    const layouts = backend.createCache('layout');
     const log = createBuildLog();
-    let reused = 0;
 
     /**
      * @param {readonly string[]} dimensions  Each pixel sampler's: '2d', 'cube', '3d' or
@@ -446,10 +444,8 @@ export function createProgramCache({ backend }){
             const existing = pipelines.get(key);
             if (existing)
             {
-                reused++;
                 return existing;
             }
-            built++;
             const building = (async()=>{
                 const [vertexModule, pixelModule] = await Promise.all([
                     backend.createShaderModule(
@@ -487,7 +483,7 @@ export function createProgramCache({ backend }){
             pipelines.set(key, building);
             return building;
         },
-        stats: ()=>({ built, reused, ...log.stats() }),
+        stats: ()=>({ built: pipelines.made, reused: pipelines.found, ...log.stats() }),
     };
 }
 

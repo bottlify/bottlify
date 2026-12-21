@@ -6,6 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { createShaderCache } from './shaders.js';
 import { createFakeDevice } from './checked-device.js';
 
@@ -93,4 +95,32 @@ test('one shader\'s code is compiled once, however many pipelines ask for it', a
     assert.equal(gpu.count('createShaderModule'), 2);
     assert.deepEqual([shaders.stats().builds, shaders.stats().reused, shaders.stats().buildMs],
         [2, 1, 10], 'and the compiler\'s time counted for the two it made');
+});
+
+test('a module nothing builds from any more is not held, and its shader compiles again', async()=>{
+    setFlagsFromString('--expose-gc');
+    const collect = runInNewContext('gc');
+    const alive = { count: 0 };
+    const freed = new FinalizationRegistry(()=>alive.count--);
+    const shaders = createShaderCache({ device: /** @type {any} */ ({ createShaderModule: ()=>{
+        const module = { getCompilationInfo: async()=>({ messages: [] }) };
+        alive.count++;
+        freed.register(module, undefined);
+        return module;
+    } }) });
+    const used = await shaders.build({ code: 'used' });
+    for (let k = 0; k < 20; k++)
+    {
+        await shaders.build({ code: `shader ${k}` });
+    }
+    for (let turn = 0; turn < 50 && alive.count > 1; turn++)
+    {
+        await new Promise(resolve=>setTimeout(resolve, 0));
+        collect();
+    }
+    assert.equal(alive.count, 1, 'the one still built from');
+    assert.equal(await shaders.build({ code: 'used' }), used);
+    const { builds } = shaders.stats();
+    await shaders.build({ code: 'shader 3' });
+    assert.equal(shaders.stats().builds, builds + 1);
 });

@@ -24,6 +24,7 @@
  */
 
 import { fnv1aKey } from '../../../../system/hash.js';
+import { ObjectCache, generationOf } from './object-cache.js';
 
 /** @type {WeakMap<object, number>} */
 const identities = new WeakMap();
@@ -116,7 +117,7 @@ const isDynamic = resource=>resource !== null && typeof resource === 'object'
     && Boolean(resource.buffer) && resource.dynamicOffset !== undefined;
 
 /** How many groups a generation of the bind-group cache makes before the next begins. */
-export const GROUP_GENERATION = 4096;
+export const GROUP_GENERATION = generationOf('bind group');
 
 /**
  * What a group binds that the cache met first in it, by kind: what made it a group of its
@@ -134,32 +135,38 @@ const kindOf = resource=>{
 };
 
 /**
- * The bind groups made, in two generations: one asked for again from the older moves to
- * the newer, and when the newer has made `generation` the older goes. One over a texture
- * or buffer let go of goes within two: keeping all held each one's GPU objects for the run.
- * A group is found by the identity of what it binds (`resourceId`): a destroyed texture
- * or buffer is never handed to bind again, and its successor is another object.
+ * @typedef {{ words: Int32Array, group: any, next: KeptGroup | undefined }} KeptGroup  a group
+ *     and its key's words, with the next whose key has the same hash
+ */
+
+/**
+ * The bind groups made (`object-cache.js`), found by the identity of what they bind
+ * (`resourceId`): a destroyed texture or buffer is never handed to bind again, and its
+ * successor is another object.
  *
- * @param {{ device: import('../contract.js').GpuDeviceLike, generation?: number }} options
+ * @param {{ device: import('../contract.js').GpuDeviceLike, generation?: number,
+ *     frames?: import('./scope.js').Cuts }} options
  * @returns {any}
  */
 export function createBindingCache(options){
-    const generation = options.generation ?? GROUP_GENERATION;
+    const stats = { created: 0, reused: 0, letGo: 0,
+        /** @type {Record<string, number>} what the misses met first, by kind */
+        missedFor: /** @type {Record<string, number>} */ ({}) };
     /**
-     * The groups by an FNV-1a hash of their keys as words -- the layout, then each
+     * By an FNV-1a hash of their keys as words -- the layout, then each
      * entry's binding and what it binds -- a hit compared in full: a key is asked for on
      * every draw, and a string for it was most of what a draw left on the heap.
      *
-     * @type {Map<number, { words: Int32Array, group: any }[]>}
+     * @type {ObjectCache<number, KeptGroup>}
      */
-    let young = new Map();
-    /** @type {Map<number, { words: Int32Array, group: any }[]>} */
-    let old = new Map();
-    let youngCount = 0;
-    let oldCount = 0;
-    const stats = { created: 0, reused: 0, letGo: 0, generations: 0,
-        /** @type {Record<string, number>} what the misses met first, by kind */
-        missedFor: /** @type {Record<string, number>} */ ({}) };
+    const groups = new ObjectCache('bind group', { generation: options.generation,
+        frames: options.frames,
+        letGo: first=>{
+            for (let one = /** @type {KeptGroup | undefined} */ (first); one; one = one.next)
+            {
+                stats.letGo++;
+            }
+        } });
     let words = new Int32Array(64);
     /** The kind of the first object met for the first time in the key being made. */
     let fresh = '';
@@ -208,50 +215,6 @@ export function createBindingCache(options){
         return at;
     };
 
-    /**
-     * The index of the entry in `bucket` keyed by the words, or -1.
-     * @param {{ words: Int32Array }[] | undefined} bucket @param {number} count
-     */
-    const found = (bucket, count)=>{
-        if (bucket !== undefined)
-        {
-            for (let i = 0; i < bucket.length; i++)
-            {
-                if (sameWords(bucket[i].words, words, count))
-                {
-                    return i;
-                }
-            }
-        }
-        return -1;
-    };
-
-    /**
-     * @param {Map<number, { words: Int32Array, group: any }[]>} into @param {number} hash
-     * @param {{ words: Int32Array, group: any }} entry
-     */
-    const put = (into, hash, entry)=>{
-        const bucket = into.get(hash);
-        if (bucket !== undefined)
-        {
-            bucket.push(entry);
-        }
-        else
-        {
-            into.set(hash, [entry]);
-        }
-    };
-
-    /** The older generation goes, the newer becomes it. */
-    const turn = ()=>{
-        stats.letGo += oldCount;
-        stats.generations++;
-        old = young;
-        oldCount = youngCount;
-        young = new Map();
-        youngCount = 0;
-    };
-
     return {
         /**
          * @param {any} layout an explicit bind-group layout, never 'auto'
@@ -265,30 +228,14 @@ export function createBindingCache(options){
             }
             const count = wordsOf(layout, entries);
             const hash = fnv1aKey(words, count);
-            const bucket = young.get(hash);
-            const at = found(bucket, count);
-            if (at >= 0)
+            const first = groups.get(hash);
+            for (let one = first; one !== undefined; one = one.next)
             {
-                stats.reused++;
-                return /** @type {any[]} */ (bucket)[at].group;
-            }
-            const older = old.get(hash);
-            const before = found(older, count);
-            if (before >= 0)
-            {
-                const list = /** @type {{ words: Int32Array, group: any }[]} */ (older);
-                const entry = list[before];
-                list[before] = list[list.length - 1];
-                list.pop();
-                if (list.length === 0)
+                if (sameWords(one.words, words, count))
                 {
-                    old.delete(hash);
+                    stats.reused++;
+                    return one.group;
                 }
-                oldCount--;
-                put(young, hash, entry);
-                youngCount++;
-                stats.reused++;
-                return entry.group;
             }
             const kind = fresh === '' ? 'combination' : fresh;
             stats.missedFor[kind] = (stats.missedFor[kind] ?? 0) + 1;
@@ -304,12 +251,16 @@ export function createBindingCache(options){
                         && entry.resource.buffer ? { ...entry.resource } : entry.resource,
                 })),
             });
-            if (youngCount >= generation)
+            const made = { words: words.slice(0, count), group, next: undefined };
+            if (first === undefined)
             {
-                turn();
+                groups.set(hash, made);
             }
-            put(young, hash, { words: words.slice(0, count), group });
-            youngCount++;
+            else
+            {
+                /** @type {KeptGroup} */ (made).next = first.next;
+                first.next = made;
+            }
             stats.created++;
             return group;
         },
@@ -320,7 +271,8 @@ export function createBindingCache(options){
          * object was met before).
          */
         stats(){
-            return { ...stats, held: youngCount + oldCount, missedFor: { ...stats.missedFor } };
+            return { ...stats, held: stats.created - stats.letGo, generations: groups.turns,
+                missedFor: { ...stats.missedFor } };
         },
 
         /** Groups built so far: a number, read around every draw's `get`. */

@@ -133,6 +133,14 @@ flowchart TB
   go of waits for the recording it has open, whatever another process presents. A Direct3D 10 or 11 resource's GPU objects live while the
   resource, a view, another device's object of its share or its swap chain does, and are destroyed
   once the frames that read them are submitted.
+- **Pipelines, layouts and bind groups** are kept by what they were made from, in one kind of
+  cache with one rule and one limit (`webgpu/internal/object-cache.js`): two generations, an entry
+  asked for again moving to the newer, the older gone when the newer comes to 20 MB of the GPU
+  process by what one of its kind was measured to cost - 320 pipelines, 4096 bind groups. What
+  the last whole frame asked for stays however much it is (a turn waits for two frames shown). A shader module is not kept: alive it costs several
+  times the pipeline built from it, so it is held while something builds from it and weakly after
+  (`webgpu/internal/shaders.js`), its memory going when the collector takes it. A stand-in texture
+  goes with the depth buffer it is the size of.
 - **Texels a device keeps.** Every device keeps the texels it holds past the call that made them
   in one texel store (`internal/texel-store.js`): a body handed over is readable at once, in
   place, and moves into the run's cache (Cellar) under the root's own names once the cache grants

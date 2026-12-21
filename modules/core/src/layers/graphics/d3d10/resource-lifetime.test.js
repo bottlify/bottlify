@@ -182,3 +182,25 @@ test('a swap chain\'s buffers go as it is resized, one a view still names when t
         await device.idle();
         assert.equal(h.alive(), 0);
     });
+
+test('a shared texture and one of the device\'s own are two targets, whatever numbered them',
+    async()=>{
+        const h = harness();
+        const maker = h.device();
+        const other = h.device();
+        /** @type {any} */
+        const handle = {};
+        assert.equal(target(maker.device, { MiscFlags: 0x2 }).GetSharedHandle(handle), S_OK);
+        /** @type {any} */
+        const opened = {};
+        assert.equal(other.device.OpenSharedResource(handle.handle, opened), S_OK);
+        const own = target(other.device);
+        other.context.ClearRenderTargetView(viewOf(other.device, opened.resource), [1, 0, 0, 1]);
+        other.context.ClearRenderTargetView(viewOf(other.device, own), [0, 1, 0, 1]);
+        other.context.Flush();
+        await other.device.idle();
+        const cleared = h.gpu.of('beginRenderPass').map(call=>call.descriptor.colorAttachments[0]);
+        assert.deepEqual(cleared.map(one=>one.clearValue), [{ r: 1, g: 0, b: 0, a: 1 },
+            { r: 0, g: 1, b: 0, a: 1 }]);
+        assert.notEqual(cleared[0].view.texture, cleared[1].view.texture);
+    });

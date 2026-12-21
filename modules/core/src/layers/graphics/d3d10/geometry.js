@@ -138,14 +138,15 @@ export const GEOMETRY_DRAW_ENTRIES = Object.freeze([
  * @property {any} BufferUsage
  * @property {(detail: string) => void} lose
  * @property {(detail: string) => void} [diverge]  says, once, what is drawn otherwise than asked
- * @property {(entries: any[], label: string) => any} layoutFor
  * @property {(object: any) => number} idOf
  * @property {(shader: any, variant?: string) => any} translationOf
  * @property {(stage: any, entries: any[], uavs?: readonly any[]) => object[]} bindingsFor
  * @property {(inputLayout: any, program: any, strides: number[]) =>
  *     ({ buffers: any[], slots: number[] } | string)} vertexLayouts
  * @property {(resource: any) => any} backingOf
- * @property {Map<string, Promise<any>>} pipelines
+ * @property {(key: string, code: string, entryPoint: string, groups: any[][], label: string,
+ *     unsupported?: string[]) => Promise<{ gpu: any, layouts: any[] }>} computeFor  a compute
+ *     pipeline over several groups, built once for its key
  * @property {() => any} placeholder  A storage buffer of zeros, for a buffer not bound.
  */
 
@@ -198,7 +199,7 @@ export function streamOutWrites(gs, entries, strides){
 
 /** @param {GeometryServices} services */
 export function createGeometry(services){
-    const { backend, BufferUsage, lose, layoutFor, idOf } = services;
+    const { backend, BufferUsage, lose, computeFor, idOf } = services;
     const diverge = services.diverge ?? (()=>{});
     /** @type {WeakMap<object, any>} shader -> its translation and stage */
     const stages = new WeakMap();
@@ -319,36 +320,6 @@ export function createGeometry(services){
         }
         args.markRead();
         return { gpu: args.gpu, at: (drawn - 1) * ARGS_SLOT };
-    };
-
-    /**
-     * @param {string} key @param {string} code @param {string} entryPoint
-     * @param {any[][]} groups @param {string} label @param {string[]} [unsupported]
-     * @returns {Promise<{ gpu: any, layouts: any[] }>}
-     */
-    const computeFor = (key, code, entryPoint, groups, label, unsupported = [])=>{
-        let promise = services.pipelines.get(key);
-        if (!promise)
-        {
-            promise = (async()=>{
-                if (unsupported.length > 0)
-                {
-                    throw Object.assign(new Error(`the ${label} program cannot be translated:`
-                        + ` ${unsupported.join('; ')}`), { untranslatable: true });
-                }
-                const module = await backend.createShaderModule({ code, label });
-                const layouts = groups.map((entries, index)=>layoutFor(entries,
-                    `${label}:${index}`));
-                const gpu = await backend.createComputePipelineAsync({
-                    label,
-                    layout: backend.createPipelineLayout({ label, bindGroupLayouts: layouts }),
-                    compute: { module, entryPoint },
-                });
-                return { gpu, layouts };
-            })();
-            services.pipelines.set(key, promise);
-        }
-        return promise;
     };
 
     /**
