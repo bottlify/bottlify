@@ -33,11 +33,9 @@ import { interpret64 } from '../interp64.js';
  *     layout: import('../../../core/src/layers/cpu/engine.js').StateLayout,
  *     precise?: boolean, leafCalls?: boolean, looseStacks?: boolean,
  *     callTargets?: Map<number, number[]>, inside?: boolean }} settings
- *     looseStacks: with precise false, the stack's accesses untested, as the runtime
- *     emits them until code is translated on a stack; callTargets: the callees each
- *     indirect call is predicted to, by the call's address, as the runtime's samples name
- *     them (`formRegion`); inside: an address a region formed before has a label for is
- *     entered there, as the runtime enters it, not in a region of its own
+ *     looseStacks: with precise false, the stack untested, as the runtime emits it until code
+ *     lies on a stack; callTargets: each indirect call's predicted callees, by its address;
+ *     inside: an address a region has a label for is entered there, as the runtime does
  */
 export function createSharedRunner64({ memory, layout, precise = true, leafCalls = true,
     looseStacks = false, callTargets = undefined, inside = false })
