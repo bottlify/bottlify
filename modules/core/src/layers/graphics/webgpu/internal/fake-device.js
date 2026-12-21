@@ -22,8 +22,8 @@ const FAKE_WRITE = { layer: 'graphics', purpose: 'fake GPU texture write' };
  * that would need a real GPU to answer is not a question this double can be
  * asked -- which is also why no test may judge a frame by looking at it.
  *
- * The one thing it keeps is bytes: a buffer's, and the top level of an
- * eight-bit or a half-float colour texture's, as writes, clears and copies
+ * The one thing it keeps is bytes: a buffer's, and every level and layer of
+ * an eight-bit or a half-float colour texture's (a clear, its top level), as writes and copies
  * move them -- in queue order, so a copy encoded before a submit sees the
  * write the queue took in between. A draw puts nothing in a texture; what a draw would paint is the
  * reference rasteriser's to say.
@@ -288,7 +288,8 @@ const writesFace = face=>!!face && ((face.failOp !== undefined && face.failOp !=
  *           refusePipeline?: (descriptor: any) => string | null | undefined,
  *           occlusionSamples?: (index: number) => number,
  *           workDone?: boolean, features?: string[], pipelineDelayMs?: number,
- *           quiet?: boolean, limits?: Record<string, number> }} [options]
+ *           quiet?: boolean, limits?: Record<string, number>,
+ *           programs?: Record<string, (draw: any) => void> }} [options]
  *        `occlusionSamples` is what the occlusion query at each slot of a query
  *        set resolves to, standing in for the rasteriser; zero when absent.
  *        `workDone` gives the queue an `onSubmittedWorkDone` whose answers the
@@ -297,6 +298,10 @@ const writesFace = face=>!!face && ((face.failOp !== undefined && face.failOp !=
  *        cannot say when anything is done should not pretend to.
  *        `features` are the optional features the device says it was made with,
  *        `limits` the limits it was made with past WebGPU's defaults.
+ *        `programs` stand in for the rasteriser: by a fragment module's label,
+ *        what a draw of it writes into the pass's first attachment, run at submit
+ *        with its pipeline, the draw's scissor, its bound textures' levels and its
+ *        buffers' bytes.
  *        `quiet` keeps no log of calls and does no more per call than a
  *        device that renders must: what a buffer or texture holds is still
  *        kept, so read-backs answer, but nothing a test would look at. For a
@@ -353,6 +358,9 @@ export function createFakeDevice(options = {}){
     /** @param {string} kind @param {any} extra @returns {any} */
     const object = (kind, extra = {})=>({ kind, id: `${kind}-${nextId++}`, ...extra });
 
+    /** A GPUExtent3D's layers (or depth). @param {any} size @returns {{ layers: number }} */
+    const extentOf3 = size=>({ layers: (Array.isArray(size) ? size[2]
+        : size?.depthOrArrayLayers) ?? 1 });
     /**
      * A GPUExtent3D as WebGPU takes it, a dictionary or a sequence, as the
      * dictionary.
@@ -362,6 +370,22 @@ export function createFakeDevice(options = {}){
     const extentOf = size=>(Array.isArray(size)
         ? { width: size[0], height: size[1] ?? 1 }
         : { width: size.width, height: size.height ?? 1 });
+
+    /**
+     * A texture's texels kept from now on, all zero: `bytes` its top level, and
+     * every other level and layer made as a copy first reaches it.
+     *
+     * @param {any} texture @param {{ width: number, height: number }} extent
+     * @param {number} bytesPerPixel
+     */
+    const keepTexels = (texture, extent, bytesPerPixel)=>{
+        texture.extent = { width: extent.width, height: extent.height };
+        texture.bytes = new Uint8Array(ownedBuffer(FAKE_TEXTURE,
+            extent.width * extent.height * bytesPerPixel));
+        texture.bytesPerPixel = bytesPerPixel;
+        /** @type {Map<string, Uint8Array>} */
+        texture.levels = new Map([['0:0', texture.bytes]]);
+    };
 
     /** @param {any} descriptor */
     const createTexture = descriptor=>{
@@ -386,12 +410,21 @@ export function createFakeDevice(options = {}){
         }
         else if (kept)
         {
-            const { width, height } = extentOf(descriptor.size);
-            texture.extent = { width, height };
-            texture.bytes = new Uint8Array(ownedBuffer(FAKE_TEXTURE, width * height * kept));
-            texture.bytesPerPixel = kept;
+            keepTexels(texture, extentOf(descriptor.size), kept);
         }
         texture.createView = (/** @type {any} */ viewDescriptor)=>{
+            // WebGPU: a view's levels and layers lie within its texture's.
+            const levels = (viewDescriptor?.baseMipLevel ?? 0)
+                + (viewDescriptor?.mipLevelCount ?? 1);
+            const layers = (viewDescriptor?.baseArrayLayer ?? 0)
+                + (viewDescriptor?.arrayLayerCount ?? 1);
+            if (levels > (descriptor.mipLevelCount ?? 1) || (descriptor.dimension !== '3d'
+                && layers > (extentOf3(descriptor.size).layers)))
+            {
+                refuse(`a view of levels to ${levels} and layers to ${layers} of`
+                    + ` "${descriptor.label ?? ''}", which has ${descriptor.mipLevelCount ?? 1}`
+                    + ` and ${extentOf3(descriptor.size).layers}`);
+            }
             const view = object('view', { texture, viewDescriptor });
             calls.push({ op: 'createView', texture, view });
             return view;
@@ -402,15 +435,15 @@ export function createFakeDevice(options = {}){
             calls.push({ op: 'destroyTexture', texture });
             texture.destroyed = true;
             texture.bytes = null;
+            texture.levels?.clear();
         };
         calls.push({ op: 'createTexture', texture, descriptor });
         return texture;
     };
 
     /**
-     * A row-by-row move between the kept bytes of textures and buffers. A
-     * texture is addressed at its top level only; a copy that names another
-     * level moves nothing, which is what a double that keeps no chain can say.
+     * A row-by-row move between the kept bytes of textures and buffers, a
+     * texture's at the level and layer it names.
      *
      * @param {{ texture?: any, buffer?: any, origin?: any, mipLevel?: number,
      *           offset?: number, bytesPerRow?: number }} from
@@ -419,6 +452,21 @@ export function createFakeDevice(options = {}){
      * @param {{ width: number, height: number }} size
      */
     const moveTexels = (from, to, size)=>{
+        // WebGPU: a compressed texture is copied in whole blocks - its origin and the
+        // copy's extent multiples of the block, a level of 2x2 or 1x1 as its 4x4 block.
+        const extent = extentOf(size);
+        for (const side of [from, to])
+        {
+            if (side.texture?.blocks && ((side.origin?.x ?? 0) % 4 !== 0
+                || (side.origin?.y ?? 0) % 4 !== 0 || extent.width % 4 !== 0
+                || extent.height % 4 !== 0))
+            {
+                refuse(`a copy of ${side.texture.descriptor.format} is not in whole blocks:`
+                    + ` ${extent.width}x${extent.height} at ${side.origin?.x ?? 0},`
+                    + `${side.origin?.y ?? 0}`);
+                return;
+            }
+        }
         /** @param {any} side */
         const rowOf = side=>{
             if (side.texture?.blocks)
@@ -428,14 +476,16 @@ export function createFakeDevice(options = {}){
             if (side.texture)
             {
                 const texture = side.texture;
-                if (!texture.bytes || (side.mipLevel ?? 0) !== 0)
+                if (!texture.bytes)
                 {
                     return null;
                 }
-                const pitch = texture.extent.width * texture.bytesPerPixel;
+                const level = side.mipLevel ?? 0;
+                const pitch = Math.max(1, texture.extent.width >> level) * texture.bytesPerPixel;
+                const bytes = levelBytes(texture, level, side.origin?.z ?? 0);
                 const x = side.origin?.x ?? 0;
                 const y = side.origin?.y ?? 0;
-                return { bytes: texture.bytes, pitch, at: y * pitch + x * texture.bytesPerPixel,
+                return { bytes, pitch, at: y * pitch + x * texture.bytesPerPixel,
                     bytesPerPixel: texture.bytesPerPixel };
             }
             if (!side.buffer.bytes)
@@ -446,23 +496,85 @@ export function createFakeDevice(options = {}){
             return { bytes: side.buffer.bytes, pitch: side.bytesPerRow ?? 0,
                 at: side.offset ?? 0, bytesPerPixel: 0 };
         };
-        const source = rowOf(from);
-        const destination = rowOf(to);
-        if (!source || !destination)
+        /** One layer moved. @param {any} one @param {any} other */
+        const moveLayer = (one, other)=>{
+            const source = rowOf(one);
+            const destination = rowOf(other);
+            if (!source || !destination)
+            {
+                return;
+            }
+            const { width, height } = extent;
+            const block = /** @type {any} */ (source).block
+                ?? /** @type {any} */ (destination).block;
+            const rows = block ? Math.ceil(height / 4) : height;
+            const rowBytes = block ? Math.ceil(width / 4) * block.bytesPerBlock
+                : width * (source.bytesPerPixel || destination.bytesPerPixel);
+            for (let row = 0; row < rows; row++)
+            {
+                const start = source.at + row * source.pitch;
+                destination.bytes.set(source.bytes.subarray(start, start + rowBytes),
+                    destination.at + row * destination.pitch);
+            }
+        };
+        // Every layer of a copy of several (an array's, a volume's slices), as the
+        // device copies them: a buffer's images one after another.
+        const { layers } = extentOf3(size);
+        if (layers === 1)
         {
+            moveLayer(from, to);
             return;
         }
-        const { width, height } = extentOf(size);
-        const block = /** @type {any} */ (source).block ?? /** @type {any} */ (destination).block;
-        const rows = block ? Math.ceil(height / 4) : height;
-        const rowBytes = block ? Math.ceil(width / 4) * block.bytesPerBlock
-            : width * (source.bytesPerPixel || destination.bytesPerPixel);
-        for (let row = 0; row < rows; row++)
+        /** @param {any} side @param {number} k */
+        const layerOf = (side, k)=>{
+            if (side.texture)
+            {
+                return { ...side, origin: { ...side.origin, z: (side.origin?.z ?? 0) + k } };
+            }
+            const images = side.rowsPerImage ?? (from.texture?.blocks || to.texture?.blocks
+                ? Math.ceil(extent.height / 4) : extent.height);
+            return { ...side, offset: (side.offset ?? 0) + k * images * (side.bytesPerRow ?? 0) };
+        };
+        for (let k = 0; k < layers; k++)
         {
-            const start = source.at + row * source.pitch;
-            destination.bytes.set(source.bytes.subarray(start, start + rowBytes),
-                destination.at + row * destination.pitch);
+            moveLayer(layerOf(from, k), layerOf(to, k));
         }
+    };
+
+    /**
+     * A colour texture's bytes at one level and layer, made zero when first reached.
+     * The top level makes no key: an upload through the fake allocates nothing.
+     *
+     * @param {any} texture @param {number} level @param {number} layer @returns {Uint8Array}
+     */
+    const levelBytes = (texture, level, layer)=>{
+        let bytes = level === 0 && layer === 0 ? texture.bytes
+            : texture.levels.get(`${level}:${layer}`);
+        if (!bytes)
+        {
+            bytes = new Uint8Array(Math.max(1, texture.extent.width >> level)
+                * Math.max(1, texture.extent.height >> level) * texture.bytesPerPixel);
+            texture.levels.set(`${level}:${layer}`, bytes);
+        }
+        return bytes;
+    };
+
+    /**
+     * One level and layer of a texture a view names, as a program reads or writes it
+     * (`options.programs`): its texels, or a compressed texture's blocks.
+     *
+     * @param {any} view
+     */
+    const levelOfView = view=>{
+        const { texture } = view;
+        const level = view.viewDescriptor?.baseMipLevel ?? 0;
+        const layer = view.viewDescriptor?.baseArrayLayer ?? 0;
+        return { format: texture.format, level, layer,
+            width: Math.max(1, texture.extent.width >> level),
+            height: Math.max(1, texture.extent.height >> level),
+            bytes: texture.blocks ? blockRowOf({ texture, mipLevel: level,
+                origin: { z: layer } })?.bytes ?? null
+                : texture.levels ? levelBytes(texture, level, layer) : null };
     };
 
     /**
@@ -586,7 +698,10 @@ export function createFakeDevice(options = {}){
                         : texture.format === 'bgra8unorm'
                             ? [byte(value.b), byte(value.g), byte(value.r), byte(value.a)]
                             : [byte(value.r), byte(value.g), byte(value.b), byte(value.a)];
-                deferred.push(()=>fillWith(texture.bytes, pixel));
+                const view = attachment.view;
+                deferred.push(()=>fillWith(levelBytes(texture,
+                    view.viewDescriptor?.baseMipLevel ?? 0,
+                    view.viewDescriptor?.baseArrayLayer ?? 0), pixel));
             }
         }
         /** @type {(op: string, args: any) => void} */
@@ -594,7 +709,10 @@ export function createFakeDevice(options = {}){
             calls.push({ op, pass, ...args });
         };
         pass.setViewport = (/** @type {number[]} */ ...rect)=>record('setViewport', { rect });
-        pass.setScissorRect = (/** @type {number[]} */ ...rect)=>record('setScissorRect', { rect });
+        pass.setScissorRect = (/** @type {number[]} */ ...rect)=>{
+            scissor = rect;
+            record('setScissorRect', { rect });
+        };
         pass.setStencilReference = (/** @type {number} */ reference)=>
             record('setStencilReference', { reference });
         pass.setBlendConstant = (/** @type {any} */ color)=>record('setBlendConstant', { color });
@@ -603,6 +721,35 @@ export function createFakeDevice(options = {}){
         pass.endOcclusionQuery = ()=>record('endOcclusionQuery', {});
         /** The pipeline set, and the vertex slots given a buffer. @type {any} */
         let bound = null;
+        /** The scissor and the groups set, for a program the test runs (`options.programs`). */
+        let scissor = /** @type {number[] | null} */ (null);
+        /** @type {any[]} */
+        const groups = [];
+        /**
+         * A draw of a pipeline whose fragment module the test gave a program for, run at
+         * submit over the pass's first attachment: the device's rasteriser stands in.
+         * @param {number[]} args
+         */
+        const run = args=>{
+            const program = options.programs?.[bound?.descriptor?.fragment?.module
+                ?.descriptor?.label];
+            const view = descriptor.colorAttachments?.[0]?.view;
+            if (!program || !view?.texture?.extent)
+            {
+                return;
+            }
+            const rect = scissor;
+            const set = [...groups];
+            const pipeline = bound;
+            deferred.push(()=>program({ args, pipeline, scissor: rect, target: levelOfView(view),
+                bindings: set.flatMap(({ group, resolved })=>(group?.entries ?? []).map(
+                    (/** @type {any} */ entry)=>({ binding: entry.binding,
+                        texture: entry.resource?.texture?.extent
+                            ? levelOfView(entry.resource) : null,
+                        bytes: resolved.find((/** @type {any} */ one)=>
+                            one.binding === entry.binding)?.range ?? null,
+                        resource: entry.resource }))) }));
+        };
         /** @type {Set<number>} */
         const vertexSlots = new Set();
         pass.setPipeline = (/** @type {any} */ pipeline)=>{
@@ -702,6 +849,7 @@ export function createFakeDevice(options = {}){
                     },
                 };
             });
+            groups[index] = { group, resolved };
             // Copied, as a device copies them: the caller may write the
             // same array again for its next draw.
             record('setBindGroup', { index, group, offsets: offsets && [...offsets], resolved });
@@ -717,6 +865,7 @@ export function createFakeDevice(options = {}){
             stats.draws++;
             slotsSet();
             record('draw', { args });
+            run(args);
         };
         pass.drawIndexed = (/** @type {number[]} */ ...args)=>{
             stats.draws++;
@@ -1162,10 +1311,7 @@ export function createFakeDevice(options = {}){
             const extent = screenTexture.extent;
             if (kept && (extent?.width !== canvas.width || extent?.height !== canvas.height))
             {
-                screenTexture.extent = { width: canvas.width, height: canvas.height };
-                screenTexture.bytes = new Uint8Array(ownedBuffer(FAKE_TEXTURE,
-                    canvas.width * canvas.height * kept));
-                screenTexture.bytesPerPixel = kept;
+                keepTexels(screenTexture, { width: canvas.width, height: canvas.height }, kept);
             }
             return screenTexture;
         },

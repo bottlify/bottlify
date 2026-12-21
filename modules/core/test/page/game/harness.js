@@ -98,8 +98,71 @@ export function resetSamples(){
 /** Written out rather than escaped, so no tooling can mangle it. */
 const NEWLINE = String.fromCharCode(10);
 
-/** Every host call, formatted, when one was asked for. @type {string[]} */
-const callLog = [];
+/**
+ * Count a placed watch even after ordinary calls fill the log. Otherwise an
+ * empty search cannot tell a missed call from a routine that never ran.
+ *
+ * @param {string[]} lines
+ * @param {{ logLines?: number, logMatch?: string, logTimes?: boolean }} request
+ */
+export function createCallLog(lines, request){
+    const limit = request.logLines || LIMITS.log;
+    const match = request.logMatch ? new RegExp(request.logMatch) : null;
+    const hooks = new Map();
+
+    /** @param {string} line @param {any} hook */
+    const keep = (line, hook)=>{
+        if (match && !match.test(line))
+        {
+            if (hook)
+            {
+                hook.filtered++;
+            }
+        }
+        else if (lines.length < limit)
+        {
+            lines.push(line);
+        }
+        else if (hook)
+        {
+            hook.omitted++;
+        }
+    };
+    return {
+        hooks,
+        /** @param {string} label */
+        placed(label){
+            if (!hooks.has(label))
+            {
+                hooks.set(label, { label, calls: 0, answers: 0, filtered: 0, omitted: 0 });
+            }
+        },
+        /** @param {any} call */
+        onCall(call){
+            const hook = call.kind === 'forwarded' && hooks.get(call.name);
+            if (hook)
+            {
+                hook.calls++;
+            }
+            if (lines.length < limit || hook)
+            {
+                keep(request.logTimes
+                    ? `${performance.now().toFixed(1)} ${formatCall(call)}`
+                    : formatCall(call), hook);
+            }
+        },
+        /** @param {any} back */
+        onReturn(back){
+            const hook = hooks.get(back.name);
+            if (hook)
+            {
+                hook.answers++;
+            }
+            keep(`${back.name} -> ${JSON.stringify(back.result)} `
+                + (back.strings ?? []).join(' '), hook);
+        },
+    };
+}
 
 /**
  * One host call as a line, the same shape the command-line probe prints.
@@ -1497,6 +1560,8 @@ export function createHarness(canvas, how = {}){
     };
     /** @type {string[]} */
     const errors = [];
+    /** @type {string[]} */
+    const callLog = [];
     const opened = openDevice(errors);
     /** @type {(() => string) | null} */
     let frameReport = null;
@@ -1732,7 +1797,7 @@ export function createHarness(canvas, how = {}){
             ? await (await import(/* @vite-ignore */ request.network.module))
                 .connectRelay({ url: request.network.url, room: request.network.room })
             : null;
-        const logMatch = request.logMatch ? new RegExp(request.logMatch) : null;
+        const log = request.log ? createCallLog(callLog, request) : null;
         // The Steam client's own files, as a launcher keeps them in its
         // storage: fetched from the harness, which cached Valve's.
         const clientFiles = request.steamClientUrls ? Object.fromEntries(await Promise.all(
@@ -1794,29 +1859,7 @@ export function createHarness(canvas, how = {}){
             profileCalls: request.profileCalls === true,
             // Every buffer of a megabyte or more each thread made, by owner.
             watchBuffers: request.watchBuffers ?? false,
-            // Every call, not the last two hundred. What a program decided is
-            // decided early, and by the time it stops the ring that would have
-            // shown it has been overwritten many times over. Kept as formatted
-            // lines rather than objects: the only thing anyone does with them is
-            // read them, and a quarter of a million objects is memory this page
-            // has better uses for.
-            onCall: request.log
-                ? (/** @type {any} */ call)=>{
-                    if (callLog.length < (request.logLines || LIMITS.log))
-                    {
-                        const line = request.logTimes
-                            ? `${performance.now().toFixed(1)} ${formatCall(call)}`
-                            : formatCall(call);
-                        // Only the calls a run asked about, when it named
-                        // them: a question about one family of calls should
-                        // not fill the log with the frame loop's.
-                        if (!logMatch || logMatch.test(line))
-                        {
-                            callLog.push(line);
-                        }
-                    }
-                }
-                : undefined,
+            onCall: log?.onCall,
             // The translator's own settings for the run.
             cork: request.cork || undefined,
             quantum: request.quantum || undefined,
@@ -1918,27 +1961,17 @@ export function createHarness(canvas, how = {}){
             // something reads the other end of the ring at the rate a device would.
             audio: { drained: true, ...request.audio ?? {} },
         });
-        // Watches in front of routines inside a program's own modules, as
-        // `--hook` named them, put in place where the launcher's `?hook=`
-        // puts them: in each module as it is mapped, in this process and in
-        // one that replaces it.
-        // What a watched routine was handed and what it answered, in the log
-        // beside the calls around it.
-        if (((request.hooks ?? []).length > 0 || request.watch) && request.log)
+        if (log && (request.hooks?.length || request.watch))
         {
-            app.on('guest-return', (/** @type {any} */ back)=>{
-                const line = `${back.name} -> ${JSON.stringify(back.result)} `
-                    + (back.strings ?? []).join(' ');
-                if (callLog.length < (request.logLines || LIMITS.log)
-                    && (!logMatch || logMatch.test(line)))
-                {
-                    callLog.push(line);
-                }
-            });
+            app.on('guest-return', log.onReturn);
         }
-        if ((request.hooks ?? []).length > 0)
+        if (request.hooks?.length)
         {
             placeHooks(app, request.hooks, (type, line)=>{
+                if (line.address !== undefined)
+                {
+                    log?.placed(line.label);
+                }
                 if (collected.events.length < LIMITS.events)
                 {
                     collected.events.push(`[${type}] ${JSON.stringify(line).slice(0, 300)}`);
@@ -2328,6 +2361,10 @@ export function createHarness(canvas, how = {}){
         result.missing = [...new Set(collected.missing)];
         result.output = collected.output;
         result.events = collected.events;
+        if (log?.hooks.size)
+        {
+            result.hookLog = [...log.hooks.values()];
+        }
         result.shaders = collected.shaders;
         result.recorded = request.record ? app.recordedSession?.().events ?? [] : [];
         result.divergences = collected.divergences;

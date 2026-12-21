@@ -149,6 +149,7 @@ export function createTranslators(state){
     const emitCache = kept !== null ? keptEmitCache(kept.space, keptCounts) : undefined;
     /** The options both the inline emitter and the worker's take. */
     const fixedOptions = {
+        checkTransfers: rt.transferChecks !== undefined,
         countTransfers: transfersCounted,
         blockProfile: profiling,
         hash: table !== null,

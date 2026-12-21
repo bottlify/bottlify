@@ -303,6 +303,9 @@
   "src/layers/graphics/d3d7/device.js": {
    "block copied (TypedArray.from)": 3
   },
+  "src/layers/graphics/opengl/objects.js": {
+   "block copied (.slice)": 1
+  },
   "src/layers/graphics/opengl/texture-transfer.js": {
    "block into block (.set)": 1
   },
@@ -2141,7 +2144,7 @@
    "block copied (TypedArray.from)": 4
   },
   "src/layers/graphics/webgpu/internal/fake-device.js": {
-   "block copied (new TypedArray)": 3,
+   "block copied (new TypedArray)": 2,
    "block copied (.slice)": 2
   },
   "src/host/remote.js": {

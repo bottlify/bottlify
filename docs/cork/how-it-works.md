@@ -88,6 +88,32 @@ The persistent [region record](../../modules/cork/src/runtime/cache.js) keeps it
 as text. Publication and relinking pass that text through. Only a reader that needs
 the summary's fields parses it.
 
+Each executor's entry hash maps a block address and x87 top to a function table cell
+and a label in that function. Addresses 0 and 0xffffffff mark empty and removed slots,
+so only the host map holds entries at those addresses. Each region record owns its cell,
+even when two tops use the same stored function. A relink installs the new function and
+moves the entries before releasing the old cell. A write that changes the code removes
+the entries, including any shortcut for an empty function, before the cell can be reused.
+
+For a diagnostic run, pass `--cork-config '{"checkTransfers":true}'` to the game runner.
+Each executor reports counts by path under `transfer checks` and the first eight disagreements
+under `transfer mismatch`. A linked call, its top-specific slow helper, a tail call, an empty
+return and a predicted callee all check before taking the shortcut. This can be slow.
+With the setting off the emitter adds no import or instructions. Checked translations have
+separate cache keys. For a count before and after a run, read the number from
+`runtime.counters().transferChecks.checked` each time. The runtime reuses that record.
+
+In `transferChecks.first`, add `codeBase` to `caller` and `eip` for the guest addresses.
+Compare the selected `slot` with `full` (a fresh probe for that top), `cell` (the function
+actually in the table) and `expected` (the live entry). A null probe means a miss. A predicted
+callee can have several copies in its caller. The checker matches each private label to its
+guest address without adding an entry to the hash. It probes with the live x87 top, including
+a reset by MMX that the region has yet to write to memory.
+`pages.changed` compares the region's current bytes to its published hash. `pages.moved` means
+a page generation advanced. Either is evidence for `pages.written`. A write beside live code
+may advance the generation without changing the region. A store of identical bytes that
+the runtime never saw leaves no evidence.
+
 When a relink moves the last running region of a module to a different store key, the
 compiled cache lets the old module go as soon as its last user releases it. Other runtimes
 can finish using the old code without waiting for the replacement.

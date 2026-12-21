@@ -9,7 +9,7 @@
   },
   "modules/core/src/layers/graphics/webgpu/internal/fake-device.js": {
    "ownedBuffer()": {
-    "count": 3,
+    "count": 2,
     "reason": "the fake device's texture and buffer bytes: the test device, not a run's memory; the owner decides (task 8)"
    }
   },

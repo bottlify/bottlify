@@ -140,7 +140,9 @@ reads, which do not test their page, are not made to test from then on.
   also retire the compiled code here and at the store. A paid shared module stays
   charged until its last user releases it. [The lifetime test](../../modules/cork/src/runtime/held-modules.test.js)
   checks the keys before collection and the `moduleLives` counts of live instances
-  and compiled modules after collection.
+  and compiled modules after collection, with the region functions and wasm bytes of the
+  compiled ones beside `heldFunctions`; `tools/translator/live-modules.mjs` reads them over a
+  run of phases.
 - **The pool's driver.** Every 500 ms it reads from shared memory how long each translation thread
   worked and how many regions it emitted (the threads write it there). One more joins a process
   when the median load of those already working for it reaches 80 %, at most `hardwareConcurrency`
@@ -315,7 +317,9 @@ reads, which do not test their page, are not made to test from then on.
     there waits for no quiet of its own (`relinkQuiet`). An executor meeting new code all the
     time never had one: Doom 3's second executor held 482 batch modules of its own code while
     the first, relinking, held 29. Another's relink taken up counts toward no relink here, as
-    it is no new code. The claim is given back once the relink's own chunks are
+    it is no new code; but what it left in this one's batches is relinked here at once, without
+    waiting for a count of this one's batches: those batches held the functions of the regions
+    taken up beside this one's own, alive for as long as one of its own ran. The claim is given back once the relink's own chunks are
     published, not once every batch is in: an executor that keeps translating has one out at
     nearly every look.
   - **One executor forms a region.** Two executors running one thread meet its new code

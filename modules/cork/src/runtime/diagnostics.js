@@ -14,6 +14,7 @@
  * none of the journals.
  */
 
+import { createTransferChecks } from './transfer-checks.js';
 import { formRegion, formedWith } from '../region.js';
 import { decode } from '../decode/decoder.js';
 import { emitBatch } from './emit-built.js';
@@ -153,6 +154,8 @@ export function createDiagnostics(state){
     const { codePages, counterWord, emitLayout, entries, formHere, found, layout, memory, pages,
         profiling, read, settings, table, transfersCounted, view
     } = /** @type {import('./state.js').Base} */ (state);
+    const transferChecks = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.checkTransfers
+        && table ? createTransferChecks(state) : undefined;
     /**
      * With `timings`: the instructions interpreted from each address the host
      * began interpreting at (a chunk's first), and the first and last time -
@@ -538,7 +541,8 @@ export function createDiagnostics(state){
     // every slice and twice a turn, a record a time was garbage.
     /** @type {ReturnType<Runtime['counters']>} */
     const sliceCounters = { regions: 0, modules: 0, invalidations: 0, translatedShare: 0,
-        retired: 0, timed: false, translateMs: 0, exits };
+        retired: 0, timed: false, translateMs: 0, exits,
+        ...transferChecks ? { transferChecks: transferChecks.counts } : {} };
     /** @type {Runtime['counters']} */
     const counters = ()=>{
         fold();
@@ -755,6 +759,7 @@ export function createDiagnostics(state){
             // Translated x87 status-word reads that may see what `precise`
             // alone keeps: where a strange result is worth a run with it.
             x87RelaxedReads: counts.x87RelaxedReads,
+            ...transferChecks ? { transferChecks: transferChecks.report() } : {},
             // With `checkStale`, the regions still published whose bytes no
             // longer form as they did: translated code a write did not drop.
             ...(settings.checkStale ? { staleRegions: [...rt.regions]
@@ -874,6 +879,7 @@ export function createDiagnostics(state){
         };
     };
     return {
+        transferChecks,
         logOf,
         CALL_SITES_CAP,
         counts,
@@ -913,21 +919,22 @@ export function heldKinds(held){
 }
 
 /**
- * What the held modules' wasm stands for: the guest code of the regions running in them
- * (`heldGuestBytes`, a region's blocks once each), and the bytes of functions no region
- * runs any more - a region dropped or formed again stays in its batch while another of
- * the batch runs (`heldDeadBytes`, each module's bytes in the share of its functions
- * without a region, so a guess where functions differ in size; `heldUncounted` modules
- * whose functions could not be counted are left out of it).
- *
+ * What the held modules' wasm stands for: the guest code of their running regions
+ * (`heldGuestBytes`, a region's blocks once each); the bytes of functions no region runs
+ * any more - a region dropped or formed again stays in its batch while another of it runs
+ * (`heldDeadBytes`, a module's bytes in the share of its functions without a region, a guess
+ * where functions differ in size; `heldUncounted` modules not counted are left out); and
+ * their region functions (`heldFunctions`), of each of which the wasm engine keeps a record.
  * @param {Iterable<import('./state.js').Held>} held
  */
 export function heldWeight(held){
     let heldGuestBytes = 0;
     let heldDeadBytes = 0;
     let heldUncounted = 0;
+    let heldFunctions = 0;
     for (const { bytes, functions, records } of held)
     {
+        heldFunctions += functions;
         for (const { spans } of records)
         {
             for (const [start, end] of spanPairs(spans))
@@ -944,7 +951,7 @@ export function heldWeight(held){
             heldUncounted++;
         }
     }
-    return { heldGuestBytes, heldDeadBytes, heldUncounted };
+    return { heldGuestBytes, heldDeadBytes, heldUncounted, heldFunctions };
 }
 
 /**

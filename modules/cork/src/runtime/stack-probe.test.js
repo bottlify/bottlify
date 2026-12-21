@@ -98,7 +98,8 @@ function inWorker(stackSizeMb){
     });
 }
 
-// Some Node builds exhaust 256 KiB during startup, before user JS runs.
+// Some Node builds exhaust 256 KiB during startup: the worker exits with code 7, or its
+// first require overflows and the worker reports a RangeError.
 // Only calibrate the runtime bootstrap. Never retry a failed guest or probe.
 async function smallStack(){
     for (const stackSizeMb of [0.25, 0.3125, 0.375, 0.5])
@@ -108,7 +109,16 @@ async function smallStack(){
                 { eval: true, resourceLimits: { stackSizeMb } });
             let started = false;
             worker.once('message', ()=>{ started = true; });
-            worker.once('error', reject);
+            worker.once('error', error=>{
+                if (error instanceof RangeError && !started)
+                {
+                    resolve(false);
+                }
+                else
+                {
+                    reject(error);
+                }
+            });
             worker.once('exit', code=>{
                 if (code === 0 && started)
                 {

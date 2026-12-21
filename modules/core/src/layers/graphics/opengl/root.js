@@ -18,7 +18,7 @@ import { createGlContext } from './context.js';
 import { createGpuRenderer } from './gpu.js';
 import { createModelRenderer } from './gpu-model.js';
 import { createProcessorLevels } from './processor-levels.js';
-import { forgetRgba } from './context-textures.js';
+import { forgetRgba } from './objects.js';
 
 /** Swaps between two looks for texels no draw has needed (`spill`): about a second at 60. */
 const SPILL_SWAPS = 60;

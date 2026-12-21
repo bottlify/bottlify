@@ -514,6 +514,34 @@ node v26.13.1 --no-wasm-lazy-compilation --no-liftoff: 837 modules, 9.6 MiB of w
 
 From `module-memory.mjs under node 26.13.1 (V8 14.6) with each set of flags, the micro benchmark's first 40 regions of each image`. The multiple is what holding a module costs over its wasm bytes: lazily compiled, nothing has run; the other two lines are every function compiled by Liftoff or TurboFan. A program pays the first for every module and between the other two for what ran. Resident memory moves by a few per cent run to run.
 
+### How many wasm modules, region functions and bytes does the translator make and keep alive over a run whose code moves on, on one executor or two?
+
+[`translator/live-modules.mjs`](translator/live-modules.mjs): `node --expose-gc tools/translator/live-modules.mjs [--bits 32|64|both] [--executors 1|2|both] [--scale X] [--share] [--json] [--set key=value ...]`
+
+```
+inputs: kept functions, translation zone, store a process (in memory, alone an executor), atomics with several executors; no translation worker, no disk
+32-bit, 1 executor, scale 0.25
+ phase    published   held  alive  before    made modules  held KiB  made KiB
+ load          1028   1028   1028    1029    1029      15       746       757
+ menu          1286   1286   1286    1286    2574      35       930      1895
+ level1        2057   2057   2057    2057    6675      71      1482      4842
+ menu          2314   2314   2314    2314    6932      79      1679      5039
+ level2        2058   2058   2058    2058   11162     117      1488      8097
+ level1        4108   4236   4236    4236   13340     141      3054      9662
+ peak held 4412 functions, 3184 KiB; peak alive before a collection 6544; made 13340 for 4364 published at most (3.06x); relinks 3, adoptions 0, let go cold 29; compiled in the process 13340 functions in 144 modules; 67.4 s of this machine
+32-bit, 2 executors, scale 0.25
+ phase    published   held  alive  before    made modules  held KiB  made KiB
+ load          2187   2199   2199    2199    4524      62      1567      3252
+ menu          2703   2721   2721    2721    5047      91      2007      3703
+ level1        4498   4504   4504   11831   14157     188      3219     10103
+ menu          5010   5242   5242    5242   14895     206      3736     10620
+ level2        4693   4709   4709   13905   23558     292      3316     16674
+ level1        6763   6846   6846    6846   28322     373      4860     20084
+ peak held 9615 functions, 6760 KiB; peak alive before a collection 13905; made 28322 for 9110 published at most (3.11x); relinks 8, adoptions 4, let go cold 77; compiled in the process 28322 functions in 375 modules; 212.0 s of this machine
+```
+
+From `live-modules.mjs --bits 32 --executors both, default scale 0.25, one run per configuration, Node 26.15.0 on macOS arm64 (Apple M1) with tests running alongside, 2026-12-21`. Each row sums the executors at a phase end. `published` counts running regions. `held` counts all region functions in their modules. `before` and `alive` count functions in live compiled modules before and after a forced collection. The engine's collection timing affects `before`. `made` includes recompilations from the store and relinks, even when the body came from `kept`. The multiple divides `made` by the largest published total sampled about every 3 ms of guest work and at each phase end (`peak.published` in JSON). With two executors, the peak was 9,110 regions. No phase ended with more than 6,763. The process count includes a compilation just once even when both executors use the module with `--share`. Run measurements one at a time because they count compilations across the process.
+
 ### What are the wasm bytes a run translates made of: the guest's own work, the memory path, flags, exits, x87 bookkeeping, dispatch, against the guest bytes they cover?
 
 [`translator/emit-bytes.mjs`](translator/emit-bytes.mjs): `node tools/translator/emit-bytes.mjs [--bits 32|64] [--warm N] [--top N] [workload...]`
