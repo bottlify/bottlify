@@ -200,7 +200,7 @@
    "block copied (.slice)": 3,
    "block into a JS array (Array.from)": 1,
    "block into a JS array ([...])": 1,
-   "guest -> unverified destination": 4,
+   "guest -> unverified destination": 5,
    "guest read use": 10,
    "guest -> host (readMemory)": 10
   },
@@ -2193,10 +2193,10 @@
   "src/layers/graphics/webgpu/internal/reference.js": {
    "block copied (TypedArray.from)": 1
   },
-  "src/layers/graphics/opengl/compute-fixture.js": {
+  "src/layers/graphics/remote/played-fixtures.js": {
    "block into block (.set)": 1
   },
-  "src/layers/graphics/remote/played-fixtures.js": {
+  "src/layers/graphics/opengl/compute-fixture.js": {
    "block into block (.set)": 1
   },
   "src/layers/graphics/vulkan/fixture.js": {

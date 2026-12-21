@@ -2575,6 +2575,14 @@ export function createPlayer({ root, lend }){
      * @type {(object | WeakRef<object>)[]}
      */
     const objects = [root];
+    /**
+     * Which objects said their count, by number: the recording sends every reference taken
+     * or given back on one (`REFS_TO`), so no other call on it moves its count, and it is
+     * looked at after those alone. One with no count is looked at after every call.
+     *
+     * @type {boolean[]}
+     */
+    const countKnown = [false];
     /** A slot held weakly is emptied once its object is collected. */
     const collected = new FinalizationRegistry((/** @type {number} */ number)=>{
         const held = objects[number];
@@ -2612,7 +2620,7 @@ export function createPlayer({ root, lend }){
     /** Where the last look stopped (`SWEEP_SLICE`); a set's iterator follows its changes. */
     let sweeping = uncounted.values();
     /**
-     * After a call on one, or a batch: held weakly once destroyed.
+     * After a call that may move its count, or a batch: held weakly once destroyed.
      *
      * @param {number} number @param {any} object
      */
@@ -2627,13 +2635,18 @@ export function createPlayer({ root, lend }){
             objects[number] = new WeakRef(object);
             collected.register(object, number);
         }
-        else if (object.refCount === 0)
-        {
-            uncounted.add(number);
-        }
         else
         {
-            uncounted.delete(number);
+            const count = object.refCount;
+            countKnown[number] = typeof count === 'number';
+            if (count === 0)
+            {
+                uncounted.add(number);
+            }
+            else
+            {
+                uncounted.delete(number);
+            }
         }
     };
     /** @type {WeakSet<object>} */
@@ -2708,6 +2721,7 @@ export function createPlayer({ root, lend }){
         {
             known.add(object);
             objects.push(object);
+            countKnown.push(false);
         }
     };
 
@@ -2808,7 +2822,10 @@ export function createPlayer({ root, lend }){
             }
             const answer = playing === 'Reset' ? target.Reset(...args, allocs.length > 0)
                 : target[playing](...args);
-            holdAsCounted(call.t, target);
+            if (!countKnown[call.t])
+            {
+                holdAsCounted(call.t, target);
+            }
             bindAll(answer, handsOut(playing) ? args : NOTHING, bind);
             const occlusion = target?.type === D3DQUERYTYPE_OCCLUSION;
             if (occlusion && playing === 'Issue' && (args[0] & D3DISSUE_END) !== 0

@@ -422,6 +422,31 @@ test('a frame\'s look at the objects at a count of zero takes up a slice of them
     assert.ok(played.looks >= SWEEP_SLICE, 'and a whole slice');
 });
 
+test('a played call does not look at its object\'s count again until a reference is taken or'
+    + ' given back', async()=>{
+    // A setter played alone spent a quarter of its time asking its object for its count.
+    const { root, played, play } = await toyAcross();
+    for (const owned of [false, true])
+    {
+        /** @type {{ thing?: any }} */
+        const out = {};
+        root.CreateCounted(out, owned);
+        out.thing.Touch();
+        play();
+        played.looks = 0;
+        for (let call = 0; call < 100; call++)
+        {
+            out.thing.Touch();
+        }
+        play();
+        // One batch in 64 looks at the objects at zero, whatever was called.
+        assert.ok(played.looks <= 1, `${played.looks} looks in 100 calls`);
+        out.thing.addRef();
+        play();
+        assert.ok(played.looks > 0, 'a reference taken is looked at');
+    }
+});
+
 test('a played object collected after it was destroyed is answered as unreachable', async()=>{
     // The bridge asks again whether an interface it held at a count of zero
     // can still be called; asked of a slot the player had emptied, the call
@@ -901,7 +926,7 @@ async function framesThrough(make, late = false){
     let next = RAM_BASE + (2 << 20);
     const d3d = make({ ...deviceRooms(),
         backend,
-        guest: shared.guest,
+        guest: shared.guest, watchWrites: shared.watchWrites,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
         allocate: (/** @type {number} */ bytes)=>{

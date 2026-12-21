@@ -696,29 +696,29 @@ From `core d61680c6d, Node 26.15.0 on a shared 8 GB arm64 Mac, 2026-12-21`. One 
 
 ### What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, and does the played frame ask the GPU what a device of its own asks?
 
-[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--digest [--dump <dir>]] [--profile <file>]`
+[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>]`
 
 ```
-remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 22.23.5
-run 1: engine 4.94 ms a frame (min 4.38, max 10.39); worker 3.39 ms a frame (min 2.90)
-run 2: engine 4.18 ms a frame (min 3.94, max 7.86); worker 3.19 ms a frame (min 2.80)
-run 3: engine 4.35 ms a frame (min 3.93, max 7.86); worker 3.11 ms a frame (min 2.80)
-allocated a frame, sampled: engine 52 KB, worker 743 KB; a draw: engine 88 bytes, worker 1268 bytes
+remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3
+run 1: engine 4.94 ms a frame (min 4.11, max 8.89); worker 3.33 ms a frame (min 2.99)
+run 2: engine 8.48 ms a frame (min 4.18, max 11.38); worker 5.73 ms a frame (min 5.13)
+run 3: engine 8.30 ms a frame (min 7.40, max 10.97); worker 5.63 ms a frame (min 4.99)
+allocated a frame, sampled: engine 53 KB, worker 172 KB; a draw: engine 90 bytes, worker 294 bytes
   engine   10 KB  readU32 pointers.fixture.js:123
+  engine    7 KB  subarray :0 <- window pointers.fixture.js:128
   engine    7 KB  set :0 <- keep drawn.js:240
-  engine    6 KB  subarray :0 <- window pointers.fixture.js:128
   engine    4 KB  keep drawn.js:240
-  engine    4 KB  writtenSpans changed.js:396
+  engine    3 KB  take write-stamps.js:31
   engine    3 KB  commandObjects commands.js:291
-  worker  134 KB  prepareProgram render.js:7156
-  worker   98 KB  bufferFor render.js:6108
-  worker   84 KB  drawIndexedPrimitive render.js:11571
-  worker   60 KB  subarray :0 <- constantBlocks programmable.js:197
-  worker   47 KB  constantBlocks programmable.js:197
-  worker   34 KB  prepareDraw render.js:10022
+  worker   66 KB  constantBlocks programmable.js:197
+  worker   12 KB  noteRead buffers.js:306
+  worker   12 KB  splice :0 <- noteRead buffers.js:306
+  worker    3 KB  sleptAsync bell.js:876
+  worker    3 KB  take write-stamps.js:31
+  worker    3 KB  get timeOrigin performance:154
 ```
 
-From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 6 on claude/graphics-no-garbage 7ae0310 with the bench of this change, node 22.23.5 on a 4-core Linux VM, 2026-12-21`. A line a run: the median over the frames after the warm ones of the engine's time a frame (the frame's wall time less the worker's) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer, the fake GPU's work). Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller; the fake GPU's own (fake-device.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.
+From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on dc3df6295 with this change, node 24.22.3 on a 4-core Linux VM, 2026-12-21`. A line a run: the median over the frames after the warm ones of the engine's time a frame (the frame's wall time less the worker's) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer, the fake GPU's work). Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller; the fake GPU's own (fake-device.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.
 
 ### How much JS heap and time does each translation stage cost per region, and how much of a kept relink still goes to forming?
 
