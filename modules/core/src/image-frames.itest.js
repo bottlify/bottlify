@@ -335,3 +335,55 @@ for (const seed of [2, 3])
         assert.deepEqual(warmed, [], 'not also asked to come later');
     });
 }
+
+// A host call reads a view's clean frame where it lies while memory is short: the frame is let
+// go of under it, and its page is not given to another before the call has ended.
+for (const bits of [32, 64])
+{
+    test(`a clean frame let go of while a host call reads it keeps its bytes (${bits}-bit)`,
+        async()=>{
+            const size = 72 << 20;
+            const file = new Uint8Array(size);
+            const words = new Uint32Array(file.buffer);
+            for (let k = 0; k < words.length; k++)
+            {
+                words[k] = Math.imul(k, 0x9e3779b1);
+            }
+            const base = 0x20000000;
+            const run = await createMemory({ memory: { hot: RAM } });
+            const { cacheSpace } = blocksOf(file);
+            const first = host({ run, cacheSpace, memorySize: 2 * size,
+                ...bits === 64 ? { bits, space: 2 ** 34 } : {} });
+            assert.equal(first.mapFile(base, base + size, { place: { space: 'blocks',
+                prefix: 'f/', firstBlock: 0, blockSize: BLOCK, size },
+            layout: { base, size, runs: [[0, 0, size]], delta: 0, relocations: null,
+                imageBaseAt: -1, width: 4, writable: [] } }), true);
+            assert.equal(first.back(0x20000, 0x30000), true, 'the code frame');
+            // mov dx, 0x1234; out dx, eax; hlt
+            first.writePhysical(0x20000, Uint8Array.of(0x66, 0xba, 0x34, 0x12, 0xef, 0xf4));
+            const frames = first.frames();
+            let taken = 0;
+            let whole = false;
+            /** @param {any} _ @param {number} _offset @param {Uint8Array} bytes */
+            const reading = (_, _offset, bytes)=>{
+                assert.equal(frames.evictNow(base, 0x10000), 1, 'let go of');
+                while (frames.fault((base >>> 16) + 1 + taken) === 'ok')
+                {
+                    taken++;
+                }
+                whole = Buffer.compare(bytes, file.subarray(0, 0x10000)) === 0;
+            };
+            first.onTrap(()=>first.foldPhysical(base, 0x10000, reading, undefined));
+            if (bits === 64)
+            {
+                first.writeReg64('rip', 0x20000n);
+            }
+            else
+            {
+                first.writeReg32('eip', 0x20000);
+            }
+            first.runSlice(100);
+            assert.ok(taken > 100, `${taken} frames took every page that was free`);
+            assert.equal(whole, true, 'the bytes it reads are still the file\'s');
+        });
+}

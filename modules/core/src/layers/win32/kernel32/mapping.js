@@ -5,7 +5,7 @@
  */
 
 import { writeRecords } from '../../../system/records.js';
-import { ERROR_DISK_FULL, guestPut, writeAt } from './vfs.js';
+import { ERROR_DISK_FULL, guestPut } from './vfs.js';
 import { createFileViews } from './file-views.js';
 import { writeRange } from '../../../system/port.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
@@ -142,6 +142,14 @@ const accessFor = page=>{
  *     every view shows, moved to where the view is. `mappedAt`: as frames filled from the
  *     file where it lies in the run's cache; its bytes are then read (`capture`) only for
  *     what asks for them, and there for `read` once they are.
+ */
+
+/**
+ * Why a view of a file is read whole and not frames of it: less than a frame; a part of an
+ * image; a file the program wrote, or no bundle's (`own`); one of a bundle whose blocks this thread
+ * cannot wait for (`awaited`); no slot, RAM or commit left for its frames (`refused`).
+ *
+ * @typedef {'small' | 'part' | 'own' | 'awaited' | 'refused'} WhyCopied
  */
 
 /** @typedef {(rva: number, out: Uint8Array) => boolean} Ranges  An image's bytes, laid out. */
@@ -338,7 +346,8 @@ function readImageSection(host, node, size, asked, page){
         };
         // Where frames can be filled from the file, its ranges are read only for what
         // cannot be had so: the section holds the file from writers.
-        const place = host.files.placeOf?.(node) ?? null;
+        const at = host.files.placeOf(node);
+        const place = at?.atOnce ? at : null;
         /** @type {Section} */
         const section = { node, writable: false, size: image.sizeOfImage,
             ...asked !== 0 ? { maximum: asked } : {},
@@ -487,9 +496,10 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
  *           write is seen (`copies` in heap.js's ViewRegion).
  * @property {(handle: number) => number | null} [handleAccess]  The rights a handle
  *           was granted (a section's, FILE_MAP_*), which a view asks within.
- * @property {{ views: number, waited: number, failed: number }} [metrics]
- *           Counted in place: views mapped, views that waited for their
- *           bytes, views whose bytes never came.
+ * @property {{ views: number, waited: number, failed: number,
+ *     copied?: Partial<Record<WhyCopied, number>> }} [metrics]
+ *           Counted in place: views mapped, views that waited for their bytes, views whose
+ *           bytes never came, and views of a file read whole, by why.
  * @property {(bytes: number, options?: { alignment?: number, reserving?: boolean }) =>
  *     number} allocate  Guest
  *     memory, or 0.
@@ -502,11 +512,11 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
  * @property {(address: number, bytes: number, options?: { reserving?: boolean }) => boolean}
  *           [allocateAt]  Guest memory at exactly that address, when all of it is free.
  * @property {(from: number, to: number,
- *     image: import('../../../system/laid-image.js').MappedFile) => boolean} [mapFile]
+ *     image: import('../../../system/laid-image.js').MappedFile) => boolean} mapFile
  *           Backs address space reserved alone (`reserving`) by a file where it lies in
  *           the run's cache (the memory layer's), and `back` by nothing, where it cannot.
- * @property {(from: number, to: number) => boolean} [back]
- * @property {(from: number, to: number) => void} [own]
+ * @property {(from: number, to: number) => boolean} back
+ * @property {(from: number, to: number) => void} own
  *           Makes pages so backed the process's own, kept whatever their file holds.
  * @property {(address: number) => void} release
  * @property {boolean} [machine64]  The machine runs x86-64 images: an image section
@@ -521,10 +531,10 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
  *              readInto: (node: any, offset: number, length: number,
  *                  put: (bytes: Uint8Array, at: number) => void) => number | Promise<number>,
  *              write: (node: any, offset: number, bytes: Uint8Array) => number,
- *              whenHere?: <T>(action: (files: import('./vfs.js').FilesHere) => T) =>
+ *              whenHere: <T>(action: (files: import('./vfs.js').FilesHere) => T) =>
  *                  T | Promise<T>,
- *              placeOf?: (node: any) =>
- *                  import('../../../system/laid-image.js').BodiesPlace | null,
+ *              placeOf: (node: any) =>
+ *                  import('../../filesystem/internal/memory-store.js').FilePlace | null,
  *              size?: (node: any) => number,
  *              retain: (node: any) => void,
  *              close: (node: any) => void,
@@ -580,12 +590,20 @@ export function imageRefusal(kind, machine64){
  */
 export function createMappingFunctions(host){
     const { guest } = host;
+    // Without one of these every view would be read whole and nothing would say so.
+    for (const [name, given] of Object.entries({ mapFile: host.mapFile, back: host.back,
+        own: host.own, 'files.placeOf': host.files.placeOf,
+        'files.whenHere': host.files.whenHere }))
+    {
+        if (typeof given !== 'function')
+        {
+            throw new TypeError(`createMappingFunctions: no ${name}`);
+        }
+    }
     /** The views of files, which agree with them: the run's, where it has them. */
     const fileViews = host.sharedViews?.shared.files ?? createFileViews();
     /** @type {import('./file-views.js').FileView['whenHere']} */
-    const whenHere = action=>(host.files.whenHere ? host.files.whenHere(action) : action({
-        readInto: /** @type {any} */ (host.files.readInto.bind(host.files)),
-        write: (node, offset, bytes)=>writeAt(host.files, node, offset, bytes) }));
+    const whenHere = action=>host.files.whenHere(action);
     /**
      * `then` on a view's writes once they are in its file, now or when its blocks came:
      * whether they are, and how an error is told to the thread that asked.
@@ -936,28 +954,31 @@ export function createMappingFunctions(host){
 
     /**
      * How a view of a file is backed by it where it lies in the run's cache, once it has
-     * an address: null for what has to be read into the view - less than a frame of it, a
-     * file the program wrote, part of an image.
+     * an address, or why its bytes have to be read into it.
      *
      * @param {Section} mapping @param {number} offset @param {number} length
      * @returns {((address: number, owned: boolean) =>
-     *     import('../../../system/laid-image.js').MappedFile) | null}
+     *     import('../../../system/laid-image.js').MappedFile) | WhyCopied}
      */
     const framesOf = (mapping, offset, length)=>{
-        if (!mapping.node || !host.mapFile || length < FRAME)
+        if (length < FRAME)
         {
-            return null;
+            return 'small';
+        }
+        if (mapping.image && (offset !== 0 || length !== mapping.size))
+        {
+            return 'part';
+        }
+        // What other views wrote is the file's first, and then it is the program's own.
+        const settling = mapping.image ? null : fileViews.settle(mapping.node, offset, length);
+        const place = settling === null ? host.files.placeOf(mapping.node) : null;
+        if (!place?.atOnce)
+        {
+            return place ? 'awaited' : 'own';
         }
         if (mapping.image)
         {
-            return offset === 0 && length === mapping.size ? mapping.image.mappedAt ?? null : null;
-        }
-        // What other views wrote is the file's first, and then it is the program's own.
-        const place = fileViews.settle(mapping.node, offset, length) === null
-            ? host.files.placeOf?.(mapping.node) ?? null : null;
-        if (place === null)
-        {
-            return null;
+            return mapping.image.mappedAt ?? 'own';
         }
         // Counted from the block the view begins in, so a run's offset stays small.
         const skipped = Math.floor(offset / place.blockSize);
@@ -1345,7 +1366,8 @@ export function createMappingFunctions(host){
                 // ASLR (DYNAMIC_BASE), which Windows moves wherever it likes:
                 // the CLR maps an assembly so, then reserves the same base
                 // for the native image it compiles of it.
-                const lies = framesOf(mapping, offset, wanted);
+                const found = mapping.node ? framesOf(mapping, offset, wanted) : null;
+                const lies = typeof found === 'function' ? found : null;
                 const room = lies ? Math.ceil(wanted / FRAME) * FRAME : wanted;
                 const reserving = lies !== null;
                 const preferred = placed === 0 && offset === 0 && !mapping.image?.image.dynamicBase
@@ -1365,12 +1387,18 @@ export function createMappingFunctions(host){
                 const writable = (mapping.node ? mapping.writesFile === true : mapping.writable)
                     && ((access >>> 0) & (FILE_MAP_WRITE | FILE_MAP_ALL_ACCESS)) !== 0;
                 const protection = viewProtection(access >>> 0);
-                const sourced = lies !== null && host.mapFile?.(address, address + room,
+                const sourced = lies !== null && host.mapFile(address, address + room,
                     lies(address, writable || copyOnWrite(protection))) === true;
-                if (lies && !sourced && !host.back?.(address, address + room))
+                if (lies && !sourced && !host.back(address, address + room))
                 {
                     host.release(address);
                     return fail(ERROR_NOT_ENOUGH_MEMORY);
+                }
+                if (mapping.node && !sourced && host.metrics)
+                {
+                    const copied = host.metrics.copied ??= {};
+                    const why = typeof found === 'string' ? found : 'refused';
+                    copied[why] = (copied[why] ?? 0) + 1;
                 }
                 // The view holds the file from here to its unmap, so closing the
                 // mapping and the file handle first leaves it a file to be
@@ -1445,7 +1473,7 @@ export function createMappingFunctions(host){
                         {
                             // A page given copy-on-write later is written, so kept.
                             region.prepareCopy = (from, to)=>{
-                                host.own?.(from, to);
+                                host.own(from, to);
                                 return true;
                             };
                         }

@@ -1333,15 +1333,14 @@ export function createVolume(fs, fetchBlocks){
 
         /**
          * Where the file `node` has open lies in the run's cache, for frames filled from
-         * it as they are touched; null for a file the program wrote, one kept elsewhere,
-         * or one whose blocks a call that cannot park could not wait for (A297).
+         * it as they are touched where its blocks come at once (`atOnce`, A297); null for
+         * a file the program wrote or one kept elsewhere.
          *
          * @param {any} node
-         * @returns {import('../../../system/laid-image.js').BodiesPlace | null}
+         * @returns {import('../../filesystem/internal/memory-store.js').FilePlace | null}
          */
         placeOf(node){
-            const place = attempt(()=>node.tree?.placeOf?.(node.components, false), null) ?? null;
-            return place?.atOnce ? place : null;
+            return attempt(()=>node.tree?.placeOf?.(node.components, false), null) ?? null;
         },
 
         /**

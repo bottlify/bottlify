@@ -198,7 +198,7 @@ export function patterned(length){
 
 /**
  * A bundle of `files`, its fetcher counting the bytes read: `local` answers at
- * once as a file on this device does.
+ * once as a file on this device does. While `read.broken` every read of it fails.
  *
  * @param {Record<string, Uint8Array>} files
  * @param {{ local?: boolean, blockSize?: number, store?: boolean }} [options]
@@ -215,9 +215,16 @@ export async function countedBundle(files, { local = true, ...options } = {}){
     await writeBundle({ root, output: path, store: true, ...options });
     const handle = await open(path, 'r');
     const inner = fileFetcher(handle);
-    const read = { bytes: 0, calls: 0 };
+    const read = { bytes: 0, calls: 0, broken: false };
+    const alive = ()=>{
+        if (read.broken)
+        {
+            throw new Error('the bundle cannot be read');
+        }
+    };
     /** @type {import('../../modules/core/src/bundle-fetch.js').BundleFetch} */
     const fetch = async(offset, places)=>{
+        alive();
         read.calls++;
         read.bytes += places.reduce((/** @type {number} */ sum, one)=>
             sum + (typeof one === 'number' ? 0 : one.length), 0);
@@ -226,6 +233,7 @@ export async function countedBundle(files, { local = true, ...options } = {}){
     if (local)
     {
         fetch.now = (offset, into)=>{
+            alive();
             read.calls++;
             read.bytes += into.length;
             return /** @type {NonNullable<typeof inner.now>} */ (inner.now)(offset, into);

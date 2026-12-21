@@ -292,6 +292,84 @@ test('a view there is no address space for answers ERROR_NOT_ENOUGH_MEMORY, and 
     assert.deepEqual(wordsOf(await app.files.read(JOURNAL)), [8, 0, wordAt(0x123450)]);
 });
 
+/** What a run counted of the views it read whole, by why. @param {any} app */
+const copiedOf = app=>app.diagnostics().find((/** @type {any} */ layer)=>
+    layer.name === 'win32').metrics.mappings?.copied;
+
+test('a run counts the views read whole, by why', { timeout: 60000 }, async t=>{
+    /** @param {boolean} local */
+    const counts = async local=>{
+        const source = await countedBundle({ 'data.bin': patterned(MIB),
+            'other.bin': patterned(MIB) }, { local });
+        t.after(()=>source.cleanup());
+        const app = await createApp({ bundle: source.bundle, executable: programOf(32, [
+            open('f', 'data.bin', READ | WRITE), section('s', 'f', PAGE_READWRITE),
+            map('v', 's'), map('w', 's', MAP_READ, 0, 0x1000), ...writeWord('f', 0), map('x', 's'),
+            open('g', 'other.bin'), section('t', 'g'), map('y', 't'), peek('y', 0x40000)]) });
+        t.after(()=>app.dispose());
+        assert.equal(await app.run({ timeoutMs: 50000 }), 0);
+        assert.deepEqual(wordsOf(await app.files.read(JOURNAL)), [wordAt(0x40000)]);
+        return copiedOf(app);
+    };
+    assert.deepEqual(await counts(true), { small: 1, own: 1 });
+    assert.deepEqual(await counts(false), { awaited: 2, small: 1, own: 1 });
+});
+
+for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
+{
+    test(`a view of a bundle that cannot be read any more never shows zeros (${bits}-bit)`,
+        { timeout: 60000 }, async t=>{
+            const steps = [open('f', 'data.bin'), section('s', 'f'), map('v', 's'), { note: 'v' },
+                ...error()];
+            /** @param {boolean} local @param {Step[]} more @param {number} timeoutMs */
+            const run = async(local, more, timeoutMs)=>{
+                const source = await countedBundle({ 'data.bin': patterned(MIB) }, { local });
+                t.after(()=>source.cleanup());
+                const app = await createApp({ ...machine(bits), bundle: source.bundle,
+                    executable: programOf(bits, [...steps, ...more]) });
+                t.after(()=>app.dispose());
+                /** @type {string[]} */
+                const losses = [];
+                app.on('loss', (/** @type {any} */ loss)=>losses.push(loss.detail));
+                source.read.broken = true;
+                await app.run({ timeoutMs }).catch(()=>{});
+                return { journal: wordsOf(await app.files.read(JOURNAL)), losses };
+            };
+            // Waited for as it is mapped, its failure is the call's: ERROR_IO_DEVICE.
+            const awaited = await run(false, [], 40000);
+            assert.deepEqual(awaited.journal, [0, 1117]);
+            assert.match(awaited.losses.join(), /did not arrive/);
+            // Mapped at once, the access stands until its block is read: it is not gone past.
+            const touched = await run(true, [peek('v', 0x20000)], 3000);
+            assert.equal(touched.journal, null);
+            assert.match(touched.losses.join(), /block 0 not read again for a page mapped from it/);
+        });
+
+    test(`a view written out by the call that lets its frames go is written whole (${bits}-bit)`,
+        { timeout: 60000 }, async t=>{
+            const size = 36 * MIB;
+            const data = patterned(size);
+            const source = await countedBundle({ 'data.bin': data });
+            t.after(()=>source.cleanup());
+            const app = await createApp({ ...machine(bits), memorySize: 128 * MIB,
+                bundle: source.bundle, executable: programOf(bits, [open('f', 'data.bin'),
+                    section('s', 'f'), map('v', 's'),
+                    { call: 'CreateFileA', into: 'o',
+                        with: [{ text: 'C:\\out.bin' }, WRITE, 0, 0, 2, 0, 0] },
+                    { call: 'WriteFile', into: 'ok',
+                        with: [{ of: 'o' }, { of: 'v' }, size, { to: 'done' }, 0] },
+                    { note: 'ok' }]) });
+            t.after(()=>app.dispose());
+            assert.equal(await app.run({ timeoutMs: 50000 }), 0);
+            assert.deepEqual(wordsOf(await app.files.read(JOURNAL)), [1]);
+            const { trimmed } = app.diagnostics().find((/** @type {any} */ layer)=>
+                layer.name === 'cpu').metrics.frames;
+            assert.ok(trimmed > 64, `${trimmed} frames let go of: the call met no pressure`);
+            const out = await app.files.read('C:\\out.bin');
+            assert.ok(out && Buffer.compare(out, data) === 0, 'the file is the view');
+        });
+}
+
 for (const [how, options, packing] of RUNS.slice(0, 4))
 {
     for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
