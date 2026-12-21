@@ -214,3 +214,41 @@ test('a return from a host call into x87 code gets an entry: the returns stop le
     assert.ok(translated > retired * 0.9, `translated ${translated} of ${retired}`);
     await m.dispose();
 });
+
+test('watching a loop leaves the same instructions, registers and memory as running it', async()=>{
+    const address = 0x40004;
+    /** @param {{ address: number, length: number }[]} [watchWrites] */
+    const run = async watchWrites=>{
+        const m = createMachine({ ramSize: 1 << 20, config: { hotThreshold: 2, watchWrites } });
+        m.load(address, [1]);
+        // mov edi, address; mov ecx, 20; L: add [edi], ecx; dec ecx; jnz L; hlt
+        m.load(CODE, [0xbf, ...u32(address), 0xb9, ...u32(20), 0x01, 0x0f, 0x49, 0x75, 0xfb, 0xf4]);
+        m.setReg('eip', CODE);
+        const { reason, retired } = await m.run({ maxInstructions: 200 });
+        assert.equal(reason, 'halt');
+        const watch = m.diagnostics().writeWatch;
+        await m.dispose();
+        return { result: { retired, bytes: [...m.read(address, 4)],
+            regs: ['ecx', 'edi', 'eflags', 'eip'].map(name=>m.reg(name)) }, watch };
+    };
+    const off = await run();
+    assert.equal(off.watch, undefined);
+    const on = await run([{ address, length: 4 }]);
+    assert.deepEqual(on.result, off.result);
+    assert.ok(on.watch);
+    const [range] = on.watch.ranges;
+    assert.equal(range.count, 21);
+    assert.equal(range.first[0].path, 'load');
+    assert.equal(range.first[1].writer, 'interpreter');
+    assert.equal(range.first[20].writer, 'translated');
+    assert.equal(range.first[20].eip, CODE + 10);
+    assert.equal(range.first[20].after, 'd3000000');
+});
+
+test('a malformed or out of space write watch fails before the program runs', ()=>{
+    for (const [address, length] of [[-1, 1], [1, 0], [1, 2.5], [0xffffffff, 2]])
+    {
+        assert.throws(()=>createMachine({ config: { watchWrites: [{ address, length }] } }),
+            /watchWrites/);
+    }
+});

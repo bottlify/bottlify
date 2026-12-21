@@ -300,7 +300,7 @@ export function createDiagnostics(state){
     };
     /** @type {Record<ExitKind, number>} */
     const exits = { untranslated: 0, budget: 0, trap: 0, halt: 0, fault: 0, stale: 0,
-        interpreted: 0 };
+        interpreted: 0, watch: 0 };
     // The untranslated exits by what left: a bare one (nothing at the target
     // in the region), or one a region made to the host on purpose -- a window
     // its accesses would fault on or a store into code (HELD), the x87

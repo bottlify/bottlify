@@ -20,6 +20,7 @@ import { decode } from './decode/decoder.js';
 import { Fault, Unsupported, createState, evaluate, operandAddress } from './ir.js';
 import { ZF } from './decode/table.js';
 import { compileFast } from './fast.js';
+import { storeVector } from './ir-simd.js';
 import { eflagsOf } from './emit/flags.js';
 import { wrappedAddress } from './runtime/layout.js';
 import { Tables, codeRangesAt, mmuAt, pageFlagsAt } from './runtime/layout.js';
@@ -1268,6 +1269,8 @@ class BlockState {
     }
 }
 
+BlockState.prototype.storeVector = storeVector;
+
 /**
  * An `EvalState` whose registers, flags, eip and fsBase are cork's own state
  * block's, so a program the interpreter runs leaves the same state the
@@ -1275,6 +1278,7 @@ class BlockState {
  *
  * @param {{ memory: WebAssembly.Memory,
  *     layout: import('../../core/src/layers/cpu/engine.js').StateLayout,
+ *     writeTrace?: import('./runtime/write-trace.js').WriteTrace,
  *     onCodeWrite?: (address: number, size: number) => void,
  *     rdtsc?: () => number, ports?: import('./ir.js').EvalState['ports'],
  *     atomic?: boolean, readThrough?: [number, number][] }} what
@@ -1293,6 +1297,9 @@ export function blockState(what){
     const state = new BlockState(memory, layout, onCodeWrite ?? null, rdtsc, ports);
     state.memory.atomic = atomic;
     state.memory.readThrough = readThrough;
+    what.writeTrace?.observe(state, state, 'storeVector');
+    what.writeTrace?.observe(state.memory, state, 'write');
+    what.writeTrace?.swaps(state.memory, state);
     return state;
 }
 

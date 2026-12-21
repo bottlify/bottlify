@@ -682,3 +682,16 @@ test('shared misses see the same bytes as copied pages across jobs and reused sc
         assert.ok(mixed.results[0].ok && mixed.results[1].ok);
     }
 });
+
+test('a store with the watch off emits the same bytes and shares no watched function', ()=>{
+    const code = [0x89, 0x07, 0xf4];
+    const jobs = [{ region: formRegion(at=>code[at - BASE] ?? 0, BASE), entryTop: 0 }];
+    const cache = roomyCache();
+    const plain = emitBatch(jobs, layout, FEATURES, OPTIONS, cache);
+    const armed = emitBatch(jobs, layout, FEATURES, { ...OPTIONS, watchWrites: true }, cache);
+    assert.equal(cache.hits, 0);
+    assert.notDeepEqual(armed.module, plain.module);
+    const off = emitBatch(jobs, layout, FEATURES, { ...OPTIONS, watchWrites: false }, cache);
+    assert.equal(cache.hits, 1);
+    assert.deepEqual(off.module, plain.module);
+});
