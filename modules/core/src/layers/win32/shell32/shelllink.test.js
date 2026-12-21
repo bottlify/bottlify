@@ -138,7 +138,8 @@ function setup(){
                     {
                         return null;
                     }
-                    volume.set(path, { bytes: new Uint8Array(0), modified: SAVED_AT });
+                    volume.set(path, { bytes: volume.get(path)?.bytes ?? new Uint8Array(0),
+                        modified: SAVED_AT });
                 }
                 return volume.has(path) ? { path } : null;
             },
@@ -158,7 +159,14 @@ function setup(){
                 file.bytes = grown;
                 return data.length;
             },
+            /** @param {{ path: string }} node @param {number} size */
+            truncate: (node, size)=>{
+                const file = /** @type {{ bytes: Uint8Array }} */ (volume.get(node.path));
+                file.bytes = file.bytes.slice(0, size);
+            },
             close: ()=>{},
+            /** @param {string} path */
+            remove: path=>volume.delete(path),
             refusal: ()=>fixture.refusal,
         },
         /** @param {string} api @param {string} detail */
@@ -201,7 +209,7 @@ function setup(){
     const fns = createOleFunctions(oleHost);
 
     return Object.assign(fixture, {
-        bytes, volume, directories, reported, created, fns, registry, heap,
+        bytes, volume, shellHost, directories, reported, created, fns, registry, heap,
         /** @param {number} address @param {string} text */
         putAnsi(address, text){
             for (let at = 0; at < text.length; at++)
@@ -397,6 +405,19 @@ test('Load of a path nothing saved is the not-found a caller branches on', ()=>{
     const object = createLink(fx);
     fx.putWide(STR, 'C:\\Nowhere\\absent.lnk');
     assert.equal(call(object, IID_IPERSIST_FILE, 'Load', [STR, 0]), STG_E_FILENOTFOUND);
+});
+
+test('Save on a full disk is ERROR_DISK_FULL, and the link there before stays', ()=>{
+    const fx = setup();
+    const object = createLink(fx);
+    fx.putWide(STR, 'C:\\Start Menu\\Programs\\Game.lnk');
+    assert.equal(call(object, IID_IPERSIST_FILE, 'Save', [STR, 1]), S_OK);
+    const saved = fx.volume.get('C:\\Start Menu\\Programs\\Game.lnk')?.bytes;
+    fx.shellHost.files.write = ()=>{
+        throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+    };
+    assert.equal(call(object, IID_IPERSIST_FILE, 'Save', [STR, 1]), 0x80070070 | 0);
+    assert.deepEqual(fx.volume.get('C:\\Start Menu\\Programs\\Game.lnk')?.bytes, saved);
 });
 
 test('GetCurFile answers the path Save remembered', ()=>{

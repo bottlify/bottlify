@@ -5,7 +5,7 @@
  */
 
 import { ERROR_DISK_FULL, truncateTo, writeAt } from '../kernel32/vfs.js';
-import { verifyGuestRange } from '../../../system/port.js';
+import { verifyGuestRange, writeRange } from '../../../system/port.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 /**
  * imagehlp's certificate calls: the WIN_CERTIFICATE entries of a PE file's
@@ -20,7 +20,7 @@ import { ByteRange, roomDenied } from '../../../system/byte-range.js';
  * left as it was, as ImageAddCertificate leaves it.
  *
  * The file is read as imagehlp reads it: its headers, then the table's range
- * the security directory names - never the image whole.
+ * the security directory names, into guest memory - never the image whole.
  */
 
 const ERROR_INVALID_HANDLE = 6;
@@ -47,9 +47,9 @@ const SECURITY_DIRECTORY = 4;
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {(handle: number) => ImageFile | null} fileOf  A kernel32 file handle's file.
- * @property {{ stat: (path: string) => { size: number } | null,
+ * @property {import('../kernel32/vfs.js').ReadsInto & import('../kernel32/vfs.js').Writer & {
+ *     stat: (path: string) => { size: number } | null,
  *     read: (node: any, offset: number, length: number) => Uint8Array | Promise<Uint8Array>,
- *     write: (node: any, offset: number, bytes: Uint8Array) => number,
  *     truncate: (node: any, size: number) => void }} files
  */
 
@@ -171,8 +171,32 @@ export function createImageCertificateFunctions(host){
             {
                 return then(file, stat.size, { ...directory, certificates: [] });
             }
-            return after(host.files.read(file.node, offset, size), table=>then(file, stat.size,
-                { ...directory, certificates: certificatesIn(table, offset) }));
+            const table = new ByteRange(guest.run);
+            /** @param {number} read */
+            const use = read=>then(file, stat.size, { ...directory,
+                certificates: certificatesIn(table.bytes.subarray(0, read), offset) });
+            let answer;
+            try
+            {
+                table.reserve(size);
+                answer = after(host.files.readInto(file.node, offset, size, (bytes, at)=>
+                    writeRange(table.bytes, at, bytes)), use);
+            }
+            catch (e){
+                if (!roomDenied(e))
+                {
+                    throw e;
+                }
+                answer = fail(ERROR_NOT_ENOUGH_MEMORY);
+            }
+            finally
+            {
+                if (!(answer instanceof Promise))
+                {
+                    table.dispose();
+                }
+            }
+            return answer instanceof Promise ? answer.finally(()=>table.dispose()) : answer;
         });
     };
 
@@ -188,47 +212,30 @@ export function createImageCertificateFunctions(host){
         const atEnd = table.offset !== 0 && table.offset + table.size >= fileSize;
         const start = atEnd ? table.offset : (fileSize + 7) & ~7;
         const size = entries.reduce((sum, one)=>sum + Math.ceil(one.length / 8) * 8, 0);
-        if (size > 0)
+        let at = start;
+        let fits = true;
+        /** @param {Uint8Array} bytes */
+        const put = bytes=>{
+            fits &&= writeAt(host.files, file.node, at, bytes) === bytes.length;
+            at += bytes.length;
+        };
+        // An entry kept is written where it was or nearer the start, from memory.
+        for (const one of entries)
         {
-            const out = new ByteRange(guest.run);
-            try
+            if (one instanceof Uint8Array)
             {
-                out.reserve(size);
-                let at = 0;
-                for (const one of entries)
-                {
-                    if (one instanceof Uint8Array)
-                    {
-                        out.bytes.set(one, at);
-                    }
-                    else
-                    {
-                        guest.snapshot(one.address, one.length,
-                            out.bytes.subarray(at, at + one.length));
-                    }
-                    const end = at + one.length;
-                    at = Math.ceil(end / 8) * 8;
-                    out.bytes.fill(0, end, at);
-                }
-                if (writeAt(host.files, file.node, start, out.bytes) !== size
-                    || !truncateTo(host.files, file.node, start + size))
-                {
-                    return fail(ERROR_DISK_FULL);
-                }
+                put(one);
             }
-            catch (e){
-                if (roomDenied(e))
-                {
-                    return fail(ERROR_NOT_ENOUGH_MEMORY);
-                }
-                throw e;
-            }
-            finally
+            else
             {
-                out.dispose();
+                guest.foldBytes(one.address, one.length, (_done, _offset, part)=>put(part),
+                    /** @type {void} */ (undefined));
             }
+            put(new Uint8Array(-one.length & 7));
         }
-        else if (atEnd && !truncateTo(host.files, file.node, table.offset))
+        // A table there was no room for goes: the directory still names the old one.
+        const end = fits && (size > 0 || atEnd) ? at : fileSize;
+        if (!truncateTo(host.files, file.node, end) || !fits)
         {
             return fail(ERROR_DISK_FULL);
         }

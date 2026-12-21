@@ -26,7 +26,8 @@ function engineWith(options = {}){
     const files = new Map();
     const engine = /** @type {any} */ ({
         session: {
-            db: { readStream: async()=>Uint8Array.of(1, 2, 3) },
+            // The library goes to its file in pieces: a read of it whole is not there to call.
+            db: { streamSize: ()=>3, readStreamRange: async()=>Uint8Array.of(1, 2, 3) },
             getProperty: ()=>'',
             scripting: false,
             formatText: (/** @type {string} */ text)=>text,
@@ -46,6 +47,7 @@ function engineWith(options = {}){
                     files.set(node, bytes);
                     return bytes.length;
                 },
+                stat: ()=>({ exists: true, isDirectory: true, size: 0 }),
                 close: ()=>{},
                 remove: (/** @type {string} */ path)=>{
                     files.delete(path);

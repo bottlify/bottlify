@@ -1343,6 +1343,10 @@ function fakeFiles(){
             stored.set(node.path, grown);
             return bytes.length;
         },
+        /** @param {{ path: string }} node @param {number} size */
+        truncate(node, size){
+            stored.set(node.path, (stored.get(node.path) ?? new Uint8Array(0)).slice(0, size));
+        },
         close: ()=>{},
         /** @param {string} path */
         remove: path=>stored.delete(key(path)),
@@ -1818,3 +1822,58 @@ test('a refused hive save returns ERROR_DISK_FULL and permits retrying the same 
     assert.equal(save(), ERROR_SUCCESS);
     assert.equal(closed, 2);
 });
+
+test('a hive written back to a full disk leaves its file as it was, said, and can be tried again',
+    async()=>{
+        const memory = fakeMemory();
+        const files = fakeFiles();
+        /** @type {[string, string | undefined][]} */
+        const said = [];
+        const fns = /** @type {any} */ (createRegistryFunctions({ security: new Map(),
+            guest: memory.guest, hive: createRegistryService(createHive()), files,
+            divergence: (api, _detail, kind)=>said.push([api, kind]) }));
+        const FILE = 0x800;
+        memory.putString(FILE, 'C:\\temp\\hive');
+        memory.putString(SUBKEY, 'Software\\Saved');
+        fns.RegCreateKeyExA.handler([HKEY_LOCAL_MACHINE, SUBKEY, 0, 0, 0, 0, 0, OUT_HANDLE, 0]);
+        assert.equal(fns.RegSaveKeyA.handler([memory.dword(OUT_HANDLE), FILE, 0]), ERROR_SUCCESS);
+        const original = files.stored.get('c:\\temp\\hive');
+        const { write } = files;
+        const full = ()=>{
+            throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+        };
+        said.length = 0;
+
+        memory.putString(SUBKEY, 'Test');
+        assert.equal(await fns.RegLoadKeyA.handler([HKEY_LOCAL_MACHINE, SUBKEY, FILE]),
+            ERROR_SUCCESS);
+        memory.putString(SUBKEY, 'Test\\More');
+        fns.RegCreateKeyExA.handler([HKEY_LOCAL_MACHINE, SUBKEY, 0, 0, 0, 0, 0, OUT_HANDLE, 0]);
+        fns.RegCloseKey.handler([memory.dword(OUT_HANDLE)]);
+        files.write = full;
+        memory.putString(SUBKEY, 'Test');
+        assert.equal(fns.RegUnLoadKeyA.handler([HKEY_LOCAL_MACHINE, SUBKEY]), 112,
+            'ERROR_DISK_FULL');
+        assert.deepEqual(files.stored.get('c:\\temp\\hive'), original, 'the file as it was');
+        memory.putString(SUBKEY, 'Test\\More');
+        assert.equal(fns.RegOpenKeyExA.handler([HKEY_LOCAL_MACHINE, SUBKEY, 0, 0, OUT_HANDLE]),
+            ERROR_SUCCESS, 'still loaded, what it holds not lost');
+        fns.RegCloseKey.handler([memory.dword(OUT_HANDLE)]);
+
+        // RegCloseKey closes whatever the file took: what was not written is a loss.
+        files.write = write;
+        assert.equal(await fns.RegLoadAppKeyA.handler([FILE, OUT_HANDLE, 0, 0, 0]), ERROR_SUCCESS);
+        files.write = full;
+        assert.equal(fns.RegCloseKey.handler([memory.dword(OUT_HANDLE)]), ERROR_SUCCESS);
+        assert.deepEqual(files.stored.get('c:\\temp\\hive'), original);
+        assert.deepEqual(said, [['RegCloseKey', 'loss']]);
+
+        files.write = write;
+        memory.putString(SUBKEY, 'Test');
+        assert.equal(fns.RegUnLoadKeyA.handler([HKEY_LOCAL_MACHINE, SUBKEY]), ERROR_SUCCESS);
+        assert.equal(await fns.RegLoadKeyA.handler([HKEY_LOCAL_MACHINE, SUBKEY, FILE]),
+            ERROR_SUCCESS);
+        memory.putString(SUBKEY, 'Test\\More');
+        assert.equal(fns.RegOpenKeyExA.handler([HKEY_LOCAL_MACHINE, SUBKEY, 0, 0, OUT_HANDLE]),
+            ERROR_SUCCESS, 'written once there was room');
+    });

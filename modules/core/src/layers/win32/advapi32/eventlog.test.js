@@ -265,6 +265,7 @@ test('a backup the volume holds in pieces is parsed as it is read, in no program
         // the volume's pieces is gathered on its own.
         /** @type {Map<string, Uint8Array>} */
         const stored = new Map();
+        let largest = 0;
         const files = {
             /** @param {string} path */
             stat: path=>(stored.has(path)
@@ -282,7 +283,12 @@ test('a backup the volume holds in pieces is parsed as it is read, in no program
             readInto: readIntoPieces(node=>/** @type {Uint8Array} */ (stored.get(node.path))),
             /** @param {{ path: string }} node @param {number} offset @param {Uint8Array} bytes */
             write: (node, offset, bytes)=>{
-                stored.set(node.path, bytes.slice());
+                largest = Math.max(largest, bytes.length);
+                const held = /** @type {Uint8Array} */ (stored.get(node.path));
+                const grown = new Uint8Array(Math.max(held.length, offset + bytes.length));
+                grown.set(held);
+                grown.set(bytes, offset);
+                stored.set(node.path, grown);
                 return bytes.length;
             },
             close(){},
@@ -308,6 +314,7 @@ test('a backup the volume holds in pieces is parsed as it is read, in no program
         fns.CloseEventLog.handler([opened]);
         const saved = /** @type {Uint8Array} */ (stored.get(PATH));
         assert.ok(saved.length > 1 << 20, 'a file past a mebibyte');
+        assert.ok(largest < 2 * DATA_BYTES, `written a record at a time: ${largest} at once`);
         const backup = fns.OpenBackupEventLogA.handler([0, FILE]);
         assert.notEqual(backup, 0);
         const COUNT = 0x700;
