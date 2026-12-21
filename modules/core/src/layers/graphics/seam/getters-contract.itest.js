@@ -30,6 +30,7 @@
  * give is compared, and so is the whole of each getter's domain at the end.
  */
 
+import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';

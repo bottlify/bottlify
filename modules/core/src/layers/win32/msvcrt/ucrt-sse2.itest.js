@@ -14,6 +14,7 @@
  * filled would overflow the stack and turn the answers after it.
  */
 
+import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
