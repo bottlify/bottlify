@@ -68,7 +68,8 @@ async function differential(seed, workingBytes, steps, cache){
     const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
     const memory = [createMemoryStore(), createMemoryStore()];
     const { keeper, space } = await pieceSpace(cacheSpace, cache);
-    const pageFile = createPageFile(space, { workingBytes });
+    let closed = 0;
+    const pageFile = createPageFile(space, { workingBytes, onClosed: ()=>closed++ });
     const paged = [createPageFileStore(pageFile), createPageFileStore(pageFile)];
     const names = ['a', 'b', 'c', 'd\\x', 'd\\y', 'e\\f\\g'];
     const directories = ['d', 'e', 'e\\f'];
@@ -217,7 +218,16 @@ async function differential(seed, workingBytes, steps, cache){
             }
         }
     }
-    return { ...pageFile.diagnostics(), keeper: keeper.figures() };
+    const counts = { ...pageFile.diagnostics(), keeper: keeper.figures() };
+    // Ended, not dropped: Node 24 runs no finalizer of the process again once a registry with a
+    // dead target is collected before its turn, and the finalizers' own tests below need them.
+    for (const { paged: contents } of handed)
+    {
+        contents.paged.release();
+    }
+    pageFile.close();
+    assert.equal(closed, 1, `seed ${seed}: closed once every snapshot was released`);
+    return counts;
 }
 
 /** @type {(() => unknown)[]} */
