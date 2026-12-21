@@ -243,6 +243,50 @@ test('programs run on another executor in a worker leave what they leave on the 
         }
     });
 
+test('a reopened executor starts with no entries from the previous function table', async t=>{
+    const hashSlots = 1 << 16;
+    const config = { ...CONFIG, executors: 2, cork: { ...CONFIG.cork, hashSlots } };
+    const host = createCorkHost({ ...config, engine });
+    const open = ()=>createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+        account: testAccountCalls, host, index: 1, engineUrl: ENGINE_URL, config });
+    const layout = engine.executorLayout(host.stateLayout(), host.executorBase(1));
+    const hash = new Uint32Array(host.wasmMemory().buffer, layout.tables + engine.Tables.HASH,
+        hashSlots * engine.Tables.HASH_SLOT / 4);
+    // L: add eax, ecx; dec ecx; jnz L; hlt
+    host.writePhysical(CODE, Uint8Array.of(0x01, 0xc8, 0x49, 0x75, 0xfb, 0xf4));
+    let remote = await open();
+    t.after(()=>remote.close());
+    remote.onBlock(()=>{
+        host.writeReg32('eip', CODE);
+        host.writeReg32('ecx', 10000);
+    });
+    for (let turn = 0; turn < 100 && !hash.some(Boolean); turn++)
+    {
+        const slice = remote.runSlice(100);
+        assert.equal(slice.fault, null);
+        assert.equal(slice.halted, false);
+        await settle();
+    }
+    assert.ok(hash.some(Boolean), 'the worker published entries for the loop');
+    const saved = host.captureContext();
+    remote.onBlock(()=>host.captureContext(saved));
+    const finish = ()=>{
+        const slice = remote.runSlice(40000);
+        assert.equal(slice.fault, null);
+        assert.equal(slice.halted, true);
+        let result = 0;
+        remote.onBlock(()=>{ result = host.readReg32('eax'); });
+        return result;
+    };
+    const uninterrupted = finish();
+    assert.equal(uninterrupted, 50005000);
+    await remote.close();
+    remote = await open();
+    assert.equal(hash.some(Boolean), false, 'the reopened worker inherited entry hash slots');
+    remote.onBlock(()=>host.restoreContext(saved));
+    assert.equal(finish(), uninterrupted);
+});
+
 /**
  * An executor's worker opened as `openWorker` opens it, with every message the process
  * posts it (`posted`) and every one it posts back (`heard`) kept: what crosses beside

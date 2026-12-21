@@ -2718,6 +2718,50 @@ test('translated accesses after a host handoff use the replacement frame', async
     pages.give(page);
 });
 
+test('reopening a 64-bit executor clears its tables and leaves the image hash alone', async t=>{
+    const run = await spaceRun();
+    t.after(()=>run.close());
+    const owner = spaceHost({ run, bits: 64, codeBase: 2 ** 32, space: 2 ** 33, executors: 2 });
+    const image = owner.stateLayout();
+    const base = owner.executorBase(1);
+    const peer = engine.executorLayout(image, base);
+    const bytes = new Uint8Array(run.memory.buffer);
+    owner.makeRoomFor(1);
+    bytes[image.tables + engine.Tables.HASH] = 1;
+    bytes[peer.tables + engine.Tables.HASH] = 2;
+    bytes[base] = 3;
+    owner.makeRoomFor(1);
+    assert.equal(bytes[peer.tables + engine.Tables.HASH], 0);
+    assert.equal(bytes[base], 0);
+    assert.equal(bytes[image.tables + engine.Tables.HASH], 1);
+});
+
+test('a recycled 64-bit process slot starts with empty image and low hashes', async t=>{
+    const run = await spaceRun();
+    t.after(()=>run.close());
+    /** @type {number[]} */
+    const hashes = [];
+    const open = ()=>spaceHost({ run, bits: 64, codeBase: 2 ** 32, space: 2 ** 33,
+        engine: { ...engine, createEngine(/** @type {any} */ env){
+            hashes.push(env.layout.tables + engine.Tables.HASH);
+            return engine.createEngine(env);
+        } } });
+    const first = open();
+    const slot = first.slotAt();
+    assert.equal(hashes.length, 2);
+    assert.notEqual(hashes[0], hashes[1]);
+    const bytes = new Uint8Array(run.memory.buffer);
+    for (const at of hashes)
+    {
+        bytes[at] = 1;
+    }
+    first.giveBackAll();
+    const second = open();
+    assert.equal(second.slotAt(), slot);
+    assert.deepEqual(hashes.slice(2), hashes.slice(0, 2));
+    assert.deepEqual(hashes.slice(2).map(at=>bytes[at]), [0, 0]);
+});
+
 test('a high image without a lower runtime still watches the low stack on every executor',
     async t=>{
         const at = 0x200000;

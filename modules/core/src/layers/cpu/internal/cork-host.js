@@ -3666,10 +3666,14 @@ export function createCorkHost(config){
                 return;
             }
             const range = executorRange(index);
-            // Its tables, written as it translates, the engine's where the
-            // guest counts by what it was given.
-            if (!byLength && !readied.has(index)
-                && !tab.take(range.to - range.from, 'engine'))
+            // Fresh pages are zero. On reuse the old hash names functions in a
+            // table that went away with the worker.
+            if (readied.has(index))
+            {
+                new Uint8Array(memory.buffer, range.from, range.to - range.from).fill(0);
+                return;
+            }
+            if (!byLength && !tab.take(range.to - range.from, 'engine'))
             {
                 return false;
             }
