@@ -26,6 +26,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import { createScratches } from '../../cache/scratch.js';
 import { deviceRooms, testHold, testScratch } from '../../cache/testing.fixture.js';
 import {
@@ -2431,6 +2433,93 @@ test('recorded: a fan drawn from user memory is expanded, and unbinds stream zer
     assert.equal(stream.buffer, null, 'a user-pointer draw leaves stream zero empty');
     assert.equal(stream.stride, 0, 'and its stride');
     out.buffer.release();
+});
+
+test('a state drawn between any number of others is prepared once, and the one let go of is the'
+    + ' one drawn longest ago', async()=>{
+    // As many preparations as `PREPARED_CACHE_LIMIT` keeps.
+    const KEPT = 64;
+    const { device } = harness();
+    assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
+    assert.equal(device.BeginScene(), D3D_OK);
+    /** Draws under a state of its own; whether it was prepared anew. @param {number} state */
+    const drawn = state=>{
+        const before = device.diagnostics().prepared.built;
+        assert.equal(device.SetRenderState(D3DRS.ALPHAREF, state), D3D_OK);
+        assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(60), 20), D3D_OK);
+        return device.diagnostics().prepared.built > before;
+    };
+    assert.ok(drawn(0));
+    for (let state = 1; state < 3 * KEPT; state++)
+    {
+        assert.ok(drawn(state), `state ${state} is new`);
+        assert.ok(!drawn(0), `the state drawn throughout is kept past ${state} others`);
+    }
+    assert.equal(device.diagnostics().preparedDropped, 2 * KEPT);
+    // The kept ones, all but the oldest drawn again: one more lets go of that one.
+    const oldest = 2 * KEPT + 1;
+    for (let state = oldest + 1; state < 3 * KEPT; state++)
+    {
+        assert.ok(!drawn(state), `state ${state} is kept`);
+    }
+    assert.ok(!drawn(0));
+    assert.ok(drawn(3 * KEPT));
+    assert.ok(!drawn(oldest + 1), 'one drawn since stays');
+    assert.ok(drawn(oldest), 'the one drawn longest ago went');
+    assert.equal(device.EndScene(), D3D_OK);
+    assert.equal(device.Present(), D3D_OK);
+    await device.idle();
+});
+
+test('a frame replayed holds nothing its commands named once its list is taken again', async()=>{
+    const { device } = harness({ gpu: { quiet: true } });
+    assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
+    /** @type {{ surface?: any }} */
+    const back = {};
+    assert.equal(device.GetBackBuffer(0, 0, back), D3D_OK);
+    /** @param {number} draws */
+    const frame = async draws=>{
+        assert.equal(device.BeginScene(), D3D_OK);
+        for (let draw = 0; draw < draws; draw++)
+        {
+            assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(60), 20),
+                D3D_OK);
+        }
+        assert.equal(device.EndScene(), D3D_OK);
+        assert.equal(device.Present(), D3D_OK);
+        await device.idle();
+    };
+    /** A pass into a target of its own after many draws: far down the frame's list. */
+    const intoTarget = async()=>{
+        /** @type {{ surface?: any }} */
+        const target = {};
+        assert.equal(device.CreateRenderTarget(16, 16, D3DFMT.X8R8G8B8, false, target), D3D_OK);
+        assert.equal(device.BeginScene(), D3D_OK);
+        for (let draw = 0; draw < 40; draw++)
+        {
+            device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(60), 20);
+        }
+        assert.equal(device.SetRenderTarget(target.surface, null), D3D_OK);
+        assert.equal(device.Clear(0, null, D3DCLEAR.TARGET, 0, 1, 0), D3D_OK);
+        assert.equal(device.SetRenderTarget(back.surface, null), D3D_OK);
+        assert.equal(device.EndScene(), D3D_OK);
+        assert.equal(device.Present(), D3D_OK);
+        await device.idle();
+        const pass = device.diagnostics().lastFrame.findLast((/** @type {any} */ command)=>
+            command.kind === 'pass' && command.target.width === 16);
+        target.surface.release();
+        return new WeakRef(pass.target);
+    };
+    const held = await intoTarget();
+    for (let shown = 0; shown < 6; shown++)
+    {
+        await frame(1);
+    }
+    v8.setFlagsFromString('--expose-gc');
+    await new Promise(resolve=>setImmediate(resolve));
+    /** @type {() => void} */ (vm.runInNewContext('gc'))();
+    assert.ok(held.deref() === undefined, 'the target went with its frame');
+    back.surface.release();
 });
 
 test('a ring of user-pointer vertices outgrown gives its buffer back once the frame that drew from'

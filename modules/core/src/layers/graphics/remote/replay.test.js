@@ -168,6 +168,21 @@ function toy(sides){
                 };
                 return D3D_OK;
             },
+            /** One with no count, which a call of its own ends, as an OpenGL context is. */
+            CreateUncounted(/** @type {{ thing?: any }} */ out){
+                let destroyed = false;
+                out.thing = {
+                    get destroyed(){
+                        return destroyed;
+                    },
+                    Touch: ()=>D3D_OK,
+                    destroy(){
+                        destroyed = true;
+                    },
+                };
+                side.counted.push(new WeakRef(out.thing));
+                return D3D_OK;
+            },
             /** @param {number} from @param {number} to */
             Copy(from, to){
                 services.guest.setBytes(to, services.guest.snapshot(from, 4));
@@ -445,6 +460,29 @@ test('a played call does not look at its object\'s count again until a reference
         play();
         assert.ok(played.looks > 0, 'a reference taken is looked at');
     }
+});
+
+test('a played object with no count is let go of by the call that ends it', async()=>{
+    const { root, played, play } = await toyAcross();
+    // The one ended first: the reader holds the last call's arguments.
+    for (const ended of [true, false])
+    {
+        /** @type {{ thing?: any }} */
+        const out = {};
+        root.CreateUncounted(out);
+        out.thing.Touch();
+        play();
+        if (ended)
+        {
+            out.thing.destroy();
+            play();
+        }
+    }
+    await new Promise(resolve=>setImmediate(resolve));
+    v8.setFlagsFromString('--expose-gc');
+    /** @type {() => void} */ (vm.runInNewContext('gc'))();
+    assert.deepEqual(played.counted.map((/** @type {WeakRef<object>} */ one)=>
+        one.deref() !== undefined), [false, true], 'the one that lives, and not the one ended');
 });
 
 test('a played object collected after it was destroyed is answered as unreachable', async()=>{

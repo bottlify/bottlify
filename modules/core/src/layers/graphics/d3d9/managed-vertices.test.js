@@ -71,6 +71,8 @@ function drawnVertices(gpu, queue){
     let vertices = null;
     /** @type {any} */
     let indices = null;
+    /** Whether the pipeline steps a vertex an instance: a point list, a quad a point. */
+    let points = false;
     const submit = queue.submit.bind(queue);
     queue.submit = (/** @type {any} */ buffers)=>{
         submit(buffers);
@@ -81,16 +83,22 @@ function drawnVertices(gpu, queue){
             {
                 vertices = call;
             }
+            else if (call.op === 'setPipeline')
+            {
+                points = call.pipeline.descriptor.vertex.buffers[0]?.stepMode === 'instance';
+            }
             else if (call.op === 'setIndexBuffer')
             {
                 indices = call;
             }
             else if ((call.op === 'draw' || call.op === 'drawIndexed') && call.args[0] > 0)
             {
-                const [count, instances = 1, first = 0, base = 0] = call.args;
+                const [corners, instances = 1, start = 0, base = 0] = call.args;
+                const count = points ? instances : corners;
+                const first = points ? base : start;
                 const named = call.op === 'drawIndexed' ? new Uint16Array(
                     indices.buffer.bytes.buffer, indices.offset ?? 0).subarray(first, first + count)
-                    : Uint16Array.from({ length: Math.max(count, instances) }, (_, k)=>first + k);
+                    : Uint16Array.from({ length: count }, (_, k)=>first + k);
                 const at = (vertices.offset ?? 0)
                     + (call.op === 'drawIndexed' ? base * STRIDE : 0);
                 drawn.push(Array.from(named, vertex=>Buffer.from(vertices.buffer.bytes.buffer,
@@ -210,11 +218,10 @@ async function program(next, pool, lagging, version = 9){
     const store = (at, size)=>{
         shared.writing(at, size);
         stored.mark(at, size);
-        for (let k = at; k + 4 <= at + size; k += 4)
+        for (let k = at; k < at + size; k++)
         {
-            ram[k] = ++fill;
-            ram[k + 1] = fill >>> 8;
-            ram[k + 2] = fill >>> 16;
+            // The low byte of one count, then the high one of the same.
+            ram[k] = (k & 1) === 0 ? ++fill : fill >>> 8;
         }
     };
     /** @type {any[]} */
@@ -247,8 +254,9 @@ async function program(next, pool, lagging, version = 9){
     /**
      * @param {any} buffer @param {number} offset @param {number} first  in vertices
      * @param {number} primitives @param {number} [start]  the first index, of an indexed draw
+     * @param {number} [type]
      */
-    const draw = (buffer, offset, first, primitives, start = -1)=>{
+    const draw = (buffer, offset, first, primitives, start = -1, type = D3DPT.TRIANGLELIST)=>{
         const byIndex = start >= 0;
         if (version === 8)
         {
@@ -263,10 +271,11 @@ async function program(next, pool, lagging, version = 9){
             ok(device.SetStreamSource(0, buffer, offset * STRIDE, STRIDE));
         }
         ok(byIndex ? version === 8
-            ? device.DrawIndexedPrimitive(D3DPT.TRIANGLELIST, 0, 200, start, primitives)
-            : device.DrawIndexedPrimitive(D3DPT.TRIANGLELIST, first, 0, 200, start, primitives)
-            : device.DrawPrimitive(D3DPT.TRIANGLELIST, first, primitives));
-        wanted.push(Array.from({ length: primitives * 3 }, (_, k)=>{
+            ? device.DrawIndexedPrimitive(type, 0, 200, start, primitives)
+            : device.DrawIndexedPrimitive(type, first, 0, 200, start, primitives)
+            : device.DrawPrimitive(type, first, primitives));
+        const vertices = type === D3DPT.POINTLIST ? primitives : primitives * 3;
+        wanted.push(Array.from({ length: vertices }, (_, k)=>{
             const vertex = offset + first + (byIndex ? order[start + k] : k);
             return Buffer.from(ram.buffer, ram.byteOffset + buffer.base + vertex * STRIDE, STRIDE)
                 .toString('hex');
@@ -291,7 +300,7 @@ async function program(next, pool, lagging, version = 9){
  *
  * @param {number} seed @param {number} pool
  * @param {{ lagging: boolean, points: boolean, version: 8 | 9 }} how  `points`: some draws
- *     filled with points, which are gathered here
+ *     are indexed point lists, whose vertices the processor gathers
  */
 async function run(seed, pool, { lagging, points, version }){
     const next = random(seed);
@@ -299,10 +308,11 @@ async function run(seed, pool, { lagging, points, version }){
         await program(next, pool, lagging, version);
     /** @param {any} buffer @param {number} count */
     const drawSome = (buffer, count)=>{
-        const filled = points && next.below(3) === 0;
-        ok(device.SetRenderState(D3DRS.FILLMODE, filled ? D3DFILL.POINT : D3DFILL.SOLID));
+        ok(device.SetRenderState(D3DRS.FILLMODE, next.pick([D3DFILL.SOLID, D3DFILL.POINT])));
+        const gathered = points && next.below(3) === 0;
         draw(buffer, next.below(3), next.below(count - 210), 1 + next.below(9),
-            filled || next.below(2) === 0 ? next.below(100) * 3 : -1);
+            gathered || next.below(2) === 0 ? next.below(100) * 3 : -1,
+            gathered ? D3DPT.POINTLIST : D3DPT.TRIANGLELIST);
     };
     for (let step = 0; step < 120; step++)
     {
@@ -313,8 +323,11 @@ async function run(seed, pool, { lagging, points, version }){
         if (does < 4)
         {
             const first = next.below(count);
-            const size = next.below(4) === 0 ? 0 : (1 + next.below(count - first)) * STRIDE;
-            const from = size === 0 ? 0 : first * STRIDE;
+            // Now and then from and to the middle of a word, which the queue takes whole.
+            const skew = next.below(2) * next.below(4);
+            const size = next.below(4) === 0 ? 0
+                : (1 + next.below(count - first)) * STRIDE - skew - next.below(2) * skew;
+            const from = size === 0 ? 0 : first * STRIDE + skew;
             if (next.below(5) === 0)
             {
                 lock(buffer, from, size, D3DLOCK.READONLY);
@@ -325,7 +338,7 @@ async function run(seed, pool, { lagging, points, version }){
             const room = size || count * STRIDE;
             // Some of the lock's range, in two places: what lies between was not written.
             store(bits, Math.min(room, next.below(3) * STRIDE));
-            store(bits + room - STRIDE, STRIDE);
+            store(bits + room - Math.min(room, STRIDE), Math.min(room, STRIDE));
             const during = next.below(4);
             if (during === 0)
             {
