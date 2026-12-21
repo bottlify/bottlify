@@ -803,12 +803,31 @@ export function createRecording(options){
      * game's draws on the engine thread, and the played side compared them
      * again.
      *
+     * A lend marks its whole pages written on the played side, which then reads all the
+     * call reaches of them: a page sent in part before is sent again with its rest.
+     *
      * @param {Sent} sent
      * @param {number} from @param {number} to  in the buffer
      * @param {number[]} into
      */
     const changedIn = (sent, from, to, into)=>{
-        const count = writtenSpans(/** @type {any} */ (sent), sent.base, sent.length, from, to);
+        const tracked = /** @type {any} */ (sent);
+        const parted = tracked.parts?.size > 0;
+        let count = writtenSpans(tracked, sent.base, sent.length, from, to);
+        if (parted && count > 0)
+        {
+            for (let index = 0; index < count; index += 2)
+            {
+                const last = Math.floor((sent.base + WRITTEN_SPANS[index + 1] - 1) / 4096);
+                for (let page = Math.floor((sent.base + WRITTEN_SPANS[index]) / 4096);
+                    page <= last; page++)
+                {
+                    tracked.dirty.add(page);
+                    tracked.parts.delete(page);
+                }
+            }
+            count = writtenSpans(tracked, sent.base, sent.length, from, to);
+        }
         for (let index = 0; index < count; index += 2)
         {
             into.push(sent.base + WRITTEN_SPANS[index],
@@ -920,6 +939,8 @@ export function createRecording(options){
 
     /** @type {Locked[]} */
     const unlocked = [];
+    /** What an unlock with locks still held sends. @type {Locked[]} */
+    const NO_RANGES = [];
     /** @param {Locked} range */
     const noteWritable = range=>{
         if (!range.readOnly)
@@ -1408,6 +1429,26 @@ export function createRecording(options){
         }
     };
 
+    /**
+     * A buffer's unlocked ranges as the one its device reads: from the first to the last of
+     * them, in the whole words the GPU's queue takes.
+     *
+     * @param {Locked[]} ranges  one at least, made one in place
+     */
+    const spanning = ranges=>{
+        let from = Infinity;
+        let to = 0;
+        for (const { address, length } of ranges)
+        {
+            from = Math.min(from, address);
+            to = Math.max(to, address + extentOf(address, length));
+        }
+        from -= from % 4;
+        ranges.length = 1;
+        ranges[0] = { address: from, length: Math.ceil((to - from) / 4) * 4 };
+        return ranges;
+    };
+
     /** @param {any} target @param {Locked[]} ranges */
     const handOver = (target, ranges)=>{
         const previous = sentOf.get(storageOf(target));
@@ -1426,9 +1467,10 @@ export function createRecording(options){
             if (sent)
             {
                 const from = range.address - sent.base;
-                if (from >= 0 && from + extent <= sent.length)
+                const to = Math.min(from + extent, sent.length);
+                if (from >= 0 && to > from)
                 {
-                    changedIn(sent, from, from + extent, handed);
+                    changedIn(sent, from, to, handed);
                     continue;
                 }
             }
@@ -1914,7 +1956,10 @@ export function createRecording(options){
                 // own, and goes nowhere: a program that reads its back buffer
                 // every frame would otherwise send the whole frame back.
                 const part = name === 'ReleaseDC' ? '' : partOf(args);
-                const ranges = lockedRanges(target, part);
+                // A buffer's locks nest, and its device reads what they wrote at the last
+                // unlock: the ones before it send nothing.
+                const nested = !deferring && /** @type {any} */ (target).locks?.count > 1;
+                const ranges = nested ? NO_RANGES : lockedRanges(target, part);
                 if (deferring)
                 {
                     const key = keyOf(target);
@@ -1935,9 +1980,12 @@ export function createRecording(options){
                     // side, so its unlock sends only what differs: a program
                     // that unlocks all of a large one every frame sends what
                     // it wrote, not the buffer.
-                    handOver(target, ranges);
+                    if (ranges.length > 0)
+                    {
+                        handOver(target, spanning(ranges));
+                    }
                 }
-                ranges.length = 0;
+                unlocked.length = 0;
             }
             allocs.length = 0;
             writes.length = 0;

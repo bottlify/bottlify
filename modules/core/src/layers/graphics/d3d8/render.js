@@ -10770,18 +10770,19 @@ export function createRenderer(options){
                 entry.held = null;
                 return;
             }
-            if (tracked && held.length >= DIFFED_UNLOCK)
+            if (tracked)
             {
                 // What was written of the lock's range, as it is: nothing else
-                // of it can differ from what the buffer holds.
+                // of it can differ from what the buffer holds, and read by a device
+                // played later it may already be what the program wrote after.
                 const count = writtenSpans(tracked, buffer.base, buffer.length, held.offset,
                     held.offset + held.length);
                 for (let index = 0; index < count; index += 2)
                 {
                     const start = WRITTEN_SPANS[index];
                     const size = WRITTEN_SPANS[index + 1] - start;
-                    guest.snapshot(buffer.base + start, size,
-                        held.data.subarray(start - held.offset, start - held.offset + size));
+                    guest.snapshot(buffer.base + start, size, size === held.length ? held.data
+                        : held.data.subarray(start - held.offset, start - held.offset + size));
                 }
                 entry.gpu.unlock(held, count > 0 ? WRITTEN_SPANS[0] - held.offset : 0,
                     count > 0 ? WRITTEN_SPANS[count - 1] - held.offset : 0);
@@ -10797,12 +10798,6 @@ export function createRenderer(options){
                 else
                 {
                     guest.snapshot(buffer.base + held.offset, held.length, held.data);
-                }
-                if (tracked)
-                {
-                    // Taken, so a draw after it does not upload them again.
-                    writtenSpans(tracked, buffer.base, buffer.length, held.offset,
-                        held.offset + held.length);
                 }
                 entry.gpu.unlock(held);
                 entry.held = null;

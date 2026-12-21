@@ -331,6 +331,12 @@ async function run(seed, pool, { lagging, points, version }){
             if (next.below(5) === 0)
             {
                 lock(buffer, from, size, D3DLOCK.READONLY);
+                if (next.below(2) === 0)
+                {
+                    // One to write inside it, the same bytes or more.
+                    store(lock(buffer, next.pick([from, 0]), size), STRIDE);
+                    ok(buffer.Unlock());
+                }
                 ok(buffer.Unlock());
                 continue;
             }
@@ -354,10 +360,8 @@ async function run(seed, pool, { lagging, points, version }){
                 store(bits, STRIDE);
                 drawSome(buffer, count);
             }
-            else if (during === 2 && !lagging)
+            else if (during === 2)
             {
-                // A recording lends nested locks' bytes to the first unlock, and a device
-                // played behind it reads them at the last: known, for every pool alike.
                 store(lock(buffer, 0, STRIDE * 2), STRIDE * 2);
                 ok(buffer.Unlock());
             }
@@ -404,6 +408,75 @@ test('a managed buffer\'s unlock sends none of what lies between the parts writt
     assert.deepEqual(drawn, wanted);
 });
 
+/**
+ * What a program locked and wrote, its draw, and what it went on to write before a device
+ * played behind it read anything: each case is one an unlock read bytes nothing had lent it.
+ *
+ * @type {Record<string, (p: Awaited<ReturnType<typeof program>>, buffer: any) => void>}
+ */
+const WENT_ON = {
+    'two locks, let go of one after the other': ({ ok, lock, store }, buffer)=>{
+        store(lock(buffer, 0, 0), 256);
+        store(lock(buffer, 0, 64), 64);
+        ok(buffer.Unlock());
+        ok(buffer.Unlock());
+    },
+    'a lock to read inside one to write': ({ ok, lock, store }, buffer)=>{
+        store(lock(buffer, 0, 0), 256);
+        lock(buffer, 0, 0, D3DLOCK.READONLY);
+        ok(buffer.Unlock());
+        ok(buffer.Unlock());
+    },
+    'a lock to write inside one to read': ({ ok, lock, store }, buffer)=>{
+        lock(buffer, 0, 0, D3DLOCK.READONLY);
+        store(lock(buffer, 0, 256), 256);
+        ok(buffer.Unlock());
+        ok(buffer.Unlock());
+    },
+    'a page sent in part before': ({ ok, lock, store, take }, buffer)=>{
+        store(lock(buffer, 0, 128), 128);
+        ok(buffer.Unlock());
+        take();
+        lock(buffer, 0, 0);
+        ok(buffer.Unlock());
+    },
+    'a page locked and not written': ({ ok, lock }, buffer)=>{
+        lock(buffer, 0, 0);
+        ok(buffer.Unlock());
+    },
+    'the middle of a word': ({ ok, lock, store }, buffer)=>{
+        store(lock(buffer, 5, 123), 123);
+        ok(buffer.Unlock());
+    },
+};
+
+for (const [name, write] of Object.entries(WENT_ON))
+{
+    for (const [kind, pool] of [['managed', D3DPOOL.MANAGED], ['default', D3DPOOL.DEFAULT]])
+    {
+        for (const which of [0, 1])
+        {
+            test(`a ${kind} buffer of ${SIZES[which]} vertices, ${name}, is drawn as it was at the`
+                + ' draw', async()=>{
+                const made = await program(random(3), /** @type {number} */ (pool), true);
+                const { buffers, ok, lock, store, draw, take, finish } = made;
+                const buffer = buffers[which];
+                take();
+                write(made, buffer);
+                draw(buffer, 0, 0, 5);
+                store(lock(buffer, 0, 5), 5);
+                ok(buffer.Unlock());
+                store(lock(buffer, 16, 240), 240);
+                ok(buffer.Unlock());
+                draw(buffer, 0, 0, 5);
+                const { drawn, wanted } = await finish();
+                assert.equal(drawn.length, 2);
+                assert.deepEqual(drawn, wanted);
+            });
+        }
+    }
+}
+
 test('managed vertex buffers draw what they held after a Reset and an eviction, with no lock'
     + ' between', async()=>{
     const { device, parameters, buffers, ok, lock, store, draw, begin, finish } =
@@ -438,6 +511,9 @@ for (const version of /** @type {const} */ ([8, 9]))
                 const how = { lagging, points: !lagging, version };
                 const kept = await run(seed, D3DPOOL.DEFAULT, how);
                 const managed = await run(seed, D3DPOOL.MANAGED, how);
+                // Drawn at once, some are drawn while locked, which only a managed one keeps
+                // apart from what is written after.
+                assert.deepEqual(lagging ? kept.drawn : [], lagging ? kept.wanted : []);
                 assert.ok(managed.drawn.length > 40, `seed ${seed}: ${managed.drawn.length} draws`);
                 assert.deepEqual(managed.drawn, managed.wanted, `seed ${seed}`);
                 for (const count of SIZES)

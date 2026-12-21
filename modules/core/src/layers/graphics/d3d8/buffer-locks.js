@@ -16,7 +16,8 @@ import { D3DLOCK } from './constants.js';
  * The renderer holds one lock of a buffer at a time, so a nested lock that
  * reaches outside what is held lets it go and takes the union again under
  * NOOVERWRITE: what the first lock wrote is kept, and the last unlock sends
- * all of it.
+ * all of it. A lock to read is none to the renderer, so the first to write
+ * inside one is taken as its own.
  *
  * @param {Object} options
  * @param {number} options.length  The buffer's size in bytes.
@@ -27,6 +28,8 @@ export function createBufferLocks({ length, lock, unlock }){
     let count = 0;
     let from = 0;
     let to = 0;
+    /** Whether a lock held may write. */
+    let writes = false;
     return {
         /** How many locks are held. */
         get count(){
@@ -46,18 +49,23 @@ export function createBufferLocks({ length, lock, unlock }){
             {
                 return null;
             }
-            if (count === 0)
+            const writing = (flags & D3DLOCK.READONLY) === 0;
+            if (count === 0 || (writing && !writes))
             {
                 from = offset;
                 to = offset + locked;
+                writes = writing;
                 lock(offset, locked, flags);
             }
             else if (offset < from || offset + locked > to)
             {
-                from = Math.min(from, offset);
-                to = Math.max(to, offset + locked);
-                unlock();
-                lock(from, to - from, D3DLOCK.NOOVERWRITE);
+                if (writing)
+                {
+                    from = Math.min(from, offset);
+                    to = Math.max(to, offset + locked);
+                    unlock();
+                    lock(from, to - from, D3DLOCK.NOOVERWRITE);
+                }
             }
             count++;
             return locked;
