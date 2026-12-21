@@ -617,8 +617,8 @@ test('allocation for requesting an inflation room', async t=>{
     const client = storeClient({ ask: ()=>assert.fail(), call, tell: ()=>assert.fail() });
     const joined = made.join();
     client.join(joined, sharedRecords(store, joined));
-    // The engine charges each promise and awaiting function by its version, and more
-    // under a test runner's hooks: the same call and waits alone are the measure.
+    // The engine charges each awaiting function by its version: the same call and waits
+    // alone are the measure.
     let sequence = 0;
     const bare = async()=>(await call('inflate', ['compressed', `bare/${sequence++}`]) ? 0 : null);
     const { heap } = await allocationPerAwait(async()=>{
@@ -628,7 +628,7 @@ test('allocation for requesting an inflation room', async t=>{
     } });
     t.diagnostic(`${heap} bytes a request past its call and waits`);
     assert.ok(last);
-    assert.ok(heap < 800, `${heap} B/request`);
+    assert.ok(heap < 720, `${heap} B/request`);
 });
 
 test('a kept function crosses a full link arena through its final cache body', async t=>{
