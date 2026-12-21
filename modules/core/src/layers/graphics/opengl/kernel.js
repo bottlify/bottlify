@@ -90,6 +90,10 @@
  *             => Promise<Uint8Array | null> | null) | null} [readBlocks]
  *           A level's S3TC blocks read back from the device that holds them as BC
  *           (`gpu.js` readBlocks): null where it holds no such copy.
+ * @property {((texture: import('./objects.js').TextureObject, key: number)
+ *             => Promise<Uint8Array | null> | null) | null} [readData]
+ *           A sized level's own bytes read back from the device that holds them
+ *           alone (`gpu.js` readData): null where it holds them converted.
  * @property {((texture: import('./objects.js').TextureObject, alive: () => boolean) => void)
  *             | null} [levelsGiven]
  *           A texture's levels given or changed by the call: the device takes

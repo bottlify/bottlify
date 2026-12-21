@@ -26,12 +26,13 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
+import { glPrograms } from './programs.fixture.js';
 
 /** A 4x4 level whose texels are all different. */
 const LEVEL = Uint8Array.from({ length: 64 }, (_, at)=>(at * 7 + 3) & 0xff);
 
-function rig(){
-    const gpu = createFakeDevice();
+/** @param {ReturnType<typeof createFakeDevice>} [gpu] */
+function rig(gpu = createFakeDevice()){
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{} });
     /** @type {string[]} */
@@ -112,14 +113,41 @@ test('glGetTextureSubImage, glGetTextureImage and glGetnTexImage read the device
     assert.deepEqual(r.losses(), []);
 });
 
-test('a sized level the device drew into is read from this side, a loss said', async()=>{
+test('a sized level the device drew into is read back from it where it keeps the level\'s '
+    + 'own bytes', async()=>{
+    const gpu = createFakeDevice({ programs: glPrograms });
+    const r = rig(gpu);
+    r.context.glGenTextures(1);
+    // An array's legacy RGBA level is kept as RGBA8, the device's own bytes.
+    r.context.glBindTexture(TEX.TEXTURE_2D_ARRAY, 2);
+    r.context.glTexImage3D(TEX.TEXTURE_2D_ARRAY, 0, GL.RGBA8, 4, 4, 1, 0, GL.RGBA,
+        GL.UNSIGNED_BYTE, null);
+    assert.ok(r.context.shareGroup.textures.objects.get(2).levels.get(0).sized,
+        'kept as its format');
+    r.context.glGenFramebuffers(1);
+    r.context.bindFramebuffer(GL.FRAMEBUFFER, 1, false);
+    r.context.glFramebufferTextureLayer(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, 2, 0, 0);
+    r.context.glClearColor(1, 0, 1, 1);
+    r.context.glClear(GL.COLOR_BUFFER_BIT);
+    r.context.bindFramebuffer(GL.FRAMEBUFFER, 0, false);
+    const read = r.context.glGetTexImage(TEX.TEXTURE_2D_ARRAY, 0, GL.RGBA, GL.UNSIGNED_BYTE);
+    assert.ok(read instanceof Promise, 'read back, once the clear has run');
+    assert.deepEqual([...(await read).packed], Array.from({ length: 16 }, ()=>[255, 0, 255, 255])
+        .flat());
+    assert.deepEqual(r.losses(), []);
+});
+
+test('a sized level the device drew into and holds converted is read from this side, a loss '
+    + 'said', async()=>{
     const r = rig();
     r.context.glGenTextures(1);
     r.context.glBindTexture(GL.TEXTURE_2D, 2);
-    r.context.glTexImage2D(GL.TEXTURE_2D, 0, TEX.RGBA16F, 4, 4, 0, GL.RGBA, GL.FLOAT, null);
+    // A device of no 16-bit normalized textures holds it as half floats.
+    r.context.glTexImage2D(GL.TEXTURE_2D, 0, TEX.R16, 4, 4, 0, GL.RED, GL.UNSIGNED_SHORT, null);
     const sized = r.context.shareGroup.textures.objects.get(2).levels.get(0);
     assert.ok(sized.sized, 'kept as its format');
-    assert.ok(!(r.context.glGetTexImage(GL.TEXTURE_2D, 0, GL.RGBA, GL.FLOAT) instanceof Promise));
+    assert.ok(!(r.context.glGetTexImage(GL.TEXTURE_2D, 0, GL.RED, GL.UNSIGNED_SHORT)
+        instanceof Promise));
     assert.deepEqual(r.losses(), [], 'nothing the device wrote yet');
     r.context.glGenFramebuffers(1);
     r.context.bindFramebuffer(GL.FRAMEBUFFER, 1, false);
@@ -128,9 +156,8 @@ test('a sized level the device drew into is read from this side, a loss said', a
     r.renderer.present(r.context);
     await r.renderer.settled();
     r.context.bindFramebuffer(GL.FRAMEBUFFER, 0, false);
-    assert.ok(!(r.context.glGetTexImage(GL.TEXTURE_2D, 0, GL.RGBA, GL.FLOAT) instanceof Promise),
-        'answered here');
-    assert.equal(r.losses().length, 1, 'and said: the device hands back RGBA levels alone');
+    await r.context.glGetTexImage(GL.TEXTURE_2D, 0, GL.RED, GL.UNSIGNED_SHORT);
+    assert.equal(r.losses().length, 1, 'and said: the device holds it converted');
 });
 
 test('glGetCompressedTexImage answers an S3TC level\'s blocks while they are held', async()=>{

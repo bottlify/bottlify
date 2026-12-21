@@ -74,10 +74,21 @@ import { TESS_DRAW_ENTRIES, createGlTessellation } from './gpu-tessellation.js';
 import { createGlCompute, createGlMemory } from './gpu-compute.js';
 import { IMAGE_FORMATS } from './glsl-storage.js';
 import { createTexelStore } from '../internal/texel-store.js';
+import { letGoOf } from '../internal/held-bytes.js';
 import { createLevelSpill } from './level-spill.js';
 
 /** The formats an image unit binds a texture's storage in: WebGPU's storage formats. */
 const IMAGE_STORAGE = new Set(IMAGE_FORMATS.map(([, , format])=>format));
+
+/**
+ * The side of a format's block: 4 for a compressed one, which WebGPU copies in whole
+ * blocks (a level of 2x2 as its 4x4 block), 1 for any other.
+ *
+ * @param {string} format
+ */
+const blockSide = format=>(/^(bc|astc|etc)/.test(format) ? 4 : 1);
+/** @param {number} extent @param {number} block  `extent` in whole blocks */
+const wholeBlocks = (extent, block)=>Math.ceil(extent / block) * block;
 import {
     FRAGMENT_PROGRAM_BINDING, FRAGMENT_PROGRAM_GROUP, VARYING_TEXCOORDS,
     VERTEX_PROGRAM_BINDING, samplerBinding, samplerIndex,
@@ -1354,6 +1365,9 @@ export function createGpuRenderer(services){
     /**
      * @typedef {Object} TextureRecord
      * @property {any} gpu    a backend surface
+     * @property {number} users  the current copy and each level that still lives here
+     * @property {boolean} [standalone]  a single level outside the sampled chain
+     * @property {WeakMap<object, TextureRecord>} [aliases]  texture views of this copy
      * @property {number} width
      * @property {number} height
      * @property {number} levels
@@ -1370,6 +1384,9 @@ export function createGpuRenderer(services){
      * @property {any} [sampleView]  the view a sampler reads, where it is not the surface's
      * @property {Map<number, any>} [baseViews]  the views a draw samples through from a
      *           GL_TEXTURE_BASE_LEVEL above zero, by that level
+     * @property {(image: import('./objects.js').TextureLevel, level: number) => boolean}
+     *           [holds]  whether a level is this copy's at `level`: what is placed, uploaded
+     *           and drawn into it
      */
     /** @type {WeakMap<import('./objects.js').TextureObject, TextureRecord>} */
     const textures = new WeakMap();
@@ -1751,31 +1768,212 @@ export function createGpuRenderer(services){
         return known;
     };
 
-    /** The levels whose texels were let go once on the device (`textureFor`). */
-    /** @type {WeakSet<object>} */
-    const releasedLevels = new WeakSet();
+    /** @param {TextureRecord} copy */
+    const releaseCopy = copy=>{
+        if (--copy.users === 0)
+        {
+            backend.releaseSurface(copy.gpu);
+        }
+    };
+    /**
+     * The old copy may still be the only home of levels outside the new chain.
+     * Its views belong to the old chain and can go as soon as the carries are recorded.
+     *
+     * @param {import('./objects.js').TextureObject} texture @param {TextureRecord} [next]
+     */
+    const replaceCopy = (texture, next)=>{
+        const old = textures.get(texture);
+        if (next)
+        {
+            next.users++;
+            textures.set(texture, next);
+        }
+        else
+        {
+            textures.delete(texture);
+        }
+        if (old)
+        {
+            old.views.clear();
+            old.baseViews?.clear();
+            old.sampleView = undefined;
+            old.aliases = undefined;
+            old.holds = undefined;
+            releaseCopy(old);
+        }
+    };
+    /**
+     * A level keeps its home until a carry moves it or it leaves its texture.
+     * @type {WeakMap<object, { copy: TextureRecord, texture: any, format: string,
+     *     kind: string, level: number, face: number, asData: boolean }>}
+     */
+    const homes = new WeakMap();
+    /** @param {import('./objects.js').TextureLevel} image */
+    const releaseHome = image=>{
+        const home = homes.get(image);
+        if (home)
+        {
+            homes.delete(image);
+            image.releaseHome = undefined;
+            releaseCopy(home.copy);
+        }
+    };
+    /**
+     * @param {import('./objects.js').TextureLevel} image @param {TextureRecord} record
+     * @param {number} level @param {number} face
+     */
+    const settle = (image, record, level, face)=>{
+        const previous = homes.get(image);
+        if (previous?.copy === record)
+        {
+            previous.level = level;
+            previous.face = face;
+            return;
+        }
+        releaseHome(image);
+        record.users++;
+        image.releaseHome = releaseHome;
+        homes.set(image, { copy: record, texture: record.gpu.texture, format: record.format,
+            kind: record.kind ?? 'f', level, face,
+            asData: !!record.storage && record.storage.conversion === null
+                && !record.storage.depth });
+    };
+    /**
+     * A level's extent on the device: its rows, and its layers (an array's, a volume's
+     * slices; a 1D array's rows are its layers).
+     *
+     * @param {import('./objects.js').TextureObject} texture
+     * @param {import('./objects.js').TextureLevel} image
+     */
+    const extentOf = (texture, image)=>(texture.target === TEX.TEXTURE_1D_ARRAY
+        ? { rows: 1, layers: image.height }
+        : { rows: image.height, layers: texture.target === GL.TEXTURE_CUBE_MAP ? 1
+            : image.depth ?? 1 });
+    /**
+     * Whether a draw renders into `copy`'s levels: a 2D copy of a float format
+     * the device renders, not of blocks.
+     *
+     * @param {{ format: string, kind?: string, shape?: string,
+     *     storage?: { renderable: boolean } }} copy
+     */
+    const drawsInto = copy=>(copy.kind ?? 'f') === 'f' && !copy.shape?.endsWith('3d')
+        && !copy.format.startsWith('bc') && !copy.format.startsWith('astc')
+        && (!copy.storage || copy.storage.renderable);
+    /**
+     * One level of a device texture as a pass draws into it or samples it.
+     *
+     * @param {any} texture @param {string} format @param {number} level @param {number} face
+     * @param {number} width @param {number} height
+     */
+    const levelSide = (texture, format, level, face, width, height)=>{
+        const label = `${texture.label ?? 'gl-texture'}:${level}:${face}`;
+        return { texture, format, width, height, label, view: texture.createView({ label,
+            dimension: '2d', baseMipLevel: level, mipLevelCount: 1, baseArrayLayer: face,
+            arrayLayerCount: 1 }) };
+    };
+    /**
+     * Carries must be recorded before the old sampling copy gives up its surface.
+     * An excluded level keeps its home and its pending writes for a later copy.
+     *
+     * @param {import('./objects.js').TextureObject} texture @param {TextureRecord} record
+     * @param {Recording} recording @returns {boolean} whether uploads must follow a carry
+     */
+    const installCopy = (texture, record, recording)=>{
+        let carried = false;
+        for (const [key, image] of texture.levels)
+        {
+            const level = key % FACE_STRIDE;
+            if (!record.holds?.(image, level))
+            {
+                continue;
+            }
+            const home = homes.get(image);
+            if (home)
+            {
+                const { rows, layers } = extentOf(texture, image);
+                if (carryHome(image, record, level, (key - level) / FACE_STRIDE, recording,
+                    rows, layers))
+                {
+                    carried = true;
+                    continue;
+                }
+                lose(`a level the device holds alone in ${home.format} cannot be carried into`
+                    + ` its texture's copy of ${record.format}: it is uploaded from what this`
+                    + ' side holds of it');
+                releaseHome(image);
+            }
+            texture.dirty.set(key, null);
+        }
+        replaceCopy(texture, record);
+        return carried;
+    };
+    /**
+     * A same-format copy preserves every layer. A blit converts texels but cannot
+     * replace a compressed level's home, where its blocks are still exact.
+     *
+     * @param {import('./objects.js').TextureLevel} image @param {TextureRecord} record
+     * @param {number} level @param {number} face @param {Recording} recording
+     * @param {number} rows @param {number} layers
+     */
+    const carryHome = (image, record, level, face, recording, rows, layers)=>{
+        const home = /** @type {NonNullable<ReturnType<typeof homes.get>>} */ (homes.get(image));
+        const { width, height } = image;
+        if (home.format === record.format)
+        {
+            const block = blockSide(record.format);
+            recording.commands.push({ kind: 'carry', from: home.texture, fromLevel: home.level,
+                fromFace: home.face, to: record.gpu.texture, level, face, layers,
+                width: wholeBlocks(width, block), height: wholeBlocks(rows, block) });
+            stats.carried++;
+            settle(image, record, level, face);
+            return true;
+        }
+        if (layers !== 1 || home.kind !== 'f' || !drawsInto(record))
+        {
+            return false;
+        }
+        const uniforms = recording.uniforms.reserve(BLIT_UNIFORM_FLOATS);
+        uniforms.floats().set([0, 0, width, height, 0, 0, width, height,
+            width, height, -1, 0, width, height, -1, 0], 0);
+        recording.commands.push({
+            kind: 'copy', uniforms,
+            pipeline: pipelineSlot(recording, pipelineFor(blitKey(record.format),
+                generateBlit(), showDescriptor(record.format), SINGLE_TEXTURE_PLAN)),
+            target: levelSide(record.gpu.texture, record.format, level, face, width, height),
+            source: levelSide(home.texture, home.format, home.level, home.face, width, height),
+            sampler: showSamplerFor(), scissor: { x: 0, y: 0, width, height },
+        });
+        stats.carried++;
+        if (!image.compressed)
+        {
+            settle(image, record, level, face);
+        }
+        return true;
+    };
 
     /**
-     * A level of a texture's device copy in `format`, read back once what
-     * the context recorded before has run: its bytes as the copy holds them,
-     * or null where the copy is of another format or shape.
+     * A level the device holds alone read back where it lies (`homes`), every layer, once
+     * what was recorded has run and its writes are there (`applyWrites`): its bytes,
+     * `decode`d, or null where it lies in no copy of `format` (null: any).
      *
      * @param {object} context @param {import('./objects.js').TextureObject} texture
-     * @param {number} key  the level's key (`levelKey`) @param {string} format
+     * @param {number} key @param {string | null} format
+     * @param {((bytes: Uint8Array) => Uint8Array | null) | null} [decode]
      * @returns {Promise<Uint8Array | null> | null}
      */
-    const readSurface = (context, texture, key, format)=>{
-        const copy = textures.get(texture);
+    const readSurface = (context, texture, key, format, decode = null)=>{
         const image = texture.levels.get(key);
-        const level = key % FACE_STRIDE;
-        const face = (key - level) / FACE_STRIDE;
-        if (texture.view || !copy || !image || copy.format !== format
-            || level >= copy.levels || face >= (copy.cube ? 6 : 1)
-            || image.width !== Math.max(1, copy.width >> level)
-            || image.height !== Math.max(1, copy.height >> level))
+        if (texture.view || !image || !homes.has(image))
         {
             return null;
         }
+        applyWrites(texture, key, image, recordingOf(context));
+        const home = homes.get(image);
+        if (!home || (format !== null && home.format !== format))
+        {
+            return null;
+        }
+        const { rows, layers } = extentOf(texture, image);
         const surfaces = drawables.get(context);
         const recorded = surfaces && recordings.has(context)
             ? flush(context, surfaces, null) : chain;
@@ -1783,14 +1981,108 @@ export function createGpuRenderer(services){
         let bytes = null;
         chain = recorded.then(async()=>{
             const frame = backend.beginFrame();
-            const read = frame.snapshot({ texture: copy.gpu.texture, width: image.width,
-                height: image.height, format, mipLevel: level, layer: face });
+            const reads = Array.from({ length: layers }, (_, layer)=>frame.snapshot({
+                texture: home.texture, width: image.width, height: rows, format: home.format,
+                mipLevel: home.level, layer: home.face + layer }));
             frame.end();
-            bytes = (await read()).data;
+            const slices = await Promise.all(reads.map(read=>read()));
+            let whole = slices[0].data;
+            if (layers > 1)
+            {
+                // An array's or a volume's slices, one after another as its data lies.
+                whole = new Uint8Array(whole.length * layers);
+                slices.forEach(({ data }, layer)=>whole.set(data, layer * data.length));
+            }
+            bytes = decode ? decode(whole) : whole;
         }).catch(error=>{
             lose(error instanceof Error ? error.message : String(error));
         });
         return chain.then(()=>bytes);
+    };
+
+    /**
+     * The writes into a level the device holds alone not sent yet, sent where it lies: by
+     * the copy where its chain holds the level (`textureFor`), else into its home in the
+     * home's form, or into a surface of its own where the home cannot take them (texels over
+     * blocks: carry, then apply). A sized level held converted keeps them for its copy.
+     *
+     * @param {import('./objects.js').TextureObject} texture @param {number} key
+     * @param {import('./objects.js').TextureLevel} image @param {Recording} recording
+     */
+    const applyWrites = (texture, key, image, recording)=>{
+        if (!texture.dirty.has(key) && !image.blockWrites)
+        {
+            return;
+        }
+        if (textures.get(texture)?.holds?.(image, key % FACE_STRIDE) && hasBase(texture))
+        {
+            textureFor(texture, recording);
+        }
+        const home = homes.get(image);
+        const dirty = texture.dirty.has(key);
+        if (!home || (!dirty && !image.blockWrites))
+        {
+            return;
+        }
+        const ofBlocks = home.format.startsWith('bc');
+        if (ofBlocks && !image.compressed)
+        {
+            const own = ownSurfaceOf(texture, image, key, recording);
+            settle(image, own, 0, 0);
+            return;
+        }
+        if (image.blockWrites)
+        {
+            if (ofBlocks)
+            {
+                sendBlockWrites(image, home.texture, home.format, home.level, home.face,
+                    recording, true);
+            }
+            else
+            {
+                for (const write of image.blockWrites)
+                {
+                    const decoded = decodeS3tc(write.bytes, /** @type {number} */ (
+                        image.compressedFormat), write.width, write.height);
+                    if (decoded)
+                    {
+                        uploadRows(recording, true, areaRequest(home.texture, TEXTURE_FORMAT,
+                            home.level, write.width, write.height, write.x, write.y,
+                            home.face), decoded);
+                    }
+                    letGoOf(write.bytes);
+                }
+                image.blockWrites = undefined;
+            }
+        }
+        // A level of blocks stays written: its home has its blocks now, and a copy that
+        // draws it across from there takes them again.
+        if (!dirty || (image.sized && !home.asData) || image.compressed)
+        {
+            return;
+        }
+        const rect = /** @type {import('./objects.js').DirtyRect[] | null} */ (
+            texture.dirty.get(key));
+        texture.dirty.delete(key);
+        if (image.sized)
+        {
+            const { layers } = extentOf(texture, image);
+            uploadSizedAreas(recording, true, home.texture, home.format, home.level, home.face,
+                image, image.data ?? blankStorage(image.sized, image.width, image.height,
+                    image.depth ?? 1), rect, texture.target === TEX.TEXTURE_1D_ARRAY ? 1 : layers,
+                texture.target === TEX.TEXTURE_1D_ARRAY);
+            return;
+        }
+        const into = { gpu: { texture: home.texture } };
+        const texelsWait = spilledTexels.names.get(image);
+        const blocksWait = spilledBlocks.names.get(image);
+        if (texelsWait === undefined && blocksWait === undefined)
+        {
+            uploadAreas(image.texels, into, recording, true, image, rect, home.level, home.face);
+            return;
+        }
+        uploadWaiting(into, recording, true, image, rect, home.level, home.face, blocksWait,
+            texelsWait);
     };
 
     /**
@@ -1811,7 +2103,7 @@ export function createGpuRenderer(services){
             wholeArea.height = image.height;
             return wholeAreas;
         }
-        if (releasedLevels.has(image))
+        if (homes.has(image))
         {
             return rects;
         }
@@ -2058,26 +2350,23 @@ export function createGpuRenderer(services){
             && level.height === (oneArray ? base.height : Math.max(1, base.height >> at))
             && (level.depth ?? 1) === (solid ? Math.max(1, baseDepth >> at) : baseDepth);
         // A level below GL_TEXTURE_BASE_LEVEL is in the chain where it fits.
-        const first = texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0;
+        const first = firstLevelOf(texture);
         let levels = 0;
-        while (levels < chain && (levels < first || fits(texture.levels.get(levelKey(levels)),
-            levels)))
+        while (levels < chain && (levels < first || fits(levelAt(texture, levels), levels)))
         {
             levels++;
         }
+        /** @type {NonNullable<TextureRecord['holds']>} */
+        const holds = (image, at)=>at < levels && fits(image, at);
         const format = storage.format;
         const dimension = solid ? '3d' : cube ? 'cube' : oneArray || twoArray ? '2d-array'
             : undefined;
-        const shape = `${format}|${base.width}x${height}x${volume}|${layers}|${dimension}`;
+        // Different GL formats can share a device format but accept different levels.
+        const shape = `${sized.internal}|${format}|${base.width}x${height}x${volume}`
+            + `|${layers}|${dimension}`;
         let record = textures.get(texture);
-        let previous = null;
-        if (record && (record.shape !== shape || record.levels !== levels))
-        {
-            previous = record;
-            record = undefined;
-        }
         let carried = false;
-        if (!record)
+        if (!record || record.shape !== shape || record.levels !== levels)
         {
             const blocks = sized.compressed && storage.conversion === null;
             const gpu = backend.createSurface({
@@ -2091,8 +2380,9 @@ export function createGpuRenderer(services){
                     | (IMAGE_STORAGE.has(format) ? TextureUsage.STORAGE_BINDING : 0),
             });
             record = {
-                gpu, width: base.width, height: base.height, levels, cube, format,
+                gpu, users: 0, width: base.width, height: base.height, levels, cube, format,
                 views: new Map(), shape, storage,
+                holds,
                 kind: storage.sampleType === 'float' ? 'f'
                     : storage.sampleType === 'unfilterable-float'
                         || storage.sampleType === 'depth' ? 'u' : 'i',
@@ -2105,33 +2395,8 @@ export function createGpuRenderer(services){
                         aspect: storage.depth ? 'depth-only' : 'all' })
                     : null,
             };
-            textures.set(texture, record);
+            carried = installCopy(texture, record, recording);
             byName.set(texture.name, new WeakRef(texture));
-            for (const [key, image] of texture.levels)
-            {
-                if (!releasedLevels.has(image))
-                {
-                    texture.dirty.set(key, null);
-                    continue;
-                }
-                const level = key % FACE_STRIDE;
-                const face = (key - level) / FACE_STRIDE;
-                if (previous !== null && previous.format === format && !storage.depth
-                    && !solid && !oneArray && !twoArray && level < previous.levels
-                    && level < levels && image.width === Math.max(1, previous.width >> level)
-                    && image.height === Math.max(1, previous.height >> level))
-                {
-                    recording.commands.push({ kind: 'carry', from: previous.gpu.texture,
-                        to: record.gpu.texture, level, face, width: image.width,
-                        height: image.height });
-                    stats.carried++;
-                    carried = true;
-                    continue;
-                }
-                texture.dirty.set(key, null);
-                lose(`a ${sized.name} level the device drew was made again in another shape and`
-                    + ' uploads what this side holds of it');
-            }
         }
         const ordered = carried
             || (record.usedIn !== undefined && unflushed.has(record.usedIn));
@@ -2142,7 +2407,13 @@ export function createGpuRenderer(services){
             const level = key % FACE_STRIDE;
             const face = (key - level) / FACE_STRIDE;
             const image = texture.levels.get(key);
-            if (!image || level >= levels || face >= (cube ? 6 : 1) || !fits(image, level))
+            // A level past this copy's chain keeps what was written, for the copy that takes it.
+            if (image && (face >= (cube ? 6 : 1) || !holds(image, level)))
+            {
+                continue;
+            }
+            texture.dirty.delete(key);
+            if (!image)
             {
                 continue;
             }
@@ -2162,32 +2433,53 @@ export function createGpuRenderer(services){
                 lose(`a ${sized.name} level could not be decoded for the device`);
                 continue;
             }
-            const wholeOnly = sized.compressed || solid || twoArray || oneArray;
-            const areas = areasOf(wholeOnly ? null : rect, image);
-            for (let k = 0; k < areas.length; k++)
-            {
-                const area = areas[k];
-                const whole = area.x === 0 && area.y === 0 && area.width === image.width
-                    && area.height === image.height;
-                const request = areaRequest(record.gpu.texture, format, level, area.width,
-                    oneArray ? 1 : area.height, area.x, area.y, cube ? face : 0,
-                    oneArray ? image.height : solid || twoArray ? imageDepth : 1);
-                if (whole)
-                {
-                    uploadRows(recording, ordered, request, bytes);
-                }
-                else
-                {
-                    const texel = bytes.byteLength / (image.width * image.height);
-                    uploadRows(recording, ordered, request, bytes,
-                        (area.y * image.width + area.x) * texel,
-                        image.width * texel, area.width * texel, area.height);
-                }
-            }
+            uploadSizedAreas(recording, ordered, record.gpu.texture, format, level,
+                cube ? face : 0, image, bytes, sized.compressed ? null : rect,
+                solid || twoArray ? imageDepth : 1, oneArray);
         }
-        texture.dirty.clear();
         record.usedIn = recording.id;
         return record;
+    };
+
+    /**
+     * A sized level's rectangles sent from its device bytes, a box slice by slice (a 1D
+     * array's rows are its layers): the rest of the level stays what the device drew.
+     *
+     * @param {Recording} recording @param {boolean} ordered @param {any} into
+     * @param {string} format @param {number} level @param {number} layer  the first layer
+     * @param {import('./objects.js').TextureLevel} image @param {Uint8Array} bytes
+     * @param {import('./objects.js').DirtyRect[] | null} rect  null for the whole level
+     * @param {number} slices @param {boolean} oneArray
+     */
+    const uploadSizedAreas = (recording, ordered, into, format, level, layer, image, bytes,
+        rect, slices, oneArray)=>
+    {
+        const areas = areasOf(rect, image);
+        for (let k = 0; k < areas.length; k++)
+        {
+            const area = areas[k];
+            const z = area.z ?? 0;
+            const depth = area.depth ?? slices;
+            if (area.x === 0 && area.y === 0 && area.width === image.width
+                && area.height === image.height && z === 0 && depth === slices)
+            {
+                uploadRows(recording, ordered, areaRequest(into, format, level, image.width,
+                    oneArray ? 1 : image.height, 0, 0, layer, oneArray ? image.height : slices),
+                bytes);
+                continue;
+            }
+            const texel = bytes.byteLength / (image.width * image.height * slices);
+            const rows = oneArray ? 1 : area.height;
+            for (let slice = oneArray ? area.y : z;
+                slice < (oneArray ? area.y + area.height : z + depth); slice++)
+            {
+                const row = oneArray ? slice * image.width
+                    : (slice * image.height + area.y) * image.width;
+                uploadRows(recording, ordered, areaRequest(into, format, level, area.width, rows,
+                    area.x, oneArray ? 0 : area.y, layer + (oneArray || slices > 1 ? slice : 0)),
+                bytes, (row + area.x) * texel, image.width * texel, area.width * texel, rows);
+            }
+        }
     };
 
     /**
@@ -2234,10 +2526,6 @@ export function createGpuRenderer(services){
                 || target === GL.TEXTURE_2D_MULTISAMPLE_ARRAY ? '2d-array'
                 : target === GL.TEXTURE_3D ? '3d' : '2d');
 
-    /** @type {WeakMap<import('./objects.js').TextureObject, { of: TextureRecord,
-     *     record: TextureRecord }>} each texture view's copy, and its root's it was made of */
-    const viewRecords = new WeakMap();
-
     /**
      * A texture view's copy (4.3 section 8.18): its root's surface, brought
      * up to date as the root's own, read through a view of the levels and
@@ -2252,10 +2540,11 @@ export function createGpuRenderer(services){
     const viewRecordFor = (texture, recording)=>{
         const range = /** @type {NonNullable<typeof texture.view>} */ (texture.view);
         const root = textureFor(range.root, recording);
-        const kept = viewRecords.get(texture);
-        if (kept && kept.of === root)
+        const aliases = root.aliases ??= new WeakMap();
+        const kept = aliases.get(texture);
+        if (kept)
         {
-            return kept.record;
+            return kept;
         }
         const dimension = viewDimensionOf(texture.target);
         const levels = Math.min(range.numLevels, root.levels - range.minLevel);
@@ -2285,7 +2574,7 @@ export function createGpuRenderer(services){
             width: Math.max(1, root.width >> range.minLevel),
             height: Math.max(1, root.height >> range.minLevel), views: new Map(),
             sampleView: view };
-        viewRecords.set(texture, { of: root, record });
+        aliases.set(texture, record);
         return record;
     };
 
@@ -2322,6 +2611,48 @@ export function createGpuRenderer(services){
     };
 
     /**
+     * An explicit image binding can need a copy even without a sampling base.
+     * Eager uploads and framebuffer attachments check for the base first.
+     *
+     * @param {import('./objects.js').TextureObject} texture
+     */
+    const firstLevelOf = texture=>{
+        const base = texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0;
+        let first = Infinity;
+        let any = Infinity;
+        for (const key of texture.levels.keys())
+        {
+            const level = key % FACE_STRIDE;
+            first = level >= base && level < first ? level : first;
+            any = Math.min(any, level);
+        }
+        return first !== Infinity ? first : any !== Infinity ? any : base;
+    };
+    /**
+     * A texture's level at `level`, of any face: a cube's faces share its shape.
+     *
+     * @param {import('./objects.js').TextureObject} texture @param {number} level
+     */
+    const levelAt = (texture, level)=>{
+        const own = texture.levels.get(levelKey(level));
+        if (own)
+        {
+            return own;
+        }
+        for (const [key, image] of texture.levels)
+        {
+            if (key % FACE_STRIDE === level)
+            {
+                return image;
+            }
+        }
+        return undefined;
+    };
+
+    /** @param {import('./objects.js').TextureObject} texture */
+    const hasBase = texture=>!!levelAt(texture, texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0);
+
+    /**
      * The level a texture's GPU copy is made from as its level 0: its own,
      * or, where it has none or one the base level is not a mipmap of (a
      * program that loads levels from GL_TEXTURE_BASE_LEVEL down only), a
@@ -2332,9 +2663,9 @@ export function createGpuRenderer(services){
      * @returns {import('./objects.js').TextureLevel}
      */
     const surfaceTopOf = texture=>{
-        const zero = texture.levels.get(levelKey(0));
-        const first = texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0;
-        const base = first > 0 ? texture.levels.get(levelKey(first)) : undefined;
+        const zero = levelAt(texture, 0);
+        const first = firstLevelOf(texture);
+        const base = first > 0 ? levelAt(texture, first) : undefined;
         const rows = texture.target === TEX.TEXTURE_1D_ARRAY;
         const solid = texture.target === GL.TEXTURE_3D;
         if (!base || (zero && zero.sized === base.sized
@@ -2364,22 +2695,22 @@ export function createGpuRenderer(services){
         givenTexture = null;
         // One with no base level is incomplete: nothing goes up until it has one.
         if (given && !given.texture.view && given.texture.dirty.size > 0 && given.alive()
-            && drawables.has(given.context) && surfaceTopOf(given.texture))
+            && drawables.has(given.context) && hasBase(given.texture))
         {
             textureFor(given.texture, recordingOf(given.context));
         }
     };
 
     /**
-     * The levels of a texture written since its copy last took them, uploaded into the copy:
-     * apart from `textureFor`, so that a draw sampling a texture nothing wrote makes nothing.
+     * The levels of a texture written since its copy last took them, uploaded into the copy,
+     * apart from `textureFor`; one the copy does not hold stays written, for one that will.
      *
      * @param {import('./objects.js').TextureObject} texture @param {any} record
      * @param {Recording} recording @param {boolean} ordered
-     * @param {{ width: number, height: number }} base @param {number} levels
-     * @param {boolean} cube @param {string | null} bcFormat
+     * @param {boolean} cube @param {string | null} bcFormat @returns {number}  the levels sent
      */
-    const uploadDirty = (texture, record, recording, ordered, base, levels, cube, bcFormat)=>{
+    const uploadDirty = (texture, record, recording, ordered, cube, bcFormat)=>{
+        let sent = 0;
         // Keys alone, each rectangle looked up: an entry's pair made for each level else.
         for (const key of texture.dirty.keys())
         {
@@ -2388,13 +2719,27 @@ export function createGpuRenderer(services){
             const level = key % FACE_STRIDE;
             const face = (key - level) / FACE_STRIDE;
             const image = texture.levels.get(key);
-            if (!image || level >= levels || face >= (cube ? 6 : 1)
-                || image.width !== Math.max(1, base.width >> level)
-                || image.height !== Math.max(1, base.height >> level))
+            if (image && (face >= (cube ? 6 : 1) || !record.holds?.(image, level)))
             {
                 continue;
             }
+            texture.dirty.delete(key);
+            if (!image)
+            {
+                continue;
+            }
+            sentKeys[sent++] = key;
             stats.uploads++;
+            // Blocks written into a level drawn into this copy from its home of blocks go
+            // there, and the level is drawn again: the home stays the exact one.
+            const home = homes.get(image);
+            if (!bcFormat && image.compressed && home && home.texture !== record.gpu.texture)
+            {
+                sendBlockWrites(image, home.texture, home.format, home.level, home.face,
+                    recording, true);
+                carryHome(image, record, level, face, recording, image.height, 1);
+                continue;
+            }
             // A level's blocks or texels waiting in the store go up from where
             // they wait, and wait on: taken back, they would be copied out
             // only to be let go of below or held here again.
@@ -2422,7 +2767,10 @@ export function createGpuRenderer(services){
             uploadWaiting(record, recording, ordered, image, rect, level, face, blocksWait,
                 texelsWait);
         }
+        return sent;
     };
+    /** Keep the slots across uploads - truncating the array can free its backing store. */
+    const sentKeys = /** @type {number[]} */ ([]);
     /**
      * A level's rectangles of texels sent. Apart from `uploadDirty`, as the rest of a level's
      * ways are, so that a loop over the levels written captures nothing a level: a closure in
@@ -2469,6 +2817,24 @@ export function createGpuRenderer(services){
             ordered, image, rect, level, face));
     };
     /**
+     * The rectangles of blocks written into a level the device holds alone, sent into the
+     * copy at `level` and `face`: each is the device's once sent (or copied for the frame).
+     *
+     * @param {import('./objects.js').TextureLevel} image @param {any} into
+     * @param {string} format @param {number} level @param {number} face
+     * @param {Recording} recording @param {boolean} ordered
+     */
+    const sendBlockWrites = (image, into, format, level, face, recording, ordered)=>{
+        const writes = image.blockWrites;
+        image.blockWrites = undefined;
+        for (const write of writes ?? [])
+        {
+            uploadRows(recording, ordered, areaRequest(into, format, level, write.width,
+                write.height, write.x, write.y, face), write.bytes);
+            letGoOf(write.bytes);
+        }
+    };
+    /**
      * A compressed level sent as its blocks: what was written since alone where the device
      * holds the level's blocks, else the level whole, transcoded where the device takes ASTC.
      *
@@ -2481,13 +2847,7 @@ export function createGpuRenderer(services){
     {
         if (image.compressed?.bytes === null)
         {
-            const writes = image.blockWrites;
-            image.blockWrites = undefined;
-            for (const write of writes ?? [])
-            {
-                uploadRows(recording, ordered, areaRequest(record.gpu.texture, bcFormat,
-                    level, write.width, write.height, write.x, write.y, face), write.bytes);
-            }
+            sendBlockWrites(image, record.gpu.texture, bcFormat, level, face, recording, ordered);
             return;
         }
         readLevel(blocksWait, ()=>/** @type {Uint8Array} */ (
@@ -2507,6 +2867,15 @@ export function createGpuRenderer(services){
                 level, image.width, image.height, 0, 0, face), astc ?? blocks);
         });
     };
+
+    /**
+     * A sized level can lose precision if a legacy copy becomes its home.
+     * @param {import('./objects.js').TextureLevel} base
+     * @param {import('./objects.js').TextureLevel} image @param {number} at
+     */
+    const fitsLegacy = (base, image, at)=>!image.sized
+        && image.width === Math.max(1, base.width >> at)
+        && image.height === Math.max(1, base.height >> at);
 
     /**
      * The GPU copy of a texture, uploaded or brought up to date for a command
@@ -2534,14 +2903,13 @@ export function createGpuRenderer(services){
         // refused, and with it every frame that samples the texture. A level
         // below GL_TEXTURE_BASE_LEVEL is in it where it fits, and else left out.
         const chain = 32 - Math.clz32(Math.max(1, base.width, base.height));
-        const first = texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0;
+        const first = firstLevelOf(texture);
         // Asked for every sampled texture on every draw: no closure made for it.
         let levels = 0;
         while (levels < chain)
         {
-            const level = levels < first ? null : texture.levels.get(levelKey(levels));
-            if (levels >= first && (!level || level.width !== Math.max(1, base.width >> levels)
-                || level.height !== Math.max(1, base.height >> levels)))
+            const level = levels < first ? null : levelAt(texture, levels);
+            if (levels >= first && (!level || !fitsLegacy(base, level, levels)))
             {
                 break;
             }
@@ -2557,17 +2925,10 @@ export function createGpuRenderer(services){
         const letsGo = (!bcFormat || blocksGo) && !fixedDump && probeSpec === null;
         const format = bcFormat ?? TEXTURE_FORMAT;
         let record = textures.get(texture);
-        /** The copy a changed shape replaces: what it holds of a let-go level is carried over. */
-        let previous = null;
-        if (record && (record.width !== base.width || record.height !== base.height
-            || record.levels !== levels || record.cube !== cube || record.format !== format))
-        {
-            previous = record;
-            record = undefined;
-        }
-        /** Whether a level was carried over on the device, which the uploads must follow. */
         let carried = false;
-        if (!record)
+        if (!record || record.storage || record.format !== format || record.cube !== cube
+            || record.width !== base.width || record.height !== base.height
+            || record.levels !== levels)
         {
             record = {
                 gpu: backend.createSurface({
@@ -2588,43 +2949,16 @@ export function createGpuRenderer(services){
                         | (bcFormat ? 0 : TextureUsage.RENDER_ATTACHMENT)
                         | (IMAGE_STORAGE.has(format) ? TextureUsage.STORAGE_BINDING : 0),
                 }),
+                users: 0,
                 width: base.width,
                 height: base.height,
                 levels,
                 cube,
                 format,
                 views: new Map(),
+                holds: (image, at)=>at < levels && fitsLegacy(base, image, at),
             };
-            textures.set(texture, record);
-            // A fresh copy has every level to receive: from the texels kept
-            // here, or, for a level whose texels were let go, from the copy
-            // it replaces, on the device -- and then a rectangle written
-            // since goes up after it.
-            for (const [key, image] of texture.levels)
-            {
-                if (!releasedLevels.has(image))
-                {
-                    texture.dirty.set(key, null);
-                    continue;
-                }
-                const level = key % FACE_STRIDE;
-                const face = (key - level) / FACE_STRIDE;
-                if (previous !== null && previous.format === format && level < previous.levels
-                    && level < levels && face < (previous.cube ? 6 : 1)
-                    && image.width === Math.max(1, previous.width >> level)
-                    && image.height === Math.max(1, previous.height >> level))
-                {
-                    recording.commands.push({ kind: 'carry', from: previous.gpu.texture,
-                        to: record.gpu.texture, level, face, width: image.width,
-                        height: image.height });
-                    stats.carried++;
-                    carried = true;
-                    continue;
-                }
-                texture.dirty.set(key, null);
-                diverge('a texture was made again on the device in a shape its old copy does'
-                    + ' not hold, after its texels were let go: those levels upload as black');
-            }
+            carried = installCopy(texture, record, recording);
         }
         // The queue runs a direct write before every frame not yet flushed,
         // so one whose commands already use the texture would see texels
@@ -2632,29 +2966,17 @@ export function createGpuRenderer(services){
         // commands of the frame being recorded.
         const ordered = carried
             || (record.usedIn !== undefined && unflushed.has(record.usedIn));
-        // Only a level that went up now has texels or blocks to let go of below.
-        const uploaded = texture.dirty.size > 0;
-        if (uploaded)
-        {
-            uploadDirty(texture, record, recording, ordered, base, levels, cube, bcFormat);
-            // Only then: clearing a map makes its table again, empty or not.
-            texture.dirty.clear();
-        }
+        const uploaded = texture.dirty.size > 0
+            ? uploadDirty(texture, record, recording, ordered, cube, bcFormat) : 0;
         record.usedIn = recording.id;
-        // Uploaded, a level's texels are the device's; kept here as well,
-        // every texture a program loaded was held twice in this worker (the
-        // Doom 3 demo's first level: 161 MB of them). They are let go: a
-        // rectangle written later goes up alone, from texels made for it, and
-        // a copy made again in another shape takes the level from the one it
-        // replaces. A level past the chain was never uploaded and keeps its
-        // own. One decoded from S3TC blocks never held texels, and its blocks
-        // go the same way (the Doom 3 demo's drawn textures: 18 MB): the
-        // device holds what they decode to. A run that dumps or probes its
-        // draws from its start keeps them for the dump's census.
+        // A level outside the chain still needs its bytes. Only sent levels can let go.
         if (letsGo && uploaded)
         {
-            for (const [key, image] of texture.levels)
+            for (let i = 0; i < uploaded; i++)
             {
+                const key = sentKeys[i];
+                const image = /** @type {import('./objects.js').TextureLevel} */ (
+                    texture.levels.get(key));
                 const level = key % FACE_STRIDE;
                 const waits = spilledTexels.names.get(image);
                 const texels = waits === undefined
@@ -2682,7 +3004,7 @@ export function createGpuRenderer(services){
                         blocksGo && image.compressedFormat !== undefined
                             ? { format: image.compressedFormat, bytes: null } : null);
                 }
-                releasedLevels.add(image);
+                settle(image, record, level, (key - level) / FACE_STRIDE);
             }
         }
         return record;
@@ -5357,7 +5679,7 @@ export function createGpuRenderer(services){
         {
             return null;
         }
-        const blocks = /^(bc|astc|etc)/.test(held.format);
+        const blocks = blockSide(held.format) > 1;
         return { texture: held.gpu.texture, format: held.format,
             internal: level.internalFormat,
             // A legacy level lives as eight-bit RGBA whatever its format, or
@@ -5404,8 +5726,8 @@ export function createGpuRenderer(services){
         }
         // A compressed surface's levels are whole blocks: a box at a level's
         // edge reaches the block's edge.
-        const block = /^(bc|astc|etc)/.test(source.format) ? 4 : 1;
-        const round = (/** @type {number} */ extent)=>Math.ceil(extent / block) * block;
+        const block = blockSide(source.format);
+        const round = (/** @type {number} */ extent)=>wholeBlocks(extent, block);
         // A 1D array's layer is its y.
         const corner = (/** @type {CopiedImage} */ image,
             /** @type {boolean} */ oneArray)=>(oneArray ? { x: image.x, y: 0, z: image.y }
@@ -5432,9 +5754,10 @@ export function createGpuRenderer(services){
             for (let face = cube ? into.z : 0; face < (cube ? into.z + size.depth : 1); face++)
             {
                 const level = written.levels.get(levelKey(into.level, face));
-                if (level)
+                const copy = textures.get(written);
+                if (level && copy)
                 {
-                    releasedLevels.add(level);
+                    settle(level, copy, into.level, face);
                 }
             }
         }
@@ -5458,18 +5781,39 @@ export function createGpuRenderer(services){
                 : ((at?.key ?? 0) - rootLevel) / FACE_STRIDE;
             return levelView(texture.view.root, rootLevel, rootFace, recording);
         }
-        const textureRecord = textureFor(texture, recording);
         const key = levelKey(level, face);
         // An array's layer is named where a cube's face is; its level is one.
         const layered = texture.target === TEX.TEXTURE_2D_ARRAY
             || texture.target === TEX.TEXTURE_1D_ARRAY
             || texture.target === TEX.TEXTURE_CUBE_MAP_ARRAY;
         const image = texture.levels.get(layered ? levelKey(level) : key);
+        // Extrapolating level 0 for an isolated mip can cost hundreds of MiB.
+        const copy = hasBase(texture) ? textureFor(texture, recording) : null;
+        const past = !!image && !copy?.holds?.(image, level);
+        if (past && !homes.get(image)?.copy.standalone && !rendersInto(image))
+        {
+            lose(`a level of ${image.sized?.name ?? 'blocks'} past its texture's chain was drawn`
+                + ' into: a draw renders into no level of that form, and the level keeps what'
+                + ' it held');
+        }
+        const own = past
+            ? ownSurfaceOf(texture, image, layered ? levelKey(level) : key, recording) : null;
+        if (own && !copy)
+        {
+            // When the base returns, even a matching old copy needs this draw carried in.
+            replaceCopy(texture);
+        }
+        const textureRecord = own ?? copy ?? textureFor(texture, recording);
         if (image)
         {
-            releasedLevels.add(image);
+            settle(image, textureRecord, own ? 0 : level, own || layered ? 0 : face);
         }
-        let view = textureRecord.views.get(key);
+        if (own)
+        {
+            level = 0;
+            face = layered ? face : 0;
+        }
+        let view = textureRecord.views.get(own ? face : key);
         if (!view)
         {
             view = {
@@ -5487,9 +5831,102 @@ export function createGpuRenderer(services){
                 format: textureRecord.format,
                 label: `gl-texture:${texture.name}:${key}`,
             };
-            textureRecord.views.set(key, view);
+            textureRecord.views.set(own ? face : key, view);
         }
         return view;
+    };
+
+    /**
+     * A level's surface of its own, a target its copy's chain does not hold, made once.
+     * Each use takes the level as it is: carried from a home elsewhere, or from this side's
+     * bytes where the device holds it nowhere, the writes since over it. A level of a form
+     * no draw renders into gets one left empty (`rendersInto`).
+     *
+     * @param {import('./objects.js').TextureObject} texture
+     * @param {import('./objects.js').TextureLevel} image @param {number} key
+     * @param {Recording} recording @returns {TextureRecord}
+     */
+    const ownSurfaceOf = (texture, image, key, recording)=>{
+        const { rows, layers } = extentOf(texture, image);
+        const home = homes.get(image);
+        let own = home?.copy.standalone ? home.copy : undefined;
+        if (!own)
+        {
+            const storage = image.sized ? storageFor(image.sized, false) : null;
+            const format = storage?.format ?? TEXTURE_FORMAT;
+            own = {
+                gpu: backend.createSurface({ width: image.width, height: rows, format,
+                    layers, dimension: layers > 1 ? '2d-array' : undefined,
+                    label: `gl-texture:${texture.name}:own:${key}`,
+                    usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST
+                        | TextureUsage.COPY_SRC | TextureUsage.RENDER_ATTACHMENT }),
+                users: 0, standalone: true,
+                width: image.width, height: rows, levels: 1, cube: false, format,
+                views: new Map(), storage: storage ?? undefined,
+                kind: storage && storage.sampleType !== 'float' ? 'u' : 'f',
+            };
+        }
+        if (!rendersInto(image))
+        {
+            return own;
+        }
+        // The writes to apply: those since the level went to the device, or all of it.
+        let rect = texture.dirty.has(key)
+            ? /** @type {import('./objects.js').DirtyRect[] | null} */ (texture.dirty.get(key))
+            : undefined;
+        if (!home)
+        {
+            rect = null;
+        }
+        else if (home.texture !== own.gpu.texture
+            && !carryHome(image, own, 0, 0, recording, rows, layers))
+        {
+            lose(`a level the device holds alone in ${home.format} was drawn into past its`
+                + ` texture's chain, in ${own.format}: it is drawn over what this side holds`
+                + ' of it');
+            releaseHome(image);
+            rect = null;
+        }
+        if (rect === undefined)
+        {
+            return own;
+        }
+        texture.dirty.delete(key);
+        if (own.storage && image.sized)
+        {
+            const { sized } = image;
+            const bytes = deviceBytes(image.data ?? blankStorage(sized, image.width,
+                image.height, image.depth ?? 1), sized, own.storage, image.width, image.height,
+            image.depth ?? 1);
+            if (!bytes)
+            {
+                lose(`a ${sized.name} level could not be decoded for the device`);
+                return own;
+            }
+            uploadSizedAreas(recording, true, own.gpu.texture, own.format, 0, 0, image, bytes,
+                rect, texture.target === TEX.TEXTURE_1D_ARRAY ? 1 : layers,
+                texture.target === TEX.TEXTURE_1D_ARRAY);
+            return own;
+        }
+        const texelsWait = spilledTexels.names.get(image);
+        const blocksWait = spilledBlocks.names.get(image);
+        if (texelsWait === undefined && blocksWait === undefined)
+        {
+            uploadAreas(image.texels, own, recording, true, image, rect, 0, 0);
+            return own;
+        }
+        uploadWaiting(own, recording, true, image, rect, 0, 0, blocksWait, texelsWait);
+        return own;
+    };
+    /**
+     * Whether a draw renders into a level of its own form: not blocks, a depth or a format
+     * the device does not render.
+     *
+     * @param {import('./objects.js').TextureLevel} image
+     */
+    const rendersInto = image=>{
+        const storage = image.sized ? storageFor(image.sized, false) : null;
+        return !image.compressed && !(storage && (!storage.renderable || storage.depth));
     };
 
     /**
@@ -6339,9 +6776,7 @@ export function createGpuRenderer(services){
         const copy = textureFor(texture, recording);
         // The draw renders into the texture's own format: one of blocks, or
         // a sized one the device does not render, takes none.
-        if ((copy.kind ?? 'f') !== 'f' || copy.shape?.endsWith('3d')
-            || copy.format.startsWith('bc') || copy.format.startsWith('astc')
-            || (copy.storage && !copy.storage.renderable))
+        if (!drawsInto(copy))
         {
             lose(`glGenerateMipmap of a texture of ${copy.format}: its levels are made by a`
                 + ' filtered draw of one 2D level, which this texture does not take');
@@ -6854,11 +7289,12 @@ export function createGpuRenderer(services){
                 if (command.kind === 'carry')
                 {
                     frame.copyTexture(
-                        { texture: command.from, mipLevel: command.level,
-                            origin: { x: 0, y: 0, z: command.face } },
+                        { texture: command.from, mipLevel: command.fromLevel,
+                            origin: { x: 0, y: 0, z: command.fromFace } },
                         { texture: command.to, mipLevel: command.level,
                             origin: { x: 0, y: 0, z: command.face } },
-                        { width: command.width, height: command.height, depthOrArrayLayers: 1 });
+                        { width: command.width, height: command.height,
+                            depthOrArrayLayers: command.layers });
                     pass = null;
                     continue;
                 }
@@ -7297,36 +7733,47 @@ export function createGpuRenderer(services){
          * @returns {Promise<Uint8Array | null> | null}
          */
         readLevel(context, texture, key){
-            const copy = textures.get(texture);
             const image = texture.levels.get(key);
-            if (copy && image && copy.format !== TEXTURE_FORMAT
-                && image.compressedFormat !== undefined)
+            if (!image)
             {
-                // A level the device holds as BC blocks: they are read back
-                // and decoded, as the blocks the program gave would decode.
-                return readSurface(context, texture, key, copy.format)?.then(blocks=>(blocks
-                    ? decodeS3tc(blocks, /** @type {number} */ (image.compressedFormat),
-                        image.width, image.height)
-                    : null)) ?? null;
+                return null;
             }
-            return readSurface(context, texture, key, TEXTURE_FORMAT);
+            // A level the device holds as BC blocks: they are read back and decoded, as the
+            // blocks the program gave would decode.
+            return readSurface(context, texture, key, null, bytes=>(homes.get(image)?.format
+                .startsWith('bc') ? decodeS3tc(bytes, /** @type {number} */ (
+                    image.compressedFormat), image.width, image.height)
+                : homes.get(image)?.format === TEXTURE_FORMAT ? bytes : null));
         },
 
         /**
          * The blocks of a level the device holds as BC, read back: the very
          * bytes the program gave, rows of whole blocks. Null where the device
-         * holds it in no BC copy of its shape.
+         * holds it in no BC copy, or texels were written into it since.
          *
          * @param {object} context @param {import('./objects.js').TextureObject} texture
          * @param {number} key  the level's key (`levelKey`)
          * @returns {Promise<Uint8Array | null> | null}
          */
         readBlocks(context, texture, key){
-            const copy = textures.get(texture);
             const image = texture.levels.get(key);
-            return copy && image?.compressedFormat !== undefined && copy.format !== TEXTURE_FORMAT
-                && copy.format !== ASTC_FROM_DXT1
-                ? readSurface(context, texture, key, copy.format) : null;
+            const format = image?.compressed ? homes.get(image)?.format : undefined;
+            return format?.startsWith('bc') ? readSurface(context, texture, key, format) : null;
+        },
+
+        /**
+         * A sized level's bytes as the device holds them, where its bytes there are the
+         * level's own (`homes` `asData`): its data, every slice. Null elsewhere.
+         *
+         * @param {object} context @param {import('./objects.js').TextureObject} texture
+         * @param {number} key  the level's key (`levelKey`)
+         * @returns {Promise<Uint8Array | null> | null}
+         */
+        readData(context, texture, key){
+            const image = texture.levels.get(key);
+            const home = image && homes.get(image);
+            return home?.asData && !image?.sized?.compressed
+                ? readSurface(context, texture, key, home.format) : null;
         },
 
         /**
@@ -7394,12 +7841,7 @@ export function createGpuRenderer(services){
          * @param {import('./objects.js').TextureObject} texture
          */
         textureGone(texture){
-            const copy = textures.get(texture);
-            if (copy)
-            {
-                textures.delete(texture);
-                backend.releaseSurface(copy.gpu);
-            }
+            replaceCopy(texture);
         },
 
         clear,
@@ -7423,7 +7865,7 @@ export function createGpuRenderer(services){
          *
          * @param {object} level @returns {boolean}
          */
-        deviceHolds: level=>releasedLevels.has(level),
+        deviceHolds: level=>homes.has(level),
 
         /**
          * The frame recorded since the last swap is replayed and shown; the
