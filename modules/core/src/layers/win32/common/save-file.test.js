@@ -27,27 +27,137 @@ test('a save replaces a longer file, makes a new one, and says which name would 
         assert.equal(saveFile(files, 'C:\\none\\a.ini', new Uint8Array(1)), null);
     });
 
-test('a save over a file not fetched yet waits for none of its old bytes', ()=>{
-    /** @type {{ held: Uint8Array | null }} */
-    const file = { held: null };
-    const files = {
-        stat: ()=>({ size: file.held?.length ?? 100 }), open: ()=>file, close: ()=>{},
-        remove: ()=>assert.fail('the file is there'),
-        /** @param {any} node @param {number} size */
-        truncate: (node, size)=>{
-            assert.equal(size, 0);
-            node.held = new Uint8Array(0);
+/**
+ * A volume with `room` bytes left for its files to grow by: past it a write
+ * is refused whole, or `short`, takes what fits. A file in `absent` is one
+ * whose bytes are not here: writing over it is a miss.
+ *
+ * @param {Record<string, Uint8Array>} initial @param {number} room
+ * @param {{ short?: boolean, absent?: string[] }} [how]
+ */
+function volumeWith(initial, room, { short = false, absent = [] } = {}){
+    const held = new Map(Object.entries(initial));
+    const away = new Set(absent);
+    const full = ()=>Object.assign(new Error('full'), { code: 'DISK_FULL' });
+    /** @param {string} path */
+    const at = path=>/** @type {Uint8Array} */ (held.get(path));
+    /** @param {string} path @param {number} size */
+    const resize = (path, size)=>{
+        const next = new Uint8Array(size);
+        next.set(at(path).subarray(0, size));
+        room -= size - at(path).length;
+        held.set(path, next);
+    };
+    return { held, files: {
+        /** @param {string} path */
+        stat: path=>(held.has(path) ? { size: at(path).length } : null),
+        /** @param {string} path @param {any} mode */
+        open: (path, mode)=>{
+            if (!held.has(path) && !mode.create)
+            {
+                return null;
+            }
+            held.set(path, mode.truncate || !held.has(path) ? new Uint8Array(0) : at(path));
+            return path;
         },
-        /** @param {any} node @param {number} _at @param {Uint8Array} bytes */
-        write: (node, _at, bytes)=>{
-            if (!node.held)
+        /** @param {string} path @param {number} offset @param {Uint8Array} bytes */
+        write: (path, offset, bytes)=>{
+            if (away.has(path))
             {
                 throw Object.assign(new Error('absent'), { code: 'BLOCK_MISS', blocks: [] });
             }
-            node.held = bytes.slice();
-            return bytes.length;
+            const growth = Math.max(0, offset + bytes.length - at(path).length);
+            if (growth > room && !short)
+            {
+                throw full();
+            }
+            const taken = bytes.length - Math.max(0, growth - room);
+            resize(path, Math.max(at(path).length, offset + taken));
+            at(path).set(bytes.subarray(0, taken), offset);
+            return taken;
         },
+        truncate: resize,
+        close: ()=>{},
+        /** @param {string} path */
+        remove: path=>{
+            room += held.get(path)?.length ?? 0;
+            away.delete(path);
+            return held.delete(path);
+        },
+        /** @param {string} from @param {string} to */
+        rename: (from, to)=>{
+            held.set(to, at(from));
+            return held.delete(from);
+        },
+    } };
+}
+
+for (const how of [{}, { short: true }, { absent: ['a'] }, { short: true, absent: ['a'] }])
+{
+    test(`a save on a disk that fills at any byte leaves the old file or the new one: ${
+        JSON.stringify(how)}`, ()=>{
+        for (const [before, after] of [[0, 9], [5, 40], [40, 5], [7, 7], [12, 0]])
+        {
+            const old = new Uint8Array(before).fill(1);
+            const bytes = Uint8Array.from({ length: after }, (_, at)=>at + 2);
+            let landed = 0;
+            for (let room = 0; room <= after + 1; room++)
+            {
+                const { held, files } = volumeWith({ a: old.slice() }, room, how);
+                const saved = saveFile(files, 'a', bytes);
+                assert.deepEqual(held.get('a'), saved ? bytes : old, `${before}-${after}: ${room}`);
+                assert.deepEqual([...held.keys()], ['a'], 'nothing left beside it');
+                landed += saved ? 1 : 0;
+            }
+            assert.ok(landed > 0, 'and it is saved where it fits');
+        }
+        const { held, files } = volumeWith({}, 3, how);
+        assert.equal(saveFile(files, 'b', new Uint8Array(4)), false);
+        assert.equal(held.size, 0, 'no part of a new one');
+    });
+}
+
+test('a save over a real volume at every grain of room left keeps one file or the other', async t=>{
+    const files = /** @type {any} */ (createVolume(await filesystemModule.create({ pageFile:
+        await testPageFile({ budget: 3 << 20, segmentBytes: 1 << 20, disk: false }) },
+    await logHost()), null));
+    t.after(()=>filesystemModule.dispose());
+    /** @param {string} path */
+    const read = path=>{
+        const node = files.open(path, { read: true });
+        const bytes = files.read(node, 0, 1 << 20);
+        files.close(node);
+        return bytes;
     };
-    assert.equal(saveFile(files, 'C:\\a.lnk', Uint8Array.of(5, 6)), true);
-    assert.deepEqual(file.held, Uint8Array.of(5, 6));
+    let count = 0;
+    for (let size = 1 << 20; size >= 256;)
+    {
+        if (saveFile(files, `C:\\fill${count}`, new Uint8Array(size)))
+        {
+            count++;
+        }
+        else
+        {
+            size >>>= 1;
+        }
+    }
+    const old = new Uint8Array(700).fill(1);
+    const next = new Uint8Array(9000).fill(2);
+    const seen = new Set();
+    for (let freed = 0; freed < 60 && count > 0; freed++)
+    {
+        files.remove(`C:\\fill${--count}`);
+        if (!files.stat('C:\\a') && !saveFile(files, 'C:\\a', old))
+        {
+            continue;
+        }
+        const saved = saveFile(files, 'C:\\a', next);
+        assert.deepEqual(read('C:\\a'), saved ? next : old);
+        seen.add(saved);
+        if (saved)
+        {
+            break;
+        }
+    }
+    assert.ok(seen.has(true), 'saved once there was room');
 });

@@ -4,22 +4,66 @@
  * See LICENSE for details
  */
 
-import { replaceContents, truncateTo, writeAt } from '../kernel32/vfs.js';
+import { truncateTo, writeAndClose, writeAt } from '../kernel32/vfs.js';
 
 /**
- * What a save asks of the volume.
- *
  * @typedef {import('../kernel32/vfs.js').Writer & {
- *     stat: (path: string) => { size?: number } | null | undefined,
- *     open: (path: string, mode: any) => any,
- *     truncate: (node: any, size: number) => void,
- *     close: (node: any) => void, remove: (path: string) => unknown }} SaveVolume
+ *     stat: (path: string) => { size?: number, attributes?: number } | null | undefined,
+ *     open: (path: string, mode: any) => any, close: (node: any) => void,
+ *     truncate: (node: any, size: number) => void, remove: (path: string) => boolean,
+ *     rename?: (from: string, to: string) => boolean,
+ *     setAttributes?: (path: string, attributes: number) => unknown,
+ * }} SaveVolume  What a save asks of the volume.
  */
+
+/**
+ * An open file of `size` bytes made to hold `bytes` alone. What it grows by is
+ * written first, the one part that needs room: refused, or taken in part, it
+ * is cut off again and the old bytes were never touched.
+ *
+ * @param {SaveVolume} files @param {any} node @param {Uint8Array} bytes @param {number} size
+ */
+function overwrite(files, node, bytes, size){
+    const tail = bytes.subarray(size);
+    const head = bytes.subarray(0, size);
+    if ((tail.length > 0 && writeAt(files, node, size, tail) !== tail.length)
+        || (head.length > 0 && writeAt(files, node, 0, head) !== head.length))
+    {
+        truncateTo(files, node, size);
+        return false;
+    }
+    return bytes.length >= size || truncateTo(files, node, bytes.length);
+}
+
+/**
+ * The new file made whole beside the old and put in its place, which a move on
+ * the volume needs no room for: null where the old one would not go.
+ *
+ * @param {SaveVolume} files @param {string} path @param {Uint8Array} bytes
+ * @param {number | undefined} attributes
+ * @returns {boolean | null}
+ */
+function putInPlace(files, path, bytes, attributes){
+    const beside = `${path}.tmp`;
+    const node = files.open(beside, { write: true, create: true, truncate: true });
+    const complete = node ? writeAndClose(files, node, bytes) : false;
+    if (complete && files.remove(path) && files.rename?.(beside, path))
+    {
+        if (attributes !== undefined)
+        {
+            files.setAttributes?.(path, attributes);
+        }
+        return true;
+    }
+    files.remove(beside);
+    return complete || !node ? null : false;
+}
 
 /**
  * The file `path` names made to hold `bytes` alone, as a library saves a
  * settings file, a link or a hive: null where it would not open, false on a
- * full disk, which leaves a file that was there as it was and makes none.
+ * full disk, a file that was there then whole as it was. Written over in
+ * place, it keeps its number, links and attributes.
  *
  * @param {SaveVolume} files @param {string} path @param {Uint8Array} bytes
  * @param {{ read?: boolean, shareRead?: boolean, shareWrite?: boolean }} [mode]
@@ -33,19 +77,19 @@ export function saveFile(files, path, bytes, mode = {}){
         return null;
     }
     let saved = false;
+    let absent = false;
     try
     {
-        saved = replaceContents(files, node, bytes, previous?.size ?? 0).complete;
+        saved = overwrite(files, node, bytes, previous?.size ?? 0);
     }
     catch (e){
-        if (/** @type {any} */ (e)?.code !== 'BLOCK_MISS')
+        // A file not fetched yet is copied before it is written over, and the
+        // copy would wait for its bytes, which a save has no use for.
+        absent = /** @type {any} */ (e)?.code === 'BLOCK_MISS';
+        if (!absent)
         {
             throw e;
         }
-        // Writing over a file not fetched yet would wait for its old bytes
-        // only to replace them: cut to nothing, it needs none of them, though
-        // a disk full at that moment then leaves it empty.
-        saved = truncateTo(files, node, 0) && writeAt(files, node, 0, bytes) === bytes.length;
     }
     finally
     {
@@ -55,5 +99,5 @@ export function saveFile(files, path, bytes, mode = {}){
             files.remove(path);
         }
     }
-    return saved;
+    return absent ? putInPlace(files, path, bytes, previous?.attributes) : saved;
 }

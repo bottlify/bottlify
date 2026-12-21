@@ -795,6 +795,8 @@ function createShellLink(host){
                 truncate: files.truncate.bind(files),
                 close: files.close.bind(files),
                 remove: files.remove.bind(files),
+                rename: files.rename?.bind(files),
+                setAttributes: files.setAttributes?.bind(files),
             };
             if (!writeShellLink(sharing, path, fieldsOf(state)))
             {
