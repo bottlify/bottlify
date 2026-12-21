@@ -13,6 +13,7 @@ import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { createBatchRooms } from './batch-rooms.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { keptEmitCache, putAll } from './kept.js';
+import { createKeptTally } from './kept-tally.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { spansOf } from './summary.js';
 import { openTranslationWorker } from './translator.js';
@@ -150,7 +151,9 @@ export function createTranslators(state){
     /** What emitting inline keeps for a relink to take again: the run's cache, and nothing
      * where the host gave none - a relink then emits every function again, which the
      * diagnostics say (`kept`). */
-    const emitCache = kept !== null ? keptEmitCache(kept.space, keptCounts) : undefined;
+    const emitCache = kept !== null ? keptEmitCache(kept.space, keptCounts,
+        import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
+            ? createKeptTally() : undefined) : undefined;
     /** The options both the inline emitter and the worker's take. */
     const fixedOptions = {
         checkTransfers: rt.transferChecks !== undefined,
@@ -219,6 +222,10 @@ export function createTranslators(state){
             return;
         }
         translator.pending = null;
+        if (data.batch)
+        {
+            emitCache?.tally?.batch(data.batch, pending.relink?.map(record=>record.kept));
+        }
         batchRooms.answered(pending.room, (pending.relink ?? pending.metas ?? [0]).length,
             data.made);
         // The regions cover their blocks until they are published.
@@ -351,7 +358,7 @@ export function createTranslators(state){
             // Only the executor writes the run's cache.
             if (kept !== null && data?.kept !== undefined)
             {
-                keptCounts.notStored += putAll(kept.space, data.kept);
+                keptCounts.notStored += putAll(kept.space, data.kept, emitCache?.tally);
                 keptCounts.handed += data.kept.length;
             }
             keptCounts.workerHits += data?.keptHits ?? 0;
@@ -473,7 +480,7 @@ export function createTranslators(state){
         keepHanded: entries=>{
             if (kept !== null)
             {
-                keptCounts.notStored += putAll(kept.space, entries);
+                keptCounts.notStored += putAll(kept.space, entries, emitCache?.tally);
             }
         },
     };

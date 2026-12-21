@@ -1689,7 +1689,6 @@ export class ModuleBuilder {
      * to the next bodies (`held`). `before`: bytes left free ahead of them in their buffer,
      * which a record of the module lays its header in (`packRegion`) rather than copy them.
      *
-     *
      * @param {number} [before]
      * @returns {Uint8Array<ArrayBuffer>}
      */

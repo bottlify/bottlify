@@ -976,9 +976,10 @@ export function createMemoryDirectory(){
  *
  * @param {any} spec @param {string} name  the bundle's
  * @param {RecordsHome | null | undefined} home  the run's cache
+ * @param {(detail: string) => void} [said]  told a record it had no room for
  * @returns {Promise<TranslationStore | null>}
  */
-export async function resolveTranslationStore(spec, name, home){
+export async function resolveTranslationStore(spec, name, home, said){
     if (!spec)
     {
         return null;
@@ -991,7 +992,7 @@ export async function resolveTranslationStore(spec, name, home){
     {
         return null;
     }
-    const store = createCacheTranslationStore(home, name);
+    const store = createCacheTranslationStore(home, name, said);
     const locks = /** @type {any} */ (globalThis).navigator?.locks;
     if (typeof locks?.request !== 'function')
     {

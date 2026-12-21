@@ -101,6 +101,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
         /** @type {Record<string, ReturnType<typeof createCacheTranslationStore>>} */
         const stores = {};
         let lent = 0, own = 0;
+        /** What puts that read late found. @type {string[]} */
+        const late = [];
         try
         {
             for (const { jobs, options, fits } of seededBatches(bits, 24))
@@ -122,6 +124,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     assert.equal(record.buffer, batch.module.buffer, 'packed in place');
                     const store = stores[name] ??= createCacheTranslationStore(cache, name, said);
                     rooms.readUntil(batch.module, store.put('module', record));
+                    rooms.readUntil(batch.module, turn().then(turn).then(()=>{
+                        late.push(hashOf(record));
+                    }));
                     const entries = kept.map(({ name: key, bytes })=>({ key,
                         length: bytes.length, digest: hashOf(bytes) }));
                     return { batch, store, seen: { digest, record: hashOf(record), entries,
@@ -152,7 +157,13 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     assert.deepEqual(seen, plain.seen);
                     new WebAssembly.Module(/** @type {Uint8Array<any>} */ (batch.module));
                 }
+                while (late.length < arms.length + 1)
+                {
+                    await turn();
+                }
                 await turn();
+                assert.deepEqual(late.splice(0), Array(arms.length + 1).fill(plain.seen.record),
+                    'a range given back before a put had read it');
                 assert.equal(rooms.lent(), 0, 'every range given back');
                 // The ranges hold ones now: what the store answers is its own.
                 for (const store of Object.values(stores))

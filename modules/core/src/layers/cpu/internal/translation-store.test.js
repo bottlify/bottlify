@@ -73,8 +73,9 @@ test('a record the cache has no room for is said once, counted each time, and th
                 ? null : run.reader.reserve(...args)) };
         /** @type {string[]} */
         const said = [];
-        const store = createCacheTranslationStore({ ...run, reader }, 'game',
+        const store = await resolveTranslationStore('local', 'game', { ...run, reader },
             detail=>said.push(detail));
+        assert.ok(store?.stats && store.getNow && store.close);
         await store.put('module/a', LARGE);
         await store.put('module/b', SMALL);
         assert.equal(store.stats().refused, 2);

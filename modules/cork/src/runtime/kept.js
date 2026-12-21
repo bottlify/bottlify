@@ -476,9 +476,10 @@ const cursor = new FunctionLoan();
  * thread must name it alike.
  *
  * @param {KeptSpace} space @param {{ notStored: number }} [counts]
+ * @param {ReturnType<typeof import('./kept-tally.js').createKeptTally>} [tally]
  * @returns {import('./emit-built.js').EmitCache}
  */
-export function keptEmitCache(space, counts){
+export function keptEmitCache(space, counts, tally){
     // The last key's name: the emitter keeps under the key it just missed.
     let lastKey = '';
     let lastName = '';
@@ -495,6 +496,7 @@ export function keptEmitCache(space, counts){
     const cache = {
         hits: 0,
         missed: '',
+        tally,
         context: signature=>signature,
         nameOf,
         take: (key, shape)=>cache.withFunction(key, shape, ownFunction),
@@ -537,7 +539,11 @@ export function keptEmitCache(space, counts){
             }
             if (space.fill)
             {
-                if (!space.fill(name, entry.length, entry.write) && counts)
+                if (space.fill(name, entry.length, entry.write))
+                {
+                    tally?.wrote(name, entry.length);
+                }
+                else if (counts)
                 {
                     counts.notStored++;
                 }
@@ -602,13 +608,18 @@ function putNew(space, name, bytes){
  * The entries a reading thread handed over, put by the thread that writes.
  *
  * @param {KeptSpace} space @param {{ name: string, bytes: Uint8Array }[] | undefined} entries
+ * @param {ReturnType<typeof import('./kept-tally.js').createKeptTally>} [tally]
  * @returns {number} Entries the owner could not keep.
  */
-export function putAll(space, entries){
+export function putAll(space, entries, tally){
     let notStored = 0;
     for (const { name, bytes } of entries ?? [])
     {
-        if (!putNew(space, name, bytes))
+        if (putNew(space, name, bytes))
+        {
+            tally?.wrote(name, bytes.length);
+        }
+        else
         {
             notStored++;
         }
