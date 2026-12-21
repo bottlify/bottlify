@@ -34,7 +34,7 @@ const winCertificate = (length, type)=>{
 function machine(image, writable = true){
     const memory = new Uint8Array(8 << 20);
     const view = new DataView(memory.buffer);
-    const file = { bytes: image.slice(), full: false, shortDirectory: false };
+    const file = { bytes: image.slice(), full: false, shortDirectory: false, room: Infinity };
     /** The longest range read off the volume as one array. */
     const reads = { largest: 0 };
     let lastError = 0;
@@ -60,6 +60,7 @@ function machine(image, writable = true){
                 {
                     return 0;
                 }
+                bytes = bytes.subarray(0, Math.max(0, node.room - offset));
                 if (offset + bytes.length > node.bytes.length)
                 {
                     const grown = new Uint8Array(offset + bytes.length);
@@ -183,4 +184,22 @@ test('a certificate table far larger than the headers is never read into a host 
     assert.equal(fns.ImageGetCertificateData.handler([4, 0, 0x200, 0x88]), 1);
     assert.deepEqual(memory.subarray(0x200, 0x210), winCertificate(16, 2));
     assert.ok(reads.largest <= 64 << 10, `${reads.largest} bytes in one array`);
+});
+
+test('a table the disk takes only part of is cut off again, the file as it was at every byte', ()=>{
+    const image = buildExe({ imports: {}, data: {}, codeSize: 0x10, code: ()=>[0xc3] });
+    const { memory, file, fns, error } = machine(image);
+    memory.set(winCertificate(16, 2), 0x100);
+    assert.equal(fns.ImageAddCertificate.handler([4, 0x100, 0]), 1);
+    const before = file.bytes;
+    memory.set(winCertificate(13, 2), 0x100);
+    for (let more = 0; more < 16; more++)
+    {
+        file.room = before.length + more;
+        assert.equal(fns.ImageAddCertificate.handler([4, 0x100, 0]), 0, `${more}`);
+        assert.equal(error(), 112);
+        assert.deepEqual(file.bytes, before, `${more}`);
+    }
+    file.room = before.length + 16;
+    assert.equal(fns.ImageAddCertificate.handler([4, 0x100, 0]), 1);
 });

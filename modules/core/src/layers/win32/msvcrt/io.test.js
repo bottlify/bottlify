@@ -1576,15 +1576,19 @@ function foldedWhole(file, position, count){
     return { out, position: position + raw.length, ended: false };
 }
 
-test('random text files read by random counts answer as the range folded whole does', async()=>{
-    let seed = 0x2545f491;
+/** Numbers below a bound, the same ones for the same seed. @param {number} seed */
+function randomFrom(seed){
     /** @param {number} below */
-    const random = below=>{
+    return below=>{
         seed ^= seed << 13;
         seed ^= seed >>> 17;
         seed ^= seed << 5;
         return (seed >>> 0) % below;
     };
+}
+
+test('random text files read by random counts answer as the range folded whole does', async()=>{
+    const random = randomFrom(0x2545f491);
     const PIECE = 0x10000;
     let ends = 0;
     let marks = 0;
@@ -1626,4 +1630,82 @@ test('random text files read by random counts answer as the range folded whole d
         }
     }
     assert.ok(marks > 5 && ends > 5, `${marks} files with a ^Z, ${ends} read to it`);
+});
+
+/**
+ * What a read of `limit` bytes of UTF-16 answers from a file's units, each
+ * with where it ends in the file: CR LF as LF, none past `end`.
+ *
+ * @param {{ units: number[], ends: number[] }} file @param {number} position
+ * @param {number} limit @param {number} end
+ */
+function unitsWhole({ units, ends }, position, limit, end){
+    let at = position === 0 ? 0 : ends.lastIndexOf(position) + 1;
+    /** @type {number[]} */
+    const out = [];
+    while (at < units.length && ends[at] <= end && out.length < limit >> 1)
+    {
+        const folds = units[at] === 0x0d && units[at + 1] === 0x0a && ends[at + 1] <= end;
+        // A pair of surrogates ends together, and goes together or not at all.
+        const pair = !folds && ends[at] === ends[at + 1];
+        if (pair && out.length + 2 > limit >> 1)
+        {
+            break;
+        }
+        out.push(...folds ? [0x0a] : units.slice(at, at + (pair ? 2 : 1)));
+        at += folds || pair ? 2 : 1;
+    }
+    return { out, position: at === 0 ? 0 : ends[at - 1] };
+}
+
+test('random UTF-16 and UTF-8 files read by random counts answer as the range whole', async()=>{
+    const random = randomFrom(0x1b873593);
+    for (let run = 0; run < 40; run++)
+    {
+        const utf16 = random(2) === 0;
+        const dense = 2 + random(12);
+        /** @type {string[]} */
+        const parts = [];
+        for (let at = 40000 + random(60000); at > 0; at--)
+        {
+            parts.push(random(dense) !== 0 ? String.fromCharCode(0x61 + random(26))
+                : ['\r\n', '\r\n', '\r', '\n', '\u00e9', '\u20ac', '\u{1f600}'][random(7)]);
+        }
+        /** The units and where each ends, the mark's included. */
+        const file = { units: /** @type {number[]} */ ([]), ends: /** @type {number[]} */ ([]) };
+        let length = 0;
+        for (const character of `\ufeff${parts.join('')}`)
+        {
+            const size = utf16 ? 2 * character.length : Buffer.byteLength(character);
+            length += size;
+            [...Array(character.length).keys()].forEach(index=>{
+                file.units.push(character.charCodeAt(index));
+                file.ends.push(utf16 ? length - 2 * (character.length - 1 - index) : length);
+            });
+        }
+        const bytes = new Uint8Array(Buffer.from(`\ufeff${parts.join('')}`,
+            utf16 ? 'utf16le' : 'utf8'));
+        const { flat, fns, descriptors, open, BUFFER } = largeFile(bytes, random(2) ? 8 : 4,
+            random(4) === 0);
+        const fd = await open(O_RDONLY | (utf16 ? O_U16TEXT : O_U8TEXT));
+        const descriptor = /** @type {any} */ (descriptors.get(fd));
+        let position = utf16 ? 2 : 3;
+        for (let step = 0; step < 4; step++)
+        {
+            const limit = 2 * (1 + random([4, 3000, 60000, 60000][random(4)]));
+            // _read takes what one read of its count spans; fread goes on to the count.
+            const once = random(2) === 0;
+            const span = (limit / 2 + 2) * (utf16 ? 2 : 3) + 2;
+            const expected = unitsWhole(file, position, limit, once ? position + span : Infinity);
+            const what = `run ${run} step ${step}: ${utf16 ? 16 : 8} ${limit} ${once}`;
+            const count = await (once ? fns._read.handler([fd, BUFFER, limit])
+                : descriptors.pullInto(descriptor, limit,
+                    (piece, at)=>flat.set(piece, BUFFER + at)));
+            assert.equal(count, expected.out.length * 2, what);
+            assert.ok(Buffer.from(flat.buffer, BUFFER, count)
+                .equals(Buffer.from(Uint16Array.from(expected.out).buffer)), what);
+            position = expected.position;
+            assert.equal(descriptor.position, position, what);
+        }
+    }
 });

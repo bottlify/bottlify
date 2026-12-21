@@ -167,6 +167,8 @@ function setup(){
             close: ()=>{},
             /** @param {string} path */
             remove: path=>volume.delete(path),
+            /** Every file here is at hand, so no save moves one. */
+            rename: ()=>assert.fail('a file moved'),
             refusal: ()=>fixture.refusal,
         },
         /** @param {string} api @param {string} detail */
