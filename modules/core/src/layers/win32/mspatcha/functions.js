@@ -21,7 +21,7 @@ import { PatchRegion } from './region.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { APPLY_OPTION, PATCH_ERROR, PATCH_OPTION, PE_FIXES, SIGNATURE_LENGTH, PatchDigest,
     PatchError, ERROR_INSUFFICIENT_BUFFER, finishPatch, matchPatch, isPe32 } from './pa19.js';
-import { ERROR_DISK_FULL, replaceContents } from '../kernel32/vfs.js';
+import { ERROR_DISK_FULL, diskFull, replaceContents } from '../kernel32/vfs.js';
 import { createMd5 } from '../crypto/digest.js';
 
 /** @param {PatchDigest} digest @param {number} offset @param {Uint8Array} bytes */
@@ -261,6 +261,27 @@ export function createMspatchaFunctions(host){
     };
 
     /**
+     * The new file's bytes over what `node` has open. One not fetched yet is
+     * brought in first, by a write of nothing: its handle stays on the file.
+     *
+     * @param {any} node @param {Uint8Array} bytes @param {number} previous
+     */
+    const store = async(node, bytes, previous)=>{
+        try
+        {
+            await files.writeOrFetch?.(node, 0, bytes.subarray(0, 0));
+        }
+        catch (e){
+            if (!diskFull(e))
+            {
+                throw e;
+            }
+            return { written: 0, complete: false };
+        }
+        return replaceContents(files, node, bytes, previous);
+    };
+
+    /**
      * The calls by name: open the patch, the old file and the new file as
      * CreateFile would, apply, and leave no new file behind a failure.
      *
@@ -316,7 +337,7 @@ export function createMspatchaFunctions(host){
             report(api, result);
             if (node && result.code === 0 && result.bytes)
             {
-                const stored = replaceContents(files, node, result.bytes,
+                const stored = await store(node, result.bytes,
                     files.stat(target)?.size ?? 0);
                 if (!stored.complete)
                 {
@@ -385,7 +406,7 @@ export function createMspatchaFunctions(host){
             report(api, result);
             if (target && result.code === 0 && result.bytes)
             {
-                const stored = replaceContents(files, target.node, result.bytes,
+                const stored = await store(target.node, result.bytes,
                     files.stat(target.path)?.size ?? 0);
                 if (stored.written || !result.bytes.length)
                 {

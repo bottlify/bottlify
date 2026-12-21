@@ -138,6 +138,8 @@ function fakeFiles(){
         close: ()=>{},
         /** @param {string} path */
         remove: path=>files.delete(path.toUpperCase()),
+        /** Every file here is at hand, so no save moves one. */
+        rename: ()=>assert.fail('a file moved'),
     };
 }
 

@@ -1387,3 +1387,15 @@ test('fread of a whole text file holds a piece of it at a time, what ungetc gave
     assert.equal(fns.feof.handler([stream]) !== 0, true, 'fewer than asked: the end');
     assert.ok(largest <= 0x10000 + 8, `${largest} bytes held at once`);
 });
+
+test('a line that ends in what ungetc gave back leaves the file for the next', ()=>{
+    const { memory, fns } = build();
+    const stream = fns.fopen.handler([memory.put('C:\\data.bin'), memory.put('r')]);
+    const buffer = memory.allocate(16);
+    fns.ungetc.handler([0x0a, stream]);
+    assert.equal(fns.fgets.handler([buffer, 16, stream]), buffer);
+    assert.deepEqual([...memory.bytes.subarray(buffer, buffer + 2)], [0x0a, 0]);
+    assert.equal(fns.ftell.handler([stream]), 0);
+    assert.equal(fns.fgets.handler([buffer, 16, stream]), buffer);
+    assert.deepEqual([...memory.bytes.subarray(buffer, buffer + 8)], [1, 2, 3, 4, 5, 6, 7, 0]);
+});

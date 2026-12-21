@@ -683,6 +683,23 @@ test('mmioFlush writes what the buffer holds, and MMIO_EMPTYBUF starts it again'
     assert.equal(fns.mmioSeek.handler([block, 0, SEEK_END]), 16, 'the memory file is all there');
 });
 
+test('what a full disk refuses of the buffer is written by the next flush', ()=>{
+    const { memory, files, fns } = build();
+    const handle = fns.mmioOpenA.handler([memory.put('C:\\new.bin'), 0,
+        MMIO_CREATE | MMIO_READWRITE | MMIO_ALLOCBUF]);
+    const source = memory.allocate(8);
+    memory.writeMemory(source, Uint8Array.of(1, 2, 3, 4));
+    assert.equal(fns.mmioWrite.handler([handle, source, 4]), 4);
+    const { write } = files;
+    files.write = ()=>{
+        throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+    };
+    assert.equal(fns.mmioFlush.handler([handle, 0]), 262, 'MMIOERR_CANNOTWRITE');
+    files.write = write;
+    assert.equal(fns.mmioFlush.handler([handle, 0]), 0);
+    assert.deepEqual([...files.files['C:\\new.bin']], [1, 2, 3, 4]);
+});
+
 test('a wide name ending just short of the end of its memory is read without reading past it',
     ()=>{
         const end = 0x20000;

@@ -11,7 +11,7 @@ import { truncateTo, writeAndClose, writeAt } from '../kernel32/vfs.js';
  *     stat: (path: string) => { size?: number, attributes?: number } | null | undefined,
  *     open: (path: string, mode: any) => any, close: (node: any) => void,
  *     truncate: (node: any, size: number) => void, remove: (path: string) => boolean,
- *     rename?: (from: string, to: string) => boolean,
+ *     rename: (from: string, to: string) => boolean,
  *     setAttributes?: (path: string, attributes: number) => unknown,
  * }} SaveVolume  What a save asks of the volume.
  */
@@ -35,28 +35,51 @@ function overwrite(files, node, bytes, size){
     return bytes.length >= size || truncateTo(files, node, bytes.length);
 }
 
+/** A name beside `path` that no file has. @param {SaveVolume} files @param {string} path */
+function freeBeside(files, path){
+    let step = 0;
+    while (files.stat(`${path}.~${step}`))
+    {
+        step++;
+    }
+    return `${path}.~${step}`;
+}
+
 /**
- * The new file made whole beside the old and put in its place, which a move on
- * the volume needs no room for: null where the old one would not go.
+ * The new file made whole beside the old and moved into its place, which needs
+ * no room: null where the volume will not move it or let the old one go. That
+ * goes only once the new one has moved once, and then nothing removes the new.
  *
  * @param {SaveVolume} files @param {string} path @param {Uint8Array} bytes
  * @param {number | undefined} attributes
  * @returns {boolean | null}
  */
 function putInPlace(files, path, bytes, attributes){
-    const beside = `${path}.tmp`;
-    const node = files.open(beside, { write: true, create: true, truncate: true });
-    const complete = node ? writeAndClose(files, node, bytes) : false;
-    if (complete && files.remove(path) && files.rename?.(beside, path))
+    let beside = freeBeside(files, path);
+    const node = files.open(beside, { write: true, create: true });
+    if (!node)
     {
-        if (attributes !== undefined)
-        {
-            files.setAttributes?.(path, attributes);
-        }
-        return true;
+        return null;
     }
-    files.remove(beside);
-    return complete || !node ? null : false;
+    const complete = writeAndClose(files, node, bytes);
+    const moved = freeBeside(files, path);
+    const moves = complete && files.rename(beside, moved);
+    beside = moves ? moved : beside;
+    if (!moves || !files.remove(path))
+    {
+        files.remove(beside);
+        return complete ? null : false;
+    }
+    if (!files.rename(beside, path))
+    {
+        throw new Error(`${path}: the volume would not move its new bytes there, what was saved`
+            + ` is kept at ${beside}`);
+    }
+    if (attributes !== undefined)
+    {
+        files.setAttributes?.(path, attributes);
+    }
+    return true;
 }
 
 /**

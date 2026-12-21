@@ -117,6 +117,39 @@ for (const how of [{}, { short: true }, { absent: ['a'] }, { short: true, absent
     });
 }
 
+test('a file not fetched yet is replaced through a name no file of the program has', ()=>{
+    const own = Uint8Array.of(9, 9);
+    const names = ['a.tmp', 'a.~0', 'a.~1', 'a.~3'];
+    const { held, files } = volumeWith({ a: new Uint8Array(3),
+        ...Object.fromEntries(names.map(name=>[name, own])) }, 100, { absent: ['a'] });
+    assert.equal(saveFile(files, 'a', Uint8Array.of(1, 2)), true);
+    assert.deepEqual(held.get('a'), Uint8Array.of(1, 2));
+    names.forEach(name=>assert.equal(held.get(name), own, name));
+    assert.equal(held.size, names.length + 1);
+});
+
+test('the old file goes only once the new one is known to move, and one of them always stays', ()=>{
+    const old = Uint8Array.of(7, 7, 7);
+    const bytes = Uint8Array.of(1, 2);
+    const refused = volumeWith({ a: old }, 100, { absent: ['a'] });
+    refused.files.rename = ()=>false;
+    assert.equal(saveFile(refused.files, 'a', bytes), null, 'nothing moves here');
+    assert.deepEqual([...refused.held], [['a', old]]);
+
+    const locked = volumeWith({ a: old }, 100, { absent: ['a'] });
+    const { remove } = locked.files;
+    locked.files.remove = path=>path !== 'a' && remove(path);
+    assert.equal(saveFile(locked.files, 'a', bytes), null, 'the old one is held open');
+    assert.deepEqual([...locked.held], [['a', old]]);
+
+    // A volume that breaks its word between the two moves: the new file stays, and it is said.
+    const broken = volumeWith({ a: old }, 100, { absent: ['a'] });
+    const { rename } = broken.files;
+    broken.files.rename = (from, to)=>to !== 'a' && rename(from, to);
+    assert.throws(()=>saveFile(broken.files, 'a', bytes), /a: .* is kept at a\.~1/);
+    assert.deepEqual([...broken.held], [['a.~1', bytes]]);
+});
+
 test('a save over a real volume at every grain of room left keeps one file or the other', async t=>{
     const files = /** @type {any} */ (createVolume(await filesystemModule.create({ pageFile:
         await testPageFile({ budget: 3 << 20, segmentBytes: 1 << 20, disk: false }) },

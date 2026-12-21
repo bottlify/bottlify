@@ -165,6 +165,7 @@ const MAX_PATH = 260;
  * @property {(node: any, size: number) => void} truncate
  * @property {(node: any) => void} close
  * @property {(path: string) => boolean} remove
+ * @property {(from: string, to: string) => boolean} rename
  */
 
 /**

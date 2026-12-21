@@ -1350,6 +1350,8 @@ function fakeFiles(){
         close: ()=>{},
         /** @param {string} path */
         remove: path=>stored.delete(key(path)),
+        /** Every file here is at hand, so no save moves one. */
+        rename: ()=>assert.fail('a file moved'),
     };
 }
 
