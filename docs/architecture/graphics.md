@@ -190,14 +190,16 @@ flowchart TB
   read, and D3DX's font reads it again when it writes its page of the device. An OpenGL sized level's RGBA, which a read-back or a copy makes from its
   bytes on a device, is made again at each read and not kept; the processor's rasteriser keeps
   it, and an S3TC level's texels decoded from its blocks, while the level is unchanged, in memory
-  held in the run's cache (`opengl/context-textures.js` `rgbaCache`, the context's `holds`) that
-  it samples in place, let go of when the level is written or collected. A display list keeps an
+  held in the run's cache (`opengl/objects.js` `rgbaCache`, the context's `holds`) that
+  it samples in place, let go of when the level is written or leaves its texture. A display list keeps an
   S3TC rectangle's blocks, not its texels, and its own copy of every byte array a call hands it.
   An S3TC or sized compressed level's kept blocks are memory held there too
   (`opengl/context-textures.js` `keptBlocks`), and so are a level's bytes taken back from the
   texel store (`opengl/level-spill.js`), each let go of with its bytes, at once: uploaded and let
   go by the device, or handed to the texel store and moved into the cache, the hold goes too
-  (`internal/held-bytes.js`), never left for the collector; no room for blocks
+  (`internal/held-bytes.js`), never left for the collector; so does a level that leaves its
+  texture - given again, removed, its texture deleted (`opengl/objects.js` `TextureLevels`):
+  a load that replaces its textures finds no cache full of levels no one has. No room for blocks
   is `GL_OUT_OF_MEMORY` and a loss. Once a device that takes S3TC as BC holds a level's blocks,
   they are let go here too (`gpu.js` `blocksGo`): `glGetCompressedTexImage` and `glGetTexImage`
   read them back from the device (`readBlocks`, the caller waiting as for `glReadPixels`), and a
@@ -230,7 +232,30 @@ flowchart TB
   every texture of a level and draws a part of them: in the Doom 3 demo's first level, 1323 of
   2132 textures held 88.5 MB this way. Once uploaded, they are let go; a read of the level's
   image (`glGetTexImage`) by the context that draws copies it back from the device, once what
-  the context recorded before it has run (`opengl/gpu.js` `readLevel`).
+  the context recorded before it has run (`opengl/gpu.js` `readLevel`). A level the device
+  holds alone lies in the copy it went up, was drawn or copied into (`gpu.js` `homes`). A draw
+  samples only the current copy, and every level of its chain is in it (`placeLevel`): carried
+  from its home - copied in the same format, drawn across into an RGBA copy where texels
+  written into a level of blocks changed the copy's form - or uploaded from its own bytes; a
+  carry that cannot happen is a loss, and the level goes up from its bytes. A home is a source
+  for a carry, never a reason to skip a write: a write into a level whose home is elsewhere
+  moves the level (carry, then apply), blocks written into a level drawn across from its home of
+  blocks go to that home and the level is drawn across again. Which levels a copy holds is one
+  test, the copy's own (`holds`: the level's place in the chain, its size, a sized level's
+  format and layers), asked where a level is placed, uploaded and drawn into. A level not of
+  the chain that is drawn into gets a surface of its own, its home from then on; each draw into
+  it first takes the level as it is - carried from its home where the chain took it meanwhile -
+  and the writes since. A box written into a sized level goes up slice by slice, so the rest of
+  a layer the device drew stays the device's. A read of a level the device holds alone first
+  sends the writes this side has not sent where the level lies (`applyWrites`: through the copy
+  where its chain holds the level, else into its home, or moved to a surface of its own where
+  the home cannot take them), then reads every layer there, decoded where it lies as blocks; a
+  sized level's bytes are read back where the device keeps them unconverted (`readData`). `opengl/level-homes.itest.js` is the gate: seeded
+  programs of uploads, texel and block writes, base and max level changes, draws into parts of
+  levels and layers in and out of the chain, every sampled level compared with a model of the
+  texture, a level read back after every step, and the run's cache holding nothing of a
+  texture once it is gone. Texels written into a level are its own, held in
+  the run's cache and let go of with it (`opengl/objects.js` `ownRgba`).
 - **The Direct3D 8 and 9 command ring.** A program sets states, transforms and textures hundreds
   of times a frame and locks a buffer around every draw. Those setters and draws, a buffer's
   `Lock` and `Unlock`, and the getters of render states, transforms, texture stage states and

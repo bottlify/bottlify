@@ -313,6 +313,7 @@ export function engineContractProblem(engineModule, url){
  *     translated again, twice as long each time it is left again. Default 2000.
  * @property {boolean} [countTransfers]  A diagnostic: transfers between regions through the hash
  *     counted. Default false.
+ * @property {boolean} [checkTransfers]  Check direct transfers against live code. Default false.
  * @property {boolean} [checkStale]  A diagnostic: regions whose bytes no longer form as they
  *     did named in the diagnostics. Default false.
  * @property {[number, number] | null} [interpretRange]  A diagnostic: addresses in [from, to)
@@ -615,6 +616,9 @@ export function engineContractProblem(engineModule, url){
  *     through the function table: the rest are direct tail calls.
  * @property {number} [tableSize]      The function table's length, which the regions' indices
  *     span: a placed module's range goes back to the rest once its regions have all gone.
+ * @property {{ checked: Record<string, number>, mismatches: number,
+ *     first: Record<string, any>[] }} [transferChecks]  Direct transfers checked per path,
+ *     mismatches and the first eight observations on this executor.
  * @property {number} [transfers]      Transfers between regions, when counted (`countTransfers`).
  * @property {number} translatedShare  Instructions retired in the engine / retired, 0..1.
  * @property {number} retired          Instructions retired in the engine, for a frame's share.
@@ -773,6 +777,8 @@ export function engineContractProblem(engineModule, url){
  *     executor's, an earlier run's, or its own let go): a sum over executors counts them again
  *     where another holds them too; the rest each made and holds itself.
  * @property {number} [heldModules]  How many such modules.
+ * @property {number} [heldFunctions]  The region functions they hold, a running region's or
+ *     one left in its module by a region gone: the wasm engine keeps a record of each.
  * @property {Record<'batch' | 'relinked' | 'adopted', { modules: number, regions: number }>}
  *     [heldKinds]  The held modules by what made them, and the regions running in each kind:
  *     a batch's, a relink of its own, another executor's relink taken from the store.
@@ -883,7 +889,8 @@ export function engineContractProblem(engineModule, url){
  *     diagnostics  The whole snapshot, for a report: it
  *     sorts and explains the exit targets, so it is not for a slice.
  * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations'
- *     | 'translatedShare' | 'retired' | 'translateMs' | 'exits'> & { timed: boolean }} counters
+ *     | 'translatedShare' | 'retired' | 'translateMs' | 'exits' | 'transferChecks'>
+ *     & { timed: boolean }} counters
  *     The slice-cheap subset, read by the frame counters every slice: one record the
  *     runtime fills again at each call, read at once and not kept.
  */

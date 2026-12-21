@@ -22,7 +22,7 @@
 import { formRegion, formationOf, formedWith, releaseBlocks } from '../region.js';
 import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
-import { cacheKeys, moduleKey, packRegion, summaryOfShape, textOfSummary,
+import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion, summaryOfShape, textOfSummary,
     unpackRegion } from './cache.js';
 import { regionOfSummary, summaryOf } from './summary.js';
 import { usesX87 } from './variants.js';
@@ -123,6 +123,7 @@ export function createStore(state){
     // marks reads wrapped into a RAM that is not a power of two, which a store
     // made before they were (each read tested) holds under the same layout.
     const variant = 'S'
+        + (rt.transferChecks ? TRANSFER_CHECKS_VARIANT : '')
         + ((emitLayout.ramSize & emitLayout.ramSize - 1) !== 0 ? 'W' : '')
         + (settings.precise === true ? 'P' : '') + (settings.countTransfers ? 'T' : '')
         + (settings.dispatch === true ? 'D' : '') + (settings.callTargets === true ? 'C' : '')

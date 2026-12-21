@@ -21,8 +21,9 @@ import { keyOf } from './entries.js';
 const memory = ()=>new WebAssembly.Memory({ initial: Math.ceil(SHARED_CODE_BYTES / PAGE),
     maximum: Math.ceil(SHARED_CODE_BYTES / PAGE), shared: true });
 
-/** The run's memory, whose identities the executors' threads are. */
-const run = await createMemory({ memory: { hot: 4 << 20 } });
+/** The run's memory, whose identities the executors' threads are: one a runtime the file
+ * makes, none given back. */
+const run = await createMemory({ memory: { hot: 4 << 20 }, threads: 128 });
 
 /**
  * Executor `index`'s view of the record at the start of `m`, as its own thread.
@@ -415,16 +416,23 @@ const executorPair = (bits, configs)=>{
     const records = new Map();
     /** The keys each runtime read. @type {Set<string>[]} */
     const read = [new Set(), new Set()];
+    /** Each runtime's reads of the store failing, as a store whose disk refused them. */
+    const failing = [false, false];
+    /** @param {number} index @param {string} key */
+    const readOf = (index, key)=>{
+        if (failing[index])
+        {
+            throw new Error('the store failed');
+        }
+        read[index].add(key);
+        return records.get(key) ?? null;
+    };
     /** @param {number} index */
-    const storeOf = index=>({ getNow: (/** @type {string} */ key)=>{
-        read[index].add(key);
-        return records.get(key) ?? null;
-    }, get: async(/** @type {string} */ key)=>{
-        read[index].add(key);
-        return records.get(key) ?? null;
-    }, put: async(/** @type {string} */ key, /** @type {Uint8Array} */ record)=>{
-        records.set(key, record.slice());
-    } });
+    const storeOf = index=>({ getNow: (/** @type {string} */ key)=>readOf(index, key),
+        get: async(/** @type {string} */ key)=>readOf(index, key),
+        put: async(/** @type {string} */ key, /** @type {Uint8Array} */ record)=>{
+            records.set(key, record.slice());
+        } });
     const [a, b] = [storeOf(0), { alone: true, ...storeOf(1) }].map((one, index)=>
         createCorkRuntime({
             memory: ram, layout,
@@ -435,7 +443,7 @@ const executorPair = (bits, configs)=>{
         }));
     /** @param {number} entry @param {number} i */
     const place = (entry, i)=>bytes.set([0x05, i, 0, 0, 0, 0x35, 7, 0, 0, 0, 0xf4], entry);
-    return { a, b, records, read, at, ram, place };
+    return { a, b, records, read, failing, at, ram, place };
 };
 
 /**
@@ -558,6 +566,112 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.ok(batch.modules < ownB.length / 2,
             `${batch.modules} batch modules held for ${ownB.length} regions of its own`);
     });
+}
+
+/**
+ * The second executor (`relinkAfter` 1000: no count of its own comes due) runs `own` and
+ * `shared` into batches; then the first runs `shared` and relinks it, the second going on.
+ *
+ * @param {32 | 64} bits
+ * @param {{ disjoint?: boolean, failing?: boolean, again?: boolean }} [options]
+ *     With `again`, the first publishes again before the second can relink.
+ */
+const takingUp = async(bits, { disjoint = false, failing = false, again = false } = {})=>{
+    const pair = executorPair(bits, [{}, { relinkAfter: 1000 }]);
+    const { a, b, place } = pair;
+    const shared = Array.from({ length: 16 }, (_, i)=>0x100000 + i * 64);
+    const own = Array.from({ length: 16 }, (_, i)=>0x200000 + i * 64);
+    const second = disjoint ? own : [...shared, ...own];
+    [...shared, ...own].forEach(place);
+    /** @param {ReturnType<typeof createCorkRuntime>} who @param {number[]} entries */
+    const meet = async(who, entries)=>{
+        for (const entry of entries)
+        {
+            if (who.entryOf(entry) < 0)
+            {
+                who.noteHot(entry);
+                who.noteHot(entry);
+            }
+        }
+        await who.translatePending();
+        await new Promise(resolve=>setTimeout(resolve, 0));
+    };
+    for (let turn = 0; turn < 40 && !second.every(at=>b.entryOf(at) >= 0); turn++)
+    {
+        await meet(b, second);
+    }
+    if (again)
+    {
+        // Pause after adoption so another relink arrives before cleanup.
+        for (let turn = 0; turn < 40 && !b.diagnostics().adoptions; turn++)
+        {
+            await meet(a, shared);
+            await meet(b, second);
+        }
+        assert.equal(b.diagnostics().adoptions, 1);
+        assert.equal(b.diagnostics().relinks ?? 0, 0);
+        const extra = [0x300000];
+        extra.forEach(place);
+        for (let turn = 0; turn < 40; turn++)
+        {
+            await meet(a, extra);
+        }
+    }
+    pair.failing[1] = failing;
+    for (let turn = 0; turn < 40; turn++)
+    {
+        await meet(a, shared);
+        await meet(b, second);
+    }
+    return { first: a.diagnostics(), other: b.diagnostics(), shared, own, second, b };
+};
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`what an executor's taking up of another's relink leaves in its batches is relinked`
+        + ` with it, ${bits}-bit`, async()=>{
+        // The second's own code stayed in its batches beside the functions of the regions
+        // taken up, which stayed alive with them, until a count of its own batches came due -
+        // which an executor that meets little new code of its own never reaches.
+        const { first, other, shared, own, b } = await takingUp(bits);
+        assert.ok((other.adoptions ?? 0) >= 1, 'the second took up the first\'s relink');
+        assert.equal(other.adopted, shared.length);
+        assert.equal(first.relinked, shared.length);
+        const { batch } = /** @type {NonNullable<typeof other.heldKinds>} */ (other.heldKinds);
+        assert.equal(batch.modules, 0, `${batch.regions} regions left in ${batch.modules}`
+            + ' batch modules');
+        assert.equal(other.relinked, shared.length + own.length);
+        assert.equal(other.heldFunctions, shared.length + own.length,
+            'no function of a region gone held');
+        assert.ok([...shared, ...own].every(at=>b.entryOf(at) >= 0), 'all of it runs');
+    });
+
+    for (const failing of [false, true])
+    {
+        const reason = failing ? 'the store fails' : 'the next relink is disjoint';
+        test(`batch cleanup survives a second adoption when ${reason}, ${bits}-bit`, async()=>{
+            const { other, shared, own } = await takingUp(bits, { again: true, failing });
+            assert.equal(other.adoptions, 2);
+            assert.equal(other.adopted, shared.length);
+            assert.equal(other.heldKinds?.batch.regions, 0);
+            assert.equal(other.heldFunctions, shared.length + own.length);
+        });
+    }
+
+    for (const [why, options] of /** @type {const} */ ([['runs none of its code',
+        { disjoint: true }], ['cannot read the store', { failing: true }]]))
+    {
+        test(`an executor that ${why} does not relink early when another relinks, ${bits}-bit`,
+            async()=>{
+                // Nothing moved: the process's relink covered none of this one's code, and a
+                // relink here would compile it all again before its own count came due.
+                const { other, second, b } = await takingUp(bits, options);
+                assert.ok((other.adoptions ?? 0) >= 1, 'the second looked at the first\'s relink');
+                assert.equal(other.adopted ?? 0, 0);
+                assert.equal(other.relinks ?? 0, 0, 'no relink of its own');
+                assert.ok(second.every(at=>b.entryOf(at) >= 0), 'all of it runs');
+            });
+    }
 }
 
 test('an executor forming a region marks it for the others, for a while', ()=>{

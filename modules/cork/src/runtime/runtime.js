@@ -555,6 +555,26 @@ export function createCorkRuntime(env){
         counters,
         diagnostics,
     };
+    // A trapped executor may close before the host can collect its diagnostics.
+    if (rt.transferChecks)
+    {
+        const { run } = api;
+        const { report } = rt.transferChecks;
+        api.run = (entry, budget)=>{
+            try
+            {
+                return run.call(api, entry, budget);
+            }
+            catch (e){
+                const checks = report();
+                if (e instanceof WebAssembly.RuntimeError && checks.mismatches)
+                {
+                    e.message += '\ntransfer checks: ' + JSON.stringify(checks);
+                }
+                throw e;
+            }
+        };
+    }
     rt.runtimeApi = api;
     return api;
 }
