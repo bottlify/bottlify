@@ -3415,9 +3415,12 @@ const CLEAR_STRIDE = 20;
  *     The program's memory: a copy (`snapshot`) where the bytes are kept, in
  *     place (`view`) where they are uploaded before the guest runs again.
  * @property {(address: number, length: number) =>
- *     (import('../opengl/kept-ranges.js').RangeWatch | null)} [watchWrites]
+ *     ((import('../opengl/kept-ranges.js').RangeWatch
+ *     & { brought?: (base: number, length: number, out: number[]) => number })
+ *     | null)} [watchWrites]
  *     Which pages of a range were written since a look: what a dynamic buffer
- *     uploads, compared against nothing. Absent where nothing can say.
+ *     uploads, compared against nothing. Absent where nothing can say. `brought`
+ *     as `remote/in-place.js` has it.
  *     The same bytes without the copy, for a reader that is done with them
  *     before the guest runs again. Absent, a copy is read.
  * @property {((descriptor: any)=>any) | null} [createSampler]
@@ -3622,7 +3625,8 @@ export function createRenderer(options){
         }
         const tracked = { base: buffer.base, gpu, watch,
             dirty: pageMarksOf(buffer.base, buffer.length, !moved),
-            stale: pageMarksOf(buffer.base, buffer.length, moved) };
+            // A device told what its calls bring is brought these too (`replay.js` `sentTo`).
+            stale: pageMarksOf(buffer.base, buffer.length, moved && !watch.brought) };
         writtenPages.set(buffer, tracked);
         return tracked;
     };
@@ -5430,6 +5434,44 @@ export function createRenderer(options){
         }
     };
 
+    /** What `unsentSpans` found, start and end of each span, flat: filled again by the next. @type {number[]} */
+    const UNSENT_SPANS = [];
+    /**
+     * What the buffer's copy lacks: all the call being played brought of `[low, high)`, taken
+     * in while its lends hold (`in-place.js` `brought`), and of `[from, to)` the pages written
+     * since they were sent (`writtenSpans`).
+     *
+     * @param {any} tracked  the buffer's (`writtenOf`)
+     * @param {any} source @param {number} from @param {number} to
+     * @param {number} [low] @param {number} [high]
+     * @returns {number}  how many numbers it wrote into `UNSENT_SPANS`, two a span
+     */
+    const unsentSpans = (tracked, source, from, to, low = from, high = to)=>{
+        let count = tracked.watch.brought?.(source.base, source.length, UNSENT_SPANS) ?? 0;
+        let found = 0;
+        for (let index = 0; index < count; index += 2)
+        {
+            const start = Math.max(UNSENT_SPANS[index], low);
+            const end = Math.min(UNSENT_SPANS[index + 1], high);
+            if (end > start)
+            {
+                UNSENT_SPANS[found++] = start;
+                UNSENT_SPANS[found++] = end;
+                if (tracked.dirty.size > 0)
+                {
+                    // Sent with this: not again as a page written.
+                    writtenSpans(tracked, source.base, source.length, start, end);
+                }
+            }
+        }
+        count = writtenSpans(tracked, source.base, source.length, from, to);
+        for (let index = 0; index < count; index++)
+        {
+            UNSENT_SPANS[found++] = WRITTEN_SPANS[index];
+        }
+        return found;
+    };
+
     // A draw borrows each segment only until rewrite updates the GPU shadow.
     let drawBase = 0;
     let drawChanged = false;
@@ -5479,7 +5521,7 @@ export function createRenderer(options){
                 tracked.stale.take(Math.floor((source.base + from) / 4096),
                     Math.floor((source.base + to - 1) / 4096), tracked.dirty);
             }
-            const count = writtenSpans(tracked, source.base, source.length, from, to);
+            const count = unsentSpans(tracked, source, from, to, 0, source.length);
             if (count > 0)
             {
                 const stale = counters.shapes.staleDraws;
@@ -5488,8 +5530,8 @@ export function createRenderer(options){
             }
             for (let index = 0; index < count; index += 2)
             {
-                drawBase = WRITTEN_SPANS[index];
-                guest.foldBytes(source.base + drawBase, WRITTEN_SPANS[index + 1] - drawBase,
+                drawBase = UNSENT_SPANS[index];
+                guest.foldBytes(source.base + drawBase, UNSENT_SPANS[index + 1] - drawBase,
                     rewriteDraw, gpu);
             }
             return;
@@ -10758,11 +10800,10 @@ export function createRenderer(options){
                 // Each part written alone: what lies between may be the program's next
                 // lock's, on its way ahead of a device played after it.
                 const { offset, length } = held;
-                const count = tracked ? writtenSpans(tracked, buffer.base, buffer.length,
-                    offset, offset + length) : 0;
+                const count = tracked ? unsentSpans(tracked, buffer, offset, offset + length) : 0;
                 for (let index = 0; index < count; index += 2)
                 {
-                    sendSystem(buffer, entry.gpu, WRITTEN_SPANS[index], WRITTEN_SPANS[index + 1]);
+                    sendSystem(buffer, entry.gpu, UNSENT_SPANS[index], UNSENT_SPANS[index + 1]);
                 }
                 if (!tracked)
                 {
@@ -10776,17 +10817,19 @@ export function createRenderer(options){
                 // What was written of the lock's range, as it is: nothing else
                 // of it can differ from what the buffer holds, and read by a device
                 // played later it may already be what the program wrote after.
-                const count = writtenSpans(tracked, buffer.base, buffer.length, held.offset,
-                    held.offset + held.length);
+                const count = unsentSpans(tracked, buffer, held.offset, held.offset + held.length);
+                let first = held.length;
+                let last = 0;
                 for (let index = 0; index < count; index += 2)
                 {
-                    const start = WRITTEN_SPANS[index];
-                    const size = WRITTEN_SPANS[index + 1] - start;
+                    const start = UNSENT_SPANS[index];
+                    const size = UNSENT_SPANS[index + 1] - start;
+                    first = Math.min(first, start - held.offset);
+                    last = Math.max(last, start - held.offset + size);
                     guest.snapshot(buffer.base + start, size, size === held.length ? held.data
                         : held.data.subarray(start - held.offset, start - held.offset + size));
                 }
-                entry.gpu.unlock(held, count > 0 ? WRITTEN_SPANS[0] - held.offset : 0,
-                    count > 0 ? WRITTEN_SPANS[count - 1] - held.offset : 0);
+                entry.gpu.unlock(held, Math.min(first, last), last);
                 entry.held = null;
                 return;
             }

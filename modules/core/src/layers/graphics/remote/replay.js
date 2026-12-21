@@ -157,15 +157,15 @@ function partOf(args){
  * @typedef {{ address: number, length: number | null, readOnly?: boolean }} Locked
  */
 
+/** @typedef {import('../webgpu/internal/changed.js').PageMarks} Pages */
 /**
- * What was last lent of a dynamic buffer a draw read, or of a buffer an
- * unlock lent whole, where the engine's write watch says what changes: its
- * address then and its length, the watch over its writes since, and the pages
- * written that have not been lent whole since.
+ * What was last lent of a dynamic buffer a draw read, or of a buffer an unlock lent whole:
+ * its address then and its length, the engine's watch over its writes since, the pages not
+ * lent whole since they were written (`dirty`, what was lent of them in `parts`), and those
+ * a move left the played side without (`stale`, `sentTo`).
  *
- * @typedef {{ base: number, length: number,
- *     watch: { take: (address: number, length: number) => number[] },
- *     dirty: import('../webgpu/internal/changed.js').PageMarks }} Sent
+ * @typedef {{ base: number, length: number, dirty: Pages, parts?: Map<number, number[]>,
+ *     stale?: Pages, watch: { take: (address: number, length: number) => number[] } }} Sent
  */
 
 /**
@@ -495,6 +495,7 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  *     wrote: (address: number, length: number) => void,
  *     read: (address: number, length: number) => void, outward: (value: any) => any,
  *     drawsFrom: (buffer: any, from: number, to: number) => void,
+ *     moved: (buffer: any) => void,
  *     claim: (address: number, length: number) => void,
  *     twin: (work: () => void) => void,
  *     adopt: (object: object) => void }}
@@ -508,7 +509,7 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  *     rather than through its locks -- every read, whose bytes the played
  *     device is sent ahead of the call; `drawsFrom` the bytes of a dynamic
  *     buffer a draw reads, of which what the program wrote since they were
- *     last sent goes ahead of the call;
+ *     last sent goes ahead of the call; `moved` a buffer put on another of its storages;
  *     `twin` runs `work`, writes the call makes that its played twin makes in its own
  *     memory the same, and sends none of them;
  *     `outward` is a value of the device's
@@ -776,6 +777,28 @@ export function createRecording(options){
      * @type {WeakMap<object, Map<number, object>>}
      */
     const storageKeys = new WeakMap();
+    /** The buffers moved since a call last read or sent them. @type {WeakSet<object>} */
+    const moved = new WeakSet();
+    /**
+     * What was sent of the storage a buffer is on, if anything is known of it. The played
+     * side has one copy on the GPU of all a buffer's storages: after a move it holds none of
+     * this one's, and the draws after bring all they reach of it again.
+     *
+     * @param {any} buffer @returns {Sent | undefined}
+     */
+    const sentTo = buffer=>{
+        const sent = sentOf.get(storageOf(buffer));
+        if (sent === undefined || sent.base !== buffer.base)
+        {
+            return undefined;
+        }
+        if (moved.delete(buffer))
+        {
+            sent.parts?.clear();
+            sent.stale = pageMarksOf(sent.base, sent.length, true);
+        }
+        return sent;
+    };
     /** @param {any} buffer @returns {object} */
     const storageOf = buffer=>{
         const base = buffer.base;
@@ -805,31 +828,12 @@ export function createRecording(options){
      * game's draws on the engine thread, and the played side compared them
      * again.
      *
-     * A lend marks its whole pages written on the played side, which then reads all the
-     * call reaches of them: a page sent in part before is sent again with its rest.
-     *
      * @param {Sent} sent
      * @param {number} from @param {number} to  in the buffer
      * @param {number[]} into
      */
     const changedIn = (sent, from, to, into)=>{
-        const tracked = /** @type {any} */ (sent);
-        const parted = tracked.parts?.size > 0;
-        let count = writtenSpans(tracked, sent.base, sent.length, from, to);
-        if (parted && count > 0)
-        {
-            for (let index = 0; index < count; index += 2)
-            {
-                const last = Math.floor((sent.base + WRITTEN_SPANS[index + 1] - 1) / 4096);
-                for (let page = Math.floor((sent.base + WRITTEN_SPANS[index]) / 4096);
-                    page <= last; page++)
-                {
-                    tracked.dirty.add(page);
-                    tracked.parts.delete(page);
-                }
-            }
-            count = writtenSpans(tracked, sent.base, sent.length, from, to);
-        }
+        const count = writtenSpans(/** @type {any} */ (sent), sent.base, sent.length, from, to);
         for (let index = 0; index < count; index += 2)
         {
             into.push(sent.base + WRITTEN_SPANS[index],
@@ -1453,8 +1457,7 @@ export function createRecording(options){
 
     /** @param {any} target @param {Locked[]} ranges */
     const handOver = (target, ranges)=>{
-        const previous = sentOf.get(storageOf(target));
-        const sent = previous?.base === target.base ? previous : undefined;
+        const sent = sentTo(target);
         if (!sent)
         {
             sentWhole(target, ranges);
@@ -2480,9 +2483,8 @@ export function createRecording(options){
             {
                 return;
             }
-            const key = storageOf(buffer);
-            const sent = sentOf.get(key);
-            if (!sent || sent.base !== base)
+            const sent = sentTo(buffer);
+            if (!sent)
             {
                 // What the played side holds of the buffer is not known until
                 // all of it is lent: once, at its first draw, watched from
@@ -2494,7 +2496,7 @@ export function createRecording(options){
                 const length = whole ? buffer.length : Math.min(to, buffer.length) - from;
                 if (watch)
                 {
-                    sentOf.set(key, { base, length: buffer.length, watch,
+                    sentOf.set(storageOf(buffer), { base, length: buffer.length, watch,
                         dirty: pageMarksOf(base, buffer.length) });
                 }
                 drawn.push(address, length);
@@ -2508,6 +2510,11 @@ export function createRecording(options){
             // the program's other threads write while a call or a host entry
             // runs, and reading the watch only takes its marks.
             const before = drawn.length;
+            if (sent.stale !== undefined && sent.stale.size > 0)
+            {
+                sent.stale.take(Math.floor((base + from) / 4096),
+                    Math.floor((base + to - 1) / 4096), sent.dirty);
+            }
             changedIn(sent, from, to, drawn);
             const now = checking();
             if (now)
@@ -2521,6 +2528,9 @@ export function createRecording(options){
                 now.drew(base + from, to - from, { buffer: buffer.length, from, to,
                     watched: true, dirty: sent.dirty.size });
             }
+        },
+        moved(buffer){
+            moved.add(buffer);
         },
         read(address, length){
             // Written into the record when the call is finished, before the
@@ -3045,19 +3055,19 @@ const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watch
  *
  * @template {Record<string, any>} R
  * @param {(memory: PlayedMemory) => R} make
- * @param {{ write: (address: number, bytes: Uint8Array) => void,
+ * @param {{ write: (address: number, bytes: Uint8Array) => void, takesIn?: boolean,
  *     borrower?: import('./lending.js').Borrower, pointerSize?: 4 | 8 }} options
  *     `write`, where what the device writes outside a call goes (pixels read back,
  *     which the program waits for); `borrower`, the lending's reading side, which
  *     reads the run's memory: both required, so nothing is dropped or copied;
- *     `pointerSize`, the program's process's
+ *     `pointerSize`, the program's process's; `takesIn` as `createInPlace` has it
  * @returns {{ root: R, play: (call: import('./wire.js').ReadCall) => any,
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
  *         length?: number, start?: number) => number | undefined,
  *     spent: (buffer: ArrayBufferLike, give: () => void) => void,
  *     counts: () => OcclusionCount[] }}
  */
-export function playedInPlace(make, { write, borrower, pointerSize = 4 }){
+export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn = false }){
     if (typeof write !== 'function')
     {
         throw new Error('remote: a played root needs where what it writes outside a call goes');
@@ -3067,7 +3077,7 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4 }){
         throw new Error('remote: a played root reads the program\'s memory where it lies:'
             + ' it needs the lending of a run whose memory holds that');
     }
-    const memory = createInPlace({ borrower, forward: write });
+    const memory = createInPlace({ borrower, forward: write, takesIn });
     /** @type {ReturnType<typeof createPlayer> | null} */
     let player = null;
     const root = make({
