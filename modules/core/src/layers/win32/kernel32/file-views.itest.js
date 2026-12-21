@@ -253,6 +253,22 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
             t.diagnostic(`${read} bytes read, ${filled} frames filled`);
         });
 
+    test(`a file larger than the machine is mapped whole and read through (${bits}-bit)`,
+        { timeout: 60000 }, async t=>{
+            const size = 96 * MIB;
+            const count = size / 0x10000;
+            const source = await countedBundle({ 'data.bin': patterned(size) });
+            t.after(()=>source.cleanup());
+            const app = await createApp({ ...machine(bits), bundle: source.bundle,
+                memorySize: 64 * MIB, pageFile: false,
+                executable: programOf(bits, [open('f', 'data.bin'), section('s', 'f'),
+                    map('v', 's'), { sweep: 'v', at: 0x2340, stride: 0x10000, count }]) });
+            t.after(()=>app.dispose());
+            assert.equal(await app.run({ timeoutMs: 50000 }), 0);
+            assert.deepEqual(wordsOf(await app.files.read(JOURNAL)),
+                [sweptOf(0x2340, 0x10000, count)]);
+        });
+
     test(`a process's child maps its section by name, and each sees the other's writes`
         + ` (${bits}-bit)`, { timeout: 60000 }, async t=>{
         const name = 'Local\\file_views';

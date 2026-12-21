@@ -250,6 +250,7 @@ export function laidSource(file, layout){
             : /** @type {const} */ ('later')),
         /** @param {number} frame */
         writable: frame=>writable.has(frame),
+        owned: writable,
         wait: ()=>file.wait?.() ?? false,
         arrival: ()=>file.arrival?.() ?? null,
     };

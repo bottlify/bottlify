@@ -185,6 +185,8 @@ event, an error. Neither stops the program.
   where a missing block can be had without parking: a bundle on this device, or a process in a
   worker. A smaller view, a file the program wrote and a bundle from a server read on the engine's
   own thread are read whole as they are mapped.
+  Only the 64 KiB frames it may write, or wrote, count against the program's memory, so a file
+  larger than the memory can be mapped whole.
 - Views and handles of one file agree: a read through a handle sees every view's stores, and a
   write through one is in every view at once. What a view stores another view shows from the next
   turn of its process on, not within one. A process in a worker of its own shows what another

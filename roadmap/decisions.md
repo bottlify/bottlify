@@ -2991,7 +2991,7 @@ the old bytes instead. A frame that cannot be zeroed is mapped again; a reservat
 takes none. `HEAP_ZERO_MEMORY` zeroes as before. Commit, `GetProcessMemoryInfo` and
 `VirtualQuery` answer by blocks and do not change. *2026-12-18.*
 
-**A302. Views of one file agree at the edges of a turn, through the file.**
+**A303. Views of one file agree at the edges of a turn, through the file.**
 Windows keeps one copy of a file's pages, which every view and handle reads and writes. Here the
 volume's file is that copy, and a view's frames are filled from it (`kernel32/file-views.js`): a
 handle's write is put in every view at once, a view's written pages are found by the engine's

@@ -9,7 +9,7 @@
  * view's written pages go to it as they are flushed, unmapped or read by a handle, and at
  * the edges of a turn where another view of the file stands; what is written to it goes
  * into every view. Another view's store is so seen from the next turn on, by the processes
- * of one engine thread (`roadmap/decisions.md` A302).
+ * of one engine thread (`roadmap/decisions.md` A303).
  */
 
 import { copyOnWrite, writtenCopy } from './view-rights.js';

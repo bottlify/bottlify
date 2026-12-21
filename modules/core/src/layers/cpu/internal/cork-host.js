@@ -201,23 +201,29 @@ const roomRefused = ()=>'no page for the frames of a process\'s space';
 
 /**
  * The images a space's process mapped from files (`mapFile`), in its own range past the
- * pages it keeps closed: a generation word, then a slot an image - its serial (0 free)
- * and its description in words (`writeMapped`) - so every executor of the
- * process gives its own opening of the frames the image's source before it touches one.
+ * pages it keeps closed: a generation word and the frames the process was given
+ * (`GIVEN_WORD`), then a slot an image - its serial (0 free), its description in words
+ * (`writeMapped`) and its clean frames (`CLEAN_WORD`) - so every executor of the process
+ * gives its own opening of the frames the image's source before it touches one.
  */
 const IMAGE_SLOTS = 128;
 const IMAGE_SLOT_BYTES = 2048;
 const IMAGES_BYTES = 64 + IMAGE_SLOTS * IMAGE_SLOT_BYTES;
+const GIVEN_WORD = 2;
+/** In a slot, its last word: how many of its frames are the file's still, charged to none. */
+const CLEAN_WORD = IMAGE_SLOT_BYTES / 4 - 1;
+/** A range's clean frames once it is unmapped: far below 0, whoever subtracts from it late. */
+const UNMAPPED = -(2 ** 30);
 
 /**
- * What a range of a space's frames is made from (Cellar's `FrameSource`). After a fill's
- * 'later', `wait` waits a bounded time for its bytes (true: ask again; false: none
- * awaited, the `later` was room; else why they cannot come here); `arrival` answers a
- * promise of their commit where this thread's event loop brings them (null: `wait` does).
+ * What a range of a space's frames is made from (Cellar's `FrameSource`). `owned`: the
+ * frames its program may write, charged as they are mapped. After a fill's 'later', `wait`
+ * waits a bounded time (true: ask again; false: the `later` was room; else why the bytes
+ * cannot come here); `arrival` promises their commit through this thread's event loop.
  *
- * @typedef {import('@bottlify/cellar').FrameSource
- *     & { wait?: (frame: number) => boolean | string,
- *         arrival?: () => true | Promise<boolean> | null }} RangeSource
+ * @typedef {import('@bottlify/cellar').FrameSource & { owned?: Iterable<number>,
+ *     wait?: (frame: number) => boolean | string,
+ *     arrival?: () => true | Promise<boolean> | null }} RangeSource
  */
 
 /** @typedef {import('../../../system/laid-image.js').MappedFile} MappedFile */
@@ -566,6 +572,8 @@ export function createCorkHost(config){
         take: (bytes, kind = 'guest')=>machine.take(bytes, kind),
         /** @param {number} bytes @param {string} [kind] */
         give: (bytes, kind = 'guest')=>machine.give(bytes, kind),
+        /** @param {number} bytes */
+        overdraw: bytes=>machine.overdraw(bytes, 'guest'),
     };
     // An image past 4 GiB as the host is handed it: a pointer's low dword (a handler
     // reads `args[i] >>> 0`). The image's span below 4 GiB is kept free (`app.js`), so a
@@ -1262,22 +1270,27 @@ export function createCorkHost(config){
     };
     /**
      * The ranges of frames backed by a source (`sourceRange`), by their first frame:
-     * the source supplies bytes on demand. Cellar owns the frame state.
+     * the source supplies bytes on demand. Cellar owns the frame state; `clean` at
+     * `cleanAt` counts the frames still the source's, for every executor.
      *
-     * @type {Map<number, { end: number, source: RangeSource, slot?: number }>}
+     * @typedef {{ end: number, source: RangeSource, slot?: number, clean: Int32Array,
+     *     cleanAt: number }} SourcedRange
+     * @type {Map<number, SourcedRange>}
      */
     const sourced = new Map();
-    /** The source frame `frame` is backed by, or null. @param {number} frame */
-    const sourceAt = frame=>{
+    /** The range of `sourced` frame `frame` lies in, or null. @param {number} frame */
+    const rangeAt = frame=>{
         for (const [first, range] of sourced)
         {
             if (frame >= first && frame < range.end)
             {
-                return range.source;
+                return range;
             }
         }
         return null;
     };
+    /** The source frame `frame` is backed by, or null. @param {number} frame */
+    const sourceAt = frame=>rangeAt(frame)?.source ?? null;
     /**
      * Makes the clean frames of a source's range in [from, to) their program's own
      * (Cellar's `own`): kept from then on, never filled again from the source.
@@ -1287,9 +1300,39 @@ export function createCorkHost(config){
     const owning = (from, to)=>{
         // Cellar checks just the affected frames and rechecks under its
         // lock before taking ownership. Every executor sees the same bits.
-        if (to > from)
+        if (to <= from || frames === null)
         {
-            frames?.own(from, to - from);
+            return;
+        }
+        // Frame by frame, so each made its program's is counted in its own range.
+        const end = frameOf(to - 1);
+        for (let frame = frameOf(from); frame <= end; frame++)
+        {
+            if (frames.own(frame * 0x10000, 1) > 0)
+            {
+                syncImages();
+                owns(rangeAt(frame));
+            }
+        }
+    };
+    /**
+     * `owned` clean frames of a source's range just made their program's: charged from now,
+     * past the limit where they must be, as the write they hold cannot be refused. Those of
+     * a range unmapped meanwhile, or not published yet (`mapFile`), are settled there.
+     *
+     * @param {SourcedRange | null} range @param {number} [owned]
+     */
+    const owns = (range, owned = 1)=>{
+        if (owned <= 0 || range === null)
+        {
+            return;
+        }
+        // Charged before it is counted: an unmap between the two would give it back first.
+        machineBudget.overdraw(owned * 0x10000);
+        addGiven(owned * 0x10000);
+        if (Atomics.sub(range.clean, range.cleanAt, owned) < UNMAPPED / 2)
+        {
+            giveGuestRam(owned * 0x10000);
         }
     };
     /**
@@ -1399,17 +1442,20 @@ export function createCorkHost(config){
     };
     /**
      * Backs the space's frames of [from, to), none backed yet, with `source` (Cellar's
-     * `source`): each filled by it on its first access, a clean one let go of with
-     * nothing written and filled again. Charged as `backRange` charges; false where the
-     * RAM or the commit limit has no room or a frame of it is backed already.
+     * `source`). A clean frame is the source's, let go of and filled again, and charged to
+     * none; those the program may write are its own, and charged, from now. `clean` at
+     * `cleanAt` counts the clean ones. False where there is no room or one is backed already.
      *
      * @param {number} from @param {number} to @param {RangeSource} source
+     * @param {Int32Array} [clean] @param {number} [cleanAt]
      */
-    const sourceRange = (from, to, source)=>{
+    const sourceRange = (from, to, source, clean = new Int32Array(1), cleanAt = 0)=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         const first = frameOf(from);
         const end = Math.ceil(to / 0x10000);
-        if (end <= first || !chargeRam((end - first) * 0x10000))
+        const written = [...source.owned ?? []];
+        const charge = written.length * 0x10000;
+        if (end <= first || !chargeRam(charge))
         {
             return end <= first;
         }
@@ -1420,13 +1466,20 @@ export function createCorkHost(config){
         {
             answer = roomFor(1, back);
         }
-        if (answer !== 'ok')
+        const owned = answer !== 'ok' ? 0 : written.reduce((sum, frame)=>
+            sum + opened.own(frame * 0x10000, 0x10000), 0);
+        if (answer !== 'ok' || owned < written.length)
         {
-            giveGuestRam((end - first) * 0x10000);
+            if (answer === 'ok')
+            {
+                opened.unmap(first * 0x10000, (end - first) * 0x10000);
+            }
+            giveGuestRam(charge);
             return false;
         }
+        Atomics.store(clean, cleanAt, end - first - owned);
         counts('source')[0] += end - first;
-        sourced.set(first, { end, source });
+        sourced.set(first, { end, source, clean, cleanAt });
         fitRam();
         openBacked(first, end);
         return true;
@@ -1491,20 +1544,25 @@ export function createCorkHost(config){
         }
         // Written before its serial: a slot is read only once its serial is not 0.
         const at = slotWord(slot);
-        if (slot === IMAGE_SLOTS || writeMapped(words, at + 1, IMAGE_SLOT_BYTES / 4 - 1, image) < 0
-            || !sourceRange(from, to, fileSource(image)))
+        const { uncharged } = /** @type {NonNullable<typeof frames>} */ (frames).figures();
+        if (slot === IMAGE_SLOTS || writeMapped(words, at + 1, CLEAN_WORD - 1, image) < 0
+            || !sourceRange(from, to, fileSource(image), words, at + CLEAN_WORD))
         {
             return false;
         }
         Atomics.store(words, at, Atomics.add(words, 1, 1) + 1);
         Atomics.add(words, 0, 1);
-        /** @type {NonNullable<ReturnType<typeof sourced.get>>} */ (
-            sourced.get(frameOf(from))).slot = slot;
+        const range = /** @type {SourcedRange} */ (sourced.get(frameOf(from)));
+        range.slot = slot;
+        // Another executor may have made a frame of it its own before it was published. One
+        // counted twice here is given back twice as the range is unmapped, never too few.
+        owns(range, uncharged + Atomics.load(range.clean, range.cleanAt)
+            - /** @type {NonNullable<typeof frames>} */ (frames).figures().uncharged);
         return true;
     };
     /** The images' generation an executor last gave its opening, and theirs by serial. */
     let imagesSeen = 0;
-    /** @type {Map<number, number>} */
+    /** @type {Map<number, { first: number, slot: number }>} */
     const knownImages = new Map();
     /**
      * On an executor past the process's own, gives its opening of the frames the source
@@ -1518,17 +1576,19 @@ export function createCorkHost(config){
             return;
         }
         imagesSeen = Atomics.load(images, 0);
-        /** @type {Set<number>} */
-        const now = new Set();
+        // Those gone first: another may lie at the same address by now.
+        for (const [serial, { first, slot }] of knownImages)
+        {
+            if (Atomics.load(images, slotWord(slot)) !== serial)
+            {
+                sourced.delete(first);
+                knownImages.delete(serial);
+            }
+        }
         for (let slot = 0; slot < IMAGE_SLOTS; slot++)
         {
             const one = Atomics.load(images, slotWord(slot)) === 0 ? null : readSlot(slot);
-            if (one === null)
-            {
-                continue;
-            }
-            now.add(one.serial);
-            if (knownImages.has(one.serial))
+            if (one === null || knownImages.has(one.serial))
             {
                 continue;
             }
@@ -1539,16 +1599,9 @@ export function createCorkHost(config){
             if (/** @type {NonNullable<typeof frames>} */ (frames).source(first * 0x10000,
                 (end - first) * 0x10000, source) === 'ok')
             {
-                sourced.set(first, { end, source });
-                knownImages.set(one.serial, first);
-            }
-        }
-        for (const [serial, first] of knownImages)
-        {
-            if (!now.has(serial))
-            {
-                sourced.delete(first);
-                knownImages.delete(serial);
+                sourced.set(first, { end, source, clean: images,
+                    cleanAt: slotWord(slot) + CLEAN_WORD });
+                knownImages.set(one.serial, { first, slot });
             }
         }
     };
@@ -1588,10 +1641,35 @@ export function createCorkHost(config){
                 }
             }
         }
+        const low = Math.ceil(from / 0x10000);
+        const high = Math.floor(to / 0x10000);
+        /** @param {number} frame */
+        const done = frame=>{
+            counts(caller)[1]++;
+            runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
+            // The next owner sets its pages' access itself: none is kept closed.
+            closed.and((frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
+        };
+        const pinned = (/** @type {number} */ frame)=>
+            lose(`frame 0x${frame.toString(16)} was freed while pinned: it stays`);
+        /** The clean frames of the ranges unmapped, which nothing was charged for. */
+        let clean = 0;
         for (const [first, range] of sourced)
         {
-            if (first >= Math.ceil(from / 0x10000) && range.end <= Math.floor(to / 0x10000))
+            const start = Math.max(first, low);
+            const end = Math.min(range.end, high);
+            if (start < end && (start > first || end < range.end))
             {
+                // A part of it: the clean ones among them, by Cellar's count of the space's.
+                const before = opened.figures().uncharged;
+                const unmapped = unmapBacked(start, end, done, pinned);
+                const left = before - opened.figures().uncharged;
+                Atomics.sub(range.clean, range.cleanAt, left);
+                giveGuestRam((unmapped - left) * 0x10000);
+            }
+            else if (start < end)
+            {
+                clean += Atomics.exchange(range.clean, range.cleanAt, UNMAPPED);
                 sourced.delete(first);
                 if (range.slot !== undefined && images !== null)
                 {
@@ -1600,30 +1678,28 @@ export function createCorkHost(config){
                 }
             }
         }
-        unmapBacked(Math.ceil(from / 0x10000), Math.floor(to / 0x10000), frame=>{
-            counts(caller)[1]++;
-            runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
-            // The next owner sets its pages' access itself: none is kept closed.
-            closed.and((frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
-            giveGuestRam(0x10000);
-        }, frame=>lose(`frame 0x${frame.toString(16)} was freed while pinned: it stays`));
+        giveGuestRam((unmapBacked(low, high, done, pinned) - clean) * 0x10000);
     };
     /**
      * Unmaps the backed frames of [first, end): `done` is told each frame unmapped,
-     * `pinned` each one a pin kept.
+     * `pinned` each one a pin kept. How many were unmapped.
      *
      * @param {number} first @param {number} end
      * @param {(frame: number) => void} done @param {(frame: number) => void} pinned
      */
     const unmapBacked = (first, end, done, pinned)=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
+        let unmapped = 0;
         for (let frame = first; frame < end; frame++)
         {
             if (isBacked(frame))
             {
-                (opened.unmap(frame * 0x10000, 0x10000) ? done : pinned)(frame);
+                const gone = opened.unmap(frame * 0x10000, 0x10000);
+                unmapped += gone ? 1 : 0;
+                (gone ? done : pinned)(frame);
             }
         }
+        return unmapped;
     };
     /**
      * Gives the process's own range back - its pages to the run, its bytes to the
@@ -1661,13 +1737,9 @@ export function createCorkHost(config){
      */
     const giveBackAll = ()=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
-        let unmapped = 0;
-        unmapBacked(0, spaceFrames, ()=>{
-            unmapped++;
-        }, ()=>{});
+        const unmapped = unmapBacked(0, spaceFrames, ()=>{}, ()=>{});
         opened.settle();
-        // The system page's frame was taken, not charged.
-        giveGuestRam(Math.min(ramGiven, unmapped * 0x10000));
+        giveGuestRam(givenNow());
         return unmapped;
     };
     /**
@@ -2404,8 +2476,19 @@ export function createCorkHost(config){
         runtime.pages?.markRange(held, memorySize - held, PAGE_INACCESSIBLE);
         checkFrames(held, memorySize);
     }
-    /** What the guest was given of its RAM (`chargeGuest`), and what was refused past its limit. */
+    /** What the guest was given of its RAM (`chargeGuest`), and what was refused past its limit:
+     * a space's in frames, one count of all its executors (`GIVEN_WORD`). */
     let ramGiven = 0;
+    const givenNow = ()=>(images === null ? ramGiven : Atomics.load(images, GIVEN_WORD) * 0x10000);
+    /** @param {number} bytes */
+    function addGiven(bytes){
+        if (images === null)
+        {
+            ramGiven += bytes;
+            return;
+        }
+        Atomics.add(images, GIVEN_WORD, bytes / 0x10000);
+    }
     let refusedPastLimit = 0;
     /** An allocation the guest can retry is fatal while building its image. @param {number} bytes */
     function refuseGuest(bytes){
@@ -2424,7 +2507,7 @@ export function createCorkHost(config){
      * @param {number} bytes
      */
     function chargeRam(bytes){
-        if (ramGiven + bytes > ramLimit)
+        if (bytes > 0 && givenNow() + bytes > ramLimit)
         {
             refusedPastLimit++;
             return refuseGuest(bytes);
@@ -2433,12 +2516,12 @@ export function createCorkHost(config){
         {
             return refuseGuest(bytes);
         }
-        ramGiven += bytes;
+        addGiven(bytes);
         return true;
     }
     /** Bytes `chargeRam` took, given back. @param {number} bytes */
     function giveGuestRam(bytes){
-        ramGiven -= bytes;
+        addGiven(-bytes);
         if (!byLength)
         {
             machineBudget.give(bytes);
@@ -3705,7 +3788,7 @@ export function createCorkHost(config){
          * What the guest holds of its RAM limit, the gifts refused past it, and the
          * calls of its space's frames refused room (`roomFor`).
          */
-        ramGiven: ()=>({ given: ramGiven, limit: ramLimit, refused: refusedPastLimit,
+        ramGiven: ()=>({ given: givenNow(), limit: ramLimit, refused: refusedPastLimit,
             roomsRefused, ceiling: memorySize }),
         /**
          * The machine's memory as the run holds it now (bytes).
