@@ -573,6 +573,28 @@ test('executor loans match owned reads as the same key changes between frames', 
     assert.equal(made.keeper.under(STORE_SPACE + '/').bodies, 0);
 });
 
+test('a record asked for as the link closes is a miss, compressed or not there', async t=>{
+    const made = await testCache();
+    const store = createCacheTranslationStore({
+        reader: made.reader, persistent: false, persist: ()=>{}, join: made.join,
+        under: prefix=>made.keeper.under(prefix),
+    }, 'closing');
+    t.after(()=>store.close());
+    await store.put('compressed', new Uint8Array(4096).fill(17));
+    /** @type {string[]} */
+    const asked = [];
+    const client = storeClient({ ask: ()=>assert.fail(), call(method){
+        asked.push(method);
+        return Promise.reject(new Error('closed'));
+    }, tell: ()=>assert.fail('nothing was laid to release') });
+    const joined = made.join();
+    client.join(joined, sharedRecords(store, joined));
+    const take = ()=>assert.fail('no bytes came');
+    assert.equal(await client.store.readCurrent?.('compressed', take), null);
+    assert.equal(await client.store.readCurrent?.('absent', take), null);
+    assert.deepEqual(asked, ['inflate', 'warm']);
+});
+
 test('allocation for requesting an inflation room', async t=>{
     const made = await testCache();
     const store = createCacheTranslationStore({
@@ -585,19 +607,28 @@ test('allocation for requesting an inflation room', async t=>{
     // link and the process that would inflate the record.
     const refused = Promise.resolve(false);
     let last = '';
-    const client = storeClient({ ask: ()=>assert.fail(), call(method, args){
+    /** @param {string} method @param {any[]} args */
+    const call = (method, args)=>{
         assert.equal(method, 'inflate');
         assert.notEqual(args[1], last);
         last = args[1];
         return refused;
-    }, tell: ()=>assert.fail() });
+    };
+    const client = storeClient({ ask: ()=>assert.fail(), call, tell: ()=>assert.fail() });
     const joined = made.join();
     client.join(joined, sharedRecords(store, joined));
+    // The engine charges each promise and awaiting function by its version, and more
+    // under a test runner's hooks: the same call and waits alone are the measure.
+    let sequence = 0;
+    const bare = async()=>(await call('inflate', ['compressed', `bare/${sequence++}`]) ? 0 : null);
     const { heap } = await allocationPerAwait(async()=>{
         assert.equal(await client.store.readCurrent?.('compressed', ()=>0), null);
-    }, { calls: 1000 });
+    }, { calls: 5000, empty: async()=>{
+        assert.equal(await bare(), null);
+    } });
+    t.diagnostic(`${heap} bytes a request past its call and waits`);
     assert.ok(last);
-    assert.ok(heap < 2350, `${heap} B/request`);
+    assert.ok(heap < 800, `${heap} B/request`);
 });
 
 test('a kept function crosses a full link arena through its final cache body', async t=>{
