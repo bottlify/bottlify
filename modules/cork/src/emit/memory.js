@@ -1907,7 +1907,11 @@ function buildPlan(blocks, options, plan, descriptors, members){
                     row[pos + BASE_DELTA] = db;
                     row[pos + INDEX_DELTA] = di;
                 }
-                if (!id && (masked && store || !fresh && (!masked || frames)))
+                // Reads at addresses the code fixes need no window: their frame's delta is
+                // the function's, checked where it is loaded (`armFixed`).
+                const fixed = b < 0 && j < 0 && (!long || off >= 0 && off < 2 ** 32)
+                    && (off & 0xffff) <= 0x10000 - size;
+                if (!id && (masked && store || !fresh && (!masked || frames && !fixed)))
                 {
                     const form = get(g, ADDRESS);
                     const row = offsets[g >>> 5];
@@ -2942,6 +2946,11 @@ function groupSum(e, base, index, scale, start, wide){
             b.op(ops.add);
         }
     }
+    const moved = base >= 0 || index >= 0;
+    if (moved && (wide ? start : start | 0) === 0)
+    {
+        return;
+    }
     if (wide)
     {
         b.i64const(BigInt(start));
@@ -2950,7 +2959,7 @@ function groupSum(e, base, index, scale, start, wide){
     {
         b.i32const(start | 0);
     }
-    if (base >= 0 || index >= 0)
+    if (moved)
     {
         b.op(ops.add);
     }
@@ -2975,7 +2984,8 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         if (e.context.looseStacks !== true || !plan.looseStack(id))
         {
             count++;
-            shared ||= count > 1 || !!plan.get(id, SPAN);
+            // Long mode's window leaves past its space too: one way out for the two.
+            shared ||= count > 1 || !!plan.get(id, SPAN) || e.width.bits === 64;
         }
     }
     if (count === 0)
@@ -3043,7 +3053,11 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
                 b.localGet(registerLocal(e, index)).i32const(scale).op(I32.mul)
                     .op(I32.add);
             }
-            b.i32const(start | 0).op(I32.add).localSet(Local.addr);
+            if ((start | 0) !== 0)
+            {
+                b.i32const(start | 0).op(I32.add);
+            }
+            b.localSet(Local.addr);
         }
         if (e.frames !== null && framesOnly)
         {
@@ -3081,13 +3095,12 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
             // A window whose pages are tested below need not leave for a closed page
             // elsewhere in its frame; one of reads alone tests them with its frame.
             checkedWindow(e, width, first, true,
-                framesOnly ? 'test' : 'tested');
+                framesOnly ? 'test' : 'tested', ()=>leaveWindowIf(e, at, shared, 'frames'));
             if (first !== delta)
             {
-                b.localGet(first).localGet(delta).op(e.layout.entryBytes === 8 ? I64.ne : I32.ne)
-                    .op(I32.or);
+                b.localGet(first).localGet(delta).op(e.layout.entryBytes === 8 ? I64.ne : I32.ne);
+                leaveWindowIf(e, at, shared, 'runs');
             }
-            leaveWindowIf(e, at, shared, 'frames');
             previous = delta;
             if (framesOnly)
             {
@@ -3167,11 +3180,20 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
     }
 }
 
-/** @param {E} e @param {number} at @param {boolean} shared @param {string} name */
+/**
+ * Leaves a window not clean, as the condition on the stack says. Hinted unlikely where no
+ * guard holds it: inside one it is out of line already (`openAccessGuard`), and V8 keeps
+ * each hint for the module's life.
+ * @param {E} e @param {number} at @param {boolean} shared @param {string} name
+ */
 function leaveWindowIf(e, at, shared, name){
     if (shared)
     {
-        e.b.unlikely().brIf(e.depthOf('windowHeld'));
+        if (e.guardAt < 0)
+        {
+            e.b.unlikely();
+        }
+        e.b.brIf(e.depthOf('windowHeld'));
         return;
     }
     e.openAccessGuard(name, EMPTY);
@@ -3670,6 +3692,51 @@ export function plannedDelta(e, store){
 }
 
 /**
+ * Whether the access `prepare` is about to check adds a delta known without its address:
+ * the stack's or its fixed frame's (`armKnown`), as `stackNext` and `fixedNext` say.
+ *
+ * @param {E} e @param {number} size
+ */
+export function armsKnown(e, size){
+    return e.frames !== null && (e.stackNext ? !e.stackRebased : e.fixedNext >= 0
+        && !(e.frameFallback & 2) && (e.fixedNext & 0xffff) <= 0x10000 - size);
+}
+
+/** The constant `leftUnwritten` marks its place with, the local's number after it. */
+export const UNWRITTEN_MARK = 0x6b5b1e57;
+
+/**
+ * A scratch local the emitter leaves unwritten here, taking it that nothing reads it before
+ * its next write: marked in a test's build, where `unwritten.itest.js` proves it.
+ * @param {E} e @param {number} local
+ */
+export function leftUnwritten(e, local){
+    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && e.context.markUnwritten)
+    {
+        e.b.i32const(UNWRITTEN_MARK).drop().i32const(local).drop();
+    }
+}
+
+/**
+ * Whether an access off esp a group took needs no address of its own: its test is the
+ * group's and its delta known, so nothing but the access asks where it lies.
+ *
+ * @param {E} e @param {number} size @param {boolean} store
+ */
+export function addressUnasked(e, size, store){
+    const plan = e.memPlan;
+    if (plan === null || plan.access === null || e.context.undo !== undefined)
+    {
+        return false;
+    }
+    // A read of a group that tests no flags is wrapped into RAM by its address.
+    const tested = store || plan.loose !== true;
+    return e.frames === null ? tested
+        : (planDelta(e, plan) >= 0 || armsKnown(e, size))
+            && (tested || e.layout.wrap === undefined && wrapsRead(e, store));
+}
+
+/**
  * Pushes whether the turns' reach, `width` bytes from `addr`, lies in frames
  * apart in the RAM; the first frame's delta, which every access of the turns
  * then adds (`planned`), into the stream's local. The reach is at most two
@@ -3703,31 +3770,28 @@ export const FRAME_REACH = 0x10000;
  */
 
 /**
- * Pushes whether `width` bytes from `addr` may not take the first frame's entry,
- * which goes into `first` without its bits: it has CHECK (but for a closed page
- * elsewhere in the frame, as `pages` says), or SEAM and the bytes run past the
- * frame's end. A window that left for any closed page of its frame (a heap's top,
- * committed in part) left at every entry, its loop run on the interpreter.
- *
+ * Whether `width` bytes from `addr` may not take the first frame's entry, which goes into
+ * `first` without its bits: CHECK (a closed page as `pages` says), or SEAM and the bytes
+ * run past the frame's end. Pushed as a value, or taken by `leave` where it is found, in the
+ * branch for an entry with a bit: merged with the common way's 0 it was hinted twice.
  * @param {E} e @param {number} width @param {number} first
- * @param {boolean | number} [whole]  where the address is held @param {ClosedPages} [pages]
+ * @param {boolean | number} whole  where the address is held @param {ClosedPages} pages
+ * @param {() => void} [leave]
  */
-function checkedWindow(e, width, first, whole = false, pages = 'leave'){
+function checkedWindow(e, width, first, whole, pages, leave){
     const { b } = e;
     frameSlot(e, whole);
     loadEntry(e).localTee(first);
     entryLow(e).i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
-    b.unlikely().if(ValType.i32);
+    e.openAccessGuard('frameBits', leave ? EMPTY : ValType.i32);
     if (pages === 'leave')
     {
         entryOf(e, first).i32const(FRAME_CHECK).op(I32.and);
     }
     else
     {
-        // CHECK for any reason but CLOSED alone: paged out, trimmed, not mapped. The
-        // compare's 0 or 1 and the entry is CHECK's bit.
-        entryOf(e, first).i32const(FRAME_CHECK | FRAME_CLOSED | FRAME_OUT | FRAME_TRIMMED)
-            .op(I32.and).i32const(FRAME_CHECK | FRAME_CLOSED).op(I32.ne);
+        // The compare's 0 or 1 and the entry is CHECK's bit.
+        notClosedAlone(e, first);
         entryOf(e, first).op(I32.and);
         if (pages === 'test')
         {
@@ -3743,9 +3807,28 @@ function checkedWindow(e, width, first, whole = false, pages = 'leave'){
         b.op(I32.and).op(I32.or);
     }
     maskEntry(e, first);
-    b.else().i32const(0).end();
+    if (leave)
+    {
+        leave();
+    }
+    else
+    {
+        b.else().i32const(0);
+    }
+    e.close();
     // Either way its delta now, of the whole address: its high half added.
     addHigh(e, first, whole);
+}
+
+/**
+ * Pushes whether the entry in `local` is other than CHECK with CLOSED its one reason: a
+ * frame paged out, trimmed or not mapped, where it has CHECK.
+ *
+ * @param {E} e @param {number} local
+ */
+function notClosedAlone(e, local){
+    entryOf(e, local).i32const(FRAME_CHECK | FRAME_CLOSED | FRAME_OUT | FRAME_TRIMMED)
+        .op(I32.and).i32const(FRAME_CHECK | FRAME_CLOSED).op(I32.ne);
 }
 
 /**
@@ -3919,8 +4002,7 @@ export function fixedFrameMiss(e, local, pages){
     // The pages looked at only under CHECK: the common entry is one test.
     entryOf(e, local).i32const(FRAME_CHECK).op(I32.and);
     b.unlikely().if(ValType.i32);
-    entryOf(e, local).i32const(FRAME_CHECK | FRAME_CLOSED | FRAME_OUT | FRAME_TRIMMED)
-        .op(I32.and).i32const(FRAME_CHECK | FRAME_CLOSED).op(I32.ne);
+    notClosedAlone(e, local);
     let first = true;
     for (const page of pages)
     {

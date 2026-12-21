@@ -1,0 +1,67 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Body, ModuleBuilder, ValType } from '../wasm/encoder.js';
+import { readAfterMarksIn } from './wasm-liveness.js';
+
+const MARK = 0x6b5b1e57;
+const LOCAL = 1;
+
+/** How many marks' local is read before a write. @param {(b: Body) => void} write */
+function live(write){
+    const m = new ModuleBuilder();
+    const type = m.type({ params: [ValType.i32], results: [] });
+    const b = new Body();
+    write(b);
+    m.function(type, [ValType.i32], b, { exportAs: 'f' });
+    const wasm = m.toBytes();
+    assert.ok(WebAssembly.validate(wasm));
+    const { marks, read } = readAfterMarksIn(wasm, MARK);
+    assert.ok(marks > 0);
+    assert.ok(read.every(one=>one.local === LOCAL));
+    return read.length;
+}
+
+/** @param {Body} b */
+const mark = b=>b.i32const(MARK).drop().i32const(LOCAL).drop();
+/** @param {Body} b */
+const read = b=>b.localGet(LOCAL).drop();
+/** @param {Body} b */
+const write = b=>b.i32const(0).localSet(LOCAL);
+
+test('a read before the next write is found, one after it is not', ()=>{
+    assert.equal(live(b=>read(mark(b))), 1);
+    assert.equal(live(b=>read(write(mark(b)))), 0);
+    assert.equal(live(b=>mark(read(b))), 0, 'a read before the mark is of an older value');
+    assert.equal(live(b=>read(mark(b).i32const(0).localTee(LOCAL).drop())), 0);
+});
+
+test('a read on one way alone is found: an arm of an if, past a br_if, a br_table\'s case', ()=>{
+    assert.equal(live(b=>read(write(mark(b).localGet(0).if()).end())), 1, 'no else: the way by');
+    assert.equal(live(b=>read(write(write(mark(b).localGet(0).if()).else()).end())), 0);
+    assert.equal(live(b=>write(read(write(mark(b).localGet(0).if()).else()).end())), 1);
+    assert.equal(live(b=>read(write(mark(b.block()).localGet(0).brIf(0)).end())), 1);
+    assert.equal(live(b=>read(write(mark(b.block().block()).localGet(0).brTable([1], 1)).end())
+        .end()), 0, 'no case comes to the read');
+    assert.equal(live(b=>read(write(mark(b.block().block()).localGet(0).brTable([1, 0], 1)).end())
+        .end()), 1, 'one case does');
+});
+
+test('a read a loop comes back to is found, through a loop around it too', ()=>{
+    assert.equal(live(b=>mark(read(b.loop())).localGet(0).brIf(0).end()), 1);
+    assert.equal(live(b=>mark(read(write(b.loop()))).localGet(0).brIf(0).end()), 0);
+    assert.equal(live(b=>mark(read(b.loop()).loop()).localGet(0).brIf(0).localGet(0).brIf(1)
+        .end().end()), 1);
+});
+
+test('a call comes back, a return and a trap do not', ()=>{
+    assert.equal(live(b=>read(mark(b).localGet(0).call(0))), 1);
+    assert.equal(live(b=>read(mark(b).return())), 0);
+    assert.equal(live(b=>read(mark(b).unreachable())), 0);
+    assert.equal(live(b=>read(mark(b).localGet(0).returnCall(0))), 0);
+});

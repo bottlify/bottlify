@@ -383,6 +383,8 @@ const recordFieldsOf = layout=>{
  *     profile past the tables (a diagnostic run, in a memory sized for it)
  * @property {ExpansionNote} [expansion] told each instruction's wasm bytes as it is
  *     emitted, the checks of its memory plan with it (a diagnostic run)
+ * @property {boolean} [markUnwritten] a test's: each scratch local left unwritten is marked
+ *     where it was (`leftUnwritten`)
  * @property {boolean} [markBlocks] each block's code opens with a store of `blockMark`, which
  *     finds it in the machine code a compiler makes (`tools/translator/cork-asm.mjs`; a diagnostic
  *     build that is never run)
