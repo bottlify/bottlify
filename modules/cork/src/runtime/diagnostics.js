@@ -874,7 +874,9 @@ export function createDiagnostics(state){
                     + ' function again'
                 : { hits: rt.emitCache.hits + rt.keptCounts.workerHits,
                     inlineHits: rt.emitCache.hits, handed: rt.keptCounts.handed,
-                    notStored: rt.keptCounts.notStored },
+                    notStored: rt.keptCounts.notStored,
+                    // How often each was read again, under `timings`.
+                    ...rt.emitCache.tally ? { bodies: rt.emitCache.tally.figures() } : {} },
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
         };
     };

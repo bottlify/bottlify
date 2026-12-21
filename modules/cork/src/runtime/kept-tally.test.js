@@ -6,8 +6,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { openRunCache } from '../../../core/src/process/run-cache.js';
+import { cacheSpace } from '../../../core/src/layers/cache/module.js';
 import { formRegion } from '../region.js';
-import { piece } from '../testing/seeded-pieces.js';
+import { machine, piece, translateUntil, untilTranslatorsLoaded } from '../testing/seeded-pieces.js';
 import { relinkBatch, relinkJob } from './emit-built.js';
 import { keptEmitCache } from './kept.js';
 import { createKeptTally } from './kept-tally.js';
@@ -74,3 +76,61 @@ test('a relink told what its regions were kept as counts the function it takes',
     assert.deepEqual(second.keptHow, ['taken']);
     assert.deepEqual([tally.figures().readOnce, tally.figures().relinked], [all, all]);
 });
+
+for (const worker of [true, false])
+{
+    test(`a relink's reads of the kept functions are counted as the space saw them, emitted ${worker
+        ? 'by a worker' : 'here'}`, { timeout: 60000 }, async()=>{
+        const run = await openRunCache({ budget: 16 << 20 });
+        const inner = cacheSpace(run.reader, 'cork');
+        /** What was put, by name. @type {Map<string, number>} */
+        const put = new Map();
+        const space = { ...inner,
+            /** @param {string} name @param {Uint8Array} bytes */
+            put(name, bytes){
+                put.set(name, bytes.length);
+                return inner.put(name, bytes);
+            },
+            fill: /** @type {NonNullable<typeof inner.fill>} */ ((name, length, write)=>{
+                put.set(name, length);
+                return /** @type {any} */ (inner.fill)(name, length, write);
+            }) };
+        const m = machine({ worker, translators: 1, timings: true, batchRegions: 1,
+            maxBatchRegions: 1, relinkAfter: 2, relinkQuiet: 0,
+            kept: { space, prefix: 'cork/', join: ()=>run.join() } });
+        try
+        {
+            if (worker)
+            {
+                await untilTranslatorsLoaded(m, 1);
+            }
+            const starts = [0x2000, 0x3000, 0x4000, 0x5000];
+            for (const [i, at] of starts.entries())
+            {
+                m.write(at, piece(i, 50, 3).code);
+                m.runtime.noteHot(at, 0, 2);
+                await translateUntil(m, ()=>m.runtime.entryOf(at) >= 0);
+            }
+            const report = ()=>/** @type {any} */ (m.runtime.diagnostics());
+            await translateUntil(m, ()=>{
+                for (const at of starts)
+                {
+                    m.runtime.run(m.runtime.entryOf(at), 1000);
+                }
+                return report().relinked >= starts.length;
+            });
+            const figures = report().kept.bodies;
+            assert.ok(figures);
+            assert.equal(figures.written.bodies, put.size);
+            assert.equal(figures.written.bytes, [...put.values()].reduce((a, b)=>a + b, 0));
+            assert.equal(figures.readOnce.bodies + figures.readMore.bodies, starts.length);
+            assert.equal(figures.relinked.bodies, starts.length);
+            assert.deepEqual(figures.elsewhere, { bodies: 0, reads: 0 });
+        }
+        finally
+        {
+            await m.runtime.flush();
+            run.close();
+        }
+    });
+}
