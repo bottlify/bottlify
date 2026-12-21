@@ -44,6 +44,14 @@ test('a 64-bit program draws with Direct3D 9: a clear and two triangles, present
         gpuDevice.features = new Set();
         gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             descriptor });
+        // Looked at as the frame is submitted: the program's end frees what its device made.
+        let vertices = false;
+        const submit = gpu.queue.submit.bind(gpu.queue);
+        gpu.queue.submit = (/** @type {any} */ buffers)=>{
+            vertices ||= gpu.of('createBuffer').some((/** @type {any} */ call)=>
+                holds(call.createBuffer.bytes ?? new Uint8Array(0), FIRST_VERTEX));
+            submit(buffers);
+        };
         const app = await createApp({ executable: new Uint8Array(await readFile(FIXTURE)),
             commandLine: '"C:\\d3d9_64.exe"',
             device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
@@ -72,7 +80,5 @@ test('a 64-bit program draws with Direct3D 9: a clear and two triangles, present
             /** @type {any} */ attachment)=>attachment.clearValue))}`);
         const draws = gpu.of('draw');
         assert.equal(draws.length, 2, 'a draw for each triangle');
-        assert.ok(gpu.of('createBuffer').some((/** @type {any} */ call)=>
-            call.createBuffer.bytes && holds(call.createBuffer.bytes, FIRST_VERTEX)),
-        'the vertices written through the locked pointer reach the device');
+        assert.ok(vertices, 'the vertices written through the locked pointer reach the device');
     });
