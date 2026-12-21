@@ -115,18 +115,19 @@ function countMemories(t){
 }
 
 /**
- * `runParent(how, IMAGES)` on a thread of its own: its answer, or a failure where it gave none in
+ * `runParent(how, images)` on a thread of its own: its answer, or a failure where it gave none in
  * `ms` (the worker ended then) - a wait nothing ends holds its thread, not the test file.
  *
  * @param {import('./machine-memory.fixture.js').ParentRun} how @param {number} ms
+ * @param {typeof IMAGES} [images]
  * @returns {Promise<Awaited<ReturnType<typeof runParent>>>}
  */
-const runParentOnItsOwnThread = (how, ms)=>new Promise((resolve, reject)=>{
+const runParentOnItsOwnThread = (how, ms, images = IMAGES)=>new Promise((resolve, reject)=>{
     const url = JSON.stringify(new URL('./machine-memory.fixture.js', import.meta.url).href);
     const worker = new Worker(`const threads = require('node:worker_threads');
         import(${url}).then(fixture=>fixture.runParent(threads.workerData.how,
             threads.workerData.images)).then(answer=>threads.parentPort.postMessage(answer))`,
-    { eval: true, workerData: { how, images: IMAGES } });
+    { eval: true, workerData: { how, images } });
     const timer = setTimeout(()=>{
         void worker.terminate();
         reject(new Error(`the run did not end in ${ms} ms: a wait nothing ends`));
@@ -152,9 +153,13 @@ test('four children at once, twice, each have their block in frames of the run\'
             + ' run\'s memory alone');
 });
 
-const CASES = /** @type {[number, 1 | 2][]} */ ([[1, 1], [3, 1], [1, 2]])
-    .map(([cores, concurrency])=>({ cores, concurrency }));
-for (const { cores, concurrency } of CASES)
+/**
+ * The executors, the workers, and how many children of four hold their blocks at once: with
+ * three executors a process holds more, and two fit; else the first is gone as the last starts.
+ */
+const CASES = /** @type {[number, 1 | 2, number][]} */ ([[1, 1, 3], [3, 1, 2], [1, 2, 3]])
+    .map(([cores, concurrency, atOnce])=>({ cores, concurrency, atOnce }));
+for (const { cores, concurrency, atOnce } of CASES)
 {
     const executors = `${cores} executor${cores > 1 ? 's' : ''}`;
     test('a run never holds more than the machine\'s memory, its guests counted by their frames'
@@ -163,16 +168,23 @@ for (const { cores, concurrency } of CASES)
         // An account of 1.25 GiB over a bottle of 512 MiB and its page file: four blocks
         // at once fill its RAM, and a child whose block finds no page waited for one for
         // ever, the spaces that held the pages its own thread's or asleep.
+        const how = { account: { machineMemory: 1280 * MiB }, cores, concurrency, pageFile: true };
         const { codes, machine: report, tab } = /** @type {any} */ (
-            await runParentOnItsOwnThread({ account: { machineMemory: 1280 * MiB }, cores,
-                concurrency, pageFile: true }, 120_000));
+            await runParentOnItsOwnThread(how, 120_000));
         assert.equal(codes.length, 8, 'every child ran');
         assert.ok(codes.every(told), `codes ${codes}`);
         assert.ok(codes.includes(0), 'a child had its block');
         const limit = /** @type {number} */ (report.limit);
         assert.ok(report.usedPeak <= limit, `peak ${report.usedPeak / MiB} MiB of ${limit / MiB}`);
-        assert.ok(report.usedPeak > 400 * MiB,
-            `the budget counted the guests: ${report.usedPeak / MiB} MiB`);
+        // What a process holds beside its block, measured: a parent and its one child.
+        const one = /** @type {any} */ (await runParentOnItsOwnThread(how, 120_000,
+            { parent: parentOf(1, 1), child }));
+        assert.deepEqual(one.codes, [0]);
+        const process = (one.machine.kinds.guest.bytesPeak - BLOCK) / 2;
+        const guests = atOnce * BLOCK + (atOnce + 1) * process;
+        const counted = report.kinds.guest.bytesPeak;
+        assert.ok(process > 0 && counted >= guests - MiB, `the budget counted the guests:`
+            + ` ${counted / MiB} MiB of ${guests / MiB}`);
         // What is kept with the run is its keepers': the cache's segments and
         // their own records and index beside them.
         assert.deepEqual([report.holders, tab.holders], [{}, {}],
