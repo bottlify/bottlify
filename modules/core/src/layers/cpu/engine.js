@@ -770,6 +770,8 @@ export function engineContractProblem(engineModule, url){
  *     executor's, an earlier run's, or its own let go): a sum over executors counts them again
  *     where another holds them too; the rest each made and holds itself.
  * @property {number} [heldModules]  How many such modules.
+ * @property {number} [heldFunctions]  The region functions they hold, a running region's or
+ *     one left in its module by a region gone: the wasm engine keeps a record of each.
  * @property {Record<'batch' | 'relinked' | 'adopted', { modules: number, regions: number }>}
  *     [heldKinds]  The held modules by what made them, and the regions running in each kind:
  *     a batch's, a relink of its own, another executor's relink taken from the store.

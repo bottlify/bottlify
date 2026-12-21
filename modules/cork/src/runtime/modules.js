@@ -28,6 +28,30 @@ import { sharedModulesOf } from './shared-modules.js';
  */
 const WORK_INSTRUCTIONS_PER_MS = 1e6;
 
+/** A batch's or a relink's export of each region's function (`emit-built.js`). */
+const REGION_EXPORT = /^r\d+$/;
+
+/**
+ * The region functions a module exports, read from its instance or its compiled module.
+ * @param {WebAssembly.Instance | WebAssembly.Module} module
+ */
+function regionFunctions(module){
+    let count = 0;
+    if (module instanceof WebAssembly.Module)
+    {
+        for (const { name, kind } of WebAssembly.Module.exports(module))
+        {
+            count += kind === 'function' && REGION_EXPORT.test(name) ? 1 : 0;
+        }
+        return count;
+    }
+    for (const name in module.exports)
+    {
+        count += REGION_EXPORT.test(name) ? 1 : 0;
+    }
+    return count;
+}
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
@@ -97,14 +121,24 @@ export function createModules(state){
     let nextTable = resumable ? TIER_SLOT + 1 : 0;
     /**
      * The instances and compiled modules this runtime made, and of them those the engine
-     * collected: one alive and no longer held (`heldModules`) is a module some reference
-     * keeps past its use - its code and V8's copy of its bytes with it.
+     * collected, with the compiled modules' region functions and wasm bytes: one alive and
+     * no longer held (`heldModules`) is a module some reference keeps past its use - its
+     * code, the engine's record of each function and its copy of the bytes with it.
      */
-    const lives = { instances: 0, instancesCollected: 0, compiled: 0, compiledCollected: 0 };
+    const lives = { instances: 0, instancesCollected: 0, compiled: 0, compiledCollected: 0,
+        functions: 0, functionsCollected: 0, bytes: 0, bytesCollected: 0 };
     const collected = typeof FinalizationRegistry === 'undefined' ? null
-        : new FinalizationRegistry(/** @param {'instancesCollected' | 'compiledCollected'} kind */
-            kind=>{
-                lives[kind]++;
+        : new FinalizationRegistry(/** @param {{ functions: number, bytes: number } | null} of
+            a compiled module's, null an instance's */
+            of=>{
+                if (of === null)
+                {
+                    lives.instancesCollected++;
+                    return;
+                }
+                lives.compiledCollected++;
+                lives.functionsCollected += of.functions;
+                lives.bytesCollected += of.bytes;
             });
     /** The compiled modules counted, so one instantiated again counts once.
      * @type {WeakSet<WebAssembly.Module>} */
@@ -239,9 +273,7 @@ export function createModules(state){
                 const sharedKey = source && key !== undefined && sharedModules?.retain(key, source)
                     ? key : undefined;
                 const charged = sharedKey === undefined ? chargeFor(bytes) : 0;
-                // A batch exports each region's function as `r<index>` (`emit-built.js`).
-                const functions = Object.keys(instance.exports)
-                    .filter(name=>/^r\d+$/.test(name)).length;
+                const functions = regionFunctions(instance);
                 held = { instance, bytes, functions, records: new Set(), ran: rt.corkRetired,
                     ranAt: workMs(), keepUntil: 0, charged, sharedKey,
                     taken: taken.has(instance),
@@ -486,8 +518,11 @@ export function createModules(state){
             if (!counted.has(compiled))
             {
                 counted.add(compiled);
+                const functions = regionFunctions(compiled);
                 lives.compiled++;
-                collected?.register(compiled, 'compiledCollected');
+                lives.functions += functions;
+                lives.bytes += bytes;
+                collected?.register(compiled, { functions, bytes });
             }
             const instance = new WebAssembly.Instance(compiled, {
                 env: {
@@ -499,7 +534,7 @@ export function createModules(state){
             });
             counts.modules++;
             lives.instances++;
-            collected?.register(instance, 'instancesCollected');
+            collected?.register(instance, null);
             instanceBytes.set(instance, bytes);
             sources?.set(instance, compiled);
             placeModule(instance);

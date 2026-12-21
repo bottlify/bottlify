@@ -913,21 +913,22 @@ export function heldKinds(held){
 }
 
 /**
- * What the held modules' wasm stands for: the guest code of the regions running in them
- * (`heldGuestBytes`, a region's blocks once each), and the bytes of functions no region
- * runs any more - a region dropped or formed again stays in its batch while another of
- * the batch runs (`heldDeadBytes`, each module's bytes in the share of its functions
- * without a region, so a guess where functions differ in size; `heldUncounted` modules
- * whose functions could not be counted are left out of it).
- *
+ * What the held modules' wasm stands for: the guest code of their running regions
+ * (`heldGuestBytes`, a region's blocks once each); the bytes of functions no region runs
+ * any more - a region dropped or formed again stays in its batch while another of it runs
+ * (`heldDeadBytes`, a module's bytes in the share of its functions without a region, a guess
+ * where functions differ in size; `heldUncounted` modules not counted are left out); and
+ * their region functions (`heldFunctions`), of each of which the wasm engine keeps a record.
  * @param {Iterable<import('./state.js').Held>} held
  */
 export function heldWeight(held){
     let heldGuestBytes = 0;
     let heldDeadBytes = 0;
     let heldUncounted = 0;
+    let heldFunctions = 0;
     for (const { bytes, functions, records } of held)
     {
+        heldFunctions += functions;
         for (const { spans } of records)
         {
             for (const [start, end] of spanPairs(spans))
@@ -944,7 +945,7 @@ export function heldWeight(held){
             heldUncounted++;
         }
     }
-    return { heldGuestBytes, heldDeadBytes, heldUncounted };
+    return { heldGuestBytes, heldDeadBytes, heldUncounted, heldFunctions };
 }
 
 /**
