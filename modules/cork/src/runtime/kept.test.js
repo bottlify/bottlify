@@ -118,6 +118,7 @@ test('a reservation and a handoff keep the same fields, including wide starts an
         const shape = [address, -1, i / 2, -0];
         const fn = kept(i);
         fn.region.labels.push([address, i]);
+        fn.region.privateLabels = [[i + 1, address], [i + 2, address]];
         fn.region.entryTop = -1;
         fn.region.cut.push(i);
         fn.region.closed.push(address);

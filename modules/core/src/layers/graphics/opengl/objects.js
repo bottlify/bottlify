@@ -33,6 +33,7 @@
  */
 
 import { GL } from './constants.js';
+import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
 
 /**
  * An incomplete texture -- one whose minification filter wants mipmaps it
@@ -78,6 +79,7 @@ const MIPMAP_FILTERS = new Set([
  *           kept as its own bytes in (`formats.js`), or absent for one kept as RGBA
  * @property {Uint8Array | null} [data]  that format's bytes, slices one after another,
  *           or null where this context keeps none
+ * @property {(level: TextureLevel) => void} [releaseHome]  gives up this level's device copy
  * @property {TextureLevel} [source]  the level a texture view's level reads its bytes
  *           from (`texture-views.js`)
  */
@@ -99,6 +101,16 @@ export class LevelBytes
     write(level, value){
         void level;
         void value;
+    }
+
+    /**
+     * The level left its texture: what these bytes hold of the level's own let go of.
+     * Bytes made or read elsewhere are nothing of the level's.
+     *
+     * @param {Level} level
+     */
+    letGo(level){
+        void level;
     }
 }
 
@@ -132,6 +144,8 @@ export class Level
         this.compressedFormat = fields.compressedFormat;
         this.compressedBytes = fields.compressedBytes;
         this.source = fields.source;
+        /** @type {TextureLevel['releaseHome']} */
+        this.releaseHome = undefined;
         /** @type {TextureLevel['blockWrites']} */
         this.blockWrites = undefined;
         /** @type {any} */
@@ -216,6 +230,130 @@ export function ownBytes(level, kind){
 }
 
 /**
+ * A level's bytes of one kind replaced by `value`, the room of those it held as its own let
+ * go of (`held-bytes.js`) unless `value` keeps them: the one way a level drops its bytes, so
+ * that none is left pinning its room in the run's cache. Bytes held as a `LevelBytes` go
+ * through its own `write`.
+ *
+ * @param {TextureLevel} level  a `Level` @param {LevelBytesKind} kind @param {any} value
+ */
+export function replaceBytes(level, kind, value){
+    const was = ownBytes(level, kind);
+    level[kind] = value;
+    const bytes = kind === 'compressed' ? was?.bytes : was;
+    const kept = kind === 'compressed' ? value?.bytes : value;
+    if (bytes instanceof Uint8Array && bytes !== kept)
+    {
+        letGoOf(bytes);
+    }
+}
+
+/**
+ * The RGBA bytes the processor's rasteriser samples, made from a sized
+ * level's data or decoded from an S3TC level's blocks, kept while those are
+ * unchanged: memory held in the run's cache (`ContextKernel.holdTexels`),
+ * read in place by the sampler, let go of when the level is written
+ * (`forgetRgba`) or leaves its texture (`TextureLevels`). Null for a level with
+ * no RGBA; bytes handed in by a texture view (`set texels`) are held by nothing.
+ *
+ * @type {WeakMap<object, import('../../cache/scratch.js').Held | null>}
+ */
+export const rgbaCache = new WeakMap();
+
+/**
+ * `level`'s RGBA kept: in `held`, the level's from now on.
+ *
+ * @param {object} level @param {import('../../cache/scratch.js').Held} held
+ */
+export function keepRgba(level, held){
+    rgbaCache.set(level, held);
+    held.until(level);
+    return held.bytes;
+}
+
+/**
+ * `level`'s RGBA kept, made the level's own bytes (`held-bytes.js`): written
+ * into, it is no longer made again from the level, and its room goes with the
+ * level. Null where none is kept.
+ *
+ * @param {object} level
+ */
+export function ownRgba(level){
+    const held = rgbaCache.get(level);
+    rgbaCache.delete(level);
+    return held ? ownedBytes(held) : null;
+}
+
+/**
+ * Forgets the RGBA kept of a level whose bytes were written, and of the
+ * level it reads them from (a texture view's, `texture-views.js`).
+ *
+ * @param {TextureLevel | undefined} level
+ */
+export function forgetRgba(level){
+    for (let at = level; at; at = at.source)
+    {
+        dropRgba(at);
+    }
+}
+
+/** @param {object} level  its RGBA forgotten, and the memory it was held in let go of */
+export function dropRgba(level){
+    const held = rgbaCache.get(level);
+    if (held)
+    {
+        held.release();
+    }
+    rgbaCache.delete(level);
+}
+
+/**
+ * A discarded level can pin both cache bytes and a whole GPU surface until collection.
+ * Bytes the replacing level still owns stay.
+ *
+ * @param {TextureLevel} level @param {TextureLevel | undefined} next
+ */
+function levelLeft(level, next){
+    level.releaseHome?.(level);
+    const image = /** @type {Level} */ (level);
+    for (const kind of LEVEL_KINDS)
+    {
+        const slot = LEVEL_SLOTS[kind];
+        const held = image[slot];
+        if (held instanceof LevelBytes)
+        {
+            held.letGo(image);
+            continue;
+        }
+        const bytes = kind === 'compressed' ? held?.bytes : held;
+        if (bytes instanceof Uint8Array && !ownsBytes(next, bytes))
+        {
+            image[slot] = null;
+            letGoOf(bytes);
+        }
+    }
+    for (const write of image.blockWrites ?? [])
+    {
+        letGoOf(write.bytes);
+    }
+    image.blockWrites = undefined;
+    dropRgba(level);
+}
+
+/** @type {readonly LevelBytesKind[]} */
+const LEVEL_KINDS = ['texels', 'data', 'compressed'];
+
+/**
+ * Whether `level` holds `bytes` as its own, of any kind.
+ *
+ * @param {TextureLevel | undefined} level @param {Uint8Array} bytes
+ */
+const ownsBytes = (level, bytes)=>level !== undefined && LEVEL_KINDS.some(kind=>{
+    const own = ownBytes(level, kind);
+    return (kind === 'compressed' ? own?.bytes : own) === bytes;
+});
+
+/**
  * A rectangle of a level written since the GPU copy last read it, in the
  * level's own pixels. `null` (as the map's value, not this type) means the
  * whole level -- see `markDirty`.
@@ -225,6 +363,8 @@ export function ownBytes(level, kind){
  * @property {number} y
  * @property {number} width
  * @property {number} height
+ * @property {number} [z]  the first slice of a layered or 3D level written, 0 when absent
+ * @property {number} [depth]  the slices written from `z`; every slice when absent
  */
 
 /**
@@ -257,6 +397,46 @@ export class TextureMap extends Map
     clear(){
         textureEdits++;
         super.clear();
+    }
+}
+
+/**
+ * A texture's levels: a level that leaves them lets go of its bytes then
+ * (`levelLeft`), whichever call made the change.
+ *
+ * @extends {TextureMap<number, TextureLevel>}
+ */
+export class TextureLevels extends TextureMap
+{
+    /** @param {number} key @param {TextureLevel} level */
+    set(key, level){
+        const was = super.get(key);
+        super.set(key, level);
+        if (was !== undefined && was !== level)
+        {
+            levelLeft(was, level);
+        }
+        return this;
+    }
+
+    /** @param {number} key */
+    delete(key){
+        const was = super.get(key);
+        const deleted = super.delete(key);
+        if (was !== undefined)
+        {
+            levelLeft(was, undefined);
+        }
+        return deleted;
+    }
+
+    clear(){
+        const was = [...super.values()];
+        super.clear();
+        for (const level of was)
+        {
+            levelLeft(level, undefined);
+        }
     }
 }
 
@@ -532,7 +712,7 @@ export function createTextureObject(name, target){
                 : TEXTURE_DEFAULTS),
         parametersVersion: 0,
         borderColour: [0, 0, 0, 0],
-        levels: new TextureMap(),
+        levels: new TextureLevels(),
         dirty: new Map(),
         completeAt: -1,
         complete: false,
@@ -549,12 +729,18 @@ export function createTextureObject(name, target){
 export function unionRect(a, b){
     const x = Math.min(a.x, b.x);
     const y = Math.min(a.y, b.y);
-    return {
+    const union = {
         x,
         y,
         width: Math.max(a.x + a.width, b.x + b.width) - x,
         height: Math.max(a.y + a.height, b.y + b.height) - y,
     };
+    if (a.depth === undefined || b.depth === undefined)
+    {
+        return union;
+    }
+    const z = Math.min(a.z ?? 0, b.z ?? 0);
+    return { ...union, z, depth: Math.max((a.z ?? 0) + a.depth, (b.z ?? 0) + b.depth) - z };
 }
 
 /**
@@ -600,7 +786,10 @@ export function markDirty(texture, key, rect){
 function contains(outer, inner){
     return inner.x >= outer.x && inner.y >= outer.y
         && inner.x + inner.width <= outer.x + outer.width
-        && inner.y + inner.height <= outer.y + outer.height;
+        && inner.y + inner.height <= outer.y + outer.height
+        && (outer.depth === undefined || (inner.depth !== undefined
+            && (inner.z ?? 0) >= (outer.z ?? 0)
+            && (inner.z ?? 0) + inner.depth <= (outer.z ?? 0) + outer.depth));
 }
 
 /**

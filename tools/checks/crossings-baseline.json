@@ -529,6 +529,13 @@
     "reason": "a region's labels once per compile published, its labels compared on relink"
    }
   },
+  "cork/src/runtime/runtime.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "the bounded transfer report on a fatal wasm trap with checkTransfers enabled"
+   }
+  },
   "cork/src/runtime/text.js": {
    "new TextDecoder": {
     "count": 1,

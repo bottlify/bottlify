@@ -135,6 +135,10 @@ function metadata(out, { functions, own, calls, region }){
     writeCounts(out, region.unsupported);
     writeCounts(out, region.refusals);
     writeCounts(out, region.relaxedReads);
+    if (region.privateLabels)
+    {
+        out.list(region.privateLabels);
+    }
 }
 
 /** @param {string} key @param {ArrayLike<number>} shape @param {KeptFunction} kept */
@@ -393,7 +397,8 @@ export class FunctionLoan extends Reader {
         }
         return { entryTop, instructions, x87RelaxedReads,
             labels, cut: this.numbers(), closed: this.numbers(), unsupported: this.counts(),
-            refusals: this.counts(), relaxedReads: this.counts() };
+            refusals: this.counts(), relaxedReads: this.counts(),
+            ...this.at < this.end ? { privateLabels: this.value() } : {} };
     }
 }
 

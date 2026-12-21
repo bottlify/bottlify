@@ -415,12 +415,15 @@ for (const [where, config] of RUNTIMES)
             gc();
             await turn();
         }
-        const { relinked, heldModules, moduleLives: lives } = diagnostics(m);
+        const { relinked, heldModules, heldFunctions, moduleLives: lives } = diagnostics(m);
         assert.ok(relinked >= 30, `${relinked} regions relinked`);
         assert.equal(lives.instances - lives.instancesCollected, heldModules,
             'the instances alive are the ones held');
         const compiled = lives.compiled - lives.compiledCollected;
         assert.ok(compiled <= heldModules, `${compiled} compiled modules alive for ${heldModules}`);
+        assert.ok(lives.functions - lives.functionsCollected <= heldFunctions,
+            `${lives.functions - lives.functionsCollected} functions alive for ${heldFunctions}`);
+        assert.ok(lives.functions > heldFunctions, 'the batches the relink replaced were counted');
     });
 }
 
@@ -488,6 +491,11 @@ for (const bits of /** @type {const} */ ([32, 64]))
             assert.equal(d.heldModules, 1);
             assert.equal(lives.instances - lives.instancesCollected, 1);
             assert.equal(lives.compiled - lives.compiledCollected, 1);
+            assert.equal(lives.functions - lives.functionsCollected, d.heldFunctions,
+                'the functions alive are the held module\'s');
+            assert.equal(lives.bytes - lives.bytesCollected, d.heldBytes);
+            assert.equal(lives.functions, starts.length + d.heldFunctions,
+                'a batch of one function each, then the relink\'s');
             assert.equal(d.sharedHeld.held, 1);
             assert.equal(stored.size, 1);
             const running = starts.filter(at=>m.runtime.entryOf(at) >= 0);
