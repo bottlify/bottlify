@@ -18,7 +18,8 @@ import assert from 'node:assert/strict';
 import { compileModule } from './compile.mjs';
 import { CODE_64, callLong, longMachine } from './long.mjs';
 import { longMachine as bridgeMachine } from '../../src/layers/bridge/internal/long-machine.fixture.js';
-import { guestEntry, withLongCode } from '../../src/layers/win32/msvcrt/guest-code.js';
+import { guestEntry } from '../../src/layers/win32/msvcrt/guest-code.js';
+import { guestFunctionOf } from '../../src/system/guest-code.js';
 
 const SOURCE = `
 /**
@@ -90,7 +91,7 @@ const DWORDS = [0, 1, 0x7fffffff, 0x80000000, 0x80000005, 0x90000000, 0xfffffffe
 const HALT = 0x0f00;
 const HOST = 0x0e00;
 
-/** The source's functions, its two compilations paired as a build pairs them. */
+/** The source's functions, its two compilations one function each. */
 async function load(){
     const url = `data:text/javascript;base64,${Buffer.from(SOURCE).toString('base64')}`;
     const values = await import(url);
@@ -99,8 +100,9 @@ async function load(){
         .map(fn=>[fn.name, fn]));
     const i386 = compiled(32);
     const long = compiled(64);
-    withLongCode(i386, long);
-    return { values, i386, long };
+    const functions = Object.fromEntries(Object.entries(i386)
+        .map(([name, fn])=>[name, guestFunctionOf(fn, long[name])]));
+    return { values, functions, long };
 }
 
 /**
@@ -118,13 +120,13 @@ function trapped(spec, value){
 
 test('RAX from 2^31 up: the x86-64 code and the handler through the trap answer one quadword',
     async()=>{
-        const { values, i386, long } = await load();
+        const { values, functions, long } = await load();
         for (const name of ['signed', 'unsigned', 'pointer', 'made'])
         {
             const m = longMachine();
             m.write(CODE_64, long[name].code);
             m.write(HALT, [0xf4]);
-            const spec = guestEntry(values[name], i386[name], {});
+            const spec = guestEntry(values[name], functions[name], {});
             for (const value of DWORDS)
             {
                 callLong(m, CODE_64, { args: [BigInt(value)], returnTo: HALT });
@@ -137,13 +139,13 @@ test('RAX from 2^31 up: the x86-64 code and the handler through the trap answer 
         signed.write(HALT, [0xf4]);
         callLong(signed, CODE_64, { args: [0x80000000n], returnTo: HALT });
         assert.equal(signed.reg('rax'), 0xffffffff80000000n, 'an i32 by its sign');
-        assert.equal(trapped(guestEntry(values.unsigned, i386.unsigned, {}), 0x80000000),
+        assert.equal(trapped(guestEntry(values.unsigned, functions.unsigned, {}), 0x80000000),
             0x80000000n, 'a u32 by zeros');
     });
 
 test('a call handed over is answered by the trap as the code would have: the declared type\'s',
     async()=>{
-        const { values, i386, long } = await load();
+        const { values, functions, long } = await load();
         const expected = /** @type {Record<string, (value: number) => bigint>} */ ({
             signedOver: value=>BigInt.asUintN(64, BigInt(value | 0)),
             unsignedOver: value=>BigInt(value >>> 0),
@@ -160,7 +162,7 @@ test('a call handed over is answered by the trap as the code would have: the dec
             }, jump: ()=>{} };
             /** @type {{ handler: (args: number[]) => number }} */
             const fallback = { handler: args=>args[0] };
-            const entry = guestEntry(values[name], i386[name], {}, fallback);
+            const entry = guestEntry(values[name], functions[name], {}, fallback);
             /** @type {(builder: any) => Uint8Array} */ (entry.long)(builder);
             assert.equal(traps.length, 1, `${name} registers its trap`);
             const m = longMachine();
@@ -182,11 +184,11 @@ test('a call handed over is answered by the trap as the code would have: the dec
     });
 
 test('a pointer past 4 GiB reaches the handler whole and is answered whole', async()=>{
-    const { values, i386 } = await load();
-    const spec = guestEntry(values.pointer, i386.pointer, {});
+    const { values, functions } = await load();
+    const spec = guestEntry(values.pointer, functions.pointer, {});
     assert.deepEqual(spec.addresses, [0], 'the pointer\'s slot is declared an address');
     assert.equal(spec.returns, 'pointer');
     assert.equal(trapped(spec, 0x1_4000_0010), 0x1_4000_0010n);
-    assert.equal(guestEntry(values.unsigned, i386.unsigned, {}).returns, 'u32');
-    assert.equal(guestEntry(values.signed, i386.signed, {}).returns, undefined);
+    assert.equal(guestEntry(values.unsigned, functions.unsigned, {}).returns, 'u32');
+    assert.equal(guestEntry(values.signed, functions.signed, {}).returns, undefined);
 });

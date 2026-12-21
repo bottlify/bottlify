@@ -15,8 +15,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMPILED } from './inguest-scan.x86.js';
-import { COMPILED as LONG } from './inguest-scan.x64.js';
+import { COMPILED } from './inguest-scan.calls.js';
 import * as sources from './inguest-scan.js';
 import { createScanFunctions, listScanHandler } from './scan.js';
 import { guestThrough } from './guest-window.fixture.js';
@@ -24,7 +23,7 @@ import { DATA, equivalence, random } from '../../../../scripts/guest-code/equiva
 import { caseOf, pick } from './scan-cases.fixture.js';
 
 const { same } = equivalence(COMPILED, sources, undefined, {});
-const { sameAt64 } = equivalence(COMPILED, sources, undefined, LONG);
+const { sameAt64 } = equivalence(COMPILED, sources);
 
 const FORMAT = DATA;
 const INPUT = DATA + 0x100;

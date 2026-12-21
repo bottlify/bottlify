@@ -20,14 +20,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMPILED } from './effect-commit.x86.js';
-import { COMPILED as LONG } from './effect-commit.x64.js';
+import { COMPILED } from './effect-commit.calls.js';
 import * as sources from './effect-commit.js';
 import { CALLBACK, DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 
 // The i386 over its own layout; the x86-64 over a 64-bit process's, below.
 const { same } = equivalence(COMPILED, sources, undefined, {});
-const { sameAt64 } = equivalence(COMPILED, sources, undefined, /** @type {any} */ (LONG));
+const { sameAt64 } = equivalence(COMPILED, sources);
 
 const SELF = DATA;
 const BLOCK = DATA + 0x10;

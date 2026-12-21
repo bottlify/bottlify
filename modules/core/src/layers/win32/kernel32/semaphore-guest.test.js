@@ -18,8 +18,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { COMPILED } from './semaphore-guest.x86.js';
-import { COMPILED as LONG } from './semaphore-guest.x64.js';
+import { COMPILED } from './semaphore-guest.calls.js';
 import * as sources from './semaphore-guest.js';
 import { EVENT_SLOTS } from './wait-one.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
@@ -36,16 +35,17 @@ const HANDLES = 32;
  * Each function's code as the binding places it: HANDLE_WORDS the table the
  * case lays out, as the JavaScript reads it.
  */
-const placedOf = (/** @type {Record<string, any>} */ records)=>Object.fromEntries(
-    Object.entries(records).map(([name, record])=>{
+const placedOf = (/** @type {32 | 64} */ bits)=>Object.fromEntries(
+    Object.entries(COMPILED).map(([name, fn])=>{
+        const record = /** @type {any} */ (fn.at(bits));
         const code = record.code.slice();
         new DataView(code.buffer).setUint32(record.tables.HANDLE_WORDS, TABLE, true);
         return [name, { ...record, code }];
     }));
 sources.HANDLE_WORDS[0] = TABLE;
 // Each case through the x86-64 a 64-bit process places as well.
-const { same } = equivalence(/** @type {any} */ (placedOf(COMPILED)), sources, undefined,
-    /** @type {any} */ (placedOf(LONG)));
+const { same } = equivalence(/** @type {any} */ (placedOf(32)), sources, undefined,
+    /** @type {any} */ (placedOf(64)));
 /** The host's stand-in: what the trap answers is the gate's, here only that it was reached. */
 const HANDED = { host: ()=>0x0badf00d };
 

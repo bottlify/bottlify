@@ -24,7 +24,7 @@ import {
     LOWER, UPPER, WEOF, WIDE_CTYPE, CT_UPPER, CT_LOWER, CT_DIGIT, CT_SPACE, CT_PUNCT, CT_CONTROL,
     CT_BLANK, CT_HEX, CT_LETTER, CT_ALPHA,
 } from './inguest.js';
-import { COMPILED } from './inguest.x86.js';
+import { COMPILED } from './inguest.calls.js';
 import { byteText } from './format.js';
 import { createMultiByteHandlers, createMultiBytePage } from './mbcs.js';
 import { wholeAddress } from '../common/pointers.js';

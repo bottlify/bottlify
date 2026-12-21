@@ -213,9 +213,6 @@
    "guest -> host (readMemory)": 1,
    "host -> guest (writeMemory)": 3
   },
-  "src/layers/graphics/seam/block.js": {
-   "block copied (.slice)": 1
-  },
   "src/layers/graphics/seam/structs.js": {
    "block copied (.slice)": 2,
    "block into block (.set)": 3,
@@ -382,6 +379,9 @@
   "src/layers/graphics/opengl/exports.js": {
    "host -> guest (writeMemory)": 11
   },
+  "src/system/guest-code.js": {
+   "block copied (new TypedArray)": 1
+  },
   "src/layers/win32/msvcrt/guest-code.js": {
    "guest read use": 2,
    "guest -> host (readMemory)": 2,
@@ -390,7 +390,7 @@
    "block into block (.set)": 3
   },
   "src/layers/graphics/glu/code.js": {
-   "block into a JS array ([...])": 5
+   "block into a JS array ([...])": 1
   },
   "src/layers/graphics/glu/images.js": {
    "block copied (.slice)": 1,
@@ -463,8 +463,7 @@
   },
   "src/layers/win32/d3dx9/constants.js": {
    "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 5,
-   "block copied (.slice)": 1
+   "host -> guest (writeMemory)": 5
   },
   "src/layers/win32/d3dx9/preshader.js": {
    "block copied (new TypedArray)": 1
@@ -619,7 +618,6 @@
   },
   "src/layers/win32/kernel32/threading.js": {
    "guest -> host, string": 2,
-   "block copied (.slice)": 1,
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/kernel32/fls.js": {
@@ -1820,7 +1818,7 @@
    "block into block (.set)": 2,
    "guest read use": 1,
    "guest -> host (readMemory)": 1,
-   "block copied (.slice)": 2,
+   "block copied (.slice)": 1,
    "block into a JS array ([...])": 1
   },
   "src/layers/win32/d3dx9/texture-work.js": {
@@ -2046,9 +2044,6 @@
   "src/layers/win32/kernel32/shared-data.js": {
    "host -> guest (writeMemory)": 1
   },
-  "src/layers/win32/msvcrt/known-routines.js": {
-   "block into a JS array ([...])": 1
-  },
   "src/com-link.js": {
    "block copied (.slice)": 1
   },
@@ -2118,6 +2113,9 @@
   "src/process/library-loader.js": {
    "guest -> host, string": 1,
    "host -> guest (writeMemory)": 1
+  },
+  "src/layers/win32/msvcrt/known-routines.js": {
+   "block into a JS array ([...])": 1
   },
   "src/process/controller.js": {
    "guest read use": 2,

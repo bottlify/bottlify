@@ -8,7 +8,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMPILED } from './inguest.x86.js';
+import { COMPILED } from './inguest.calls.js';
 import * as sources from './inguest.js';
 import { createConversionFunctions } from './convert.js';
 import { guestThrough } from './guest-window.fixture.js';

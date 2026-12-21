@@ -30,10 +30,9 @@ import { createGuestHeap } from './kernel32/guest-heap.js';
 import { createCriticalSections } from './kernel32/critical.js';
 import { createLocaleFunctions, decodeAnsi, encodeAnsi } from './kernel32/locale.js';
 import { createGuest } from './common/guest.js';
-import { guestEntry, withLongCode } from './msvcrt/guest-code.js';
+import { guestEntry } from './msvcrt/guest-code.js';
 import * as kernel32InGuest from './kernel32/inguest.js';
-import { COMPILED as KERNEL32_COMPILED } from './kernel32/inguest.x86.js';
-import { COMPILED as KERNEL32_LONG } from './kernel32/inguest.x64.js';
+import { COMPILED as KERNEL32_COMPILED } from './kernel32/inguest.calls.js';
 import {
     ENVIRONMENT_NOW, EXPAND_ENVIRONMENT, createEnvironmentFunctions, createUserenvFunctions,
     defaultEnvironment, machineArchitecture, sessionEnvironment,
@@ -245,10 +244,6 @@ import { fromBase64 } from '../../system/base64.js';
 import { struct } from '../../system/layout.js';
 import { utf16le, utf8 } from '../../system/text.js';
 import { signed } from '../../system/signature.js';
-
-// MultiByteToWideChar, WideCharToMultiByte and FlushInstructionCache carry x86-64 a
-// 64-bit process places (`withLongCode`), the conversions here and the flush in heap.js.
-withLongCode(KERNEL32_COMPILED, KERNEL32_LONG);
 
 /**
  * The locale functions with MultiByteToWideChar and WideCharToMultiByte

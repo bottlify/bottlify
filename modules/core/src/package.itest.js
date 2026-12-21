@@ -7,7 +7,7 @@
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -199,16 +199,25 @@ test('the packed tarball installs and hands a consumer its artifacts',
 const LEFT_OUT = [
     'longestGuestInstructions',   // the phase profiler's frame table
     'stagedTextureUploads',       // the GPU backend's profiler
-    'topBlocks', 'storeTrace',    // the translator's block profile and store trace
+    'topBlocks',                  // the translator's block profile
+    'storeTrace:',                // its store trace, which an executor's account only drops by name
     'slice i',                    // a slow slice's account of itself
 ];
 
 /**
  * A program run to its end under `cork`, through the entry `module` names: its
- * exit code, what it wrote, and how many regions the translator formed.
+ * exit code, what it wrote, how many regions the translator formed and the
+ * widths of guest code it loaded.
  */
 const RUN = `
 import { readFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
+const widths = new Set();
+registerHooks({ load(url, context, next){
+    const width = /\\.(x86|x64)(-[A-Z0-9]{8})?\\.js$/.exec(url)?.[1];
+    if (width && !url.endsWith('/system/x86.js')) widths.add(width);
+    return next(url, context);
+} });
 const [module, exe] = process.argv.slice(2);
 const { createApp } = await import(module);
 const app = await createApp({ executable: new Uint8Array(await readFile(exe)),
@@ -217,7 +226,8 @@ const output = [];
 app.attachLog((_, text)=>output.push(text));
 const code = await app.run({ timeoutMs: 150_000 });
 const cpu = (await app.diagnostics()).find(one=>one.name === 'cpu');
-console.log(JSON.stringify({ code, output: output.join(''), regions: cpu.metrics.cork.regions }));
+console.log(JSON.stringify({ code, output: output.join(''), regions: cpu.metrics.cork.regions,
+    widths: [...widths] }));
 await app.dispose();
 process.exit(0);
 `;
@@ -226,8 +236,15 @@ test('a production bundle carries no diagnostic instrument and runs a program as
     { timeout: 600000 }, async t=>{
         npm(PACKAGE, ['run', 'build']);
         const dist = join(PACKAGE, 'dist');
+        // The entries and every chunk they are split into.
+        const names = (await readdir(dist, { recursive: true })).filter(name=>name.endsWith('.js')
+            && !name.endsWith('worklet.js'));
         for (const name of ['core.js', 'engine.worker.js', 'log.worker.js', 'cork/index.js',
             'cork/translator.worker.js'])
+        {
+            assert.ok(names.includes(name), `the build has no ${name}`);
+        }
+        for (const name of names)
         {
             const text = await readFile(join(dist, name), 'utf8');
             assert.ok(!text.includes('BOTTLIFY_DIAGNOSTICS'),
@@ -256,5 +273,8 @@ test('a production bundle carries no diagnostic instrument and runs a program as
         const source = run(pathToFileURL(join(PACKAGE, 'src', 'app.js')).href);
         assert.equal(built.code, source.code);
         assert.equal(built.output, source.output);
+        // Split in the bundle as in the source: a 32-bit program brings no x86-64.
+        assert.deepEqual(built.widths, ['x86']);
+        assert.deepEqual(source.widths, ['x86']);
         assert.ok(built.regions >= 1, `the built translator formed no region: ${built.regions}`);
     });

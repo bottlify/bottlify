@@ -10,7 +10,7 @@ import { UNIVERSAL_CXX, createClassFunctions, longName } from './classes.js';
 import { createCxxFunctions } from './cxx.js';
 import { guestEntry } from './guest-code.js';
 import { __RTDynamicCast } from './inguest-rtti.js';
-import { COMPILED as RTTI_CODE } from './inguest-rtti.x86.js';
+import { COMPILED as RTTI_CODE } from './inguest-rtti.calls.js';
 import { fakeMemory } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';

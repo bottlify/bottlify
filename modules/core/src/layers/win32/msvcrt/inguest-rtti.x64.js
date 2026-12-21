@@ -11,10 +11,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     __RTDynamicCast: {
-        convention: 'cdecl',
-        params: ['ptr', 'i32', 'ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['u8', 'u32', 'i32', 'ptr', 'pointerBytes'],
         leaf: false,
         code: Uint8Array.of(
             0x48, 0x89, 0x4c, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10, 0x4c, 0x89,

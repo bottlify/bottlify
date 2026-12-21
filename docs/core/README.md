@@ -105,10 +105,11 @@ import { createApp } from '@bottlify/core';
 ```
 
 `createApp` finds its workers, `cork/` and `vendor/` beside `core.js`; for a bundler that moves
-files, pass `workerUrl` and `cork: { moduleUrl }`. The page itself loads only the side that talks
-to the engine's worker: the engine is in `core-*.js` chunks beside `core.js`, loaded only for
-`host: 'thread'` or `assembleModules`, so they must be served with it but cost a page nothing
-otherwise. `cork/` is the build of the `@bottlify/cork`
+files, pass `workerUrl` and `cork: { moduleUrl }`. The page and the workers share `core-*.js`
+chunks beside `core.js`, which must be served with it, and `cork/` has `cork-*.js` ones: each
+thread loads the chunks its work takes. The page loads only the side that talks to the engine's
+worker (the engine itself only for `host: 'thread'` or `assembleModules`), a process the guest
+code of its own width. `cork/` is the build of the `@bottlify/cork`
 version the package depends on, installed with it. Another cork named by `moduleUrl` must implement
 the same engine contract (its `contract` export); one that does not is refused at start. The FFmpeg video decoder is a subpath,
 `@bottlify/core/video-decoder.wasm`, passed as `media: { wasmBytes }`; without it a program is told

@@ -22,7 +22,7 @@ import { compareMapped, transformBytes } from './byte-ranges.js';
 import { EINVAL } from './globals.js';
 import { guestEntry } from './guest-code.js';
 import * as inGuest from './inguest.js';
-import { COMPILED } from './inguest.x86.js';
+import { COMPILED } from './inguest.calls.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 

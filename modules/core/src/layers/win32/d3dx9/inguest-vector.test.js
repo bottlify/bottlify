@@ -16,8 +16,7 @@
 
 import { test } from 'node:test';
 import { readFile } from 'node:fs/promises';
-import { COMPILED } from './inguest-vector.x86.js';
-import { COMPILED as LONG } from './inguest-vector.x64.js';
+import { COMPILED } from './inguest-vector.calls.js';
 import * as sources from './inguest-vector.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { loadModel } from '../../../../scripts/guest-code/model.mjs';
@@ -27,7 +26,7 @@ const model = await loadModel(await readFile(SOURCE, 'utf8'), {
     file: 'inguest-vector.js', url: SOURCE.href, values: sources,
 });
 // The x86-64 beside the i386, each case run through both (`equivalence`).
-const { same } = equivalence(COMPILED, sources, model, LONG);
+const { same } = equivalence(COMPILED, sources, model);
 
 /** Double, single, and a rounding toward zero, which the float stores keep to nearest. */
 const CONTROLS = [0x27f, 0x07f, 0xf7f];

@@ -10,10 +10,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     waitSemaphore: {
-        convention: 'stdcall',
-        params: ['u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'compareExchange', 'host'],
         host: 152,
         tables: { HANDLE_WORDS: 156 },
         code: Uint8Array.of(
@@ -34,10 +30,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     ReleaseSemaphore: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host'],
         host: 175,
         tables: { HANDLE_WORDS: 180 },
         code: Uint8Array.of(

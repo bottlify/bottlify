@@ -10,10 +10,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     formatInGuest: {
-        convention: 'cdecl',
-        params: ['ptr'],
-        returns: 'u32',
-        uses: ['u8', 'pointerBytes'],
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x83, 0xec, 0x24, 0x8b, 0x74, 0x24, 0x38, 0x0f,
             0xb6, 0x06, 0x89, 0x44, 0x24, 0x20, 0x8b, 0x44, 0x24, 0x20, 0x85, 0xc0,
@@ -89,10 +85,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     printInto: {
-        convention: 'cdecl',
-        params: ['ptr', 'u32', 'ptr', 'ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'pointerBytes'],
         tables: { POWERS: 3072, NULL_TEXT: 3112 },
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x81, 0xec, 0xa8, 0x00, 0x00, 0x00, 0xe8, 0x00,
@@ -358,10 +350,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     vsprintf: {
-        convention: 'cdecl',
-        params: ['ptr', 'ptr', 'ptr'],
-        returns: 'i32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'host', 'pointerBytes'],
         host: 109,
         code: Uint8Array.of(
             0x8b, 0x44, 0x24, 0x04, 0x85, 0xc0, 0x74, 0x64, 0x8b, 0x44, 0x24, 0x08,
@@ -708,10 +696,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _vsnprintf: {
-        convention: 'cdecl',
-        params: ['ptr', 'u32', 'ptr', 'ptr'],
-        returns: 'i32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'host', 'pointerBytes'],
         host: 127,
         code: Uint8Array.of(
             0x8b, 0x44, 0x24, 0x04, 0x85, 0xc0, 0x74, 0x76, 0x8b, 0x44, 0x24, 0x0c,
@@ -1059,10 +1043,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _vscprintf: {
-        convention: 'cdecl',
-        params: ['ptr', 'ptr'],
-        returns: 'i32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'host', 'pointerBytes'],
         host: 79,
         code: Uint8Array.of(
             0x8b, 0x44, 0x24, 0x04, 0x85, 0xc0, 0x74, 0x46, 0x83, 0xec, 0x04, 0x8b,
@@ -1406,10 +1386,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _vsnprintf_s: {
-        convention: 'cdecl',
-        params: ['ptr', 'u32', 'u32', 'ptr', 'ptr'],
-        returns: 'i32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'host', 'pointerBytes'],
         host: 229,
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x8b, 0x5c, 0x24, 0x14, 0x8b, 0x6c, 0x24, 0x1c,
@@ -1766,10 +1742,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     vsprintf_s: {
-        convention: 'cdecl',
-        params: ['ptr', 'u32', 'ptr', 'ptr'],
-        returns: 'i32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'host', 'pointerBytes'],
         host: 175,
         code: Uint8Array.of(
             0x53, 0x8b, 0x5c, 0x24, 0x10, 0x8b, 0x44, 0x24, 0x08, 0x85, 0xc0, 0x0f,
@@ -2121,10 +2093,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     __stdio_common_vsprintf: {
-        convention: 'cdecl',
-        params: ['i64', 'ptr', 'u32', 'ptr', 'ptr', 'ptr'],
-        returns: 'i32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'host', 'pointerBytes', 'low64'],
         host: 328,
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x83, 0xec, 0x04, 0x8b, 0x7c, 0x24, 0x20, 0x8b,
@@ -2489,10 +2457,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     __stdio_common_vsprintf_s: {
-        convention: 'cdecl',
-        params: ['i64', 'ptr', 'u32', 'ptr', 'ptr', 'ptr'],
-        returns: 'i32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'host', 'pointerBytes'],
         host: 175,
         code: Uint8Array.of(
             0x53, 0x8b, 0x5c, 0x24, 0x18, 0x8b, 0x44, 0x24, 0x10, 0x85, 0xc0, 0x0f,
@@ -2844,10 +2808,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     formatInGuestWide: {
-        convention: 'cdecl',
-        params: ['ptr'],
-        returns: 'u32',
-        uses: ['u16', 'pointerBytes'],
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x83, 0xec, 0x24, 0x8b, 0x74, 0x24, 0x38, 0x0f,
             0xb7, 0x06, 0x89, 0x44, 0x24, 0x20, 0x8b, 0x44, 0x24, 0x20, 0x85, 0xc0,
@@ -2924,10 +2884,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     printIntoWide: {
-        convention: 'cdecl',
-        params: ['ptr', 'u32', 'ptr', 'ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'pointerBytes'],
         tables: { POWERS: 3156, NULL_TEXT: 3196 },
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x81, 0xec, 0xa8, 0x00, 0x00, 0x00, 0xe8, 0x00,
@@ -3200,10 +3156,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _vsnwprintf: {
-        convention: 'cdecl',
-        params: ['ptr', 'u32', 'ptr', 'ptr'],
-        returns: 'i32',
-        uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'host', 'pointerBytes'],
         host: 155,
         code: Uint8Array.of(
             0x53, 0x56, 0x8b, 0x74, 0x24, 0x0c, 0x8b, 0x5c, 0x24, 0x10, 0x8b, 0x44,
@@ -3561,10 +3513,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     vswprintf: {
-        convention: 'cdecl',
-        params: ['ptr', 'ptr', 'ptr'],
-        returns: 'i32',
-        uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'host', 'pointerBytes'],
         host: 117,
         code: Uint8Array.of(
             0x8b, 0x44, 0x24, 0x04, 0x85, 0xc0, 0x74, 0x6c, 0x8b, 0x44, 0x24, 0x08,
@@ -3919,10 +3867,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _vscwprintf: {
-        convention: 'cdecl',
-        params: ['ptr', 'ptr'],
-        returns: 'i32',
-        uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'host', 'pointerBytes'],
         host: 79,
         code: Uint8Array.of(
             0x8b, 0x44, 0x24, 0x04, 0x85, 0xc0, 0x74, 0x46, 0x83, 0xec, 0x04, 0x8b,
@@ -4274,10 +4218,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     vswprintf_s: {
-        convention: 'cdecl',
-        params: ['ptr', 'u32', 'ptr', 'ptr'],
-        returns: 'i32',
-        uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'host', 'pointerBytes'],
         host: 183,
         code: Uint8Array.of(
             0x53, 0x8b, 0x5c, 0x24, 0x10, 0x8b, 0x44, 0x24, 0x08, 0x85, 0xc0, 0x0f,
@@ -4638,10 +4578,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     __stdio_common_vswprintf: {
-        convention: 'cdecl',
-        params: ['i64', 'ptr', 'u32', 'ptr', 'ptr', 'ptr'],
-        returns: 'i32',
-        uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'host', 'pointerBytes', 'low64'],
         host: 354,
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x83, 0xec, 0x04, 0x8b, 0x7c, 0x24, 0x20, 0x8b,
@@ -5016,10 +4952,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     __stdio_common_vswprintf_s: {
-        convention: 'cdecl',
-        params: ['i64', 'ptr', 'u32', 'ptr', 'ptr', 'ptr'],
-        returns: 'i32',
-        uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'host', 'pointerBytes'],
         host: 183,
         code: Uint8Array.of(
             0x53, 0x8b, 0x5c, 0x24, 0x18, 0x8b, 0x44, 0x24, 0x10, 0x85, 0xc0, 0x0f,

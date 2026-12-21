@@ -11,6 +11,7 @@
  * the device, the renderer and Wine's conformance tests check the rest.
  */
 
+import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
