@@ -78,7 +78,8 @@ it runs as on Windows. The protection itself is never patched, bypassed or answe
   `dev` branch, and only a critical or important fix goes to its `main`, whose CI publishes the
   version to npm once its checks pass; core and cork take it by their `package.json` range.
 - `roadmap/README.md` — the index of the plans, `decisions.md` (behaviour chosen rather than
-  derived from a specification) and `negative-results.md` (what was measured and did not pay).
+  derived from a specification), `negative-results.md` (what was measured and did not pay) and
+  `trade-offs.md` (what paid at a price elsewhere, until the owner weighs it).
 - `roadmap/00-*` — local working notes, not in git (`.gitignore` excludes exactly these):
   **pitfalls** in `00-pitfalls.md` (read its section before touching the kernel, bridge,
   graphics, audio or cork), plans and reports. Open work is tracked on the owner's task
@@ -245,6 +246,11 @@ attribution are first-class.
   the commit. A no under those conditions is not a no for ever: an entry whose code or conditions
   changed is marked stale, and one inside its own noise disputed, until measured again. A
   measurement found wrong is marked invalidated, with the reason, and is not cited again.
+- **What paid at a price is weighed, not dropped.** An idea that gave a positive signal and cost
+  something else (memory or garbage for speed, one workload for another) is not a negative
+  result: it goes into [`roadmap/trade-offs.md`](roadmap/trade-offs.md) as one dated line with
+  the gain and the cost, each with its conditions, and what would settle it, until the owner
+  weighs it.
 - **A plan says it is one**: its first lines give the status (plan, no code) and the date, and a
   number in it that was not measured is marked so.
 

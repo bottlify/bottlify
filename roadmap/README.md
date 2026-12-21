@@ -10,6 +10,7 @@
 - **[`gamehub.md`](gamehub.md):** GameHub, the extension that keeps the stores' accounts (a plan).
 - **[`decisions.md`](decisions.md):** behaviour chosen rather than derived from a specification.
 - **[`negative-results.md`](negative-results.md):** what was measured and did not pay.
+- **[`trade-offs.md`](trade-offs.md):** what was measured and paid at a price elsewhere, until weighed.
 
 How the engine works today is in [`docs/architecture/`](../docs/architecture/README.md).
 
