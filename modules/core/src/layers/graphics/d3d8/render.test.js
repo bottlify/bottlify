@@ -2433,6 +2433,31 @@ test('recorded: a fan drawn from user memory is expanded, and unbinds stream zer
     out.buffer.release();
 });
 
+test('a ring of user-pointer vertices outgrown gives its buffer back once the frame that drew from'
+    + ' it is submitted', async()=>{
+    const { gpu, device } = harness();
+    const stride = 20;
+    assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
+    /** @param {number} vertices */
+    const draw = vertices=>assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, vertices / 3,
+        new Uint8Array(vertices * stride), stride), D3D_OK);
+    // The small draw's bytes lie in the ring the large one, past a megabyte, outgrows.
+    assert.equal(device.BeginScene(), D3D_OK);
+    draw(3);
+    draw(60000);
+    assert.equal(device.EndScene(), D3D_OK);
+    const destroyed = ()=>gpu.of('destroy').filter((/** @type {any} */ call)=>
+        call.buffer.descriptor.label.startsWith('scratch-vertices'));
+    assert.equal(destroyed().length, 0, 'the frame still reads it');
+    assert.equal(device.Present(), D3D_OK);
+    await device.idle();
+    assert.deepEqual(gpu.errors, []);
+    const [small, large] = gpu.of('setVertexBuffer').map((/** @type {any} */ call)=>call.buffer);
+    assert.ok(small !== large, 'the large draw outgrew the ring');
+    // By identity: a failure would print the whole device.
+    assert.deepEqual(destroyed().map((/** @type {any} */ call)=>call.buffer === small), [true]);
+});
+
 test('recorded: a bound pixel shader is drawn through its translation, not as fixed function',
     async()=>{
         const h = harness({ driverRules: 'current' });

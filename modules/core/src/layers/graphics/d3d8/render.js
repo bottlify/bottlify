@@ -6279,6 +6279,7 @@ export function createRenderer(options){
                 const aligned = alignUp(length);
                 if (aligned > buffer.size)
                 {
+                    backend.releaseDynamicBuffer?.(buffer);
                     buffer = backend.createDynamicBuffer({ size: aligned * 2, usage, label,
                         keep: false });
                     cursor = 0;
