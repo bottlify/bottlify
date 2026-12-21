@@ -35,7 +35,8 @@ import { I32, I64, Kind, MASKS, SIGN_BITS, widthCode } from './flags.js';
 import { CallStack, Exit, Local, STATE_PARAMS, checkSlot, controlName, keepsFlags }
     from './region.js';
 import {
-    belowFourGiB, checkAccess, emitStaleExit, looseStackStore, noteStore, plannedDelta, stackAccess,
+    addressUnasked, armsKnown, belowFourGiB, checkAccess,
+    emitStaleExit, looseStackStore, noteStore, plannedDelta, stackAccess,
     stackLow, windowAddress, placedAddress, placedPointer,
     isMm, isXmm, wrapsRead, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
@@ -232,7 +233,9 @@ export function profileCall(e, site, target = undefined){
 }
 
 /** The options of an access only written, `noteStore` after it (`checkAccess`): one object for all. */
-const STORE_ONLY = Object.freeze({ store: true });
+export const STORE_ONLY = Object.freeze({ store: true, through: true });
+/** Of an operand whose every access goes by `accessAddress`, as `readOp`'s and `writeOp`'s do. */
+export const THROUGH = Object.freeze({ through: true });
 
 /** The `Mechanism` a call out of its region counts by why its callee stayed apart. */
 const APART = Object.freeze({
@@ -932,7 +935,7 @@ export function emitInstruction(e, instruction, flagsLive){
         case 'shld': case 'shrd':
             return shiftDouble(e, instruction, flagsLive);
         case 'popcnt':
-            prepare(e, src);
+            prepare(e, src, THROUGH);
             readOp(e, src);
             if (size === 8)
             {
@@ -1095,14 +1098,14 @@ export function emitInstruction(e, instruction, flagsLive){
             if (casesByEntry(e))
             {
                 // The way out of the cases: the target read as before.
-                prepare(e, dst);
+                prepare(e, dst, THROUGH);
                 readOp(e, dst);
                 b.localSet(Local.eip);
                 e.exitDynamic(Exit.UNTRANSLATED);
                 e.dead = true;
                 return true;
             }
-            prepare(e, dst);
+            prepare(e, dst, THROUGH);
             readOp(e, dst);
             if (isLong(e) && e.region.blocks[e.blockIndex].exit.table !== undefined)
             {
@@ -1215,7 +1218,7 @@ export function emitInstruction(e, instruction, flagsLive){
             {
                 return false;
             }
-            prepare(e, src);
+            prepare(e, src, THROUGH);
             readOp(e, src);
             b.localSet(Local.t2);
             getReg32(e, /** @type {number} */ (dst.reg));
@@ -1367,7 +1370,7 @@ export function emitInstruction(e, instruction, flagsLive){
                 // writes its word.
                 const target = dst.kind === 'reg' && !instruction.prefixes.operand
                     ? { ...dst, size: 4 } : dst;
-                prepare(e, dst);
+                prepare(e, dst, THROUGH);
                 writeOp(e, target, SELECTORS[/** @type {number} */ (src.reg)]);
                 return true;
             }
@@ -1377,14 +1380,14 @@ export function emitInstruction(e, instruction, flagsLive){
             }
             else
             {
-                prepare(e, src);
+                prepare(e, src, THROUGH);
             }
             writeOp(e, dst, src, src.kind === 'reg' || src.kind === 'mem');
             return true;
         case 'push':
             if (dst.kind === 'mem')
             {
-                prepare(e, dst);
+                prepare(e, dst, THROUGH);
             }
             if (dst.kind === 'seg')
             {
@@ -1398,7 +1401,7 @@ export function emitInstruction(e, instruction, flagsLive){
             return true;
         case 'movnti':
             // A non-temporal store is a store.
-            prepare(e, dst);
+            prepare(e, dst, THROUGH);
             writeOp(e, dst, src);
             return true;
         default:
@@ -1423,13 +1426,13 @@ function emitValueCase(e, instruction, flagsLive){
         {
             const value = instruction.op === 'sldt' ? SYSTEM_TABLES.ldt
                 : instruction.op === 'str' ? SYSTEM_TABLES.tr : SYSTEM_TABLES.cr0 & 0xffff;
-            prepare(e, dst);
+            prepare(e, dst, THROUGH);
             writeOp(e, dst, value);
             return true;
         }
         case 'movzx':
         {
-            prepare(e, src);
+            prepare(e, src, THROUGH);
             const offset = beginWrite(e, dst);
             readOp(e, src);
             if (dst.size === 8)
@@ -1441,7 +1444,7 @@ function emitValueCase(e, instruction, flagsLive){
         }
         case 'movsx':
         {
-            prepare(e, src);
+            prepare(e, src, THROUGH);
             const offset = beginWrite(e, dst);
             readOp(e, src);
             b.op(src.size === 1 ? I32_EXTRA.extend8s : I32_EXTRA.extend16s);
@@ -1455,7 +1458,7 @@ function emitValueCase(e, instruction, flagsLive){
         case 'movsxd':
         {
             // A dword sign-extended into a quadword; into a dword (no REX.W) a move.
-            prepare(e, src);
+            prepare(e, src, THROUGH);
             const offset = beginWrite(e, dst);
             readOp(e, src);
             if (dst.size === 8)
@@ -1482,7 +1485,7 @@ function emitValueCase(e, instruction, flagsLive){
         case 'xchg':
         {
             const held = size === 8 ? Local.t64b : Local.t1;
-            prepare(e, dst.kind === 'mem' ? dst : src);
+            prepare(e, dst.kind === 'mem' ? dst : src, THROUGH);
             readOp(e, dst);
             b.localSet(held);
             writeOp(e, dst, src, true);
@@ -1502,7 +1505,7 @@ function emitValueCase(e, instruction, flagsLive){
             {
                 e.carryIntoWord();
             }
-            prepare(e, dst);
+            prepare(e, dst, THROUGH);
             readOp(e, dst);
             if (value === Local.op1)
             {
@@ -1543,7 +1546,7 @@ function emitValueCase(e, instruction, flagsLive){
         }
         case 'neg':
         {
-            prepare(e, dst);
+            prepare(e, dst, THROUGH);
             readOp(e, dst);
             setOperand(e, Local.op2, size);
             const offset = beginWrite(e, dst);
@@ -1567,7 +1570,7 @@ function emitValueCase(e, instruction, flagsLive){
         }
         case 'not':
         {
-            prepare(e, dst);
+            prepare(e, dst, THROUGH);
             const offset = beginWrite(e, dst);
             readOp(e, dst);
             if (size === 8)
@@ -1662,7 +1665,7 @@ function emitValueCase(e, instruction, flagsLive){
                 // names the caller's frame) and held in a local the push does
                 // not use: `count` is a shift's or a string instruction's own
                 // and free between instructions; t2 is the push's scratch.
-                prepare(e, dst);
+                prepare(e, dst, THROUGH);
                 readOp(e, dst);
                 if (farPastPrediction(e) || farCall(e))
                 {
@@ -1790,7 +1793,7 @@ function emitValueCase(e, instruction, flagsLive){
             {
                 return bitScanQuad(e, instruction, flagsLive);
             }
-            prepare(e, src);
+            prepare(e, src, THROUGH);
             readOp(e, src);
             b.localSet(Local.t1);
             if (flagsLive)
@@ -1855,7 +1858,7 @@ function emitValueCase(e, instruction, flagsLive){
             return true;
         }
         case 'cmpxchg':
-            prepare(e, dst);
+            prepare(e, dst, THROUGH);
             readOp(e, /** @type {Operand} */ ({ kind: 'reg', reg: 0, size }));
             setOperand(e, Local.op1, size);
             readOp(e, dst);
@@ -1879,7 +1882,7 @@ function emitValueCase(e, instruction, flagsLive){
         {
             // If the destination selector's RPL is below the source's, it is
             // raised to it and ZF is set; otherwise ZF is clear.
-            prepare(e, dst);
+            prepare(e, dst, THROUGH);
             readOp(e, dst);
             b.localSet(Local.t1);
             readOp(e, src);
@@ -1912,7 +1915,7 @@ function emitValueCase(e, instruction, flagsLive){
                         moveIfLong(e, instruction);
                         return true;
                     }
-                    prepare(e, src);
+                    prepare(e, src, THROUGH);
                     readOp(e, src);
                     b.localSet(Local.t1);
                     if (src.kind === 'mem')
@@ -2112,7 +2115,7 @@ function moveIfLong(e, instruction){
     const { b } = e;
     const dst = instruction.operands[0], src = instruction.operands[1];
     const held = instruction.size === 8 ? Local.t64b : Local.t1;
-    prepare(e, src);
+    prepare(e, src, THROUGH);
     readOp(e, src);
     b.localSet(held);
     if (instruction.size === 4)
@@ -2140,7 +2143,7 @@ function moveIfLong(e, instruction){
 function bitScanQuad(e, instruction, flagsLive){
     const { b } = e;
     const dst = instruction.operands[0], src = instruction.operands[1];
-    prepare(e, src);
+    prepare(e, src, THROUGH);
     readOp(e, src);
     b.localSet(Local.t64b);
     if (flagsLive)
@@ -2217,11 +2220,14 @@ function fixedAddress(e, operand){
 }
 
 /**
- * Computes a memory operand's address into the `addr` local, once.
+ * Computes a memory operand's address into the `addr` local, once. Only the call knows
+ * whether the code after it asks for that local: `through` where it does not, every
+ * access going by `accessAddress`, and then an address off esp that no test asks for
+ * either (`addressUnasked`) is not computed.
  *
  * @param {E} e @param {Operand} operand
- * @param {{ store?: boolean }} [options]  `store` when the operand is only
- *     written and its `writeOp` follows with no exit between
+ * @param {{ store?: boolean, through?: boolean }} [options]  `store` when the operand is
+ *     only written and its `writeOp` follows with no exit between
  */
 export function prepare(e, operand, options){
     if (operand.kind === 'mem')
@@ -2234,8 +2240,12 @@ export function prepare(e, operand, options){
         e.fixedNext = fixedAddress(e, operand);
         if (!isLong(e))
         {
-            emitAddress(e, operand, true);
-            e.b.localSet(Local.addr);
+            if (options?.through !== true || stackOffset(e, operand) === null
+                || !addressUnasked(e, operand.size, options.store === true))
+            {
+                emitAddress(e, operand, true);
+                e.b.localSet(Local.addr);
+            }
         }
         else
         {
@@ -2309,6 +2319,9 @@ function stackOffset(e, operand){
 function windowed(e, operand, store){
     const { b } = e;
     const size = Math.max(operand.size, 1);
+    // A space's whole address finds a frame and pages: a read left untested asks neither
+    // where its delta is known.
+    const unasked = wrapsRead(e, store) && armsKnown(e, size);
     const moved = (operand.base ?? -1) >= 0 || (operand.index ?? -1) >= 0
         || operand.segment === 4 || operand.segment === 5;
     if (!moved)
@@ -2321,8 +2334,11 @@ function windowed(e, operand, store){
         b.i32const(disp | 0).localSet(Local.addr);
         if (e.space !== null)
         {
-            // A space's: the constant whole, past 4 GiB for an image there.
-            b.i64const(BigInt(disp)).localSet(e.space.whole);
+            if (!unasked)
+            {
+                // A space's: the constant whole, past 4 GiB for an image there.
+                b.i64const(BigInt(disp)).localSet(e.space.whole);
+            }
             return 'whole';
         }
         return 'low';
@@ -2335,8 +2351,11 @@ function windowed(e, operand, store){
         // past the space inside their tables (`pageIndex`) as a 4 GiB one's 32-bit sum
         // is inside RAM; its low half that 32-bit sum, which the host folds into the
         // access where a cut of the whole took an instruction of its own.
-        emitAddress64(e, operand);
-        b.localSet(e.space.whole);
+        if (!unasked)
+        {
+            emitAddress64(e, operand);
+            b.localSet(e.space.whole);
+        }
         emitAddress(e, operand, true);
         b.localSet(Local.addr);
         return 'whole';
@@ -2893,7 +2912,7 @@ function arithmetic(e, instruction, flagsLive){
     if (!flagsLive && (op === 'add' || op === 'sub'))
     {
         // No flag read: the operands need no place in the record, as `logic`'s.
-        prepare(e, dst.kind === 'mem' ? dst : src);
+        prepare(e, dst.kind === 'mem' ? dst : src, THROUGH);
         writeOp(e, dst, ()=>{
             readOp(e, dst);
             readOp(e, src);
@@ -2907,7 +2926,7 @@ function arithmetic(e, instruction, flagsLive){
         e.pushFlag(CF);
         b.localSet(Local.cin);
     }
-    prepare(e, dst.kind === 'mem' ? dst : src);
+    prepare(e, dst.kind === 'mem' ? dst : src, THROUGH);
     readOp(e, dst);
     setOperand(e, Local.op1, size);
     readOp(e, src);
@@ -2960,7 +2979,7 @@ function logic(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands, size } = instruction;
     const dst = operands[0], src = operands[1];
-    prepare(e, dst.kind === 'mem' ? dst : src);
+    prepare(e, dst.kind === 'mem' ? dst : src, THROUGH);
     const compute = ()=>{
         readOp(e, dst);
         readOp(e, src);

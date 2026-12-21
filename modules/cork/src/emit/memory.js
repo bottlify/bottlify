@@ -3674,6 +3674,36 @@ export function plannedDelta(e, store){
 }
 
 /**
+ * Whether the access `prepare` is about to check adds a delta known without its address:
+ * the stack's or its fixed frame's (`armKnown`), as `stackNext` and `fixedNext` say.
+ *
+ * @param {E} e @param {number} size
+ */
+export function armsKnown(e, size){
+    return e.frames !== null && (e.stackNext ? !e.stackRebased : e.fixedNext >= 0
+        && !(e.frameFallback & 2) && (e.fixedNext & 0xffff) <= 0x10000 - size);
+}
+
+/**
+ * Whether an access off esp a group took needs no address of its own: its test is the
+ * group's and its delta known, so nothing but the access asks where it lies.
+ *
+ * @param {E} e @param {number} size @param {boolean} store
+ */
+export function addressUnasked(e, size, store){
+    const plan = e.memPlan;
+    if (plan === null || plan.access === null || e.context.undo !== undefined)
+    {
+        return false;
+    }
+    // A read of a group that tests no flags is wrapped into RAM by its address.
+    const tested = store || plan.loose !== true;
+    return e.frames === null ? tested
+        : (planDelta(e, plan) >= 0 || armsKnown(e, size))
+            && (tested || e.layout.wrap === undefined && wrapsRead(e, store));
+}
+
+/**
  * Pushes whether the turns' reach, `width` bytes from `addr`, lies in frames
  * apart in the RAM; the first frame's delta, which every access of the turns
  * then adds (`planned`), into the stream's local. The reach is at most two

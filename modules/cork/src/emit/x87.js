@@ -59,7 +59,7 @@ import { CF, PF, ZF, AF, SF, OF } from '../decode/table.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, floatConditionOf } from './flags.js';
 import { Local, Exit, STATE_PARAMS, controlName } from './region.js';
-import { accessAddress, prepare, writeReg } from './integer.js';
+import { THROUGH, accessAddress, prepare, writeReg } from './integer.js';
 import { PRECISION, noPlace, noteStore, placedAddress, ram, ramAt } from './memory.js';
 import { helperMemory } from './bases.js';
 import { blockIndex, callsOut, endsInCall, inlineReturns, instructionCount } from '../region.js';
@@ -2752,7 +2752,7 @@ function emitForm(cx){
                 {
                     // The float the double would be promoted from; a NaN keeps its bits
                     // here and is quieted where it leaves through the double.
-                    prepare(e, src);
+                    prepare(e, src, THROUGH);
                     b.load('f32', ramAt(accessAddress(e, src))).localSet(singleOf(e, into));
                     pushFloat(cx, false);
                 }
@@ -2776,7 +2776,7 @@ function emitForm(cx){
             return finish(cx);
         case 'fild':
             guard(cx);
-            prepare(e, src);
+            prepare(e, src, THROUGH);
             b.load(src.size === 2 ? 'i64_16s' : src.size === 4 ? 'i64_32s' : 'i64',
                 ramAt(accessAddress(e, src)));
             if (src.size === 8 && x.tracksExact)
@@ -2829,7 +2829,7 @@ function emitForm(cx){
                 }
                 else
                 {
-                    prepare(e, dst);
+                    prepare(e, dst, THROUGH);
                     noteStore(e, 4);
                     const offset = accessAddress(e, dst);
                     b.localGet(x.single[from]).store('f32', ramAt(offset));
@@ -3136,7 +3136,7 @@ function emitForm(cx){
             b.localGet(x.temp).f64const(0).op(F64.eq);
             e.openIf('zero', EMPTY);
             // What an empty register still holds is no operand.
-            b.localGet(Local.t1).op(I32.eqz);
+            pushFault(cx).op(I32.eqz);
             e.openIf('operand', EMPTY);
             setStatus(cx, Status.ZE);
             e.close();
@@ -3180,7 +3180,7 @@ function emitForm(cx){
             b.localGet(st(cx, 0)).localSet(x.temp);
             b.localGet(x.temp).op(F64.abs).f64const(2 ** 63).op(F64.lt);
             b.localGet(x.temp).localGet(x.temp).op(F64.eq).op(I32.and); // and not a NaN
-            b.localGet(Local.t1).op(I32.eqz).op(I32.and);
+            pushFault(cx).op(I32.eqz).op(I32.and);
             e.openIf('reduced', EMPTY);
             if (op === 'fsincos')
             {
@@ -3207,7 +3207,8 @@ function emitForm(cx){
             b.else();
             // A NaN or an empty register: the indefinite in ST0 (and a push of
             // it); out of range: C2 and nothing else.
-            b.localGet(x.temp).localGet(x.temp).op(F64.ne).localGet(Local.t1).op(I32.or);
+            b.localGet(x.temp).localGet(x.temp).op(F64.ne);
+            pushFault(cx).op(I32.or);
             e.openGuard('invalid', EMPTY);
             indefinite(cx);
             b.localSet(st(cx, 0));
@@ -3267,7 +3268,7 @@ function emitForm(cx){
                     b.localGet(x.temp).f64const(0).op(F64.eq);
                     b.localGet(st(cx, 1)).op(F64.abs).f64const(Infinity).op(F64.lt).op(I32.and);
                     b.localGet(st(cx, 1)).f64const(0).op(F64.ne).op(I32.and);
-                    b.localGet(Local.t1).op(I32.eqz).op(I32.and);
+                    pushFault(cx).op(I32.eqz).op(I32.and);
                     e.openIf('zero', EMPTY);
                     setStatus(cx, Status.ZE);
                     e.close();
@@ -3331,13 +3332,13 @@ function emitForm(cx){
             b.localGet(x.temp2).localGet(x.temp2).op(F64.ne).op(I32.or);
             b.localGet(x.temp).op(F64.abs).f64const(Infinity).op(F64.eq).op(I32.or);
             b.localGet(x.temp2).f64const(0).op(F64.eq).op(I32.or);
-            b.localGet(Local.t1).op(I32.or);
+            pushFault(cx).op(I32.or);
             e.openGuard('invalid', EMPTY);
             b.localGet(Local.x87Status).i32const(~(Status.C1 | Status.C2)).op(I32.and)
                 .localSet(Local.x87Status);
             b.localGet(x.temp).localGet(x.temp).op(F64.ne);
             b.localGet(x.temp2).localGet(x.temp2).op(F64.ne).op(I32.or);
-            b.localGet(Local.t1).op(I32.eqz).op(I32.and);
+            pushFault(cx).op(I32.eqz).op(I32.and);
             e.openIf('nanOperand', EMPTY);
             /** A signalling NaN in the local: the all-ones exponent, quiet bit clear, a fraction. */
             const signals = (/** @type {number} */ local)=>{
@@ -3399,7 +3400,7 @@ function emitForm(cx){
                 }
                 else
                 {
-                    prepare(e, src);
+                    prepare(e, src, THROUGH);
                     b.load('f32', ramAt(accessAddress(e, src)));
                 }
                 b.localSet(theirs);
@@ -3452,7 +3453,7 @@ function emitForm(cx){
             }
             else if (op.startsWith('fi'))
             {
-                prepare(e, src);
+                prepare(e, src, THROUGH);
                 b.load(src.size === 2 ? 'i32_16s' : 'i32', ramAt(accessAddress(e, src)));
                 b.op(F64.convertI32S);
             }
@@ -3501,7 +3502,7 @@ function emitForm(cx){
             if (op === 'ficom' || op === 'ficomp')
             {
                 guard(cx);
-                prepare(e, src);
+                prepare(e, src, THROUGH);
                 b.load(src.size === 2 ? 'i32_16s' : 'i32', ramAt(accessAddress(e, src)));
                 b.op(F64.convertI32S).localSet(x.temp2);
             }
@@ -3528,7 +3529,7 @@ function emitForm(cx){
                 loadFloat(e, src, op.startsWith('fu') ? 'checked' : 'unchecked');
                 b.localSet(x.temp2);
             }
-            conditionBits(e, st(cx, 0), x.temp2, !op.startsWith('fu'));
+            conditionBits(cx, st(cx, 0), x.temp2, !op.startsWith('fu'));
             popN(cx, op.endsWith('pp') ? 2 : op.endsWith('p') ? 1 : 0);
             return finish(cx);
         }
@@ -3541,7 +3542,7 @@ function emitForm(cx){
             // Unordered (a NaN, or an empty register): ZF = PF = CF = 1; and
             // invalid for fcomi, or an SNaN.
             b.localGet(a).localGet(a).op(F64.ne).localGet(c).localGet(c).op(F64.ne).op(I32.or);
-            b.localGet(Local.t1).op(I32.or);
+            pushFault(cx).op(I32.or);
             b.localSet(Local.t1);
             // The branch after it compares the operands itself, kept aside,
             // since what stands between (a pop into ST(1)) may write the
@@ -4122,7 +4123,8 @@ function finish(cx){
             {
                 // A load the guard left to run time: marked only where it
                 // did not fault, as the indefinite it pushed then is no quadword.
-                b.i32const(0).i32const(cx.madeExact).localGet(Local.t1).select().op(I32.or);
+                b.i32const(0).i32const(cx.madeExact);
+                pushFault(cx).select().op(I32.or);
             }
             else if (cx.madeExact !== 0)
             {
@@ -4244,7 +4246,7 @@ function clearC1(cx){
 }
 
 /**
- * The stack-fault check: t1 is set when a source ST(i) is empty or a
+ * The stack-fault check: t1 (`pushFault`) is set when a source ST(i) is empty or a
  * push finds its register held, and IE and SF are raised. The
  * instruction then produces the indefinite where it would a value. A
  * push that overflowed -- its register already held -- also sets C1, as
@@ -4284,8 +4286,7 @@ function guard(cx, fill = false){
     }
     if (read === 0 && !overflowChecked)
     {
-        // Nothing to check: no fault, and no indefinite to choose.
-        b.i32const(0).localSet(Local.t1);
+        // Nothing to check: no fault (`pushFault`), and no indefinite to choose.
         cx.clear = true;
         return;
     }
@@ -4399,6 +4400,12 @@ function byPrecision(cx){
     b.localSet(x.temp3);
     e.close();
     b.localGet(x.temp3);
+}
+
+/** Pushes whether the guard fired: t1, written only where it had something to check.
+ * @param {X87Context} cx */
+function pushFault(cx){
+    return cx.clear ? cx.b.i32const(0) : cx.b.localGet(Local.t1);
 }
 
 /**
@@ -4719,6 +4726,14 @@ function loadFloat(e, operand, mode = 'checked'){
 }
 
 /**
+ * How a float operand is prepared: a helper takes the address of an extended one, and the
+ * precise code that of any (a NaN's record, a signalling one's test).
+ * @param {E} e @param {Operand} operand
+ */
+const throughOf = (e, operand)=>(e.context.precise !== true && operand.size !== 10 ? THROUGH
+    : undefined);
+
+/**
  * `loadFloat` without the NaN hunt's record.
  *
  * @param {E} e @param {Operand} operand @param {'checked' | 'quick' | 'unchecked'} [mode]
@@ -4729,7 +4744,7 @@ function loadFloatValue(e, operand, mode = 'checked'){
     {
         mode = 'unchecked';
     }
-    prepare(e, operand);
+    prepare(e, operand, throughOf(e, operand));
     if (mode === 'unchecked' && operand.size === 10)
     {
         b.localGet(Local.addr);
@@ -4812,7 +4827,7 @@ function loadFloatValue(e, operand, mode = 'checked'){
  */
 function storeFloat(e, operand, pushValue){
     const { b } = e;
-    prepare(e, operand);
+    prepare(e, operand, throughOf(e, operand));
     noteStore(e, operand.size);
     const at = e.context.precise === true ? e.layout.nanFirst ?? -1 : -1;
     if (at >= 0)
@@ -5059,10 +5074,10 @@ function storeInt(e, operand, local, truncate){
  * sets all three; C1 is cleared. IE on any NaN for the ordered compare, on
  * a signalling NaN for the unordered one, when `precise`.
  *
- * @param {E} e @param {number} a @param {number} c @param {boolean} ordered
+ * @param {X87Context} cx @param {number} a @param {number} c @param {boolean} ordered
  */
-function conditionBits(e, a, c, ordered){
-    const { b } = e;
+function conditionBits(cx, a, c, ordered){
+    const { e, b } = cx;
     b.localGet(Local.x87Status).i32const(~Status.CONDITION).op(I32.and).localSet(Local.x87Status);
     if (e.context.precise !== true)
     {
@@ -5070,19 +5085,19 @@ function conditionBits(e, a, c, ordered){
         // bits -- both equal, the first less, the second greater, neither
         // unordered (a NaN, or the guard's empty register in t1). No NaN
         // tested apart: an x64 host answers that test with a branch.
-        b.localGet(a).localGet(c).op(F64.le).localGet(Local.t1).i32const(-1).op(I32.add)
-            .op(I32.and).localSet(Local.t0);
+        b.localGet(a).localGet(c).op(F64.le);
+        pushFault(cx).i32const(-1).op(I32.add).op(I32.and).localSet(Local.t0);
         b.i32const(Status.C3).i32const(0).localGet(Local.t0).select();
         b.i32const(Status.C0).i32const(Status.C3 | Status.C2 | Status.C0).localGet(Local.t0)
             .select();
-        b.localGet(a).localGet(c).op(F64.ge).localGet(Local.t1).i32const(-1).op(I32.add)
-            .op(I32.and).select();
+        b.localGet(a).localGet(c).op(F64.ge);
+        pushFault(cx).i32const(-1).op(I32.add).op(I32.and).select();
         b.localGet(Local.x87Status).op(I32.or).localSet(Local.x87Status);
         return;
     }
     // Unordered: a NaN, or the guard's empty register already in t1.
     b.localGet(a).localGet(a).op(F64.ne).localGet(c).localGet(c).op(F64.ne).op(I32.or);
-    b.localGet(Local.t1).op(I32.or);
+    pushFault(cx).op(I32.or);
     b.localSet(Local.t1);
     b.localGet(Local.t1);
     e.openGuard('unordered', EMPTY);
