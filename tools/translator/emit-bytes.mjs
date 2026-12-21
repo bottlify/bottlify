@@ -8,10 +8,13 @@
  * What the wasm a run translates is made of: every byte the emitter writes, put to the
  * part of the emitter that wrote it (the innermost one of its call stack that says what
  * the byte is for), against the guest bytes the live regions hold.
- *   node tools/translator/emit-bytes.mjs [--bits 32|64] [--warm N] [--top N] [workload...]
+ *   node tools/translator/emit-bytes.mjs [--bits 32|64] [--space GIB] [--warm N] [--top N]
+ *       [workload...]
  * The workloads are the stand's (`modules/cork/bench/micro`), run as the stand runs them
  * (`tools/bench/stand.js`), translation in this thread. "written" is the bytes written
  * into bodies, the dropped and the rewritten among them; "made" the modules' own.
+ * `--space` runs them in a space of so many GiB, its accesses through the frame table, as
+ * a Windows process runs (2 at 32 bits, 8 to 64 at 64); without it the RAM lies flat.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { createMemory } from '@bottlify/cellar';
@@ -33,6 +36,9 @@ const option = (name, fallback)=>{
 const bits = Number(option('--bits', '32'));
 const warm = Number(option('--warm', '20'));
 const top = Number(option('--top', '4'));
+const space = Number(option('--space', '0')) * 2 ** 30;
+/** The RAM a workload has, a space's frames given it as a kernel gives them. */
+const RAM = 16 << 20;
 const names = args.filter((arg, i)=>!arg.startsWith('--') && !args[i - 1]?.startsWith('--'));
 
 /** The parts, by file and function: the first that matches from the innermost frame out. */
@@ -155,10 +161,14 @@ let guest = 0;
 let distinct = 0;
 for (const file of files)
 {
-    const host = createCorkHost({ memoryBudget: createRunAccount(run), engine, memorySize: 16 << 20,
+    const host = createCorkHost({ memoryBudget: createRunAccount(run), engine, memorySize: RAM,
         trapPort: 0xb077, entryVector: 0x7000, initialStack: 0x800000, stack: [0x700000, 0x810000],
-        ...bits === 64 ? { bits: 64 } : {},
+        ...bits === 64 ? { bits: 64 } : {}, ...space > 0 ? { space, run } : {},
         cork: { clock: 'virtual', worker: false, wasmInterpreterAfter: 0 } });
+    if (space > 0)
+    {
+        host.back(0, RAM);
+    }
     host.writePhysical(0x401000, new Uint8Array(readFileSync(new URL(file, dir))));
     const vector = new Uint8Array(4);
     new DataView(vector.buffer).setUint32(0, 0x401000, true);
@@ -176,10 +186,15 @@ for (const file of files)
     made += d.moduleBytes;
     guest += d.overlap.bytes;
     distinct += d.overlap.distinctBytes;
+    if (space > 0)
+    {
+        host.unback(0, RAM);
+    }
     host.release?.();
 }
 const share = (/** @type {number} */ n)=>`${(100 * n / written).toFixed(1)}%`;
-console.log(`${bits}-bit ${files.map(file=>file.slice(0, -4)).join(' ')}: written ${written} B,`
+console.log(`${bits}-bit ${space > 0 ? 'in a space' : 'flat'}`
+    + ` ${files.map(file=>file.slice(0, -4)).join(' ')}: written ${written} B,`
     + ` made ${made} B; guest code in live regions ${guest} B (${distinct} distinct):`
     + ` ${(made / guest).toFixed(1)} wasm B a guest byte, ${(made / distinct).toFixed(1)} a distinct one`);
 for (const [part, { bytes, by }] of [...parts].sort((a, b)=>b[1].bytes - a[1].bytes))

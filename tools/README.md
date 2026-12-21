@@ -516,16 +516,16 @@ From `module-memory.mjs under node 26.13.1 (V8 14.6) with each set of flags, the
 
 ### What are the wasm bytes a run translates made of: the guest's own work, the memory path, flags, exits, x87 bookkeeping, dispatch, against the guest bytes they cover?
 
-[`translator/emit-bytes.mjs`](translator/emit-bytes.mjs): `node tools/translator/emit-bytes.mjs [--bits 32|64] [--warm N] [--top N] [workload...]`
+[`translator/emit-bytes.mjs`](translator/emit-bytes.mjs): `node tools/translator/emit-bytes.mjs [--bits 32|64] [--space GIB] [--warm N] [--top N] [workload...]`
 
 ```
-32-bit game-pc24 game-sse game-x87 lua-x87: written 3563314 B, made 3631842 B; guest code in live regions 140190 B (55654 distinct): 25.9 wasm B a guest byte, 65.3 a distinct one
-  integer work       1053689  29.6%    7.52 a guest byte;  integer.js:callAndReturn 4.2%, integer.js:emitAddress 4.1%, integer.js:readOp 4.1%, integer.js:linkedCall 3.1%
-  memory path         628326  17.6%    4.48 a guest byte;  memory.js:emitGroupChecks 4.9%, memory.js:checkAccess 3.7%, memory.js:pageIndex 2.1%, memory.js:higher 1.5%
-  exits, epilogue     521371  14.6%    3.72 a guest byte;  region.js:fillDeferred 9.7%, region.js:storeLocal 2.6%, region.js:exitCode 0.8%, region.js:transfer 0.6%
+32-bit in a space game-pc24 game-sse game-x87 lua-x87: written 3914461 B, made 3911958 B; guest code in live regions 114130 B (55228 distinct): 34.3 wasm B a guest byte, 70.8 a distinct one
+  memory path        1062879  27.2%    9.31 a guest byte;  memory.js:takeFrameEntry 3.4%, memory.js:emitGroupChecks 3.3%, encoder.js:framed 2.2%, memory.js:closedUnder 2.2%
+  integer work        863170  22.1%    7.56 a guest byte;  integer.js:emitAddress 3.1%, integer.js:callAndReturn 3.0%, integer.js:readOp 3.0%, integer.js:linkedCall 2.2%
+  exits, epilogue     833741  21.3%    7.31 a guest byte;  region.js:fillDeferred 14.3%, region.js:exitFrameEntry 3.0%, region.js:storeLocal 2.1%, region.js:exitCode 0.6%
 ```
 
-From `emit-bytes.mjs --bits 32 --top 4 lua game on cork 035de5ccb (CACHE_VERSION 211), node 26.15.0, macOS arm64`. Each byte the emitter writes goes to the innermost function of its call stack that says what it is for (a state field's base goes with the field's read or write); a function of region.js that says nothing passes it on to its caller. "written" close to "made" says the parts add up to the modules: the difference is the module's own sections and the bytes rewritten. The share is of what was written; "a guest byte" divides by the guest code the live regions hold. The functions after each part are its largest, each with its share of the whole.
+From `emit-bytes.mjs --bits 32 --space 2 --top 4 lua game (CACHE_VERSION 215), node 24.22.3, Linux x64`. Each byte the emitter writes goes to the innermost function of its call stack that says what it is for (a state field's base goes with the field's read or write); a function of region.js that says nothing passes it on to its caller. "written" close to "made" says the parts add up to the modules: the difference is the module's own sections and the bytes rewritten. The share is of what was written; "a guest byte" divides by the guest code the live regions hold. The functions after each part are its largest, each with its share of the whole. "in a space" is what a Windows process runs, each access through the frame table: about a third more bytes than "flat" (25.8 a guest byte for the same run), so weigh a change there.
 
 ### How many times over does a run's translated code hold the same guest code, by executor's layout and over all?
 
@@ -950,6 +950,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 - [`checks/check-pointer-writes.mjs`](checks/check-pointer-writes.mjs) - Every guest pointer is read and written whole by the memory layer's reader and writer (or win32's guest ptr/setPtr), never as a dword and a zero made by hand (`npm run check:boundaries`)
 - [`checks/check-decision-numbers.mjs`](checks/check-decision-numbers.mjs) - Each decision number is one heading, and every citation of one is carried (`npm run check:boundaries`)
 - [`checks/emit-digest.mjs`](checks/emit-digest.mjs) - The 32-bit translation is unchanged (--check against emit-digest.json) (`npm run check:boundaries`)
+- [`checks/check-emit-density.mjs`](checks/check-emit-density.mjs) - The wasm bytes a guest byte takes did not grow, at 32 and at 64 bits (against emit-density.json; --write keeps a gain) (`npm run check:boundaries`)
 - [`checks/check-catalog.mjs`](checks/check-catalog.mjs) - Every file under tools/ is in this catalog, in its category, and every instrument has a real sample (`npm run check:boundaries`)
 - [`checks/check-cork-settings.mjs`](checks/check-cork-settings.mjs) - cork's settings, its docs and the core's EngineConfig are one table (`npm run check:boundaries`)
 

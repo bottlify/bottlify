@@ -314,8 +314,7 @@ function callAndReturn(e, next, target, mechanism){
     atState(context, b).loadAt('i32', layout.regs + CallStack.SHORT).op(I32.add)
         .i32const(CallStack.LIMIT).op(I32.geU)
         .brIf(e.depthOf('plain'));
-    b.localGet(Local.budget).i32const(0).op(I32.leS).brIf(e.depthOf('plain'));
-    b.br(e.depthOf('callable'));
+    b.localGet(Local.budget).i32const(0).op(I32.gtS).brIf(e.depthOf('callable'));
     e.close();
     e.exitDynamic(Exit.UNTRANSLATED);
     e.close();
@@ -392,7 +391,6 @@ function callAndReturn(e, next, target, mechanism){
         x87AfterCall(e, next, top);
     }
     e.checkFrameAssumptions(next);
-    b.i32const(next).localSet(Local.eip);
     e.returned = true;
 }
 
@@ -435,7 +433,6 @@ function linkedCall(e, target){
     // calls512-order +0.3 % at 32); an x64 host has no conditional compare
     // either, and V8 makes a flag of each comparison it ors, so there the two
     // are two branches.
-    const key = ()=>(target === null ? b.localGet(Local.eip) : b.i32const(target | 0));
     const oneTest = context.features?.armHost === true;
     e.open('linked', ValType.i32);
     e.open('slow', EMPTY);
@@ -443,9 +440,8 @@ function linkedCall(e, target){
     {
         b.localGet(Local.t2).load('i64', { offset: 4, align: 2 }).localTee(Local.t64);
     }
-    b.localGet(Local.t2).load('i32');
-    key();
-    b.op(I32.ne);
+    // `eip` holds the target either way.
+    b.localGet(Local.t2).load('i32').localGet(Local.eip).op(I32.ne);
     if (!oneTest)
     {
         b.brIf(e.depthOf('slow'));
@@ -2196,8 +2192,10 @@ export function prepare(e, operand, options){
         e.fixedNext = fixedAddress(e, operand);
         if (!isLong(e))
         {
+            const from = e.b.size;
             emitAddress(e, operand, true);
             e.b.localSet(Local.addr);
+            e.b.computed(from, e.current, Local.addr);
         }
         else
         {
@@ -2284,7 +2282,9 @@ function windowed(e, operand, store){
         if (e.space !== null)
         {
             // A space's: the constant whole, past 4 GiB for an image there.
+            const from = b.size;
             b.i64const(BigInt(disp)).localSet(e.space.whole);
+            b.computed(from, e.current, e.space.whole);
             return 'whole';
         }
         return 'low';
@@ -2297,8 +2297,10 @@ function windowed(e, operand, store){
         // past the space inside their tables (`pageIndex`) as a 4 GiB one's 32-bit sum
         // is inside RAM; its low half that 32-bit sum, which the host folds into the
         // access where a cut of the whole took an instruction of its own.
+        const from = b.size;
         emitAddress64(e, operand);
         b.localSet(e.space.whole);
+        b.computed(from, e.current, e.space.whole);
         emitAddress(e, operand, true);
         b.localSet(Local.addr);
         return 'whole';

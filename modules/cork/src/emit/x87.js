@@ -4285,7 +4285,9 @@ function guard(cx, fill = false){
     if (read === 0 && !overflowChecked)
     {
         // Nothing to check: no fault, and no indefinite to choose.
+        const from = b.size;
         b.i32const(0).localSet(Local.t1);
+        b.computed(from, e.current, Local.t1);
         cx.clear = true;
         return;
     }
