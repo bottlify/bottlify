@@ -17,7 +17,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { baseOf, compositionPlan, needsComposing } from './compose.js';
-import { createFakeDevice } from './fake-device.js';
+import { createFakeDevice } from './checked-device.js';
 import { createPresenter } from './presenter.js';
 import { testScratch } from '../../../cache/testing.fixture.js';
 

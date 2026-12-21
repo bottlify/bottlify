@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LockFlags, SPARE_FRAMES, alignOutward, carriedRanges, createDynamicBuffer }
     from './buffers.js';
-import { createFakeDevice } from './fake-device.js';
+import { createFakeDevice } from './checked-device.js';
 import { testScratch } from '../../../cache/testing.fixture.js';
 
 /** @param {number} size @param {number} [alignment] */

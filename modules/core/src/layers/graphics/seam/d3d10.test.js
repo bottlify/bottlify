@@ -60,7 +60,7 @@ import {
     EFFECT_VARIABLE_INTERFACES, ID3D10EFFECTPASS_SLOTS, ID3D10EFFECTTECHNIQUE_SLOTS,
     ID3D10EFFECTTYPE_SLOTS, ID3D10EFFECTVARIABLE_SLOTS, ID3D10EFFECT_SLOTS,
 } from './d3d10-effect.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { createGraphicsLibraries } from './exports.js';
 import { PCI_VENDOR_IDS } from './adapter.js';
 import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
@@ -224,7 +224,6 @@ function seamed(assembly = {}){
         root: factoryOptions=>createDirect3D10({ ...deviceRooms(), factoryOptions,
             backend,
             createSampler: descriptor=>({ kind: 'sampler', descriptor }),
-            createTexture: gpu.device.createTexture,
             divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
             ...(assembly.frameQueued ? { frameQueued: assembly.frameQueued } : {}),
         }),
@@ -2635,8 +2634,7 @@ test('the libraries hand DXGI the window\'s client area for a swap chain asked f
             graphics: {
                 create: (/** @type {string} */ name, /** @type {any} */ caps)=>(name === 'd3d10'
                     ? createDirect3D10({ ...deviceRooms(), ...caps, backend,
-                        createSampler: (/** @type {any} */ descriptor)=>({ descriptor }),
-                        createTexture: gpu.device.createTexture })
+                        createSampler: (/** @type {any} */ descriptor)=>({ descriptor }) })
                     : null),
                 available: ()=>false,
             },

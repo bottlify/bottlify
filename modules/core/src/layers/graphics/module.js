@@ -5,6 +5,7 @@
  */
 
 import { createBackend } from './webgpu/backend.js';
+import { trackDevice } from './webgpu/ledger.js';
 import { deviceLoss } from './webgpu/loss.js';
 import { blockTexturesOn } from './webgpu/features.js';
 import { createDirectDraw } from './ddraw/objects.js';
@@ -344,22 +345,23 @@ const ringLine = direct3d10=>{
  * What this layer holds of the tab's memory, by zone (`memory-zones.js`): of
  * the heaps, what is not measured yet -- the engine thread's recorded batches
  * and shadows, the worker's caches (a played device reads the program's memory
- * where it lies, keeping none of it); and the device's
- * buffers and textures as its ledger counts them, a zone of their own: a GPU
+ * where it lies, keeping none of it); and the devices'
+ * buffers and textures as their ledgers count them, a zone of their own: a GPU
  * process holds them, not the tab, unless the device is one in JavaScript.
  *
- * @param {any} worker  the graphics worker's figures, or null
+ * @param {any[]} ledgers  what each device's ledger said, null for one with none
  */
-const bytesHeldOf = worker=>{
-    const ledger = worker?.gpuMemory;
-    /** @param {any} kind */
-    const bytesOf = kind=>(typeof kind?.bytes === 'number' ? kind.bytes : NOT_MEASURED);
+const bytesHeldOf = ledgers=>{
+    const said = ledgers.filter(Boolean);
+    /** @param {'buffers' | 'textures'} kind */
+    const bytesOf = kind=>(said.length === 0 ? NOT_MEASURED
+        : said.reduce((sum, ledger)=>sum + ledger[kind].bytes, 0));
     return {
         heaps: {
             engine: NOT_MEASURED,
             worker: NOT_MEASURED,
         },
-        device: { buffers: bytesOf(ledger?.buffers), textures: bytesOf(ledger?.textures) },
+        device: { buffers: bytesOf('buffers'), textures: bytesOf('textures') },
     };
 };
 
@@ -509,7 +511,8 @@ export function createGraphicsModule(){
              * @type {{ backend: any, factories: any, created: string[], seam: any,
              *     presenter: any, presenterGiven: boolean, shown: any, disposed: boolean,
              *     gammaOwners: Set<any>, remote: any, blockCompression: any,
-             *     leaveLoss: (() => void) | null, texelOwners: { close: () => any }[] }}
+             *     leaveLoss: (() => void) | null, texelOwners: { close: () => any }[],
+             *     ledger: ReturnType<typeof trackDevice> | null }}
              */
             const state = {
                 remote: null,
@@ -524,6 +527,7 @@ export function createGraphicsModule(){
                 disposed: false,
                 gammaOwners: new Set(),
                 leaveLoss: null,
+                ledger: null,
                 texelOwners: [],
             };
 
@@ -588,6 +592,7 @@ export function createGraphicsModule(){
             const { lose, watch: onDeviceLost } = deviceLoss();
             if (device?.device)
             {
+                state.ledger = trackDevice(device.device);
                 state.leaveLoss = lossOf(device.device).watch(lose);
             }
 
@@ -1037,9 +1042,6 @@ export function createGraphicsModule(){
                     backend: device && !remote ? api.backend() : undefined,
                     createSampler: device && !remote
                         ? (/** @type {any} */ descriptor)=>device.device.createSampler(descriptor)
-                        : undefined,
-                    createTexture: device && !remote
-                        ? (/** @type {any} */ descriptor)=>device.device.createTexture(descriptor)
                         : undefined,
                     divergence: config?.divergence,
                     // The answer the other APIs get.
@@ -1894,6 +1896,7 @@ export function createGraphicsModule(){
             }
             const worker = instance.remote ? instance.remote.diagnostics() : null;
             const seam = instance.seam.diagnostics();
+            const gpuMemory = instance.ledger?.diagnostics() ?? null;
             return {
                 name: 'graphics',
                 version: '0.1.0',
@@ -1922,7 +1925,10 @@ export function createGraphicsModule(){
                         : instance.blockCompression,
                     seam,
                     // What this layer holds of the tab's memory (`memory-zones.js`).
-                    bytesHeld: bytesHeldOf(worker),
+                    bytesHeld: bytesHeldOf([gpuMemory, worker?.gpuMemory]),
+                    // What this thread's own device holds (`webgpu/ledger.js`);
+                    // the graphics worker's says its own.
+                    gpuMemory,
                     // The desktop shown at a paint, and kept back under a
                     // windowed swap chain's window that fills the screen.
                     desktops: { ...desktops },

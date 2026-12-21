@@ -6,41 +6,75 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 
-import { textureBytes, trackDevice } from './ledger.js';
+import { GPU_HOLDERS, holderOf, textureBytes, trackDevice } from './ledger.js';
 
-test('a texture weighs its texels at every level, a compressed one by whole blocks', ()=>{
-    assert.equal(textureBytes({ size: [256, 256], format: 'rgba8unorm' }).bytes, 256 * 256 * 4);
-    // 256 + 64 + 16 + 4 + 1 texels a side squared: every level.
-    assert.equal(textureBytes({ size: { width: 16, height: 16 }, format: 'rgba8unorm',
-        mipLevelCount: 5 }).bytes, (256 + 64 + 16 + 4 + 1) * 4);
-    // BC1 at half a byte a texel, and a 1x1 level still a whole 4x4 block.
-    assert.equal(textureBytes({ size: [4, 4], format: 'bc1-rgba-unorm', mipLevelCount: 3 }).bytes,
-        3 * 16 * 0.5);
-    // ASTC 4x4 at a byte a texel, its 16-byte block over 16 texels.
-    assert.equal(textureBytes({ size: [8, 8], format: 'astc-4x4-unorm' }).bytes, 64);
-    assert.equal(textureBytes({ size: [8, 8, 6], format: 'r8unorm' }).bytes, 8 * 8 * 6,
-        'six layers');
-    assert.equal(textureBytes({ size: [8, 8], format: 'depth24plus', sampleCount: 4 }).bytes,
-        8 * 8 * 4 * 4);
-    assert.deepEqual(textureBytes({ size: [2, 2], format: 'r8-something' }),
-        { bytes: 16, weighed: false }, 'an unknown format at four bytes, said so');
+/** Buffers and textures that keep nothing but how they were made. */
+const bare = ()=>/** @type {any} */ ({
+    createBuffer: (/** @type {any} */ descriptor)=>({ descriptor, destroy(){} }),
+    createTexture: (/** @type {any} */ descriptor)=>({ descriptor, destroy(){} }),
 });
 
-test('the ledger weighs what is made, takes off what is destroyed, and names the heaviest', ()=>{
-    const device = {
-        createBuffer: (/** @type {any} */ descriptor)=>({ descriptor, destroy(){} }),
-        createTexture: (/** @type {any} */ descriptor)=>({ descriptor, destroy(){} }),
-    };
+test('a texture weighs its texels at every level, a compressed one by whole blocks', ()=>{
+    /** @param {any} descriptor @param {number} bytes @param {string} [why] */
+    const weighs = (descriptor, bytes, why)=>assert.equal(textureBytes(descriptor), bytes, why);
+    weighs({ size: [256, 256], format: 'rgba8unorm' }, 256 * 256 * 4);
+    // 256 + 64 + 16 + 4 + 1 texels: every level.
+    weighs({ size: { width: 16, height: 16 }, format: 'rgba8unorm', mipLevelCount: 5 },
+        (256 + 64 + 16 + 4 + 1) * 4);
+    weighs({ size: [4, 4], format: 'bc1-rgba-unorm', mipLevelCount: 3 }, 3 * 8,
+        'a 1x1 level is still a whole block');
+    weighs({ size: [8, 8], format: 'astc-4x4-unorm' }, 64);
+    weighs({ size: [13, 10], format: 'astc-6x5-unorm-srgb' }, 3 * 2 * 16, 'by its own footprint');
+    weighs({ size: [8, 8, 6], format: 'r8unorm' }, 8 * 8 * 6, 'six layers');
+    weighs({ size: [8, 8], format: 'depth24plus', sampleCount: 4 }, 8 * 8 * 4 * 4);
+    weighs({ size: [8], format: 'r8unorm' }, 8, 'a sequence may stop at the width');
+    weighs({ size: [8, 8, 8], dimension: '3d', format: 'r8unorm', mipLevelCount: 4 },
+        512 + 64 + 8 + 1, 'a volume halves in depth too');
+});
+
+test('every texture format WebGPU has is weighed, and an unknown one is an error', ()=>{
+    const formats = ['r8unorm', 'r8snorm', 'r8uint', 'r8sint', 'r16unorm', 'r16snorm', 'r16uint',
+        'r16sint', 'r16float', 'rg8unorm', 'rg8snorm', 'rg8uint', 'rg8sint', 'r32uint', 'r32sint',
+        'r32float', 'rg16unorm', 'rg16snorm', 'rg16uint', 'rg16sint', 'rg16float', 'rgba8unorm',
+        'rgba8unorm-srgb', 'rgba8snorm', 'rgba8uint', 'rgba8sint', 'bgra8unorm', 'bgra8unorm-srgb',
+        'rgb9e5ufloat', 'rgb10a2uint', 'rgb10a2unorm', 'rg11b10ufloat', 'rg32uint', 'rg32sint',
+        'rg32float', 'rgba16unorm', 'rgba16snorm', 'rgba16uint', 'rgba16sint', 'rgba16float',
+        'rgba32uint', 'rgba32sint', 'rgba32float', 'stencil8', 'depth16unorm', 'depth24plus',
+        'depth24plus-stencil8', 'depth32float', 'depth32float-stencil8', 'bc1-rgba-unorm',
+        'bc1-rgba-unorm-srgb', 'bc2-rgba-unorm', 'bc2-rgba-unorm-srgb', 'bc3-rgba-unorm',
+        'bc3-rgba-unorm-srgb', 'bc4-r-unorm', 'bc4-r-snorm', 'bc5-rg-unorm', 'bc5-rg-snorm',
+        'bc6h-rgb-ufloat', 'bc6h-rgb-float', 'bc7-rgba-unorm', 'bc7-rgba-unorm-srgb',
+        'etc2-rgb8unorm', 'etc2-rgb8unorm-srgb', 'etc2-rgb8a1unorm', 'etc2-rgb8a1unorm-srgb',
+        'etc2-rgba8unorm', 'etc2-rgba8unorm-srgb', 'eac-r11unorm', 'eac-r11snorm', 'eac-rg11unorm',
+        'eac-rg11snorm', ...['4x4', '5x4', '5x5', '6x5', '6x6', '8x5', '8x6', '8x8', '10x5', '10x6',
+            '10x8', '10x10', '12x10', '12x12'].flatMap(block=>
+            [`astc-${block}-unorm`, `astc-${block}-unorm-srgb`])];
+    for (const format of formats)
+    {
+        assert.ok(textureBytes({ size: [1, 1], format }) > 0, format);
+    }
+    assert.throws(()=>textureBytes({ size: [2, 2], format: 'r8-something' }), /r8-something/);
+    const device = bare();
+    trackDevice(device);
+    assert.throws(()=>device.createTexture({ size: [2, 2], format: 'r8-something' }),
+        /r8-something/);
+});
+
+test('the ledger says what is alive, what it came to at most and what was made', ()=>{
+    const device = bare();
     const ledger = trackDevice(device);
     const vertices = device.createBuffer({ label: 'vertices', size: 1 << 20, usage: 0x20 });
     device.createBuffer({ label: 'vertices', size: 1 << 20, usage: 0x20 });
     device.createBuffer({ size: 64, usage: 0x40 });
-    const target = device.createTexture({ label: 'target', size: [1024, 1024],
+    const target = device.createTexture({ label: 'target', size: [1024, 1024], usage: 0x10,
         format: 'rgba8unorm' });
     let held = ledger.diagnostics();
     assert.deepEqual(held.buffers, { count: 3, bytes: 2 * (1 << 20) + 64 });
     assert.deepEqual(held.textures, { count: 1, bytes: 4 << 20 });
+    assert.deepEqual(held.live, { count: 4, bytes: 6 * (1 << 20) + 64 });
     assert.equal(held.heaviestBuffers[0], 'vertices: 2 2.0 MB');
     assert.equal(held.heaviestBuffers[1], 'usage 0x40: 1 0.0 MB', 'an unlabelled one by its usage');
 
@@ -48,17 +82,77 @@ test('the ledger weighs what is made, takes off what is destroyed, and names the
     vertices.destroy();
     target.destroy();
     held = ledger.diagnostics();
-    assert.deepEqual(held.buffers, { count: 2, bytes: (1 << 20) + 64 },
+    assert.deepEqual(held.live, { count: 2, bytes: (1 << 20) + 64 },
         'destroyed once, counted once');
     assert.deepEqual(held.textures, { count: 0, bytes: 0 });
-    assert.deepEqual(held.made, { buffers: 3, textures: 1, unweighed: 0 });
+    assert.equal(held.peakBytes, 6 * (1 << 20) + 64);
+    assert.deepEqual(held.made, { buffers: 3, bufferBytes: 2 * (1 << 20) + 64, textures: 1,
+        textureBytes: 4 << 20 });
+    assert.deepEqual(held.holders.buffer, { count: 2, bytes: (1 << 20) + 64,
+        peakBytes: 2 * (1 << 20) + 64 });
+    assert.deepEqual(held.holders['render target'], { count: 0, bytes: 0, peakBytes: 4 << 20 },
+        'one that is gone keeps what it came to');
+});
+
+test('a device has one ledger, however many machines of a run ask for it', ()=>{
+    const device = bare();
+    const ledger = trackDevice(device);
+    assert.equal(trackDevice(device), ledger);
+    device.createBuffer({ size: 64, usage: 0x40 });
+    assert.equal(ledger.diagnostics().live.bytes, 64, 'and counts each object once');
+});
+
+test('what holds an object is told by its label, else by what it is used for', ()=>{
+    const cases = /** @type {[typeof GPU_HOLDERS[number], any][]} */ ([
+        ['guest texture', { label: 'texture', format: 'rgba8unorm', usage: 0x07 }],
+        ['guest texture', { label: 'gl-texture:7', format: 'rgba8unorm', usage: 0x17 }],
+        ['guest texture', { label: 'd3d10:texture2d:rgba8unorm', format: 'rgba8unorm',
+            usage: 0x07 }],
+        ['render target', { label: 'd3d10:texture2d:rgba8unorm', format: 'rgba8unorm',
+            usage: 0x17 }],
+        ['render target', { label: 'depth', format: 'depth24plus', usage: 0x10 }],
+        ['swap chain', { label: 'swapchain[1]', format: 'bgra8unorm', usage: 0x10 }],
+        ['swap chain', { label: 'gl-shown[0]', format: 'bgra8unorm', usage: 0x15 }],
+        ['swap chain', { label: 'd3d10:back-buffer', format: 'bgra8unorm', usage: 0x15 }],
+        ['swap chain', { label: 'layer of process 3', format: 'bgra8unorm', usage: 0x07 }],
+        ['stand-in', { label: 'placeholder:cube', format: 'rgba8unorm', usage: 0x06 }],
+        ['stand-in', { label: 'depth-stand-in', format: 'depth24plus', usage: 0x10 }],
+        ['stand-in', { label: 'd3d10:blind:4x4', format: 'r8unorm', usage: 0x10 }],
+        ['stand-in', { label: 'd3d10:unbound-constants#0', size: 16, usage: 0x48 }],
+        ['uniform ring', { label: 'uniforms#2', size: 16, usage: 0x4c }],
+        ['staging', { label: 'staging:bc1', size: 16, usage: 0x0c }],
+        ['staging', { label: 'snapshot', size: 16, usage: 0x09 }],
+        ['buffer', { label: 'vertices#0', size: 16, usage: 0x28 }],
+    ]);
+    for (const [holder, descriptor] of cases)
+    {
+        assert.equal(holderOf(descriptor), holder, descriptor.label);
+        assert.ok(GPU_HOLDERS.includes(holder));
+    }
+});
+
+test('an object let go of without destroy is named once it is collected', async()=>{
+    setFlagsFromString('--expose-gc');
+    const collect = runInNewContext('gc');
+    const device = bare();
+    const ledger = trackDevice(device);
+    (()=>{
+        device.createTexture({ label: 'forgotten#1', size: [512, 512], format: 'rgba8unorm' });
+        device.createBuffer({ label: 'kept', size: 64, usage: 0x20 }).destroy();
+    })();
+    for (let turn = 0; turn < 50 && ledger.diagnostics().live.count > 0; turn++)
+    {
+        await new Promise(resolve=>setTimeout(resolve, 0));
+        collect();
+    }
+    const held = ledger.diagnostics();
+    assert.deepEqual(held.live, { count: 0, bytes: 0 });
+    assert.deepEqual(held.droppedWithoutDestroy, { count: 1, bytes: 1 << 20,
+        kinds: ['forgotten#N: 1 1.0 MB'] });
 });
 
 test('the ledger weighs labels by kind, their numbers taken out', ()=>{
-    const device = {
-        createBuffer: (/** @type {any} */ descriptor)=>({ descriptor, destroy(){} }),
-        createTexture: (/** @type {any} */ descriptor)=>({ descriptor, destroy(){} }),
-    };
+    const device = bare();
     const ledger = trackDevice(device);
     for (const size of [1 << 20, 3 << 19, 1 << 21])
     {
@@ -75,8 +169,7 @@ test('the ledger weighs labels by kind, their numbers taken out', ()=>{
 test('the ledger keeps the last things the device was asked to make, shaders among them', ()=>{
     /** @type {any} */
     const device = {
-        createBuffer: (/** @type {any} */ descriptor)=>({ descriptor, destroy(){} }),
-        createTexture: (/** @type {any} */ descriptor)=>({ descriptor, destroy(){} }),
+        ...bare(),
         createShaderModule: (/** @type {any} */ descriptor)=>({ descriptor }),
         createComputePipelineAsync: async(/** @type {any} */ descriptor)=>({ descriptor }),
     };

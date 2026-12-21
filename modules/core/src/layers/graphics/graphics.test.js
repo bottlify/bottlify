@@ -17,7 +17,7 @@ import { clientDrawable, clientUncovered, graphicsModule, swapChainShows, uncove
     windowsAbove }
     from './module.js';
 import { createPresenter } from './webgpu/internal/presenter.js';
-import { createFakeDevice } from './webgpu/internal/fake-device.js';
+import { createFakeDevice } from './webgpu/internal/checked-device.js';
 import { FVF } from './webgpu/internal/vertexformat.js';
 import { createLogModule } from '../log/module.js';
 import { createLogReader } from '../log/reader.js';
@@ -101,6 +101,7 @@ test('the backend is built once, on first use', async()=>{
     const device = {
         device: {
             createBuffer: ()=>({ destroy(){} }),
+            createTexture: ()=>({ destroy(){} }),
             createBindGroupLayout: ()=>({}),
             createCommandEncoder: ()=>({ finish: ()=>({}) }),
         },
@@ -1159,6 +1160,7 @@ test('a second instance in one realm does not take the first one\'s backend', as
     const gpu = {
         device: {
             createBuffer: ()=>({ destroy(){} }),
+            createTexture: ()=>({ destroy(){} }),
             createBindGroupLayout: ()=>({}),
             createCommandEncoder: ()=>({ finish: ()=>({}) }),
         },

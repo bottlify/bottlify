@@ -44,7 +44,7 @@ import {
     quadHullShader, r, ret, s, sample, solidPixelShader, t, triangleGeometryShader, utof, v,
 } from './shader-fixtures.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
 import {
     clear as referenceClear, createReferenceSurface, toBase64,
@@ -126,7 +126,6 @@ function harness(options = {}){
     assert.equal(D3D10CreateDeviceAndSwapChain(null, D3D10_DRIVER_TYPE.HARDWARE, null, 0,
         D3D10_SDK_VERSION, desc, chainOut, deviceOut, { ...deviceRooms(), backend,
             createSampler: descriptor=>({ kind: 'sampler', descriptor }),
-            createTexture: gpu.device.createTexture,
             divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
             compressedTextures: options.compressedTextures,
             depthClipControl: options.depthClipControl,
@@ -655,6 +654,10 @@ test('a constant buffer smaller than the shader declares is bound whole, padded 
     const made = h.gpu.of('createBuffer').find((/** @type {any} */ call)=>
         call.createBuffer === entries[0].resource.buffer);
     assert.ok(made.descriptor.size >= 32, 'room for the two registers');
+    const outgrown = h.gpu.of('createBuffer').find((/** @type {any} */ call)=>
+        /^d3d10:buffer#16#/.test(call.descriptor.label));
+    await h.present();
+    assert.ok(outgrown.createBuffer.destroyed, 'the copy it outgrew is given back');
 });
 
 test('a constant buffer read at a computed register reaches as far as the buffer bound, past'
@@ -2192,7 +2195,6 @@ test('a depth buffer bound through a read-only view is tested and read in one pa
     const out = { wantDevice: true, wantContext: true };
     assert.equal(D3D11CreateDevice(null, 1, null, 0, [D3D_FEATURE_LEVEL.LEVEL_11_0], out,
         { ...deviceRooms(), backend, createSampler: descriptor=>({ kind: 'sampler', descriptor }),
-            createTexture: gpu.device.createTexture,
             divergence: (api, detail)=>said.push(detail),
         }), S_OK);
     const { device, context } = out;
@@ -3004,7 +3006,6 @@ function quadPatches(){
     const out = { wantDevice: true, wantContext: true };
     assert.equal(D3D11CreateDevice(null, 1, null, 0, [D3D_FEATURE_LEVEL.LEVEL_11_0], out,
         { ...deviceRooms(), backend, createSampler: descriptor=>({ kind: 'sampler', descriptor }),
-            createTexture: gpu.device.createTexture,
             divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
         }), S_OK);
     const { device, context } = out;

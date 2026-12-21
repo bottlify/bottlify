@@ -33,7 +33,8 @@ import {
     D3D10_BIND, D3D10_BLEND, D3D10_BLEND_OP, D3D10_CLEAR, D3D10_COMPARISON, D3D10_CULL_MODE,
     D3D10_DEPTH_WRITE_MASK, D3D10_FILL_MODE, D3D10_FILTER, D3D10_FILTER_ANISOTROPIC_BIT,
     D3D10_FILTER_COMPARISON_BIT, D3D10_INPUT_CLASSIFICATION, D3D10_PRIMITIVE_TOPOLOGY,
-    D3D10_RESOURCE_DIMENSION, D3D10_STENCIL_OP, D3D10_TEXTURE_ADDRESS, D3D10_USAGE,
+    D3D10_RESOURCE_DIMENSION, D3D10_RESOURCE_MISC, D3D10_STENCIL_OP, D3D10_TEXTURE_ADDRESS,
+    D3D10_USAGE,
     D3D10_APPEND_ALIGNED_ELEMENT, D3D11_BIND_UNORDERED_ACCESS, D3D11_BUFFER_UAV_FLAG,
     D3D11_DSV_FLAG, D3D11_RESOURCE_MISC, D3D_FEATURE_LEVEL, DXGI_FORMAT, FORMAT_INFO, formatPitch,
 } from './constants.js';
@@ -87,7 +88,6 @@ const DEPTH_DIMENSIONS = new Set([RESOURCE_DIMENSION.TEXTURE2D, RESOURCE_DIMENSI
  * @property {any} backend  The WebGPU backend (`webgpu/backend.js`), or null to keep
  *                          every resource's bytes without a GPU behind them.
  * @property {(descriptor: object) => any} createSampler
- * @property {(descriptor: object) => any} createTexture
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  * @property {boolean} [compressedTextures]  Whether the GPU samples BC blocks as they are;
  *                                          without it they are decoded on the processor.
@@ -573,11 +573,17 @@ const DEPTH_FLOAT_SHADER = [
     '}',
 ].join('\n');
 
+/** Whether another device may open the resource. @param {any} desc */
+const isShared = desc=>(((desc.MiscFlags ?? 0)
+    & (D3D10_RESOURCE_MISC.SHARED | D3D10_RESOURCE_MISC.SHARED_KEYEDMUTEX)) !== 0);
+
 /**
  * @param {RenderServices} services
  */
 export function createRenderer(services){
-    const { backend, createSampler, createTexture } = services;
+    const { createSampler } = services;
+    // The device's own view: what it still holds goes back when it goes (`dispose`).
+    const backend = services.backend?.scope() ?? null;
     const divergence = services.divergence ?? null;
     const BufferUsage = backend ? backend.BufferUsage : null;
     const TextureUsage = backend ? backend.TextureUsage : null;
@@ -652,6 +658,67 @@ export function createRenderer(services){
         // that draws is handed the run's.
         throw new TypeError('a renderer is handed its holds in the run\'s cache');
     }
+    /**
+     * What keeps a resource's GPU objects alive, one count of its backing each: every
+     * object over it the program can reach (the resource, its views, a share's
+     * other devices' objects) and its swap chain.
+     *
+     * @type {WeakSet<object>}
+     */
+    const holders = new WeakSet();
+    /**
+     * Let go of since the last submit: a holder's count of a backing, or a buffer
+     * of the renderer's own. The commands recorded before may read them, so they
+     * go once those are submitted.
+     *
+     * @type {{ backing?: any, buffer?: any, maker?: any }[]}
+     */
+    let leaving = [];
+    /** @param {any} backing  one nothing holds and no frame to come reads */
+    const retire = backing=>{
+        const { maker, gpu, twins, mirrors } = backing;
+        if (gpu)
+        {
+            maker.destroyDynamicBuffer(gpu);
+        }
+        for (const { texture } of [backing, backing.presented ?? {}, backing.depthFloats ?? {},
+            ...twins?.values() ?? []])
+        {
+            if (texture)
+            {
+                maker.destroyTexture(texture);
+            }
+        }
+        for (const { words, uniform } of mirrors?.values() ?? [])
+        {
+            maker.destroyDynamicBuffer(words);
+            maker.destroyDynamicBuffer(uniform);
+        }
+    };
+    /** @param {typeof leaving} list */
+    const settleLeft = list=>{
+        for (const { backing, buffer, maker } of list)
+        {
+            if (buffer)
+            {
+                (maker ?? backend).releaseDynamicBuffer(buffer);
+            }
+            else if (--backing.holders === 0)
+            {
+                retire(backing);
+            }
+        }
+    };
+    /** @param {typeof leaving[number]} one */
+    const leave = one=>{
+        leaving.push(one);
+        if (recording.length === 0)
+        {
+            const list = leaving;
+            leaving = [];
+            chain = chain.then(()=>settleLeft(list));
+        }
+    };
     /** @type {WeakMap<object, any>} view -> GPU texture view */
     const views = new WeakMap();
     /**
@@ -757,13 +824,10 @@ export function createRenderer(services){
         {
             return '-';
         }
-        /** @type {{ resource?: any }} */
-        const held = {};
-        view.GetResource?.(held);
-        held.resource?.release?.();
-        const backing = held.resource ? backingOf(held.resource) : null;
+        const { resource } = view;
+        const backing = resource ? backingOf(resource) : null;
         const level = backing?.layout?.levels?.[0];
-        return `${dumpName(held.resource, 't')}:${backing?.layout?.format ?? '?'}`
+        return `${dumpName(resource, 't')}:${backing?.layout?.format ?? '?'}`
             + `:${level?.width ?? '?'}x${level?.height ?? '?'}${dumpContent(backing)}`;
     };
     /**
@@ -1096,9 +1160,9 @@ export function createRenderer(services){
      * the spot - a format a feature it lacks gates - which is said and the
      * texture kept in memory, as one of a format with no GPU counterpart.
      *
-     * @param {any} descriptor
+     * @param {any} descriptor @param {any} maker  the backend whose end it goes with
      */
-    const madeTexture = descriptor=>{
+    const madeTexture = (descriptor, maker)=>{
         // Direct3D 11 holds 2048 array layers and 16384 texels a side;
         // WebGPU's devices from 256 layers and 8192.
         const past = textureBreach(descriptor.size, descriptor.dimension ?? '2d',
@@ -1111,7 +1175,7 @@ export function createRenderer(services){
         }
         try
         {
-            return createTexture(descriptor);
+            return maker.createTexture(descriptor);
         }
         catch (e){
             lose(`a ${descriptor.format} texture cannot be made on this device: ${
@@ -1146,6 +1210,9 @@ export function createRenderer(services){
             // Whether the host bytes hold what the guest's do not: written here
             // since the guest's were, so a map writes them there first.
             hostNewer: false,
+            // A shared texture outlives the device it was made on.
+            maker: isShared(desc) ? services.backend : backend,
+            holders: 0,
         };
         held.until(backing);
         if (!backend)
@@ -1157,7 +1224,7 @@ export function createRenderer(services){
         {
             if (desc.Usage !== D3D10_USAGE.STAGING)
             {
-                backing.gpu = backend.createDynamicBuffer({
+                backing.gpu = backing.maker.createDynamicBuffer({
                     label: `d3d10:buffer#${desc.ByteWidth}`,
                     size: desc.ByteWidth,
                     usage: bufferUsageOf(desc),
@@ -1214,7 +1281,9 @@ export function createRenderer(services){
                 layers: resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D
                     ? 1 : desc.ArraySize };
             backing.texture = madeTexture({
-                label: `d3d10:texture${resource.dimension - 1}d:${layout.format}`,
+                label: resource.backBufferIndex === undefined
+                    ? `d3d10:texture${resource.dimension - 1}d:${layout.format}`
+                    : 'd3d10:back-buffer',
                 size,
                 mipLevelCount: desc.MipLevels,
                 sampleCount: desc.SampleDesc.Count,
@@ -1226,7 +1295,7 @@ export function createRenderer(services){
                 format: layout.format,
                 ...(viewFormats.length > 0 ? { viewFormats } : {}),
                 usage,
-            });
+            }, backing.maker);
             if (!backing.texture)
             {
                 backing.storable = false;
@@ -1295,7 +1364,7 @@ export function createRenderer(services){
                     | TextureUsage.TEXTURE_BINDING
                     | (drawable ? TextureUsage.RENDER_ATTACHMENT : 0)
                     | (storable ? TextureUsage.STORAGE_BINDING : 0),
-            });
+            }, backing.maker);
             if (!texture)
             {
                 return null;
@@ -1453,7 +1522,7 @@ export function createRenderer(services){
                     dimension: '2d',
                     format: 'r32float',
                     usage: TextureUsage.TEXTURE_BINDING | TextureUsage.STORAGE_BINDING,
-                });
+                }, backing.maker);
                 backing.depthFloats = texture ? { id: nextBacking++, texture, depth: true,
                     filled: -1, fills: [] } : null;
             }
@@ -1885,11 +1954,7 @@ export function createRenderer(services){
             }
             return gpu;
         }
-        /** @type {{ resource?: any }} */
-        const held = {};
-        view.GetResource(held);
-        const resource = held.resource;
-        resource.release();
+        const { resource } = view;
         const backing = backingOf(resource);
         if (!backing.texture)
         {
@@ -2004,6 +2069,10 @@ export function createRenderer(services){
     const zeroVertices = bytes=>{
         if (!zeros || zeros.size < bytes)
         {
+            if (zeros)
+            {
+                leave({ buffer: zeros });
+            }
             zeros = backend.createDynamicBuffer({
                 label: 'd3d10:unbound-vertices',
                 size: Math.max(bytes, 4096),
@@ -2062,7 +2131,7 @@ export function createRenderer(services){
                 let view = storageTextures.get(key);
                 if (!view)
                 {
-                    view = createTexture({
+                    view = backend.createTexture({
                         label: `d3d10:unbound-uav:${key}`,
                         size: { width: 1, height: 1, depthOrArrayLayers: 1 },
                         dimension: kind.viewDimension === '3d' ? '3d' : '2d',
@@ -2081,7 +2150,7 @@ export function createRenderer(services){
                 if (!view)
                 {
                     const cube = kind.viewDimension.startsWith('cube');
-                    const texture = createTexture({
+                    const texture = backend.createTexture({
                         label: `d3d10:unbound-texture:${key}`,
                         size: { width: 1, height: 1, depthOrArrayLayers: cube ? 6 : 1 },
                         dimension: kind.viewDimension === '1d' || kind.viewDimension === '3d'
@@ -2117,13 +2186,7 @@ export function createRenderer(services){
         const isView = entry.binding >= BINDING.BUFFER_VIEW;
         const slot = entry.binding - (isView ? BINDING.BUFFER_VIEW : BINDING.TEXTURE);
         const view = stage.shaderResources[slot] ?? null;
-        /** @type {{ resource?: any }} */
-        const held = {};
-        view?.GetResource(held);
-        held.resource?.release();
-        const backing = view?.dimensionName === 'BUFFER' && held.resource
-            ? backingOf(held.resource)
-            : null;
+        const backing = view?.dimensionName === 'BUFFER' ? backingOf(view.resource) : null;
         /** @type {{ desc?: any }} */
         const described = {};
         view?.GetDesc(described);
@@ -2151,7 +2214,7 @@ export function createRenderer(services){
             return {
                 binding: entry.binding,
                 resource: { buffer: backing.gpu.gpu, offset: 0,
-                    size: Math.ceil(held.resource.desc.ByteWidth / 4) * 4 },
+                    size: Math.ceil(view.resource.desc.ByteWidth / 4) * 4 },
             };
         }
         return { binding: entry.binding,
@@ -2872,14 +2935,10 @@ export function createRenderer(services){
         let target = targets.get(view);
         if (!target)
         {
-            /** @type {{ resource?: any }} */
-            const held = {};
-            view.GetResource(held);
-            held.resource.release();
             /** @type {{ desc?: any }} */
             const described = {};
             view.GetDesc(described);
-            target = layerTarget(held.resource, described.desc, view.range.mip,
+            target = layerTarget(view.resource, described.desc, view.range.mip,
                 view.range.first);
             if (target)
             {
@@ -2920,14 +2979,10 @@ export function createRenderer(services){
         let target = byLayer.get(layer);
         if (target === undefined)
         {
-            /** @type {{ resource?: any }} */
-            const held = {};
-            view.GetResource(held);
-            held.resource.release();
             /** @type {{ desc?: any }} */
             const described = {};
             view.GetDesc(described);
-            target = layerTarget(held.resource, described.desc, view.range.mip,
+            target = layerTarget(view.resource, described.desc, view.range.mip,
                 view.range.first + layer);
             byLayer.set(layer, target);
         }
@@ -3080,7 +3135,7 @@ export function createRenderer(services){
         let target = blindTargets.get(key);
         if (!target)
         {
-            const texture = createTexture({ label: `d3d10:blind:${key}`,
+            const texture = backend.createTexture({ label: `d3d10:blind:${key}`,
                 size: { width, height, depthOrArrayLayers: 1 }, format: 'r8unorm',
                 usage: TextureUsage.RENDER_ATTACHMENT });
             target = {
@@ -3233,11 +3288,7 @@ export function createRenderer(services){
      * @param {any} view
      */
     const unbackedView = view=>{
-        /** @type {{ resource?: any }} */
-        const held = {};
-        view.GetResource(held);
-        const resource = held.resource;
-        resource?.release();
+        const { resource } = view;
         /** @type {{ desc?: any }} */
         const described = {};
         view.GetDesc(described);
@@ -3355,7 +3406,8 @@ export function createRenderer(services){
      * @param {any} buffer @param {any} backing @param {number} declared
      */
     const roomFor = (buffer, backing, declared)=>{
-        backing.gpu = backend.createDynamicBuffer({
+        leave({ buffer: backing.gpu, maker: backing.maker });
+        backing.gpu = backing.maker.createDynamicBuffer({
             label: `d3d10:buffer#${buffer.desc.ByteWidth}+`,
             size: declared,
             usage: bufferUsageOf(buffer.desc),
@@ -4010,7 +4062,7 @@ export function createRenderer(services){
         {
             const own = backing.layout.format;
             const twin = own !== shown && copyCompatible(own, shown);
-            const texture = createTexture({
+            const texture = backing.maker.createTexture({
                 label: `d3d10:presented:${shown}`,
                 size: { width: backing.surface.width, height: backing.surface.height,
                     depthOrArrayLayers: 1 },
@@ -4050,7 +4102,7 @@ export function createRenderer(services){
         let standIn = standInTextures.get(key);
         if (!standIn)
         {
-            const texture = createTexture({
+            const texture = backend.createTexture({
                 label: `d3d10:stand-in:${key}`,
                 size: { width: depth.surface.width, height: depth.surface.height,
                     depthOrArrayLayers: 1 },
@@ -4133,15 +4185,6 @@ export function createRenderer(services){
         return storable;
     };
 
-    /** @param {any} view @returns {any} the resource a view looks at, no reference kept */
-    const resourceOf = view=>{
-        /** @type {{ resource?: any }} */
-        const held = {};
-        view.GetResource(held);
-        held.resource.release();
-        return held.resource;
-    };
-
     /** @type {WeakMap<object, Map<string, any>>} compute shader -> translation, by its views' formats */
     const computeTranslations = new WeakMap();
     /** @type {WeakMap<object, any>} translation -> its linked module */
@@ -4162,7 +4205,7 @@ export function createRenderer(services){
      */
     const packedFormatOf = (view, dxgi)=>{
         const format = textureStorage(dxgi, 0, { ...formatOptions, formatsTier1: true })?.format;
-        const backing = backingOf(resourceOf(view));
+        const backing = backingOf(view.resource);
         return format && PACKED_TEXELS[format] && backing.texture && backing.sampleCount === 1
             && !backing.layout.storage?.conversion
             && TEXEL_BYTES[backing.layout.format] === PACKED_TEXELS[format].bytes
@@ -4268,7 +4311,7 @@ export function createRenderer(services){
      * @param {any} view @param {{ format: string, viewDimension: string }} kind
      */
     const storageViewOf = (view, kind)=>{
-        const resource = resourceOf(view);
+        const resource = view.resource;
         const backing = backingOf(resource);
         const twin = backing.layout.format !== kind.format
             ? twinOf(backing, stateDesc(view).Format) : null;
@@ -4350,7 +4393,7 @@ export function createRenderer(services){
      * @returns {{ words: any, uniform: any, rowWords: number } | null}
      */
     const wordsOf = view=>{
-        const backing = backingOf(resourceOf(view));
+        const backing = backingOf(view.resource);
         const level = backing.layout.levels[view.range.mip];
         const texel = TEXEL_BYTES[backing.layout.format];
         if (!backing.texture || backing.sampleCount !== 1 || !level
@@ -4366,10 +4409,11 @@ export function createRenderer(services){
         {
             // Rows as a copy lays them out: a multiple of 256 bytes.
             const rowWords = Math.ceil(level.width * texel / 256) * 64;
-            const words = backend.createDynamicBuffer({ label: 'd3d10:uav-words',
+            const words = backing.maker.createDynamicBuffer({ label: 'd3d10:uav-words',
                 size: rowWords * 4 * level.height * count,
                 usage: BufferUsage.STORAGE | BufferUsage.COPY_SRC | BufferUsage.COPY_DST });
-            const uniform = backend.createDynamicBuffer({ label: 'd3d10:uav-words-view', size: 16,
+            const uniform = backing.maker.createDynamicBuffer({ label: 'd3d10:uav-words-view',
+                size: 16,
                 usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST });
             const lock = uniform.lock(0, 16, LockFlags.DISCARD);
             lock.data.set(new Uint8Array(new Uint32Array([rowWords * 4 / texel, level.height,
@@ -4444,7 +4488,7 @@ export function createRenderer(services){
             return { binding: entry.binding, resource: { buffer: mirror.words.gpu, offset: 0,
                 size: mirror.words.size } };
         }
-        const resource = view?.dimensionName === 'BUFFER' ? resourceOf(view) : null;
+        const resource = view?.dimensionName === 'BUFFER' ? view.resource : null;
         const backing = resource ? backingOf(resource) : null;
         if (!backing?.gpu)
         {
@@ -4547,6 +4591,47 @@ export function createRenderer(services){
          */
         adoptBacking(resource, backing){
             backings.set(resource, backing);
+            this.retain(resource, resource);
+        },
+
+        /**
+         * `holder` keeps the resource's GPU objects alive until it lets go (`letGo`).
+         *
+         * @param {any} resource @param {object} holder
+         */
+        retain(resource, holder){
+            const backing = backings.get(resource);
+            if (backend && backing && !holders.has(holder))
+            {
+                holders.add(holder);
+                backing.holders++;
+            }
+        },
+
+        /** @param {any} resource @param {object} holder */
+        letGo(resource, holder){
+            if (!holders.delete(holder))
+            {
+                return;
+            }
+            leave({ backing: backings.get(resource) });
+            const counter = counterBuffers.get(holder);
+            if (counter)
+            {
+                counterBuffers.delete(holder);
+                leave({ buffer: counter });
+            }
+        },
+
+        /**
+         * The device is gone: what it holds itself on the GPU goes back once
+         * what it queued is submitted; what it recorded and did not is dropped.
+         */
+        dispose(){
+            if (backend)
+            {
+                chain = chain.then(()=>backend.giveBack());
+            }
         },
 
         /**
@@ -4585,6 +4670,10 @@ export function createRenderer(services){
          */
         resourceCreated(resource, initialData){
             const backing = backingOf(resource);
+            if (resource.refCount > 0)
+            {
+                this.retain(resource, resource);
+            }
             if (!initialData)
             {
                 return;
@@ -5044,7 +5133,7 @@ export function createRenderer(services){
          * @param {number[]} values @param {boolean} float
          */
         clearUnorderedAccessView(view, values, float){
-            const resource = resourceOf(view);
+            const resource = view.resource;
             const backing = backingOf(resource);
             const desc = stateDesc(view);
             if (view.dimensionName !== 'BUFFER' && !backing.texture)
@@ -5961,6 +6050,8 @@ export function createRenderer(services){
     function submit(surface){
         const recorded = recording;
         recording = [];
+        const list = leaving;
+        leaving = [];
         handedOver = recordedCount;
         const counting = recordingCounters;
         recordingCounters = new Set();
@@ -5998,6 +6089,7 @@ export function createRenderer(services){
                     command.deliver(null);
                 }
             }
+            settleLeft(list);
         });
         return chain;
     }

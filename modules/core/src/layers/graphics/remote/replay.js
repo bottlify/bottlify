@@ -97,7 +97,9 @@ function handsOutByName(name){
         // EnumAdapters, IAGetVertexBuffers, PSGetShader; and Direct3D 11's
         // command lists and context states, which a context hands back.
         || name.startsWith('Enum') || /^[A-Z]{2}Get/.test(name)
-        || name === 'FinishCommandList' || name === 'SwapDeviceContextState';
+        || name === 'FinishCommandList' || name === 'SwapDeviceContextState'
+        // A share's object of this device.
+        || name.startsWith('OpenShared');
 }
 
 /**
