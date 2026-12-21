@@ -197,7 +197,7 @@ export function createPrivateData(){
  * @property {readonly string[]} interfaces  IUnknown is added; the rest are declared.
  * @property {any} [parent]                  What `GetParent` answers with.
  * @property {boolean} [implicit]            Start at zero references.
- * @property {() => void} [onFirstRef]
+ * @property {(object: any) => void} [onFirstRef]  Also of one that comes back from none.
  * @property {() => void} [onLastRef]
  * @property {(object: any) => void} [onGone]  No reference and no binding left.
  * @property {(iid: string) => boolean} [also]  Interfaces it has come to answer to since.
@@ -315,7 +315,7 @@ export function attachCom(target, options){
     };
     if (!options.implicit)
     {
-        options.onFirstRef?.();
+        options.onFirstRef?.(target);
     }
 
     const methods = {
@@ -328,7 +328,7 @@ export function attachCom(target, options){
             const { was, now } = counter.move(1);
             if (was === 0)
             {
-                options.onFirstRef?.();
+                options.onFirstRef?.(target);
             }
             return now;
         },

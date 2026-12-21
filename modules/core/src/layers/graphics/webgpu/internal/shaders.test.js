@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createShaderCache } from './shaders.js';
-import { createFakeDevice } from './fake-device.js';
+import { createFakeDevice } from './checked-device.js';
 
 /** @param {Record<string, any[]>} compilationMessages */
 function cache(compilationMessages = {}){

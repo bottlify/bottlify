@@ -416,26 +416,22 @@ export function createBackend(options){
 
     /** @type {Set<any>} */
     const dynamicBuffers = new Set();
-    /** Backings of released buffers, each destroyed once its frame is submitted.
-     * @type {{ gpu: any, at: number }[]} */
+    /** Buffers and textures let go of, each destroyed once its owner's cut `at` is submitted.
+     * @type {{ gpu: any, at: number, owner: any }[]} */
     const dying = [];
-    // The frames presented and submitted, one count for every dynamic buffer,
-    // and the buffers with work at the frame's end: a run makes a buffer for
-    // every buffer object it ever creates, and a frame that visited them all
-    // three times at its end -- to flush, to count the present, to free the
-    // backings retired -- spent its time on buffers it never touched.
-    const frameCounts = { presents: 0, submits: 0 };
-    /**
-     * The cuts marked and not yet submitted. Each device replays its own in
-     * the order it marked them, but on a chain of its own: with two devices
-     * on this backend -- two programs of a tab, or two of one program -- one
-     * device's later cut can be submitted while another's earlier one waits
-     * for its pipelines, and counting that as every cut before it submitted
-     * gave a backing back that the waiting frame's draws still read.
-     *
-     * @type {Set<number>}
-     */
-    const unsubmitted = new Set();
+    /** Destroys what is let go of and no frame still to come reads. */
+    const sweep = ()=>{
+        for (let i = dying.length - 1; i >= 0; i--)
+        {
+            if (dying[i].at < dying[i].owner.frames.submits)
+            {
+                dying[i].gpu.destroy();
+                dying.splice(i, 1);
+            }
+        }
+    };
+    // Only the buffers with work at the frame's end are visited there: a run makes a
+    // buffer for every buffer object it ever creates.
     /**
      * The buffers touched since the last frame's end, each once (its `touched`), and those
      * still retiring after it: a list kept, where a set emptied and filled every frame
@@ -547,6 +543,13 @@ export function createBackend(options){
         },
     });
 
+    /** @param {any} descriptor */
+    const createTexture = descriptor=>{
+        const texture = device.createTexture(descriptor);
+        profiler.count('surfacesCreated');
+        return texture;
+    };
+
     /**
      * @param {any} descriptor
      * @returns {import('./contract.js').Surface}
@@ -562,7 +565,7 @@ export function createBackend(options){
         const layers = volume
             ? descriptor.depth ?? 1
             : descriptor.layers === undefined ? 1 : descriptor.layers;
-        const texture = device.createTexture({
+        const texture = createTexture({
             label,
             ...(volume ? { dimension: '3d' } : {}),
             size: {
@@ -582,7 +585,6 @@ export function createBackend(options){
                 : descriptor.usage,
             ...(descriptor.viewFormats?.length ? { viewFormats: descriptor.viewFormats } : {}),
         });
-        profiler.count('surfacesCreated');
         const dimension = descriptor.dimension === undefined ? {}
             : { dimension: descriptor.dimension };
         // The same texels read through their sRGB twin, decoded to linear
@@ -1041,27 +1043,49 @@ export function createBackend(options){
     }
 
     /**
-     * Gives a surface's memory back to the GPU now. A texture nothing refers
+     * Gives a texture's memory back to the GPU now. A texture nothing refers
      * to goes when the collector gets to it, and the GPU's memory is not what
      * the collector watches: a device reset a few times a second, each
      * leaving a screen-sized target and depth behind, is out of it long
      * before then.
      *
-     * @param {import('./contract.js').Surface} surface
+     * @param {any} texture
      */
-    const destroySurface = surface=>{
-        surface.texture.destroy?.();
+    const destroyTexture = texture=>{
+        texture.destroy();
         profiler.count('surfacesDestroyed');
     };
 
-    return {
+    /**
+     * A buffer's backings, the buffer no longer counted; none where it was let go of before.
+     *
+     * @param {any} buffer @returns {{ gpu: any, at: number }[]}
+     */
+    const letGoOf = buffer=>{
+        if (!dynamicBuffers.delete(buffer))
+        {
+            return [];
+        }
+        if (buffer.touched)
+        {
+            buffer.touched = false;
+            const at = touchedBuffers.indexOf(buffer);
+            touchedBuffers.copyWithin(at, at + 1, touchedCount);
+            touchedBuffers[--touchedCount] = null;
+        }
+        profiler.count('buffersReleased');
+        return buffer.release();
+    };
+
+    const backend = {
         recordUniforms: uniforms.recording,
         uniformAddress: uniforms.address,
         LockFlags,
         BufferUsage,
         TextureUsage,
+        createTexture,
+        destroyTexture,
         createSurface,
-        destroySurface,
 
         /**
          * Whether the device was made with an optional feature: what a
@@ -1091,14 +1115,14 @@ export function createBackend(options){
          * What has been recorded so far is cut off and queued for replay as
          * one frame -- at a present, or at a flush or read-back that sends
          * the recording before one. Renames after this retire backings that
-         * belong to the next cut, so every dynamic buffer counts it.
+         * belong to the next cut, so the owner's every dynamic buffer counts it.
          *
+         * @param {any} owner  the scope that recorded it
          * @returns {number} the cut, which the frame that replays it names
          *     to `beginFrame`
          */
-        markPresent(){
-            unsubmitted.add(frameCounts.presents);
-            return frameCounts.presents++;
+        markPresent({ frames }){
+            return frames.mark();
         },
 
         /**
@@ -1129,10 +1153,10 @@ export function createBackend(options){
         },
 
         /**
-         * @param {any} descriptor
+         * @param {any} descriptor @param {any} owner  the scope that makes it
          * @returns {any}
          */
-        createDynamicBuffer(descriptor){
+        createDynamicBuffer(descriptor, owner){
             const buffer = createDynamicBuffer({
                 device,
                 queue,
@@ -1144,7 +1168,7 @@ export function createBackend(options){
                 carry: descriptor.keep === false ? undefined
                     : (/** @type {import('./internal/buffers.js').Carry} */ carry)=>
                         carries.push(carry),
-                frames: frameCounts,
+                frames: owner.frames,
                 touched,
             });
             dynamicBuffers.add(buffer);
@@ -1157,34 +1181,52 @@ export function createBackend(options){
          * the frames that read it are submitted, where it was held for the
          * rest of the run.
          *
-         * @param {any} buffer
+         * @param {any} buffer @param {any} owner  the scope that let go of it
          */
-        releaseDynamicBuffer(buffer){
-            if (!dynamicBuffers.delete(buffer))
+        releaseDynamicBuffer(buffer, owner){
+            for (const { gpu, at } of letGoOf(buffer))
             {
-                return;
+                dying.push({ gpu, at, owner });
             }
-            if (buffer.touched)
-            {
-                buffer.touched = false;
-                const at = touchedBuffers.indexOf(buffer);
-                touchedBuffers.copyWithin(at, at + 1, touchedCount);
-                touchedBuffers[--touchedCount] = null;
-            }
-            dying.push(...buffer.release());
-            profiler.count('buffersReleased');
         },
 
+        /** The same, now: for an owner that knows no frame to come reads it. @param {any} buffer */
+        destroyDynamicBuffer(buffer){
+            letGoOf(buffer).forEach(({ gpu })=>gpu.destroy());
+        },
         /**
          * A surface its owner is done with - a texture the program deleted: its
          * GPU memory goes back once the frames recorded so far, which may still
          * read it, are submitted, as a released dynamic buffer's does.
          *
-         * @param {import('./contract.js').Surface} surface
+         * @param {{ texture: any }} surface @param {any} owner  the scope that let go of it
          */
-        releaseSurface(surface){
-            dying.push({ gpu: surface.texture, at: frameCounts.presents });
+        releaseSurface(surface, owner){
+            dying.push({ gpu: surface.texture, at: owner.frames.presents, owner });
             profiler.count('surfacesReleased');
+        },
+
+        /**
+         * An owner's end (`scope.js`): it records nothing more, so what it let
+         * go of waits only for the cuts marked so far, and goes now where all
+         * of them are submitted. No frame of its own comes to find it.
+         *
+         * @param {any} owner
+         */
+        ownerEnded(owner){
+            for (const entry of dying)
+            {
+                if (owner === entry.owner
+                    || Object.prototype.isPrototypeOf.call(owner, entry.owner))
+                {
+                    entry.at = Math.min(entry.at, entry.owner.frames.presents - 1);
+                    if (lastPresented?.surface.texture === entry.gpu)
+                    {
+                        lastPresented = null;
+                    }
+                }
+            }
+            sweep();
         },
 
         /** @param {any} descriptor */
@@ -1292,13 +1334,19 @@ export function createBackend(options){
          *     backings retired while it was recorded are free. Null for a
          *     frame that replays no recording (a read of what is shown).
          *     Absent for a caller that records into the frame directly, so
-         *     that every cut marked before it is on the queue when it ends.
+         *     that every cut its owner marked before it is on the queue when it ends.
+         * @param {any} [owner]  the scope whose frame it is
          * @returns {any} the frame, which owns the only encoder there will be
          */
-        beginFrame({ cut } = {}){
+        beginFrame({ cut } = {}, { frames } = whole){
             if (openFrame && !openFrame.ended)
             {
                 throw new Error('A frame is already open');
+            }
+            if (disposed)
+            {
+                // Its frames that waited for their pipelines name what went with it.
+                throw new Error('the process has ended');
             }
             profiler.beginFrame();
             const encoder = device.createCommandEncoder({ label: `frame#${frameIndex}` });
@@ -1795,7 +1843,10 @@ export function createBackend(options){
                     endUpload();
 
                     const endSubmit = profiler.phase('submit');
-                    queue.submit([...commands, encoder.finish()]);
+                    if (!disposed)
+                    {
+                        queue.submit([...commands, encoder.finish()]);
+                    }
                     timing?.settle();
                     profiler.count('submits');
                     endSubmit();
@@ -1817,28 +1868,13 @@ export function createBackend(options){
                     // still read. Cuts are replayed in the order they are made.
                     if (typeof cut === 'number')
                     {
-                        // Submitted up to the lowest cut still waiting.
-                        unsubmitted.delete(cut);
-                        let lowest = frameCounts.presents;
-                        for (const waiting of unsubmitted)
-                        {
-                            lowest = Math.min(lowest, waiting);
-                        }
-                        frameCounts.submits = Math.max(frameCounts.submits, lowest);
+                        frames.submitted(cut);
                     }
                     else if (cut === undefined)
                     {
-                        unsubmitted.clear();
-                        frameCounts.submits = frameCounts.presents;
+                        [...frames.waiting.keys()].forEach(waiting=>frames.submitted(waiting));
                     }
-                    for (let i = dying.length - 1; i >= 0; i--)
-                    {
-                        if (dying[i].at < frameCounts.submits)
-                        {
-                            dying[i].gpu.destroy?.();
-                            dying.splice(i, 1);
-                        }
-                    }
+                    sweep();
                     let retiring = 0;
                     for (let at = 0; at < touchedCount; at++)
                     {
@@ -1911,12 +1947,7 @@ export function createBackend(options){
          * @this {any}
          */
         scope(){
-            return scopeOf(this, (/** @type {any} */ surface)=>{
-                if (lastPresented?.surface === surface)
-                {
-                    lastPresented = null;
-                }
-            });
+            return scopeOf(this);
         },
 
         /** @returns {any} */
@@ -1933,7 +1964,7 @@ export function createBackend(options){
         /** The bind groups made, found again, held and let go of (`createBindingCache`). */
         bindGroups: ()=>cache.stats(),
 
-        diagnostics(){
+        diagnostics({ frames } = whole){
             const snapshot = profiler.snapshot();
             return {
                 ...snapshot,
@@ -1949,7 +1980,7 @@ export function createBackend(options){
                 // Cuts marked and not yet submitted: a number that only grows
                 // is a cut no frame will replay, and every backing retired
                 // since is held for it.
-                unsubmittedCuts: unsubmitted.size,
+                unsubmittedCuts: frames.waiting.size,
                 pendingTextureCopies: pendingCopies.length,
                 // Read against the page's own record of when it copied each
                 // frame: a write to a surface timed before that copy is the
@@ -1965,7 +1996,10 @@ export function createBackend(options){
             depthReads?.forEach(room=>room.release());
             depthReads?.clear();
             uniforms.release();
-            dynamicBuffers.clear();
+            // What its owners did not give back; no frame comes to give back the rest.
+            whole.giveBack();
+            dying.forEach(({ gpu })=>gpu.destroy());
+            dying.length = 0;
             touchedBuffers.fill(null, 0, touchedCount);
             touchedCount = 0;
             // Staged between frames but never encoded: their buffers are not on
@@ -1995,4 +2029,6 @@ export function createBackend(options){
             lastPresented = null;
         },
     };
+    const whole = scopeOf(backend);
+    return whole;
 }

@@ -120,6 +120,19 @@ flowchart TB
   lending. On the program's side the recorded device reads and writes the program's memory
   through the same port, observed (`system/port.js` `observed`): the recording is told each
   address and length, and lends it.
+- **What the GPU holds.** Every buffer and texture is made on a WebGPU device through its ledger
+  (`webgpu/ledger.js`), one a device, whichever thread it is on: it wraps the device's own
+  `createBuffer` and `createTexture`, and the report (`gpuMemory`, the graphics thread's under
+  `worker`) says the bytes alive now, by what holds them - guest texture, render target, swap
+  chain, buffer, staging, uniform ring, stand-in -, the most they came to, what the run made, the
+  heaviest labels, and what was let go of without `destroy()`, whose memory waits for the
+  collector. Bytes are the format's, over every level, layer and sample; a driver's padding is not
+  seen. What an owner made goes back at its end (`webgpu/internal/scope.js`): a Direct3D device
+  has a scope of the backend, and so has each root on the graphics thread, so a process that ends
+  with its devices held leaves nothing. Frames are counted for each scope alone: what an owner lets
+  go of waits for the recording it has open, whatever another process presents. A Direct3D 10 or 11 resource's GPU objects live while the
+  resource, a view, another device's object of its share or its swap chain does, and are destroyed
+  once the frames that read them are submitted.
 - **Texels a device keeps.** Every device keeps the texels it holds past the call that made them
   in one texel store (`internal/texel-store.js`): a body handed over is readable at once, in
   place, and moves into the run's cache (Cellar) under the root's own names once the cache grants

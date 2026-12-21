@@ -426,6 +426,8 @@ export function createUniformPool(options){
     }
     /** @type {UniformPage[]} */
     const pages = [];
+    /** Rings the open frame outgrew and may still read, destroyed once it is submitted. @type {any[]} */
+    const outgrown = [];
     /** @type {UniformPage} */
     let page;
     /** @type {Uint8Array} */
@@ -490,6 +492,7 @@ export function createUniformPool(options){
             {
                 page.generation++;
                 pages.splice(pages.indexOf(page), 1);
+                outgrown.push(ring);
                 ring = null;
             }
             staging = room.bytes(size).fill(0);
@@ -695,6 +698,8 @@ export function createUniformPool(options){
             {
                 pages[index].busy = false;
             }
+            outgrown.forEach(buffer=>buffer.destroy());
+            outgrown.length = 0;
             frameUsed = 0;
             laying++;
         },
@@ -709,8 +714,11 @@ export function createUniformPool(options){
             {
                 target.generation++;
                 target.room.release();
+                target.buffer.destroy();
             }
             pages.length = 0;
+            outgrown.forEach(buffer=>buffer.destroy());
+            outgrown.length = 0;
             laying++;
             frameUsed = cursor = pendingFrom = pendingTo = 0;
             ring = null;

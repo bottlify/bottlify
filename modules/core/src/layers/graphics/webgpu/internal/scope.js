@@ -5,11 +5,57 @@
  */
 
 /**
+ * An owner's recordings, counted for it alone: what it lets go of waits for the
+ * recording it has open, and another owner's present says nothing of that one. A cut
+ * is one of the scope around it too, whose end waits for every cut within.
+ */
+class Cuts {
+    /** @param {Cuts | null} outer */
+    constructor(outer){
+        this.outer = outer;
+        /** How many were cut, and up to which all are submitted. */
+        this.presents = 0;
+        this.submits = 0;
+        /** The cuts not submitted yet, each with its number in the scope around.
+         * @type {Map<number, number>} */
+        this.waiting = new Map();
+    }
+
+    /** @returns {number} the cut's number */
+    mark(){
+        this.waiting.set(this.presents, this.outer?.mark() ?? 0);
+        return this.presents++;
+    }
+
+    /**
+     * Cuts may be submitted out of their order, by devices that each replay their own:
+     * counted up to the lowest still waiting.
+     * @param {number} cut
+     */
+    submitted(cut){
+        const outer = this.waiting.get(cut);
+        if (outer === undefined)
+        {
+            return;
+        }
+        this.waiting.delete(cut);
+        this.outer?.submitted(outer);
+        let lowest = this.presents;
+        for (const waiting of this.waiting.keys())
+        {
+            lowest = Math.min(lowest, waiting);
+        }
+        this.submits = Math.max(this.submits, lowest);
+    }
+}
+
+/**
  * A view of the backend for one owner of GPU memory that ends before the
- * backend does - a Direct3D device the program lets go of: what the owner
- * made through it and did not give back itself is given back when it ends.
+ * backend does - a Direct3D device the program lets go of, a process of the
+ * run: what the owner made through it and did not give back itself is given
+ * back when it ends.
  *
- * The backend is the module's and outlives every device; a renderer gives
+ * The backend outlives every device; a renderer gives
  * back a texture or a buffer as the program releases it, at the present that
  * finds it bound nowhere. A device let go of has no present after it, so
  * what it still held - its back buffers and depth, textures released in its
@@ -17,54 +63,109 @@
  * device's worth per device a program made and dropped (a benchmark makes
  * one a test).
  *
- * @param {any} backend
- * @param {(surface: any) => void} forget  the backend no longer counts on the surface
- *     (the frame it presented last)
+ * @param {any} backend  another owner's view as well: what is made through this one is
+ *     then both's, and goes with whichever ends first
  * @returns {any}  the backend's calls, and `giveBack()`
  */
-export function scopeOf(backend, forget){
-    /** @type {Set<any>} */
-    const surfaces = new Set();
+export function scopeOf(backend){
+    /**
+     * Held weakly: a texture its owner forgot goes when it is collected, as it
+     * would with no scope over it, and not at the owner's end.
+     *
+     * @type {Set<WeakRef<any>>}
+     */
+    const textures = new Set();
+    /** @type {WeakMap<object, WeakRef<any>>} */
+    const refs = new WeakMap();
+    const collected = new FinalizationRegistry((/** @type {WeakRef<any>} */ ref)=>
+        textures.delete(ref));
     /** @type {Set<any>} */
     const buffers = new Set();
+    /** @param {any} texture */
+    const keep = texture=>{
+        const ref = new WeakRef(texture);
+        textures.add(ref);
+        refs.set(texture, ref);
+        collected.register(texture, ref, ref);
+    };
+    /** @param {any} texture */
+    const forget = texture=>{
+        const ref = refs.get(texture);
+        if (ref !== undefined)
+        {
+            textures.delete(ref);
+            refs.delete(texture);
+            collected.unregister(ref);
+        }
+    };
     const scope = Object.create(backend);
+    scope.frames = new Cuts(backend.frames ?? null);
+    /** @param {any} [owner]  the innermost scope that cuts */
+    scope.markPresent = (owner = scope)=>backend.markPresent(owner);
+    /** @param {any} [options] @param {any} [owner] */
+    scope.beginFrame = (options, owner = scope)=>backend.beginFrame(options, owner);
+    /** @param {any} [owner] */
+    scope.diagnostics = (owner = scope)=>backend.diagnostics(owner);
+    /** @param {any} descriptor */
+    scope.createTexture = descriptor=>{
+        const made = backend.createTexture(descriptor);
+        keep(made);
+        return made;
+    };
+    /** @param {any} texture */
+    scope.destroyTexture = texture=>{
+        forget(texture);
+        backend.destroyTexture(texture);
+    };
     /** @param {any} descriptor */
     scope.createSurface = descriptor=>{
         const made = backend.createSurface(descriptor);
-        surfaces.add(made);
+        keep(made.texture);
         return made;
     };
     /** @param {any} surface */
-    scope.destroySurface = surface=>{
-        surfaces.delete(surface);
-        backend.destroySurface(surface);
+    scope.destroySurface = surface=>scope.destroyTexture(surface.texture);
+    /** @param {any} surface @param {any} [owner]  the innermost scope it was let go of in */
+    scope.releaseSurface = (surface, owner = scope)=>{
+        forget(surface.texture);
+        backend.releaseSurface(surface, owner);
     };
-    /** @param {any} descriptor */
-    scope.createDynamicBuffer = descriptor=>{
-        const made = backend.createDynamicBuffer(descriptor);
+    /** @param {any} descriptor @param {any} [owner] */
+    scope.createDynamicBuffer = (descriptor, owner = scope)=>{
+        const made = backend.createDynamicBuffer(descriptor, owner);
         buffers.add(made);
         return made;
     };
-    /** @param {any} buffer */
-    scope.releaseDynamicBuffer = buffer=>{
+    /** @param {any} buffer @param {any} [owner] */
+    scope.releaseDynamicBuffer = (buffer, owner = scope)=>{
         buffers.delete(buffer);
-        backend.releaseDynamicBuffer(buffer);
+        backend.releaseDynamicBuffer(buffer, owner);
     };
-    /** What the owner still holds, given back; the scope may make more after. */
+    /** @param {any} buffer */
+    scope.destroyDynamicBuffer = buffer=>{
+        buffers.delete(buffer);
+        backend.destroyDynamicBuffer(buffer);
+    };
+    /**
+     * The owner records nothing more: what it still holds goes back, and what
+     * it let go of before, once the frames it recorded are submitted.
+     */
     scope.giveBack = ()=>{
-        for (const surface of surfaces)
+        for (const ref of [...textures])
         {
-            forget(surface);
-            backend.destroySurface(surface);
+            const texture = ref.deref();
+            if (texture !== undefined)
+            {
+                scope.releaseSurface({ texture });
+            }
         }
-        surfaces.clear();
-        for (const buffer of buffers)
+        for (const buffer of [...buffers])
         {
-            backend.releaseDynamicBuffer(buffer);
+            scope.releaseDynamicBuffer(buffer);
         }
-        buffers.clear();
+        backend.ownerEnded(scope);
     };
     /** How many of each the owner holds now. */
-    scope.held = ()=>({ surfaces: surfaces.size, buffers: buffers.size });
+    scope.held = ()=>({ textures: textures.size, buffers: buffers.size });
     return scope;
 }

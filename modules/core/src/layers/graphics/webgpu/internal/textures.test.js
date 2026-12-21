@@ -13,7 +13,7 @@ import {
     formatTraits,
     repackRows,
 } from './textures.js';
-import { createFakeDevice } from './fake-device.js';
+import { createFakeDevice } from './checked-device.js';
 import { bytesAllocatedBy } from '../../opengl/allocation.fixture.js';
 
 /** @param {any} [options] */

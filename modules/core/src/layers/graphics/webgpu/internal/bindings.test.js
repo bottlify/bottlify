@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import {
     UniformSlot, createBindingCache, createUniformPool, dynamicOffsetsOf, resourceId,
 } from './bindings.js';
-import { createFakeDevice } from './fake-device.js';
+import { createFakeDevice } from './checked-device.js';
 import { freshSpace, testScratch } from '../../../cache/testing.fixture.js';
 import { createScratches } from '../../../cache/scratch.js';
 
@@ -283,9 +283,16 @@ test('a frame whose blocks outgrow the ring gets a larger one, not a wrap onto i
     blocks.forEach((block, draw)=>assert.equal(block.buffer.bytes[block.dynamicOffset], draw + 1,
         `draw ${draw} reads its own block`));
     assert.ok(gpu.count('createBuffer') > 1, 'the frame was given a larger ring');
+    const [small, ...larger] = gpu.of('createBuffer').map(call=>call.createBuffer);
+    assert.ok(!small.destroyed, 'kept while the open frame reads it');
+    pool.endFrame();
+    assert.ok(small.destroyed, 'and given back once that frame is submitted');
+    pool.release();
+    assert.ok(larger.every(buffer=>buffer.destroyed), 'as the last is with the pool');
 
     // The ring doubles as a frame outgrows it, so it settles at a size the
     // frames fit, and from there wraps from one frame into the next.
+    pool.allocate(new Uint8Array(2048));
     /** @param {number} count */
     const frame = count=>{
         pool.endFrame();
