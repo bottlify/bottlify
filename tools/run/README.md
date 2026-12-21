@@ -24,7 +24,7 @@ the guest, its files directly in that directory.
 
 ```
 node tools/run/game.mjs <bundle-id> [--wait 900] [--turns 200000] [--calls 40]
-    [--log FILE [--log-lines N]] [--profile [QUANTUM]]
+    [--log FILE [--log-lines N]] [--profile [QUANTUM]] [--watch-writes ADDRESS:LENGTH]...
     [--dump-draws] [--max-draws N] [--skip-texture tN] [--probe tN]
     [--pointer x,y[,down]] [--click x,y[,after]] [--key Code[,after[,frames]]] [--turn dx,dy,after,frames] [--screen WxH]
     [--run-seconds N] [--command-line STRING] [--args STRING] [--windows NAME] [--gpu PROFILE] [--file HOST=GUEST] [--save-files] [--session opfs]
@@ -80,6 +80,7 @@ too).
 | `--win32-config JSON` | none | createApp's `win32` for the run, e.g. `{"handleWords":false}`: events, mutexes, semaphores and their waits answered by the host instead of the guest's handle words, a run that differs from an ordinary one by that path alone |
 | `--steam FILE` | none | a signed-in Steam account, as `node bottlify-ui/gamehub/tools/steam-account.mjs --session <session> --out FILE` writes it (its Steam ID, name and owned app ids): the run has the engine's Steam client running for it, the app being the manifest's `steam.appId` -- what a game that needs Steam running (SteamAPI_Init) starts with |
 | `--cpu-config JSON` | none | createApp's `cpu` for the run, e.g. `{"cores":1}` |
+| `--watch-writes ADDRESS:LENGTH` | off | record writes overlapping a guest byte range, e.g. `--watch-writes 0xc20f84:12`. Repeat for more ranges. See [Finding a writer](#finding-a-writer) |
 | `--cork-config JSON` | `{"timings":true}` | the translator's own settings for the run, e.g. `{"countTransfers":true}` or `{"relinkAfter":0}`; the harness turns the translator's `timings` on (its milliseconds and `stalls`), which a shipped build leaves off, and `{"timings":false}` runs as it does; `{"traceStore":true}` writes every store key put and missed to `game-<stamp>-store.json` beside the report, for comparing a cold run's keys with a warm run's; `{"blockProfile":true}` counts every translated block's executions (with `"blockProfileFrom":S` only from S seconds on, so a profile holds the game and not its load) (no store is kept that run), prints the twenty hottest as `hottest blocks` and how calls, returns, transfers and `rdtsc`s went as `mechanisms` (cork's `Mechanism`) what the hot code is made of as `forms` (each instruction form's executions and wasm bytes) and what the regions formed first were formed with as `formed with` (their blocks by how the region came - a hot entry or a batched callee - and how forming reached each, those the interpreters had not jumped to when formed, and which ran by the end), and writes all of them to `game-<stamp>-blocks.json`, which `node tools/translator/cork-mix.mjs <that file> [--top N]` turns into the dynamic instruction mix (a DLL's blocks too, placed with `--image name.dll@base`, or `--file path@base` for an image on disk, such as a runtime a setup installed into the bottle) by operation and operand form with the wasm operations cork emits for each form, ranked by weighted cost, and `node tools/translator/cork-asm.mjs --image name.dll@base --entry A,B --blocks <that file>` into the machine instructions an executed guest instruction costs: the regions emitted again, compiled by a node's V8 (`--runner` another node, e.g. an arm64 one under qemu), each block's code found by a mark and weighed by its executions |
 | `--js-flags FLAGS` | none | V8 flags for the browser (`--no-liftoff`), for a question about the wasm tiers |
 | `--mode NAME` | none | a run mode by name, the player's own ([`../play/modes.js`](play/modes.js)): its cores and translator settings, under any `--executors` or `--cork-config` given |
@@ -375,6 +376,42 @@ Reading it:
   look before the sleep (`lookFor` in the cpu layer: 1 ms while the host has
   a core free, 0.05 ms when it has none) catches the counts up to its length, and
   every sleep it misses costs a wake on both sides.
+
+### Finding a writer
+
+`node tools/run/game.mjs <bundle-id> --watch-writes 0xc20f84:12 --log calls.txt`
+watches the 12 bytes starting at 0xc20f84, including the pointer at 0xc20f8c.
+Both numbers can be decimal or hex. Cork also accepts
+`--cork-config '{"watchWrites":[{"address":12717956,"length":12}]}'`.
+The switches add to those ranges. Keep them small. History has a 16 MiB limit
+per process and stores on the same pages step through the interpreter.
+
+This Node guest ran a translated `mov dword [edi], 0x12345678` at 0x20005.
+The host then cleared the word. The report and the end of the call log
+(prefixed with `#`) show the same history.
+
+```text
+write watch 0xc20f84:12 - 2 writes
+  #1 translated eip 0x20005 executor 0 teb unset store 0xc20f8c:4 000000000000000000000000 -> 000000000000000078563412
+  #2 host writeU32Data executor 0 teb unset store 0xc20f8c:4 000000000000000078563412 -> 000000000000000000000000
+```
+
+- `#` orders matching writes across the process's executors. Each range keeps
+  its count and the first and last 64 writes. A store touching two ranges has
+  the same number in both. Unchanged bytes count too.
+- `translated`, `wasm` and `interpreter` name the tier that reached the
+  instruction. The first two hand a watched store to the JS interpreter.
+  `eip` is the instruction address at either width. `teb` identifies the
+  thread by its FS base (32-bit) or GS base (64-bit) when set.
+- `host` gives the active host call when charged, otherwise the memory
+  operation. `store` gives its actual start and byte length. The two hex
+  strings cover the entire watched range in memory order. A `partial store
+  within` shows the requested span when a producer threw after changing
+  watched bytes. REP copies show each matching element.
+- `0 writes` means the watch answered. `not measured` means the trace or
+  those bytes were unavailable, for example when a worker reports an
+  already completed write and the old bytes are gone. On timeout the runner
+  uses the last live frame report if it can get one.
 
 ### Translated code gone wrong
 

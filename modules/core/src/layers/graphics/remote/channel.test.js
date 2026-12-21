@@ -358,16 +358,17 @@ const turns = async(count = 4)=>{
  *
  * @param {import('node:test').TestContext} t
  * @param {Record<string, (...args: any[]) => any>} methods
+ * @param {import('./ring.js').GatherRun | null} [run]
  */
-function ringed(t, methods){
+function ringed(t, methods, run = null){
     const rings = { calls: createRingMemory({ capacity: 16 << 10, align: 8 }),
         replies: createRingMemory({ capacity: 16 << 10, align: 8 }) };
     // These calls read no guest memory: a lend would be a mistake of the test's.
     const unlent = ()=>assert.fail('no call here reads guest memory');
     const player = createPlayer({ root: { refCount: 1, ...methods },
         lend: { ahead: unlent, take: unlent, inPlace: unlent } });
-    const sent = createSender({ rings, later: ()=>{} });
-    const receiver = createReceiver({ played: /** @type {any} */ (player), rings });
+    const sent = createSender({ rings, run, later: ()=>{} });
+    const receiver = createReceiver({ played: player, rings, run });
     // Open rings keep their waits, and the process, alive: closed however the test ends.
     t.after(()=>{
         sent.close();
@@ -412,6 +413,20 @@ test('a reply that cannot be read stops the played side for the sender: the call
     assert.equal(failed.length, 1);
     assert.throws(()=>sent.called(WAIT.NONE, 'SetRenderState'), /the played device stopped/);
 });
+
+for (const size of [0, 40 << 10])
+{
+    test(`an encoding error after ${size} bytes gets its own reply record`, async t=>{
+        const run = await trackedRun();
+        const { call } = ringed(t, { Read: ()=>{
+            const reply = { message: 'prefix', data: new Uint8Array(size), invalid: 1n, tail: 0 };
+            return size ? Promise.resolve(reply) : reply;
+        } }, run);
+        t.after(()=>run.close());
+        await assert.rejects(call('Read', 0, WAIT.ANSWER),
+            /the played device stopped: remote: a call passed a bigint/);
+    });
+}
 
 test('a reply posts a borrowed subrange directly, with an independent result at the sender',
     async t=>{

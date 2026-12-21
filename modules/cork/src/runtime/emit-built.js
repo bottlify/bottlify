@@ -123,7 +123,8 @@ function contextKey(layout, features, options, leaveOut){
         options.resume === true, options.callReturn === true,
         options.linkedCalls !== false, options.looseStacks === true,
         options.checkReads === true, options.flat === true, options.expansion != null,
-        options.crossTailCalls !== false, [...leaveOut].sort()])
+        options.crossTailCalls !== false, [...leaveOut].sort(),
+        ...options.watchWrites ? ['watchWrites'] : []])
         + (options.checkTransfers ? '/' + TRANSFER_CHECKS_VARIANT : '');
 }
 
@@ -341,7 +342,7 @@ function keptOf(m, first, own, region){
  *     precise?: boolean, profileCalls?: boolean, resume?: boolean,
  *     atomic?: boolean,
  *     callReturn?: boolean, linkedCalls?: boolean, crossTailCalls?: boolean,
- *     looseStacks?: boolean, checkReads?: boolean, flat?: boolean,
+ *     looseStacks?: boolean, checkReads?: boolean, flat?: boolean, watchWrites?: boolean,
  *     memory?: { shared?: boolean, maxPages?: number },
  *     expansion?: import('../emit/region.js').ExpansionNote | null,
  *     progress?: (index: number) => void }}
@@ -398,6 +399,7 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
         linkedCalls: options.linkedCalls !== false,
         looseStacks: options.looseStacks === true,
         checkReads: options.checkReads === true,
+        watchWrites: options.watchWrites === true,
         flat: options.flat === true,
         crossTailCalls: options.crossTailCalls !== false,
         leaveOut,

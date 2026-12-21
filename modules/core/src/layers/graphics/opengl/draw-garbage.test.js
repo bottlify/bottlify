@@ -8,8 +8,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Session } from 'node:inspector/promises';
 import { GL } from './constants.js';
+import { TEX } from './formats.js';
 import { createGlContext } from './context.js';
 import { createGpuRenderer } from './gpu.js';
+import { levelKey } from './objects.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
@@ -82,15 +84,16 @@ function scene(){
  * by file and line, over frames after warming: the sampling heap profiler,
  * collected objects included.
  *
- * @param {number} frames @param {number} draws
+ * @param {number} frames @param {number} draws @param {ReturnType<typeof scene>} [run]
  */
-async function garbagePerDraw(frames, draws){
-    const { frame, stats } = scene();
+async function garbagePerDraw(frames, draws, run = scene()){
+    const { frame, stats } = run;
     for (let n = 0; n < 20; n++)
     {
         await frame(draws);
     }
     const before = stats.draws;
+    const writes = stats.textureWrites;
     const session = new Session();
     session.connect();
     await session.post('HeapProfiler.enable');
@@ -104,23 +107,37 @@ async function garbagePerDraw(frames, draws){
     session.disconnect();
     /** @type {Map<string, number>} */
     const sites = new Map();
+    const binding = new Set(['textureFor', 'sizedTextureFor', 'firstLevelOf', 'levelAt',
+        'surfaceTopOf', 'hasBase', 'fitsLevel', 'uploadsFor', 'fallbackKey']);
     let total = 0;
-    /** @param {any} node */
-    const walk = node=>{
+    let binds = 0;
+    /** @param {any} node @param {boolean} inBind */
+    const walk = (node, inBind)=>{
         const { url, lineNumber, functionName } = node.callFrame;
+        // A map iterator's pairs can be charged to the built-in below the bind.
+        const bound = inBind || (url.endsWith('/opengl/gpu.js') && binding.has(functionName));
+        if (bound)
+        {
+            binds += node.selfSize;
+        }
         if (url.includes('/graphics/opengl/') && node.selfSize > 0)
         {
             const site = `${url.split('/opengl/')[1]}:${lineNumber + 1} ${functionName}`;
             sites.set(site, (sites.get(site) ?? 0) + node.selfSize);
             total += node.selfSize;
         }
-        node.children.forEach(walk);
+        for (const child of node.children)
+        {
+            walk(child, bound);
+        }
     };
-    walk(profile.head);
+    walk(profile.head, false);
     const drawn = stats.draws - before;
     // A present draws once more, the frame copied out.
     assert.equal(drawn, frames * (draws + 1), 'every draw reached the device');
-    return { perDraw: total / (frames * draws), sites: [...sites].sort((a, b)=>b[1] - a[1]) };
+    assert.ok(writes > 0 && stats.textureWrites === writes, 'the texture was already resident');
+    return { perDraw: total / (frames * draws), perBind: binds / (frames * draws),
+        sites: [...sites].sort((a, b)=>b[1] - a[1]) };
 }
 
 test('a fixed-function draw of a textured, lit, fogged triangle list leaves at most 11 KB a draw '
@@ -132,6 +149,59 @@ test('a fixed-function draw of a textured, lit, fogged triangle list leaves at m
     const top = sites.slice(0, 15).map(([site, bytes])=>
         `${(bytes / 1000).toFixed(0).padStart(7)} B a draw  ${site}`);
     assert.ok(perDraw <= 11000, `${perDraw.toFixed(0)} bytes a draw:\n${top.join('\n')}`);
+});
+
+/** @param {ReturnType<typeof scene>} run @param {import('node:test').TestContext} t */
+async function checkBinds(run, t){
+    const { perBind } = await garbagePerDraw(20, 100, run);
+    t.diagnostic(`${perBind.toFixed(1)} bytes per bind`);
+    // Allow a few samples, less than a context or an iterator at each draw.
+    assert.ok(perBind < 16, `${perBind.toFixed(1)} bytes per bind`);
+}
+
+for (const sized of [false, true])
+{
+    const base = sized ? 1 : 0;
+    test(`binding a resident ${sized ? 'RGBA16F' : 'RGBA'} texture from level ${base} makes `
+        + 'nothing per draw', async t=>{
+        const run = scene();
+        const { gl } = run;
+        const [name] = gl.glGenTextures(1);
+        gl.glBindTexture(GL.TEXTURE_2D, name);
+        // A single level is complete with this filter, even with no level zero.
+        gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+        gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_BASE_LEVEL, base);
+        gl.glTexImage2D(GL.TEXTURE_2D, base, sized ? TEX.RGBA16F : GL.RGBA, 16, 16, 0,
+            GL.RGBA, GL.UNSIGNED_BYTE, 0x8000);
+        assert.equal(gl.glGetError(), GL.NO_ERROR);
+        assert.equal(gl.isTextureComplete(GL.TEXTURE_2D), true);
+        await checkBinds(run, t);
+    });
+}
+
+test('binding a resident cube with a partial mip keeps its first face and makes nothing '
+    + 'per draw', async t=>{
+    const run = scene();
+    const { gl } = run;
+    const cube = GL.TEXTURE_CUBE_MAP;
+    gl.glDisable(GL.TEXTURE_2D);
+    gl.glEnable(cube);
+    gl.glBindTexture(cube, gl.glGenTextures(1)[0]);
+    gl.glTexParameteri(cube, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+    /** @param {number} face @param {number} level @param {number} side */
+    const give = (face, level, side)=>gl.glTexImage2D(GL.TEXTURE_CUBE_MAP_POSITIVE_X + face,
+        level, GL.RGBA, side, side, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0x8000);
+    for (let face = 0; face < 6; face++)
+    {
+        give(face, 0, 16);
+    }
+    // Without face zero, the first face given sets the shape. The other stays dirty.
+    give(5, 1, 8);
+    give(2, 1, 4);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+    assert.equal(gl.isTextureComplete(cube), true);
+    await checkBinds(run, t);
+    assert.deepEqual([...gl.side.textureBoundAt(0, cube).dirty.keys()], [levelKey(1, 2)]);
 });
 
 // A level load writes rectangles of textures between draws: the rectangle's way to the device

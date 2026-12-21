@@ -149,13 +149,19 @@ function writeVector(state, operand, width, address, value){
         }
         return;
     }
-    const at = address(operand);
+    state.storeVector(address(operand), width, value, state.memory);
+}
+
+/** Keep a store's whole span until its last check, before splitting it into bytes.
+ * @param {number} at @param {number} width @param {Uint8Array} value
+ * @param {import('./ir.js').Memory} memory */
+export function storeVector(at, width, value, memory){
     // Both ends first: a store over a page edge that faults writes nothing.
-    state.memory.read(at, 1);
-    state.memory.read((at + width - 1) >>> 0, 1);
+    memory.read(at, 1);
+    memory.read((at + width - 1) >>> 0, 1);
     for (let i = 0; i < width; i++)
     {
-        state.memory.write(at + i, 1, value[i] & 0xff);
+        memory.write(at + i, 1, value[i] & 0xff);
     }
 }
 

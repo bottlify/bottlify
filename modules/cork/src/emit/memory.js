@@ -292,7 +292,8 @@ export function checkAccess(e, size, options = NO_OPTIONS){
     }
     const table = pageFlagsAt(e.layout);
     const noting = store && size <= 16;
-    const bits = PageFlag.INACCESSIBLE | (noting ? STORE_FLAGS : 0);
+    const bits = PageFlag.INACCESSIBLE | (noting ? STORE_FLAGS : 0)
+        | (e.context.watchWrites ? PageFlag.WATCH : 0);
     pageIndex(e, 0, whole);
     loadFlags(e, table, size > 1 ? 'i32_16u' : 'i32_8u')
         .localTee(Local.pflags).i32const(size > 1 ? bits * 0x01010101 : bits).op(I32.and);
@@ -320,6 +321,23 @@ export function checkAccess(e, size, options = NO_OPTIONS){
     e.openGuard('inaccessible', EMPTY);
     faultHere(e, counted);
     e.close();
+    if (e.context.watchWrites)
+    {
+        // Both flags together are a persistent watch. Leave before even the first
+        // byte so the host can take both snapshots around one interpreter step.
+        const armed = PageFlag.WATCH | PageFlag.WRITTEN;
+        b.localGet(Local.pflags).i32const(armed).op(I32.and).i32const(armed).op(I32.eq);
+        e.openGuard('watch', EMPTY);
+        if (counted)
+        {
+            e.exitBefore(e.current.eip, Exit.WATCH);
+        }
+        else
+        {
+            e.exitAt(e.current.eip, Exit.WATCH);
+        }
+        e.close();
+    }
     if (noting)
     {
         b.localGet(Local.pflags).i32const(STORE_FLAGS).op(I32.and);

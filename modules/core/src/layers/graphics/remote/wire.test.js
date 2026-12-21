@@ -520,6 +520,26 @@ test('a batch read while another is being read leaves the outer one where it was
 
 const NO_REF = ()=>undefined;
 
+for (const [kind, member] of Object.entries({
+    text: 'frame \u2603'.repeat(100),
+    counters: Object.fromEntries(Array.from({ length: 64 }, (_, n)=>[`counter${n}`, n])),
+}))
+{
+    test(`a repeated shape with ${kind} longer than one ring part`, async t=>{
+        const run = await createMemory({ memory: { hot: 4 << 20 } });
+        t.after(()=>run.close());
+        const writer = writerOverRing({ capacity: 512, strings: 1, run });
+        const reader = createReader({ ref: NO_REF, service: NO_REF, owned: true });
+        const site = createSite();
+        for (const value of [{ member, end: 1 }, { member, end: 2 }, { member, changed: 3 }])
+        {
+            writer.value(value, NO_REF, 0, site);
+            const { buffer, length } = writer.give();
+            assert.deepEqual(reader.value(buffer, length), value);
+        }
+    });
+}
+
 /**
  * A value written by a writer of `options` and read back, and its bytes.
  *

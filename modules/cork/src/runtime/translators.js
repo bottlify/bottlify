@@ -150,6 +150,7 @@ export function createTranslators(state){
     /** The options both the inline emitter and the worker's take. */
     const fixedOptions = {
         checkTransfers: rt.transferChecks !== undefined,
+        ...(settings.watchWrites?.length ? { watchWrites: true } : {}),
         countTransfers: transfersCounted,
         blockProfile: profiling,
         hash: table !== null,
