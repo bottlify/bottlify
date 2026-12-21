@@ -339,6 +339,7 @@ export function storeClient({ ask: request, call, tell }){
     const store = {
         // Made for this executor's runtime, the only one its thread has.
         alone: true,
+        lent: true,
         get: key=>ask(key, false, bytes=>bytes),
         // A record read in place lies in the run's cache once this executor or
         // another asked for it: read there, the process not asked; else asked
@@ -360,7 +361,9 @@ export function storeClient({ ask: request, call, tell }){
             {
                 return record(key, bytes);
             }
-            write('put', [key, bytes, options]);
+            // A view of the run's memory would cross as its place, which the caller gives
+            // back before the process reads it.
+            write('put', [key, writeInput(store, 'put', bytes), options]);
             return Promise.resolve();
         },
         append(key, bytes){

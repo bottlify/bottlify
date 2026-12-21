@@ -10,6 +10,7 @@
  */
 
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
+import { createBatchRooms } from './batch-rooms.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { keptEmitCache, putAll } from './kept.js';
 import { ANY_TOP, keyOf } from './entries.js';
@@ -141,6 +142,9 @@ export function createTranslators(state){
             return null;
         }
     };
+    const batchRooms = createBatchRooms(runOfWorkspace, reason=>{
+        refused[`batch room: ${reason.slice(0, 120)}`] = 1;
+    });
     /** The functions translation workers took from the run's cache, and handed over to keep. */
     const keptCounts = { workerHits: 0, handed: 0, notStored: 0 };
     /** What emitting inline keeps for a relink to take again: the run's cache, and nothing
@@ -171,7 +175,11 @@ export function createTranslators(state){
         flat: !rt.mapped,
         looseStacks: rt.loose,
     });
-    const emitOptions = ()=>({ ...fixedOptions, ...optionsNow() });
+    /** Whether a batch for `store` can lie in the run's memory: a store that keeps
+     * what it is put has an array of its own. @param {any} store */
+    const borrows = store=>!store || store.lent === true;
+    const emitOptions = ()=>({ ...fixedOptions, ...optionsNow(),
+        room: borrows(rt.storeHere()) ? batchRooms.here : undefined });
 
     /**
      * A host adapter that did not acknowledge the setup still needs a self-contained request.
@@ -182,15 +190,17 @@ export function createTranslators(state){
         translator.pending = pending;
         const { id, store } = pending;
         const version = rt.storeVersionFor(store);
+        const room = pending.room = borrows(store)
+            ? batchRooms.forBatch(relink.jobs.length) : null;
         if (translator.progress)
         {
             Atomics.store(translator.progress, 0, 0);
         }
         translator.adapter.post(translator.words === undefined
-            ? { id, relink, layout: emitLayout, features: found, options: emitOptions(),
-                ...version }
+            ? { id, relink, layout: emitLayout, features: found, room,
+                options: { ...fixedOptions, ...optionsNow() }, ...version }
             : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
-                ...version }, transfer);
+                room, ...version }, transfer);
     };
 
     /**
@@ -198,7 +208,7 @@ export function createTranslators(state){
      * @param {Translator} translator
      * @param {{ id: number, batch: import('./emit-built.js').BuiltBatch | null,
      *     compiled?: WebAssembly.Module | null, compileError?: string, message?: string,
-     *     busyMs?: number,
+     *     busyMs?: number, made?: number,
      *     compileMs?: number, packMs?: number }} data
      */
     const onWorkerResults = (translator, data)=>{
@@ -208,6 +218,8 @@ export function createTranslators(state){
             return;
         }
         translator.pending = null;
+        batchRooms.answered(pending.room, (pending.relink ?? pending.metas ?? [0]).length,
+            data.made);
         // The regions cover their blocks until they are published.
         const covers = pending.covers ?? [];
         if (translator.leaving)
@@ -286,8 +298,8 @@ export function createTranslators(state){
             translators.splice(at, 1);
         }
         translator.adapter.terminate();
-        // A worker given up on a batch may still be writing its tables: its range
-        // stays taken rather than be handed to another.
+        // A worker given up on a batch may still be writing its tables and its module:
+        // their ranges stay taken rather than be handed to another.
         if (translator.workspace !== null && !pending)
         {
             /** @type {NonNullable<typeof runOfWorkspace>} */ (runOfWorkspace).give(
@@ -447,6 +459,7 @@ export function createTranslators(state){
         coveredIn,
         kept,
         keptCounts,
+        batchRooms,
         emitCache,
         emitOptions,
         postBatch,

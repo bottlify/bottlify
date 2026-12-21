@@ -261,9 +261,11 @@ export function recordsIn(reader, prefix){
  * A translation store whose records are bodies of the run's cache.
  *
  * @param {RecordsHome} home @param {string} name  the bundle's
+ * @param {(detail: string) => void} [said]  told the first record the cache had no room for;
+ *     the rest are counted (`refused`)
  * @returns {SeedableStore}
  */
-export function createCacheTranslationStore(home, name){
+export function createCacheTranslationStore(home, name, said = console.error){
     const { reader } = home;
     const writes = cacheWrites(reader, KEPT);
     const prefix = recordsPrefixOf(name);
@@ -286,6 +288,7 @@ export function createCacheTranslationStore(home, name){
     };
     let brokenBy = /** @type {string | null} */ (null);
     let closing = false;
+    let lossSaid = false;
     const opened = { records: reader.countNames(prefix, RECORD_END) };
     /** The save put off for the last record's sake. @type {any} */
     let later = null;
@@ -477,6 +480,7 @@ export function createCacheTranslationStore(home, name){
     };
     /** @type {SeedableStore} */
     const store = {
+        lent: true,
         /** The names its records lie under in the run's cache (`recordsIn`). */
         records: prefix,
         recordIndex: home.join?.()?.shared,
@@ -562,7 +566,12 @@ export function createCacheTranslationStore(home, name){
             const one = putting(key);
             /** @param {import('./record-frame.js').Framed} framed */
             const save = framed=>{
-                kept(writes.write(bodyOf(fileNameOf(key)), framed.length, framed.write), one);
+                if (!kept(writes.write(bodyOf(fileNameOf(key)), framed.length, framed.write), one)
+                    && !lossSaid)
+                {
+                    lossSaid = true;
+                    said(`the translation store did not write ${key}: no room in the run's cache`);
+                }
             };
             try
             {

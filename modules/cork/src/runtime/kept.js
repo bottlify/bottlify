@@ -32,13 +32,13 @@ const HEADER = 24;
  */
 
 /**
- * Only the owner can fill a reservation directly.
- * @typedef {Object} KeptSpace
+ * @typedef {Object} KeptSpace  only the owner can fill a reservation directly
  * @property {<T>(name: string, read: (body: Uint8Array) => T) => T | undefined} with
  *     the body read in place inside `read`, never kept past it; undefined on a miss
  * @property {(name: string, bytes: Uint8Array) => boolean} put  a copy kept
  * @property {(name: string, length: number, write: (into: Uint8Array) => void)
  *     => boolean} [fill]  write a reservation directly on the owner's thread
+ * @property {(length: number) => Uint8Array} [piece]  where a body to `put` is written
  * @property {(name: string) => 'hot' | 'cold' | null} [look]  where the body is: cold, on the disk
  */
 
@@ -538,8 +538,8 @@ export function keptEmitCache(space, counts){
                 }
                 return;
             }
-            // A translation worker hands a transferable record to the owner.
-            const bytes = new Uint8Array(entry.length);
+            // A translation worker hands its record to the owner.
+            const bytes = space.piece?.(entry.length) ?? new Uint8Array(entry.length);
             entry.write(bytes);
             if (!space.put(name, bytes) && counts)
             {
@@ -554,18 +554,19 @@ export function keptEmitCache(space, counts){
  * A space a thread that only reads the run's cache keeps through: it reads
  * through `with`, and the entries it would keep wait in `taken()` for the
  * thread that writes, which puts them (`putAll`) - a worker hands them over
- * with its answer, their buffers transferred.
+ * with its answer, written in `piece`s where it has them, else in buffers transferred.
  *
  * @param {<T>(name: string, read: (body: Uint8Array) => T) => T | undefined} read
- * @param {KeptSpace['look']} [look]
+ * @param {KeptSpace['look']} [look] @param {KeptSpace['piece']} [piece]
  * @returns {KeptSpace & { taken: () => { name: string, bytes: Uint8Array }[] }}
  */
-export function readingSpace(read, look = undefined){
+export function readingSpace(read, look = undefined, piece = undefined){
     /** @type {{ name: string, bytes: Uint8Array }[]} */
     let waiting = [];
     return {
         with: read,
         ...look ? { look } : {},
+        ...piece ? { piece } : {},
         put(name, bytes){
             waiting.push({ name, bytes });
             return true;

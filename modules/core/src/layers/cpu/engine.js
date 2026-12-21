@@ -499,6 +499,9 @@ export function engineContractProblem(engineModule, url){
  *     store that lets records go by their last use keeps the two together only as far as a
  *     region read reads its module too, and a region whose module went is a miss
  *     (`missNoModule`).
+ * @property {boolean} [lent]  Whether `put` only borrows its bytes: it has read them once its
+ *     promise settles, so a batch module is put from the run's memory where it was made, and
+ *     its range given back then. A store without it is handed an array of its own. Optional.
  * @property {(key: string, bytes: Uint8Array) => Promise<void>} [append]  Adds the bytes to
  *     the end of a record, or makes one of them; `get` reads it whole. A map a run adds to
  *     (cork's blocks) is written by its additions, not whole at every flush. The bytes are the

@@ -342,8 +342,9 @@ function keptOf(m, first, own, region){
  *     looseStacks?: boolean, checkReads?: boolean, flat?: boolean,
  *     memory?: { shared?: boolean, maxPages?: number },
  *     expansion?: import('../emit/region.js').ExpansionNote | null,
- *     progress?: (index: number) => void }}
+ *     progress?: (index: number) => void, room?: (length: number) => Uint8Array }}
  *     [options]
+ *     room: gives the module its buffers (`batch-rooms.js`), its own without it;
  *     progress: told the index of each job as its emitting begins (and, of a relink's, its
  *     forming before that): a worker's sign of life to its runtime, and the job it is on;
  *     timings: `emitMs` and `encodeMs` are measured (the runtime's `timings`), else 0;
@@ -379,7 +380,7 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
     const leaveOut = options.leaveOut instanceof Set
         ? options.leaveOut
         : new Set(options.leaveOut ?? []);
-    const m = new ModuleBuilder();
+    const m = new ModuleBuilder(options.room);
     const context = prepareModule(m, layout, features, options.memory ?? {}, {
         hash: options.hash === true,
         countTransfers: options.countTransfers === true,
