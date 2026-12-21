@@ -11,10 +11,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     D3DXQuaternionMultiply: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x49, 0x89, 0xd1, 0x4c, 0x89, 0xc2, 0x49, 0x89, 0xc8, 0x48, 0x83, 0xec,
@@ -78,10 +74,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXQuaternionNormalize: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x49, 0x89, 0xc8, 0x48, 0x83, 0xec, 0x20, 0xf3, 0x0f, 0x10, 0x02, 0xf3,
@@ -119,10 +111,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXQuaternionInverse: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x49, 0x89, 0xc8, 0x48, 0x83, 0xec, 0x18, 0xf3, 0x0f, 0x10, 0x02, 0xf3,
@@ -159,10 +147,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXQuaternionLn: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['f32', 'setU32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x49, 0x89, 0xc8, 0x48, 0x83, 0xec, 0x18, 0xf3, 0x0f, 0x10, 0x02, 0xf3,
@@ -203,10 +187,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXQuaternionExp: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x49, 0x89, 0xc8, 0x48, 0x83, 0xec, 0x28, 0xf3, 0x0f, 0x10, 0x02, 0xf3,
@@ -264,10 +244,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXQuaternionRotationAxis: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'f32'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0xf3, 0x0f, 0x11, 0x54, 0x24, 0x18, 0x49, 0x89, 0xc8, 0x48, 0x83, 0xec,
@@ -324,10 +300,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXQuaternionRotationYawPitchRoll: {
-        convention: 'stdcall',
-        params: ['ptr', 'f32', 'f32', 'f32'],
-        returns: 'ptr',
-        uses: ['setF32'],
         leaf: false,
         code: Uint8Array.of(
             0xf3, 0x0f, 0x11, 0x4c, 0x24, 0x10, 0xf3, 0x0f, 0x11, 0x54, 0x24, 0x18,
@@ -415,10 +387,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXQuaternionRotationMatrix: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x49, 0x89, 0xc8, 0x48, 0x83, 0xec, 0x48, 0xf3, 0x0f, 0x10, 0x02, 0xf3,
@@ -532,10 +500,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXQuaternionToAxisAngle: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr'],
-        returns: 'void',
-        uses: ['f32', 'u32', 'setU32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x4c, 0x89, 0x44, 0x24, 0x18, 0x49, 0x89, 0xc8, 0x49, 0x89, 0xd1, 0x48,
@@ -560,10 +524,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXQuaternionSlerp: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr', 'f32'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0xf3, 0x0f, 0x11, 0x5c, 0x24, 0x20, 0x49, 0x89, 0xd1, 0x4c, 0x89, 0xc2,
@@ -673,10 +633,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXQuaternionSquad: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'f32'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x4d, 0x89, 0xc2, 0x49, 0x89, 0xc8, 0x4d, 0x89, 0xcb, 0x49, 0x89, 0xd1,
@@ -992,10 +948,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXQuaternionBaryCentric: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr', 'ptr', 'f32', 'f32'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x4d, 0x89, 0xc2, 0x49, 0x89, 0xc8, 0x48, 0x89, 0xd0, 0x4c, 0x89, 0xca,
@@ -1310,10 +1262,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXQuaternionSquadSetup: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'ptr'],
-        returns: 'void',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x48, 0x89, 0x4c, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10, 0x4c, 0x89,

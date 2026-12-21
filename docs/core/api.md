@@ -74,7 +74,7 @@ is ignored; `executors`, the older name of `cpu.cores`, is refused.
 | `canvas` | `HTMLCanvasElement` | none | The viewport. Its control is transferred once; a second program in the same canvas reuses the worker. |
 | `container` | `Element` | none | Instead of `canvas`: a canvas is made inside it. With neither, the run has no display. |
 | `host` | `'worker'` \| `'thread'` | `'worker'` where `Worker` exists | Where the engine runs. `thread` runs it on the calling thread over the same protocol. |
-| `workerUrl` | string \| `URL` | beside the module | Where `engine.worker.js` is loaded from, for a bundler that moves it. |
+| `workerUrl` | string \| `URL` | beside the module | Where `engine.worker.js` is loaded from, for a bundler that moves it; its `core-*.js` chunks go with it. |
 | `transfer` | `Transferable[]` | none | Buffers in the options to hand over instead of copying (the wasm binaries). |
 | `on` | `{ [event]: handler }` | none | Events subscribed before the start, for what the engine tells while it starts (`bundle-preload`, `layer-needed`), before the app it answers with can be subscribed on. |
 | `screen` | `{ width, height, bitsPerPixel }` | 640 × 480, 32 | The display the program is told it has. |

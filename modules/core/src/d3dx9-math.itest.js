@@ -30,7 +30,7 @@ const MODULES = await Promise.all(['inguest', 'inguest-matrix', 'inguest-vector'
     const model = await loadModel(await readFile(url, 'utf8'), {
         file: `${name}.js`, url: url.href, values,
     });
-    const { COMPILED } = await import(new URL(`./layers/win32/d3dx9/${name}.x86.js`,
+    const { COMPILED } = await import(new URL(`./layers/win32/d3dx9/${name}.calls.js`,
         import.meta.url).href);
     return { model, compiled: /** @type {Record<string, any>} */ (COMPILED) };
 }));

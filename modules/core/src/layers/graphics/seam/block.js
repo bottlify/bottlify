@@ -256,24 +256,6 @@ export function storeCount(words, block, measurement, count){
  */
 export const POLLS_BETWEEN = 128;
 
-/**
- * A function `scripts/guest-code` compiled, as bytes placed at `at`: its
- * `return host()` goes to `trap`, the method's own.
- *
- * @param {{ code: Uint8Array, host?: number }} compiled @param {number} at @param {number} trap
- * @returns {Uint8Array}
- */
-export function compiledAt(compiled, at, trap){
-    const bytes = compiled.code.slice();
-    if (compiled.host !== undefined)
-    {
-        // An address after `mov eax`, else a displacement from the end of the jump.
-        new DataView(bytes.buffer).setUint32(compiled.host, bytes[compiled.host - 1] === 0xb8
-            ? trap >>> 0 : (trap - (at + compiled.host + 4)) >>> 0, true);
-    }
-    return bytes;
-}
-
 /** Who holds `SHADOW.HELD`: a routine in the guest, or the host. */
 export const HELD_GUEST = 1;
 export const HELD_HOST = 2;

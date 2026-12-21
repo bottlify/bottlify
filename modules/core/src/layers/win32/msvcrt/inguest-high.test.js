@@ -16,19 +16,17 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import '../../../../scripts/guest-code/loaded.mjs';
 import { CODE_64, HIGH_64, callLong, longMachine } from '../../../../scripts/guest-code/long.mjs';
 import { longMachine as bridgeMachine } from '../../bridge/internal/long-machine.fixture.js';
 import { guestEntry } from './guest-code.js';
 import { guestThrough } from './guest-window.fixture.js';
 import * as crt from './inguest.js';
-import { COMPILED as CRT_X86 } from './inguest.x86.js';
-import { COMPILED as CRT_X64 } from './inguest.x64.js';
+import { COMPILED as CRT } from './inguest.calls.js';
 import * as int64 from './inguest-int64.js';
-import { COMPILED as INT64_X86 } from './inguest-int64.x86.js';
-import { COMPILED as INT64_X64 } from './inguest-int64.x64.js';
+import { COMPILED as INT64 } from './inguest-int64.calls.js';
 import * as print from './inguest-print.js';
-import { COMPILED as PRINT_X86 } from './inguest-print.x86.js';
-import { COMPILED as PRINT_X64 } from './inguest-print.x64.js';
+import { COMPILED as PRINT } from './inguest-print.calls.js';
 
 /** The buffers, past 4 GiB, and the bytes their low halves name. */
 const HIGH = HIGH_64 + 0x200000;
@@ -37,11 +35,11 @@ const SPAN = 0x100;
 const HALT = 0x0f00;
 const HANDED = 0x0e00;
 
-/** @type {Record<string, { sources: Record<string, any>, i386: Record<string, any>, long: Record<string, any> }>} */
+/** @type {Record<string, { sources: Record<string, any>, compiled: Record<string, import('../../../system/guest-code.js').GuestFunction> }>} */
 const MODULES = {
-    crt: { sources: crt, i386: CRT_X86, long: CRT_X64 },
-    int64: { sources: int64, i386: INT64_X86, long: INT64_X64 },
-    print: { sources: print, i386: PRINT_X86, long: PRINT_X64 },
+    crt: { sources: crt, compiled: CRT },
+    int64: { sources: int64, compiled: INT64 },
+    print: { sources: print, compiled: PRINT },
 };
 
 /**
@@ -144,7 +142,7 @@ test('the x86-64 code follows every pointer past 4 GiB', async t=>{
     for (const c of CASES)
     {
         await t.test(c.name, ()=>{
-            const fn = MODULES[c.module].long[c.name];
+            const fn = MODULES[c.module].compiled[c.name].at(64);
             assert.ok(fn, `${c.name} has x86-64 code`);
             const { bytes, twin } = layout();
             const m = machineWith(bytes, twin);
@@ -166,7 +164,7 @@ test('the handler, through the 64-bit trap, is given every pointer past 4 GiB wh
     for (const c of CASES)
     {
         await t.test(c.name, ()=>{
-            const { sources, i386 } = MODULES[c.module];
+            const { sources, compiled } = MODULES[c.module];
             const { bytes, twin } = layout();
             const m = machineWith(bytes, twin);
             // The process's view, as win32's libraries hand it, at its pointer width.
@@ -178,8 +176,8 @@ test('the handler, through the 64-bit trap, is given every pointer past 4 GiB wh
             // An i64's high half, which win32 hands the bridge for RAX (module.js).
             const setRegisters = (/** @type {Record<string, number>} */ { edx })=>
                 dispatcher.answerHigh(edx >>> 0);
-            const entry = guestEntry(sources[c.name], i386[c.name], { guest: view, setRegisters },
-                { argBytes: 0, handler: ()=>{
+            const entry = guestEntry(sources[c.name], compiled[c.name],
+                { guest: view, setRegisters }, { argBytes: 0, handler: ()=>{
                     throw new Error(`${c.name}: handed to the host`);
                 } });
             dispatcher.register(1, { name: `msvcrt!${c.name}`, ...entry });

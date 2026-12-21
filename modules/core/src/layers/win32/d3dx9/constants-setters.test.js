@@ -15,13 +15,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMPILED } from './constants-setters.x86.js';
-import { COMPILED as LONG } from './constants-setters.x64.js';
+import { COMPILED } from './constants-setters.calls.js';
 import * as sources from './constants-setters.js';
 import { CALLBACK, DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 
-const { same } = equivalence(COMPILED, sources);
-const { sameAt64 } = equivalence(COMPILED, sources, undefined, /** @type {any} */ (LONG));
+const { same } = equivalence(COMPILED, sources, undefined, {});
+const { sameAt64 } = equivalence(COMPILED, sources);
 
 const SELF = DATA;
 const BLOCK = DATA + 0x10;

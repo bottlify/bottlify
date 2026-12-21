@@ -22,9 +22,9 @@ import { IOINFO_EXPORT, IOINFO_LAYOUTS, settle } from './io.js';
 import { INVALID_CRUNTIME_PARAMETER, INVALID_PARAMETERS, createInvalidParameterRuntime,
     watchedExports } from './invalid-parameter.js';
 import * as inGuest from './inguest.js';
-import { COMPILED } from './inguest.x86.js';
+import { COMPILED } from './inguest.calls.js';
 import * as inGuestPrint from './inguest-print.js';
-import { COMPILED as PRINT_CODE } from './inguest-print.x86.js';
+import { COMPILED as PRINT_CODE } from './inguest-print.calls.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 

@@ -13,6 +13,7 @@
  * its own.
  */
 
+import '../../../../scripts/guest-code/loaded.mjs';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createHash } from 'node:crypto';

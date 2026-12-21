@@ -16,9 +16,9 @@
  * Such a function is written once, in JavaScript, marked `@guestCode`
  * (`inguest.js`); the build compiles it to i386 (`scripts/guest-code/`) into
  * a module beside it (`inguest.x86.js`), and `guestEntry` makes the export of
- * the two: the x86 as its code, the JavaScript as its handler -- the
- * reference the x86 is tested against, and the answer wherever a handler is
- * asked for directly.
+ * the JavaScript and the function's declaration (`inguest.calls.js`): the x86
+ * as its code, the JavaScript as its handler -- the reference the x86 is tested
+ * against, and the answer wherever a handler is asked for directly.
  *
  * A 64-bit process runs no i386. Where the build also compiled the source to
  * x86-64 (`inguest.x64.js`, under the x64 convention), the export carries
@@ -27,22 +27,6 @@
  * bytes -- the export is its handler's trap there.
  */
 
-import { COMPILED as RUNTIME } from './inguest.x86.js';
-import { COMPILED as RUNTIME_LONG } from './inguest.x64.js';
-import { COMPILED as MATH } from './inguest-math.x86.js';
-import { COMPILED as MATH_LONG } from './inguest-math.x64.js';
-import { COMPILED as PRINT } from './inguest-print.x86.js';
-import { COMPILED as PRINT_LONG } from './inguest-print.x64.js';
-import { COMPILED as FLOAT } from './inguest-float.x86.js';
-import { COMPILED as FLOAT_LONG } from './inguest-float.x64.js';
-import { COMPILED as STRING } from './inguest-string.x86.js';
-import { COMPILED as STRING_LONG } from './inguest-string.x64.js';
-import { COMPILED as RTTI } from './inguest-rtti.x86.js';
-import { COMPILED as RTTI_LONG } from './inguest-rtti.x64.js';
-import { COMPILED as INT64 } from './inguest-int64.x86.js';
-import { COMPILED as INT64_LONG } from './inguest-int64.x64.js';
-import { COMPILED as SCAN } from './inguest-scan.x86.js';
-import { COMPILED as SCAN_LONG } from './inguest-scan.x64.js';
 import { setSingle } from './float.js';
 import { wholeAddress } from '../common/pointers.js';
 import { createGuest } from '../common/guest.js';
@@ -51,46 +35,6 @@ import { argBytesOf } from '../../../system/signature.js';
 
 /** How much of a long copy is read before it is written. */
 const MOVE_CHUNK = 0x10000;
-
-/**
- * Each function's x86-64 code by its i386, the two compiled from one source:
- * an export is bound with the record the build made, and finds the other by it.
- *
- * @type {Map<CompiledGuestCode, CompiledGuestCode>}
- */
-const LONG_CODE = new Map();
-/** @type {[Record<string, CompiledGuestCode>, Record<string, CompiledGuestCode>][]} */
-const PAIRS = [[RUNTIME, RUNTIME_LONG], [MATH, MATH_LONG], [PRINT, PRINT_LONG],
-    [FLOAT, FLOAT_LONG], [STRING, STRING_LONG], [RTTI, RTTI_LONG], [INT64, INT64_LONG],
-    [SCAN, SCAN_LONG]];
-/**
- * Pairs each function of a module's x86-64 with its i386 record, so that an
- * export bound with the i386 (`guestEntry`, `guestExport`) carries the x86-64
- * a 64-bit process places: called once for each module the build compiles at
- * 64 bits (`LONG` in scripts/build-guest-code.mjs), by the library it serves.
- *
- * @param {Readonly<Record<string, CompiledGuestCode>>} i386
- * @param {Readonly<Record<string, CompiledGuestCode>>} long
- */
-export function withLongCode(i386, long){
-    for (const [name, compiled] of Object.entries(long))
-    {
-        LONG_CODE.set(i386[name], compiled);
-    }
-}
-for (const [i386, long] of PAIRS)
-{
-    withLongCode(i386, long);
-}
-
-/**
- * The x86-64 the build compiled from the same source as an i386 record, or
- * undefined where it made none.
- *
- * @param {CompiledGuestCode} compiled
- * @returns {CompiledGuestCode | undefined}
- */
-export const longCodeOf = compiled=>LONG_CODE.get(compiled);
 
 /** The helpers that take a float apart, which read no guest memory. */
 const FLOAT_BITS = ['floatBits', 'floatOfBits', 'doubleLow', 'doubleHigh', 'low64', 'high64',
@@ -141,20 +85,8 @@ const FLOAT_BIT_HELPERS = {
  *     result (a bigint, or a number truncated as `fisttp` truncates).
  */
 
-/**
- * What the build made of a `@guestCode` function.
- *
- * @typedef {Object} CompiledGuestCode
- * @property {'cdecl' | 'stdcall' | 'thiscall'} convention
- * @property {readonly ('i32' | 'u32' | 'ptr' | 'f64' | 'f32' | 'f32bits' | 'x87' | 'i64')[]} params
- * @property {'i32' | 'u32' | 'ptr' | 'f64' | 'f32' | 'i64' | 'void'} returns
- * @property {readonly string[]} uses   The guest's helpers the source takes.
- * @property {Uint8Array} code
- * @property {number} [host]  Where the jump to the trap into the host's handler
- *     takes its target, in a function that hands some calls to it (`return
- *     host()`): a `jmp rel32`'s displacement (the byte before 0xe9), or the
- *     address a `jmp eax` goes to (0xb8, `mov eax`).
- */
+/** @typedef {import('../../../system/guest-code.js').CompiledGuestCode} CompiledGuestCode */
+/** @typedef {import('../../../system/guest-code.js').GuestFunction} GuestFunction */
 
 /**
  * What the binding hands a `code` export: the means to register the trap its
@@ -494,12 +426,14 @@ export function guestMemory(host){
  * A function that hands some calls to the host (`return host()`) is given
  * the handler it hands them to: its code, bound, jumps to a trap into it.
  *
- * Where the build made x86-64 code from the same source (`longCodeOf`), the
+ * Where the build made x86-64 code from the same source (`wide`), the
  * export has it as `long`, bound the same way, for a 64-bit process to place
  * instead of `code`: its hand-over jumps to the trap with the arguments where
  * the x64 convention passes them, which the bridge's 64-bit trap reads.
  *
- * @param {CompiledGuestCode} compiled
+ * Either is read as it is bound, when the process's width is loaded.
+ *
+ * @param {GuestFunction} compiled
  * @param {HostFallback} [fallback]
  * @returns {{ convention: string, argBytes?: number, sig?: string,
  *     floats?: Record<number, 'f32' | 'f64'>, addresses?: number[], returns?: string,
@@ -510,7 +444,7 @@ export function guestExport(compiled, fallback){
     const { convention } = compiled;
     const argBytes = compiled.params.reduce((sum, type)=>
         sum + (type === 'f64' || type === 'i64' ? 8 : type === 'x87' ? 0 : 4), 0);
-    if (compiled.host !== undefined && !fallback)
+    if (compiled.uses.includes('host') && !fallback)
     {
         throw new Error('guest code: a function that hands calls to the host wants its handler');
     }
@@ -554,11 +488,12 @@ export function guestExport(compiled, fallback){
         ...quadwords.length > 0 ? { quadwords } : {},
         ...addresses.length > 0 ? { addresses } : {}, ...returns ? { returns } : {} };
     /**
-     * The code with its jump to the trap filled in, where it has one.
+     * A width's code with its jump to the trap filled in, where it has one.
      *
-     * @param {CompiledGuestCode} record @param {CodeBuilder} [builder]
+     * @param {32 | 64} bits @param {CodeBuilder} [builder]
      */
-    const bound = (record, builder)=>{
+    const bound = (bits, builder)=>{
+        const record = /** @type {CompiledGuestCode} */ (compiled.at(bits));
         const { host } = record;
         if (host === undefined || !fallback)
         {
@@ -585,12 +520,11 @@ export function guestExport(compiled, fallback){
         new DataView(bytes.buffer).setUint32(host, trap >>> 0, true);
         return bytes;
     };
-    const long = LONG_CODE.get(compiled);
     return {
         convention, argBytes, ...declared,
-        code: (/** @type {CodeBuilder | undefined} */ builder)=>bound(compiled, builder),
-        ...long ? { long: (/** @type {CodeBuilder | undefined} */ builder)=>bound(long, builder) }
-            : {},
+        code: (/** @type {CodeBuilder | undefined} */ builder)=>bound(32, builder),
+        ...compiled.wide ? { long: (/** @type {CodeBuilder | undefined} */ builder)=>
+            bound(64, builder) } : {},
     };
 }
 
@@ -600,7 +534,7 @@ export function guestExport(compiled, fallback){
  * reads them and its result answered where the x86 leaves it.
  *
  * @param {Function} source  The `@guestCode` function.
- * @param {CompiledGuestCode} compiled
+ * @param {GuestFunction} compiled
  * @param {EntryHost} host
  * @param {HostFallback} [fallback]  What `return host()` answers with, in the
  *     handler and through the trap the code jumps to.

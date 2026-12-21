@@ -16,8 +16,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMPILED } from './inguest-rtti.x86.js';
-import { COMPILED as LONG } from './inguest-rtti.x64.js';
+import { COMPILED } from './inguest-rtti.calls.js';
 import { CODE_64, HIGH_64, callLong, longMachine } from
     '../../../../scripts/guest-code/long.mjs';
 import * as sources from './inguest-rtti.js';
@@ -27,7 +26,7 @@ import { classGraph } from '../../../../scripts/guest-code/class-graph.mjs';
 // The i386 over the 32-bit layout alone: the x86-64 follows quadword pointers,
 // which that layout has none of.
 const { same } = equivalence(COMPILED, sources, undefined, {});
-const { sameAt64 } = equivalence(COMPILED, sources, undefined, LONG);
+const { sameAt64 } = equivalence(COMPILED, sources);
 
 /** The hierarchy at DATA, with the long names. */
 const hierarchy = ()=>classGraph(DATA, { long: true });
@@ -107,7 +106,7 @@ test('past 4 GiB a cast follows the object\'s pointers whole: the vtable, the lo
     const object = graph.subobject(0);
     const second = graph.subobject(8);
     const m = longMachine({ space: 2 ** 33 });
-    m.write(CODE_64, /** @type {any} */ (LONG).__RTDynamicCast.code);
+    m.write(CODE_64, /** @type {any} */ (COMPILED.__RTDynamicCast.at(64)).code);
     m.write(HALT, [0xf4]);
     m.write(HIGH, Array.from(graph.image));
     // 4 GiB below, another object's bytes: a pointer cut to its low half reads these.

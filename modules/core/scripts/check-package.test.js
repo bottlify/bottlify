@@ -12,7 +12,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { closureProblems, packageProblems, sourceClosure } from './check-package.mjs';
+import {
+    chunkProblems, closureProblems, packageProblems, sourceClosure,
+} from './check-package.mjs';
 
 const manifest = {
     exports: {
@@ -89,4 +91,25 @@ test('a source entry needs every module it imports packed, and no type a comment
         'src/lazy.js'].map(path=>({ path }));
     assert.deepEqual(closureProblems(files, entry, read),
         ['src/c.js: imported by a source entry, not in the tarball']);
+});
+
+test('a chunk a built module names is packed, and one nothing names is an old build\'s', ()=>{
+    const built = {
+        'dist/engine.worker.js': 'import{a}from"./core-chunk-AAAAAAAA.js";a();',
+        'dist/core-chunk-AAAAAAAA.js': 'var a=()=>import("./core-inguest.x86-BBBBBBBB.js");',
+        'dist/core-inguest.x86-BBBBBBBB.js': '',
+        'dist/cork/index.js': 'import"./cork-chunk-CCCCCCCC.js";',
+        'dist/cork/cork-chunk-CCCCCCCC.js': '',
+    };
+    /** @param {string} path */
+    const read = path=>/** @type {Record<string, string>} */ (built)[path] ?? '';
+    const files = Object.keys(built).map(path=>({ path }));
+    assert.deepEqual(chunkProblems(files, read), []);
+    assert.deepEqual(chunkProblems(files.filter(({ path })=>!/BBBB|CCCC/.test(path)), read), [
+        'dist/core-inguest.x86-BBBBBBBB.js: named by dist/core-chunk-AAAAAAAA.js, '
+            + 'not in the tarball',
+        'dist/cork/cork-chunk-CCCCCCCC.js: named by dist/cork/index.js, not in the tarball',
+    ]);
+    assert.deepEqual(chunkProblems([...files, { path: 'dist/core-chunk-DDDDDDDD.js' }], read),
+        ['dist/core-chunk-DDDDDDDD.js: a chunk no built module names']);
 });

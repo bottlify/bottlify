@@ -10,10 +10,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     MultiByteToWideChar: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'ptr', 'u32', 'ptr', 'u32'],
-        returns: 'i32',
-        uses: ['u8', 'setU16', 'host'],
         host: 239,
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x8b, 0x6c, 0x24, 0x1c, 0x8b, 0x44, 0x24, 0x14,
@@ -40,10 +36,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     WideCharToMultiByte: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'ptr', 'u32', 'ptr', 'u32', 'u32', 'ptr'],
-        returns: 'i32',
-        uses: ['u16', 'setU8', 'setU32', 'host'],
         host: 280,
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x8b, 0x6c, 0x24, 0x1c, 0x8b, 0x44, 0x24, 0x14,
@@ -73,10 +65,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     FlushInstructionCache: {
-        convention: 'stdcall',
-        params: ['u32', 'ptr', 'u32'],
-        returns: 'i32',
-        uses: [],
         code: Uint8Array.of(
             0xb8, 0x01, 0x00, 0x00, 0x00, 0xc2, 0x0c, 0x00,
         ),
