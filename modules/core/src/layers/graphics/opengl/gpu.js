@@ -410,6 +410,8 @@ const DUMPS_KEPT = 120;
 const CHECKED_FRAME_BYTES = 32 << 20;
 /** The most of one range a check reads back: a draw from a large buffer reads its start. */
 const CHECKED_BYTES = 1 << 18;
+/** How many later recordings of other contexts one may stay open beside before it is sent. */
+const OPEN_CUTS = 8;
 /** Bytes of kept ranges' device buffers let go that wait for a range of their size. */
 const KEPT_SPARE_BYTES = 8 << 20;
 
@@ -965,9 +967,10 @@ export function createGpuRenderer(services){
      *     once it has been replayed and counted
      * @property {string[]} texels  the keys of what its uploads and depth writes keep in
      *     the store until it is replayed (`keptForReplay`)
+     * @property {number} cut  the number of its cut, had since it was opened
      */
-    /** @type {WeakMap<object, Recording>} */
-    const recordings = new WeakMap();
+    /** By context, those open. @type {Map<object, Recording>} */
+    const recordings = new Map();
     let nextFrame = 1;
     /** Frames recorded and not yet flushed: what a buffer write may still collide with. */
     /** @type {Set<number>} */
@@ -1977,7 +1980,7 @@ export function createGpuRenderer(services){
         /** @type {Uint8Array | null} */
         let bytes = null;
         chain = recorded.then(async()=>{
-            const frame = backend.beginFrame();
+            const frame = backend.beginFrame({ cut: null });
             const reads = Array.from({ length: layers }, (_, layer)=>frame.snapshot({
                 texture: home.texture, width: image.width, height: rows, format: home.format,
                 mipLevel: home.level, layer: home.face + layer }));
@@ -3208,6 +3211,7 @@ export function createGpuRenderer(services){
                 replayed: null,
                 texels: [],
                 uniforms: backend.recordUniforms(),
+                cut: backend.openRecording(),
             };
             unflushed.add(recording.id);
             recordings.set(context, recording);
@@ -7017,7 +7021,7 @@ export function createGpuRenderer(services){
             return;
         }
         chain = chain.then(async()=>{
-            const frame = backend.beginFrame();
+            const frame = backend.beginFrame({ cut: null });
             /** @type {() => Promise<any>} */
             let read;
             // Ended whatever the read says: a format with no row pitch to
@@ -7130,13 +7134,11 @@ export function createGpuRenderer(services){
      * @param {DrawableSurfaces} target
      * @param {any} shown   the opaque copy this frame is shown through, or null
      *        for the part of a frame a read needs drawn, which is not shown
-     * @param {number | undefined} cut   the backend's cut this recording was
-     *        queued as; none for that part of a frame
      * @param {any} [read]   a surface whose texels the frame ends by copying out
      * @returns {Promise<{ width: number, height: number, data: Uint8Array } | null>}
      *     what `read` held once the recording was drawn
      */
-    const replay = async(recording, target, shown, cut, read)=>{
+    const replay = async(recording, target, shown, read)=>{
         const show = shown ? pipelineFor(showKey(COLOUR_FORMAT), generateShow(),
             showDescriptor(COLOUR_FORMAT), SINGLE_TEXTURE_PLAN) : null;
         const listed = show ? [...recording.pipelines, show] : recording.pipelines;
@@ -7182,7 +7184,7 @@ export function createGpuRenderer(services){
         let tessellatedDraws = NO_ITEMS;
         /** @type {(() => Promise<Uint8Array[]>) | null} */
         let roomRead = null;
-        const frame = backend.beginFrame({ cut });
+        const frame = backend.beginFrame({ cut: recording.cut });
         const probing = recording === newest;
         // Which candidates the read-backs go to: the window the probe named,
         // or the frame's last draws sampling the texture. Chosen here, where
@@ -7642,6 +7644,29 @@ export function createGpuRenderer(services){
     };
 
     /**
+     * What the context recorded so far, cut off to be replayed. What is let go of waits for
+     * the recordings of every context, so one left open for long, by a thread that loads and
+     * never swaps, is sent first.
+     *
+     * @param {object} context
+     * @returns {Recording}
+     */
+    const cutOff = context=>{
+        const recording = recordingOf(context);
+        recordings.delete(context);
+        for (const [other, open] of recordings)
+        {
+            const surfaces = drawables.get(other);
+            if (surfaces && open.cut < recording.cut - OPEN_CUTS)
+            {
+                void flush(other, surfaces, null);
+            }
+        }
+        backend.markPresent(undefined, recording.cut);
+        return recording;
+    };
+
+    /**
      * Replays what the context recorded so far now, in a frame of its own
      * that shows nothing; what it draws next goes into a recording of its
      * own over the result.
@@ -7651,13 +7676,12 @@ export function createGpuRenderer(services){
      * @returns {Promise<{ width: number, height: number, data: Uint8Array } | null>}
      */
     const flush = (context, surfaces, read)=>{
-        const recording = recordingOf(context);
-        recordings.delete(context);
+        const recording = cutOff(context);
         /** @type {{ width: number, height: number, data: Uint8Array } | null} */
         let shot = null;
         chain = chain
             .then(async()=>{
-                shot = await replay(recording, surfaces, null, undefined, read);
+                shot = await replay(recording, surfaces, null, read);
             })
             .catch(error=>{
                 unflushed.delete(recording.id);
@@ -7742,7 +7766,7 @@ export function createGpuRenderer(services){
             /** @type {Uint8Array | null} */
             let bytes = null;
             chain = recorded.then(async()=>{
-                const frame = backend.beginFrame();
+                const frame = backend.beginFrame({ cut: null });
                 const read = frame.copyOut([{ buffer: held.gpu.gpu, offset: 0,
                     size: buffer.size }]);
                 frame.end();
@@ -7911,8 +7935,7 @@ export function createGpuRenderer(services){
             {
                 return null;
             }
-            const recording = recordings.get(context) ?? recordingOf(context);
-            recordings.delete(context);
+            const recording = cutOff(context);
             newest = recording;
             stats.frames++;
             if (dumpDraws)
@@ -7954,10 +7977,9 @@ export function createGpuRenderer(services){
                 [target.colour, target.front] = [target.front, target.colour];
                 target.target = { ...target.target, colours: [target.colour] };
             }
-            const cut = backend.markPresent();
             chain = chain
                 .then(async()=>{
-                    await replay(recording, drawn, shown, cut);
+                    await replay(recording, drawn, shown);
                 })
                 .catch(error=>{
                     unflushed.delete(recording.id);
