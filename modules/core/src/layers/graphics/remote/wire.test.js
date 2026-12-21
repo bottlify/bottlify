@@ -776,3 +776,41 @@ test('a ring run\'s pieces read back as they went, read where they lie through o
     assert.equal(objects.size, 1);
     assert.equal(words.size, 1);
 });
+
+test('a run\'s list of objects is read into the reading\'s one list, an answer\'s into its own',
+    ()=>{
+        const writer = writerOverRing();
+        const refOf = (/** @type {any} */ value)=>value?.number;
+        for (const run of [[{ number: 3 }, null, { number: 4 }], [{ number: 5 }]])
+        {
+            writer.u8(OP.CALL);
+            writer.u32(0);
+            writer.string('commands');
+            writer.u8(2);
+            writer.value(7, refOf);
+            writer.list(run, refOf);
+            writer.u8(0);
+            writer.u8(WAIT.NONE);
+        }
+        const { buffer, length } = writer.give();
+        /** @type {any[][]} */
+        const lists = [];
+        /** @type {any[]} */
+        const seen = [];
+        createReader({ ref: number=>({ ref: number }), service: ()=>null }).read(buffer, call=>{
+            const list = /** @type {any[]} */ (call.a)[1];
+            lists.push(list);
+            seen.push(list.map((/** @type {any} */ one)=>one?.ref ?? null));
+        }, length);
+        assert.deepEqual(seen, [[3, null, 4], [5]], 'each run\'s objects, as many as it named');
+        assert.equal(lists[0], lists[1], 'one list, read into again by the next run');
+
+        const answer = writerOverRing();
+        answer.list([{ number: 9 }], refOf);
+        const given = answer.give();
+        const owned = createReader({ ref: number=>({ ref: number }), service: ()=>null,
+            owned: true });
+        const first = owned.value(given.buffer, given.length);
+        assert.deepEqual(first.map((/** @type {any} */ one)=>one.ref), [9]);
+        assert.notEqual(first, owned.value(given.buffer, given.length), 'a list of its own');
+    });

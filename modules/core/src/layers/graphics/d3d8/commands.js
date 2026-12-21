@@ -279,19 +279,19 @@ export function commandSet(slots, table){
     const mostArgs = Math.max(0, ...Object.values(table).map(entry=>entry.args));
 
     /**
-     * The objects the records name, in the order `runCommands` takes them:
-     * what each pointer an object argument holds is published as. `each`
-     * sees every record on the way, so a reader needs no walk of its own.
+     * The objects the records name, in `runCommands`'s order, into a list the
+     * caller keeps across runs. `each` sees every record on the way.
      *
      * @param {ByteSource} records
      * @param {(pointer: number) => any} objectAt
-     * @param {(slot: number, arg: (index: number) => number) => void} [each]
+     * @param {((slot: number, arg: (index: number) => number) => void) | null} [each]
+     * @param {any[]} [into]
      * @returns {any[]}
      */
-    const commandObjects = (records, objectAt, each)=>{
+    const commandObjects = (records, objectAt, each = null, into = [])=>{
         const all = commandWords(records);
-        /** @type {any[]} */
-        const objects = [];
+        const objects = into;
+        let count = 0;
         let at = 0;
         // One reader for the run, not one a record: a frame's run is hundreds.
         const argAt = (/** @type {number} */ index)=>commandWord(all, at + ARGS + index);
@@ -307,15 +307,17 @@ export function commandSet(slots, table){
             const named = entry.objects ?? NO_OBJECTS;
             for (let k = 0; k < named.length; k++)
             {
-                objects.push(objectAt(commandWord(all, at + ARGS + named[k])) ?? null);
+                objects[count++] = objectAt(commandWord(all, at + ARGS + named[k])) ?? null;
             }
             const copied = entry.copiedObjects?.(argAt) ?? 0;
             for (let index = 0; index < copied; index++)
             {
-                objects.push(objectAt(commandWord(all, at + ARGS + entry.args + index)) ?? null);
+                objects[count++] = objectAt(commandWord(all, at + ARGS + entry.args + index))
+                    ?? null;
             }
             at += length;
         }
+        objects.length = count;
         return objects;
     };
 

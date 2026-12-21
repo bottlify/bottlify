@@ -666,6 +666,32 @@ converted  30000 calls  1833.83 ns/call
 
 From `core d61680c6d, Node 26.15.0 on a shared 8 GB arm64 Mac, 2026-12-21`. One warm pass then one timed pass. The assumed tables have 8, 128 or 4096 disjoint routines. Lookups alternate between an interior address and a return below the table. Spin time includes the initial drain amortised over eleven quiet polls per wait on a simulated clock. Event times include conversion, delivery through Cellar and the receiver pump for a frame, eight report rows and a nested bigint with float samples. For comparisons with older senders the tool calls their separate shared handle check when exported. Compare repeated runs in alternating checkouts.
 
+### What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, and does the played frame ask the GPU what a device of its own asks?
+
+[`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--digest [--dump <dir>]] [--profile <file>]`
+
+```
+remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 22.23.5
+run 1: engine 4.94 ms a frame (min 4.38, max 10.39); worker 3.39 ms a frame (min 2.90)
+run 2: engine 4.18 ms a frame (min 3.94, max 7.86); worker 3.19 ms a frame (min 2.80)
+run 3: engine 4.35 ms a frame (min 3.93, max 7.86); worker 3.11 ms a frame (min 2.80)
+allocated a frame, sampled: engine 52 KB, worker 743 KB; a draw: engine 88 bytes, worker 1268 bytes
+  engine   10 KB  readU32 pointers.fixture.js:123
+  engine    7 KB  set :0 <- keep drawn.js:240
+  engine    6 KB  subarray :0 <- window pointers.fixture.js:128
+  engine    4 KB  keep drawn.js:240
+  engine    4 KB  writtenSpans changed.js:396
+  engine    3 KB  commandObjects commands.js:291
+  worker  134 KB  prepareProgram render.js:7156
+  worker   98 KB  bufferFor render.js:6108
+  worker   84 KB  drawIndexedPrimitive render.js:11571
+  worker   60 KB  subarray :0 <- constantBlocks programmable.js:197
+  worker   47 KB  constantBlocks programmable.js:197
+  worker   34 KB  prepareDraw render.js:10022
+```
+
+From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 6 on claude/graphics-no-garbage 7ae0310 with the bench of this change, node 22.23.5 on a 4-core Linux VM, 2026-12-21`. A line a run: the median over the frames after the warm ones of the engine's time a frame (the frame's wall time less the worker's) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer, the fake GPU's work). Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller; the fake GPU's own (fake-device.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.
+
 ### How much JS heap and time does each translation stage cost per region, and how much of a kept relink still goes to forming?
 
 [`bench/emit-stages.mjs`](bench/emit-stages.mjs): `node tools/bench/emit-stages.mjs [--runs 3] [--json FILE] [--check | --write]`
@@ -955,6 +981,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 - [`lib/copy-guard.mjs`](lib/copy-guard.mjs) - In a node test run (node --import), which core functions copy the bytes of memories marked as the program's, or write host bytes into them - for copy-guard.mjs
 - [`lib/emit-corpus.mjs`](lib/emit-corpus.mjs) - The image walk, seeded sequences and host options shared by the emit digest and translation benchmark
 - [`lib/common.mjs`](lib/common.mjs) - isMain, options, a median, where bundles lie (BOTTLIFY_BUNDLES)
+- [`lib/side-allocations.mjs`](lib/side-allocations.mjs) - which side of a command path allocated a sampled byte, the engine's or the graphics worker's, when both run in one thread: marks in the samples' order, the fake GPU's left out
 - [`lib/closed-clock.mjs`](lib/closed-clock.mjs) - the machine's time taken out of a counted run: the clock and the timers moved by what the program does
 - [`lib/thread-profile.mjs`](lib/thread-profile.mjs) - a V8 CPU profile of the Node thread a tool runs the engine on, over a window of the run (install-watch and launch-probe --cpu-profile FILE:FROM:FOR)
 - [`lib/qemu-count.mjs`](lib/qemu-count.mjs) - node under qemu-x86_64 with the counting plugin: marks, totals by kind of code, the plugin built

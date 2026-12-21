@@ -70,7 +70,7 @@ import { DOMAIN_ENTRIES, FIRST_PATCH_LIST, createTessellation } from './tessella
 import { GEOMETRY_DRAW_ENTRIES, createGeometry } from './geometry.js';
 import { LockFlags } from '../webgpu/internal/buffers.js';
 import { textureBreach } from '../webgpu/features.js';
-import { pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
+import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from './sm4.js';
 import { SYSTEM_VALUE } from './dxbc.js';
 
@@ -1061,19 +1061,19 @@ export function createRenderer(services){
             guest.memory.snapshot(base + at, length, backing.bytes.subarray(at, at + length));
             return { start: at, end: at + length };
         }
-        const spans = writtenSpans(tracked, base, backing.guest.length, at, at + length);
-        if (spans.length === 0)
+        const count = writtenSpans(tracked, base, backing.guest.length, at, at + length);
+        if (count === 0)
         {
             return null;
         }
         // Each span copied once, from where the program wrote it.
-        for (let index = 0; index < spans.length; index += 2)
+        for (let index = 0; index < count; index += 2)
         {
-            const start = spans[index];
-            const end = spans[index + 1];
+            const start = WRITTEN_SPANS[index];
+            const end = WRITTEN_SPANS[index + 1];
             guest.memory.snapshot(base + start, end - start, backing.bytes.subarray(start, end));
         }
-        return { start: spans[0], end: spans[spans.length - 1] };
+        return { start: WRITTEN_SPANS[0], end: WRITTEN_SPANS[count - 1] };
     };
 
     /**

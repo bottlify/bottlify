@@ -58,9 +58,9 @@ test('an indexed draw reports the vertices its indices name, never fewer than it
         const drawsFrom = (/** @type {any} */ buffer, /** @type {number} */ from,
             /** @type {number} */ to)=>reported.push([buffer, from, to]);
         const declaredCount = vertices - base;
-        // The streams as the devices pass them, an iterator over their table:
-        // read once by the scan of the indices, they reported nothing.
-        const streams = new Map([[0, { buffer: vertexBuffer, offset: 0, stride }]]).values();
+        // The streams as the devices pass them: read by the scan of the indices and again
+        // for the report.
+        const streams = [{ buffer: vertexBuffer, offset: 0, stride }];
         reportDynamicReads(drawsFrom, streams, base, declaredCount, indices, startIndex, indexCount,
             { guest: portOver(memory, {
                 window(at, n){

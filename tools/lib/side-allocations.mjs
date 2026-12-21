@@ -1,0 +1,147 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * What each side of a command path allocates when both run in one thread under V8's
+ * sampling heap profiler: the engine's thread recording and the graphics worker playing.
+ * A side is told by marks in the samples' order - an array of a length nothing else
+ * makes, large enough to be sampled for certain - because a profile's stacks lose what
+ * V8 inlined and the order of its samples does not. Each mark opens or closes its side.
+ * What the fake GPU makes, and what it calls makes, is the bench's stand-in, no side's.
+ */
+
+/** The mark of each side, by its length in elements. */
+export const MARKS = { engine: 1531, worker: 1543 };
+
+/**
+ * Whether a sample is a mark of `length` elements: its elements' store, alone or made in
+ * one piece by optimised code with the array and its memento. Elements are 8 bytes in
+ * node's V8 and 4 in a browser's, whose pointers are compressed (Electron's).
+ * @param {number} size @param {number} length
+ */
+const isMark = (size, length)=>{
+    const wide = size - (16 + 8 * length);
+    const narrow = size - (8 + 4 * length);
+    return wide === 0 || wide === 32 || wide === 48 || narrow === 0 || narrow === 16
+        || narrow === 24;
+};
+
+/**
+ * The marks of one profiled run: `mark` makes one while `marking` is on, `side` runs
+ * work between two of a side's.
+ */
+export function createMarks(){
+    /** Where a mark is kept, so that it is made. */
+    const kept = { mark: /** @type {unknown} */ (null), marking: false };
+    /** @param {number} length */
+    const mark = length=>{
+        if (kept.marking)
+        {
+            kept.mark = new Array(length);
+        }
+    };
+    return {
+        mark,
+        /** @param {boolean} on */
+        marking: on=>{
+            kept.marking = on;
+        },
+        /**
+         * A side's work, marked.
+         * @template T @param {'engine' | 'worker'} name @param {(value?: any) => T} work
+         * @param {any} [value]
+         */
+        side: (name, work, value = undefined)=>{
+            mark(MARKS[name]);
+            try
+            {
+                return work(value);
+            }
+            finally
+            {
+                mark(MARKS[name]);
+            }
+        },
+    };
+}
+
+/**
+ * The bytes a sampled profile says each side allocated, its samples taken in order between
+ * the marks: the worker's while it is open, else the engine's while that is open, else the
+ * bench's own; what the fake device makes, and what it calls makes, is no side's. Throws
+ * when a side is left open: then the sides cannot be told apart, and no figure is given.
+ * @param {any} profile
+ * @returns {{ engine: number, worker: number,
+ *     sites: { engine: Map<string, number>, worker: Map<string, number> } }}
+ */
+export function allocatedBySide(profile){
+    /** @type {Map<number, number>} */
+    const selfBytes = new Map();
+    /** @type {Map<number, string>} */
+    const siteOf = new Map();
+    /** What the fake device made, and what it called made: the bench's GPU, not ours. */
+    const device = new Set();
+    /** @param {any} frame */
+    const named = frame=>`${frame.functionName || '(anonymous)'} `
+        + `${frame.url.slice(frame.url.lastIndexOf('/') + 1)}:${frame.lineNumber + 1}`;
+    /**
+     * A built-in's site is named with its caller's (`next :0 <- uniformsOf gpu.js:3470`).
+     * @param {any} node @param {boolean} inDevice @param {string} caller
+     */
+    const walk = (node, inDevice, caller)=>{
+        selfBytes.set(node.id, node.selfSize);
+        const frame = node.callFrame;
+        const here = inDevice || frame.url.endsWith('/fake-device.js');
+        if (here)
+        {
+            device.add(node.id);
+        }
+        const name = named(frame);
+        siteOf.set(node.id, frame.url === '' && caller ? `${name} <- ${caller}` : name);
+        for (const child of node.children)
+        {
+            walk(child, here, name);
+        }
+    };
+    walk(profile.head, false, '');
+    /** @type {Map<number, number>} */
+    const sampled = new Map();
+    for (const sample of profile.samples)
+    {
+        sampled.set(sample.nodeId, (sampled.get(sample.nodeId) ?? 0) + sample.size);
+    }
+    const samples = [...profile.samples].sort((a, b)=>a.ordinal - b.ordinal);
+    const sides = { engine: 0, worker: 0 };
+    /** Bytes by allocating site (`function file:line`), each side's. */
+    const sites = { engine: new Map(), worker: new Map() };
+    let engine = false;
+    let worker = false;
+    for (const sample of samples)
+    {
+        if (isMark(sample.size, MARKS.engine))
+        {
+            engine = !engine;
+        }
+        else if (isMark(sample.size, MARKS.worker))
+        {
+            worker = !worker;
+        }
+        else if ((worker || engine) && !device.has(sample.nodeId))
+        {
+            const side = worker ? 'worker' : 'engine';
+            const size = sample.size * /** @type {number} */ (selfBytes.get(sample.nodeId))
+                / /** @type {number} */ (sampled.get(sample.nodeId));
+            sides[side] += size;
+            const site = siteOf.get(sample.nodeId);
+            sites[side].set(site, (sites[side].get(site) ?? 0) + size);
+        }
+    }
+    if (engine || worker)
+    {
+        throw new Error('a mark was not sampled: the sides cannot be told apart');
+    }
+    return { ...sides, sites };
+}

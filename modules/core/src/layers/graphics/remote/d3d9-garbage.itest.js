@@ -1,0 +1,78 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * What a Direct3D 9 frame leaves for the collector on each side of the graphics worker's
+ * command path, measured by `tools/bench/d3d9-ring-draws.mjs` (V8's sampling heap
+ * profiler, garbage included, the fake GPU's own left out): the engine's thread records
+ * the device's command ring and ships it, the worker plays it. Sites that once allocated
+ * at every draw or run are held under a sample's noise; each side's total under a bound
+ * above what the tree makes now and below what it made before.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const BENCH = fileURLToPath(new URL('../../../../../../tools/bench/d3d9-ring-draws.mjs',
+    import.meta.url));
+
+/**
+ * The engine's bytes a frame of 600 draws, at most, its write watch on: 346 to 347 KB on
+ * d61680c, 56 to 57 now.
+ */
+const ENGINE_KB = 70;
+
+/** The worker's: 1494 to 1496 KB on d61680c, 749 to 783 now. */
+const WORKER_KB = 850;
+
+const REALTIME = process.env.BOTTLIFY_REALTIME === '1';
+const ALONE = 'runs alone, where nothing else takes the processor: npm run test:realtime';
+
+/**
+ * Sites a frame once allocated at, at every draw or run, and the most each makes a frame
+ * now. On d61680c, the engine's: the setters' closures in the ring's `make` 155 KB,
+ * `drawnStreams` and its iterator 71, `commandObjects` 38, `unwrap` 15, `shipPending`'s
+ * iterator 8; the worker's: `samplerEntriesOf` 144, `samplerBindingsOf` 86, `overTaken`'s
+ * views 87, `writtenSpans` 81, the wire's `value` 29, `blockFor`'s boxed numbers 201,
+ * `countLighting` 38, `formatsOf` 36. The bench rounds a site's bytes a frame to whole
+ * KB, and a limit is the most it may read, that included; one sample alone reads as 1 KB,
+ * so a site that makes nothing is held at 3.
+ * @type {Record<'worker' | 'engine', [RegExp, number][]>}
+ */
+const CUT = {
+    engine: [[/^make commands\.js/, 3], [/drawnStreams /, 3], [/commandObjects /, 4],
+        [/unwrap replay\.js/, 3], [/shipPending /, 3], [/namedRange /, 3],
+        [/scanIndices /, 3]],
+    worker: [[/samplerEntriesOf /, 3], [/samplerBindingsOf /, 3], [/overTaken /, 3],
+        [/takenView /, 3], [/copyOf in-place/, 3], [/writtenSpans /, 8], [/value wire\.js/, 3],
+        [/^make commands\.js/, 3], [/^blockFor /, 3], [/countLighting /, 3], [/formatsOf /, 3],
+        [/extraSurfacesOf /, 3]],
+};
+
+test('a Direct3D 9 frame leaves under a bound of garbage on each side of the graphics worker\'s'
+    + ' command path', { skip: REALTIME ? false : ALONE }, ()=>{
+    const out = execFileSync(process.execPath, [BENCH, '--runs', '1', '--sites', '400'],
+        { encoding: 'utf8' });
+    const total = /allocated a frame, sampled: engine (\d+) KB, worker (\d+) KB/.exec(out);
+    assert.ok(total, `the bench said what each side allocated:\n${out.slice(-2000)}`);
+    assert.ok(Number(total[1]) <= ENGINE_KB,
+        `the engine made ${total[1]} KB a frame, past ${ENGINE_KB}`);
+    assert.ok(Number(total[2]) <= WORKER_KB,
+        `the worker made ${total[2]} KB a frame, past ${WORKER_KB}`);
+    for (const side of /** @type {const} */ (['engine', 'worker']))
+    {
+        const sites = [...out.matchAll(new RegExp(`^ {2}${side} +(\\d+) KB {2}(.+)$`, 'gm'))]
+            .map(match=>/** @type {[string, number]} */ ([match[2], Number(match[1])]));
+        assert.ok(sites.length > 0, `the bench listed the ${side}'s sites`);
+        for (const [site, kb] of sites)
+        {
+            const most = CUT[side].find(([pattern])=>pattern.test(site))?.[1] ?? Infinity;
+            assert.ok(kb <= most, `${side} ${site}: ${kb} KB a frame, ${most} at most`);
+        }
+    }
+});

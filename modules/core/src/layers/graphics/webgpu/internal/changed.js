@@ -308,8 +308,118 @@ const sentOver = (parts, low, high, start, end)=>{
         high = Math.max(high, parts[cut + 1]);
         cut += 2;
     }
-    parts.splice(at, cut - at, low, high);
+    // The parts from `at` to `cut` become one, moved in place: a splice answers what it
+    // removed, a list made each call.
+    const removed = cut - at - 2;
+    if (removed > 0)
+    {
+        for (let k = cut; k < parts.length; k++)
+        {
+            parts[k - removed] = parts[k];
+        }
+        parts.length -= removed;
+    }
+    else if (removed < 0)
+    {
+        parts.length += 2;
+        for (let k = parts.length - 1; k >= at + 2; k--)
+        {
+            parts[k] = parts[k - 2];
+        }
+    }
+    parts[at] = low;
+    parts[at + 1] = high;
     return parts.length === 2 && parts[0] <= start && parts[1] >= end;
+};
+
+/**
+ * What `writtenSpans` found, start and end (exclusive) of each span, flat, in the buffer:
+ * the module's one list, filled again by the next call, so a caller reads it before it
+ * asks again. A list made a call was a draw's garbage, for every draw from a watched
+ * buffer.
+ *
+ * @type {number[]}
+ */
+export const WRITTEN_SPANS = [];
+
+/**
+ * The pages holding parts sent that a look reaches, ascending (`partsReached`): one list,
+ * filled again at each look.
+ */
+const partKeys = /** @type {number[]} */ ([]);
+let partKeyCount = 0;
+let reachFirst = 0;
+let reachLast = 0;
+/** @param {unknown} _ @param {number} key */
+const listReached = (_, key)=>{
+    if (key >= reachFirst && key <= reachLast)
+    {
+        partKeys[partKeyCount++] = key;
+    }
+};
+/**
+ * The pages of `parts` from `first` to `last`, ascending, into `partKeys`: how many. A
+ * range of fewer pages than `parts` holds asks each of its pages; a longer one lists what
+ * `parts` holds in it and sorts that, so neither costs more than n log n of the smaller.
+ *
+ * @param {Map<number, number[]>} parts @param {number} first @param {number} last
+ */
+const partsReached = (parts, first, last)=>{
+    partKeyCount = 0;
+    if (last - first < parts.size)
+    {
+        for (let page = first; page <= last; page++)
+        {
+            if (parts.has(page))
+            {
+                partKeys[partKeyCount++] = page;
+            }
+        }
+        return partKeyCount;
+    }
+    reachFirst = first;
+    reachLast = last;
+    parts.forEach(listReached);
+    sortKeys(partKeyCount);
+    return partKeyCount;
+};
+/**
+ * `partKeys`' first `count` in ascending order, in place: a heap sort, so a list in any
+ * order costs n log n and nothing is allocated.
+ *
+ * @param {number} count
+ */
+const sortKeys = count=>{
+    for (let root = (count >> 1) - 1; root >= 0; root--)
+    {
+        siftDown(root, count);
+    }
+    for (let end = count - 1; end > 0; end--)
+    {
+        const top = partKeys[0];
+        partKeys[0] = partKeys[end];
+        partKeys[end] = top;
+        siftDown(0, end);
+    }
+};
+/** @param {number} root @param {number} count */
+const siftDown = (root, count)=>{
+    const key = partKeys[root];
+    let at = root;
+    for (let child = 2 * at + 1; child < count; child = 2 * at + 1)
+    {
+        if (child + 1 < count && partKeys[child + 1] > partKeys[child])
+        {
+            child++;
+        }
+        if (partKeys[child] <= key)
+        {
+            break;
+        }
+        partKeys[at] = partKeys[child];
+        at = child;
+    }
+    partKeys[at] = key;
 };
 
 /**
@@ -328,26 +438,27 @@ const sentOver = (parts, low, high, start, end)=>{
  * @param {number} from @param {number} reach  what a draw names of it, which may run past
  *     its end (MinIndex and NumVertices as the program gave them): cut there, since
  *     the buffer's last page is often the next data's too
- * @returns {number[]}  start and end (exclusive) of each span, flat, in the buffer
+ * @returns {number}  how many numbers it wrote into `WRITTEN_SPANS`, two a span
  */
 export function writtenSpans(tracked, base, length, from, reach){
+    const spans = WRITTEN_SPANS;
+    let count = 0;
     const to = Math.min(reach, length);
     if (to <= from)
     {
-        return [];
+        return 0;
     }
     const dirty = tracked.dirty;
     const parts = tracked.parts ??= new Map();
-    for (const page of tracked.watch.take(base + from, to - from))
+    const pages = tracked.watch.take(base + from, to - from);
+    for (let k = 0; k < pages.length; k++)
     {
-        dirty.add(page);
-        parts.delete(page);
+        dirty.add(pages[k]);
+        parts.delete(pages[k]);
     }
-    /** @type {number[]} */
-    const spans = [];
     if (dirty.size === 0)
     {
-        return spans;
+        return 0;
     }
     // Page numbers whole, as the watch answers them: a buffer may lie past 4 GiB.
     const last = Math.floor((base + to - 1) / 4096);
@@ -359,18 +470,19 @@ export function writtenSpans(tracked, base, length, from, reach){
         const high = Math.min(to, (end + 1) * 4096 - base);
         // The run less what was sent of its pages since they were written.
         let at = low;
-        if (parts.size > 0)
+        // The run's pages holding parts, ascending, kept for their deletion below.
+        const reached = parts.size > 0 ? partsReached(parts, page, end) : 0;
+        if (reached > 0)
         {
-            const sent = [...parts.keys()].filter(key=>key >= page && key <= end)
-                .sort((one, two)=>one - two);
-            for (const key of sent)
+            for (let k = 0; k < reached; k++)
             {
-                const held = /** @type {number[]} */ (parts.get(key));
+                const held = /** @type {number[]} */ (parts.get(partKeys[k]));
                 for (let index = 0; index < held.length; index += 2)
                 {
                     if (held[index] > at && at < high)
                     {
-                        spans.push(at, Math.min(held[index], high));
+                        spans[count++] = at;
+                        spans[count++] = Math.min(held[index], high);
                     }
                     at = Math.max(at, held[index + 1]);
                 }
@@ -378,7 +490,8 @@ export function writtenSpans(tracked, base, length, from, reach){
         }
         if (at < high)
         {
-            spans.push(at, high);
+            spans[count++] = at;
+            spans[count++] = high;
         }
         // Only its first and last pages can be held in part: those keep what
         // was sent of them, and the rest are sent whole.
@@ -387,18 +500,15 @@ export function writtenSpans(tracked, base, length, from, reach){
         if (sentFrom <= sentTo)
         {
             dirty.take(sentFrom, sentTo);
-            if (parts.size > 0)
+            for (let k = 0; k < reached; k++)
             {
-                for (const key of [...parts.keys()])
+                if (partKeys[k] >= sentFrom && partKeys[k] <= sentTo)
                 {
-                    if (key >= sentFrom && key <= sentTo)
-                    {
-                        parts.delete(key);
-                    }
+                    parts.delete(partKeys[k]);
                 }
             }
         }
-        for (const part of new Set([page, end]))
+        for (let part = page; part <= end; part = part === end ? end + 1 : end)
         {
             if (part >= sentFrom && part <= sentTo)
             {
@@ -420,5 +530,5 @@ export function writtenSpans(tracked, base, length, from, reach){
         }
         page = end < last ? dirty.find(end + 1, last, true) : -1;
     }
-    return spans;
+    return count;
 }

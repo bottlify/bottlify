@@ -463,6 +463,8 @@ export function createDirect3D7Seam(
      *     taken: (name: string, args: number[]) => void } | null} [legacy]
      */
     const shade = (device, legacy = null)=>{
+        /** The objects each run names, a list the device's runs share. */
+        const runObjects = /** @type {any[]} */ ([]);
         const shadow = createShadow({
             ringBytes,
             allocate: /** @type {(bytes: number) => number} */ (allocate),
@@ -473,7 +475,8 @@ export function createDirect3D7Seam(
             divergence,
             name: legacy ? 'IDirect3DDevice3' : 'IDirect3DDevice7',
             commands: { take: records=>{
-                const named = D3D7_COMMANDS.commandObjects(records, publisher.objectAt);
+                const named = D3D7_COMMANDS.commandObjects(records, publisher.objectAt, null,
+                    runObjects);
                 // A buffer a draw in the run reads is readied as the draw
                 // made on the host readies it: nothing it reads changes
                 // between the draw and here, every call that may is the

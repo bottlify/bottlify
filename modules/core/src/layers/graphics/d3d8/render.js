@@ -67,7 +67,7 @@ import { createTexelStore } from '../internal/texel-store.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
 import { storedToHalves } from '../d3d9/half.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
-import { changedSpans, pageMarksOf, writtenSpans }
+import { WRITTEN_SPANS, changedSpans, pageMarksOf, writtenSpans }
     from '../webgpu/internal/changed.js';
 import {
     CLIP_LOCATION, TRANSFORM_PROJECTED, clipStateOf, fixedFragmentStage, generates, generationOf,
@@ -2000,11 +2000,14 @@ export function describeDeclaration(elements){
 }
 
 /**
+ * A transform as floats, never written into: the identity's own where none is set. As
+ * the model's are, so whatever reads them meets one kind of array.
+ *
  * @param {RenderModel} model
  * @param {number} type D3DTS
- * @returns {ArrayLike<number>}
+ * @returns {Float32Array}
  */
-const transformOf = (model, type)=>model.transforms.get(type) ?? IDENTITY;
+const transformOf = (model, type)=>model.transforms.get(type) ?? IDENTITY_FLOATS;
 
 /**
  * The lights a draw is lit by: every enabled one, in index order.
@@ -4289,52 +4292,7 @@ export function createRenderer(options){
             // (0,0,0) -- and it stands in for the whole draw closely enough to
             // separate "fogged like its neighbours" from "fogged to a solid
             // block of fog colour", which is the only distinction wanted here.
-            const toScreen = multiplyMatrices(
-                multiplyMatrices(transformOf(model, D3DTS.WORLD), transformOf(model, D3DTS.VIEW)),
-                transformOf(model, D3DTS.PROJECTION));
-            const start = bitsFloat(model.renderStates.get(D3DRS.FOGSTART) ?? 0);
-            const end = bitsFloat(model.renderStates.get(D3DRS.FOGEND) ?? 0);
-            const depth = toScreen[15];
-            const amount = end > start
-                ? Math.max(0, Math.min(1, (end - depth) / (end - start)))
-                : 1;
-            sample(tally.fog.depths, ()=>`depth=${round(depth)} amount=${round(amount)}`);
-            // A draw whose model origin sits on the camera is a screen-space
-            // quad written as ordinary geometry rather than as XYZRHW. It is
-            // rectangular by construction, so when one of these is wrong it is
-            // wrong in the shape of a rectangle -- and what makes it wrong is
-            // never the transform but what it is filled and blended with.
-            if (depth <= 1)
-            {
-                const stage = model.stageStates(0);
-                const get = (/** @type {number} */ state)=>stage?.get(state) ?? 0;
-                sample(tally.fog.screenSpace, ()=>
-                    `blend=${(model.renderStates.get(D3DRS.ALPHABLENDENABLE) ?? 0) !== 0}`
-                    + `/${model.renderStates.get(D3DRS.SRCBLEND) ?? 0}`
-                    + `,${model.renderStates.get(D3DRS.DESTBLEND) ?? 0}`
-                    + ` alphaTest=${(model.renderStates.get(D3DRS.ALPHATESTENABLE) ?? 0) !== 0}`
-                    + ` colorOp=${get(D3DTSS.COLOROP)}`
-                    + `(${get(D3DTSS.COLORARG1)},${get(D3DTSS.COLORARG2)})`
-                    + ` alphaOp=${get(D3DTSS.ALPHAOP)}`
-                    + `(${get(D3DTSS.ALPHAARG1)},${get(D3DTSS.ALPHAARG2)})`
-                    + ` texture=${describeTexture(model.textures.get(0) ?? null)}`
-                    // Where this draw's transparency is supposed to come from.
-                    // A sprite fades by its alpha, and that alpha has three
-                    // possible sources -- the texture, the vertex, the material
-                    // -- of which lighting decides which two are even consulted.
-                    + ` lit=${lighting !== null}`
-                    + ` alphaFunc=${model.renderStates.get(D3DRS.ALPHAFUNC) ?? 0}`
-                    + `/${model.renderStates.get(D3DRS.ALPHAREF) ?? 0}`
-                    + ` materialAlpha=${round(model.material?.Diffuse?.a ?? -1)}`
-                    + ` diffuseSource=${model.renderStates.get(D3DRS.DIFFUSEMATERIALSOURCE) ?? 0}`
-                    + ` colorVertex=${(model.renderStates.get(D3DRS.COLORVERTEX) ?? 0) !== 0}`);
-            }
-            sample(tally.fog.settings, ()=>
-                `colour=${((model.renderStates.get(D3DRS.FOGCOLOR) ?? 0) >>> 0)
-                    .toString(16).padStart(8, '0')}`
-                + ` start=${round(bitsFloat(model.renderStates.get(D3DRS.FOGSTART) ?? 0))}`
-                + ` end=${round(bitsFloat(model.renderStates.get(D3DRS.FOGEND) ?? 0))}`
-                + ` density=${round(bitsFloat(model.renderStates.get(D3DRS.FOGDENSITY) ?? 0))}`);
+            sampleFog(model, lighting, tally);
         }
         if (!lighting)
         {
@@ -4349,7 +4307,7 @@ export function createRenderer(options){
         }
         tally.lit++;
         // Lit with a zero normal, which only its ambient and emissive light.
-        if (!layout.attributes.some(attribute=>attribute.name === 'normal'))
+        if (!hasNormal(layout))
         {
             tally.noNormal++;
         }
@@ -4380,12 +4338,7 @@ export function createRenderer(options){
                 {
                     continue;
                 }
-                sample(tally.lightValues, ()=>`type=${light.Type} range=${round(light.Range)}`
-                    + ` atten=${round(light.Attenuation0)}/${round(light.Attenuation1)}`
-                    + `/${round(light.Attenuation2)}`
-                    + ` at=${round(light.Position.x)},${round(light.Position.y)}`
-                    + `,${round(light.Position.z)}`
-                    + ` diffuse=${colourText(light.Diffuse)} ambient=${colourText(light.Ambient)}`);
+                sampleLight(tally, light);
             }
         }
         // A light lives in world space and a vertex reaches it through the
@@ -4398,18 +4351,97 @@ export function createRenderer(options){
         const world = transformOf(model, D3DTS.WORLD);
         if (tally.worlds.size < SAMPLE_LIMIT && sampledWorldMoved(world))
         {
-            sample(tally.worlds, ()=>`origin=${round(world[12])},${round(world[13])}`
-                + `,${round(world[14])}`
-                + ` scale=${round(Math.hypot(world[0], world[1], world[2]))}`);
+            sampleWorld(tally, world);
         }
         const material = model.material;
         if (material !== lastSampled.material && tally.materials.size < SAMPLE_LIMIT)
         {
             lastSampled.material = material;
-            sample(tally.materials, ()=>`diffuse=${colourText(material?.Diffuse)}`
-                + ` ambient=${colourText(material?.Ambient)}`
-                + ` emissive=${colourText(material?.Emissive)}`);
+            sampleMaterial(tally, material);
         }
+    };
+
+    // The samples' text is built in functions of their own: a closure in
+    // `countLighting` would make what it captures at every draw.
+    /**
+     * @param {RenderModel} model @param {any} lighting
+     * @param {typeof counters.lighting} tally
+     */
+    const sampleFog = (model, lighting, tally)=>{
+        const toScreen = multiplyMatrices(
+            multiplyMatrices(transformOf(model, D3DTS.WORLD), transformOf(model, D3DTS.VIEW)),
+            transformOf(model, D3DTS.PROJECTION));
+        const start = bitsFloat(model.renderStates.get(D3DRS.FOGSTART) ?? 0);
+        const end = bitsFloat(model.renderStates.get(D3DRS.FOGEND) ?? 0);
+        const depth = toScreen[15];
+        const amount = end > start
+            ? Math.max(0, Math.min(1, (end - depth) / (end - start)))
+            : 1;
+        sample(tally.fog.depths, ()=>`depth=${round(depth)} amount=${round(amount)}`);
+        // A draw whose model origin sits on the camera is a screen-space
+        // quad written as ordinary geometry rather than as XYZRHW. It is
+        // rectangular by construction, so when one of these is wrong it is
+        // wrong in the shape of a rectangle -- and what makes it wrong is
+        // never the transform but what it is filled and blended with.
+        if (depth <= 1)
+        {
+            const stage = model.stageStates(0);
+            const get = (/** @type {number} */ state)=>stage?.get(state) ?? 0;
+            sample(tally.fog.screenSpace, ()=>
+                `blend=${(model.renderStates.get(D3DRS.ALPHABLENDENABLE) ?? 0) !== 0}`
+                + `/${model.renderStates.get(D3DRS.SRCBLEND) ?? 0}`
+                + `,${model.renderStates.get(D3DRS.DESTBLEND) ?? 0}`
+                + ` alphaTest=${(model.renderStates.get(D3DRS.ALPHATESTENABLE) ?? 0) !== 0}`
+                + ` colorOp=${get(D3DTSS.COLOROP)}`
+                + `(${get(D3DTSS.COLORARG1)},${get(D3DTSS.COLORARG2)})`
+                + ` alphaOp=${get(D3DTSS.ALPHAOP)}`
+                + `(${get(D3DTSS.ALPHAARG1)},${get(D3DTSS.ALPHAARG2)})`
+                + ` texture=${describeTexture(model.textures.get(0) ?? null)}`
+                // Where this draw's transparency is supposed to come from.
+                // A sprite fades by its alpha, and that alpha has three
+                // possible sources -- the texture, the vertex, the material
+                // -- of which lighting decides which two are even consulted.
+                + ` lit=${lighting !== null}`
+                + ` alphaFunc=${model.renderStates.get(D3DRS.ALPHAFUNC) ?? 0}`
+                + `/${model.renderStates.get(D3DRS.ALPHAREF) ?? 0}`
+                + ` materialAlpha=${round(model.material?.Diffuse?.a ?? -1)}`
+                + ` diffuseSource=${model.renderStates.get(D3DRS.DIFFUSEMATERIALSOURCE) ?? 0}`
+                + ` colorVertex=${(model.renderStates.get(D3DRS.COLORVERTEX) ?? 0) !== 0}`);
+        }
+        sample(tally.fog.settings, ()=>
+            `colour=${((model.renderStates.get(D3DRS.FOGCOLOR) ?? 0) >>> 0)
+                .toString(16).padStart(8, '0')}`
+            + ` start=${round(bitsFloat(model.renderStates.get(D3DRS.FOGSTART) ?? 0))}`
+            + ` end=${round(bitsFloat(model.renderStates.get(D3DRS.FOGEND) ?? 0))}`
+            + ` density=${round(bitsFloat(model.renderStates.get(D3DRS.FOGDENSITY) ?? 0))}`);
+    };
+    /** @param {typeof counters.lighting} tally @param {any} light */
+    const sampleLight = (tally, light)=>sample(tally.lightValues, ()=>`type=${light.Type}`
+        + ` range=${round(light.Range)}`
+        + ` atten=${round(light.Attenuation0)}/${round(light.Attenuation1)}`
+        + `/${round(light.Attenuation2)}`
+        + ` at=${round(light.Position.x)},${round(light.Position.y)}`
+        + `,${round(light.Position.z)}`
+        + ` diffuse=${colourText(light.Diffuse)} ambient=${colourText(light.Ambient)}`);
+    /** @param {typeof counters.lighting} tally @param {ArrayLike<number>} world */
+    const sampleWorld = (tally, world)=>sample(tally.worlds, ()=>`origin=${round(world[12])}`
+        + `,${round(world[13])},${round(world[14])}`
+        + ` scale=${round(Math.hypot(world[0], world[1], world[2]))}`);
+    /** @param {typeof counters.lighting} tally @param {any} material */
+    const sampleMaterial = (tally, material)=>sample(tally.materials, ()=>
+        `diffuse=${colourText(material?.Diffuse)}`
+        + ` ambient=${colourText(material?.Ambient)}`
+        + ` emissive=${colourText(material?.Emissive)}`);
+    /** @param {{ attributes: readonly { name: string }[] }} layout */
+    const hasNormal = layout=>{
+        for (let index = 0; index < layout.attributes.length; index++)
+        {
+            if (layout.attributes[index].name === 'normal')
+            {
+                return true;
+            }
+        }
+        return false;
     };
 
     /**
@@ -5384,17 +5416,17 @@ export function createRenderer(options){
                 tracked.stale.take(Math.floor((source.base + from) / 4096),
                     Math.floor((source.base + to - 1) / 4096), tracked.dirty);
             }
-            const spans = writtenSpans(tracked, source.base, source.length, from, to);
-            if (spans.length > 0)
+            const count = writtenSpans(tracked, source.base, source.length, from, to);
+            if (count > 0)
             {
                 const stale = counters.shapes.staleDraws;
                 stale[source.length] = (stale[source.length] ?? 0) + 1;
                 frameStats.heldDraws++;
             }
-            for (let index = 0; index < spans.length; index += 2)
+            for (let index = 0; index < count; index += 2)
             {
-                drawBase = spans[index];
-                guest.foldBytes(source.base + drawBase, spans[index + 1] - drawBase,
+                drawBase = WRITTEN_SPANS[index];
+                guest.foldBytes(source.base + drawBase, WRITTEN_SPANS[index + 1] - drawBase,
                     rewriteDraw, gpu);
             }
             return;
@@ -6644,33 +6676,29 @@ export function createRenderer(options){
      */
     const extraSurfacesOf = (model, target)=>{
         const bound = model.extraTargets;
-        if (!bound || bound.length === 0)
+        // Apart, since what the mapping captures would be made at every call.
+        return !bound || bound.length === 0 ? null : sizedSurfacesOf(bound, target);
+    };
+    /** @param {readonly any[]} bound @param {any} target */
+    const sizedSurfacesOf = (bound, target)=>bound.map((surface, index)=>{
+        if (!surface)
         {
             return null;
         }
-        /** @param {string} detail */
-        const lost = detail=>{
+        const made = surfaceFor(surface);
+        if (made.width !== target.width || made.height !== target.height)
+        {
+            const detail = `target ${index + 1}, ${made.width}x${made.height}, beside a first of`
+                + ` ${target.width}x${target.height}, was not drawn into`;
             if (!unsizedTargets.has(detail))
             {
                 unsizedTargets.add(detail);
                 divergence?.('Direct3D', detail, 'loss');
             }
-        };
-        return bound.map((surface, index)=>{
-            if (!surface)
-            {
-                return null;
-            }
-            const made = surfaceFor(surface);
-            if (made.width !== target.width || made.height !== target.height)
-            {
-                lost(`target ${index + 1}, ${made.width}x${made.height}, beside a first of`
-                    + ` ${target.width}x${target.height}, was not drawn into`);
-                return null;
-            }
-            return made;
-        });
-    };
+            return null;
+        }
+        return made;
+    });
     /** What `extraSurfacesOf` said already. @type {Set<string>} */
     const unsizedTargets = new Set();
 
@@ -6762,17 +6790,42 @@ export function createRenderer(options){
         return frame;
     };
 
-    /** @param {RenderModel} model */
+    /**
+     * @typedef {{ targetFormat: any, targetHasAlpha: boolean, depthFormat: any,
+     *     extraFormats?: any[] }} TargetFormats
+     */
+    /**
+     * The formats a draw renders into. Asked several times a draw, it gives
+     * the same object while the targets and their GPU surfaces are the same.
+     *
+     * @param {RenderModel} model
+     */
     const formatsOf = model=>{
         const target = surfaceFor(model.renderTarget);
+        const depth = model.depthStencil ? surfaceFor(model.depthStencil) : undefined;
+        const known = lastFormats;
+        if (known && known.renderTarget === model.renderTarget && known.target === target
+            && known.depth === depth && known.extraTargets === model.extraTargets
+            && (!model.extraTargets || model.extraTargets.length === 0))
+        {
+            return known.formats;
+        }
         const extra = extraSurfacesOf(model, target);
-        return {
+        /** @type {TargetFormats} */
+        const formats = {
             targetFormat: target.format,
             targetHasAlpha: FORMAT_INFO[describe(model.renderTarget).Format].alpha !== false,
-            depthFormat: model.depthStencil ? surfaceFor(model.depthStencil).format : undefined,
+            depthFormat: depth?.format,
             ...extra ? { extraFormats: extra.map(surface=>surface?.format ?? null) } : {},
         };
+        lastFormats = {
+            renderTarget: model.renderTarget, target, depth, extraTargets: model.extraTargets,
+            formats,
+        };
+        return formats;
     };
+    /** @type {{ renderTarget: any, target: any, depth: any, extraTargets: any, formats: TargetFormats } | null} */
+    let lastFormats = null;
 
     /** A viewport over all of 0..1 in depth, one a viewport. @type {WeakMap<object, any>} */
     const wholeDepthOf = new WeakMap();
@@ -7266,17 +7319,65 @@ export function createRenderer(options){
         {
             return last;
         }
-        const made = samplerPlan.map((/** @type {any} */ planned, /** @type {number} */ index)=>({
-            stage: planned.stage,
-            binding: planned.binding,
-            texture: boundTextures[index],
-            record: boundTextures[index] ? textures.get(boundTextures[index]) : null,
-            view: boundViews[index],
-            sampler: boundSamplers[index],
-            placeholder: !boundTextures[index],
-        }));
+        // A list these bindings were given lately, under this plan: a scene's draws move
+        // among a few textures, and a list made at each change was a draw's garbage.
+        let recent = madeBindings.get(samplerPlan);
+        if (recent === undefined)
+        {
+            recent = { lists: [], next: 0 };
+            madeBindings.set(samplerPlan, recent);
+        }
+        let made = keptBindingsOf(recent.lists, samplerPlan.length);
+        if (made === undefined)
+        {
+            made = samplerPlan.map((/** @type {any} */ planned, /** @type {number} */ index)=>({
+                stage: planned.stage,
+                binding: planned.binding,
+                texture: boundTextures[index],
+                record: boundTextures[index] ? textures.get(boundTextures[index]) : null,
+                view: boundViews[index],
+                sampler: boundSamplers[index],
+                placeholder: !boundTextures[index],
+            }));
+            recent.lists[recent.next] = made;
+            recent.next = (recent.next + 1) % BINDING_LISTS_KEPT;
+        }
         pieces.samplerBindings = made;
         return made;
+    };
+    /**
+     * The last lists `samplerBindingsOf` made under each plan, at most
+     * `BINDING_LISTS_KEPT`, the oldest replaced first: a list for every set of
+     * textures met would grow with the scene's textures to the power of its
+     * samplers.
+     *
+     * @type {WeakMap<object, { lists: any[][], next: number }>}
+     */
+    const madeBindings = new WeakMap();
+    const BINDING_LISTS_KEPT = 16;
+    /**
+     * The kept list whose first `count` bindings are `boundTextures`,
+     * `boundViews` and `boundSamplers`, if one is.
+     *
+     * @param {any[][]} lists @param {number} count @returns {any[] | undefined}
+     */
+    const keptBindingsOf = (lists, count)=>{
+        for (let at = 0; at < lists.length; at++)
+        {
+            const list = lists[at];
+            let index = 0;
+            while (index < count && list[index].texture === boundTextures[index]
+                && list[index].view === boundViews[index]
+                && list[index].sampler === boundSamplers[index])
+            {
+                index++;
+            }
+            if (index === count)
+            {
+                return list;
+            }
+        }
+        return undefined;
     };
     /**
      * Each stage's integer and boolean blocks while their files hold still
@@ -10500,17 +10601,17 @@ export function createRenderer(options){
             {
                 // What was written of the lock's range, as it is: nothing else
                 // of it can differ from what the buffer holds.
-                const spans = writtenSpans(tracked, buffer.base, buffer.length, held.offset,
+                const count = writtenSpans(tracked, buffer.base, buffer.length, held.offset,
                     held.offset + held.length);
-                for (let index = 0; index < spans.length; index += 2)
+                for (let index = 0; index < count; index += 2)
                 {
-                    const start = spans[index];
-                    const size = spans[index + 1] - start;
+                    const start = WRITTEN_SPANS[index];
+                    const size = WRITTEN_SPANS[index + 1] - start;
                     guest.snapshot(buffer.base + start, size,
                         held.data.subarray(start - held.offset, start - held.offset + size));
                 }
-                entry.gpu.unlock(held, spans.length > 0 ? spans[0] - held.offset : 0,
-                    spans.length > 0 ? spans[spans.length - 1] - held.offset : 0);
+                entry.gpu.unlock(held, count > 0 ? WRITTEN_SPANS[0] - held.offset : 0,
+                    count > 0 ? WRITTEN_SPANS[count - 1] - held.offset : 0);
                 entry.held = null;
                 return;
             }

@@ -25,8 +25,7 @@
 
 import { GuestSpan } from '../internal/guest-span.js';
 import { OP, SECTION, SERVICE_REF, WAIT, createReader, createSite, eachLend } from './wire.js';
-import { pageMarksOf, writtenSpans }
-    from '../webgpu/internal/changed.js';
+import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
 import { createDrawCheck } from './draw-check.js';
 import { createInPlace } from './in-place.js';
 import { createLocker } from './fence.js';
@@ -100,6 +99,14 @@ function handsOutByName(name){
         || name.startsWith('Enum') || /^[A-Z]{2}Get/.test(name)
         || name === 'FinishCommandList' || name === 'SwapDeviceContextState';
 }
+
+/**
+ * A run of a device's command ring (`d3d8/commands.js` runCommands, `opengl/commands.js`):
+ * one call that makes many, with the objects its records name as the argument at
+ * `RUN_LIST`, read for the run alone.
+ */
+const RUN = 'commands';
+const RUN_LIST = 1;
 
 /** The calls that hand out one of a texture's levels as an object of its own. */
 const LEVELS = new Set(['GetSurfaceLevel', 'GetCubeMapSurface', 'GetVolumeLevel']);
@@ -801,10 +808,11 @@ export function createRecording(options){
      * @param {number[]} into
      */
     const changedIn = (sent, from, to, into)=>{
-        const spans = writtenSpans(/** @type {any} */ (sent), sent.base, sent.length, from, to);
-        for (let index = 0; index < spans.length; index += 2)
+        const count = writtenSpans(/** @type {any} */ (sent), sent.base, sent.length, from, to);
+        for (let index = 0; index < count; index += 2)
         {
-            into.push(sent.base + spans[index], spans[index + 1] - spans[index]);
+            into.push(sent.base + WRITTEN_SPANS[index],
+                WRITTEN_SPANS[index + 1] - WRITTEN_SPANS[index]);
         }
     };
 
@@ -841,22 +849,47 @@ export function createRecording(options){
 
     /**
      * An argument as the recorded device takes it: its own objects rather than
-     * their proxies, one level into an array.
+     * their proxies, one level into an array - a new one, or `into` where the
+     * device reads the list for the call alone (a run's, `RUN_LIST`).
      *
-     * @param {any} value @returns {any}
+     * @param {any} value @param {any[] | null} [into] @returns {any}
      */
-    const unwrap = value=>{
+    const unwrap = (value, into = null)=>{
         const object = raws.get(value);
         if (object)
         {
             return object;
         }
-        if (Array.isArray(value) && value.some(one=>raws.has(one)))
+        if (!Array.isArray(value))
         {
-            return value.map(one=>raws.get(one) ?? one);
+            return value;
         }
-        return value;
+        let first = 0;
+        while (first < value.length && !raws.has(value[first]))
+        {
+            first++;
+        }
+        if (first === value.length)
+        {
+            return value;
+        }
+        const out = into ?? new Array(value.length);
+        out.length = value.length;
+        for (let index = 0; index < value.length; index++)
+        {
+            const one = value[index];
+            out[index] = raws.get(one) ?? one;
+        }
+        return out;
     };
+    /**
+     * A run's list of objects as its device takes it, one a depth of calls: the
+     * device reads it for the run alone (`runCommands`), and a list made a run
+     * was a frame's garbage, a slot a record of the run.
+     *
+     * @type {any[][]}
+     */
+    const runLists = [];
     /**
      * After a call: what it wrote into a structure the caller passed, the
      * device's objects in it given as their proxies.
@@ -1101,8 +1134,9 @@ export function createRecording(options){
      * @param {any} target @param {any[]} args
      */
     const appliesBlock = (target, args)=>{
-        for (const arg of args)
+        for (let index = 0; index < args.length; index++)
         {
+            const arg = args[index];
             if (Array.isArray(arg) ? arg.some(isBlock) : isBlock(arg))
             {
                 return true;
@@ -1154,6 +1188,19 @@ export function createRecording(options){
         }
     };
 
+    /**
+     * What `shipPending` leaves on this side, and its walks of a map's keys and of a set
+     * or a device's stage bindings (`boundTextures`, a map or a list): made once, as an
+     * iterator or a closure made at every draw was its garbage.
+     *
+     * @type {object | null}
+     */
+    let selecting = null;
+    /** @param {unknown} _ @param {object} owner */
+    const selectKey = (_, owner)=>selectPending(owner, selecting);
+    /** @param {object} owner */
+    const selectBound = owner=>selectPending(owner, selecting);
+
     /** @param {any} value @param {object | null} except */
     const selectArgument = (value, except)=>{
         if (value !== null && typeof value === 'object')
@@ -1191,27 +1238,33 @@ export function createRecording(options){
      * @param {object | null} except  A system-memory source copied on this side.
      */
     const shipPending = (target, name, args, except)=>{
-        const run = name === 'commands';
+        const run = name === RUN;
         const draws = run || name.startsWith('Draw');
         const bound = draws ? target.boundTextures : null;
         const all = draws && (!bound || (run && appliesBlock(target, args)));
         shippedLent.length = 0;
+        selecting = except;
         try
         {
-            for (const owner of all ? pending.byOwner.keys() : pending.surfaces)
+            if (all)
             {
-                selectPending(owner, except);
+                pending.byOwner.forEach(selectKey);
+            }
+            else
+            {
+                pending.surfaces.forEach(selectBound);
             }
             if (!all)
             {
                 selectPending(keyOf(target), except);
-                for (const arg of args)
+                for (let index = 0; index < args.length; index++)
                 {
+                    const arg = args[index];
                     if (Array.isArray(arg))
                     {
-                        for (const item of arg)
+                        for (let k = 0; k < arg.length; k++)
                         {
-                            selectArgument(item, except);
+                            selectArgument(arg[k], except);
                         }
                     }
                     else
@@ -1219,16 +1272,11 @@ export function createRecording(options){
                         selectArgument(arg, except);
                     }
                 }
-                if (bound)
-                {
-                    for (const texture of bound)
-                    {
-                        selectPending(texture, except);
-                    }
-                }
+                bound?.forEach(selectBound);
             }
-            for (const held of shipping)
+            for (let index = 0; index < shipping.length; index++)
             {
+                const held = shipping[index];
                 if (held instanceof Map)
                 {
                     held.forEach(shipRange);
@@ -1242,6 +1290,7 @@ export function createRecording(options){
         finally
         {
             shipping.length = 0;
+            selecting = null;
         }
         writeLent(shippedLent);
     };
@@ -1594,17 +1643,18 @@ export function createRecording(options){
 
     /**
      * `applied` with the argument at `index` as the device takes it, copied
-     * from `args` the first time one differs.
+     * from `args` the first time one differs; a run's list into `list`.
      *
      * @param {any[]} applied @param {any[]} args @param {number} index
+     * @param {any[] | null} [list]
      */
-    const unwrapInto = (applied, args, index)=>{
+    const unwrapInto = (applied, args, index, list = null)=>{
         const arg = args[index];
         if (arg === null || typeof arg !== 'object')
         {
             return applied;
         }
-        const own = unwrap(arg);
+        const own = unwrap(arg, list);
         if (own === arg)
         {
             return applied;
@@ -1725,6 +1775,7 @@ export function createRecording(options){
         const pure = PURE_GETTERS.has(name);
         const counting = name === 'addRef' || name === 'release';
         const resetting = name === 'Reset' || name === 'ResetEx';
+        const running = name === RUN;
         /** The method's number in the writer's table, once it has one. */
         let nameId = -1;
         /** @type {number | undefined} */
@@ -1841,6 +1892,12 @@ export function createRecording(options){
             for (let index = 0; index < count; index++)
             {
                 const arg = args[index];
+                if (running && index === RUN_LIST && Array.isArray(arg))
+                {
+                    writer.list(arg, refOf);
+                    applied = unwrapInto(applied, args, index, runLists[depth] ??= []);
+                    continue;
+                }
                 if (writer.value(arg, refOf, 0, sites[index] ??= createSite()))
                 {
                     // A service of the caller's: the device is given one that

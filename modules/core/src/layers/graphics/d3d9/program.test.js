@@ -29,6 +29,7 @@ import {
 } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { GROUP_GENERATION } from '../webgpu/internal/bindings.js';
 import { UNIFORM_FLOATS, multiplyMatrices, normalMatrixOf } from '../d3d8/render.js';
 import { floatBits } from '../../../system/floats.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -2396,3 +2397,81 @@ test('a blend, compare or cull value outside Direct3D\'s draws as its default, s
         assert.equal(h.device.release(), 0);
     }
 });
+
+test('draws cycling through textures on three samplers keep a bounded number of binding lists',
+    async()=>{
+        // Every draw binds a new triple of a hundred textures; the scene keeps them all.
+        // A list of bindings kept for each triple met grows the heap a draw for good.
+        const v8 = await import('node:v8');
+        const vm = await import('node:vm');
+        v8.setFlagsFromString('--expose-gc');
+        const collect = /** @type {() => void} */ (vm.runInNewContext('gc'));
+        const SAMPLERS = 3;
+        const shader = [
+            versionToken(SHADER_KIND.PIXEL, 2, 0),
+            op(OPCODE.DCL, 2), 0x80000000, dst(REGISTER.TEXTURE, 0),
+            ...Array.from({ length: SAMPLERS }, (_, n)=>[
+                op(OPCODE.DCL, 2), (2 << 27) >>> 0, dst(REGISTER.SAMPLER, n)]).flat(),
+            ...Array.from({ length: SAMPLERS }, (_, n)=>[op(OPCODE.TEX, 3),
+                dst(REGISTER.TEMP, n), src(REGISTER.TEXTURE, 0), src(REGISTER.SAMPLER, n)]).flat(),
+            op(OPCODE.ADD, 3), dst(REGISTER.TEMP, 0), src(REGISTER.TEMP, 0), src(REGISTER.TEMP, 1),
+            op(OPCODE.ADD, 3), dst(REGISTER.COLOROUT, 0), src(REGISTER.TEMP, 0),
+            src(REGISTER.TEMP, 2),
+            END_TOKEN,
+        ];
+        const h = harness();
+        /** @type {{ shader?: any }} */
+        const vs = {};
+        /** @type {{ shader?: any }} */
+        const ps = {};
+        assert.equal(h.device.CreateVertexShader(TEXTURED_VERTEX_SHADER, vs), D3D_OK);
+        assert.equal(h.device.CreatePixelShader(shader, ps), D3D_OK);
+        h.device.SetVertexShader(vs.shader);
+        h.device.SetPixelShader(ps.shader);
+        const textures = Array.from({ length: 100 }, ()=>{
+            /** @type {{ texture?: any }} */
+            const made = {};
+            assert.equal(h.device.CreateTexture(2, 2, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED,
+                made), D3D_OK);
+            return made.texture;
+        });
+        let draw = 0;
+        const frames = async(/** @type {number} */ count)=>{
+            for (let frame = 0; frame < count; frame++)
+            {
+                assert.equal(h.device.BeginScene(), D3D_OK);
+                for (let index = 0; index < 200; index++, draw++)
+                {
+                    h.device.SetTexture(0, textures[draw % 100]);
+                    h.device.SetTexture(1, textures[Math.floor(draw / 100) % 100]);
+                    h.device.SetTexture(2, textures[Math.floor(draw / 10000) % 100]);
+                    assert.equal(h.device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 1), D3D_OK);
+                }
+                assert.equal(h.device.EndScene(), D3D_OK);
+                assert.equal(h.device.Present(), D3D_OK);
+                await h.device.idle();
+                // The fake device's log of calls is the test's, not the renderer's.
+                h.gpu.reset();
+            }
+            collect();
+            return process.memoryUsage().heapUsed;
+        };
+        // Past what the bind-group cache keeps at most, two generations of groups, and
+        // past its settling.
+        const warm = await frames(2 * GROUP_GENERATION / 200 + 60);
+        const after = await frames(100);
+        assert.deepEqual(h.losses, []);
+        assert.equal(h.device.diagnostics().programmable, draw);
+        // 20000 draws more, each with a triple met once: a list kept for each was 23 MB.
+        assert.ok(after - warm < 2 << 20,
+            `the heap grew ${((after - warm) / 1048576).toFixed(1)} MB over 20000 draws`);
+        for (let stage = 0; stage < SAMPLERS; stage++)
+        {
+            h.device.SetTexture(stage, null);
+        }
+        h.device.SetPixelShader(null);
+        h.device.SetVertexShader(null);
+        vs.shader.release();
+        ps.shader.release();
+        textures.forEach(texture=>texture.release());
+    });

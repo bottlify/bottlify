@@ -3071,6 +3071,8 @@ export function createDirect3D8Seam(
                 // guest methods would keep the program's state at address
                 // zero, out of the host's sight.
                 /** @type {ReturnType<typeof createShadow>} */
+                /** The objects each run names, a list the device's runs share. */
+                const runObjects = /** @type {any[]} */ ([]);
                 const shadow = createShadow({
                     ringBytes,
                     allocate,
@@ -3086,8 +3088,8 @@ export function createDirect3D8Seam(
                         : [publisher.publish(surface, surfaceInterfaces, IID_IDirect3DSurface8),
                             publisher.countCell(surface)]),
                     commands: { take: records=>{
-                        const made = held.device.commands(records,
-                            D3D8_COMMANDS.commandObjects(records, publisher.objectAt));
+                        const made = held.device.commands(records, D3D8_COMMANDS.commandObjects(
+                            records, publisher.objectAt, null, runObjects));
                         // A state block applied or a target set in the ring:
                         // the block is brought to what the blocks applied hold
                         // and to the viewport, and what a draw is checked

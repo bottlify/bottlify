@@ -630,3 +630,27 @@ test('a call read in place and asked whether it was handed its range makes nothi
         const bytes = await bytesAllocatedBy(calls, { within: 'remote/in-place.js', windows: 5 });
         assert.ok(bytes < 8192, `${bytes} bytes for 2000 calls`);
     });
+
+test('a call given lends read in place reads a range they reach in part as the memory, with no'
+    + ' record or copy made', async()=>{
+    const { ram, memory, lender } = await inPlaceOver(0);
+    ram.fill(7, 0, 0x400);
+    const call = ()=>{
+        for (let n = 0; n < 2000; n++)
+        {
+            // A draw's vertices lent, and its buffer's written page read around them.
+            memory.take(lender.lend(0x100 + (n & 3) * 0x40, 0x40), 0x100 + (n & 3) * 0x40, 0x40);
+            const bytes = memory.window(0xc0, 0x200);
+            assert.equal(bytes[0x40 + (n & 3) * 0x40], 7);
+            memory.unlend();
+        }
+    };
+    for (let round = 0; round < 5; round++)
+    {
+        call();
+    }
+    // A record a lend, and a copy of the range with a view of each lend laid over it: 537
+    // KB here. The window answered is the lending's (`viewOf`), made outside this file.
+    const bytes = await bytesAllocatedBy(call, { within: 'remote/in-place.js', windows: 5 });
+    assert.ok(bytes < 8192, `${bytes} bytes for 2000 calls`);
+});

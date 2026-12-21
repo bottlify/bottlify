@@ -421,10 +421,7 @@ export function recordedDirect3D7(ddraw, services, transport){
         // of its own, or by a record of the command ring.
         const sync = ()=>{
             syncTarget(proxy, state);
-            for (const surface of proxy.boundTextures)
-            {
-                shipTexture(surface);
-            }
+            proxy.boundTextures.forEach(shipTexture);
         };
         /** @type {Record<string, Function>} */
         const own = {

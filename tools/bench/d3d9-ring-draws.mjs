@@ -1,0 +1,564 @@
+#!/usr/bin/env node
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * What a Direct3D 9 frame costs the engine's thread, which records it, and the graphics
+ * worker, which plays it, in bytes allocated and in time: the device's command ring
+ * (`d3d9/commands.js`) recorded (`remote/direct3d.js`), shipped through the root's rings in
+ * the run's memory (`remote/channel.js`) and played on a device that draws (`replay.js`),
+ * on the fake GPU, both sides in this thread. A frame is a scene of `--draws` draws from
+ * seeded choices: most through a vertex and a pixel shader (constants, a texture, a model's
+ * buffers, a blend on or off), some fixed-function (a world matrix, a stage's state), some
+ * from a dynamic buffer the frame rewrites under DISCARD; one texture is written again each
+ * frame through its lock, as a streamed one is. The ring is read where the game's is, in
+ * guest memory, `--batch` draws a run.
+ *
+ *   node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12]
+ *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--digest [--dump <dir>]]
+ *       [--profile <file>]
+ *
+ * Prints, a line a run, the engine's and the worker's time a frame (the median over the
+ * frames after `--warm`; the worker's is the time spent in the receiver's takes); then a
+ * run more under V8's sampling heap profiler, garbage included, for the bytes a frame and a
+ * draw each side allocates (`side-allocations.mjs`), and the `--sites` functions that
+ * allocate most a side. `--digest` prints instead a hash of everything each frame asked of
+ * the GPU, with the fake GPU keeping its log: a remote run and a direct one of a seed ask
+ * the same (`d3d9-garbage.itest.js`).
+ */
+
+import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { Session } from 'node:inspector/promises';
+import { MARKS, allocatedBySide, createMarks } from '../lib/side-allocations.mjs';
+
+const graphics = new URL('../../modules/core/src/layers/graphics/', import.meta.url);
+const inGraphics = (/** @type {string} */ path)=>new URL(path, graphics).href;
+const { createDirect3D9 } = await import(inGraphics('d3d9/device.js'));
+const { commandObjects, commandSlot } = await import(inGraphics('d3d9/commands.js'));
+const { D3DDECLTYPE, D3DDECLUSAGE } = await import(inGraphics('d3d9/declaration.js'));
+const { D3DFMT, D3DPOOL, D3DRS, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } =
+    await import(inGraphics('d3d9/constants.js'));
+const { D3DCLEAR, D3DFMT_INDEX, D3DLOCK, D3DPT, D3DTS, D3DTSS } =
+    await import(inGraphics('d3d8/constants.js'));
+const { createBackend } = await import(inGraphics('webgpu/backend.js'));
+const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.js'));
+const { FVF } = await import(inGraphics('webgpu/internal/vertexformat.js'));
+const { createReceiver, createSender } = await import(inGraphics('remote/channel.js'));
+const { placeRings } = await import(inGraphics('remote/ring.js'));
+const { playedDirect3D, recordedDirect3D } = await import(inGraphics('remote/direct3d.js'));
+const { sharedGuest } = await import(inGraphics('remote/lending.fixture.js'));
+const { random } = await import(inGraphics('remote/played-fixtures.js'));
+const { testCache } = await import(inGraphics('../cache/testing.fixture.js'));
+const { GuestSpan } = await import(inGraphics('internal/guest-span.js'));
+
+const args = process.argv.slice(2);
+/** @param {string} name @param {string} fallback */
+const flag = (name, fallback)=>(args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
+const draws = Number(flag('--draws', '600'));
+const batch = Number(flag('--batch', '64'));
+const frames = Number(flag('--frames', '60'));
+const warm = Number(flag('--warm', '12'));
+const runs = Number(flag('--runs', '1'));
+const topSites = Number(flag('--sites', '12'));
+const seed = Number(flag('--seed', '1'));
+const remote = flag('--mode', 'remote') === 'remote';
+const digest = args.includes('--digest');
+/** Where `--digest` writes each frame's calls as the text it hashed, to compare two runs. */
+const dump = flag('--dump', '');
+if (!(frames > warm))
+{
+    throw new Error(`--frames ${frames} --warm ${warm}: more frames than warm ones`);
+}
+if (!(Number.isInteger(batch) && batch > 0))
+{
+    throw new Error(`--batch ${batch}: a run holds at least one draw`);
+}
+
+const CACHE_BYTES = 128 << 20;
+const MODELS = 8;
+const VERTICES = 1024;
+const STRIDE = 20;
+const INDICES = 3000;
+const TEXTURES = 12;
+const TEXTURE_SIZE = 64;
+const DYNAMIC_BYTES = 64 << 10;
+/** The vertices a dynamic draw declares and its indices reach, from its stream's offset. */
+const DYNAMIC_VERTICES = 256;
+/** How many offsets dynamic draws read the buffer from, and how far apart, in vertices. */
+const DYNAMIC_OFFSETS = 64;
+const DYNAMIC_STEP = 8;
+if ((DYNAMIC_OFFSETS - 1) * DYNAMIC_STEP + DYNAMIC_VERTICES > DYNAMIC_BYTES / STRIDE)
+{
+    throw new Error('a dynamic draw would read past its buffer');
+}
+
+/**
+ * vs_2_0: dcl_position v0, dcl_texcoord v1, m4x4 oPos, v0, c0, mov oT0, v1.
+ * ps_2_0: dcl t0.xy, dcl_2d s0, texld r0, t0, s0, mul r0, r0, c0, mov oC0, r0.
+ */
+const VERTEX_SHADER = [0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000, 0x0200001f, 0x80000005,
+    0x900f0001, 0x03000014, 0xc00f0000, 0x90e40000, 0xa0e40000, 0x02000001, 0xe00f0000,
+    0x90e40001, 0x0000ffff];
+const PIXEL_SHADER = [0xffff0200, 0x0200001f, 0x80000000, 0xb0030000, 0x0200001f, 0x90000000,
+    0xa00f0800, 0x03000042, 0x800f0000, 0xb0e40000, 0xa0e40800, 0x03000005, 0x800f0000,
+    0x80e40000, 0xa0e40000, 0x02000001, 0x800f0800, 0x80e40000, 0x0000ffff];
+
+const bits = new DataView(new ArrayBuffer(4));
+/** @param {number} value */
+const floatBits = value=>{
+    bits.setFloat32(0, value, true);
+    return bits.getUint32(0, true);
+};
+
+/** Where each side's work begins and ends in a profile. */
+const marks = createMarks();
+
+/**
+ * What a GPU call log says, as text a hash is taken of: objects by their id, views by
+ * their bytes.
+ * @param {any} value @param {number} [depth]
+ * @returns {any}
+ */
+function plain(value, depth = 0){
+    if (value === null || typeof value !== 'object')
+    {
+        return value;
+    }
+    if (ArrayBuffer.isView(value))
+    {
+        return createHash('sha256').update(new Uint8Array(value.buffer, value.byteOffset,
+            value.byteLength)).digest('hex').slice(0, 16);
+    }
+    if (typeof value.id === 'string' && typeof value.kind === 'string' && depth > 0)
+    {
+        return value.id;
+    }
+    if (depth > 6)
+    {
+        return '...';
+    }
+    if (Array.isArray(value))
+    {
+        return value.map(item=>plain(item, depth + 1));
+    }
+    /** @type {Record<string, any>} */
+    const out = {};
+    for (const key of Object.keys(value).sort())
+    {
+        if (typeof value[key] !== 'function')
+        {
+            out[key] = plain(value[key], depth + 1);
+        }
+    }
+    return out;
+}
+
+/**
+ * One run: the engine's and the worker's ms a frame; profiled, the frames after the warm
+ * ones are sampled; with `--digest`, each frame's GPU calls hashed.
+ * @param {Session | null} [profiler]
+ */
+async function run(profiler = null){
+    const next = random(seed);
+    const shared = await sharedGuest({ ramBytes: 32 << 20, cacheBytes: CACHE_BYTES });
+    const cache = await testCache({ budget: CACHE_BYTES - (16 << 20), segmentBytes: 16 << 20,
+        memory: shared.run.arena });
+    const bytes = shared.ram;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+    let heap = 16 << 20;
+    const gpu = createFakeDevice({ quiet: !digest });
+    const backend = createBackend({ scratches: (/** @type {string} */ name)=>
+        cache.api.scratch(name), device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
+    now: ()=>0 });
+    const services = {
+        texelCache: cache.api.owner('texels'),
+        scratches: (/** @type {string} */ name)=>cache.api.scratch(name),
+        holds: (/** @type {string} */ name, /** @type {number} */ length)=>
+            cache.api.hold(name, length),
+        backend,
+        guest: shared.guest,
+        createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
+            id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
+        allocate: (/** @type {number} */ length)=>{
+            const at = heap;
+            heap += (length + 0xff) & ~0xff;
+            return at;
+        },
+    };
+    let workerMs = 0;
+    /** @type {(() => void) | null} */
+    let take = null;
+    /** @type {(() => void)[]} */
+    const ends = [];
+    /** @type {any} */
+    let d3d;
+    if (remote)
+    {
+        const rings = placeRings(shared.run);
+        const played = playedDirect3D(createDirect3D9, { ...services, borrower: shared.borrower,
+            writeBack: shared.raw.setBytes });
+        const receiver = createReceiver({ played, rings, run: shared.run });
+        take = ()=>{
+            const t0 = performance.now();
+            marks.side('worker', ()=>receiver.take());
+            workerMs += performance.now() - t0;
+        };
+        const sender = createSender({ rings, run: shared.run, lending: shared.lent,
+            whileFull: ()=>take?.(),
+            on: { divergence: (/** @type {any} */ _, /** @type {string} */ detail)=>{
+                throw new Error(detail);
+            } } });
+        ends.push(()=>{
+            sender.close();
+            receiver.close();
+            shared.borrower.close();
+        });
+        // The engine's write watch, as a run gives it: a static index buffer's ranges are
+        // kept by it, and a draw from a dynamic buffer sends only the vertices they name.
+        d3d = recordedDirect3D(createDirect3D9, { ...services, holdPages: shared.holdPages,
+            watchWrites: shared.watchWrites }, sender);
+    }
+    else
+    {
+        d3d = createDirect3D9(services);
+    }
+    /** @param {number} hr @param {string} what */
+    const ok = (hr, what)=>{
+        if (hr !== D3D_OK)
+        {
+            throw new Error(`${what} answered 0x${(hr >>> 0).toString(16)}`);
+        }
+    };
+    /** @type {{ device?: any }} */
+    const made = {};
+    ok(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+        backBufferWidth: 640, backBufferHeight: 480, backBufferFormat: D3DFMT.X8R8G8B8,
+        enableAutoDepthStencil: true, autoDepthStencilFormat: D3DFMT.D24S8 }, made),
+    'CreateDevice');
+    const device = made.device;
+    /** Each object the ring names, by the pointer the program would hold it at. */
+    const byPointer = new Map();
+    /** @param {any} object */
+    const pointerOf = object=>{
+        const pointer = 0x7f000000 + byPointer.size * 16;
+        byPointer.set(pointer, object);
+        return pointer;
+    };
+    /** @param {number} address @param {number} length */
+    const writing = (address, length)=>shared.writing(address, length);
+    /** @param {any} resource @param {(at: number) => void} fill @param {number} flags */
+    const lockAndFill = (resource, fill, flags = 0)=>{
+        /** @type {{ pBits?: number }} */
+        const locked = {};
+        ok(resource.Lock(0, 0, locked, flags), 'Lock');
+        fill(/** @type {number} */ (locked.pBits));
+        ok(resource.Unlock(), 'Unlock');
+    };
+    /** @param {any} texture @param {number} value @param {number} rows */
+    const writeTexture = (texture, value, rows)=>{
+        /** @type {{ pBits?: number, Pitch?: number }} */
+        const rect = {};
+        ok(texture.LockRect(0, rect, null, 0), 'LockRect');
+        const at = /** @type {number} */ (rect.pBits);
+        writing(at, rows * TEXTURE_SIZE * 4);
+        for (let k = 0; k < rows * TEXTURE_SIZE; k++)
+        {
+            view.setUint32(at + k * 4, (value + k * 2654435761) >>> 0, true);
+        }
+        ok(texture.UnlockRect(0), 'UnlockRect');
+    };
+
+    /** @type {{ shader?: any }} */
+    const vs = {};
+    ok(device.CreateVertexShader(VERTEX_SHADER, vs), 'CreateVertexShader');
+    /** @type {{ shader?: any }} */
+    const ps = {};
+    ok(device.CreatePixelShader(PIXEL_SHADER, ps), 'CreatePixelShader');
+    /** @type {{ declaration?: any }} */
+    const declared = {};
+    ok(device.CreateVertexDeclaration([
+        { Stream: 0, Offset: 0, Type: D3DDECLTYPE.FLOAT3, Method: 0,
+            Usage: D3DDECLUSAGE.POSITION, UsageIndex: 0 },
+        { Stream: 0, Offset: 12, Type: D3DDECLTYPE.FLOAT2, Method: 0,
+            Usage: D3DDECLUSAGE.TEXCOORD, UsageIndex: 0 },
+    ], declared), 'CreateVertexDeclaration');
+    const shader = { vs: pointerOf(vs.shader), ps: pointerOf(ps.shader),
+        declaration: pointerOf(declared.declaration) };
+    const vertexBuffers = [];
+    const indexBuffers = [];
+    for (let m = 0; m < MODELS; m++)
+    {
+        /** @type {{ buffer?: any }} */
+        const vertices = {};
+        ok(device.CreateVertexBuffer(VERTICES * STRIDE, D3DUSAGE.WRITEONLY, 0, D3DPOOL.MANAGED,
+            vertices), 'CreateVertexBuffer');
+        lockAndFill(vertices.buffer, at=>{
+            writing(at, VERTICES * STRIDE);
+            for (let k = 0; k < VERTICES * STRIDE; k += 4)
+            {
+                view.setFloat32(at + k, next.float(), true);
+            }
+        });
+        vertexBuffers.push(pointerOf(vertices.buffer));
+        /** @type {{ buffer?: any }} */
+        const indices = {};
+        ok(device.CreateIndexBuffer(INDICES * 2, D3DUSAGE.WRITEONLY, D3DFMT_INDEX.INDEX16,
+            D3DPOOL.MANAGED, indices), 'CreateIndexBuffer');
+        lockAndFill(indices.buffer, at=>{
+            writing(at, INDICES * 2);
+            for (let k = 0; k < INDICES; k++)
+            {
+                view.setUint16(at + k * 2, next.below(VERTICES), true);
+            }
+        });
+        indexBuffers.push(pointerOf(indices.buffer));
+    }
+    // A dynamic draw's indices stay within the vertices it declares, as Direct3D asks.
+    /** @type {{ buffer?: any }} */
+    const dynamicIndices = {};
+    ok(device.CreateIndexBuffer(INDICES * 2, D3DUSAGE.WRITEONLY, D3DFMT_INDEX.INDEX16,
+        D3DPOOL.MANAGED, dynamicIndices), 'CreateIndexBuffer');
+    lockAndFill(dynamicIndices.buffer, at=>{
+        writing(at, INDICES * 2);
+        for (let k = 0; k < INDICES; k++)
+        {
+            view.setUint16(at + k * 2, next.below(DYNAMIC_VERTICES), true);
+        }
+    });
+    const dynamicIndexPointer = pointerOf(dynamicIndices.buffer);
+    /** @type {{ buffer?: any }} */
+    const dynamicMade = {};
+    ok(device.CreateVertexBuffer(DYNAMIC_BYTES, D3DUSAGE.DYNAMIC | D3DUSAGE.WRITEONLY, 0,
+        D3DPOOL.DEFAULT, dynamicMade), 'CreateVertexBuffer');
+    const dynamic = dynamicMade.buffer;
+    const dynamicPointer = pointerOf(dynamic);
+    const textures = [];
+    const textureObjects = [];
+    for (let t = 0; t < TEXTURES; t++)
+    {
+        /** @type {{ texture?: any }} */
+        const texture = {};
+        ok(device.CreateTexture(TEXTURE_SIZE, TEXTURE_SIZE, 1, 0, D3DFMT.A8R8G8B8,
+            D3DPOOL.MANAGED, texture), 'CreateTexture');
+        writeTexture(texture.texture, t * 0x01010101, TEXTURE_SIZE);
+        textures.push(pointerOf(texture.texture));
+        textureObjects.push(texture.texture);
+    }
+
+    // The frame's draws: what kind each is, its model, texture and constants, chosen once.
+    const plan = Array.from({ length: draws }, ()=>{
+        const roll = next.below(10);
+        return { kind: roll < 7 ? 'shader' : roll < 9 ? 'fixed' : 'dynamic',
+            model: next.below(MODELS), texture: next.below(TEXTURES), blend: next.below(3) === 0,
+            first: next.below(INDICES / 3 - 100) * 3, count: 20 + next.below(80),
+            tint: [next.float(), next.float(), next.float(), 1] };
+    });
+    plan.sort((a, b)=>(a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0));
+
+    const RING_AT = 0x100000;
+    /** The program's pointer a record's copy was made from: the copy follows the arguments. */
+    const COPIED = 0x3400;
+    let write = RING_AT;
+    /** @param {string} name @param {number[]} words */
+    const record = (name, ...words)=>{
+        view.setUint32(write, commandSlot(name), true);
+        view.setUint32(write + 4, 8 + words.length * 4, true);
+        for (let k = 0; k < words.length; k++)
+        {
+            view.setUint32(write + 8 + k * 4, words[k] >>> 0, true);
+        }
+        write += 8 + words.length * 4;
+    };
+    /** @param {number} d @param {number} f */
+    const matrix = (d, f)=>[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, (d % 13) / 13, (d % 7) / 7,
+        (f % 5) / 5, 1].map(floatBits);
+    /** @param {string} kind */
+    const enter = kind=>{
+        if (kind === 'fixed')
+        {
+            record('SetVertexShader', 0);
+            record('SetPixelShader', 0);
+            record('SetFVF', FVF.XYZ | (1 << FVF.TEXCOUNT_SHIFT));
+            record('SetRenderState', D3DRS.LIGHTING, 0);
+            record('SetTextureStageState', 0, D3DTSS.COLOROP, 4);
+        }
+        else
+        {
+            record('SetVertexDeclaration', shader.declaration);
+            record('SetVertexShader', shader.vs);
+            record('SetPixelShader', shader.ps);
+        }
+    };
+    /** @param {number} d @param {number} f */
+    const drawOf = (d, f)=>{
+        const step = plan[d];
+        if (step.kind === 'dynamic')
+        {
+            record('SetStreamSource', 0, dynamicPointer,
+                (d % DYNAMIC_OFFSETS) * STRIDE * DYNAMIC_STEP, STRIDE);
+            record('SetIndices', dynamicIndexPointer);
+        }
+        else
+        {
+            record('SetStreamSource', 0, vertexBuffers[step.model], 0, STRIDE);
+            record('SetIndices', indexBuffers[step.model]);
+        }
+        record('SetTexture', 0, textures[step.texture]);
+        record('SetRenderState', D3DRS.ALPHABLENDENABLE, step.blend ? 1 : 0);
+        if (step.kind === 'fixed')
+        {
+            record('SetTransform', D3DTS.WORLD, COPIED, ...matrix(d, f));
+        }
+        else
+        {
+            record('SetVertexShaderConstantF', 0, COPIED, 4, ...matrix(d, f));
+            record('SetPixelShaderConstantF', 0, COPIED, 1, ...step.tint.map(floatBits));
+        }
+        record('DrawIndexedPrimitive', D3DPT.TRIANGLELIST, 0, 0,
+            step.kind === 'dynamic' ? DYNAMIC_VERTICES : VERTICES, step.first, step.count);
+    };
+
+    let last = '';
+    /** As the seam resolves a record's pointer, and the list its runs share. */
+    const objectAt = (/** @type {number} */ pointer)=>byPointer.get(pointer);
+    const runObjects = /** @type {any[]} */ ([]);
+    /** @param {number} first @param {number} count @param {number} f */
+    const playRun = (first, count, f)=>{
+        write = RING_AT;
+        writing(RING_AT, count * 512);
+        for (let d = first; d < first + count; d++)
+        {
+            if (plan[d].kind !== last)
+            {
+                last = plan[d].kind;
+                enter(last);
+            }
+            drawOf(d, f);
+        }
+        const records = new GuestSpan(shared.guest, RING_AT, write - RING_AT);
+        marks.side('engine', ()=>device.commands(records, commandObjects(records, objectAt, null,
+            runObjects)));
+    };
+
+    /** @type {number[]} */
+    const engineMs = [];
+    /** @type {number[]} */
+    const workerFrameMs = [];
+    /** @type {string[]} */
+    const digests = [];
+    for (let f = 0; f < frames; f++)
+    {
+        if (f === warm && profiler)
+        {
+            await profiler.post('HeapProfiler.startSampling', { samplingInterval: 256,
+                includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+            marks.marking(true);
+        }
+        const t0 = performance.now();
+        const worker0 = workerMs;
+        marks.side('engine', ()=>{
+            ok(device.Clear(0, null, D3DCLEAR.TARGET | D3DCLEAR.ZBUFFER, 0xff000000 + f, 1, 0),
+                'Clear');
+            ok(device.BeginScene(), 'BeginScene');
+            lockAndFill(dynamic, at=>{
+                writing(at, DYNAMIC_BYTES);
+                for (let k = 0; k < DYNAMIC_BYTES; k += 4)
+                {
+                    view.setFloat32(at + k, ((k >> 2) + f) % 97 / 97, true);
+                }
+            }, D3DLOCK.DISCARD);
+            writeTexture(textureObjects[f % TEXTURES], f * 0x9e3779b9, 16);
+        });
+        last = '';
+        for (let d = 0; d < draws; d += batch)
+        {
+            playRun(d, Math.min(batch, draws - d), f);
+        }
+        const presented = marks.side('engine', ()=>{
+            ok(device.EndScene(), 'EndScene');
+            return device.Present();
+        });
+        take?.();
+        marks.mark(MARKS.worker);
+        await presented;
+        await device.idle?.();
+        marks.mark(MARKS.worker);
+        const frameMs = performance.now() - t0;
+        if (f >= warm)
+        {
+            engineMs.push(frameMs - (workerMs - worker0));
+            workerFrameMs.push(workerMs - worker0);
+        }
+        if (digest)
+        {
+            const text = JSON.stringify(plain(gpu.calls), null, 1);
+            digests.push(createHash('sha256').update(text).digest('hex').slice(0, 16));
+            if (dump)
+            {
+                writeFileSync(`${dump}/frame-${f}.json`, text);
+            }
+            gpu.reset();
+        }
+    }
+    marks.marking(false);
+    const profile = profiler ? (await profiler.post('HeapProfiler.stopSampling')).profile : null;
+    for (const end of ends)
+    {
+        end();
+    }
+    return { engineMs, workerFrameMs, digests, profile, errors: digest ? gpu.errors : [] };
+}
+
+/** @param {number[]} values */
+const median = values=>[...values].sort((a, b)=>a - b)[values.length >> 1];
+if (digest)
+{
+    const { digests, errors } = await run();
+    console.log(`${remote ? 'remote' : 'direct'} seed ${seed}, ${draws} draws, ${frames} frames:`
+        + ` gpu errors ${errors.length}`);
+    for (const [f, hash] of digests.entries())
+    {
+        console.log(`frame ${f} ${hash}`);
+    }
+    process.exit(0);
+}
+console.log(`${remote ? 'remote' : 'direct'}, ${draws} draws a frame, ${batch} a ring run,`
+    + ` ${frames} frames (median of the last ${frames - warm}), seed ${seed};`
+    + ` node ${process.versions.node}`);
+for (let r = 0; r < runs; r++)
+{
+    const { engineMs, workerFrameMs } = await run();
+    const sorted = [...engineMs].sort((a, b)=>a - b);
+    console.log(`run ${r + 1}: engine ${median(engineMs).toFixed(2)} ms a frame (min `
+        + `${sorted[0].toFixed(2)}, max ${sorted[sorted.length - 1].toFixed(2)})`
+        + (remote ? `; worker ${median(workerFrameMs).toFixed(2)} ms a frame (min `
+            + `${Math.min(...workerFrameMs).toFixed(2)})` : ''));
+}
+const profiler = new Session();
+profiler.connect();
+await profiler.post('HeapProfiler.enable');
+const { profile } = await run(profiler);
+if (args.includes('--profile'))
+{
+    writeFileSync(flag('--profile', ''), JSON.stringify(profile));
+}
+const { engine, worker, sites } = allocatedBySide(profile);
+const measured = frames - warm;
+const kb = (/** @type {number} */ total)=>`${Math.round(total / measured / 1024)} KB`;
+console.log(`allocated a frame, sampled: engine ${kb(engine)}`
+    + (remote ? `, worker ${kb(worker)}` : '')
+    + `; a draw: engine ${Math.round(engine / measured / draws)} bytes`
+    + (remote ? `, worker ${Math.round(worker / measured / draws)} bytes` : ''));
+for (const side of /** @type {const} */ (['engine', 'worker']))
+{
+    const top = [...sites[side]].sort((a, b)=>b[1] - a[1]).slice(0, topSites);
+    for (const [site, total] of remote || side === 'engine' ? top : [])
+    {
+        console.log(`  ${side} ${kb(total).padStart(7)}  ${site}`);
+    }
+}
+process.exit(0);

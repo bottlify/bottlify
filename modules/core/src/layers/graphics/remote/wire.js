@@ -41,7 +41,7 @@ const INLINE_STRING = 0xfffffffe;
 const TAG = {
     UNDEFINED: 0, NULL: 1, FALSE: 2, TRUE: 3, INT: 4, DOUBLE: 5, STRING: 6, ARRAY: 7,
     OBJECT: 8, BYTES: 9, REF: 10, SERVICE: 11, NEW_SHAPE: 12, SHAPE: 13, FLAT: 14,
-    MAP: 15, SET: 16, PIECES: 17,
+    MAP: 15, SET: 16, PIECES: 17, LIST: 18,
 };
 
 /**
@@ -615,6 +615,21 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             }
         },
         value,
+        /**
+         * A run's list of the objects its records name (`runCommands`), which the played
+         * method reads for the call alone: read into the reading's own list, good until
+         * the call is played as its arguments are, where an array is read into a new one.
+         *
+         * @param {readonly any[]} items @param {RefOf} refOf
+         */
+        list(items, refOf){
+            emit8(TAG.LIST);
+            emit32(items.length);
+            for (let index = 0; index < items.length; index++)
+            {
+                value(items[index], refOf, 1);
+            }
+        },
         string: emitString,
         /**
          * A call record's head: its object, its method by a number `string`
@@ -909,6 +924,18 @@ export function createReader({ ref, service, owned = false }){
             case TAG.REF: return ref(emit32());
             case TAG.SERVICE: return service();
             case TAG.FLAT: return flat(shapes[emit32()]);
+            case TAG.LIST:
+            {
+                const length = emit32();
+                // An answer's reader owns what it reads: its list is its own.
+                const out = owned ? new Array(length) : depths[depth - 1].list;
+                out.length = length;
+                for (let index = 0; index < length; index++)
+                {
+                    out[index] = value();
+                }
+                return out;
+            }
             case TAG.ARRAY:
             {
                 const length = emit32();
@@ -978,7 +1005,7 @@ export function createReader({ ref, service, owned = false }){
     /**
      * The call each depth of reading reads into, and its argument lists by count: a reading
      * within a played call (a nested `read`) has its own, so the outer call's stay as read.
-     * @type {{ call: ReadCall, lists: any[][], pieces: BytePieces,
+     * @type {{ call: ReadCall, lists: any[][], list: any[], pieces: BytePieces,
      *     words: Uint32Array | undefined }[]}
      */
     const depths = [];
@@ -1109,7 +1136,7 @@ export function createReader({ ref, service, owned = false }){
         read(batch, each, size = undefined, start = 0){
             size ??= batch.byteLength - start;
             const outer = { buffer, view, bytes, at, base };
-            const reading = depths[depth] ??= { call: freshCall(), lists: [],
+            const reading = depths[depth] ??= { call: freshCall(), lists: [], list: [],
                 pieces: new BytePieces(NO_BYTES, NO_CUTS, NO_BYTES, 0), words: undefined };
             const call = reading.call;
             depth++;

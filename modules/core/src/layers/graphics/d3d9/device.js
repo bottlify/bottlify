@@ -1181,6 +1181,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * only those (`drawn.js`).
      */
     const indexRanges = services.drawsFrom ? createIndexRanges(services.watchWrites) : null;
+    /** What an indexed draw hands `drawn.js`, its base filled in for each; none without memory. */
+    /** @type {import('../d3d8/drawn.js').IndexedRead | undefined} */
+    const indexedRead = services.guest
+        ? { guest: services.guest, base: 0, ranges: indexRanges } : undefined;
     const renderer = services.backend
         ? createRenderer({
             backend: services.backend,
@@ -2112,8 +2116,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
         }
         let filled = 0;
-        for (const index of read)
+        for (let k = 0; k < read.length; k++)
         {
+            const index = read[k];
             const bound = streams.get(index);
             if (bound?.buffer)
             {
@@ -3945,10 +3950,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             baseVertexIndex = base + bias;
             if (services.drawsFrom)
             {
-                const { guest } = services;
+                if (indexedRead)
+                {
+                    indexedRead.base = base;
+                }
                 reportDynamicReads(services.drawsFrom, drawnStreams(), base + minIndex, numVertices,
                     indices, startIndex, vertexCountOf(type, primitiveCount),
-                    guest ? { guest, base, ranges: indexRanges } : undefined);
+                    indexedRead);
             }
             renderer?.drawIndexedPrimitive(model, type, startIndex, primitiveCount, minIndex,
                 numVertices);
@@ -4079,14 +4087,14 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
+            if (recording)
+            {
+                recording.indices = buffer ?? null;
+                return D3D_OK;
+            }
             // Which buffer the indices come from shapes no preparation.
-            return setState(
-                record=>{
-                    record.indices = buffer ?? null;
-                },
-                ()=>{
-                    indices = rebound(indices, buffer ?? null);
-                }, true);
+            indices = rebound(indices, buffer ?? null);
+            return stateChanged(true);
         },
 
         /** @param {{ buffer?: any }} out */
@@ -4116,26 +4124,26 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
+            if (recording)
+            {
+                const held = recording.streams.get(index) ?? bound;
+                recording.streams.set(index, {
+                    buffer: buffer ?? null,
+                    offset: buffer ? offset : held.offset,
+                    stride: buffer ? stride : held.stride,
+                });
+                return D3D_OK;
+            }
             // Another buffer at the stride the stream had is a binding: a
             // preparation reads the stride, never the buffer.
             const sameStride = !buffer || bound.stride === stride;
-            return setState(
-                record=>{
-                    const held = record.streams.get(index) ?? stream(index);
-                    record.streams.set(index, {
-                        buffer: buffer ?? null,
-                        offset: buffer ? offset : held.offset,
-                        stride: buffer ? stride : held.stride,
-                    });
-                },
-                ()=>{
-                    bound.buffer = rebound(bound.buffer, buffer ?? null);
-                    if (buffer)
-                    {
-                        bound.offset = offset;
-                        bound.stride = stride;
-                    }
-                }, sameStride);
+            bound.buffer = rebound(bound.buffer, buffer ?? null);
+            if (buffer)
+            {
+                bound.offset = offset;
+                bound.stride = stride;
+            }
+            return stateChanged(sameStride);
         },
 
         /**
@@ -4303,7 +4311,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * a texture's bytes before the first draw that reads them.
          */
         get boundTextures(){
-            return textures.values();
+            return textures;
         },
 
         /**

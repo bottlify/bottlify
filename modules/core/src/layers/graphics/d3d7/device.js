@@ -1333,7 +1333,7 @@ export function createDirect3D7(ddraw, services = {}){
              * recording that sends a texture's bytes ahead of the draws.
              */
             get boundTextures(){
-                return textures.values();
+                return textures;
             },
 
             /** @param {{ caps?: any }} out */

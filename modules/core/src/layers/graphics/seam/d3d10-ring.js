@@ -111,6 +111,8 @@ export function createDeviceRing(deps){
     // The records where they lie: every call they hold is made before the
     // guest runs again and before the reader zeroes the ring, and what a call
     // keeps it copies (`kept` in the command set).
+    /** The objects each run names, a list the device's runs share (`commandObjects`). */
+    const runObjects = /** @type {any[]} */ ([]);
     const reader = createCommandReader({
         block,
         ring,
@@ -118,7 +120,7 @@ export function createDeviceRing(deps){
         guest: guest,
         shared: memory.sharedMemory, placedRun: memory.placedRun,
         take: records=>device.commands(records,
-            D3D10_COMMANDS.commandObjects(records, objectAt, noteUnmap)),
+            D3D10_COMMANDS.commandObjects(records, objectAt, noteUnmap, runObjects)),
         refuse,
     });
 

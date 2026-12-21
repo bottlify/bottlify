@@ -23,7 +23,8 @@ const DYNAMIC = 0x200;
  * far an instance count reaches.
  *
  * @param {(buffer: any, from: number, to: number) => void} drawsFrom
- * @param {Iterable<{ buffer: any, offset?: number, stride: number, whole?: boolean }>} streams
+ * @param {readonly ({ buffer: any, offset?: number, stride: number, whole?: boolean }
+ *     | undefined)[]} streams
  * @param {number} first  the first vertex read @param {number} count  how many
  * An indexed draw reads only the vertices its indices name, and a program
  * that appends batches to one buffer often declares the rest of the buffer
@@ -33,28 +34,22 @@ const DYNAMIC = 0x200;
  *
  * @param {any} [indices]  the index buffer of an indexed draw
  * @param {number} [startIndex] @param {number} [indexCount]
- * @param {{ guest: import('../../../system/port.js').Port, base: number,
- *     ranges?: IndexRanges | null }} [indexed]
- *        guest memory as a view, the draw's base vertex index, and the vertices
- *        ranges of a static index buffer named when last read (`createIndexRanges`)
+ * @param {IndexedRead} [indexed]  a device's own, filled again for each draw
  */
 export function reportDynamicReads(drawsFrom, streams, first, count, indices, startIndex = 0,
     indexCount = 0, indexed = undefined)
 {
-    // The streams may come as an iterator, which the range's scan would leave
-    // empty for the loop after it; an array is read as it is.
-    const all = Array.isArray(streams) ? streams : [...streams];
-    const named = indexed && indices ? namedRange(all, count, indices, startIndex, indexCount,
-        indexed) : null;
-    if (named)
+    if (indexed && indices && namedRange(streams, count, indices, startIndex, indexCount,
+        indexed))
     {
-        first = named.first;
-        count = named.count;
+        first = NAMED.first;
+        count = NAMED.count;
     }
-    for (const stream of all)
+    for (let k = 0; k < streams.length; k++)
     {
+        const stream = streams[k];
         const buffer = stream?.buffer;
-        if (!buffer || (buffer.usage & DYNAMIC) === 0 || !(stream.stride > 0))
+        if (!stream || !buffer || (buffer.usage & DYNAMIC) === 0 || !(stream.stride > 0))
         {
             continue;
         }
@@ -84,63 +79,65 @@ const reportClamped = (drawsFrom, buffer, from, to)=>{
 const SCAN_RATIO = 4;
 
 /**
- * Borrow aligned words directly. An index split between pieces carries
- * only the low bytes already seen.
+ * What a device hands `reportDynamicReads` of an indexed draw, one object it fills again
+ * for each draw: guest memory as a view, the draw's base vertex index, and the vertex
+ * ranges of a static index buffer named when last read (`createIndexRanges`).
+ *
+ * @typedef {{ guest: import('../../../system/port.js').Port, base: number,
+ *     ranges?: IndexRanges | null }} IndexedRead
+ */
+
+/**
+ * Folds a piece of the indices into the scan, a byte at a time: an index split between
+ * pieces carries the low bytes already seen. Read off the piece as it is, with no view of
+ * whole indices made for it.
  *
  * @param {{ size: number, low: number, high: number, pending: number, seen: number }} scan
  * @param {number} offset @param {Uint8Array} part
  */
 function scanIndices(scan, offset, part){
     const mask = scan.size - 1;
-    let { low, high } = scan;
-    if (((offset | part.byteOffset | part.length) & mask) === 0)
+    let low = scan.low;
+    let high = scan.high;
+    let value = scan.pending;
+    for (let k = 0; k < part.length; k++)
     {
-        const words = scan.size === 2
-            ? new Uint16Array(part.buffer, part.byteOffset, part.length / 2)
-            : new Uint32Array(part.buffer, part.byteOffset, part.length / 4);
-        for (let k = 0; k < words.length; k++)
+        const byte = (offset + k) & mask;
+        value |= part[k] << (8 * byte);
+        if (byte === mask)
         {
-            low = Math.min(low, words[k]);
-            high = Math.max(high, words[k]);
+            low = Math.min(low, value >>> 0);
+            high = Math.max(high, value >>> 0);
+            value = 0;
         }
     }
-    else
-    {
-        let value = scan.pending;
-        for (let k = 0; k < part.length; k++)
-        {
-            const byte = (offset + k) & mask;
-            value |= part[k] << (8 * byte);
-            if (byte === mask)
-            {
-                low = Math.min(low, value >>> 0);
-                high = Math.max(high, value >>> 0);
-                value = 0;
-            }
-        }
-        scan.pending = value;
-    }
+    scan.pending = value;
     scan.low = low;
     scan.high = high;
     scan.seen += part.length;
     return scan;
 }
 
+/** The scan `namedRange` folds the indices into, one for every draw. */
+const SCAN = { size: 2, low: Infinity, high: 0, pending: 0, seen: 0 };
+/** What `namedRange` found, read before the next draw asks again. */
+const NAMED = { first: 0, count: 0 };
+
 /**
- * The vertices an indexed draw's indices name, or null when scanning them
- * would cost as much as comparing the declared range.
+ * Whether the vertices an indexed draw's indices name were found, into `NAMED`; not
+ * when scanning them would cost as much as comparing the declared range.
  *
- * @param {Iterable<{ buffer: any, stride: number, whole?: boolean }>} streams
+ * @param {readonly ({ buffer: any, stride: number, whole?: boolean } | undefined)[]} streams
  * @param {number} count @param {any} indices @param {number} startIndex @param {number} indexCount
- * @param {{ guest: import('../../../system/port.js').Port, base: number,
- *     ranges?: IndexRanges | null }} indexed
- * @returns {{ first: number, count: number } | null}
+ * @param {IndexedRead} indexed
+ * @returns {boolean}
  */
 function namedRange(streams, count, indices, startIndex, indexCount, indexed){
     const size = indices.format === D3DFMT_INDEX.INDEX32 ? 4 : 2;
     let declared = 0;
-    for (const stream of streams)
+    for (let k = 0; k < streams.length; k++)
     {
+        const stream = streams[k];
         if (stream?.buffer && (stream.buffer.usage & DYNAMIC) !== 0 && !stream.whole)
         {
             declared += count * stream.stride;
@@ -151,22 +148,30 @@ function namedRange(streams, count, indices, startIndex, indexCount, indexed){
     if (declared < bytes * SCAN_RATIO || indexCount === 0 || typeof indices.base !== 'number'
         || startIndex * size + bytes > indices.length)
     {
-        return null;
+        return false;
     }
     const ranges = (indices.usage & DYNAMIC) === 0 ? indexed.ranges ?? null : null;
     const kept = ranges === null ? null : ranges.named(indices, at, bytes);
     if (kept !== null)
     {
-        return { first: indexed.base + kept.low, count: kept.high - kept.low + 1 };
+        NAMED.first = indexed.base + kept.low;
+        NAMED.count = kept.high - kept.low + 1;
+        return true;
     }
-    const { low, high, seen } = indexed.guest.foldBytes(at, bytes, scanIndices,
-        { size, low: Infinity, high: 0, pending: 0, seen: 0 });
+    SCAN.size = size;
+    SCAN.low = Infinity;
+    SCAN.high = 0;
+    SCAN.pending = 0;
+    SCAN.seen = 0;
+    const { low, high, seen } = indexed.guest.foldBytes(at, bytes, scanIndices, SCAN);
     if (seen !== bytes)
     {
-        return null;
+        return false;
     }
     ranges?.keep(indices, at, bytes, low, high);
-    return { first: indexed.base + low, count: high - low + 1 };
+    NAMED.first = indexed.base + low;
+    NAMED.count = high - low + 1;
+    return true;
 }
 
 /**

@@ -6,7 +6,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PageMarks, changedSpans, pageMarksOf, writtenSpans } from './changed.js';
+import { bytesPerCall } from '../../../../../../../tools/fixtures/allocation.mjs';
+import { threadCpuMs } from '../../../../../../../tools/fixtures/cpu-time.mjs';
+import { PageMarks, WRITTEN_SPANS, changedSpans, pageMarksOf, writtenSpans as spansFound }
+    from './changed.js';
+
+/** What `writtenSpans` found, as a list of its own. @param {Parameters<typeof spansFound>} args */
+const writtenSpans = (...args)=>WRITTEN_SPANS.slice(0, spansFound(...args));
 
 /**
  * The same answer byte by byte: every changed byte is in a span, and a span
@@ -324,4 +330,83 @@ test('written spans of a buffer past 4 GiB are its own pages, by their whole num
     const marked = { watch: one.watch, dirty: pageMarksOf(base, length, false) };
     one.write(Math.floor(base / 4096) + 1);
     assert.deepEqual(writtenSpans(marked, base, length, 0, length), [0xf00, 0x1f00]);
+});
+
+test('written spans are found with nothing allocated a call', async()=>{
+    // Every draw from a watched buffer asks: a list of spans, a set of a run's two ends and
+    // a for-of over the watch's pages were a draw's garbage. Ranges of whole pages: a page
+    // sent in part keeps a list of its parts until the rest is sent, which is state.
+    const base = 0x400000;
+    const length = 0x8000;
+    const first = base / 4096;
+    /** A watch that answers into lists of its own, one a count, as the write clock does. */
+    const lists = Array.from({ length: 9 }, (_, count)=>new Array(count).fill(0));
+    let writes = 0;
+    /** The pages written and not taken yet, a bit a page. */
+    let unread = 0;
+    /** @param {number} address @param {number} bytes */
+    const take = (address, bytes)=>{
+        let count = 0;
+        for (let page = address >>> 12; page < (address + bytes + 4095) >>> 12; page++)
+        {
+            count += (unread >>> (page - first)) & 1;
+        }
+        const pages = lists[count];
+        count = 0;
+        for (let page = address >>> 12; page < (address + bytes + 4095) >>> 12; page++)
+        {
+            if ((unread & (1 << (page - first))) !== 0)
+            {
+                unread &= ~(1 << (page - first));
+                pages[count++] = page;
+            }
+        }
+        return pages;
+    };
+    const marked = { watch: { take }, dirty: pageMarksOf(base, length, false) };
+    const draw = ()=>{
+        writes++;
+        unread |= (1 << (writes % 8)) | (1 << ((writes * 3) % 8));
+        const from = (writes % 6) * 4096;
+        spansFound(marked, base, length, from, from + 0x2000);
+        spansFound(marked, base, length, 0, length);
+    };
+    for (let k = 0; k < 100; k++)
+    {
+        draw();
+    }
+    assert.ok(spansFound(marked, base, length, 0, length) === 0, 'all of it sent');
+    unread = 1 << 5;
+    assert.equal(spansFound(marked, base, length, 0, length), 2);
+    assert.deepEqual(WRITTEN_SPANS.slice(0, 2), [0x5000, 0x6000], 'the page written is found');
+    const bytes = await bytesPerCall(draw);
+    assert.ok(bytes <= 8, `${bytes.toFixed(1)} bytes a draw's two looks, 8 at most`);
+});
+
+test('written spans over thousands of pages sent in part, in reverse order, cost n log n', ()=>{
+    // A dynamic buffer read in small ranges from its end down, then drawn whole: each
+    // page keeps the part sent of it, and a look that walked or sorted every part held
+    // for each range or page was quadratic in them.
+    const PAGES = 32768;
+    const base = 0x10000000;
+    const length = PAGES * 4096;
+    const none = /** @type {number[]} */ ([]);
+    const marked = { watch: { take: ()=>none }, dirty: pageMarksOf(base, length, true) };
+    const began = threadCpuMs();
+    for (let page = PAGES - 1; page >= 0; page--)
+    {
+        assert.equal(spansFound(marked, base, length, page * 4096 + 256, page * 4096 + 512), 2);
+    }
+    const count = spansFound(marked, base, length, 0, length);
+    const took = threadCpuMs() - began;
+    let bytes = 0;
+    for (let k = 0; k < count; k += 2)
+    {
+        assert.ok(k === 0 || WRITTEN_SPANS[k] >= WRITTEN_SPANS[k - 1], 'in order');
+        bytes += WRITTEN_SPANS[k + 1] - WRITTEN_SPANS[k];
+    }
+    assert.equal(bytes, length - PAGES * 256, 'all of it but the parts sent');
+    assert.equal(spansFound(marked, base, length, 0, length), 0, 'all of it sent');
+    // Quadratic, the walk took 4.8 s of processor time on a 4-core VM; n log n, under 0.1 s.
+    assert.ok(took < 2000, `${took.toFixed(0)} ms of processor time for ${PAGES} pages`);
 });

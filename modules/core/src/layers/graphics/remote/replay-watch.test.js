@@ -20,7 +20,7 @@ import { playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { carriedTo, nothingWrittenBack } from './ring-fixtures.js';
 import { D3D_OK } from '../d3d9/constants.js';
 import { sharedGuest } from './lending.fixture.js';
-import { pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
+import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
 
 /** A seeded generator. @param {number} seed */
 function random(seed){
@@ -534,7 +534,8 @@ test('a range a draw sends that could not be lent, read in place by the played s
                             dirty: pageMarksOf(buffer.base, buffer.length, true) };
                         held = new Uint8Array(buffer.length);
                     }
-                    const spans = writtenSpans(tracked, buffer.base, buffer.length, from, to);
+                    const count = writtenSpans(tracked, buffer.base, buffer.length, from, to);
+                    const spans = WRITTEN_SPANS.slice(0, count);
                     for (let index = 0; index < spans.length; index += 2)
                     {
                         held?.set(services.guest.view(buffer.base + spans[index],

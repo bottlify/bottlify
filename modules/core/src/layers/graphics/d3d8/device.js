@@ -745,6 +745,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
 
     /** @type {Map<number, { buffer: any, stride: number }>} */
     const streams = new Map();
+    /** Every stream's record in the order made, as a draw hands them on (`drawn.js`). */
+    /** @type {{ buffer: any, stride: number }[]} */
+    const streamRecords = [];
     /** Each held while a stage binds it (`HeldBindings`). @type {Map<number, any>} */
     const textures = new HeldBindings();
     /** @type {any} */
@@ -865,6 +868,10 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      * only those (`drawn.js`).
      */
     const indexRanges = services.drawsFrom ? createIndexRanges(services.watchWrites) : null;
+    /** What an indexed draw hands `drawn.js`, its base filled in for each; none without memory. */
+    /** @type {import('./drawn.js').IndexedRead | undefined} */
+    const indexedRead = services.guest
+        ? { guest: services.guest, base: 0, ranges: indexRanges } : undefined;
     const renderer = services.backend
         ? createRenderer({
             backend: services.backend,
@@ -1196,6 +1203,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         }
         const record = { buffer: null, stride: 0 };
         streams.set(index, record);
+        streamRecords.push(record);
         return record;
     };
 
@@ -2352,7 +2360,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             if (services.drawsFrom)
             {
-                reportDynamicReads(services.drawsFrom, streams.values(), startVertex,
+                reportDynamicReads(services.drawsFrom, streamRecords, startVertex,
                     vertexCountOf(type, primitiveCount));
             }
             if (renderer)
@@ -2383,10 +2391,13 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             // test_draw_primitive).
             if (services.drawsFrom && stream(0).buffer && indices)
             {
-                const { guest } = services;
-                reportDynamicReads(services.drawsFrom, streams.values(), baseVertexIndex + minIndex,
+                if (indexedRead)
+                {
+                    indexedRead.base = baseVertexIndex;
+                }
+                reportDynamicReads(services.drawsFrom, streamRecords, baseVertexIndex + minIndex,
                     numVertices, indices, startIndex, vertexCountOf(type, primitiveCount),
-                    guest ? { guest, base: baseVertexIndex, ranges: indexRanges } : undefined);
+                    indexedRead);
             }
             if (renderer && stream(0).buffer && indices)
             {
@@ -2801,7 +2812,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          * a texture's bytes before the first draw that reads them.
          */
         get boundTextures(){
-            return textures.values();
+            return textures;
         },
 
         /**
