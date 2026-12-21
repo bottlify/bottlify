@@ -11,6 +11,10 @@ most five lines below its table of conditions the line cannot carry.
 
 ## Translator (cork)
 
-| Date | Idea | Gain | Cost | Status | Settled by |
+| Date | Idea | Gain | Cost | Status | Settled by / revisit when |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-21 | no relink at all (`relinkAfter` 0), so no region is emitted twice | `tools/translator/live-modules.mjs` 32-bit, one executor: functions made 13 340 -> 7 723 (-42 %), peak alive before a collection 6 544 -> 4 362 (-33 %); peak held 4 412 -> 4 361 | stand, 7 rounds, one run: calls4096-scatter-x87 102 -> 94 MIPS (noise ±3.6 %), lua-x87 1 574 -> 1 476 (±8.3 %), 64-bit within ±12 % | open | Doom 3 512 MB both ways: Electron allocation profile, Safari footprint at peak and after load, fps after load; or a relink that reuses a batch's compiled code |
+| 2026-12-21 | no relink at all (`relinkAfter` 0), so no region is emitted twice | `tools/translator/live-modules.mjs` 32-bit, one executor: functions made 13 340 -> 7 723 (-42 %), peak alive before a collection 6 544 -> 4 362 (-33 %); Doom 3 512 MB, Electron, 110 s: allocated 3 767 -> 3 055 MiB (-19 %) | Doom 3 the same run: fps over the last 15 s 23.0 -> 6.3, guest instructions 55.6 -> 48.7 G; Safari 26.6.2: game reached at ~165 s against ~95 s, footprint after load 2 866 MB, not below the 2 7xx-2 9xx MB with relinks | declined: calls between small batch modules cost every frame what the relink removes once | a relink that reuses a batch's compiled code instead of emitting it again |
+
+Doom 3 runs: dev bd4c47c4a, `--route --worker --graphics-worker --coi --memory 512`, compressed
+textures, one run an arm, quiet M-series Mac (8 GB); Safari footprint of the WebContent process
+every 15 s for 180 s.
