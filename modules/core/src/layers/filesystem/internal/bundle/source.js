@@ -92,11 +92,13 @@ const SEPARATOR = String.fromCharCode(92);
  * @param {DeviceRead} [options.device]
  *        A bundle on this device: what is not hot in the cache is read where
  *        it lies there, as Windows reads a file, rather than kept on the way.
+ * @param {boolean} [options.atOnce]
+ *        Whether a call that cannot park may have a missing block (`FilePlace`).
  * @returns {import('../memory-store.js').SourceStore & { unplaced: number,
  *     readInto: NonNullable<import('../memory-store.js').SourceStore['readInto']> }}
  */
 export function createBundleSource({
-    bundle, blocks, prefix = '', relocate = {}, device,
+    bundle, blocks, prefix = '', relocate = {}, device, atOnce = false,
 })
 {
     /** @type {import('../memory-store.js').StoredEntry[]} */
@@ -261,7 +263,7 @@ export function createBundleSource({
                 }
             }
             return { space: BLOCK_DIRECTORY, prefix: blocks.prefix, firstBlock: file.firstBlock,
-                blockSize: bundle.blockSize, size: file.size, missing };
+                blockSize: bundle.blockSize, size: file.size, atOnce, missing };
         },
 
         /**

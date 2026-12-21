@@ -18,6 +18,7 @@ import { NOT_MEASURED } from '../memory-zones.js';
 import { BLOCK_MISS, createBundleSource } from '../layers/filesystem/internal/bundle/source.js';
 import { decompressZstd } from '../zstd.js';
 import { inflateRaw } from '../storage.js';
+import { inflateRaw as inflateNow } from '../layers/cpu/internal/record-frame.js';
 import { crc32 } from '../system/hash.js';
 import { placesLength } from '../bundle-fetch.js';
 import { createUnionSource } from '../layers/filesystem/internal/union-source.js';
@@ -27,12 +28,18 @@ import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
 /**
  * @typedef {{ source: any, imageReader?: import('@bottlify/cellar').Reader,
  *     fetch: (needed: any[]) => Promise<void>, ranges: () => { requests: number, bytes: number },
- *     bring: (space: string, name: string) => Promise<void>, stop: () => void, ahead: () => number,
+ *     stop: () => void, ahead: () => number,
  *     refetched: () => { blocks: number, bytes: number },
  *     decoded: () => { blocks: number, bytes: number, ms: number },
- *     held: () => Record<string, number | string>,
- *     registry: Promise<any>, layerRegistries?: Promise<any[]> }} MountedBundle
+ *     held: () => Record<string, number | string>, registry: Promise<any>,
+ *     layerRegistries?: Promise<any[]> } & BlockBringer} MountedBundle
  *     `layerRegistries`: the hives the layers carry, the first layer's first.
+ */
+
+/**
+ * @typedef {{ bring: (space: string, name: string) => Promise<void>,
+ *     bringNow?: (space: string, name: string) => boolean }} BlockBringer
+ *     `bringNow`: `bring` done before it returns, where every bundle is on this device.
  */
 
 /**
@@ -557,10 +564,19 @@ export async function mountBundle({ options, events, translationStore, home }){
         return out;
     };
     const [bottle, ...under] = mounted;
+    const atOnce = mounted.every(one=>one === NO_BOTTLE || one.bringNow !== undefined);
+    const source = createUnionSource([bottle.source,
+        ...under.map((one, at)=>missesNamed(one.source, at + 1))]);
     return {
         imageReader: home.reader,
-        source: createUnionSource([bottle.source,
-            ...under.map((one, at)=>missesNamed(one.source, at + 1))]),
+        source: atOnce ? source : { ...source,
+            // One bundle here has to be waited for, so none is said to come at once.
+            placeOf(/** @type {string} */ path, /** @type {boolean} */ scan){
+                const place = source.placeOf?.(path, scan);
+                return place && { ...place, atOnce };
+            } },
+        ...atOnce ? { bringNow: (/** @type {string} */ space, /** @type {string} */ name)=>
+            mounted.some(one=>one.bringNow?.(space, name) === true) } : {},
         fetch: needed=>Promise.all(mounted.map((one, at)=>{
             const own = needed.filter(block=>(block.layer ?? 0) === at);
             return own.length === 0 ? null : one.fetch(own);
@@ -746,10 +762,21 @@ async function mountOneBundle(deps){
      * @param {Uint8Array | null} [into]
      * @returns {Promise<Uint8Array>}
      */
-    const decode = async(codec, bytes, expectedLength, into = null)=>{
-        if (codec === 1)
+    const decode = async(codec, bytes, expectedLength, into = null)=>(codec === Codec.DEFLATE_RAW
+        ? inflateRaw(bytes, into) : decodeNow(codec, bytes, expectedLength, into));
+    /**
+     * `decode` before it returns, deflate by this project's own inflate.
+     *
+     * @param {number} codec
+     * @param {Uint8Array} bytes
+     * @param {number | null} expectedLength
+     * @param {Uint8Array | null} [into]
+     * @returns {Uint8Array}
+     */
+    const decodeNow = (codec, bytes, expectedLength, into = null)=>{
+        if (codec === Codec.DEFLATE_RAW)
         {
-            return inflateRaw(bytes, into);
+            return inflateNow(bytes, into ?? undefined);
         }
         if (codec === 2)
         {
@@ -762,7 +789,12 @@ async function mountOneBundle(deps){
             decoded.ms += performance.now() - startedAt;
             return plain;
         }
-        return bytes;
+        if (into === null || into === bytes)
+        {
+            return bytes;
+        }
+        into.set(bytes);
+        return into;
     };
     const decoded = { blocks: 0, bytes: 0, ms: 0 };
 
@@ -838,6 +870,7 @@ async function mountOneBundle(deps){
     const source = createBundleSource({
         bundle,
         device,
+        atOnce: now !== undefined,
         blocks: cache,
         // A game lives in a directory of its own, the way an installation does.
         // At the root of the volume a program's own directory and the system
@@ -884,9 +917,8 @@ async function mountOneBundle(deps){
             const block = bundle.block(at);
             const from = block.offset - first.offset;
             const raw = whole.subarray(from, from + block.packed);
-            const bytes = await decode(block.codec, raw, block.length);
-            out.set(bytes, written);
-            written += bytes.length;
+            written += (await decode(block.codec, raw, block.length,
+                out.subarray(written, written + block.length))).length;
         }
         return written === of.size ? out : null;
     };
@@ -1154,6 +1186,63 @@ async function mountOneBundle(deps){
         one.done = true;
         cache.commit(one.block.index);
     };
+
+    /** The block a body of the cache is, -1 for one not of this bundle.
+     * @param {string} space @param {string} name */
+    const blockNamed = (space, name)=>{
+        const index = space === BLOCK_DIRECTORY && name.startsWith(cache.prefix)
+            ? Number(name.slice(cache.prefix.length)) : -1;
+        return Number.isInteger(index) && index < bundle.blockCount ? index : -1;
+    };
+
+    /**
+     * Block `name` read from this device and committed before this returns, or false: not
+     * this bundle's, on its way by a request, or refused, said as a loss.
+     *
+     * @type {((space: string, name: string) => boolean) | undefined}
+     */
+    const bringNow = now && ((space, name)=>{
+        const index = blockNamed(space, name);
+        if (index < 0 || cache.has(index) || inFlight.has(index))
+        {
+            return index >= 0 && cache.has(index);
+        }
+        const { codec, length, offset, packed } = bundle.block(index);
+        const one = { block: { index, offset, packed }, length, wanted: true, done: false };
+        try
+        {
+            const room = /** @type {Uint8Array} */ (roomOf(one, false));
+            const plain = codec === Codec.STORED;
+            const into = plain ? room : new Uint8Array(packed);
+            // A browser reads into no growable memory: an array of the block's own then.
+            const bytes = now(offset, into) ? into : new Uint8Array(packed);
+            if (bytes !== into && !now(offset, bytes))
+            {
+                return false;
+            }
+            const made = decodeNow(codec, bytes, length, room);
+            if (made.length !== length)
+            {
+                throw new Error(`it decoded to ${made.length} bytes, not ${length}`);
+            }
+            ranges.requests++;
+            ranges.bytes += packed;
+            keep(one);
+            return true;
+        }
+        catch (e){
+            events.emit('loss', { api: 'bundle', detail: `block ${index} not read again for`
+                + ` a page mapped from it: ${/** @type {any} */ (e)?.message ?? e}` });
+            return false;
+        }
+        finally
+        {
+            if (!one.done)
+            {
+                cache.abandon(index);
+            }
+        }
+    });
 
     /** Blocks a read waits on now (`demand`). @type {Set<number>} */
     const waitedOn = new Set();
@@ -1495,10 +1584,8 @@ async function mountOneBundle(deps){
          * @param {string} space @param {string} name @returns {Promise<void>}
          */
         bring(space, name){
-            const index = space === BLOCK_DIRECTORY && name.startsWith(cache.prefix)
-                ? Number(name.slice(cache.prefix.length)) : -1;
-            if (!Number.isInteger(index) || index < 0 || index >= bundle.blockCount
-                || cache.has(index))
+            const index = blockNamed(space, name);
+            if (index < 0 || cache.has(index) || bringNow?.(space, name))
             {
                 return Promise.resolve();
             }
@@ -1508,6 +1595,7 @@ async function mountOneBundle(deps){
                     + ` for an image read where it lies: ${e?.message ?? e}` });
             });
         },
+        ...bringNow ? { bringNow } : {},
         registry,
         /** How many blocks were brought in ahead of a read, ever. */
         ahead: ()=>ahead,

@@ -628,7 +628,7 @@
    "browser": false,
    "question": "Pack, verify, list, size, prune or extract a bottle, or unpack a zip of any size",
    "command": "node tools/bundles/make-btl.mjs pack|verify|list|translations|extract|tree|prune|zip ...",
-   "tests": [],
+   "tests": ["tools/bundles/make-btl.test.js"],
    "parts": [
     "tools/bundles/zip-extract.mjs"
    ],
@@ -1757,6 +1757,16 @@
    "browser": false,
    "question": "An OpenGL program shaped like the start of Doom 3: a context, one ARB vertex program loaded by glProgramStringARB from the guest's memory, then a clear and a swap every frame without end",
    "command": "node tools/fixtures/gl-arb-program.mjs OUT.exe",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/file-programs.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Programs over files and their views at either width, written as a list of calls, reads and writes, each leaving a journal of what it saw; a bundle that counts the bytes read of it",
+   "command": "",
+   "parts": ["tools/fixtures/random-views.mjs"],
    "tests": []
   },
   {

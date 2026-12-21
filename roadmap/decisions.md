@@ -2935,12 +2935,13 @@ scheduler until the block commits (`frameComing`, `framesComing`). A host call c
 slice: in a process on a thread of its own (`concurrency` 2 or 4) the run's thread fetches the
 bundle, so the call waits for the block where it stands, answering its link meanwhile
 (`bringNow`, `fetchNow` across the link, `bringBody`), and nothing is fetched ahead. What stays
-temporary is a process on the bundle's own thread (`concurrency` 1): its fetch runs on the event
+temporary is a process on the bundle's own thread (`concurrency` 1) with a bundle that has to be
+waited for (one on this device is read before `bringNow` returns): its fetch runs on the event
 loop a host call holds, so every block the image needs is fetched before its frames are mapped
 (`imageLies`), and a block let go of since that such a call meets is a loss and the access's
 fault. A file whose blocks do not all stay, or one the program wrote, is written where it is
 mapped. It goes once the bundle's fetch runs on a thread of its own in that configuration too.
-*2026-12-10, narrowed 2026-12-12 twice.*
+*2026-12-10, narrowed 2026-12-12 twice and 2026-12-21.*
 
 **A298. A thread resumed in two turns and suspended again before each ended takes the processor at
 its next resume.** A turn is counted in retired instructions (`threads.js`), so a thread that
@@ -2989,6 +2990,17 @@ block on them reads zero, and Doom 3 read a pointer from such a block and faulte
 the old bytes instead. A frame that cannot be zeroed is mapped again; a reservation or a view
 takes none. `HEAP_ZERO_MEMORY` zeroes as before. Commit, `GetProcessMemoryInfo` and
 `VirtualQuery` answer by blocks and do not change. *2026-12-18.*
+
+**A302. Views of one file agree at the edges of a turn, through the file.**
+Windows keeps one copy of a file's pages, which every view and handle reads and writes. Here the
+volume's file is that copy, and a view's frames are filled from it (`kernel32/file-views.js`): a
+handle's write is put in every view at once, a view's written pages are found by the engine's
+write watch and go to the file when they are flushed, unmapped or read by a handle, and at the
+edges of a turn where another view of the file stands. So a store through one view is in another
+from the next turn on, not within one, and a process in a worker of its own is not told of
+another's. One frame under several views would end both limits: Cellar's `share` takes only a frame
+with no source, and a view read only cannot lie on a cached block while the engine has no page that
+faults on a write alone. *2026-12-21.*
 
 ## Graphics replies under pressure (2026-12-15)
 

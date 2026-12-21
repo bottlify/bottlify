@@ -315,7 +315,7 @@ export function writeMapped(words, at, room, image){
 export function readMapped(words, at){
     let k = at;
     const base = whole(words, k);
-    const size = words[k + 2];
+    const size = words[k + 2] >>> 0;
     const imageBase = whole(words, k + 3);
     const address = words[k + 5];
     const relocations = address < 0 ? null : { address, size: words[k + 6] };
@@ -326,13 +326,13 @@ export function readMapped(words, at){
     const runs = [];
     for (let count = words[k++]; count > 0; count--, k += 3)
     {
-        runs.push([words[k], words[k + 1], words[k + 2]]);
+        runs.push([words[k] >>> 0, words[k + 1] >>> 0, words[k + 2] >>> 0]);
     }
     /** @type {[number, number][]} */
     const writable = [];
     for (let count = words[k++]; count > 0; count--, k += 2)
     {
-        writable.push([words[k], words[k + 1]]);
+        writable.push([words[k] >>> 0, words[k + 1] >>> 0]);
     }
     const [firstBlock, blockSize] = [words[k], words[k + 1]];
     const fileSize = whole(words, k + 2);
