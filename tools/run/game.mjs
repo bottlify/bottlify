@@ -1109,6 +1109,18 @@ function describeCork(cork, say){
             + ` ${shared.missedThenPut} keys missed then put,`
             + ` ${shared.missedNeverPut} missed and never put` : '    store sharing: not measured');
     }
+    for (const checks of [cork.transferChecks, cork.belowBlock?.transferChecks])
+    {
+        if (checks)
+        {
+            say(`    transfer checks: ${JSON.stringify(checks.checked)}, `
+                + `${checks.mismatches} mismatches`);
+            for (const mismatch of checks.first)
+            {
+                say(`    transfer mismatch: ${JSON.stringify(mismatch)}`);
+            }
+        }
+    }
     if (cork.staleRegions)
     {
         // --cork-config checkStale: translated code a write left standing.

@@ -36,6 +36,9 @@ const encoder = new TextEncoder();
  */
 export const CACHE_VERSION = 214;
 
+/** Only checked functions need the private labels and the live MMX top. */
+export const TRANSFER_CHECKS_VARIANT = 'V2';
+
 const MAGIC = 0x4b524f43; // 'CORK'
 
 /**
@@ -159,6 +162,7 @@ export function summaryOfShape(shape){
  * @property {string} [moduleKey]      where the batch module's bytes are kept
  * @property {boolean} [linked]        the module is a relinked one, which gathers many regions
  * @property {[number, number][]} labels  block start -> label
+ * @property {[number, number][]} [privateLabels]  copy label -> guest address, checked code only
  * @property {number[]} cut            labels of blocks that leave at once
  * @property {number[]} [closed]       starts of the blocks inside the loops that have no entry
  *     (`closed` of a translation)
@@ -186,6 +190,7 @@ export function packRegion(region, version = CACHE_VERSION, inPlace = false){
     const header = encoder.encode(JSON.stringify({
         labels: region.labels, cut: region.cut, entryTop: region.entryTop,
         instructions: region.instructions,
+        ...(region.privateLabels ? { privateLabels: region.privateLabels } : {}),
         ...(region.exportName === undefined ? {} : { exportName: region.exportName }),
         ...(region.moduleKey === undefined ? {} : { moduleKey: region.moduleKey }),
         ...(region.linked ? { linked: true } : {}),
@@ -250,6 +255,7 @@ export function unpackRegion(bytes, version = CACHE_VERSION){
         return {
             module: bytes.subarray(summaryEnd), labels: header.labels, cut: header.cut,
             entryTop: header.entryTop, instructions: header.instructions,
+            ...(Array.isArray(header.privateLabels) ? { privateLabels: header.privateLabels } : {}),
             ...(typeof header.exportName === 'string' ? { exportName: header.exportName } : {}),
             ...(typeof header.moduleKey === 'string' ? { moduleKey: header.moduleKey } : {}),
             ...(header.linked === true ? { linked: true } : {}),

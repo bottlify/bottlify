@@ -14,6 +14,7 @@
  * none of the journals.
  */
 
+import { createTransferChecks } from './transfer-checks.js';
 import { formRegion, formedWith } from '../region.js';
 import { decode } from '../decode/decoder.js';
 import { emitBatch } from './emit-built.js';
@@ -153,6 +154,8 @@ export function createDiagnostics(state){
     const { codePages, counterWord, emitLayout, entries, formHere, found, layout, memory, pages,
         profiling, read, settings, table, transfersCounted, view
     } = /** @type {import('./state.js').Base} */ (state);
+    const transferChecks = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.checkTransfers
+        && table ? createTransferChecks(state) : undefined;
     /**
      * With `timings`: the instructions interpreted from each address the host
      * began interpreting at (a chunk's first), and the first and last time -
@@ -538,7 +541,8 @@ export function createDiagnostics(state){
     // every slice and twice a turn, a record a time was garbage.
     /** @type {ReturnType<Runtime['counters']>} */
     const sliceCounters = { regions: 0, modules: 0, invalidations: 0, translatedShare: 0,
-        retired: 0, timed: false, translateMs: 0, exits };
+        retired: 0, timed: false, translateMs: 0, exits,
+        ...transferChecks ? { transferChecks: transferChecks.counts } : {} };
     /** @type {Runtime['counters']} */
     const counters = ()=>{
         fold();
@@ -755,6 +759,7 @@ export function createDiagnostics(state){
             // Translated x87 status-word reads that may see what `precise`
             // alone keeps: where a strange result is worth a run with it.
             x87RelaxedReads: counts.x87RelaxedReads,
+            ...transferChecks ? { transferChecks: transferChecks.report() } : {},
             // With `checkStale`, the regions still published whose bytes no
             // longer form as they did: translated code a write did not drop.
             ...(settings.checkStale ? { staleRegions: [...rt.regions]
@@ -874,6 +879,7 @@ export function createDiagnostics(state){
         };
     };
     return {
+        transferChecks,
         logOf,
         CALL_SITES_CAP,
         counts,

@@ -58,7 +58,7 @@ function regionFunctions(module){
  */
 export function createModules(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { baseGlobals, clock, imports, layout, leaveOut, memory, resumable,
+    const { baseGlobals, clock, entries, imports, layout, leaveOut, memory, resumable,
         settings, sharedMemory, sharesStore, table
     } = /** @type {import('./state.js').Base} */ (state);
     const { MISSES_CAP, counts, refused } = rt;
@@ -227,6 +227,75 @@ export function createModules(state){
             }
             freeRanges.push({ base: placed.base, arms: placed.arms });
         }
+    };
+
+    /** Only after the last entry has moved or gone. @param {RegionRecord} record */
+    const releaseFunction = record=>{
+        const index = record.table;
+        if (index < 0)
+        {
+            return;
+        }
+        table?.set(index, null);
+        recordAt.delete(index);
+        record.table = -1;
+        if (record.module === undefined)
+        {
+            freeTable.push(index);
+        }
+        else
+        {
+            leaveModule(record);
+        }
+    };
+
+    /**
+     * A stored export can serve several tops. Each record moves independently,
+     * so only one gets the placed arm and the others get ordinary cells.
+     * @param {RegionRecord} record @param {WebAssembly.Instance} instance
+     * @param {string} name
+     */
+    const bindFunction = (record, instance, name)=>{
+        const fn = /** @type {import('./entries.js').Entry['fn']} */ (instance.exports[name]);
+        let placed = placedOf.get(instance);
+        let index = -1;
+        if (table)
+        {
+            if (placed)
+            {
+                index = placed.base + Number(name.slice(1));
+                if (index !== record.table && recordAt.has(index))
+                {
+                    placed = undefined;
+                }
+            }
+            if (!placed)
+            {
+                index = record.table >= 0 && !record.module ? record.table
+                    : freeTable.pop() ?? nextTable++;
+                if (index >= table.length)
+                {
+                    table.grow(256);
+                }
+            }
+            table.set(index, fn);
+            rt.transferChecks?.bind(fn, record.entry);
+        }
+        for (const slot of record.slots)
+        {
+            entries.retable(slot, fn, index);
+        }
+        if (index !== record.table)
+        {
+            releaseFunction(record);
+            record.table = index;
+            recordAt.set(index, record);
+            if (placed)
+            {
+                joinModule(record, placed);
+            }
+        }
+        return fn;
     };
 
     /** Regions let go past `cacheBytes`, by key(entry, top): how many times, so
@@ -524,12 +593,16 @@ export function createModules(state){
                 lives.bytes += bytes;
                 collected?.register(compiled, { functions, bytes });
             }
+            /** @type {WebAssembly.Instance} */
             const instance = new WebAssembly.Instance(compiled, {
                 env: {
                     memory, trap: imports.trap,
                     rdtsc: imports.rdtsc ?? (()=>0),
                     ...mathImports(), ...helperImports(), ...(table ? { table } : {}),
                     ...baseGlobals,
+                    ...rt.transferChecks ? {
+                        checkTransfer: rt.transferChecks.hook(()=>instance),
+                    } : {},
                 },
             });
             counts.modules++;
@@ -595,8 +668,8 @@ export function createModules(state){
     return {
         /** What `lives` counts, or null where the engine tells no collection. */
         moduleLives: ()=>(collected === null ? null : { ...lives }),
-        freeTable,
-        placedOf,
+        bindFunction,
+        releaseFunction,
         placedLive,
         recordAt,
         heldModules,
@@ -607,10 +680,6 @@ export function createModules(state){
         noteTaken: instance=>taken.add(instance),
         compiledBytes,
         sharedModules,
-        get nextTable(){ return nextTable; },
-        set nextTable(value){ nextTable = value; },
-        joinModule,
-        leaveModule,
         evictedKeys,
         EVICT_HOLD,
         joinHeld,

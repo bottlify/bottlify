@@ -57,13 +57,12 @@ function addCounts(counted, pairs){
 export function createPublish(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { cacheVersion, clock, codeBase, codePages, codeShared, emitLayout, entries,
-        formOptions, found, read, settings, table } = /** @type {import('./state.js').Base} */ (state);
-    const { EVICT_HOLD, GRANULES, WATCH_REGIONS, barrenAdd, batchInstances, byPage, checkedAt,
-        closedIn, closedPages, compiledBytes, countExtents, counts, cover, coverKeys, crtFormed,
-        dropped, emitCache, emitOptions, evictedKeys, freeTable, freeTranslator, heldStarts,
-        inFlight, instantiate, joinHeld, noteTaken, joinModule, keepBatch, leaveModule, noteWay,
-        ownKeys, placedOf,
-        precisionFlags, precisionJob, precisionOf, recordAt, recordOf, refused, refusedWhy,
+        formOptions, found, read, settings } = /** @type {import('./state.js').Base} */ (state);
+    const { EVICT_HOLD, GRANULES, WATCH_REGIONS, barrenAdd, batchInstances, bindFunction, byPage,
+        checkedAt, closedIn, closedPages, compiledBytes, countExtents, counts, cover, coverKeys,
+        crtFormed, dropped, emitCache, emitOptions, evictedKeys, freeTranslator, heldStarts,
+        inFlight, instantiate, joinHeld, noteTaken, keepBatch, noteWay, ownKeys,
+        precisionFlags, precisionJob, precisionOf, recordOf, refused, refusedWhy,
         regions, relaxedFlagReads, roundedKeys, shapeOf, share, sourcesChanged, stackCodeSeen,
         stackPages, stamp, storeKey, storedOf, storeModule, throughStack, trace,
         uncoverKeys, unpublish, watch } = rt;
@@ -109,6 +108,15 @@ export function createPublish(state){
         return false;
     };
 
+    /** @param {ReturnType<typeof codeSpansOf>} code */
+    const markCode = code=>{
+        for (let i = 0; i < code.length; i++)
+        {
+            const start = code[i][0];
+            codePages.markCode(start, code[i][1] - start);
+        }
+    };
+
     /**
      * Stamps a built or stored region and publishes every block start as an
      * entry: its function out of the instance of the module that holds it.
@@ -127,8 +135,7 @@ export function createPublish(state){
      *     its loops (`copying`); sites: the indirect calls it was formed again for, each
      *     spending one of its own reforms;
      *     waited: the guest ran between its forming and now
-     * @param {{ labels: [number, number][], cut: number[], closed?: number[], entryTop: number,
-     *     exportName?: string, linked?: boolean }} built
+     * @param {Omit<import('./cache.js').CachedRegion, 'module' | 'instructions'>} built
      * @param {WebAssembly.Instance} instance
      * @returns {number} 1 when a region was published, 0 when it was dropped
      */
@@ -162,8 +169,6 @@ export function createPublish(state){
             counts.dropped++;
             return 0;
         }
-        const fn = /** @type {(label: number, budget: number) => number} */ (
-            instance.exports[built.exportName ?? 'r0']);
         const cut = built.cut.length ? new Set(built.cut) : null;
         const closed = built.closed ?? [];
         const closedSet = closed.length ? new Set(closed) : null;
@@ -276,27 +281,7 @@ export function createPublish(state){
                 unpublish([one.replaces]);
             }
         }
-        const placed = placedOf.get(instance);
-        if (table)
-        {
-            let index = placed === undefined ? freeTable.pop()
-                : placed.base + Number((built.exportName ?? 'r0').slice(1));
-            if (index === undefined)
-            {
-                index = rt.nextTable++;
-                if (index >= table.length)
-                {
-                    table.grow(256);
-                }
-            }
-            table.set(index, fn);
-            record.table = index;
-            recordAt.set(index, record);
-        }
-        if (placed !== undefined)
-        {
-            joinModule(record, placed);
-        }
+        const fn = bindFunction(record, instance, built.exportName ?? 'r0');
         const empties = settings.emptyCalls !== false ? emptiesOf(region) : null;
         for (let i = 0; i < starts.length; i++)
         {
@@ -371,12 +356,7 @@ export function createPublish(state){
             }
             holders.add(record);
         }
-        for (let i = 0; i < code.length; i++)
-        {
-            const start = code[i][0];
-            const end = code[i][1];
-            codePages.markCode(start, end - start);
-        }
+        markCode(code);
         // Only a low code page can coincide with an unchecked stack store.
         if (codeBase === 0 && rt.loose && (stackPages.size > 0 || codeShared !== null))
         {
@@ -385,6 +365,8 @@ export function createPublish(state){
                 if (!rt.watchable(page))
                 {
                     stackCodeSeen();
+                    // Dropping loose neighbours can clear pages this region just marked.
+                    markCode(code);
                     break;
                 }
             }
@@ -427,6 +409,7 @@ export function createPublish(state){
             counts.publishMs += clock() - publishAt;
             return 0;
         }
+        rt.transferChecks?.publish(record, region, summary, built);
         joinHeld(record, instance);
         const bounced = evictedKeys.get(keyOf(region.entry, one.entryTop));
         if (bounced !== undefined && record.held !== undefined)
@@ -608,8 +591,7 @@ export function createPublish(state){
 
     /**
      * A relinked chunk: its module instantiated once, and every region of it
-     * still running switched to its function there -- the same labels, so the
-     * entries and the table slot stand and only the function under them moves.
+     * still running switched to its function there with the same labels.
      * The old batch modules go when no region uses them any more -- in the
      * store as well: each region's record names the relinked module from then
      * on, and a batch module no record names is dead there. A later run takes
@@ -680,36 +662,8 @@ export function createPublish(state){
         {
             return;
         }
-        const fn = /** @type {(label: number, budget: number) => number} */ (
-            instance.exports[region.exportName]);
-        const placed = placedOf.get(instance);
-        if (table && record.table >= 0)
-        {
-            if (placed === undefined)
-            {
-                table.set(record.table, fn);
-            }
-            else
-            {
-                // Its index in the relinked module's range, which that
-                // module's transfers reach directly.
-                table.set(record.table, null);
-                recordAt.delete(record.table);
-                if (record.module === undefined)
-                {
-                    freeTable.push(record.table);
-                }
-                leaveModule(record);
-                record.table = placed.base + Number(region.exportName.slice(1));
-                table.set(record.table, fn);
-                recordAt.set(record.table, record);
-                joinModule(record, placed);
-            }
-        }
-        for (const slot of record.slots)
-        {
-            entries.retable(slot, fn, record.table);
-        }
+        bindFunction(record, instance, region.exportName);
+        rt.transferChecks?.relink(record, region.privateLabels);
         joinHeld(record, instance);
         record.linked = true;
         counts.relinked++;

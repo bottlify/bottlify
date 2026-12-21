@@ -32,7 +32,8 @@ import { SYSTEM_TABLES, cpuidLeaves, topologyOf } from '../cpuid.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { LocalSet } from '../wasm/local-set.js';
 import { I32, I64, Kind, MASKS, SIGN_BITS, widthCode } from './flags.js';
-import { CallStack, Exit, Local, STATE_PARAMS, controlName, keepsFlags } from './region.js';
+import { CallStack, Exit, Local, STATE_PARAMS, checkSlot, controlName, keepsFlags }
+    from './region.js';
 import {
     belowFourGiB, checkAccess, emitStaleExit, looseStackStore, noteStore, plannedDelta, stackAccess,
     stackLow, windowAddress, placedAddress, placedPointer,
@@ -44,7 +45,7 @@ import { emitSimd } from './simd.js';
 import { SIMD } from '../wasm/simd.js';
 import { atState, atTables, intoState, intoTables, pageFlagsAt, helperMemory }
     from './bases.js';
-import { ANY_TOP, slotOf } from '../runtime/entries.js';
+import { ANY_TOP, TransferPath, slotOf } from '../runtime/entries.js';
 import { emitLocked, emitLockedLong, isLocked, lockHeld } from './locked.js';
 import { emitX87, topAfterCall, x87AfterCall, x87Normalise, x87Reloaded } from './x87.js';
 import { isX87 } from './x87-stack.js';
@@ -356,6 +357,10 @@ function callAndReturn(e, next, target, mechanism){
     }
     e.storeMemoryState(call);
     e.storeUncarriedState(call);
+    if (context.check)
+    {
+        b.i32const(e.region.entry).globalSet(context.check.caller);
+    }
     // An empty slot's key is 0 and a removed one's all ones: a call to either
     // address would take such a slot for its own.
     if (target !== 0 && (target ?? 0) >>> 0 !== 0xffffffff
@@ -461,8 +466,16 @@ function linkedCall(e, target){
         b.op(I32.or);
     }
     b.brIf(e.depthOf('slow'));
+    if (context.check)
+    {
+        if (!oneTest)
+        {
+            b.localGet(Local.t2).load('i64', { offset: 4, align: 2 }).localSet(Local.t64);
+        }
+        checkSlot(context.check, b, TransferPath.linked, Local.eip, Local.t2, Local.t64);
+    }
     countLinked(context, b, e.countMechanism.bind(e));
-    if (oneTest)
+    if (oneTest || context.check)
     {
         // Masked as a quadword: V8 takes the shift and the mask as one `ubfx`.
         b.localGet(Local.t64).i64const(32n).op(I64.shrU).i64const(0xffffn).op(I64.and)
@@ -476,7 +489,7 @@ function linkedCall(e, target){
     {
         b.localGet(local);
     }
-    if (oneTest)
+    if (oneTest || context.check)
     {
         b.localGet(Local.t64).op(I64.wrap);
     }
@@ -536,6 +549,10 @@ export function addSlowCall(context){
     // address goes through the transfer, which faults it.
     b.localGet(Local.label).i32const(1).op(I32.add).i32const(1).op(I32.gtU).op(I32.and);
     b.op(I32.eqz).brIf(0);
+    if (context.check)
+    {
+        checkSlot(context.check, b, TransferPath.slow, Local.label, slot, word);
+    }
     countLinked(context, b, mechanism=>{
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.blockProfile)
         {
@@ -698,6 +715,31 @@ function predictCall(e){
                 b.localGet(Local.count).i32const(callee | 0).op(I32.eq);
             }
             e.openIf('predicted');
+            if (e.context.check)
+            {
+                b.i32const(TransferPath.predicted).i32const(e.region.entry);
+                if (whole)
+                {
+                    b.localGet(LONG_WIDE).op(I64.wrap);
+                }
+                else
+                {
+                    b.localGet(Local.count);
+                }
+                if (!e.x87.active && e.mmLocals.size > 0)
+                {
+                    b.i32const(0).i32const(-1);
+                    e.mmxTopReset();
+                    b.select();
+                }
+                else
+                {
+                    b.i32const(e.x87.current?.top ?? -1);
+                }
+                b.i32const(guestOf(callee))
+                    .i64const(BigInt(e.entryLabel(/** @type {number} */ (e.labels.get(callee)))))
+                    .call(e.context.check.hook);
+            }
             e.countMechanism(Mechanism.CALL_PREDICTED);
             e.jumpTo(callee);
             e.close();
