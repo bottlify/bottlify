@@ -23,7 +23,7 @@ import { TEX } from './formats.js';
 import { createGlContext } from './context.js';
 import { createOpenglRoot } from './root.js';
 import { createProcessorLevels } from './processor-levels.js';
-import { forgetRgba } from './context-textures.js';
+import { forgetRgba } from './objects.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { cacheSpace, channelSpace } from '../../cache/module.js';
 import { fakeOpfs } from '../../filesystem/internal/opfs.fixture.js';

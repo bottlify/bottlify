@@ -80,6 +80,7 @@ the reference arm of a differential gate.
 | `blockProfileFrom` | 0 | With `blockProfile`: seconds after the runtime is made at which the counts start over. |
 | `timings` | `false` | The translator's phases timed: forming, lookups, emitting, encoding, storing, instantiating and publishing, and the record of long holds. |
 | `traceStore` | `false` | Translation store keys put, missed and hit, as `entry:hash:top`. |
+| `checkTransfers` | `false` | Check direct transfers against the entry hash, live regions and code pages. `transferChecks` reports counts and the first eight mismatches per executor. |
 | `checkStale` | `false` | Regions still published whose bytes no longer form as they did (`staleRegions`). |
 | `countTransfers` | `false` | Transfers between regions through the hash; `transfers` in the diagnostics only with it. |
 <!-- /settings -->

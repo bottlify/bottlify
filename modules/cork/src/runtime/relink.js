@@ -146,6 +146,9 @@ export function createRelink(state){
      * batch it made: Doom 3's second held 482 modules where the first held 29.
      */
     let quietElsewhere = false;
+    // A partial adoption leaves batches holding functions that moved. A later lookup
+    // can miss while we wait for the claim, but those batches still need a relink.
+    let adoptionLeft = false;
     /**
      * The process's relink given back once this runtime's chunks are all published, and the
      * others told once their records are in the store. Not once every batch is in: an
@@ -178,7 +181,8 @@ export function createRelink(state){
      * of the same code (`relinkedElsewhere`), the rest left for a relink: false where nothing
      * goes out. What waits for them (`adopting`) goes on once they are back.
      * @param {RegionRecord[]} waiting @param {any} store
-     * @param {(left: RegionRecord[]) => void} [then]
+     * @param {(left: RegionRecord[], moved: number) => void} [then]  told the rest, and how
+     *     many moved (none where the lookup failed)
      */
     const adopt = (waiting, store, then)=>{
         if (store === null || codeShared === null)
@@ -190,8 +194,8 @@ export function createRelink(state){
             {
                 rt.publishLater(moved);
             }
-            then?.(left);
-        }, ()=>then?.(waiting)).finally(()=>{
+            then?.(left, moved.length);
+        }, ()=>then?.(waiting, 0)).finally(()=>{
             adopting = null;
         });
         return true;
@@ -332,13 +336,20 @@ export function createRelink(state){
                 storedSeen = stored;
                 quietElsewhere = true;
                 const waiting = [...regions].filter(record=>!record.linked);
-                if (waiting.length > 0 && adopt(waiting, store))
+                if (waiting.length === 0)
+                {
+                    adoptionLeft = false;
+                }
+                else if (adopt(waiting, store, (left, moved)=>{
+                    adoptionLeft = left.length > 0 && (adoptionLeft || moved > 0);
+                }))
                 {
                     counts.adoptions++;
                     return false;
                 }
             }
-            if (settings.relinkAfter <= 0 || rt.modulesSinceRelink < settings.relinkAfter)
+            if (settings.relinkAfter <= 0
+                || (rt.modulesSinceRelink < settings.relinkAfter && !adoptionLeft))
             {
                 return false;
             }
@@ -374,6 +385,7 @@ export function createRelink(state){
                     Math.min(settings.relinkCold, settings.relinkRegions))];
             rt.modulesSinceRelink = 0;
             quietElsewhere = false;
+            adoptionLeft = false;
             counts.relinks++;
             // Two executors running the same code held two relinked copies of it, of
             // different bytes: what another relinked is taken as it made it.

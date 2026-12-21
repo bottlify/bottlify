@@ -256,6 +256,10 @@ export function writeAnswer(words, batch, handed){
         row.pairs(r.unsupported, text);
         row.pairs(r.refusals, text);
         row.pairs(r.relaxedReads, text);
+        if (r.privateLabels)
+        {
+            row.pairs(r.privateLabels);
+        }
     }
     /** @type {Uint8Array[]} */
     const bodies = new Array(handed.length);
@@ -265,12 +269,13 @@ export function writeAnswer(words, batch, handed){
         bodies[i] = handed[i].bytes;
     }
     const { module, packed, digest, emitMs, encodeMs } = batch;
-    return { module, packed, digest, emitMs, encodeMs, count, text, tail: row.tail, bodies };
+    return { module, packed, digest, emitMs, encodeMs, count, text, tail: row.tail, bodies,
+        end: row.at };
 }
 
 /** @param {Float64Array | null} words @param {ReturnType<typeof writeAnswer>} record
  * @returns {{batch: Batch, kept: Handed[]}} */
-export function readAnswer(words, { count, text, tail, bodies, module, packed, digest, emitMs,
+export function readAnswer(words, { count, end, text, tail, bodies, module, packed, digest, emitMs,
     encodeMs })
 {
     const row = new RecordWords(words, tail);
@@ -281,6 +286,7 @@ export function readAnswer(words, { count, text, tail, bodies, module, packed, d
     {
         row.at = row.get(i);
         const at = row.take(), name = row.take();
+        const limit = i + 1 < count ? row.get(i + 1) : end;
         keptAs[i] = text[at];
         keptHow[i] = text[at + 1];
         results[i] = name < 0 ? { ok: false, message: text[-name - 1] }
@@ -290,7 +296,8 @@ export function readAnswer(words, { count, text, tail, bodies, module, packed, d
                 cut: row.readNumbers() ?? empty, closed: row.readNumbers() ?? empty,
                 unsupported: row.readPairs(text) ?? empty,
                 refusals: row.readPairs(text) ?? empty,
-                relaxedReads: row.readPairs(text) ?? empty } };
+                relaxedReads: row.readPairs(text) ?? empty,
+                ...row.at < limit ? { privateLabels: row.readPairs() } : {} } };
     }
     const kept = bodies.map((bytes, i)=>({ name: text[text.length - bodies.length + i], bytes }));
     return { batch: { results, keptAs, keptHow, module, packed, digest, emitMs, encodeMs }, kept };

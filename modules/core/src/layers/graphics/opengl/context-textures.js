@@ -23,12 +23,13 @@
 
 import { GL } from './constants.js';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
-import { ownedBytes } from '../internal/held-bytes.js';
+import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
 import {
-    BUFFER_ROW, Level, LevelBytes, TextureParameters, createTextureObject, isTextureComplete,
-    levelKey, markDirty as markLevelDirty,
+    BUFFER_ROW, Level, LevelBytes, TextureParameters, createTextureObject, dropRgba, forgetRgba,
+    isTextureComplete, keepRgba, levelKey, ownRgba, markDirty as markLevelDirty, rgbaCache,
+    replaceBytes,
 } from './objects.js';
 import { CONVENTIONAL_UNITS, TEXTURE_UNITS, holdsValues } from './state.js';
 import {
@@ -300,18 +301,6 @@ const environmentBase = sized=>(sized.base === GL.RED || sized.base === TEX.RG
     ? GL.RGB : sized.base);
 
 /**
- * The RGBA bytes the processor's rasteriser samples, made from a sized
- * level's data or decoded from an S3TC level's blocks, kept while those are
- * unchanged: memory held in the run's cache (`ContextKernel.holdTexels`),
- * read in place by the sampler, let go of when the level is written
- * (`forgetRgba`) or collected (`Held.until`). Null for a level with no RGBA;
- * bytes handed in by a texture view (`set texels`) are held by nothing.
- *
- * @type {WeakMap<object, import('../../cache/scratch.js').Held | null>}
- */
-const rgbaCache = new WeakMap();
-
-/**
  * Whether a deleted texture is still referred to in its share group: attached to
  * a framebuffer, which keeps it (3.0 section 4.4.2), or a view's root (4.3 section
  * 8.18).
@@ -323,40 +312,6 @@ const referredTo = (group, texture)=>[...group.framebuffers.values()].some(fbo=>
     && [...fbo.attachments.values()].some(attachment=>attachment.kind === 'texture'
         && attachment.texture === texture))
     || [...group.textures.objects.values()].some(other=>other?.view?.root === texture);
-
-/**
- * `level`'s RGBA kept: in `held`, the level's from now on.
- *
- * @param {object} level @param {import('../../cache/scratch.js').Held} held
- */
-function keepRgba(level, held){
-    rgbaCache.set(level, held);
-    held.until(level);
-    return held.bytes;
-}
-
-/**
- * Forgets the RGBA kept of a level whose bytes were written, and of the
- * level it reads them from (a texture view's, `texture-views.js`).
- *
- * @param {import('./objects.js').TextureLevel | undefined} level
- */
-export function forgetRgba(level){
-    for (let at = level; at; at = at.source)
-    {
-        dropRgba(at);
-    }
-}
-
-/** @param {object} level  its RGBA forgotten, and the memory it was held in let go of */
-function dropRgba(level){
-    const held = rgbaCache.get(level);
-    if (held)
-    {
-        held.release();
-    }
-    rgbaCache.delete(level);
-}
 
 /**
  * Pixels a list holds already in the level's own layout: replayed, they are
@@ -1818,9 +1773,11 @@ export function installTextureCalls(context, kernel){
             copyBox(level.data, sized, level.width, level.height, box, stored, 'write');
             forgetRgba(level);
         }
-        level.compressed = null;
+        replaceBytes(level, 'compressed', null);
         markDirty(texture, key, box.depth === (level.depth ?? 1) && box.z === 0
-            ? { x: box.x, y: box.y, width: box.width, height: box.height } : null);
+            ? { x: box.x, y: box.y, width: box.width, height: box.height }
+            : { x: box.x, y: box.y, width: box.width, height: box.height, z: box.z,
+                depth: box.depth });
     }
 
     /**
@@ -1890,12 +1847,10 @@ export function installTextureCalls(context, kernel){
         if (texels instanceof Uint8Array)
         {
             conformTexels(texels, existing.baseFormat);
-            writeSubImage(existing, x0, y0, width, height, texels);
-            // A rewritten rectangle of a level that arrived compressed no
-            // longer matches its kept blocks; the decoded texels are still
-            // right, so the level falls back to them rather than the stale
-            // compressed bytes.
-            existing.compressed = null;
+            if (!writeSubImage(name, existing, x0, y0, width, height, texels))
+            {
+                return;
+            }
             markDirty(image.texture, levelKey(level, image.face), { x: x0, y: y0, width, height });
         }
     }
@@ -1950,9 +1905,10 @@ export function installTextureCalls(context, kernel){
      *
      * @param {import('./objects.js').TextureLevel} stored
      * @param {number} format @param {number} type
+     * @param {Uint8Array | null} [held]  its bytes, where they are read from elsewhere
      * @returns {Uint8Array | null}
      */
-    function packSized(stored, format, type){
+    function packSized(stored, format, type, held = stored.data){
         const sized = /** @type {import('./formats.js').SizedFormat} */ (stored.sized);
         const depth = stored.depth ?? 1;
         if (sized.compressed)
@@ -1975,7 +1931,7 @@ export function installTextureCalls(context, kernel){
         {
             kernel.side.transferSkipped?.(`a read of a texture of ${sized.name}`);
         }
-        const data = stored.data ?? blankStorage(sized, stored.width, stored.height, depth);
+        const data = held ?? blankStorage(sized, stored.width, stored.height, depth);
         // A legacy format kept as RGBA8 bytes (a 3D or array level) reads
         // back as its own base format does.
         return packFromStorage(sized === RGBA8 ? returnedTexels(data, stored.baseFormat) : data,
@@ -2240,43 +2196,70 @@ export function installTextureCalls(context, kernel){
     }
 
     /**
-     * @param {import('./objects.js').TextureLevel} level
-     * @param {number} xoffset
-     * @param {number} yoffset
-     * @param {number} width
-     * @param {number} height
-     * @param {Uint8Array} texels
+     * A rectangle of RGBA written into a level's texels, its own from then on,
+     * held in the run's cache and let go of with it; its blocks no longer match.
+     * False where the cache has no room (said there), the level as it was.
+     *
+     * @param {string} name @param {import('./objects.js').TextureLevel} level
+     * @param {number} xoffset @param {number} yoffset @param {number} width
+     * @param {number} height @param {Uint8Array} texels
      */
-    function writeSubImage(level, xoffset, yoffset, width, height, texels){
+    function writeSubImage(name, level, xoffset, yoffset, width, height, texels){
         if (!kernel.keepTexels)
         {
-            return;
+            replaceBytes(level, 'compressed', null);
+            return true;
         }
-        // Read once: a compressed level decodes at each read on a device, and
-        // from this write on the level is the texels it holds, not its blocks.
-        // On a device the blocks are decoded into the level's own texels here,
-        // not into the room the next decode reuses.
+        // Read once: a compressed level decodes at each read on a device, so
+        // the blocks are decoded here into the level's own texels, not into
+        // the room the next decode reuses.
         const blocks = kernel.gpuBacked() && S3TC_BLOCK_BYTES.has(level.internalFormat)
             && rgbaCache.get(level) === undefined ? level.compressed?.bytes : undefined;
         const read = blocks ? null : level.texels;
-        const into = read ?? new Uint8Array(level.width * level.height * 4);
+        const into = (read && rgbaCache.get(level)?.bytes === read ? ownRgba(level) : read)
+            ?? keptTexels(name, level.width * level.height * 4);
+        if (!into)
+        {
+            return false;
+        }
         if (blocks)
         {
             decodeS3tc(blocks, level.internalFormat, level.width, level.height, into);
         }
-        // Decoded texels held in the run's cache become the level's own: no
-        // write forgets them now, and the memory goes when the level does.
-        if (rgbaCache.get(level)?.bytes === into)
+        // Blocks written that wait for the device (`blockWrites`) are texels of it now: their
+        // rectangles go up from these texels, as this one does.
+        for (const write of level.blockWrites ?? [])
         {
-            rgbaCache.delete(level);
+            // Not into the decode room: `texels` may lie in it.
+            const decoded = decodeS3tc(write.bytes, level.internalFormat, write.width,
+                write.height);
+            if (decoded)
+            {
+                pasteRect(into, level.width, write.x, write.y, write.width, write.height,
+                    decoded);
+            }
+            letGoOf(write.bytes);
         }
-        for (let y = 0; y < height; y++)
-        {
-            into.set(
-                texels.subarray(y * width * 4, (y + 1) * width * 4),
-                ((yoffset + y) * level.width + xoffset) * 4);
-        }
+        level.blockWrites = undefined;
+        pasteRect(into, level.width, xoffset, yoffset, width, height, texels);
         /** @type {Level} */ (level).heldTexels = into;
+        // The blocks are texels now: their room goes.
+        replaceBytes(level, 'compressed', null);
+        return true;
+    }
+
+    /**
+     * A rectangle of RGBA texels written into a level's of `side` texels a row.
+     *
+     * @param {Uint8Array} into @param {number} side @param {number} x @param {number} y
+     * @param {number} width @param {number} height @param {Uint8Array} texels
+     */
+    function pasteRect(into, side, x, y, width, height, texels){
+        for (let row = 0; row < height; row++)
+        {
+            into.set(texels.subarray(row * width * 4, (row + 1) * width * 4),
+                ((y + row) * side + x) * 4);
+        }
     }
 
     /**
@@ -3461,8 +3444,10 @@ export function installTextureCalls(context, kernel){
             rgba = encodeStorage(decodeStorage(kept, as), RGBA8);
         }
         conformTexels(rgba, level.baseFormat);
-        writeSubImage(level, box.x, box.y, box.width, box.height, rgba);
-        level.compressed = null;
+        if (!writeSubImage('glCopyImageSubData', level, box.x, box.y, box.width, box.height, rgba))
+        {
+            return;
+        }
         if (mark)
         {
             markDirty(texture, key, { x: box.x, y: box.y, width: box.width,
@@ -3681,8 +3666,11 @@ export function installTextureCalls(context, kernel){
                 writeSizedBox(texture, slice.key, slice.level, target, fill);
                 continue;
             }
-            writeSubImage(slice.level, target.x, target.y, target.width, target.height, fill);
-            slice.level.compressed = null;
+            if (!writeSubImage(name, slice.level, target.x, target.y, target.width, target.height,
+                fill))
+            {
+                continue;
+            }
             markDirty(texture, slice.key, { x: target.x, y: target.y, width: target.width,
                 height: target.height });
         }
@@ -4006,8 +3994,10 @@ export function installTextureCalls(context, kernel){
             return;
         }
         conformTexels(texels, existing.baseFormat);
-        writeSubImage(existing, xoffset, yoffset, width, height, texels);
-        existing.compressed = null;
+        if (!writeSubImage(name, existing, xoffset, yoffset, width, height, texels))
+        {
+            return;
+        }
         markDirty(image.texture, levelKey(level, image.face), { x: xoffset, y: yoffset,
             width, height });
     }
@@ -4126,11 +4116,13 @@ export function installTextureCalls(context, kernel){
         const texels = bytes ? decodeInRoom(bytes, format, width, height) : null;
         if (texels)
         {
-            writeSubImage(existing, x0, y0, width, height, texels);
             // The rectangle arrived decoded, so the level's kept blocks no
             // longer match it: the whole texture falls back to the
             // decoded path rather than travel as blocks with a hole in them.
-            existing.compressed = null;
+            if (!writeSubImage(name, existing, x0, y0, width, height, texels))
+            {
+                return;
+            }
             markDirty(image.texture, levelKey(level, image.face), { x: x0, y: y0,
                 width, height });
         }
@@ -4608,10 +4600,12 @@ export function installTextureCalls(context, kernel){
                 // And detaches it from the framebuffers bound.
                 kernel.side.textureDeleted?.(texture);
                 // Referred to by nothing now - no other context may bind it - its copy on
-                // the device goes, rather than when the collector finds it.
+                // the device and its levels' bytes go, rather than when the collector
+                // finds them.
                 if (group.contexts <= 1 && !referredTo(group, texture))
                 {
                     kernel.textureGone?.(texture);
+                    texture.levels.clear();
                 }
             }
         },
@@ -4973,15 +4967,30 @@ export function installTextureCalls(context, kernel){
                 }
                 if (stored.sized)
                 {
-                    // A sized level is kept here whole; the device hands back
-                    // RGBA alone, so one it wrote is not read back.
-                    if (kernel.gpuBacked() && kernel.deviceHolds?.(stored))
+                    // A sized level the device holds alone is read back where its bytes
+                    // there are the level's own.
+                    const reading = kernel.gpuBacked() && kernel.deviceHolds?.(stored)
+                        ? kernel.readData?.(image.texture, levelKey(level, image.face)) ?? null
+                        : undefined;
+                    if (reading === undefined)
+                    {
+                        const packed = packSized(stored, format, type);
+                        return packed ? { packed } : null;
+                    }
+                    if (reading === null)
                     {
                         lose('glGetTexImage of a level the device holds alone answered this'
                             + ' side\'s bytes of it');
                     }
-                    const packed = packSized(stored, format, type);
-                    return packed ? { packed } : null;
+                    return Promise.resolve(reading).then(data=>{
+                        if (reading && !data)
+                        {
+                            lose('glGetTexImage could not read a level back from the device:'
+                                + ' it answers this side\'s bytes of it');
+                        }
+                        const packed = packSized(stored, format, type, data ?? undefined);
+                        return packed ? { packed } : null;
+                    });
                 }
                 if (!checkTransfer(RGBA8, format, type))
                 {

@@ -24,9 +24,9 @@ import { Tables } from './layout.js';
  */
 export function createRegions(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codePages, entries, layout, table, view
+    const { codePages, entries, layout, view
     } = /** @type {import('./state.js').Base} */ (state);
-    const { WATCH_REGIONS, counts, freeTable, leaveHeld, leaveModule, recordAt, unwatch } = rt;
+    const { WATCH_REGIONS, counts, leaveHeld, releaseFunction, unwatch } = rt;
     /** @type {Set<RegionRecord>} */
     const regions = new Set();
     /**
@@ -141,18 +141,7 @@ export function createRegions(state){
                 entries.remove(slot);
                 recordOf.delete(slot);
             }
-            if (table && record.table >= 0)
-            {
-                // The entries are out of the hash first: nothing finds
-                // the slot before it is emptied.
-                table.set(record.table, null);
-                recordAt.delete(record.table);
-                if (record.module === undefined)
-                {
-                    freeTable.push(record.table);
-                }
-            }
-            leaveModule(record);
+            releaseFunction(record);
             leaveHeld(record);
             for (const p of record.pages)
             {

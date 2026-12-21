@@ -100,6 +100,7 @@ test('results own their lists after reuse, including failures, diagnostics and k
         keptAs: ['a', 'b'], keptHow: ['taken', 'emitted: changed'], emitMs: 1, encodeMs: 2,
         results: [{ ok: true, region: { exportName: 'r0', entryTop: 6, instructions: 4,
             labels: [[0xffffffff, 2], [3, 5]], closed: [3], cut: [5], x87RelaxedReads: 9,
+            privateLabels: [[7, 3], [8, 3]],
             unsupported: [['a', 1]], refusals: [['b', 2]], relaxedReads: [['c', 3]] } },
         { ok: false, message: 'changed' }] };
     for (const words of [null, new Float64Array(4), new Float64Array(256)])
