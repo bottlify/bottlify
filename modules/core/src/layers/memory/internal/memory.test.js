@@ -157,6 +157,7 @@ test('bytes read into a buffer check their span first, through the machine\'s co
             {
                 copies.push([address, length, at]);
                 into.set(machine.readPhysical(address, length), at);
+                return length;
             } };
         /** @type {import('../../../system/port.js').FoldBytes} */
         const foldPhysical = (address, length, take, seed)=>
@@ -167,7 +168,7 @@ test('bytes read into a buffer check their span first, through the machine\'s co
             const into = new Uint8Array(5);
             assert.throws(()=>memory.readInto(0x2fff, 2, into, 1), /Unmapped/);
             assert.deepEqual([...into], [0, 0, 0, 0, 0], 'nothing copied of a span not all there');
-            memory.readInto(0x1fff, 2, into, 2);
+            assert.equal(memory.readInto(0x1fff, 2, into, 2), 2);
             assert.deepEqual([...into], [0, 0, 3, 4, 0]);
         }
         assert.deepEqual(copies, [[0x1fff, 2, 2]]);

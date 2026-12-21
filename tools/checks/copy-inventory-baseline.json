@@ -6,7 +6,6 @@
    "host -> guest (writeMemory)": 4,
    "guest read use": 2,
    "guest -> host (readMemory)": 2,
-   "guest -> unverified destination": 1,
    "block into block (.set)": 2,
    "block copied (.slice)": 1
   },

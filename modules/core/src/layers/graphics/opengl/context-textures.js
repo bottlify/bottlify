@@ -1246,7 +1246,7 @@ export function installTextureCalls(context, kernel){
         {
             return 'refused';
         }
-        digestRows(rows, height, width, height, pixels);
+        digestRows(rows, rows.count, width, height, pixels);
         if (!kernel.keepTexels)
         {
             // A model keeps no texels: nothing is made.

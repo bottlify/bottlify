@@ -12,6 +12,9 @@
  * copy put back fails it though the answers stay the same.
  */
 
+import { bytesAllocatedBy } from './allocation.fixture.js';
+import { pixelDigests } from './context-textures.js';
+import { fnv1a } from '../../../system/hash.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GL } from './constants.js';
@@ -25,13 +28,13 @@ import { glRun } from './run.fixture.js';
 const PIXEL_MAP_R_TO_R = 0x0c76;
 const RED_SCALE = 0x0d14;
 
-/** @returns {{ gl: any, bytes: Uint8Array, writes: Uint8Array[] }} */
-function fixture(){
+/** @param {boolean} [keepTexels] @returns {{ gl: any, bytes: Uint8Array, writes: Uint8Array[] }} */
+function fixture(keepTexels = true){
     const bytes = new Uint8Array(0x10000);
     let next = 0x8000;
     /** @type {Uint8Array[]} what the context handed guest memory's write */
     const writes = [];
-    const gl = createGlContext({ run: glRun, holds: roomy.api.hold, memory: {
+    const gl = createGlContext({ keepTexels, run: glRun, holds: roomy.api.hold, memory: {
         guest: portOver(bytes, {
             writeBytes: (at, value)=>{
                 writes.push(value);
@@ -259,4 +262,31 @@ test('a texture image the program hands by address is read where it lies, not co
         });
     assert.equal(copies, 0, 'no copy of the guest\'s texels before they are unpacked');
     assert.equal(gl.glGetError(), GL.NO_ERROR);
+});
+
+test('engine allocation digesting guest texture rows on the model', async t=>{
+    const { gl, bytes } = fixture(false);
+    const height = 512;
+    const at = 0x1000;
+    const image = bytes.subarray(at, at + 16 * height * 4);
+    let seed = 41;
+    for (let i = 0; i < image.length; i++)
+    {
+        image[i] = (seed = Math.imul(seed, 1664525) + 1013904223 | 0) >>> 24;
+    }
+    const upload = ()=>gl.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 16, height, 0, GL.RGBA,
+        GL.UNSIGNED_BYTE, at);
+    const batch = ()=>{
+        for (let i = 0; i < 80; i++)
+        {
+            upload();
+        }
+    };
+    batch();
+    const before = pixelDigests.length;
+    const allocated = await bytesAllocatedBy(batch, { windows: 3 });
+    assert.ok(pixelDigests.length >= before + 80);
+    assert.equal(pixelDigests.at(-1), '16x512@1000:' + fnv1a(image).toString(16));
+    t.diagnostic(String(allocated / 80));
+    assert.ok(allocated / 80 < 12000);
 });

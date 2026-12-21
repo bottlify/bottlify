@@ -201,7 +201,12 @@ export function createSharedCode(memory, at, index, identity){
             // A span too wide for the journal must invalidate everything.
             draft.setUint32(8, Math.min(size, 0xffffffff), true);
             draft.setUint32(12, index, true);
-            journal.commit();
+            // A writer has already applied its own store. Advance only across that exact
+            // sequence, or a peer's intervening store would be skipped.
+            if (journal.commit() === next)
+            {
+                next = (next + 1) >>> 0;
+            }
         },
         /**
          * The stores into code the other executors met since this one last

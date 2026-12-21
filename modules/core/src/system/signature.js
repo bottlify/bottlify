@@ -82,17 +82,18 @@ export const paramsOf = list=>{
     /** @type {string[]} */
     const params = [];
     let base = '';
-    for (const each of splitParams(list))
+    const parts = splitParams(list);
+    for (let i = 0; i < parts.length; i++)
     {
-        let param = each.trim().replace(/(\w)(?:\/\w+)+/g, '$1');
+        let param = parts[i].trim().replace(/(\w)(?:\/\w+)+/g, '$1');
         if (!param)
         {
             continue;
         }
-        const bare = /^(\**)\s*([a-z_]\w*)$/.exec(param);
-        const float = DOUBLE.has(base.split(/\s+/).pop() ?? '')
-            || SINGLE.has(base.split(/\s+/).pop() ?? '');
-        if (bare && base && (bare[1] || (float && !C_TYPES.test(bare[2]))))
+        const bare = base ? /^(\**)\s*([a-z_]\w*)$/.exec(param) : null;
+        const type = bare ? lastWord(base) : '';
+        const float = DOUBLE.has(type) || SINGLE.has(type);
+        if (bare && (bare[1] || (float && !C_TYPES.test(bare[2]))))
         {
             param = `${base} ${bare[1]}${bare[2]}`;
         }
@@ -144,6 +145,30 @@ export function namesOf(written){
     return names.flatMap(name=>[name, ...letters.map(letter=>`${name.slice(0, -1)}${letter}`)]);
 }
 
+/** @param {string} text */
+const firstWord = text=>{
+    const end = text.search(/\s/);
+    return end < 0 ? text : text.slice(0, end);
+};
+
+/** @param {string} text */
+const lastWord = text=>{
+    let at = text.length;
+    while (at > 0 && !/\s/.test(text[at - 1]))
+    {
+        at--;
+    }
+    return text.slice(at);
+};
+
+/** A pointer takes one word whatever its pointee's layout. @param {string} param */
+const valueType = param=>/[*&[]/.test(param) ? '' : firstWord(param
+    .replace(/\b(const|CONST|struct|enum|unsigned|signed|IN|OUT|OPTIONAL)\b|_In\w*_|_Out\w*_/g, ' ')
+    .trim());
+
+/** @param {string} type */
+const wordCount = type=>QUAD.has(type) || DOUBLE.has(type) ? 2 : STRUCT.get(type) ?? 1;
+
 /**
  * A signature's parameters as the 32-bit layout has them.
  *
@@ -151,12 +176,16 @@ export function namesOf(written){
  * @returns {Layout}
  */
 export function layoutOf(list){
+    return parameterLayout(paramsOf(list)).layout;
+}
+
+/** @param {string[]} params */
+function parameterLayout(params){
     /** @type {Layout} */
     const layout = { quad: [], floats: {}, slots: {}, structs: {} };
-    const params = paramsOf(list);
     if (params.length === 1 && /^void$/i.test(params[0]))
     {
-        return layout;
+        return { layout, words: 0 };
     }
     let word = 0;
     let slot = 0;
@@ -167,37 +196,24 @@ export function layoutOf(list){
             break;
         }
         const at = slot++;
-        if (/[*&[]/.test(param))
-        {
-            word++;
-            continue;
-        }
-        const type = param
-            .replace(/\b(const|CONST|struct|enum|unsigned|signed|IN|OUT|OPTIONAL)\b|_In\w*_|_Out\w*_/g, ' ')
-            .trim().split(/\s+/)[0];
+        const type = valueType(param);
         const size = STRUCT.get(type);
         if (QUAD.has(type))
         {
             layout.quad.push(word);
-            word += 2;
         }
         else if (DOUBLE.has(type) || SINGLE.has(type))
         {
             layout.floats[word] = DOUBLE.has(type) ? 'f64' : 'f32';
             layout.slots[word] = at;
-            word += DOUBLE.has(type) ? 2 : 1;
         }
         else if (size)
         {
             layout.structs[word] = size;
-            word += size;
         }
-        else
-        {
-            word++;
-        }
+        word += wordCount(type);
     }
-    return layout;
+    return { layout, words: word };
 }
 
 /**
@@ -244,7 +260,7 @@ const EITHER_RESULTS = new Set(['ULONG_PTR', 'UINT_PTR', 'DWORD_PTR', 'uintptr_t
  * @returns {'address' | 'value' | 'either'}
  */
 export function resultOf(written){
-    const type = written.replace(NOT_TYPE, ' ').trim().split(/\s+/).pop() ?? '';
+    const type = lastWord(written.replace(NOT_TYPE, ' ').trim());
     if (!written.includes('*') && SIZE_RESULTS.has(type))
     {
         return 'value';
@@ -267,7 +283,7 @@ export function returnsPointer(written){
     {
         return true;
     }
-    const type = written.replace(NOT_TYPE, ' ').trim().split(/\s+/).pop() ?? '';
+    const type = lastWord(written.replace(NOT_TYPE, ' ').trim());
     return POINTER_RESULTS.has(type) || (/^LP[A-Z]/.test(type) && !NOT_POINTERS.has(type))
         || (/^P[A-Z]/.test(type) && !NOT_POINTERS.has(type))
         // REFIID, REFCLSID, REFGUID, REFPROPVARIANT: `const X *` in the SDK's C
@@ -316,7 +332,11 @@ const SIZES = new Set(['size_t', 'SIZE_T', 'ULONG_PTR', 'UINT_PTR', 'DWORD_PTR',
  * @returns {number[]}
  */
 export function pointersOf(list, { addresses = false, sizes = false } = {}){
-    const params = paramsOf(list);
+    return pointerWords(paramsOf(list), addresses, sizes);
+}
+
+/** @param {string[]} params @param {boolean} addresses @param {boolean} sizes */
+function pointerWords(params, addresses, sizes){
     if (params.length === 1 && /^void$/i.test(params[0]))
     {
         return [];
@@ -331,7 +351,7 @@ export function pointersOf(list, { addresses = false, sizes = false } = {}){
             break;
         }
         const type = param.replace(/\b(IN|OUT|OPTIONAL)\b|_In\w*_|_Out\w*_/g, ' ').trim();
-        const named = type.replace(NOT_TYPE, ' ').trim().split(/\s+/)[0] ?? '';
+        const named = firstWord(type.replace(NOT_TYPE, ' ').trim());
         if (sizes ? (named === 'size_t' || named === 'SIZE_T') && !type.includes('*')
             : type.includes('*') || type.includes('[')
             || (returnsPointer(named) && !(addresses && SIZES.has(named)))
@@ -490,11 +510,7 @@ export function kindOf(written){
  * @param {string} param
  */
 export function wordsOf(param){
-    const layout = layoutOf(param);
-    return layout.quad.length * 2 + Object.values(layout.structs).reduce((a, b)=>a + b, 0)
-        + Object.values(layout.floats).filter(kind=>kind === 'f64').length * 2
-        + Object.values(layout.floats).filter(kind=>kind === 'f32').length
-        || 1;
+    return wordCount(valueType(param));
 }
 
 /**
@@ -624,7 +640,8 @@ export function declarationOf(sig, { method = false, thiscall = false } = {}){
     }
     const { result, params } = partsOf(sig);
     const shift = method || thiscall ? 1 : 0;
-    const layout = layoutOf(params);
+    const args = paramsOf(params);
+    const { layout, words } = parameterLayout(args);
     const quadwords = layout.quad.map(word=>word + shift);
     /** @type {Record<number, 'f32' | 'f64'>} */
     const floats = {};
@@ -651,13 +668,12 @@ export function declarationOf(sig, { method = false, thiscall = false } = {}){
             && at < Number(from) + size));
     /** @type {Shape} */
     const shape = {
-        argBytes: (parametersOf(params).reduce((words, one)=>words + one.words, 0)
-            + (method ? 1 : 0)) * 4,
+        argBytes: (words + (method ? 1 : 0)) * 4,
         quadwords,
         floats,
         structs,
-        addresses: method ? [] : placed(pointersOf(params, { addresses: true })),
-        sizes: method ? [] : placed(pointersOf(params, { sizes: true })),
+        addresses: method ? [] : placed(pointerWords(args, true, false)),
+        sizes: method ? [] : placed(pointerWords(args, false, true)),
     };
     if (resultOf(result) === 'address')
     {
@@ -665,6 +681,19 @@ export function declarationOf(sig, { method = false, thiscall = false } = {}){
     }
     shapes.set(key, Object.freeze(shape));
     return shape;
+}
+
+/** @param {Record<string, unknown>} derived @param {Record<string, unknown>} spec */
+function applyFields(derived, spec){
+    for (let i = 0; i < SHAPE_FIELDS.length; i++)
+    {
+        const field = SHAPE_FIELDS[i];
+        const own = spec[field];
+        if (own !== undefined)
+        {
+            derived[field] = own;
+        }
+    }
 }
 
 /**
@@ -682,7 +711,11 @@ export function declarationOf(sig, { method = false, thiscall = false } = {}){
  */
 export function shapeOf(spec, form){
     /** @type {Partial<Shape>} */
-    const derived = spec.sig === undefined ? {} : { ...declarationOf(spec.sig, form) };
+    const derived = {};
+    if (spec.sig !== undefined)
+    {
+        applyFields(derived, declarationOf(spec.sig, form));
+    }
     if (form?.thiscall)
     {
         derived.addresses = [...new Set([0, ...derived.addresses ?? []])];
@@ -706,17 +739,8 @@ export function shapeOf(spec, form){
         derived.addresses = derived.addresses?.filter(at=>at < words);
         derived.sizes = derived.sizes?.filter(at=>at < words);
     }
-    /** @type {Record<string, unknown>} */
-    const shape = { ...derived };
-    for (const field of SHAPE_FIELDS)
-    {
-        const own = /** @type {Record<string, unknown>} */ (spec)[field];
-        if (own !== undefined)
-        {
-            shape[field] = own;
-        }
-    }
-    return /** @type {Partial<Shape>} */ (shape);
+    applyFields(derived, spec);
+    return derived;
 }
 
 /**
@@ -729,8 +753,10 @@ export function shapeOf(spec, form){
  * @param {{ sig?: string, argBytes?: number } | undefined} spec  none: nothing declared
  * @param {{ method?: boolean, thiscall?: boolean }} [form]
  */
-export const argBytesOf = (spec, form)=>/** @type {number} */ (spec === undefined ? undefined
-    : shapeOf(spec, form).argBytes);
+export const argBytesOf = (spec, form)=>{
+    const declared = spec?.sig === undefined ? undefined : declarationOf(spec.sig, form).argBytes;
+    return /** @type {number} */ (spec?.argBytes ?? declared);
+};
 
 /**
  * A spec made some other way than as an object - by a helper, as another's

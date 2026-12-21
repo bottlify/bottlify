@@ -174,7 +174,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
 {
     const link = side.open(here.parent);
     opened = link;
-    storeRelay = storeClient({ call: (method, args)=>link.call('store', method, args),
+    storeRelay = storeClient({ ask: (method, args)=>link.ask('store', method, args),
+        call: (method, args)=>link.call('store', method, args),
         tell: (method, args)=>link.tell('store', method, args) });
     storeRelay.join(cache, records);
     const engine = await import(engineUrl);

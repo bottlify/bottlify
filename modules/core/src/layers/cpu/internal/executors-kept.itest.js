@@ -8,7 +8,7 @@
  * The run's cache as the store of a process's emitted functions, across
  * threads: the process's own executor keeps what it emits there (it writes the
  * run's cache), another executor in a worker reads the same names in place
- * and sends what it emits to the process to keep; a relink on either takes
+ * and writes into room the process reserves. A relink on either takes
  * the functions kept before rather than emitting them again. The programs
  * leave what they leave run alone, with no store of functions at all.
  */
@@ -90,8 +90,8 @@ async function alone(made, which){
         ...host.readPhysical(DATA[which], made.count * 4)];
 }
 
-test('two executors keep their functions in the run\'s cache, the worker\'s sent to the process,'
-    + ' and a relink takes them there; each program leaves what it leaves alone', async()=>{
+test('two executors write functions into the same cache and relink from it,'
+    + ' each program leaving what it leaves alone', async()=>{
     const made = programs();
     const expected = [await alone(made, 0), await alone(made, 1)];
     const cache = await testCache({ coldAfterMs: 1000 });
@@ -104,7 +104,7 @@ test('two executors keep their functions in the run\'s cache, the worker\'s sent
         account: testAccountCalls,
         host: process, index: 1, engineUrl: ENGINE_URL,
         config: { ...CONFIG, cork: CORK }, bell: createBell(testRun),
-        cache: { join: cache.join, space: cache.space(STORE_SPACE) } });
+        cache: { join: cache.join, space: cache.space(STORE_SPACE), kept: kept.space } });
     try
     {
         for (const { at, code } of [...made.functions, ...made.drivers])

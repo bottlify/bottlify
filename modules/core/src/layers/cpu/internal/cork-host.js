@@ -1803,6 +1803,7 @@ export function createCorkHost(config){
             }
             offset += size;
         }
+        return length;
     };
     /**
      * An owned result, including any zero tail beyond the RAM held.

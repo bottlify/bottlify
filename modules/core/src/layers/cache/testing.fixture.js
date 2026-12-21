@@ -23,7 +23,7 @@ export async function testCache(made = {}){
     const clock = { time: 0 };
     const keeper = await openKeeper({ budget, segmentBytes, coldAfterMs,
         memory: made.memory, now: ()=>clock.time });
-    const opened = createReader({ shared: keeper.shared,
+    const openReader = ()=>createReader({ shared: keeper.shared,
         keeper: {
             ownThread: true,
             reserve: keeper.reserve,
@@ -34,8 +34,11 @@ export async function testCache(made = {}){
             },
             release: prefix=>keeper.release(prefix),
         } });
+    const opened = openReader();
     return {
         keeper, clock, reader: opened,
+        /** A second process with its own reader on this keeper. @param {string} name */
+        anotherSpace: name=>cacheSpace(openReader(), name),
         /**
          * The cache layer's api over this cache, as a process's layers are
          * handed it: its spaces, and the scratches and holds it keeps.

@@ -3847,8 +3847,8 @@ async function startApp(options, onFailure){
     // machine of the run on this thread (`onRunMemory`).
     const turnBell = openDoorbell(createDoorbell({ memory: run.memory,
         at: run.place(doorbellBytes()) }));
-    /** @type {() => Promise<void>} */
-    const turn = ()=>turnBell.turn().then(()=>{});
+    // Only settlement matters. Mapping the wake reason to void costs another promise per turn.
+    const turn = /** @type {() => Promise<void>} */ (turnBell.turn);
     const nap = napOn(turnBell);
     options = { ...options, run, turn, nap, ...options.onRunMemory?.(run, turn, nap) };
     // The run's graphics worker joins its memory as every worker of the run does, over a

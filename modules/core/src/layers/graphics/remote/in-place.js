@@ -259,6 +259,7 @@ export function createInPlace({ borrower, forward }){
      */
     const readInto = (address, length, into, at)=>{
         copyOf(wholeAddress(address), length, into, at);
+        return length;
     };
 
     /** Where a scalar is read: the one list each read fills again. */

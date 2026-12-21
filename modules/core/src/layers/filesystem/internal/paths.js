@@ -41,9 +41,16 @@ const SEPARATORS = /[\\/]/;
 const INVALID_CHARACTERS = /[<>:"|]/;
 
 /** @param {string} name @returns {boolean} */
-const usableName = name=>name.length > 0
-    && !INVALID_CHARACTERS.test(name)
-    && ![...name].some(character=>character.charCodeAt(0) < 0x20);
+const usableName = name=>{
+    for (let i = 0; i < name.length; i++)
+    {
+        if (name.charCodeAt(i) < 0x20)
+        {
+            return false;
+        }
+    }
+    return name.length > 0 && !INVALID_CHARACTERS.test(name);
+};
 
 /** A name as NTFS compares it: each unit through Windows' case table. */
 export { foldName };
@@ -77,7 +84,8 @@ function trimComponent(name){
  * @returns {string | null}
  */
 export function deviceName(component){
-    const bare = trimComponent(component.replace(/:$/, '').split('.')[0]);
+    const dot = component.indexOf('.');
+    const bare = trimComponent(dot < 0 ? component.replace(/:$/, '') : component.slice(0, dot));
     const upper = bare.toUpperCase();
     return DEVICE_NAMES.has(upper) ? upper : null;
 }
@@ -130,24 +138,35 @@ export function parsePath(text){
     }
 
     const rooted = SEPARATORS.test(rest[0] ?? '');
-    const raw = rest.split(SEPARATORS).filter(part=>part.length > 0);
+    /** @type {string[]} */
+    const components = [];
+    let start = 0;
+    for (let at = 0; at <= rest.length; at++)
+    {
+        if (at === rest.length || rest[at] === '/' || rest[at] === '\\')
+        {
+            if (at > start)
+            {
+                components.push(rest.slice(start, at));
+            }
+            start = at + 1;
+        }
+    }
 
     // A reserved name is a device wherever it appears, so the directory part of
     // the path is not merely ignored -- it is not consulted at all.
-    const device = raw.length > 0 ? deviceName(raw[raw.length - 1]) : null;
+    const device = components.length > 0 ? deviceName(components[components.length - 1]) : null;
     if (device)
     {
         return { drive, rooted, components: [], device, wildcard: false };
     }
 
-    /** @type {string[]} */
-    const components = [];
     let wildcard = false;
-    for (const part of raw)
+    for (let i = 0; i < components.length; i++)
     {
+        const part = components[i];
         if (part === '.' || part === '..')
         {
-            components.push(part);
             continue;
         }
         // A pattern is kept verbatim: trimming would turn `*.` -- which matches
@@ -158,7 +177,7 @@ export function parsePath(text){
             throw fsError(ErrorCode.INVALID_PATH, `"${part}" is not a usable path component`);
         }
         wildcard = wildcard || hasWildcard(name);
-        components.push(name);
+        components[i] = name;
     }
 
     return { drive, rooted, components, device: null, wildcard };

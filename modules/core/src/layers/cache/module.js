@@ -22,15 +22,21 @@
 
 import { ChannelClosed, createReader, openClient, openKeeperClient, reserveFlags }
     from '@bottlify/cellar';
+import { cacheWrites, dropCommitted } from './writes.js';
 import { createScratches } from './scratch.js';
 
 /** @typedef {import('./scratch.js').Scratch} Scratch */
 /** @typedef {import('./scratch.js').Held} Held */
 
 /**
- * One layer's names in the cache.
+ * One layer's names in the cache. A whole name has one writer on a reader until
+ * commit, abandonment or release. A competing put, fill or room returns false,
+ * a competing hold null. Process-private holds have separate whole names.
  *
+ * @typedef {import('./writes.js').CacheRoom} CacheRoom
  * @typedef {Object} CacheSpace
+ * @property {(key: string, length: number) => CacheRoom | null | false} [room]
+ *     A remote writer's reservation until done. Null if full, false if already out.
  * @property {(key: string) => 'hot' | 'cold' | null} look  where the body is, unread
  * @property {<T>(key: string, read: (body: Uint8Array) => T, options?: { wait?: boolean })
  *     => T | undefined} with  the body on loan until `read` returns or its promise settles;
@@ -47,7 +53,7 @@ import { createScratches } from './scratch.js';
  *     a body of `length` bytes kept as `write` lays them into the room it is given, read by
  *     no one until it returns: false where there was no room
  * @property {(key: string) => void} drop
- * @property {(prefix: string) => void} dropPrefix  every body of the space under `prefix`,
+ * @property {(prefix: string) => void} dropPrefix  committed bodies under `prefix`,
  *     whoever put it; one read now goes when its last reader leaves
  * @property {(key: string, length: number, options?: { urgent?: boolean })
  *     => { bytes: Uint8Array, release: () => void } | null} hold  memory of `length` bytes
@@ -115,7 +121,7 @@ export function cacheSpace(reader, name, { onlyCopy = false, disk = 'never', idl
             + ' run\'s cache');
     }
     /** What every put of the space asks for, as the word Cellar reads. */
-    const flags = reserveFlags({ onlyCopy, disk, idle });
+    const writes = cacheWrites(reader, reserveFlags({ onlyCopy, disk, idle }));
     /**
      * Each key's whole name, made once: a hit is then a lookup by the same
      * string, whose hash the engine keeps (a key is a caller's own string
@@ -143,33 +149,12 @@ export function cacheSpace(reader, name, { onlyCopy = false, disk = 'never', idl
         with: (key, read, options)=>reader.with(named(key), read, options),
         waitFor: (key, timeoutMs)=>reader.waitFor(named(key), timeoutMs),
         waitForAsync: (key, timeoutMs)=>reader.waitForAsync(named(key), timeoutMs),
-        put: (key, bytes, options)=>reader.put(named(key), bytes, flags, options),
-        fill: (key, length, write)=>{
-            const whole = named(key);
-            const into = reader.reserve(whole, length, flags);
-            if (into === null)
-            {
-                return false;
-            }
-            try
-            {
-                write(into);
-            }
-            catch (e){
-                reader.abandon(whole);
-                throw e;
-            }
-            return reader.commit(whole);
-        },
+        put: (key, bytes, options)=>writes.put(named(key), bytes, options),
+        fill: (key, length, write)=>writes.write(named(key), length, write),
+        room: (key, length)=>writes.room(named(key), length),
         drop: key=>reader.drop(named(key)),
-        dropPrefix: prefix=>{
-            reader.dropPrefix(`${name}/${prefix}`);
-        },
-        hold: (key, length, options)=>{
-            const whole = `${name}/${key}`;
-            const bytes = reader.hold(whole, length, options);
-            return bytes ? { bytes, release: ()=>reader.abandon(whole) } : null;
-        },
+        dropPrefix: prefix=>dropCommitted(reader, `${name}/${prefix}`),
+        hold: (key, length, options)=>writes.hold(`${name}/${key}`, length, options),
     };
 }
 
@@ -205,8 +190,8 @@ export function joinedSpace(joined, name){
     const reader = joinedReader(joined);
     const space = cacheSpace(reader, name);
     return {
-        space: { ...space, put: ()=>false, fill: ()=>false, drop: ()=>{}, dropPrefix: ()=>{},
-            hold: ()=>null },
+        space: { ...space, room: undefined, put: ()=>false, fill: ()=>false, drop: ()=>{},
+            dropPrefix: ()=>{}, hold: ()=>null },
     };
 }
 
@@ -277,7 +262,8 @@ export function channelSpace(joined, { channel, prefix }, identity){
                 return true;
             } },
     });
-    const { space, held, holds } = ownerNames(reader, prefix, ()=>!closed);
+    const writes = cacheWrites(reader, OWNED);
+    const { space, held, holds, releaseHolds } = ownerNames(reader, prefix, ()=>!closed);
     return {
         space,
         /** This owner's names' prefix in the run's cache. */
@@ -319,9 +305,13 @@ export function channelSpace(joined, { channel, prefix }, identity){
          */
         forgo: (key, length)=>{
             const whole = `${prefix}${key}`;
-            if (granted.has(whole) && reader.reserve(whole, length, OWNED) !== null)
+            if (granted.has(whole))
             {
-                reader.abandon(whole);
+                const room = writes.room(whole, length);
+                if (room)
+                {
+                    room.done(false);
+                }
             }
         },
         /**
@@ -354,6 +344,7 @@ export function channelSpace(joined, { channel, prefix }, identity){
             }
             finally
             {
+                releaseHolds();
                 carrier.close();
             }
         },
@@ -395,7 +386,7 @@ export function channelSpace(joined, { channel, prefix }, identity){
  */
 export function ownedSpace(reader, { prefix, release }){
     let closed = false;
-    const { space, held, holds } = ownerNames(reader, prefix, ()=>!closed);
+    const { space, held, holds, releaseHolds } = ownerNames(reader, prefix, ()=>!closed);
     return {
         space,
         prefix,
@@ -420,7 +411,14 @@ export function ownedSpace(reader, { prefix, release }){
                 return null;
             }
             closed = true;
-            return release(held.size + holds.size);
+            try
+            {
+                return release(held.size + holds.size);
+            }
+            finally
+            {
+                releaseHolds();
+            }
         },
     };
 }
@@ -434,22 +432,27 @@ export function ownedSpace(reader, { prefix, release }){
  *
  * @param {Reader} reader @param {string} prefix @param {() => boolean} out  whether the
  *     owner has not gone yet: a hold after it went is refused
- * @returns {{ space: CacheSpace, held: Set<string>, holds: Map<string, { length: number }> }}
+ * @returns {{ space: CacheSpace, held: Set<string>, holds: Map<string, { length: number }>,
+ *     releaseHolds: () => void }}
  */
 function ownerNames(reader, prefix, out){
     const names = cacheSpace(reader, prefix.slice(0, -1), { onlyCopy: true, disk: 'run' });
     /** @type {Set<string>} */
     const held = new Set();
-    /**
-     * The memory held now, by key: a key held again is a hold of its own,
-     * the earlier one let go of by the reader (`Reader.hold`).
-     *
-     * @type {Map<string, { length: number }>}
-     */
+    /** @type {Map<string, { length: number, release: () => void }>} */
     const holds = new Map();
     return {
         held,
         holds,
+        releaseHolds(){
+            // A standalone owner has no keeper release. On a run's reader
+            // the names still need freeing after the keeper took the bytes back.
+            for (const hold of holds.values())
+            {
+                hold.release();
+            }
+            holds.clear();
+        },
         space: {
             look: names.look,
             with: names.with,
@@ -460,11 +463,9 @@ function ownerNames(reader, prefix, out){
                 {
                     return null;
                 }
-                const mine = { length };
+                const mine = { length, release: got.release };
                 holds.set(key, mine);
                 return { bytes: got.bytes, release: ()=>{
-                    // Once, and only while it is this hold's: a key held anew
-                    // is another hold, and the owner gone took it back itself.
                     if (holds.get(key) === mine && out())
                     {
                         holds.delete(key);
@@ -583,7 +584,10 @@ export function createCacheModule(){
             /** @type {Own} */
             const own = config?.own ?? (name=>{
                 const prefix = `${name}/0${++standaloneOwners}/`;
-                return { prefix, release: ()=>given.dropPrefix(prefix) };
+                return { prefix, release: ()=>{
+                    dropCommitted(given, prefix);
+                    return null;
+                } };
             });
             /** @param {string} name */
             const owner = name=>{

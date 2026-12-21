@@ -107,6 +107,10 @@ own source in every win32 library as built, a helper's spec too (`check-wide-add
 while its handler runs: a high half the handler never read (`pointerArg` reads it) is a loss,
 said once a function - its bytes would be read or written 4 GiB below.
 
+The memory layer's `readInto` fills the requested span of a caller's buffer and returns the
+number of bytes read. After disposal it clears just that span and returns zero. A counted
+ANSI read then returns an empty string, while a live read keeps any embedded NULs.
+
 Every layer reads and writes guest memory through one port, the memory layer's `port(pointerSize)`
 ([`system/port.js`](../../modules/core/src/system/port.js)), made once per width over its checked
 accessors: `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `u64`, `i64`, `f32`, `f64` and `ptr` read a

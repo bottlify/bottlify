@@ -97,11 +97,14 @@ const settledOnce = ()=>{
 
 /** A pump of an executor's closed side that reads only why it failed (`failed`). */
 const FAILED_ONLY = Object.freeze({ only: { executor: ['failed'] } });
+// An executor can wait for room while it holds a guest lock. Serve its commit
+// too, so another reservation never waits behind it.
+const FUNCTIONS = ['keepRoom', 'kept'];
 /** An executor may be stopped on a memory access inside a guest critical section. */
-const MEMORY_ONLY = Object.freeze({ only: { executor: ['held', 'fault'] } });
+const MEMORY_ONLY = Object.freeze({ only: { executor: ['held', 'fault'], store: FUNCTIONS } });
 /** What an executor asks of the process's account alone, no thread of its put on the process. */
 const ACCOUNT_ONLY = Object.freeze({ only: { executor: ['room', 'refused', 'evict', 'restore',
-    'drop', 'warm', 'lost'] } });
+    'drop', 'warm', 'lost'], store: FUNCTIONS } });
 
 /** How a step answers when nothing is run about it. @param {() => void} reply */
 const DIRECT = reply=>reply();
@@ -222,7 +225,8 @@ export function createBell(run){
  *     unbroken?: import('../../../system/placed-words.js').PlacedWords,
  *     store?: import('../engine.js').TranslationStore | null,
  *     cache?: { join: import('../../cache/module.js').Join,
- *         space: import('../../cache/module.js').CacheSpace } | null,
+ *         space: import('../../cache/module.js').CacheSpace,
+ *         kept: import('../../cache/module.js').CacheSpace } | null,
  *     account: { room: ((bytes: number) => boolean) | null,
  *         refused: (refusal: any) => void,
  *         pageFile?: import('@bottlify/cellar').PageFile | null,
@@ -271,12 +275,11 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     const joined = cache?.join() ?? null;
     /**
      * What the executor's translator asks of the run's store across the link
-     * (`store-relay.js`), and the functions it emitted, kept by the process's
-     * translator, which writes the run's cache, for every thread of the run.
+     * (`store-relay.js`), including room for functions it emits into the run's cache.
      */
     const storeAsks = answerStoreAsks({ store,
         space: joined === null ? undefined : cache?.space,
-        kept: entries=>host.cork().keepHanded?.(entries), failed: storeFailed });
+        kept: cache?.kept, failed: storeFailed });
     /** Whether it joined the run (`attach`): a worker lost before is its attach's failure. */
     let ready = false;
     /**
@@ -303,28 +306,29 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             listener(/** @type {string} */ (lost));
         }
     };
-    /** Its worker ended by the process once it failed and stayed (`lose`): what `close` awaits. */
     /** @type {Promise<void> | null} */
-    let endedHere = null;
+    let workerEnded = null;
     /**
-     * Its worker gone or failed after it was ready, the process not ending it:
-     * no slice is taken on it again, the one out ends with `reason`. One that
-     * failed and stays is ended here, so its identity is said gone and its link's
-     * range given back; one that exited was said gone by its attach.
-     *
-     * @param {string} reason @param {boolean} exited
+     * A failed worker may still be writing. Keep its rooms until termination,
+     * even if nobody closes the lost executor. An exit or a failed attach
+     * already ends the attachment.
+     * @param {boolean} detached
      */
-    const lose = (reason, exited)=>{
+    const endWorker = detached=>workerEnded ??= (detached
+        ? worker.terminate() : run.end(worker.raw)).then(()=>storeAsks.end());
+    /**
+     * A slice out on a lost worker ends with the reason it went.
+     * @param {string} reason @param {boolean} detached
+     */
+    const lose = (reason, detached)=>{
         if (!ready || closing || lost !== null)
         {
             return;
         }
         lost = reason;
         failed ??= reason;
-        if (!exited)
-        {
-            endedHere = run.end(worker.raw).catch(()=>worker.terminate());
-        }
+        endWorker(detached).catch(error=>account.lost(
+            `executor ${index} did not end: ${error?.message ?? error}`));
         bell.ring();
         if (!running)
         {
@@ -534,14 +538,26 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             ({ link } = await attach(null));
         }
         link = side.open(link);
+        ready = true;
+        // Its link is pumped here, not served: its `built` is handled as it comes.
+        // A side that ended is pumped no more: a closed side refuses every call.
+        while (!built.done())
+        {
+            await link.idleAsync(50, ()=>built.done() || link.closed());
+            if (link.closed())
+            {
+                built.fail(new Error(failed ?? 'it closed its link'));
+            }
+        }
+        await built.promise;
     }
     catch (e){
-        // What failed to start holds the process's memory: let it go.
-        await worker.terminate().catch(()=>{});
+        await endWorker(!ready);
+        run.give(statePlaced.at);
         throw new Error(`executor ${index}: ${failed ?? /** @type {any} */ (e)?.message ?? e}`,
             { cause: e });
     }
-    ready = true;
+
     /**
      * Whether it is lost: its worker gone or failed, or its side of the link
      * closed - it failed, its word on the way - which is pumped no more, since a
@@ -556,26 +572,6 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         }
         return lost !== null;
     };
-    try
-    {
-        // Its link is pumped here, not served: its `built` is handled as it comes.
-        // A side that ended is pumped no more: a closed side refuses every call.
-        while (!built.done())
-        {
-            await link.idleAsync(50, ()=>built.done() || link.closed());
-            if (link.closed())
-            {
-                built.fail(new Error(failed ?? 'it closed its link'));
-            }
-        }
-        await built.promise;
-    }
-    catch (e){
-        await run.end(worker.raw).catch(()=>{});
-        throw new Error(`executor ${index}: ${failed ?? /** @type {any} */ (e)?.message ?? e}`,
-            { cause: e });
-    }
-
     // An executor waits for the process's page file while it holds a frame busy (put out,
     // read back), and a thread of the process may wait for that very frame: every wait of
     // the process's thread answers what the executor asks of its account.
@@ -827,13 +823,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 unserve();
                 // What waits on the bell for it (`diagnostics`) waits no more.
                 bell.ring();
-                // Ended and said gone in the run's memory: its link closed, its place given
-                // back. One whose worker exited was said gone by its attach as it went, one
-                // that failed by `lose`. Its words go back once its worker can touch them no
-                // more.
-                closed = Promise.resolve(endedHere ?? (lost === null ? run.end(worker.raw)
-                    : worker.terminate())).then(()=>{
-                    storeAsks.end();
+                closed = endWorker(false).then(()=>{
                     run.give(statePlaced.at);
                 });
             }

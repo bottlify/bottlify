@@ -41,9 +41,7 @@ const copyAt = (into, offset, part)=>{
  * @property {(address: number, length: number) => Uint8Array} snapshotPhysical
  *     Owned bytes, even when the range fits in one frame.
  * @property {import('../../../system/port.js').FoldBytes} [foldPhysical]
- * @property {(address: number, length: number, into: Uint8Array, at: number) => void}
- *     [readInto]  Bytes copied into `into` at `at`, no view of them made. Absent in a
- *     build whose memory has no such path.
+ * @property {import('../../../system/port.js').PortMemory['readInto']} [readInto]
  * @property {(address: number, length: number) => Uint8Array | null} [contiguousPhysical]
  * @property {(address: number, length: number) =>
  *     { bytes: Uint8Array, close: () => void } | null} [writablePhysical]
@@ -266,14 +264,11 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         if (!raw.readInto)
         {
             foldBytes(address, length, copyAt, into.subarray(at, at + length));
-            return;
+            return length;
         }
         address = wholeAddress(address);
         readableSpan(address, length);
-        if (length)
-        {
-            raw.readInto(address, length, into, at);
-        }
+        return length ? raw.readInto(address, length, into, at) : 0;
     };
 
     /**
@@ -783,7 +778,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
                 throw unended('NUL', address, limit, span, 1);
             }
             // Decoded where it lies: nothing runs between the scan and the decode.
-            return readGuestText(foldBytes, address, length, false);
+            return readGuestText(foldBytes, address, length, false, readInto);
         },
 
         /**

@@ -134,7 +134,10 @@ export function portOver(bytes, overrides = {}, pointerSize = 4, base = 0){
         ...overrides.window ? {} : {
             readInto: (/** @type {number} */ address, /** @type {number} */ length,
                 /** @type {Uint8Array} */ into, /** @type {number} */ at = 0)=>
-                into.set(bytes.subarray(address - base, address - base + length), at),
+            {
+                into.set(bytes.subarray(address - base, address - base + length), at);
+                return length;
+            },
         },
         fillBytes: (/** @type {number} */ address, /** @type {number} */ value,
             /** @type {number} */ length)=>void bytes.fill(value, address - base,

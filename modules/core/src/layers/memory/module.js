@@ -672,13 +672,15 @@ export function createMemoryModule(){
                 },
                 /**
                  * @param {number} address @param {number} length
-                 * @param {Uint8Array} into @param {number} [at]
+                 * @param {Uint8Array} into @param {number} [at] @returns {number}
                  */
                 readInto: (address, length, into, at = 0)=>{
                     if (live())
                     {
-                        state.accessors.readInto(address, length, into, at);
+                        return state.accessors.readInto(address, length, into, at);
                     }
+                    into.fill(0, at, at + length);
+                    return 0;
                 },
                 readF32sInto: (/** @type {number} */ address, /** @type {number} */ count,
                     /** @type {number[] | Float32Array} */ into)=>

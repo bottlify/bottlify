@@ -10,7 +10,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { roomy } from '../cache/testing.fixture.js';
+import { setEnvironmentData } from 'node:worker_threads';
+import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE } from './internal/store-relay.js';
+import { roomy, testCache } from '../cache/testing.fixture.js';
 import { cpuModule } from './module.js';
 import { testLog } from '../log/testing.fixture.js';
 import { createMemory, openTable } from '@bottlify/cellar';
@@ -54,6 +56,72 @@ test('the translator keeps what it emits in the run\'s cache it is handed', asyn
     assert.equal(typeof kept, 'object', String(kept));
     await cpuModule.dispose();
 });
+
+for (const stop of ['boot', 'exit', 'failure', 'dispose'])
+{
+    test(`an unfinished executor write releases its names and bytes on ${stop}`,
+        { timeout: 30000 }, async t=>{
+            const made = await testCache();
+            const cache = { ...made.api, join: made.join };
+            const log = await testLog();
+            const run = await createMemory({ memory: { hot: 32 << 20 } });
+            const kept = cache.space(KEPT_SPACE, KEPT_OPTIONS);
+            const space = cache.space(STORE_SPACE);
+            const api = await cpuModule.create({ engineUrl: CORK, memoryBudget: testAccount(),
+                run, memorySize: 16 << 20, executors: 2, eagerExecutors: true,
+                executorWorker: new URL('./internal/executor-writing.fixture.js', import.meta.url),
+                cork: { store: { roomFor: space.room, get: async()=>null, put: async()=>{},
+                    layRecord: ()=>null } } }, /** @type {any} */ ({
+                requireApi: (/** @type {string} */ name)=>name === 'cache' ? cache : log,
+            }));
+            t.after(async()=>{
+                setEnvironmentData('executor-write', undefined);
+                await cpuModule.dispose();
+                run.close();
+            });
+            setEnvironmentData('executor-write', stop);
+            await api.boot();
+            assert.equal(made.keeper.figures().reserved, 2);
+            if (stop !== 'boot')
+            {
+                const [remote] = api.executors();
+                assert.ok(remote);
+                assert.ok(made.keeper.figures().placedBytes >= 8192);
+                assert.equal(kept.put('same', Uint8Array.of(3)), false);
+                if (stop === 'dispose')
+                {
+                    await cpuModule.dispose();
+                }
+                else
+                {
+                    remote.start(1);
+                    while (remote.step() === null && !t.signal.aborted)
+                    {
+                        await new Promise(resolve=>setTimeout(resolve, 1));
+                    }
+                    assert.match(remote.lost(), stop === 'exit' ? /exited/ : /lost while writing/);
+                    if (stop === 'failure')
+                    {
+                        // The worker has reported failure but its termination is still pending.
+                        assert.equal(kept.put('same', Uint8Array.of(3)), false);
+                    }
+                    while (run.figures().workers && !t.signal.aborted)
+                    {
+                        await new Promise(resolve=>setTimeout(resolve, 1));
+                    }
+                }
+            }
+            assert.deepEqual(api.executors(), []);
+            made.keeper.sweep();
+            assert.equal(made.keeper.figures().placedBytes, 0);
+            // The process's own executor can now publish both records under the same key.
+            for (const target of [kept, space])
+            {
+                assert.equal(target.put('same', Uint8Array.of(7)), true);
+                assert.equal(target.with('same', body=>body[0]), 7);
+            }
+        });
+}
 
 test('the frame counters carry what the host wrote into guest memory', async()=>{
     const log = await testLog();

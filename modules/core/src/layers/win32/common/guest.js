@@ -122,7 +122,8 @@ export function createGuest(memory, pointerSize = 4, canWriteDirectly){
     const text = (address, wide, limit, counted = false)=>{
         const span = counted ? (wide ? Math.floor((limit ?? 0) / 2) * 2 : (limit ?? 0))
             : stringByteLength(address, wide, limit);
-        return counted && span <= 0 ? '' : readGuestText(port.foldBytes, address, span, wide);
+        return counted && span <= 0 ? ''
+            : readGuestText(port.foldBytes, address, span, wide, memory.readInto);
     };
     /** @type {GuestText['setText']} */
     const setText = (address, value, wide, room = Infinity, terminated = true)=>{

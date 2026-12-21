@@ -26,6 +26,7 @@ import { readsImmediately } from './store-writes.js';
 import { fnv1aString } from '../../../system/hash.js';
 import { compressedLength, framing, inflateInto, unframe, unframeLater } from './record-frame.js';
 import { utf8 } from '../../../system/text.js';
+import { cacheWrites } from '../../cache/writes.js';
 import { forgetLater } from '../../cache/store.js';
 
 /** @typedef {import('../engine.js').TranslationStore} TranslationStore */
@@ -51,7 +52,6 @@ import { forgetLater } from '../../cache/store.js';
  *     sharing: { putAgain: number, missedInFlight: number, missedThenPut: number,
  *         missedNeverPut: number } | null }} StoreStats
  */
-/** @typedef {Exclude<ReturnType<NonNullable<TranslationStore['roomFor']>>, null | false>} RecordRoom */
 /**
  * @typedef {TranslationStore & {
  *     records: string, recorded: (key: string, written: boolean) => void,
@@ -124,11 +124,11 @@ function own(body){
  * A read may nest or keep the room until compilation settles. No two live
  * reads, even of the same key on different threads, can share a reservation.
  *
- * @template T @param {import('@bottlify/cellar').Reader} reader
+ * @template T @param {ReturnType<typeof cacheWrites>} writes
  * @param {(record: Uint8Array, lent: boolean) => T} read
  * @returns {(body: Uint8Array) => T | typeof NO_ROOM | typeof UNREAD}
  */
-const unframed = (reader, read)=>body=>{
+const unframed = (writes, read)=>body=>{
     const length = compressedLength(body);
     if (length < 0)
     {
@@ -136,7 +136,7 @@ const unframed = (reader, read)=>body=>{
         return record === null ? UNREAD : read(record, body[0] === 0);
     }
     const name = `inflate/${crypto.randomUUID()}`;
-    const room = reader.hold(name, length);
+    const room = writes.hold(name, length);
     if (!room)
     {
         return NO_ROOM;
@@ -144,7 +144,7 @@ const unframed = (reader, read)=>body=>{
     let pending = false;
     try
     {
-        const record = unframe(body, room);
+        const record = unframe(body, room.bytes);
         if (record === null)
         {
             return UNREAD;
@@ -153,7 +153,7 @@ const unframed = (reader, read)=>body=>{
         if (result instanceof Promise)
         {
             pending = true;
-            return /** @type {T} */ (result.finally(()=>reader.abandon(name)));
+            return /** @type {T} */ (result.finally(room.release));
         }
         return result;
     }
@@ -161,10 +161,14 @@ const unframed = (reader, read)=>body=>{
     {
         if (!pending)
         {
-            reader.abandon(name);
+            room.release();
         }
     }
 };
+
+/** A plain record written into its final reservation.
+ * @param {Uint8Array} record @returns {(into: Uint8Array) => void} */
+export const plainWriter = record=>into=>into.set(record);
 
 /**
  * A body's record laid where `fill` gives room for it, inflated straight there
@@ -179,7 +183,7 @@ const laidBy = fill=>body=>{
     {
         // Stored as it is (or compressed with no length): copied from the body.
         const record = unframe(body);
-        return record === null ? UNREAD : fill(record.length, into=>into.set(record));
+        return record === null ? UNREAD : fill(record.length, plainWriter(record));
     }
     let unread = false;
     try
@@ -205,78 +209,6 @@ const laidBy = fill=>body=>{
 };
 
 /**
- * The records written through one reader: reserved and committed whole, by one writer a
- * name at a time. A reader holds one reservation a name, and a second reserve of it lets the
- * first go, so the first writer's commit would take the second's room unwritten and the
- * second's then throw. A name whose room is out to another thread (`room`, an executor's,
- * `store-relay.js`) is under way: no room again and no write over it until it is done.
- *
- * @param {import('@bottlify/cellar').Reader} reader
- */
-function recordWrites(reader){
-    /** The names with a room out, each to the room's own `done`. @type {Map<string, object>} */
-    const out = new Map();
-    return {
-        /**
-         * A complete frame published at once: false where there is no room, or where the
-         * name is under way.
-         *
-         * @param {string} body @param {number} length @param {(view: Uint8Array) => void} write
-         */
-        write(body, length, write){
-            const view = out.has(body) ? null : reader.reserve(body, length, KEPT);
-            if (!view)
-            {
-                return false;
-            }
-            try
-            {
-                write(view);
-            }
-            catch (e){
-                reader.abandon(body);
-                throw e;
-            }
-            return reader.commit(body);
-        },
-        /** @param {string} body @param {Uint8Array} bytes */
-        put: (body, bytes)=>!out.has(body) && reader.put(body, bytes, KEPT),
-        /**
-         * Room another thread writes a frame into: `done` commits it, or lets it go
-         * unwritten, once. Null where the cache has none, false where the name is under way.
-         *
-         * @param {string} body @param {number} length @returns {RecordRoom | null | false}
-         */
-        room(body, length){
-            if (out.has(body))
-            {
-                return false;
-            }
-            const view = reader.reserve(body, length, KEPT);
-            if (!view)
-            {
-                return null;
-            }
-            const mine = {};
-            out.set(body, mine);
-            return { view, done: written=>{
-                if (out.get(body) !== mine)
-                {
-                    return false;
-                }
-                out.delete(body);
-                if (written)
-                {
-                    return reader.commit(body);
-                }
-                reader.abandon(body);
-                return false;
-            } };
-        },
-    };
-}
-
-/**
  * A prefix is local to one keeper. A directory store can have its own
  * keeper even when an executor joins a cache with identically named keys.
  * @param {TranslationStore | null | undefined} store
@@ -298,7 +230,7 @@ export function sharedRecords(store, joined){
  * @param {string} prefix  the store's (`records`)
  */
 export function recordsIn(reader, prefix){
-    const writes = recordWrites(reader);
+    const writes = cacheWrites(reader, KEPT);
     /** @template T @param {string} key @param {(body: Uint8Array) => T | typeof UNREAD | typeof NO_ROOM} take */
     const lookup = (key, take)=>{
         const got = reader.with(`${prefix}${fileNameOf(key)}`, take, { wait: true });
@@ -317,9 +249,9 @@ export function recordsIn(reader, prefix){
         /** @param {string} key */
         getNow: key=>lookup(key, own),
         /** @template T @param {string} key @param {(record: Uint8Array, lent: boolean) => T} read */
-        readCurrent: (key, read)=>lookup(key, unframed(reader, read)),
+        readCurrent: (key, read)=>lookup(key, unframed(writes, read)),
         /** @template T @param {string} key @param {(record: Uint8Array) => T} read */
-        withRecord: (key, read)=>lookup(key, unframed(reader, read)),
+        withRecord: (key, read)=>lookup(key, unframed(writes, read)),
         /** @param {string} key @param {(length: number, write: (into: Uint8Array) => void) => boolean} fill */
         layRecord: (key, fill)=>lookup(key, laidBy(fill)),
     };
@@ -333,7 +265,7 @@ export function recordsIn(reader, prefix){
  */
 export function createCacheTranslationStore(home, name){
     const { reader } = home;
-    const writes = recordWrites(reader);
+    const writes = cacheWrites(reader, KEPT);
     const prefix = recordsPrefixOf(name);
     /** @param {string} recordName */
     const bodyOf = recordName=>`${prefix}${recordName}`;
@@ -439,7 +371,7 @@ export function createCacheTranslationStore(home, name){
         }
         if (identity !== undefined)
         {
-            reader.put(`${prefix}${SEEDED}`, utf8.encode(identity), KEPT);
+            writes.put(`${prefix}${SEEDED}`, utf8.encode(identity));
         }
         return { taken: true, added, present };
     };
@@ -572,7 +504,7 @@ export function createCacheTranslationStore(home, name){
             return seedsTaking > 0 ? undefined : lookup(key, own);
         },
         readCurrent(key, read){
-            return seedsTaking > 0 ? undefined : lookup(key, unframed(reader, read));
+            return seedsTaking > 0 ? undefined : lookup(key, unframed(writes, read));
         },
         /**
          * The record read where it lies, at once, or once a seed on its way in is.
@@ -580,7 +512,7 @@ export function createCacheTranslationStore(home, name){
          * @template T @param {string} key @param {(record: Uint8Array) => T} read
          */
         withRecord(key, read){
-            const take = unframed(reader, read);
+            const take = unframed(writes, read);
             return seedsTaking > 0 ? seeding.then(()=>lookup(key, take)) : lookup(key, take);
         },
         /**

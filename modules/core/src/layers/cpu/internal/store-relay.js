@@ -18,7 +18,7 @@
 import { reportingWrites, writeInput } from './store-writes.js';
 import { framing } from './record-frame.js';
 import { cacheSpace, joinedReader, joinedSpace } from '../../cache/module.js';
-import { fileNameOf } from './translation-store.js';
+import { fileNameOf, plainWriter } from './translation-store.js';
 
 /**
  * The names of the run's cache the process puts those records under, read by
@@ -45,15 +45,13 @@ export const KEPT_OPTIONS = Object.freeze({ idle: /** @type {const} */ ('stay'),
  * executor. A record looked up (`get`) is answered with a copy (the store may
  * keep the bytes it read), or, `fixed` - asked only by an executor joined to
  * the run's cache - laid into the cache's `space` from where the store reads
- * it (`withRecord`) and answered `true`; one put or touched is the store's
- * from here on, and a function the executor's translator keeps (`keep`) goes
- * to `kept`. A record the executor writes itself (`room`, `recorded`) is given
+ * it (`withRecord`) and answered `true`. A module or function the executor writes is given
  * room in the run's cache here, held until the executor says it wrote it, or
  * until `end` once its worker can touch the memory no more.
  *
  * @param {{ store: import('../engine.js').TranslationStore | null,
  *     space?: import('../../cache/module.js').CacheSpace,
- *     kept?: (entries: { name: string, bytes: Uint8Array }[]) => void,
+ *     kept?: import('../../cache/module.js').CacheSpace,
  *     failed: (detail: string) => void }} options
  *     `failed`: a record the store did not write, or could not read - the
  *     executor translates the region again, and the run is told (a loss)
@@ -74,14 +72,53 @@ export function answerStoreAsks({ store, space, kept, failed }){
     };
     /** How the records asked for crossed, by way. */
     const counts = { cached: 0, cachedBytes: 0, copied: 0, copiedBytes: 0 };
-    /**
-     * The rooms the executor writes records into, by key.
-     * @type {Map<string, import('./translation-store.js').RecordRoom>}
-     */
-    const rooms = new Map();
     /** @param {string} key */
     const noRoom = key=>failed(`the translation store did not write ${key}: no room in the`
         + ' run\'s cache');
+    /**
+     * A module and a function can have the same key. Keep their outstanding
+     * reservations separate until the executor finishes or is gone.
+     * @param {import('../engine.js').TranslationStore['roomFor']} reserve
+     */
+    const reservations = reserve=>{
+        /** @type {Map<string, import('../../cache/module.js').CacheRoom>} */
+        const rooms = new Map();
+        return {
+            /** @param {string} key @param {number} length */
+            room(key, length){
+                const room = reserve?.(key, length) ?? null;
+                if (room === false)
+                {
+                    return UNDER_WAY;
+                }
+                if (room === null)
+                {
+                    noRoom(key);
+                    return -1;
+                }
+                rooms.set(key, room);
+                return room.view.byteOffset;
+            },
+            /** @param {string} key @param {boolean} written */
+            recorded(key, written){
+                const room = rooms.get(key);
+                rooms.delete(key);
+                if (room !== undefined && !room.done(written) && written)
+                {
+                    noRoom(key);
+                }
+            },
+            end(){
+                for (const room of rooms.values())
+                {
+                    room.done(false);
+                }
+                rooms.clear();
+            },
+        };
+    };
+    const modules = reservations(store?.roomFor?.bind(store));
+    const functions = reservations(kept?.room);
     /**
      * A record as the store hands it: a copy, the caller's own.
      *
@@ -113,44 +150,15 @@ export function answerStoreAsks({ store, space, kept, failed }){
         counts,
         /** The rooms the executor did not finish, let go of: called once it is gone. */
         end(){
-            for (const room of rooms.values())
-            {
-                room.done(false);
-            }
-            rooms.clear();
+            modules.end();
+            functions.end();
         },
         handlers: {
             failed,
-            /**
-             * Room in the run's cache for a framed record of `length` bytes the executor
-             * writes: where it lies in the memory, -1 where there is none (a loss), or
-             * `UNDER_WAY` where another writer holds the key's room.
-             *
-             * @param {string} key @param {number} length
-             */
-            room(key, length){
-                const room = store?.roomFor?.(key, length) ?? null;
-                if (room === false)
-                {
-                    return UNDER_WAY;
-                }
-                if (room === null)
-                {
-                    noRoom(key);
-                    return -1;
-                }
-                rooms.set(key, room);
-                return room.view.byteOffset;
-            },
-            /** @param {string} key @param {boolean} written */
-            recorded(key, written){
-                const room = rooms.get(key);
-                rooms.delete(key);
-                if (room !== undefined && !room.done(written) && written)
-                {
-                    noRoom(key);
-                }
-            },
+            room: modules.room,
+            recorded: modules.recorded,
+            keepRoom: functions.room,
+            kept: functions.recorded,
             /** Only the process can reserve a body in the executor's cache.
              * @param {string} key @param {string} room */
             async inflate(key, room){
@@ -232,25 +240,19 @@ export function answerStoreAsks({ store, space, kept, failed }){
             touch(key){
                 store?.touch?.(key);
             },
-            /** @param {string} name @param {Uint8Array} bytes */
-            keep(name, bytes){
-                kept?.([{ name, bytes }]);
-            },
         },
     };
 }
 
 /**
- * The executor's side: the store its translator is given (`store`), which
- * calls the process's handlers (`answerStoreAsks`) through its link to target
- * `store`: `call` what it waits for, `tell` what it does not. The run's cache,
- * where the process joined the executor to it, is read through `joinedSpace`
- * once the executor starts (`join`).
+ * The executor asks the process for room synchronously while it borrows
+ * a function. Other requests can wait for the process's next turn.
  *
  * @param {{ call: (method: string, args: any[]) => Promise<any>,
+ *     ask: (method: string, args: any[]) => number,
  *     tell: (method: string, args: any[]) => void }} link
  */
-export function storeClient({ call, tell }){
+export function storeClient({ ask: request, call, tell }){
     /** @type {ReturnType<typeof joinedSpace> | null} */
     let cache = null;
     /**
@@ -275,6 +277,31 @@ export function storeClient({ call, tell }){
         counts.refused++;
         tell('failed', [detail]);
     });
+    /**
+     * The owner must learn when the writer is through even if filling fails.
+     * A name already under way has its writer and needs no second one.
+     *
+     * @param {WebAssembly.Memory} memory @param {number} at @param {number} length
+     * @param {(into: Uint8Array) => void} fill @param {string} done @param {string} key
+     */
+    const writeRoom = (memory, at, length, fill, done, key)=>{
+        if (at < 0)
+        {
+            counts.refused += at === UNDER_WAY ? 0 : 1;
+            return at === UNDER_WAY;
+        }
+        let written = false;
+        try
+        {
+            fill(new Uint8Array(memory.buffer, at, length));
+            written = true;
+            return true;
+        }
+        finally
+        {
+            tell(done, [key, written]);
+        }
+    };
     /**
      * Asks the process for a record; `answer` is told its bytes, or that it was laid in
      * the run's cache (`cached`).
@@ -366,22 +393,7 @@ export function storeClient({ call, tell }){
                 const frame = await framing(bytes);
                 // A link closed meanwhile writes nothing: the run is ending.
                 const at = await call('room', [key, frame.length]).catch(()=>-1);
-                if (at < 0)
-                {
-                    // Under way, another executor writes the same record.
-                    counts.refused += at === UNDER_WAY ? 0 : 1;
-                    return;
-                }
-                let written = false;
-                try
-                {
-                    frame.write(new Uint8Array(memory.buffer, at, frame.length));
-                    written = true;
-                }
-                finally
-                {
-                    tell('recorded', [key, written]);
-                }
+                writeRoom(memory, at, frame.length, frame.write, 'recorded', key);
             };
             // Each read gets its own name. A replaceable record can change
             // while another executor is still compiling from its room.
@@ -449,9 +461,8 @@ export function storeClient({ call, tell }){
         },
         /**
          * The run's cache as this executor's translator keeps its functions in
-         * it (`KeptStore`): read here in place, a function emitted here sent to
-         * the process to put, which writes the run's cache; null before the
-         * executor is joined, or where it is not.
+         * it (`KeptStore`). After joining it reads and writes in place, with
+         * the process reserving and committing each function.
          *
          * @returns {import('../engine.js').KeptStore | null}
          */
@@ -461,12 +472,22 @@ export function storeClient({ call, tell }){
                 return null;
             }
             const { read, joined } = functions;
+            const { memory } = joined.shared;
+            /**
+             * Cork lends the builder's bytes only until this call returns.
+             * Ask for the final body while the loan holds, even for a small function.
+             * @param {string} name @param {number} length
+             * @param {(into: Uint8Array) => void} writeBody
+             */
+            const fill = (name, length, writeBody)=>{
+                const at = request('keepRoom', [name, length]);
+                return writeRoom(memory, at, length, writeBody, 'kept', name);
+            };
             return {
                 space: {
                     with: (name, take)=>read.space.with(name, take),
-                    put(name, bytes){
-                        return write('keep', [name, bytes]);
-                    },
+                    fill,
+                    put: (name, bytes)=>fill(name, bytes.length, plainWriter(bytes)),
                 },
                 prefix: `${KEPT_SPACE}/`,
                 join: ()=>joined,

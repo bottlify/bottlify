@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { windows1252 } from '../../../system/text.js';
 import { writeRecords } from '../../../system/records.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -42,6 +43,31 @@ async function runMemory(ram){
         access: memory.Access.READ_WRITE });
     return memory;
 }
+
+test('a disposed machine returns empty names even with a reused ANSI input', async t=>{
+    const ram = new Uint8Array(new SharedArrayBuffer(SIZE));
+    ram.set([110, 97, 109, 101], 16);
+    t.mock.method(TextDecoder.prototype, 'decode', ()=>{
+        throw new TypeError('plain bytes required');
+    }, { times: 1 });
+    windows1252.decode(ram.subarray(0, 0));
+    const memory = await runMemory(ram);
+    const copy = t.mock.method(memory, 'readInto');
+    const guest = createGuest(memory);
+    assert.equal(guest.text(16, false, 4, true), 'name');
+    assert.equal(copy.mock.callCount(), 1);
+    assert.equal(guest.text(20, false, 4, true), '\0\0\0\0');
+    assert.equal(guest.cstr(16), 'name');
+    assert.equal(memory.readCString(16), 'name');
+
+    await memoryModule.dispose();
+    assert.equal(guest.text(16, false, 4, true), '');
+    assert.equal(guest.cstr(16), '');
+    assert.equal(memory.readCString(16), '');
+    assert.equal(guest.text(16, false, 256, true), '');
+    assert.equal(guest.text(16, false, 257, true), '');
+    assert.equal(guest.text(16, true, 4, true), '');
+});
 
 /** Seeded bytes and addresses: the same on every run. */
 function seeded(){

@@ -32,6 +32,17 @@ import { writeRange } from './port.js';
 let acceptsShared;
 /** @type {Uint8Array<ArrayBuffer> | undefined} */
 let decoderScratch;
+const plainBlock = ()=>decoderScratch ??= new Uint8Array(4096);
+const SHORT_INPUT = 256;
+/** @type {Uint8Array<ArrayBuffer>[]} */
+const prefixes = [];
+
+/** @param {number} length */
+function plainInput(length){
+    return length > SHORT_INPUT ? plainBlock().subarray(0, length)
+        : prefixes[length] ??= plainBlock().subarray(0, length);
+}
+
 const MORE = Object.freeze({ stream: true });
 
 /**
@@ -68,7 +79,7 @@ function decode(decoder, bytes, more = false){
     {
         return decoder.decode(bytes, more ? MORE : undefined);
     }
-    const block = decoderScratch ??= new Uint8Array(4096);
+    const block = plainBlock();
     const input = bytes instanceof Uint8Array ? bytes
         : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     let at = 0;
@@ -82,7 +93,7 @@ function decode(decoder, bytes, more = false){
             at += block.length;
         }
         writeRange(block, 0, at ? input.subarray(at) : input);
-        const tail = block.subarray(0, input.length - at);
+        const tail = plainInput(input.length - at);
         return text + decoder.decode(tail, more ? MORE : undefined);
     }
     catch (e){
@@ -244,10 +255,17 @@ function appendAnsi(text, offset, bytes){
  * is one low byte where a frame ends in the middle of a unit.
  * @param {import('./port.js').FoldBytes} fold
  * @param {number} address @param {number} length @param {boolean} wide
+ * @param {import('./port.js').PortMemory['readInto']} [readInto]
  */
-export function readGuestText(fold, address, length, wide){
+export function readGuestText(fold, address, length, wide, readInto){
     if (!wide)
     {
+        // Where the decoder needs plain bytes, fill its input directly for short names.
+        if (acceptsShared === false && readInto && length > 0 && length <= SHORT_INPUT)
+        {
+            const input = plainInput(length);
+            return readInto(address, length, input, 0) ? decodeAnsiBytes(input) : '';
+        }
         return fold(address, length, appendAnsi, '');
     }
     const result = fold(address, length, appendWide, '');

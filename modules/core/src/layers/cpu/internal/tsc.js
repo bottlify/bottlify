@@ -53,7 +53,7 @@ export function placeTsc(run){
 export function openTsc(place, identity){
     const words = wordsAt(place.line);
     const clock = openSeqlock(place.clock);
-    const read = new Int32Array(2);
+    const pair = new Int32Array(2);
     return {
         /**
          * The guest's clock in microseconds as last published, null before it ever was.
@@ -66,12 +66,14 @@ export function openTsc(place, identity){
             {
                 return null;
             }
-            clock.read(read);
-            return read[0] * WORD + (read[1] >>> 0);
+            clock.read(pair);
+            return pair[0] * WORD + (pair[1] >>> 0);
         },
         /** The process's publication of its clock. @param {number} us */
         publish(us){
-            clock.write([Math.floor(us / WORD), us % WORD]);
+            pair[0] = Math.floor(us / WORD);
+            pair[1] = us % WORD;
+            clock.write(pair);
         },
         /**
          * The count to answer for `ticks`: past every count any executor read before.

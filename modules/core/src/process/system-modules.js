@@ -347,19 +347,24 @@ export function createSystemModules(host){
         unbroken(table, exports, placed.addressOf);
         /** @type {[string, number][]} */
         const entries = placed.entries();
+        const addresses = new Map(entries);
         if (recording && !installed)
         {
+            const ordinals = new Map();
+            for (let i = 0; i < entries.length; i++)
+            {
+                const [exported, at] = entries[i];
+                ordinals.set(Number(placed.ordinalOf(exported)), at);
+            }
             recording.modules.set(region, {
                 base, size: placed.size, entryPoint: placed.entryPoint,
-                addresses: new Map(entries),
-                ordinals: new Map(entries.map(([exported, at])=>[
-                    Number(placed.ordinalOf(exported)), at])),
+                addresses, ordinals,
                 leftOut: left,
                 engine: [engineFrom, engineTo],
                 shape: shapeOf(table),
             });
         }
-        return recordOf(name, base, placed.size, placed.entryPoint, new Map(entries),
+        return recordOf(name, base, placed.size, placed.entryPoint, addresses,
             ordinal=>placed.addressOfOrdinal(ordinal), ()=>{
                 placed.place();
                 for (const module of needs)

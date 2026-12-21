@@ -283,7 +283,7 @@ function expand(format, c){
  * @param {number} width @param {number} height @param {number} format @param {number} type
  * @param {UnpackState} unpack
  * @returns {{ layout: NonNullable<ReturnType<typeof rowLayout>>,
- *     rowOf: (y: number) => ByteSource } | null}
+ *     count: number, rowOf: (y: number) => ByteSource } | null}
  */
 export function imageRows(source, width, height, format, type, unpack){
     const layout = rowLayout(width, format, type, unpack);
@@ -292,8 +292,11 @@ export function imageRows(source, width, height, format, type, unpack){
     {
         return null;
     }
-    const rowBytes = width * layout.pixelBytes;
-    return { layout, rowOf: y=>{
+    // Adjacent rows are one range, even when it spans several guest frames.
+    // A callback may only lend one row at a time.
+    const together = typeof source !== 'function' && layout.stride === width * layout.pixelBytes;
+    const rowBytes = width * layout.pixelBytes * (together ? height : 1);
+    return { layout, count: together && height > 0 ? 1 : height, rowOf: y=>{
         const at = (unpack.skipRows + y) * layout.stride + unpack.skipPixels * layout.pixelBytes;
         return typeof source === 'function' ? source(at, rowBytes)
             : source instanceof GuestSpan ? sourceAt(source.guest, source.address + at, rowBytes)
@@ -414,7 +417,7 @@ export function unpackImage(source, width, height, format, type, unpack, into){
         return out;
     }
 
-    for (let y = 0; y < height; y++)
+    for (let y = 0; y < rows.count; y++)
     {
         const row = rowOf(y);
         const out = y * width * 4;

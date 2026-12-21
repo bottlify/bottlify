@@ -305,6 +305,8 @@ const THIN_BORDER = 1;
 /** What a program that never set a limit may type: the documented default. */
 const DEFAULT_EDIT_LIMIT = 0x7ffffffe;
 
+/** @typedef {{ text: string, start: number }} EditLine */
+
 /**
  * A multi-line edit's text as lines, each with the index of its first
  * character: broken at CR LF, CR or LF, and -- when it wraps -- where the
@@ -312,44 +314,60 @@ const DEFAULT_EDIT_LIMIT = 0x7ffffffe;
  * that (the space staying on the line it ends) or, in a word wider than the
  * line, at that character.
  *
- * @param {string} text @param {boolean} wrap @param {number} room
- * @param {(character: string) => number} advance
- * @returns {{ text: string, start: number }[]}
+ * @param {string} text @param {number} room  Zero without wrapping.
+ * @param {((character: string) => number) | null} advance
+ * @param {EditLine[] | null} lines  Null when scrolling needs only the count.
+ * @returns {number} The number of lines, including any final empty one.
  */
-function wrapEditText(text, wrap, room, advance){
-    /** @type {{ text: string, start: number }[]} */
-    const lines = [];
-    let at = 0;
-    for (const paragraph of text.split(/\r\n|\r|\n/))
+function wrapEditText(text, room, advance, lines){
+    let count = 0;
+    let start = 0;
+    for (let at = 0; at <= text.length; at++)
     {
-        const start = at;
-        // The break itself is counted in the paragraph's length so the next
-        // line's start is right, but it is no part of any line.
-        at += paragraph.length;
-        const broke = text.slice(at, at + 2);
-        at += broke === '\r\n' ? 2 : (broke.length > 0 ? 1 : 0);
-        let from = 0;
-        while (from < (wrap ? paragraph.length : 0))
+        if (at < text.length && text[at] !== '\r' && text[at] !== '\n')
         {
-            let width = 0;
-            let end = from;
-            while (end < paragraph.length && width + advance(paragraph[end]) <= room)
-            {
-                width += advance(paragraph[end]);
-                end++;
-            }
-            if (end >= paragraph.length)
+            continue;
+        }
+        while (start < at)
+        {
+            if (!advance || room <= 0)
             {
                 break;
             }
-            const space = paragraph.lastIndexOf(' ', end);
-            const cut = space <= from ? Math.max(end, from + 1) : space + 1;
-            lines.push({ text: paragraph.slice(from, cut), start: start + from });
-            from = cut;
+            let width = 0;
+            let end = start;
+            let space = start;
+            while (end < at)
+            {
+                if (text[end] === ' ')
+                {
+                    space = end;
+                }
+                width += advance(text[end]);
+                if (width > room)
+                {
+                    break;
+                }
+                end++;
+            }
+            if (end === at)
+            {
+                break;
+            }
+            const cut = space === start ? Math.max(end, start + 1) : space + 1;
+            lines?.push({ text: text.slice(start, cut), start });
+            count++;
+            start = cut;
         }
-        lines.push({ text: paragraph.slice(from), start: start + from });
+        lines?.push({ text: text.slice(start, at), start });
+        count++;
+        if (text[at] === '\r' && text[at + 1] === '\n')
+        {
+            at++;
+        }
+        start = at + 1;
     }
-    return lines;
+    return count;
 }
 
 /** List box styles, messages and notifications. */
@@ -1831,6 +1849,14 @@ export function createControlProcedures(host){
     /** @param {any} record */
     const multiline = record=>(record.style & ES_MULTILINE) !== 0;
 
+    /** @param {any} record @param {number} [hdc] */
+    const editLines = (record, hdc = 0)=>{
+        /** @type {EditLine[]} */
+        const lines = [];
+        layoutEdit(record, lines, hdc);
+        return lines;
+    };
+
     /**
      * The lines an edit shows, each with the index of its first character in
      * the text, so a caret position maps to a line and back. A single-line
@@ -1841,14 +1867,19 @@ export function createControlProcedures(host){
      * when none is given; with nothing to measure on, at a count of
      * characters as wide as the cell.
      *
-     * @param {any} record @param {number} [hdc]
-     * @returns {{ text: string, start: number }[]}
+     * @param {any} record @param {EditLine[] | null} lines @param {number} [hdc]
+     * @returns {number} The count, whether or not a caller asked for the lines.
      */
-    const editLines = (record, hdc = 0)=>{
+    const layoutEdit = (record, lines, hdc = 0)=>{
         const text = record.title;
         if (!multiline(record))
         {
-            return [{ text, start: 0 }];
+            lines?.push({ text, start: 0 });
+            return 1;
+        }
+        if ((record.style & ES_AUTOHSCROLL) !== 0)
+        {
+            return wrapEditText(text, 0, null, lines);
         }
         const own = hdc === 0 && host.draw ? host.contextOn(record).hdc : 0;
         const measuring = hdc !== 0 ? hdc : own;
@@ -1869,8 +1900,7 @@ export function createControlProcedures(host){
             };
             const room = draw && measuring !== 0
                 ? host.clientSize(record).width - 2 * EDIT_MARGIN : editGridColumns(record);
-            return wrapEditText(text, (record.style & ES_AUTOHSCROLL) === 0 && room > 0,
-                room, advance);
+            return wrapEditText(text, room, advance, lines);
         }
         finally
         {
@@ -2299,7 +2329,7 @@ export function createControlProcedures(host){
      */
     const scrollEdit = (record, lines)=>{
         const state = editState(record);
-        const total = editLines(record).length;
+        const total = layoutEdit(record, null);
         const rows = editGridRows(record);
         const ceiling = Math.max(0, total - rows);
         const wanted = Math.max(0, Math.min(ceiling, state.firstLine + lines));
@@ -2309,7 +2339,7 @@ export function createControlProcedures(host){
         {
             host.invalidate(record);
         }
-        syncEditBar(record);
+        syncEditBar(record, total);
         return moved;
     };
 
@@ -2320,9 +2350,9 @@ export function createControlProcedures(host){
      * thumb is drawn. A licence page that enables "I accept" only once the
      * bar says the text is read to its end reads it there.
      *
-     * @param {any} record
+     * @param {any} record @param {number} [count]
      */
-    const syncEditBar = record=>{
+    const syncEditBar = (record, count)=>{
         const state = editState(record);
         // The bars it was made with, which a rich edit shows and hides.
         state.bars ??= record.style & (WS_VSCROLL | WS_HSCROLL);
@@ -2338,7 +2368,7 @@ export function createControlProcedures(host){
         {
             return;
         }
-        const total = editLines(record).length;
+        const total = count ?? layoutEdit(record, null);
         const held = scrollOf(record, SB_VERT_BAR);
         const next = { min: 0, max: Math.max(0, total - 1), page: editGridRows(record),
             pos: state.firstLine };
@@ -2363,7 +2393,7 @@ export function createControlProcedures(host){
      */
     const showRichBars = record=>{
         const state = editState(record);
-        const total = editLines(record).length;
+        const total = layoutEdit(record, null);
         const vertical = total > editGridRows(record) ? WS_VSCROLL : 0;
         const horizontal = (state.bars & WS_HSCROLL) !== 0
             && (record.style & ES_AUTOHSCROLL) !== 0 ? WS_HSCROLL : 0;
@@ -2630,10 +2660,9 @@ export function createControlProcedures(host){
             case WM_VSCROLL: {
                 const code = message.wParam & 0xffff;
                 const rows = editGridRows(record);
-                const total = editLines(record).length;
                 const by = code === SB_LINEUP ? -1 : code === SB_LINEDOWN ? 1
                     : code === SB_PAGEUP ? -rows : code === SB_PAGEDOWN ? rows
-                        : code === SB_TOP ? -total : code === SB_BOTTOM ? total
+                        : code === SB_TOP ? -Infinity : code === SB_BOTTOM ? Infinity
                             : code === SB_THUMBPOSITION || code === SB_THUMBTRACK
                                 ? (message.wParam >>> 16) - state.firstLine : 0;
                 scrollEdit(record, by);
@@ -2742,7 +2771,7 @@ export function createControlProcedures(host){
                 state.modified = message.wParam !== 0;
                 return 0;
             case EM_GETLINECOUNT:
-                return Math.max(1, editLines(record).length);
+                return Math.max(1, layoutEdit(record, null));
             case EM_LINEINDEX: {
                 const lines = editLines(record);
                 const which = (message.wParam | 0) === -1

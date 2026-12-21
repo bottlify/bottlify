@@ -12,7 +12,7 @@ import { createFilesystemModule } from '../module.js';
 import { createLinkMemory, openLink } from '@bottlify/cellar';
 import { answerKey, remoteVolume, volumeHandlers } from './volume-link.js';
 import { logHost } from '../../log/testing.fixture.js';
-import { freshSpace } from '../../cache/testing.fixture.js';
+import { freshSpace, testCache } from '../../cache/testing.fixture.js';
 
 const here = (/** @type {string} */ path)=>new URL(path, import.meta.url).href;
 
@@ -144,6 +144,24 @@ test('what a process reads of a drive from afar it keeps until the drive changes
     assert.deepEqual(read().slice(0, 12), [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1],
         'a write here is read there');
     assert.equal(asked.filter(name=>name === 'read').length, first);
+});
+
+test('a revision change cannot reuse a chunk another process is still writing', async()=>{
+    const made = await testCache();
+    const chunks = made.space('volume');
+    const revisions = new Int32Array(new SharedArrayBuffer(26 * 4));
+    const drive = remoteVolume(method=>method === 'drives' ? [{ letter: 'C' }]
+        : new Uint8Array(32).fill(2), { revisions, chunks }).drives.get('C');
+    const old = made.anotherSpace('volume').room?.(['2.0', 'data.bin', '0'].join('\0'), 32);
+    assert.ok(old);
+    drive.read(['other.bin'], 0, 32);
+    Atomics.add(revisions, 2, 1);
+    const read = ()=>drive.read(['data.bin'], 0, 32);
+    assert.deepEqual(read(), new Uint8Array(32).fill(2));
+    old.view.fill(1);
+    assert.deepEqual(read(), new Uint8Array(32).fill(2));
+    assert.equal(drive.diagnostics().hits, 1);
+    assert.ok(old.done(true));
 });
 
 test('the chunks a process reads from afar are the run cache\'s: another process reads them in'

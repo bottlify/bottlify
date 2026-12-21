@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { heapPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSystemModules, shapeOf } from './system-modules.js';
@@ -15,9 +16,10 @@ const ALIGN = 0x10000;
  * System modules over a loader that lays every export out 16 bytes apart and
  * a bridge that numbers its traps.
  *
- * @param {{ long?: boolean, ordinalsOf?: Record<string, Record<number, string>> }} [given]
+ * @param {{ long?: boolean, fingerprint?: string,
+ *     ordinalsOf?: Record<string, Record<number, string>> }} [given]
  */
-function setup({ long = false, ordinalsOf = {} } = {}){
+function setup({ long = false, fingerprint, ordinalsOf = {} } = {}){
     /** @type {any[]} */
     const synthesised = [];
     /** @type {string[]} */
@@ -57,7 +59,7 @@ function setup({ long = false, ordinalsOf = {} } = {}){
         },
         cpu: { stubAt: ()=>null },
         atomicCode: (address, length)=>void atomic.push([address, length]),
-        long,
+        long, fingerprint,
         ordinalsOf,
         start: 0x02000000,
         end: 0x08000000,
@@ -157,4 +159,16 @@ test('a table\'s shape is what it was before the hash was shared: processes comp
         }
         assert.equal(shapeOf(table), before(table));
     }
+});
+
+test('engine allocation recording export addresses for the next process', async t=>{
+    const table = Object.fromEntries(Array.from({ length: 128 }, (_, i)=>['Fn' + i, handler]));
+    const ordinalsOf = { 'api.dll': Object.fromEntries(Object.keys(table).map((name, i)=>
+        [i + 1, name])) };
+    const build = ()=>setup({ fingerprint: 'allocation', ordinalsOf }).modules
+        .build('api.dll', table);
+    assert.equal(build().addressOf('Fn5'), build().addressOfOrdinal(6));
+    const bytes = await heapPerCall(()=>{ build(); }, { calls: 60 });
+    t.diagnostic(String(bytes / 128));
+    assert.ok(bytes / 128 < 1970);
 });

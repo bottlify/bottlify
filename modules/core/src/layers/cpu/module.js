@@ -53,7 +53,7 @@ export const TRANSLATION_ZONE_BYTES = 256 * 1024 * 1024;
  * run's disk when their room is wanted (`KEPT_OPTIONS`).
  *
  * @param {any} cache  the cache layer's api
- * @returns {import('./engine.js').KeptStore}
+ * @returns {import('./engine.js').KeptStore & { space: import('../cache/module.js').CacheSpace }}
  */
 const keptStore = cache=>({ space: cache.space(KEPT_SPACE, KEPT_OPTIONS), prefix: `${KEPT_SPACE}/`,
     join: cache.join });
@@ -1077,7 +1077,7 @@ export function createCpuModule(){
                         // cache (`KEPT_SPACE`): every thread of the run - each
                         // executor, every translation worker - takes what any of
                         // them emitted rather than emitting it again; this thread
-                        // writes them, the others hand theirs here. The translator
+                        // reserves their bodies, the emitting executor fills them. The translator
                         // stops forming while another executor waits for this
                         // one's answer (`awaitedBy`).
                         cork: { ...settings.cork,
@@ -1181,7 +1181,8 @@ export function createCpuModule(){
                                 ? { workerUrl: new URL(settings.executorWorker) } : {}),
                             unbroken: state.unbroken?.placed,
                             store: hostConfig.cork?.store ?? null,
-                            cache: { join: cache.join, space: cache.space(STORE_SPACE) },
+                            cache: { join: cache.join, space: cache.space(STORE_SPACE),
+                                kept: hostConfig.cork.kept.space },
                             account: { room: cache.room, refused: memoryRefused,
                                 pageFile: cache.pageFile, lost: loss, warm: warmBody },
                             storeFailed: loss,
@@ -2498,8 +2499,10 @@ export function createCpuModule(){
                 current.idleWatch = null;
                 await Promise.allSettled([...current.opening.values(),
                     ...current.closing.values()]);
-                await Promise.all(current.remotes.map((/** @type {any} */ remote)=>remote.close()));
+                await Promise.all([...current.remotes, ...current.lostRemotes]
+                    .map(remote=>remote.close()));
                 current.remotes = [];
+                current.lostRemotes = [];
                 // The RAM's frames it held go back to the run's account, its executors gone.
                 current.contexts.close();
                 current.host?.giveBackAll?.();

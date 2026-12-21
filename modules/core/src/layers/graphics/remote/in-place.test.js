@@ -396,7 +396,7 @@ test('seeded lends, writes, reads and calls answer as a walk over every lend and
                 assert.deepEqual(memory.readBytes(address, length), want, `round ${round}`);
                 // The same bytes into a caller's array, past what it held before them.
                 const into = new Uint8Array(length + 3).fill(0xee);
-                memory.readInto(address, length, into, 2);
+                assert.equal(memory.readInto(address, length, into, 2), length);
                 assert.deepEqual(into.subarray(2, 2 + length), want, `round ${round} readInto`);
                 assert.deepEqual([into[0], into[1], into[length + 2]], [0xee, 0xee, 0xee]);
                 // Each width a field is read at, from the same bytes.

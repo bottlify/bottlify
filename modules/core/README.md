@@ -32,7 +32,8 @@ await app.run();
 The page needs WebGPU (`https://` or `localhost`) and a server that answers HTTP Range requests for
 the bundle. With the headers `Cross-Origin-Opener-Policy: same-origin` and
 `Cross-Origin-Embedder-Policy: require-corp` the engine shares memory with its workers and runs
-faster.
+faster. Workers write emitted functions directly into space reserved in the shared run cache.
+The cache determines how large a function can be kept, independent of the worker link's message size.
 
 ## Documentation
 

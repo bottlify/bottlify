@@ -385,3 +385,31 @@ test('split guest pixels unpack across frames with the original strides and byte
         assert.deepEqual(unpackImage(source, 1441, 3, format, type, unpack), expected);
     }
 });
+
+test('packed guest ranges and separately lent rows unpack the same texels', ()=>{
+    let seed = 43;
+    const next = ()=>seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const memory = Uint8Array.from({ length: 0x30000 }, ()=>next() >>> 24);
+    const guest = portOver(memory);
+    for (const [format, type] of [[GL.RGBA, GL.UNSIGNED_BYTE], [GL.BGR, GL.UNSIGNED_BYTE],
+        [GL.RGB, GL.UNSIGNED_SHORT_5_6_5], [GL.RGBA, GL.FLOAT]])
+    {
+        for (let i = 0; i < 16; i++)
+        {
+            const width = 1 + next() % 80;
+            const height = 1 + next() % 65;
+            const at = 0x1000 - next() % 17;
+            const unpack = { ...DEFAULT, skipRows: next() % 3, skipPixels: next() % 5,
+                alignment: 1 << (i % 4), swapBytes: i % 3 === 0 };
+            const size = imageBytes(width, height, format, type, unpack);
+            const expected = unpackImage((from, length)=>memory.subarray(at + from,
+                at + from + length), width, height, format, type, unpack);
+            assert.ok(expected);
+            for (const source of [memory.subarray(at, at + size), new GuestSpan(guest, at, size)])
+            {
+                assert.deepEqual(unpackImage(source, width, height, format, type, unpack),
+                    expected);
+            }
+        }
+    }
+});

@@ -183,3 +183,52 @@ test('a decoder requiring plain bytes reuses one bounded block across split char
         assert.equal(refused, 1);
         assert.equal(buffers.size, 1);
     });
+
+test('engine allocation reading ANSI file names through a plain-memory decoder', async t=>{
+    const { heapPerCall } = await import('../../../../tools/fixtures/allocation.mjs');
+    const codecs = await import(new URL('./text.js', import.meta.url).href + '?names');
+    const memory = new Uint8Array(new SharedArrayBuffer(4096));
+    let seed = 43;
+    for (let i = 0; i < memory.length; i++)
+    {
+        memory[i] = (seed = Math.imul(seed, 1664525) + 1013904223 | 0) >>> 24;
+    }
+    const native = TextDecoder.prototype.decode;
+    const probe = t.mock.method(TextDecoder.prototype, 'decode',
+        /** @this {TextDecoder} @param {Uint8Array} input */
+        function(input){
+            if (input.buffer instanceof SharedArrayBuffer)
+            {
+                throw new TypeError('plain bytes required');
+            }
+            return native.call(this, input);
+        });
+    codecs.windows1252.decode(memory);
+    probe.mock.restore();
+    /** @type {import('./port.js').FoldBytes} */
+    const fold = (address, length, take, state)=>
+        take(state, 0, memory.subarray(address, address + length));
+    /** @type {NonNullable<import('./port.js').PortMemory['readInto']>} */
+    const readInto = (address, length, into, at = 0)=>{
+        for (let i = 0; i < length; i++)
+        {
+            into[at + i] = memory[address + i];
+        }
+        return length;
+    };
+    for (let length = 0; length < 300; length++)
+    {
+        assert.equal(codecs.readGuestText(fold, 41, length, false, readInto),
+            codecs.readGuestText(fold, 41, length, false));
+    }
+    memory.fill(65);
+    let at = 0;
+    let size = 0;
+    const bytes = await heapPerCall(()=>{
+        at = (at + 1) & 1023;
+        size += codecs.readGuestText(fold, at, 32 + (at & 15), false, readInto).length;
+    }, { calls: 5000 });
+    assert.ok(size > 0);
+    t.diagnostic(String(bytes));
+    assert.ok(bytes < 280);
+});

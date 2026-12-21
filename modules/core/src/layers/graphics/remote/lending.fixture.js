@@ -112,6 +112,7 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
         {
             into.set(whole.subarray(from, from + length), at);
         }
+        return length;
     };
     const raw = portOver(ram, { readInto }, pointerSize, base);
     const stamps = createWriteStamps(run);

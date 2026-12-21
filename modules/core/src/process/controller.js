@@ -135,6 +135,8 @@ export function processController(deps){
             const wakes = [];
             const until = { timer: false, sleep: false, deadlineMs: /** @type {number | null} */ (null),
                 wakes };
+            const idle = { ...pending, others: false };
+            const guest = { instructions: 0 };
             const answerExecutors = ()=>kernel.answerExecutors?.();
             /** The executors' bell the yields answer on, and how (`answeringWhile`). */
             let answeringBell = null;
@@ -344,9 +346,14 @@ export function processController(deps){
                     // together. The timer is kept for the case it is right for,
                     // which is a machine that really can do nothing until the
                     // host answers.
-                    const wait = idleWait({ fetching: fetching(), idlers: queued,
-                        suspended: onHost, spun,
-                        others: othersRung !== null });
+                    // A host answer can land during the yield. Only the fetch count is
+                    // sampled again here, after the queued callers have had their look.
+                    idle.fetching = fetching();
+                    idle.idlers = queued;
+                    idle.suspended = onHost;
+                    idle.spun = spun;
+                    idle.others = othersRung !== null;
+                    const wait = idleWait(idle);
                     if (wait)
                     {
                         journal.begin(wait.phase, journal.PhaseKind.HOST);
@@ -498,7 +505,8 @@ export function processController(deps){
                         journal.end('guest');
                         throw fail('guest', e);
                     }
-                    journal.end('guest', { instructions: step.instructions ?? 0 });
+                    guest.instructions = step.instructions ?? 0;
+                    journal.end('guest', guest);
 
                     // A slice that ended on a host call: an answer due in a few
                     // microtasks -- a host call running guest code builds its
@@ -578,10 +586,11 @@ export function processController(deps){
                         if (waitingOnTime)
                         {
                             journal.begin('idle-deadline', journal.PhaseKind.HOST);
-                            await pacing.wait({
-                                timer: false, sleep: true,
-                                deadlineMs: nextDeadlineMs(), wakes: [],
-                            });
+                            wakes.length = 0;
+                            until.timer = false;
+                            until.sleep = true;
+                            until.deadlineMs = nextDeadlineMs();
+                            await pacing.wait(until);
                             const waitedMs = journal.end('idle-deadline');
                             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                             {
@@ -601,10 +610,15 @@ export function processController(deps){
                         if (options.othersRunning?.() || nested)
                         {
                             journal.begin('idle-host-wait', journal.PhaseKind.HOST);
-                            await pacing.wait({
-                                timer: true, sleep: true, deadlineMs: null,
-                                wakes: coming === null ? [] : [coming],
-                            });
+                            wakes.length = 0;
+                            if (coming !== null)
+                            {
+                                wakes.push(coming);
+                            }
+                            until.timer = true;
+                            until.sleep = true;
+                            until.deadlineMs = null;
+                            await pacing.wait(until);
                             journal.note(nested ? 'idle-host-wait inside a call'
                                 : 'idle-host-wait other process', journal.end('idle-host-wait'));
                             continue;

@@ -354,7 +354,7 @@ test('bytes read into a buffer at an offset are the fold\'s, across disjoint fra
             return out;
         }, new Uint8Array(length));
         const into = new Uint8Array(length + 10).fill(0xee);
-        h.readInto(at, length, into, 5);
+        assert.equal(h.readInto(at, length, into, 5), length);
         assert.deepEqual([...into.subarray(5, 5 + length)], [...folded]);
         assert.deepEqual([...folded], [...data.subarray(0, length)]);
         assert.deepEqual([...into.subarray(0, 5), ...into.subarray(5 + length)],

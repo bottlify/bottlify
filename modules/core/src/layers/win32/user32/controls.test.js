@@ -3035,3 +3035,62 @@ test('a static takes only the image its style shows, and an etched line is its e
         assert.equal(context.memory.u32(OUT + 12), 0, 'no client height');
         assert.ok(context.memory.u32(OUT + 8) > 0, 'its width kept');
     });
+
+for (const wrap of [true, false])
+{
+    const mode = wrap ? 'with' : 'without';
+    test(`engine allocation scrolling a multi-line edit ${mode} wrapping`, async t=>{
+        const { heapPerCall } = await import('../../../../../../tools/fixtures/allocation.mjs');
+        const context = setup();
+        const dialog = await openDialog(context);
+        const autoHorizontal = wrap ? 0 : 0x80;
+        context.memory.putString(TEXT, 'Edit');
+        const edit = context.fns.CreateWindowExA.handler([WS_EX_CLIENTEDGE, TEXT, 0,
+            WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | autoHorizontal,
+            8, 60, 200, 40, dialog, 301, HINSTANCE, 0]);
+        const text = 'message\r\nnext\n\rlast\r'.repeat(100);
+        context.memory.putString(TEXT, text);
+        context.fns.SetWindowTextA.handler([edit, TEXT]);
+        const send = context.fns.SendMessageA.handler;
+        assert.equal(send([edit, EM_GETLINECOUNT, 0, 0]), 401);
+        const scroll = [edit, WM_VSCROLL, 6, 0];
+        const bytes = await heapPerCall(()=>{ send(scroll); }, { calls: 64 });
+        t.diagnostic(String(bytes));
+        assert.ok(bytes < (wrap ? 32000 : 3000));
+    });
+}
+
+test('the line count and indices agree on wrapping, empty lines and mixed breaks', async()=>{
+    const context = setup();
+    const dialog = await openDialog(context);
+    const lineIndex = 0xbb;
+    const autoHorizontal = 0x80;
+    const send = context.fns.SendMessageA.handler;
+    let seed = 41;
+    const next = ()=>seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    for (const style of [0, autoHorizontal])
+    {
+        context.memory.putString(TEXT, 'Edit');
+        const edit = context.fns.CreateWindowExA.handler([0, TEXT, 0,
+            WS_CHILD | WS_VISIBLE | ES_MULTILINE | style, 8, 60, 60, 40, dialog, 301,
+            HINSTANCE, 0]);
+        for (let i = 0; i < 16; i++)
+        {
+            const text = Array.from({ length: 60 }, ()=>'abc defghij\r\n'[next() % 13]).join('')
+                + '\r\n';
+            context.memory.putString(TEXT, text);
+            context.fns.SetWindowTextA.handler([edit, TEXT]);
+            const count = send([edit, EM_GETLINECOUNT, 0, 0]);
+            const starts = Array.from({ length: count }, (_, n)=>send([edit, lineIndex, n, 0]));
+            assert.equal(send([edit, lineIndex, count, 0]), -1);
+            assert.equal(starts.at(-1), text.length);
+            const breaks = [0, ...Array.from(text.matchAll(/\r\n|\r|\n/g), match=>
+                match.index + match[0].length)];
+            assert.deepEqual(starts.filter(at=>breaks.includes(at)), breaks);
+            if (style === autoHorizontal)
+            {
+                assert.deepEqual(starts, breaks);
+            }
+        }
+    }
+});

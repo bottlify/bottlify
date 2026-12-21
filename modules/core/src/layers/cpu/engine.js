@@ -180,8 +180,9 @@ export function engineContractProblem(engineModule, url){
  * The run's cache as the cpu layer gives it to the translator (`EngineConfig.kept`): the
  * space of names its functions are kept under on this thread, the prefix that space puts
  * before a name, and how a worker of this thread's is joined to the run's cache to read the
- * same names in place. A space a thread that does not write the run's cache keeps through
- * hands each body on to the thread that does.
+ * same names in place. An executor asks the process for room, fills the reserved body
+ * and tells the process to publish it. The link carries only the name, length, offset
+ * and completion status, whatever the size of the function.
  *
  * @typedef {Object} KeptStore
  * @property {{ with: <T>(name: string, read: (body: Uint8Array) => T) => T | undefined,

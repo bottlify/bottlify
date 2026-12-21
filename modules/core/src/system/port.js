@@ -68,8 +68,9 @@
  *     memmove in place, optionally checking both spans first.
  * @property {(address: number, count: number, into: Float32Array | number[]) => void}
  *     [readF32sInto]  the memory layer's floats read with one check of their span
- * @property {(address: number, length: number, into: Uint8Array, at: number) => void}
- *     [readInto]  the memory layer's bytes copied into `into` at `at`, no view made of them
+ * @property {(address: number, length: number, into: Uint8Array, at: number) => number}
+ *     [readInto]  Copy the full span into `into` at `at` and return its length.
+ *     After disposal, zero that span and return 0 so readers can tell it from live zeros.
  * @property {(address: number, count: number, into: number[]) => void} [readU32sInto]
  *     the memory layer's dwords, signed, read with one check of their span (into an
  *     Int32Array as well)
@@ -127,6 +128,7 @@
  *     one new buffer.
  * @property {(address: number, length: number) => Uint8Array} view
  *     One contiguous result, possibly joined from several frames. Never kept.
+ * @property {PortMemory['readInto']} [readInto]
  * @property {FoldBytes} foldBytes
  * @property {(address: number, length: number) => Uint8Array | null} contiguous
  *     Borrow a single run until the next guest operation. Null when a direct
@@ -388,6 +390,7 @@ export function createPort(memory, pointerSize = 4){
             }
             return into;
         },
+        readInto,
         foldBytes,
         assertRange: memory.assert,
         contiguous: memory.contiguous ?? ((address, length)=>
@@ -440,6 +443,7 @@ const unseen = ()=>{};
  * @returns {PortMemory}
  */
 export function observed(port, { read = unseen, writing = unseen, wrote = unseen }){
+    const { readInto } = port;
     return {
         readU8: address=>{
             read(address, 1);
@@ -523,10 +527,10 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
             read(address, count * 4);
             port.i32s(address, count, into);
         },
-        readInto: (address, length, into, at)=>{
+        readInto: readInto && ((address, length, into, at)=>{
             read(address, length);
-            port.snapshot(address, length, into, at);
-        },
+            return readInto(address, length, into, at);
+        }),
         loadU32: address=>{
             read(address, 4);
             return port.load32(address);

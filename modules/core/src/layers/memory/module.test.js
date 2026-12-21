@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { createPort, observed } from '../../system/port.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MEMORY_COUNTERS, REGION_COLUMNS, memoryModule } from './module.js';
@@ -243,6 +244,32 @@ test('a disposed memory answers harmlessly rather than throwing', async()=>{
     assert.deepEqual(memory.scanCString(0x1000), { index: -1, byte: 0 });
     assert.equal(memory.readWideString(0x1000), '');
     assert.equal(memory.scanWideString(0x1000), -1);
+});
+
+test('disposed byte reads clear only the requested span through either port', async()=>{
+    const memory = await open(await testLog(), { readPhysical: ()=>Uint8Array.of(1, 2, 3) });
+    memory.register({ name: 'data', base: 0x1000, size: 0x10, kind: 'stack', access: 'rw' });
+    const port = memory.port();
+    const watched = observed(port, {});
+    const ports = [port, createPort(watched)];
+    const into = new Uint8Array(5);
+    assert.equal(watched.readInto?.(0x1000, 3, into, 1), 3);
+    assert.deepEqual([...into], [0, 1, 2, 3, 0]);
+    await memoryModule.dispose();
+
+    for (const reader of [memory, watched])
+    {
+        into.fill(7);
+        const count = reader.readInto?.(0x1000, 3, into, 1);
+        assert.deepEqual([...into], [7, 0, 0, 0, 7]);
+        assert.equal(count, 0);
+    }
+    for (const source of ports)
+    {
+        into.fill(7);
+        assert.equal(source.snapshot(0x1000, 3, into, 1), into);
+        assert.deepEqual([...into], [7, 0, 0, 0, 7]);
+    }
 });
 
 test('readU32sInto and readF32sInto read a whole span in one call, through the module\'s api',
