@@ -60,7 +60,8 @@ import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, floatConditionOf } from './flags.js';
 import { Local, Exit, STATE_PARAMS, controlName } from './region.js';
 import { THROUGH, accessAddress, prepare, writeReg } from './integer.js';
-import { PRECISION, noPlace, noteStore, placedAddress, ram, ramAt } from './memory.js';
+import { PRECISION, leftUnwritten, noPlace, noteStore, placedAddress, ram, ramAt }
+    from './memory.js';
 import { helperMemory } from './bases.js';
 import { blockIndex, callsOut, endsInCall, inlineReturns, instructionCount } from '../region.js';
 import { exactWrites } from '../ir-x87.js';
@@ -4287,6 +4288,7 @@ function guard(cx, fill = false){
     if (read === 0 && !overflowChecked)
     {
         // Nothing to check: no fault (`pushFault`), and no indefinite to choose.
+        leftUnwritten(e, Local.t1);
         cx.clear = true;
         return;
     }

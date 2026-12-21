@@ -3684,6 +3684,21 @@ export function armsKnown(e, size){
         && !(e.frameFallback & 2) && (e.fixedNext & 0xffff) <= 0x10000 - size);
 }
 
+/** The constant `leftUnwritten` marks its place with, the local's number after it. */
+export const UNWRITTEN_MARK = 0x6b5b1e57;
+
+/**
+ * A scratch local the emitter leaves unwritten here, taking it that nothing reads it before
+ * its next write: marked in a test's build, where `unwritten.itest.js` proves it.
+ * @param {E} e @param {number} local
+ */
+export function leftUnwritten(e, local){
+    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && e.context.markUnwritten)
+    {
+        e.b.i32const(UNWRITTEN_MARK).drop().i32const(local).drop();
+    }
+}
+
 /**
  * Whether an access off esp a group took needs no address of its own: its test is the
  * group's and its delta known, so nothing but the access asks where it lies.

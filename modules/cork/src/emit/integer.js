@@ -36,7 +36,7 @@ import { CallStack, Exit, Local, STATE_PARAMS, checkSlot, controlName, keepsFlag
     from './region.js';
 import {
     addressUnasked, armsKnown, belowFourGiB, checkAccess,
-    emitStaleExit, looseStackStore, noteStore, plannedDelta, stackAccess,
+    emitStaleExit, leftUnwritten, looseStackStore, noteStore, plannedDelta, stackAccess,
     stackLow, windowAddress, placedAddress, placedPointer,
     isMm, isXmm, wrapsRead, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
@@ -399,6 +399,8 @@ function callAndReturn(e, next, target, mechanism){
         x87AfterCall(e, next, top);
     }
     e.checkFrameAssumptions(next);
+    // Every way on writes its own `eip`.
+    leftUnwritten(e, Local.eip);
     e.returned = true;
 }
 
@@ -2246,6 +2248,10 @@ export function prepare(e, operand, options){
                 emitAddress(e, operand, true);
                 e.b.localSet(Local.addr);
             }
+            else
+            {
+                leftUnwritten(e, Local.addr);
+            }
         }
         else
         {
@@ -2334,7 +2340,11 @@ function windowed(e, operand, store){
         b.i32const(disp | 0).localSet(Local.addr);
         if (e.space !== null)
         {
-            if (!unasked)
+            if (unasked)
+            {
+                leftUnwritten(e, e.space.whole);
+            }
+            else
             {
                 // A space's: the constant whole, past 4 GiB for an image there.
                 b.i64const(BigInt(disp)).localSet(e.space.whole);
@@ -2351,7 +2361,11 @@ function windowed(e, operand, store){
         // past the space inside their tables (`pageIndex`) as a 4 GiB one's 32-bit sum
         // is inside RAM; its low half that 32-bit sum, which the host folds into the
         // access where a cut of the whole took an instruction of its own.
-        if (!unasked)
+        if (unasked)
+        {
+            leftUnwritten(e, e.space.whole);
+        }
+        else
         {
             emitAddress64(e, operand);
             b.localSet(e.space.whole);
