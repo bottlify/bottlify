@@ -187,6 +187,24 @@ function legacyWords(image, loaded, field, half){
 }
 
 /**
+ * A mapped image's delay-loaded imports.
+ *
+ * @param {Parameters<typeof bindDelayImports>[0]} mapped
+ * @returns {DelayLoadedDll[]}
+ */
+export function mappedDelayImports(mapped){
+    const { image } = mapped;
+    if (!image.directories[DIR_DELAY_IMPORT]?.size)
+    {
+        return [];
+    }
+    const { guest, at: origin } = spaceOf(mapped);
+    const { field, name } = guestDirectory(guest, image, origin);
+    const virtual = legacyWords(image, mapped.base, field, rva=>field(rva, 2));
+    return parseDelayImports(image, field, rva=>name(rva, MAX_NAME), virtual);
+}
+
+/**
  * Writes resolved addresses into an already-mapped image's delay-load address
  * tables, the way `bindImports` does for the ordinary directory.
  *
@@ -219,14 +237,8 @@ function legacyWords(image, loaded, field, half){
  */
 export function bindDelayImports(mapped, resolveImport, missing){
     const { image } = mapped;
-    if (!image.directories[DIR_DELAY_IMPORT]?.size)
-    {
-        return [];
-    }
+    const imports = mappedDelayImports(mapped);
     const { guest, at: origin } = spaceOf(mapped);
-    const { field, name } = guestDirectory(guest, image, origin);
-    const virtual = legacyWords(image, mapped.base, field, rva=>field(rva, 2));
-    const imports = parseDelayImports(image, field, rva=>name(rva, MAX_NAME), virtual);
     /** @type {string[]} */
     const unresolved = [];
     // A PE32+ slot is a pointer eight bytes wide, as an ordinary import's is, the address

@@ -2409,24 +2409,27 @@ export function createStorageFunctions(host){
                         return STG_E_READFAULT;
                     }
                     const clsid = formatGuid(read);
-                    if (!host.registry.isRegistered(clsid))
-                    {
-                        diverge('OleLoadFromStream',
-                            `the stream names class ${clsid}, which nothing here can make`);
-                        return REGDB_E_CLASSNOTREG;
-                    }
-                    const object = host.registry.create(clsid);
-                    if (!object)
-                    {
-                        return E_OUTOFMEMORY;
-                    }
-                    if (!object.interfaceFor(IID_IPERSISTSTREAM))
-                    {
+                    const found = ()=>{
+                        if (!host.registry.isRegistered(clsid))
+                        {
+                            diverge('OleLoadFromStream',
+                                `the stream names class ${clsid}, which nothing here can make`);
+                            return REGDB_E_CLASSNOTREG;
+                        }
+                        const object = host.registry.create(clsid);
+                        if (!object)
+                        {
+                            return E_OUTOFMEMORY;
+                        }
+                        if (!object.interfaceFor(IID_IPERSISTSTREAM))
+                        {
+                            object.release();
+                            return E_NOINTERFACE;
+                        }
                         object.release();
-                        return E_NOINTERFACE;
-                    }
-                    object.release();
-                    return STG_E_INVALIDPARAMETER;
+                        return STG_E_INVALIDPARAMETER;
+                    };
+                    return host.registry.bring?.(clsid)?.then(found) ?? found();
                 };
                 return bytes instanceof Promise ? bytes.then(load) : load(bytes);
             },

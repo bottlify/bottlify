@@ -139,6 +139,11 @@ export function createLibraryLoader(deps){
         const target = dot <= 0 ? null : findModule(library);
         if (target)
         {
+            const coming = load ? modules.bring(target) : null;
+            if (coming)
+            {
+                return coming.then(()=>exportOf(module, name, ordinal, load, hops));
+            }
             markLoaded(target);
             return next(target);
         }
@@ -575,6 +580,10 @@ export function createLibraryLoader(deps){
         },
     });
 
+    /** A library's code asked for did not come. @param {string} what @param {any} error */
+    const notBrought = (what, error)=>void events.emit('loss',
+        { api: 'LoadLibrary', detail: `the code of ${what} did not come: ${error.message}` });
+
     // Binds the sidecar's entries for one image, once the sidecar is set up
     // (below); until then a library loaded at run time has nothing to bind.
     /** @type {((image: { name: string, base: number, sizeOfImage: number,
@@ -897,6 +906,16 @@ export function createLibraryLoader(deps){
                             return refuse(`it imports ${absent.join(', ')}`);
                         }
 
+                        // Binding cannot wait: their code first.
+                        try
+                        {
+                            await deps.bringImports(mapped);
+                        }
+                        catch (e){
+                            notBrought(`a library ${name} imports`, e);
+                            loadErrors.set(key, ERROR_MOD_NOT_FOUND);
+                            return refuse('the code of a library it imports did not come');
+                        }
                         // What its imports reach through a forwarder, loaded
                         // before it is bound, as Windows' loader snaps a
                         // forwarded import by loading the forwarder's target.
@@ -1058,28 +1077,37 @@ export function createLibraryLoader(deps){
             || isKnownDll(name) || loaded?.loaded !== false ? loaded : null);
         if (table)
         {
-            markLoaded(table);
-            table.references = (table.references ?? 0) + 1;
-            // One of ours asked for unresolved is left unattached, and a later
-            // load attaches it: its entry point is our own setup, which the
-            // rest of it relies on.
-            if (table.attached !== false || !table.entryPoint || table.inert || unresolved)
-            {
-                return table.base;
-            }
-            // Its first LoadLibrary: the entry point runs now, on the thread
-            // that asked, exactly as a library read off the volume gets its
-            // DllMain above. Marked first, so a load the entry point itself
-            // provokes does not run it twice.
-            table.attached = true;
-            return win32.underLoaderLock(asked, ()=>bridge.callGuest({
-                entry: table.entryPoint,
-                args: [table.base, DLL_PROCESS_ATTACH, 0],
-                thread: asked,
-            })).then(()=>{
-                attachOrder.push(table);
-                return table.base;
-            });
+            const attach = ()=>{
+                markLoaded(table);
+                table.references = (table.references ?? 0) + 1;
+                // One of ours asked for unresolved is left unattached, and a later
+                // load attaches it: its entry point is our own setup, which the
+                // rest of it relies on.
+                if (table.attached !== false || !table.entryPoint || table.inert || unresolved)
+                {
+                    return table.base;
+                }
+                // Its first LoadLibrary: the entry point runs now, on the thread
+                // that asked, exactly as a library read off the volume gets its
+                // DllMain above. Marked first, so a load the entry point itself
+                // provokes does not run it twice.
+                table.attached = true;
+                return win32.underLoaderLock(asked, ()=>bridge.callGuest({
+                    entry: table.entryPoint,
+                    args: [table.base, DLL_PROCESS_ATTACH, 0],
+                    thread: asked,
+                })).then(()=>{
+                    attachOrder.push(table);
+                    return table.base;
+                });
+            };
+            // Its code first, where nothing loaded it yet. One that does not come
+            // is a load that fails, as Windows fails a file it cannot read.
+            return modules.bring(table)?.then(attach, (/** @type {Error} */ error)=>{
+                notBrought(name, error);
+                loadErrors.set(key, ERROR_MOD_NOT_FOUND);
+                return 0;
+            }) ?? attach();
         }
         // Said out loud, because this is the failure a program reports as
         // "could not open" and then exits on. Without it the only trace is a

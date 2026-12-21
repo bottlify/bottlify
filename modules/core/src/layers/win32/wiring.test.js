@@ -17,6 +17,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testPageFile } from '../../process/page-file.fixture.js';
+import { createBrought } from './brought.fixture.js';
 import { win32Module } from './module.js';
 import { filesystemModule } from '../filesystem/module.js';
 import { createMemoryModule } from '../memory/module.js';
@@ -157,7 +158,7 @@ function hostOver(replace = {}){
 /** @param {Record<string, any>} [replace] */
 async function build(replace){
     const { bytes, view, host } = hostOver(replace);
-    const api = /** @type {any} */ (await win32Module.create(/** @type {any} */ ({
+    const api = /** @type {any} */ (await createBrought(/** @type {any} */ ({
         arena: ARENA,
         modules: {
             find: ()=>null,
