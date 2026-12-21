@@ -1446,3 +1446,36 @@ async()=>{
         run.close();
     }
 });
+
+test('closing two executors while one holds the frames lock', { timeout: 30_000 }, async()=>{
+    const run = await createMemory({ memory: { hot: 64 << 20 } });
+    const config = { ...CONFIG, run, space: 2 ** 31, memorySize: 64 << 20, executors: 3,
+        cork: { ...CONFIG.cork, hashSlots: 1 << 16 } };
+    const host = createCorkHost({ ...config, engine });
+    const options = { storeFailed: failOnStore, run, account: testAccountCalls, host,
+        engineUrl: ENGINE_URL, config };
+    const peer = await createRemoteExecutor({ ...options, index: 1 });
+    const holder = await createRemoteExecutor({ ...options, index: 2,
+        workerUrl: new URL('./executor-locked.fixture.js', import.meta.url),
+        open: async(url, name)=>{
+            const worker = await openWorker(url, name);
+            // Give Cellar the browser interface, without Node's exit event. End the
+            // holder first but deliver the peer's exit before the holder's repair.
+            return { ...worker, raw: /** @type {any} */ ({
+                postMessage: worker.post,
+                async terminate(){
+                    await worker.terminate();
+                    await peer.close();
+                },
+            }) };
+        } });
+    try
+    {
+        await holder.close();
+        assert.equal(run.figures().workers, 0);
+    }
+    finally
+    {
+        run.close();
+    }
+});

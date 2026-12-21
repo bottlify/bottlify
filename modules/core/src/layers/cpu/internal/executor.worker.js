@@ -23,7 +23,7 @@ import { createCorkHost } from './cork-host.js';
 import { storeClient } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
-import { ANSWER_BOUNDS_US, Bell, Said, Word, lookFor } from './executor-channel.js';
+import { ANSWER_BOUNDS_US, Bell, Said, Word, lookFor, signalStopped } from './executor-channel.js';
 import { joined, openWords } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
@@ -465,7 +465,7 @@ function bind(listen){
             // finds the link closed.
             tellOpen(opened ?? here.parent, 'executor', 'failed', [errorText(e)]);
             here.parent.close();
-        }),
+        }).finally(()=>signalStopped(openWords(here.extra.state))),
         e=>{
             // No link to say it on: thrown where the worker's runtime reports it, an
             // `error` its attach ends on.

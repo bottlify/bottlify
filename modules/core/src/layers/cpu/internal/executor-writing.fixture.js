@@ -6,7 +6,8 @@
 
 import assert from 'node:assert/strict';
 import { getEnvironmentData } from 'node:worker_threads';
-import { joined } from '@bottlify/cellar';
+import { joined, openWords } from '@bottlify/cellar';
+import { signalStopped } from './executor-channel.js';
 
 // Reserve before reporting ready so the same write can be interrupted during boot or later.
 const { parent, extra } = await joined();
@@ -22,15 +23,22 @@ if (action === 'boot')
     process.exit(7);
 }
 parent.tell('executor', 'built', []);
-while (parent.takeWords() === null)
+while (!parent.closed() && parent.takeWords() === null)
 {
     parent.idle(100);
 }
-if (action === 'exit')
+if (action === 'exit' || action === 'exit during dispose')
 {
     process.exit(7);
 }
-parent.tell('executor', 'failed', ['lost while writing']);
-parent.close();
+if (parent.closed())
+{
+    signalStopped(openWords(extra.state));
+}
+else
+{
+    parent.tell('executor', 'failed', ['lost while writing']);
+    parent.close();
+}
 // Stay until terminated, as a worker that failed with work still pending can.
 setInterval(()=>{}, 1000);

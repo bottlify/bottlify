@@ -142,7 +142,11 @@ flowchart LR
   plain loads and stores of translated code on both sides. `GetThreadContext` and
   `SetThreadContext` of a thread running on another executor answer once it has stopped there,
   their caller parked meanwhile; a context set is applied where the thread next runs, through the
-  same resume a wait's end uses. An executor whose worker exits or fails (an error in it is told
+  same resume a wait's end uses. To stop an executor the process closes its link, waking even
+  a worker waiting for a trap answer. The worker signals in its shared words once it has left
+  the slice loop and released its locks. Only then does the process terminate it, so Cellar can
+  repair any sibling that exits first without waiting on a lock held by a terminated worker.
+  An executor whose worker exits or fails (an error in it is told
   on its link ahead of the close of its side, read by the process even where it finds the link
   closed first; one before it joined the run is thrown to the worker's runtime, whose `error`
   ends its attach) is lost: the slice out on it ends with what its block

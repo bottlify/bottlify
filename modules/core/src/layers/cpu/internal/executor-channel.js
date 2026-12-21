@@ -25,8 +25,18 @@
  * zero, set only between slices. `EMITTED` is the milliseconds its translator emitted on its own
  * thread: what a pool lending it a worker reads as a want.
  */
-export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3 });
-export const STATE_WORDS = 4;
+export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3, STOPPED: 4 });
+export const STATE_WORDS = 5;
+
+/**
+ * The link itself wakes a worker waiting for an answer, so the acknowledgement
+ * has to travel outside the closed link.
+ * @param {ReturnType<typeof import('@bottlify/cellar').openWords>} words
+ */
+export function signalStopped(words){
+    words.store(Word.STOPPED, 1);
+    words.wake(Word.STOPPED);
+}
 
 /** The bits of a reply's flags or a slice's end: the executor halted, its turn is to end, the
  * process's handler took the fault, a fault no handler took ended the slice. */

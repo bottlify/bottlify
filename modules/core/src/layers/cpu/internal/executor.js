@@ -19,7 +19,7 @@
  * stacks need no carrying.
  */
 
-import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, lookFor }
+import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, lookFor, signalStopped }
     from './executor-channel.js';
 import { openDoorbell, openWords, serveWhileWaiting } from '@bottlify/cellar';
 import { sharedRecords } from './translation-store.js';
@@ -335,11 +335,17 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             tellGone();
         }
     };
+    let detachedDuringClose = false;
     // A worker that fails to load or dies before it joined fails its attach. One that
     // dies after says nothing of its own: a slice out on it never ends, and the
     // process waiting on the bell waited for good with its thread. Its attach says it
     // gone in the run's memory either way.
     worker.onLost(reason=>{
+        if (closing && workerEnded === null)
+        {
+            detachedDuringClose = true;
+            signalStopped(state);
+        }
         built.fail(new Error(reason));
         lose(reason, true);
     });
@@ -823,9 +829,17 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 unserve();
                 // What waits on the bell for it (`diagnostics`) waits no more.
                 bell.ring();
-                closed = endWorker(false).then(()=>{
+                // Another worker's exit can be repaired before this one's identity is
+                // fenced. Let this worker leave its locks before either repair needs them.
+                closed = (async()=>{
+                    if (workerEnded === null)
+                    {
+                        link.close();
+                        await state.waitAsync(Word.STOPPED, 0);
+                    }
+                    await endWorker(detachedDuringClose);
                     run.give(statePlaced.at);
-                });
+                })();
             }
             return closed;
         },

@@ -57,7 +57,7 @@ test('the translator keeps what it emits in the run\'s cache it is handed', asyn
     await cpuModule.dispose();
 });
 
-for (const stop of ['boot', 'exit', 'failure', 'dispose'])
+for (const stop of ['boot', 'exit', 'failure', 'dispose', 'exit during dispose'])
 {
     test(`an unfinished executor write releases its names and bytes on ${stop}`,
         { timeout: 30000 }, async t=>{
@@ -88,7 +88,7 @@ for (const stop of ['boot', 'exit', 'failure', 'dispose'])
                 assert.ok(remote);
                 assert.ok(made.keeper.figures().placedBytes >= 8192);
                 assert.equal(kept.put('same', Uint8Array.of(3)), false);
-                if (stop === 'dispose')
+                if (stop === 'dispose' || stop === 'exit during dispose')
                 {
                     await cpuModule.dispose();
                 }
