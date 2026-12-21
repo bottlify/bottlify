@@ -5,12 +5,9 @@
  */
 
 /**
- * The routines of the host's that no slice ends inside (the kernel's
- * `atomicCode`), as every executor of a process reads them. A thread taken off
- * an executor in the middle of one -- a command record reserved and not yet
- * finished -- holds back every record after it until it runs again, for good
- * if it is suspended there; so an executor that ends a thread's run inside one
- * runs it on to the routine's end first, as the process's own does.
+ * Suspending a thread inside a kernel `atomicCode` routine can block every
+ * command behind its unfinished record. Each executor runs such a thread
+ * to the routine's end before giving it up.
  *
  * One writer, the process's thread, registers routines. The count doubles
  * as the generation readers check when an insertion moves earlier entries.
@@ -24,13 +21,8 @@ const UNBROKEN_RANGES = 4096;
 export const UNBROKEN_WORDS = 1 + UNBROKEN_RANGES * 2;
 
 /**
- * How a run that ended inside one goes on: a step at a time, each ending at the
- * first place translated code looks at its budget -- a back edge, a region's
- * exit -- so it stops at the routine's `ret` rather than run past it into the
- * next call to one, a program's setters coming one after another (a step of
- * hundreds, and even of 32 past a routine with a loop, ended inside the next);
- * as many steps as the longest such routine's loop takes, a bound should one
- * ever wait.
+ * A single step stops at the next budget check so a return cannot run
+ * straight into another call. Bound the steps in case a routine waits.
  */
 export const UNBROKEN_STEP = 1;
 export const UNBROKEN_STEPS = 4096;
@@ -45,13 +37,16 @@ export const UNBROKEN_STEPS = 4096;
  */
 export function unbrokenTable(placed){
     const words = openWords(placed);
+    const { view } = words;
     /** First entry starting after the address. @param {number} address @param {number} high */
     const after = (address, high)=>{
         let low = 0;
         while (low < high)
         {
             const mid = (low + high) >>> 1;
-            if (words.load(1 + mid * 2) >>> 0 <= address)
+            // The search bounds already constrain the index. A concurrent
+            // shift still requires an atomic read between generation checks.
+            if (Atomics.load(view, 1 + mid * 2) >>> 0 <= address)
             {
                 low = mid + 1;
             }
@@ -113,7 +108,11 @@ export function unbrokenTable(placed){
             for (;;)
             {
                 const count = words.load(0);
-                if (count >= 0)
+                if (count === 0)
+                {
+                    return false;
+                }
+                if (count > 0)
                 {
                     const at = after(eip, count);
                     const found = at > 0 && eip <= words.load(at * 2) >>> 0;

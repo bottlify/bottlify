@@ -650,6 +650,22 @@ allocated a frame, sampled: engine 493 KB, worker 2018 KB
 
 From `node tools/bench/gl-ring-draws.mjs --runs 3 (the sites from a run more under --no-turbo-inlining --no-maglev-inlining) on core 052a1f213 with the ring's pieces, marks and kept ranges reused and the draw's state key and bindings found without being made, an 8 GB M-series Mac shared with other jobs (load average above 20), 2026-12-18`. A line a run: the median over the frames of the engine's time a draw in playRing, its fastest and slowest frame, the wire's bytes a draw, the holds a frame asks the run's cache for on both sides (Doom 3's two vertex stores made anew every frame; a graphics worker's hold waits for the engine's thread, so it should be 0), then the played side's time a draw, measured apart. Then one run more under V8's sampling heap profiler: the bytes each side allocates a frame, garbage included, which is what fills a worker's young generation, and the functions that allocate most of them on each side (a function's own bytes; a profile's stacks lose what V8 inlined, so run node with --no-turbo-inlining --no-maglev-inlining for the exact site). A side is told by marks in the samples' order. The frame is Doom 3's lit room (30 lights, 690 draws: depth, stencil shadows, interactions, GUI). The processor's write clock watches the ranges, as a run's engine does, with another executor running at every other ring read (--watch cellar-stamps watches by Cellar's write stamps instead); --dynamic gives it what a Doom 3 run has besides: the shadow volumes' vertices put by glBufferSubDataARB and their indices written again each frame. Doom 3's run on 052a1f213 allocated 1.3 MB a frame in the graphics worker and 0.55 MB in the engine; the bench on 052a1f213 gives 2.4 MB and 0.8 MB, of which the fake GPU's own (fake-device.js, about 0.65 MB) and the test port's reads of guest memory (subarray, about 0.3 MB on the engine) are the bench's, not the engine's. On a loaded machine the min is the steadier figure. Here the worker's 2 MB a frame is mostly the fake GPU, the recorded draw itself (record), which lives until the replay, and the wire's typed views. The run's cache lies in the run's memory, as a run's does. --models spreads the static vertices over that many buffer objects; --fresh makes that many textures anew each frame, and each run's bind groups line says what the backend's bind-group cache made, found again, holds and let go of: with --fresh 4 it made about 16 groups a frame, 9822 in 600 frames, holding 5756 of them (two generations of 4096 at most); before the cache had generations it held every one it made.
 
+### How much does one executor range lookup, quiet spin poll or page event cost?
+
+[`bench/core-calls.mjs`](bench/core-calls.mjs): `node --import ./modules/cork/src/testing/workspace.preload.js tools/bench/core-calls.mjs`
+
+```
+inside(8)  1048576 calls  76.29 ns/call
+inside(128)  1048576 calls  148.22 ns/call
+inside(4096)  65536 calls  203.12 ns/call
+quiet spin  1100000 calls  20.56 ns/call
+frame  30000 calls  1158.58 ns/call
+report  30000 calls  5532.13 ns/call
+converted  30000 calls  1833.83 ns/call
+```
+
+From `core d61680c6d, Node 26.15.0 on a shared 8 GB arm64 Mac, 2026-12-21`. One warm pass then one timed pass. The assumed tables have 8, 128 or 4096 disjoint routines. Lookups alternate between an interior address and a return below the table. Spin time includes the initial drain amortised over eleven quiet polls per wait on a simulated clock. Event times include conversion, delivery through Cellar and the receiver pump for a frame, eight report rows and a nested bigint with float samples. For comparisons with older senders the tool calls their separate shared handle check when exported. Compare repeated runs in alternating checkouts.
+
 ### How much JS heap and time does each translation stage cost per region, and how much of a kept relink still goes to forming?
 
 [`bench/emit-stages.mjs`](bench/emit-stages.mjs): `node tools/bench/emit-stages.mjs [--runs 3] [--json FILE] [--check | --write]`

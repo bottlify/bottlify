@@ -373,3 +373,63 @@ test('a wait on the event loop ends at the deadline by the doorbell wait\'s own 
         pacing.machines?.(1);
     }
 });
+
+test('bell polling delivers the same bursts at the same ticks as pumping each spin', async t=>{
+    let seed = 0xaff1;
+    const next = ()=>(seed = Math.imul(seed, 1664525) + 1013904223 >>> 0);
+    const turns = Array.from({ length: 128 }, ()=>({
+        arrival: (next() >>> 16) % 13, size: 1 + (next() >>> 30),
+    }));
+    /** @param {boolean} reference */
+    const replay = async reference=>{
+        let tick = 0;
+        let arrival = -1;
+        let size = 0;
+        /** @type {unknown[]} */
+        const received = [];
+        const now = ()=>{
+            if (++tick === arrival)
+            {
+                for (let i = 0; i < size; i++)
+                {
+                    page().tell('engine', 'input', [i]);
+                }
+            }
+            return tick;
+        };
+        const { engine, page, pacing } = pacingOver(received, { now, sleep: ()=>{
+            tick += 32;
+            return 'timed-out';
+        } });
+        t.after(()=>{
+            engine.close();
+            page().close();
+        });
+        const short = { ...idle, deadlineMs: 12 };
+        await pacing.wait(short);
+        const trace = [];
+        for (const turn of turns)
+        {
+            tick = 0;
+            arrival = turn.arrival;
+            size = turn.size;
+            if (reference)
+            {
+                engine.pump();
+                const end = now() + short.deadlineMs;
+                while (now() < end && !engine.pump())
+                {
+                    // The reference checks for input at every tick.
+                }
+                now();
+            }
+            else
+            {
+                await pacing.wait(short);
+            }
+            trace.push({ tick, messages: received.splice(0) });
+        }
+        return trace;
+    };
+    assert.deepEqual(await replay(false), await replay(true));
+});

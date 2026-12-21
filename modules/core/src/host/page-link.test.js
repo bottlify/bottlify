@@ -174,3 +174,49 @@ test('single-thread waits hear page input before and during sleep', async t=>{
     engine.close();
     await closing;
 });
+
+test('seeded page events match a separate handle check and plain conversion', async t=>{
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    const memory = placePageLink(run);
+    const engine = openEngineEnd(memory.a, {});
+    /** @type {unknown[]} */
+    const heard = [];
+    const page = openPageEnd(memory.b, (name, value)=>heard.push([name, value]));
+    t.after(()=>{
+        engine.close();
+        page.close();
+    });
+    let seed = 0x7e35;
+    const next = ()=>(seed = Math.imul(seed, 1664525) + 1013904223 >>> 0);
+    const handle = new SharedArrayBuffer(8);
+    for (let i = 0; i < 256; i++)
+    {
+        const n = next() >>> 16;
+        const leaves = [n, BigInt(n), Float32Array.of(n), new Error(String(n)),
+            { toJSON: ()=>n }, new Set([BigInt(n)]), handle, new Uint8Array(handle)];
+        const fields = Array.from({ length: 1 + (next() >>> 30) }, ()=>leaves[next() >>> 29]);
+        const payload = { id: i, rows: fields.map(value=>({ value })) };
+        const shared = fields.some(field=>field === handle
+            || (ArrayBuffer.isView(field) && field.buffer === handle));
+        const plain = fields.map(field=>{
+            if (field instanceof Error)
+            {
+                return { name: field.name, message: field.message };
+            }
+            if (field instanceof Set)
+            {
+                return new Set([n]);
+            }
+            return field instanceof Float32Array ? [n] : n;
+        });
+        const expected = { id: i, rows: plain.map(value=>({ value })) };
+        if (!shared)
+        {
+            assert.deepEqual(linkable(payload), expected);
+        }
+        assert.equal(engine.event('row', payload), !shared);
+        page.pump();
+        assert.deepEqual(heard.splice(0), shared ? [] : [['row', expected]]);
+    }
+    assert.deepEqual(engine.figures(), { eventsLost: 0, lastLost: '' });
+});
