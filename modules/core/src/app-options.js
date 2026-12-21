@@ -547,6 +547,7 @@
  *
  * @typedef {AppOptions & {
  *     buildingProcess?: { active: boolean },
+ *     libraryPlaces?: any,
  *     events?: any,
  *     seed?: { path: string, bytes?: Uint8Array, delete?: boolean }[],
  *     spawned?: (request: any) => void,
