@@ -45,6 +45,7 @@ import {
 } from './shader-fixtures.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { generationOf } from '../webgpu/internal/object-cache.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
 import {
     clear as referenceClear, createReferenceSurface, toBase64,
@@ -1085,9 +1086,46 @@ async()=>{
     assert.ok(drawn.depthStencilAttachment);
     assert.ok(h.gpu.of('setScissorRect').some(call=>call.rect.join() === '0,0,8,8'));
     assert.equal(untestedPass.depthStencilAttachment, undefined, 'no depth where none is tested');
+    device.OMSetRenderTargets([], null);
+    view.view.release();
+    depth.resource.release();
+    await h.device.idle();
+    assert.ok(standIn.destroyed, 'the stand-ins go with the depth buffer they are the size of');
 });
 
 // --- resource traffic ---
+
+test('two depth buffers of one size, one after the other over one target: the picture leaves the'
+    + ' first one\'s stand-in before the second one\'s takes it', async()=>{
+    const h = harness();
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+    for (let index = 0; index < 2; index++)
+    {
+        /** @type {{ resource?: any }} */
+        const depth = {};
+        assert.equal(device.CreateTexture2D({ ...TEXTURE_2X2, Width: 16, Height: 16,
+            Format: DXGI_FORMAT.D24_UNORM_S8_UINT, BindFlags: D3D10_BIND.DEPTH_STENCIL }, null,
+        depth), S_OK);
+        /** @type {{ view?: any }} */
+        const view = {};
+        assert.equal(device.CreateDepthStencilView(depth.resource, null, view), S_OK);
+        device.OMSetRenderTargets([h.renderTargetView], view.view);
+        device.Draw(3, 0);
+    }
+    await h.present();
+    assert.deepEqual(h.gpu.errors, []);
+    const [first, second] = h.gpu.of('beginRenderPass').map(call=>
+        call.descriptor.colorAttachments[0].view.texture);
+    assert.notEqual(first, second);
+    // Every draw reaches the target: a copy into a stand-in, its draw, a copy out, in turn.
+    const target = h.gpu.of('copyTextureToTexture')[0].source.texture;
+    const steps = h.gpu.calls.filter(call=>call.op === 'copyTextureToTexture' || call.op === 'draw')
+        .map(call=>(call.op === 'draw' ? ['draw']
+            : [call.source.texture, call.destination.texture]));
+    assert.deepEqual(steps, [[target, first], ['draw'], [first, target],
+        [target, second], ['draw'], [second, target]]);
+});
 
 test('a frame is written down on asking: each clear and draw a line, handed over at the present'
     + ' that ends the count', ()=>{
@@ -1557,6 +1595,91 @@ test('buffer views that say the same read one uniform, however many a program ma
     await h.present();
     assert.equal(uniforms(), 2, 'and one more for another');
     assert.deepEqual(h.divergences, []);
+});
+
+test('however many distinct buffer views a program makes, their uniforms stay bounded, and'
+    + ' none a frame reads is destroyed before it is submitted',
+{ timeout: 60_000 }, async()=>{
+    const h = harness();
+    const MOST = 2 * generationOf('uniform');
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+    /** @type {{ resource?: any }} */
+    const data = {};
+    assert.equal(device.CreateBuffer({
+        ByteWidth: 16 * (3 * MOST), Usage: D3D10_USAGE.DEFAULT,
+        BindFlags: D3D10_BIND.SHADER_RESOURCE,
+        CPUAccessFlags: 0, MiscFlags: 0,
+    }, null, data), S_OK);
+    /** @type {{ shader?: any }} */
+    const ps = {};
+    assert.equal(device.CreatePixelShader(assemble({
+        kind: SHADER_KIND.PIXEL,
+        outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
+        instructions: [
+            dclResource(0, RESOURCE_DIMENSION.BUFFER, RETURN_TYPE.FLOAT),
+            dclOutput(o(0)),
+            ld(o(0), lu(0), t(0)),
+            ret(),
+        ],
+    }), ps), S_OK);
+    device.PSSetShader(ps.shader);
+    /** @param {number} first */
+    const drawThrough = first=>{
+        /** @type {{ view?: any }} */
+        const view = {};
+        assert.equal(device.CreateShaderResourceView(data.resource, {
+            Format: DXGI_FORMAT.R32G32B32A32_FLOAT, ViewDimension: 1, ElementOffset: first,
+            ElementWidth: 2,
+        }, view), S_OK);
+        device.PSSetShaderResources(0, [view.view]);
+        device.Draw(3, 0);
+        view.view.release();
+    };
+    let read = 0;
+    const submit = h.gpu.queue.submit;
+    h.gpu.queue.submit = buffers=>{
+        for (const { descriptor } of h.gpu.of('createBindGroup'))
+        {
+            for (const { resource } of descriptor.entries)
+            {
+                assert.ok(!resource.buffer?.destroyed);
+                read += resource.buffer?.descriptor.label.startsWith('d3d10:buffer-view') ? 1 : 0;
+            }
+        }
+        submit(buffers);
+        h.gpu.reset();
+    };
+    /** @type {Set<any>} */
+    const alive = new Set();
+    const made = h.gpu.device.createBuffer;
+    h.gpu.device.createBuffer = descriptor=>{
+        const buffer = made(descriptor);
+        if (descriptor.label.startsWith('d3d10:buffer-view'))
+        {
+            const { destroy } = buffer;
+            alive.add(buffer);
+            buffer.destroy = ()=>{
+                alive.delete(buffer);
+                destroy();
+            };
+        }
+        return buffer;
+    };
+    for (let first = 0; first < 2 * MOST; first += 1)
+    {
+        drawThrough(first);
+        if (first % 500 === 499)
+        {
+            await h.present();
+        }
+    }
+    await h.present();
+    await h.present();
+    assert.deepEqual(h.gpu.errors, []);
+    assert.ok(read >= 2 * MOST, `every view drawn through (${read})`);
+    // Two generations, and what the frames before the last turn may still ask for.
+    assert.ok(alive.size <= MOST + 4 * 500, `held ${alive.size}`);
 });
 
 test('a buffer view in a format with no decoding reads zeros and says so', async()=>{

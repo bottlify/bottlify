@@ -573,6 +573,9 @@ const DEPTH_FLOAT_SHADER = [
     '}',
 ].join('\n');
 
+/** The next backing's number: one count for all devices, as one may open another's texture. */
+let nextBacking = 1;
+
 /** Whether another device may open the resource. @param {any} desc */
 const isShared = desc=>(((desc.MiscFlags ?? 0)
     & (D3D10_RESOURCE_MISC.SHARED | D3D10_RESOURCE_MISC.SHARED_KEYEDMUTEX)) !== 0);
@@ -668,21 +671,21 @@ export function createRenderer(services){
     const holders = new WeakSet();
     /**
      * Let go of since the last submit: a holder's count of a backing, or a buffer
-     * of the renderer's own. The commands recorded before may read them, so they
+     * or texture of the renderer's own. The commands recorded before may read them, so they
      * go once those are submitted.
      *
-     * @type {{ backing?: any, buffer?: any, maker?: any }[]}
+     * @type {{ backing?: any, buffer?: any, maker?: any, texture?: any }[]}
      */
     let leaving = [];
     /** @param {any} backing  one nothing holds and no frame to come reads */
     const retire = backing=>{
-        const { maker, gpu, twins, mirrors } = backing;
+        const { maker, gpu, twins, mirrors, standIns } = backing;
         if (gpu)
         {
             maker.destroyDynamicBuffer(gpu);
         }
         for (const { texture } of [backing, backing.presented ?? {}, backing.depthFloats ?? {},
-            ...twins?.values() ?? []])
+            ...twins?.values() ?? [], ...standIns?.values() ?? []])
         {
             if (texture)
             {
@@ -697,11 +700,15 @@ export function createRenderer(services){
     };
     /** @param {typeof leaving} list */
     const settleLeft = list=>{
-        for (const { backing, buffer, maker } of list)
+        for (const { backing, buffer, maker, texture } of list)
         {
             if (buffer)
             {
                 (maker ?? backend).releaseDynamicBuffer(buffer);
+            }
+            else if (texture)
+            {
+                backend.destroyTexture(texture);
             }
             else if (--backing.holders === 0)
             {
@@ -728,9 +735,10 @@ export function createRenderer(services){
      * buffer of sixteen bytes for each view a program made, and one that makes
      * views by the frame held tens of thousands of them.
      *
-     * @type {Map<string, any>}
+     * @type {import('../webgpu/internal/object-cache.js').ObjectCache<string, any>}
      */
-    const bufferViews = new Map();
+    const bufferViews = backend?.createCache('uniform', {
+        letGo: (/** @type {any} */ buffer)=>leave({ buffer }) });
     /** @type {WeakMap<object, any>} sampler state -> GPU sampler */
     const samplers = new WeakMap();
     /** The same states as point samplers, for the depth a shader reads. @type {WeakMap<object, any>} */
@@ -739,10 +747,10 @@ export function createRenderer(services){
     const translations = new WeakMap();
     /** @type {WeakMap<object, Map<string, any>>} shader -> its variants, by `variantOf` */
     const variantTranslations = new WeakMap();
-    /** @type {Map<string, Promise<any>>} */
-    const pipelines = new Map();
-    /** @type {Map<string, any>} */
-    const layouts = new Map();
+    /** @type {import('../webgpu/internal/object-cache.js').ObjectCache<string, Promise<any>>} */
+    const pipelines = backend?.createCache('pipeline');
+    /** @type {import('../webgpu/internal/object-cache.js').ObjectCache<string, any>} */
+    const layouts = backend?.createCache('layout');
     /** @type {any} */
     let placeholders = null;
 
@@ -1036,7 +1044,6 @@ export function createRenderer(services){
         };
     };
 
-    let nextBacking = 1;
 
     /**
      * The guest memory a resource the program may map keeps the bytes a map
@@ -3120,33 +3127,37 @@ export function createRenderer(services){
         return { ...depth.early, key: `${compare}:${depth.sampleCount > 1 ? 'ms' : '1'}` };
     };
 
-    /** @type {Map<string, any>} extent -> a target nothing reads */
-    const blindTargets = new Map();
+    /** The target nothing reads, as large as a draw has needed. @type {any} */
+    let blind = null;
     /**
      * A target for a draw that has none: Direct3D rasterizes a pass with no
      * render target and no depth buffer for what its pixel shader writes
      * through views, over the viewport; WebGPU draws into at least one
      * attachment, so it draws into this one, written by no channel.
      *
-     * @param {number} width @param {number} height
+     * @param {number} least @param {number} lowest  its sides, at least
      */
-    const blindTarget = (width, height)=>{
-        const key = `${width}x${height}`;
-        let target = blindTargets.get(key);
-        if (!target)
+    const blindTarget = (least, lowest)=>{
+        if (!blind || blind.surface.width < least || blind.surface.height < lowest)
         {
+            const width = Math.max(least, blind?.surface.width ?? 0);
+            const height = Math.max(lowest, blind?.surface.height ?? 0);
+            if (blind)
+            {
+                leave({ texture: blind.texture });
+            }
+            const key = `${width}x${height}`;
             const texture = backend.createTexture({ label: `d3d10:blind:${key}`,
                 size: { width, height, depthOrArrayLayers: 1 }, format: 'r8unorm',
                 usage: TextureUsage.RENDER_ATTACHMENT });
-            target = {
+            blind = {
                 key: `blind:${key}`, layer: 0, texture, format: 'r8unorm', sampleCount: 1,
                 writeMask: 0, readOnly: 0,
                 surface: { texture, view: texture.createView({ label: 'd3d10:blind' }),
                     width, height, format: 'r8unorm', mipLevel: 0, label: 'd3d10:blind' },
             };
-            blindTargets.set(key, target);
         }
-        return target;
+        return blind;
     };
 
     /** Where each stream a vertex stage reads itself starts, by draw. @type {any} */
@@ -3253,12 +3264,11 @@ export function createRenderer(services){
     /** What draws through a geometry shader and stream output are recorded with. */
     const geometryOf = ()=>{
         geometryPasses ??= createGeometry({
-            backend, BufferUsage, lose, diverge, layoutFor, idOf, translationOf,
+            backend, BufferUsage, lose, diverge, computeFor, idOf, translationOf,
             bindingsFor: (stage, entries, uavs)=>bindingsFor(stage, entries, uavs),
             vertexLayouts: (inputLayout, program, strides)=>
                 vertexLayouts(inputLayout, program, strides),
             backingOf: resource=>backingOf(resource),
-            pipelines,
             placeholder: ()=>placeholdersOf().storage,
         });
         return geometryPasses;
@@ -3269,12 +3279,11 @@ export function createRenderer(services){
     /** What draws through the tessellator are recorded with, made at the first. */
     const tessellationOf = ()=>{
         tessellation ??= createTessellation({
-            backend, BufferUsage, lose, layoutFor, idOf, translationOf,
+            backend, BufferUsage, lose, computeFor, idOf, translationOf,
             bindingsFor: (stage, entries, uavs)=>bindingsFor(stage, entries, uavs),
             vertexLayouts: (inputLayout, program, strides)=>
                 vertexLayouts(inputLayout, program, strides),
             backingOf: resource=>backingOf(resource),
-            pipelines,
             placeholder: ()=>placeholdersOf().storage,
         });
         return tessellation;
@@ -3879,12 +3888,10 @@ export function createRenderer(services){
         return true;
     };
 
-    /** @type {Map<string, Promise<any>>} format -> the pipeline that draws a level from above */
-    const mipPipelines = new Map();
-
-    /** @param {string} format */
+    /** The pipeline that draws a level from the one above. @param {string} format */
     const mipPipelineFor = format=>{
-        let built = mipPipelines.get(format);
+        const key = `mips:${format}`;
+        let built = pipelines.get(key);
         if (!built)
         {
             built = (async()=>{
@@ -3907,7 +3914,7 @@ export function createRenderer(services){
                 });
                 return { gpu, layout };
             })();
-            mipPipelines.set(format, built);
+            pipelines.set(key, built);
         }
         return built;
     };
@@ -3962,9 +3969,6 @@ export function createRenderer(services){
         wroteOnGpu(backing);
     };
 
-    /** @type {Map<string, Promise<any>>} kind and format -> the pipeline that draws it */
-    const blitPipelines = new Map();
-
     /**
      * The pipeline that draws a whole texture into a target of `format`: by
      * averaging its four samples, or by reading its one.
@@ -3973,8 +3977,8 @@ export function createRenderer(services){
      * @param {string} format
      */
     const blitPipelineFor = (kind, format)=>{
-        const key = `${kind}:${format}`;
-        let built = blitPipelines.get(key);
+        const key = `blit:${kind}:${format}`;
+        let built = pipelines.get(key);
         if (!built)
         {
             built = (async()=>{
@@ -3999,7 +4003,7 @@ export function createRenderer(services){
                 });
                 return { gpu, layout };
             })();
-            blitPipelines.set(key, built);
+            pipelines.set(key, built);
         }
         return built;
     };
@@ -4086,23 +4090,22 @@ export function createRenderer(services){
 
     // --- targets and depth buffers of different sizes ---
 
-    /** @type {Map<string, any>} format, slot and size -> a colour target's stand-in */
-    const standInTextures = new Map();
     /** The copies back out of the stand-ins the last draw recorded, which the next may drop. */
     let lastStandIns = /** @type {{ copies: any[], key: string } | null} */ (null);
 
     /**
      * A colour target of the depth buffer's size that a draw renders into in
-     * a target's place.
+     * a target's place. It goes with the depth buffer.
      *
      * @param {any} entry @param {number} slot @param {any} depth
      */
     const standInOf = (entry, slot, depth)=>{
         const key = `${entry.format}:${slot}:${depth.surface.width}x${depth.surface.height}`;
-        let standIn = standInTextures.get(key);
+        const standIns = depth.backing.standIns ??= new Map();
+        let standIn = standIns.get(key);
         if (!standIn)
         {
-            const texture = backend.createTexture({
+            const texture = depth.backing.maker.createTexture({
                 label: `d3d10:stand-in:${key}`,
                 size: { width: depth.surface.width, height: depth.surface.height,
                     depthOrArrayLayers: 1 },
@@ -4111,7 +4114,8 @@ export function createRenderer(services){
                     | TextureUsage.COPY_DST,
             });
             standIn = {
-                key: `stand-in:${key}`,
+                // By the depth buffer it is of: another's of the same size is another texture.
+                key: `stand-in:${depth.backing.id}:${key}`,
                 backing: { id: nextBacking++ },
                 layer: 0,
                 texture,
@@ -4128,7 +4132,7 @@ export function createRenderer(services){
                     label: `d3d10:stand-in:${entry.format}`,
                 },
             };
-            standInTextures.set(key, standIn);
+            standIns.set(key, standIn);
         }
         return standIn;
     };
@@ -4273,35 +4277,44 @@ export function createRenderer(services){
     };
 
     /**
-     * A compute pipeline over one group laid out as `entries` declare.
+     * A compute pipeline over the groups laid out as `groups` declare, built once for
+     * its key; it refuses to build what the translator could not translate.
+     *
+     * @param {string} key @param {string} code @param {string} entryPoint
+     * @param {any[][]} groups @param {string} label @param {string[]} [unsupported]
+     * @returns {Promise<{ gpu: any, layouts: any[], layout: any }>}  `layout`: the first
+     */
+    const computeFor = (key, code, entryPoint, groups, label, unsupported = [])=>{
+        const existing = pipelines.get(key);
+        if (existing)
+        {
+            return existing;
+        }
+        return pipelines.set(key, (async()=>{
+            if (unsupported.length > 0)
+            {
+                throw Object.assign(new Error(`the ${label} program cannot be translated:`
+                    + ` ${unsupported.join('; ')}`), { untranslatable: true });
+            }
+            const module = await backend.createShaderModule({ code, label });
+            const made = groups.map((entries, index)=>layoutFor(entries, `${label}:${index}`));
+            const gpu = await backend.createComputePipelineAsync({
+                label,
+                layout: backend.createPipelineLayout({ label, bindGroupLayouts: made }),
+                compute: { module, entryPoint },
+            });
+            return { gpu, layouts: made, layout: made[0] };
+        })());
+    };
+
+    /**
+     * The same over one group, a compute shader's or the renderer's own.
      *
      * @param {string} key @param {string} code @param {any[]} entries @param {string} label
      * @param {string[]} [unsupported]
-     * @returns {Promise<{ gpu: any, layout: any }>}
      */
-    const computePipelineFor = (key, code, entries, label, unsupported = [])=>{
-        let promise = pipelines.get(key);
-        if (!promise)
-        {
-            promise = (async()=>{
-                if (unsupported.length > 0)
-                {
-                    throw Object.assign(new Error('the compute shader cannot be translated:'
-                        + ` ${unsupported.join('; ')}`), { untranslatable: true });
-                }
-                const module = await backend.createShaderModule({ code, label });
-                const layout = layoutFor(entries, label);
-                const gpu = await backend.createComputePipelineAsync({
-                    label,
-                    layout: backend.createPipelineLayout({ label, bindGroupLayouts: [layout] }),
-                    compute: { module, entryPoint: 'computeMain' },
-                });
-                return { gpu, layout };
-            })();
-            pipelines.set(key, promise);
-        }
-        return promise;
-    };
+    const computePipelineFor = (key, code, entries, label, unsupported)=>
+        computeFor(key, code, 'computeMain', [entries], label, unsupported);
 
     /**
      * A storage texture view of the level and slices an unordered-access
@@ -6030,7 +6043,7 @@ export function createRenderer(services){
                 dispatches: counters.dispatches,
                 skipped: { ...counters.skipped },
                 failures: [...counters.failures],
-                pipelines: pipelines.size,
+                pipelines: pipelines?.stats().held ?? 0,
                 recentPipelineKeys: [...recentKeys],
                 replayMs: Math.round(counters.replayMs),
                 pipelineWaitMs: Math.round(counters.pipelineWaitMs),

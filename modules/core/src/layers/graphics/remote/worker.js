@@ -237,6 +237,8 @@ export function serveGraphics(scope, deps){
     let heldBy = null;
     /** What the backend's bind-group cache holds (`bindGroups`). @type {(() => any) | null} */
     let groupsBy = null;
+    /** What its other caches of GPU objects hold (`cached`). @type {(() => any) | null} */
+    let cachedBy = null;
     /**
      * The backend's names in the run's cache, once the run hands them
      * (`backend`): an owner of its own, numbered by the keeper, for as long
@@ -732,6 +734,7 @@ export function serveGraphics(scope, deps){
             scratches: name=>backendRooms.scratch(name) });
         heldBy = ()=>backend.dynamicHeld();
         groupsBy = ()=>backend.bindGroups();
+        cachedBy = ()=>backend.cached();
         return { device, backend, adapter: {
             vendor: adapter.info?.vendor ?? '',
             architecture: adapter.info?.architecture ?? '',
@@ -968,6 +971,7 @@ export function serveGraphics(scope, deps){
             latency: ()=>latency.diagnostics(),
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
+                cached: cachedBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures() } : null),
             times: ()=>latency.times(),
             // A batch sent after the guest's memory grew may use what it gained:

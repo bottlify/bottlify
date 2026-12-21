@@ -109,11 +109,11 @@ test('a cut counts for its owner and every scope around it, submitted in any ord
     const [first, second, others] = [one.markPresent(), one.markPresent(), other.markPresent()];
     const submits = ()=>[one, other, process].map(({ frames })=>frames.submits);
     assert.deepEqual([one, other, process].map(({ frames })=>frames.presents), [2, 1, 3]);
-    other.frames.submitted(others);
+    other.frames.submitted(others, true);
     assert.deepEqual(submits(), [0, 1, 0]);
-    one.frames.submitted(second);
+    one.frames.submitted(second, true);
     assert.deepEqual(submits(), [0, 1, 0], 'the first still waits');
-    one.frames.submitted(first);
-    one.frames.submitted(first);
+    one.frames.submitted(first, true);
+    one.frames.submitted(first, true);
     assert.deepEqual(submits(), [2, 1, 3]);
 });

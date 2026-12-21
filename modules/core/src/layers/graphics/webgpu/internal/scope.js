@@ -9,7 +9,7 @@
  * recording it has open, and another owner's present says nothing of that one. A cut
  * is one of the scope around it too, whose end waits for every cut within.
  */
-class Cuts {
+export class Cuts {
     /** @param {Cuts | null} outer */
     constructor(outer){
         this.outer = outer;
@@ -19,6 +19,11 @@ class Cuts {
         /** The cuts not submitted yet, each with its number in the scope around.
          * @type {Map<number, number>} */
         this.waiting = new Map();
+        /** The last two submitted cuts that ended a frame shown. Any cut counts as one while
+         * the owner has shown none. */
+        this.before = -1;
+        this.last = -1;
+        this.shows = false;
     }
 
     /** @returns {number} the cut's number */
@@ -30,16 +35,22 @@ class Cuts {
     /**
      * Cuts may be submitted out of their order, by devices that each replay their own:
      * counted up to the lowest still waiting.
-     * @param {number} cut
+     * @param {number} cut @param {boolean} shown  whether its frame was presented
      */
-    submitted(cut){
+    submitted(cut, shown){
         const outer = this.waiting.get(cut);
         if (outer === undefined)
         {
             return;
         }
         this.waiting.delete(cut);
-        this.outer?.submitted(outer);
+        this.outer?.submitted(outer, shown);
+        this.shows ||= shown;
+        if (shown || !this.shows)
+        {
+            this.before = Math.max(this.before, Math.min(this.last, cut));
+            this.last = Math.max(this.last, cut);
+        }
         let lowest = this.presents;
         for (const waiting of this.waiting.keys())
         {
@@ -81,6 +92,8 @@ export function scopeOf(backend){
         textures.delete(ref));
     /** @type {Set<any>} */
     const buffers = new Set();
+    /** @type {any[]} */
+    const caches = [];
     /** @param {any} texture */
     const keep = texture=>{
         const ref = new WeakRef(texture);
@@ -141,6 +154,12 @@ export function scopeOf(backend){
         buffers.delete(buffer);
         backend.releaseDynamicBuffer(buffer, owner);
     };
+    /** @param {any} kind @param {any} [how] @param {any} [owner]  whose frames ask of it */
+    scope.createCache = (kind, how, owner = scope)=>{
+        const made = backend.createCache(kind, how, owner);
+        caches.push(made);
+        return made;
+    };
     /** @param {any} buffer */
     scope.destroyDynamicBuffer = buffer=>{
         buffers.delete(buffer);
@@ -163,6 +182,7 @@ export function scopeOf(backend){
         {
             scope.releaseDynamicBuffer(buffer);
         }
+        caches.splice(0).forEach(cache=>backend.dropCache(cache));
         backend.ownerEnded(scope);
     };
     /** How many of each the owner holds now. */

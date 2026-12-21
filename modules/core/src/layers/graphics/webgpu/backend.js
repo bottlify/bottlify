@@ -14,7 +14,8 @@ import { fullTarget, viewportState } from './internal/viewport.js';
 import { createPipelineCache, pipelineDescriptor } from './internal/pipeline.js';
 import { generateFixedFunction } from './internal/fixedfunction.js';
 import { decodeFvf } from './internal/vertexformat.js';
-import { scopeOf } from './internal/scope.js';
+import { ObjectCache } from './internal/object-cache.js';
+import { Cuts, scopeOf } from './internal/scope.js';
 import {
     DEPTH_WRITE_SHADER, depthHasStencil, depthReadGrid, depthReadShader, depthReadValues,
 } from './internal/depth.js';
@@ -146,8 +147,23 @@ export function createBackend(options){
     const gpuTimer = createGpuTimer({ device,
         enabled: import.meta.BOTTLIFY_DIAGNOSTICS !== false });
     const shaders = createShaderCache({ device });
-    /** @type {Map<string, Promise<any>>} what `depthPipelines` built, by format */
-    const depthPipelines = new Map();
+    /** Every cache of GPU objects by state there is, for the report. @type {Set<ObjectCache<any, any>>} */
+    const caches = new Set();
+    /** Every owner's cuts, by which the caches they share turn. */
+    const everyone = new Cuts(null);
+    /**
+     * @param {import('./internal/object-cache.js').CachedKind} kind
+     * @param {{ letGo?: (value: any) => void }} [how]
+     * @param {{ frames: Cuts }} [owner]  whose frames ask of it
+     * @returns {ObjectCache<any, any>}
+     */
+    const createCache = (kind, how, owner)=>{
+        const made = new ObjectCache(kind, { ...how, frames: owner?.frames ?? everyone });
+        caches.add(made);
+        return made;
+    };
+    /** What `depthPipelines` built, by format. */
+    const depthPipelines = createCache('pipeline');
     /** @param {string} format */
     const buildDepthPipelines = async format=>{
         const stencil = depthHasStencil(format);
@@ -218,7 +234,7 @@ export function createBackend(options){
     // sampler and the uniform ring, none of which changes per draw, so the
     // same group serves the same draw in every frame. A group per draw per
     // frame was a descriptor churn the device did not always keep up with.
-    const cache = createBindingCache({ device });
+    const cache = createBindingCache({ device, frames: everyone });
     /**
      * Each group index's last group and what it was asked with, flat: the
      * layout, then each entry's binding, the object it binds (a buffer
@@ -326,8 +342,7 @@ export function createBackend(options){
      * automatic layout -- which drops a binding the generated shader happened
      * not to use -- is never reached.
      */
-    /** @type {Map<string, any>} */
-    const fixedFunctionLayouts = new Map();
+    const fixedFunctionLayouts = createCache('layout');
 
     /**
      * @param {readonly string[]} dimensions  Each stage's texture: '2d', 'cube', '3d' or
@@ -374,6 +389,7 @@ export function createBackend(options){
     };
 
     const pipelines = createPipelineCache({
+        cache: createCache('pipeline'),
         build: async state=>{
             // A vertex shader means the caller owns the module; fixed function
             // means this builds one from the state, which is the only reason
@@ -1078,11 +1094,15 @@ export function createBackend(options){
     };
 
     const backend = {
+        frames: everyone,
         recordUniforms: uniforms.recording,
         uniformAddress: uniforms.address,
         LockFlags,
         BufferUsage,
         TextureUsage,
+        createCache,
+        /** An owner's cache, gone with it. @param {ObjectCache<any, any>} gone */
+        dropCache: gone=>caches.delete(gone),
         createTexture,
         destroyTexture,
         createSurface,
@@ -1868,11 +1888,17 @@ export function createBackend(options){
                     // still read. Cuts are replayed in the order they are made.
                     if (typeof cut === 'number')
                     {
-                        frames.submitted(cut);
+                        frames.submitted(cut, presenting !== null);
                     }
                     else if (cut === undefined)
                     {
-                        [...frames.waiting.keys()].forEach(waiting=>frames.submitted(waiting));
+                        [...frames.waiting.keys()].forEach(waiting=>
+                            frames.submitted(waiting, false));
+                        if (presenting !== null)
+                        {
+                            // A caller that records into its frames has none open past one.
+                            frames.submitted(frames.mark(), true);
+                        }
                     }
                     sweep();
                     let retiring = 0;
@@ -1961,6 +1987,21 @@ export function createBackend(options){
         /** What the shader modules cost: built, reused, and the compiler's time. */
         shaderStats: ()=>shaders.stats(),
 
+        /** The caches of GPU objects by state (`object-cache.js`), summed by kind. */
+        cached(){
+            /** @type {Record<string, ReturnType<ObjectCache<any, any>['stats']>>} */
+            const kinds = {};
+            for (const kept of caches)
+            {
+                const one = kept.stats();
+                const sum = kinds[kept.kind];
+                kinds[kept.kind] = sum ? { held: sum.held + one.held, made: sum.made + one.made,
+                    found: sum.found + one.found, letGo: sum.letGo + one.letGo,
+                    turns: sum.turns + one.turns } : one;
+            }
+            return kinds;
+        },
+
         /** The bind groups made, found again, held and let go of (`createBindingCache`). */
         bindGroups: ()=>cache.stats(),
 
@@ -1971,6 +2012,7 @@ export function createBackend(options){
                 shaders: shaders.stats(),
                 shaderMessages: shaders.messages(),
                 pipelines: pipelines.stats(),
+                cached: this.cached(),
                 bindGroups: cache.stats(),
                 gpuPasses: gpuTimer.stats(),
                 uniforms: uniforms.stats(),
@@ -2012,8 +2054,8 @@ export function createBackend(options){
             pendingCopies.length = 0;
             spareStaging?.buffer.destroy();
             spareStaging = null;
-            pipelines.clear();
-            fixedFunctionLayouts.clear();
+            caches.forEach(kept=>kept.clear());
+            caches.clear();
             // A frame opened and never ended -- a fault mid-frame, the machine
             // rebuilt -- already has its copies' staging buffers on its list;
             // `end()` is what normally destroys them, so an ended-less frame
