@@ -17,6 +17,9 @@ import { Tables } from './layout.js';
 /** The top a region indifferent to the x87 stack is registered under. */
 export const ANY_TOP = 8;
 
+/** The route chosen by the emitted code, before the diagnostic probes independently. */
+export const TransferPath = Object.freeze({ linked: 0, slow: 1, tail: 2, empty: 3, predicted: 4 });
+
 /** The key of an address at an x87 top (`ANY_TOP` included) the entries and the
  * runtime's queue, misses, barren addresses and records are kept by. Every "has an entry"
  * question is for a top, so a region compiled for another top is no answer.
@@ -80,7 +83,8 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
      * @param {number} empty
      */
     const insert = (eip, table, label, top, empty)=>{
-        if (!hashed || table < 0 || inHash >= load)
+        // A sentinel would give two entries the same slot on the next collision.
+        if (!hashed || table < 0 || inHash >= load || eip === EMPTY || eip === REMOVED)
         {
             return -1;
         }

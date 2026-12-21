@@ -21,6 +21,9 @@ import { PageFlag } from './pages.js';
 import { mapFrame, markFrameClosed } from '@bottlify/cellar';
 import { RANGE_IMPORT } from '../wasm/encoder.js';
 
+const meter = await import('../../../../tools/bench/emit-probes.mjs');
+const { relink: measured } = await meter.probes();
+
 const FEATURES = { simd: true, tailCalls: true, defaultNaNNegative: false };
 const OPTIONS = { hash: true, place: true, trapPort: 0xb077, profileCalls: true };
 const FORM = { maxBlocks: 128, maxBytes: 8192, leafCalls: true };
@@ -505,9 +508,6 @@ test('a cache hit reaches the builder during the loan, with no detached body cop
     assert.deepEqual(next.module, first.module);
     assert.ok([...storage.values()].every(bytes=>bytes.every(byte=>byte === 0)));
 });
-
-const meter = await import('../../../../tools/bench/emit-probes.mjs');
-const { relink: measured } = await meter.probes();
 
 test('verified kept functions need no forming on relink', ()=>{
     const batch = relinkOf('load-x87', 20);

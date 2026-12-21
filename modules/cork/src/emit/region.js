@@ -73,7 +73,7 @@ import { PageFlag } from '../runtime/pages.js';
 import { closeTables, f64Table, i32Table, lastingI32Table, openTables, optionalTables,
     u8Table, u16Table } from './workspace.js';
 import { FRAME_ENTRY_BITS } from '@bottlify/cellar';
-import { ANY_TOP } from '../runtime/entries.js';
+import { ANY_TOP, TransferPath } from '../runtime/entries.js';
 
 /** `i64.add`, the one 64-bit operation a profiling run's counts take. */
 const I64_ADD = 0x7c;
@@ -422,6 +422,8 @@ const recordFieldsOf = layout=>{
  * @property {Record<string, number>} math  the transcendentals imported from the host
  * @property {boolean} hash            an untranslated exit probes the entry hash and
  *                                     tail-calls the region found, through the host's table
+ * @property {{ hook: number, caller: number }} [check]  The diagnostic import and the
+ *     region that called the shared transfer helper.
  * @property {number} [transfer]       with hash, the module's transfer function
  *     (`finishModule`), which an untranslated exit tail-calls with its EIP for the label
  * @property {number} [resume]         with a transfer, the module's
@@ -500,8 +502,8 @@ function declareImports(layout, width, min, max, shared, hashed, hasTrap){
  *     armHost?: boolean }} features
  * @param {{ shared?: boolean, maxPages?: number }} [memory]
  * @param {{ undoLog?: boolean, hash?: boolean, trapPort?: number, leaveOut?: Set<string>,
- *     countTransfers?: boolean, wide?: boolean, narrow?: boolean, blockProfile?: boolean,
- *     precise?: boolean, place?: number, profileCalls?: boolean,
+ *     checkTransfers?: boolean, countTransfers?: boolean, wide?: boolean, narrow?: boolean,
+ *     blockProfile?: boolean, precise?: boolean, place?: number, profileCalls?: boolean,
  *     resume?: boolean, callReturn?: boolean, linkedCalls?: boolean,
  *     looseStacks?: boolean, atomic?: boolean, checkReads?: boolean, flat?: boolean,
  *     expansion?: ExpansionNote | null, markBlocks?: boolean, crossTailCalls?: boolean }}
@@ -536,7 +538,7 @@ export function prepareModule(m, layout, features, memory = {},
         place = 0, profileCalls = false, resume = false, callReturn = false,
         linkedCalls = true, looseStacks = false, atomic = false,
         checkReads = false, flat = false, expansion = null, markBlocks = false,
-        crossTailCalls = true } = {})
+        crossTailCalls = true, checkTransfers = false } = {})
 {
     const width = widthOf(layout, features);
     // A region keeps the record between regions and takes the registers a
@@ -594,6 +596,13 @@ export function prepareModule(m, layout, features, memory = {},
         m, width, regionType, entered, layout, features, math, hash: hashed, rdtsc,
         leaveOut, ...bases, ...helpers,
     };
+    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && hashed && checkTransfers)
+    {
+        const { i32, i64 } = ValType;
+        const hook = m.importFunction('env', 'checkTransfer',
+            m.type({ params: [i32, i32, i32, i32, i32, i64], results: [] }));
+        context.check = { hook, caller: m.global(i32, true, 0) };
+    }
     if (trapPort !== undefined)
     {
         context.trapPort = trapPort;
@@ -702,6 +711,24 @@ export function prepareModule(m, layout, features, memory = {},
 }
 
 /**
+ * Keep the slot address and the actual packed load so a later read cannot hide a change.
+ * @param {NonNullable<ModuleContext['check']>} check @param {Body} b
+ * @param {number} path @param {number} eip @param {number} slot @param {number} [packed]
+ */
+export function checkSlot(check, b, path, eip, slot, packed){
+    b.i32const(path).globalGet(check.caller).localGet(eip).i32const(-1).localGet(slot);
+    if (packed === undefined)
+    {
+        b.localGet(slot).load('i64', { offset: 4, align: 2 });
+    }
+    else
+    {
+        b.localGet(packed);
+    }
+    b.call(check.hook);
+}
+
+/**
  * Writes the module's transfer function, once every region is in it: what an
  * untranslated exit with budget left tail-calls, with its EIP in the label's
  * place and the state the regions carry. It probes the entry hash for the EIP
@@ -740,7 +767,7 @@ export function finishModule(context, functions){
     const hashBase = layout.tables + Tables.HASH;
     const b = new Body();
     b.range = context.width.range ?? -1;
-    /** The function's locals past the five, scratch a memory64's stores take. */
+    /** Scratch locals for memory64 stores follow the five i32 locals. @type {number[]} */
     const locals = [ValType.i32, ValType.i32, ValType.i32, ValType.i32, ValType.i32];
     b.memory64 = helperMemory(layout, locals, STATE_PARAMS);
     const pass = ()=>{
@@ -865,13 +892,28 @@ export function finishModule(context, functions){
     {
         emptyReturn(context, b, slotAt, key);
     }
-    b.localGet(slotAt).loadAt('i32_16u', 8).localSet(eip);
+    // When checked, dispatch with the very index and label the observer saw.
+    const word = STATE_PARAMS + locals.length;
+    if (context.check)
+    {
+        locals.push(ValType.i64);
+        b.localGet(slotAt).load('i64', { offset: 4, align: 2 }).localSet(word);
+        checkSlot(context.check, b, TransferPath.tail, eip, slotAt, word);
+        b.localGet(word).i64const(32n).op(I64.shrU).op(I64.wrap).i32const(0xffff).op(I32.and);
+    }
+    else
+    {
+        b.localGet(slotAt).loadAt('i32_16u', 8);
+    }
+    b.localSet(eip);
+    const tableIndex = ()=>context.check ? b.localGet(word).op(I64.wrap)
+        : b.localGet(slotAt).loadAt('i32', 4);
     if (placed !== undefined)
     {
         // V8's indirect tail call costs several times a direct one, and more
         // the more modules there are.
         const { arms } = placed;
-        b.localGet(slotAt).loadAt('i32', 4).globalGet(placed.base).op(I32.sub)
+        tableIndex().globalGet(placed.base).op(I32.sub)
             .localTee(index).i32const(arms).op(I32.ltU);
         b.if(EMPTY);
         b.block(EMPTY); // the table's way, for a job not emitted
@@ -897,7 +939,7 @@ export function finishModule(context, functions){
         b.end();
     }
     pass();
-    b.localGet(slotAt).loadAt('i32', 4);
+    tableIndex();
     b.returnCallIndirect(regionType, 0);
     b.end(); // miss
     writeBack();
@@ -993,6 +1035,10 @@ function emptyReturn(context, b, slotAt, code){
     }
     b.op(I32.eq);
     b.if(EMPTY);
+    if (context.check)
+    {
+        checkSlot(context.check, b, TransferPath.empty, Local.label, slotAt);
+    }
     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.blockProfile)
     {
         const at = layout.tables + mechanismAt(layout, Mechanism.EMPTY_RETURN);
@@ -1105,6 +1151,7 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32){
  * @property {number} copiesIndex   the function of the copies of a structured region's blocks
  *     inside its loops (`emitCopies`), which the region's own calls, or -1
  * @property {Map<number, number>} labels     block start eip -> label
+ * @property {[number, number][]} [privateLabels]  copy label -> guest address for predictions
  * @property {Map<string, number>} unsupported  opcode -> instructions the emitter left out
  * @property {Map<string, number>} refusals  `opcode (reason; entry kinds; entry x87)` -> count
  * @property {Map<string, number>} relaxedReads  by opcode, the instructions that read a flag an
@@ -2210,6 +2257,11 @@ export class RegionEmitter {
         return Local.mmxTouched;
     }
 
+    /** Without an x87 tracker the reset stays in the MMX mark until exit. */
+    mmxTopReset(){
+        this.b.localGet(Local.mmxTouched).i32const(MMX_TOP).op(I32.and);
+    }
+
     /** One of the three v128 scratch locals. @param {number} which */
     vecTempLocal(which){
         return Local.vec + which;
@@ -2232,8 +2284,10 @@ export class RegionEmitter {
     emit(){
         const functionIndex = this.emitFunction();
         const { blocks } = this.region;
-        // A callee's copy has no entry. Only guest addresses escape this scope.
+        // Several copies can share an address. Only the original can own an entry.
         const labels = new Map();
+        /** @type {[number, number][] | undefined} */
+        let privateLabels;
         for (let at = 0; at < blocks.length; at++)
         {
             const { start } = blocks[at];
@@ -2241,9 +2295,14 @@ export class RegionEmitter {
             {
                 labels.set(start, this.entryLabel(at));
             }
+            else if (this.context.check)
+            {
+                (privateLabels ??= []).push([this.entryLabel(at), guestOf(start)]);
+            }
         }
         return {
             functionIndex, copiesIndex: this.copiesIndex, labels,
+            ...privateLabels ? { privateLabels } : {},
             unsupported: this.unsupported, refusals: this.refusals, relaxedReads: this.relaxedReads,
             instructions: this.instructions,
             cut: new Set([...this.x87.cut, ...this.unknownBlocks(), ...this.leaving,
@@ -2889,7 +2948,7 @@ export class RegionEmitter {
             // apart, because an `emms` after them releases the hold -- it
             // wrote the empty mask itself -- and leaves the top at the zero
             // the first of them set.
-            b.localGet(Local.mmxTouched).i32const(MMX_TOP).op(I32.and);
+            this.mmxTopReset();
             b.if(EMPTY);
             atState(this.context, b).i32const(0).storeAt('i32_8', layout.x87Top);
             b.end();
@@ -3867,6 +3926,10 @@ export class RegionEmitter {
             .localGet(Local.budget).i32const(0).op(I32.gtS).op(I32.and);
         this.openIf('transfer');
         this.rejoinAt();
+        if (this.context.check)
+        {
+            b.i32const(this.region.entry).globalSet(this.context.check.caller);
+        }
         b.localGet(Local.eip);
         b.localGet(Local.budget);
         for (let local = Local.budget + 1; local < STATE_PARAMS; local++)

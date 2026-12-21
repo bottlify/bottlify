@@ -18,8 +18,8 @@
  * store again, or let go of by the device once it holds them.
  */
 
-import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
-import { LEVEL_SLOTS, LevelBytes, ownBytes } from './objects.js';
+import { ownedBytes } from '../internal/held-bytes.js';
+import { LEVEL_SLOTS, LevelBytes, ownBytes, replaceBytes } from './objects.js';
 
 /**
  * A kind of a level's bytes: `bytesOf` names the bytes a value holds and
@@ -70,6 +70,11 @@ class Waiting extends LevelBytes
     /** @param {import('./objects.js').Level} level @param {any} value */
     write(level, value){
         this.spill.letGo(this.kind, level, this.key, value);
+    }
+
+    /** @param {import('./objects.js').Level} level */
+    letGo(level){
+        this.spill.letGo(this.kind, level, this.key, null);
     }
 }
 
@@ -232,13 +237,7 @@ export function createLevelSpill({ store, kinds, holds, lose }){
          * @param {Spillable['property']} property @param {any} value
          */
         replace(image, property, value){
-            const kind = /** @type {Spillable} */ (spillable.find(one=>one.property === property));
-            const was = ownBytes(image, property);
-            image[property] = value;
-            if (was !== undefined)
-            {
-                letGoOf(kind.bytesOf(was));
-            }
+            replaceBytes(image, property, value);
         },
 
         /** @param {object} image  whether any of its bytes wait in the store */

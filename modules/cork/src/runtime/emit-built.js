@@ -25,7 +25,7 @@ import { ModuleBuilder } from '../wasm/encoder.js';
 import { pageFlagsAt } from './layout.js';
 import { PageFlag, readableFrameOffset } from './pages.js';
 import { valueBytes } from './values.js';
-import { RECORD_ROOM } from './cache.js';
+import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
 
 /**
  * @typedef {Object} BuiltRegion
@@ -46,6 +46,7 @@ import { RECORD_ROOM } from './cache.js';
  * @typedef {Object} BatchRegion  One region of a batch module.
  * @property {string} exportName   its function's export in the module
  * @property {[number, number][]} labels
+ * @property {[number, number][]} [privateLabels]
  * @property {number[]} cut
  * @property {number[]} closed  the starts of the blocks inside its loops that have no entry
  *     (a structured region formed without copies)
@@ -122,7 +123,8 @@ function contextKey(layout, features, options, leaveOut){
         options.resume === true, options.callReturn === true,
         options.linkedCalls !== false, options.looseStacks === true,
         options.checkReads === true, options.flat === true, options.expansion != null,
-        options.crossTailCalls !== false, [...leaveOut].sort()]);
+        options.crossTailCalls !== false, [...leaveOut].sort()])
+        + (options.checkTransfers ? '/' + TRANSFER_CHECKS_VARIANT : '');
 }
 
 /** @type {Map<string, number>} */
@@ -334,7 +336,7 @@ function keptOf(m, first, own, region){
  * @param {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
  *     armHost?: boolean }} features
  * @param {{ hash?: boolean, trapPort?: number, countTransfers?: boolean,
- *     blockProfile?: boolean, timings?: boolean, place?: boolean,
+ *     blockProfile?: boolean, checkTransfers?: boolean, timings?: boolean, place?: boolean,
  *     leaveOut?: Set<string> | string[], wide?: boolean, narrow?: boolean,
  *     precise?: boolean, profileCalls?: boolean, resume?: boolean,
  *     atomic?: boolean,
@@ -382,6 +384,7 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
     const m = new ModuleBuilder();
     const context = prepareModule(m, layout, features, options.memory ?? {}, {
         hash: options.hash === true,
+        checkTransfers: options.checkTransfers === true,
         countTransfers: options.countTransfers === true,
         blockProfile: options.blockProfile === true,
         wide: options.wide === true,
@@ -485,8 +488,10 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
                         ...(ownWindows === true ? { ownWindows } : {}) });
                 functionIndex = translation.functionIndex;
                 copiesIndex = translation.copiesIndex;
+                const { privateLabels } = translation;
                 built = {
                     labels: [...translation.labels],
+                    ...privateLabels ? { privateLabels } : {},
                     cut: [...translation.cut],
                     closed: [...translation.closed],
                     entryTop: translation.entryTop,

@@ -308,6 +308,9 @@ export const SETTINGS = {
     // What tells two runs' keys apart.
     traceStore: { kind: 'debug', value: false,
         doc: 'Translation store keys put, missed and hit, as `entry:hash:top`.' },
+    checkTransfers: { kind: 'debug', value: false,
+        doc: 'Check direct transfers against the entry hash, live regions and code pages.'
+            + ' `transferChecks` reports counts and the first eight mismatches per executor.' },
     // Translated code a write left standing, formed again when it is asked for.
     checkStale: { kind: 'debug', value: false,
         doc: 'Regions still published whose bytes no longer form as they did'
