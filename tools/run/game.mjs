@@ -2096,6 +2096,10 @@ function describe(result, context, calls, symbols){
     {
         say(`  ${line}`);
     }
+    for (const hook of result.hookLog ?? [])
+    {
+        say(`  [hook-log] ${JSON.stringify(hook)}`);
+    }
     for (const line of result.errors ?? [])
     {
         say(`  [page] ${line}`);
