@@ -129,12 +129,15 @@ test('the kept functions line counts a batch\'s and a relink\'s regions by what 
     ()=>{
         assert.equal(describeKept({}), 'kept functions: not measured');
         const counted = { keptBatch: { kept: 7, 'not kept: adds more to the module': 1 },
-            keptRelink: { 'emitted: gone from the run\'s cache': 2, taken: 5 }, keptNotStored: 2 };
+            keptRelink: { 'emitted: gone from the run\'s cache': 2, taken: 5 }, keptNotStored: 2,
+            keptWaits: { chunks: 3, away: 40, notBack: 2, ms: 310.4, longestMs: 250.2 } };
         assert.equal(describeKept(counted), 'kept functions: batches 8: kept 7, not kept: adds'
             + ' more to the module 1; relinks 7: taken 5, emitted: gone from the run\'s cache 2;'
-            + ' puts refused for room 2');
+            + ' puts refused for room 2; relinks held for functions on the disk 3 chunks, 310 ms,'
+            + ' longest 250 ms, 2 of 40 functions not back');
         assert.equal(describeKept({ keptBatch: {}, keptRelink: {}, keptNotStored: 0 }),
-            'kept functions: batches none; relinks none; puts refused for room 0');
+            'kept functions: batches none; relinks none; puts refused for room 0;'
+            + ' relinks held for functions on the disk not measured');
     });
 
 test('the module lives line says what is alive past what is held, and an engine that cannot', ()=>{

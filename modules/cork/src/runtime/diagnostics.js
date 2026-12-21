@@ -253,6 +253,9 @@ export function createDiagnostics(state){
         // emitted again (`keptHow`).
         /** @type {Record<string, number>} */ keptBatch: {},
         /** @type {Record<string, number>} */ keptRelink: {},
+        // The relinks held back for functions not in memory, on the disk or gone: the chunks,
+        // their functions away at first and still away when each went, and how long it was held.
+        keptWaits: { chunks: 0, away: 0, notBack: 0, ms: 0, longestMs: 0 },
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
@@ -604,6 +607,7 @@ export function createDiagnostics(state){
             // went (`keptAs`, `keptHow`), and the puts the run's cache refused for room.
             keptBatch: { ...counts.keptBatch },
             keptRelink: { ...counts.keptRelink },
+            keptWaits: { ...counts.keptWaits },
             keptNotStored: rt.keptCounts.notStored,
             merges: counts.merges,
             // The regions those merges built again, of `relinked`.
