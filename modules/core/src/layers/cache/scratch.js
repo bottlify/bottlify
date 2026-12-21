@@ -274,8 +274,6 @@ export function createScratches(hold){
                         const size = roomFor(length);
                         release();
                         counts.grows++;
-                        // A name of its own each time: the cache lets a name's
-                        // earlier hold go when it is held anew.
                         const got = take(name, `${name}/${number}/${++grows}`, size);
                         room = got.bytes;
                         view = room;

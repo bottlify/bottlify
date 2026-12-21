@@ -26,7 +26,8 @@ fill callback or waiting for an executor. A mutable hold keeps its name until re
 `put`, `fill` or `room` returns false and a competing `hold` returns null. Dropping a prefix removes
 published bodies by name across all readers of the keeper. A reservation stays with its writer
 until completion or abandonment. A body published after the walk can remain under the old prefix
-until another drop or eviction. Process-private holds use separate names.
+until another drop or eviction. Process-private holds use separate names. Within one process, release a
+hold before reusing its key. Releasing the old handle again leaves the new hold intact.
 
 | Store | Where | What it holds | How it works |
 | --- | --- | --- | --- |

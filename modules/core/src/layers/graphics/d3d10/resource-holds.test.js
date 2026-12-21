@@ -29,7 +29,7 @@ import { D3D10CreateDevice, D3D11CreateDevice } from './device.js';
 import { defaultSwapChainDesc } from './dxgi.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
-import { createScratches, roomFor } from '../../cache/scratch.js';
+import { createScratches } from '../../cache/scratch.js';
 import { deviceRooms, testCache, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
@@ -374,14 +374,12 @@ test('the gate fails a hold that hands over what the block held before, or one r
     /** @type {Record<string, import('./device.js').DeviceOptions['holds']>} */
     const mutants = {};
     {
-        const { hold } = await usedCache({ budget: 4 << 20, segmentBytes: 1 << 20 });
+        const cache = await testCache({ budget: 4 << 20, segmentBytes: 1 << 20 });
+        const rooms = createScratches(cache.space('scratch').hold);
         mutants['not zeroed'] = (name, length)=>{
-            const got = hold(name, roomFor(length));
-            return got ? { bytes: got.bytes.subarray(0, length), release: got.release,
-                until: ()=>{} }
-                : (()=>{
-                    throw new Error('no room');
-                })();
+            const got = rooms.hold(name, length);
+            got.bytes.fill(0xcd);
+            return got;
         };
     }
     {

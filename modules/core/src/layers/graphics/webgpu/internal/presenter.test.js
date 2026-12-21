@@ -762,13 +762,14 @@ test('gate: the bytes a presenter sends are the bytes it would upload, for every
         const sent = [];
         /** @type {(() => void)[]} */
         const scheduled = [];
+        const display = heldDisplay(roomy.space('frames'), sent);
         const sending = createPresenter({
             scratches: roomy.api.scratch,
             readMemory: (address, length)=>h.ram.slice(address, address + length),
             windowMemory: windowed
                 ? (address, length)=>h.ram.subarray(address, address + length) : undefined,
             schedule: flush=>scheduled.push(flush),
-            display: heldDisplay(roomy.space('frames'), sent),
+            display,
         });
         const bitCount = [8, 16, 32][next() % 3];
         const width = 1 + next() % 40;
@@ -787,6 +788,7 @@ test('gate: the bytes a presenter sends are the bytes it would upload, for every
         assert.deepEqual([frame.width, frame.height, frame.bytesPerRow, frame.format],
             [width, height, width * 4, 'bgra8unorm'], detail);
         assert.deepEqual(frame.pixels, h.uploaded(), detail);
+        display.shown();
         assert.equal(sending.diagnostics().uploads, 1, 'counted as the upload it stands for');
     }
 });
@@ -1035,13 +1037,14 @@ test('gate: a surface converted in a room of the run\'s cache, in a dirty one an
         /** @type {(() => void)[]} */
         const scheduled = [];
         const ram = new Uint8Array(0x10000);
+        const display = heldDisplay(roomy.space('converted'), sent);
         const sending = createPresenter({
             scratches: roomy.api.scratch,
             readMemory: (address, length)=>ram.slice(address, address + length),
             windowMemory: windowed ? (address, length)=>ram.subarray(address, address + length)
                 : undefined,
             schedule: flush=>scheduled.push(flush),
-            display: heldDisplay(roomy.space('converted'), sent),
+            display,
         });
         // One presenter, frame after frame, of surfaces that grow and shrink:
         // its room is reused, and a smaller picture after a larger one reads
@@ -1061,6 +1064,7 @@ test('gate: a surface converted in a room of the run\'s cache, in a dirty one an
                 palette };
             sending.present(surface);
             scheduled.splice(0).forEach(flush=>flush());
+            assert.equal(sent.length, frame + 1);
             const expected = sent.at(-1).pixels;
             for (const arm of arms)
             {
@@ -1070,6 +1074,7 @@ test('gate: a surface converted in a room of the run\'s cache, in a dirty one an
                 assert.deepEqual(arm.uploaded(), expected,
                     JSON.stringify({ frame, bitCount, width, height, pitch, windowed }));
             }
+            display.shown();
         }
     }
     const figures = held.figures();

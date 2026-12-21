@@ -647,6 +647,9 @@ test('two processes holding their first register block get independent storage',
     assert.equal(b.space('shared').with('body', bytes=>bytes[0]), 71);
     await parent.dispose();
     assert.equal(second.bytes[40], 34);
+    assert.equal(other.hold('1', 512), null, 'the child still owns its saved registers');
+    assert.equal(second.bytes[40], 34);
+    second.release();
     const again = other.hold('1', 512);
     assert.ok(again);
     again.bytes.fill(51);

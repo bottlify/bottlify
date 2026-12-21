@@ -1388,6 +1388,7 @@ export function serveGraphics(scope, deps){
         /** Lets go of the showing thread's bell: a wait on it holds a node thread alive. */
         close(){
             clearInterval(frozen);
+            backendRooms.releaseAll();
             const before = shownBy;
             shownBy = null;
             before?.bell.ring();

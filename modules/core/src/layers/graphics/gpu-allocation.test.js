@@ -153,6 +153,7 @@ async function graphicsWorker(t, gpu, lent){
         {
             served.close();
             await linking.close();
+            assert.equal(served.scratch().held, 0, 'the worker returned its backend rooms');
         }
     });
     await linking.shows.call('graphics', 'open', [{ frames: 'count' }]);
