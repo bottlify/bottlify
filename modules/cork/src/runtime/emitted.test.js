@@ -240,7 +240,7 @@ const EMITTED = {
     // A quadword shift through memory by 32 to 63 is planned as a store (it was taken
     // mod 32 there, as no instruction); the digest's code has none.
     214: '39b17a88817147a4',
-    215: '76562e4cc90e3b28',
+    215: '592ce24172a5e13d',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

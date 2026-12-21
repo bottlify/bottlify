@@ -3980,9 +3980,7 @@ export function stackAccess(e, size){
     }
     else
     {
-        const from = e.b.size;
         e.b.localGet(registerLocal(e, 4)).localSet(Local.addr);
-        e.b.computed(from, e.current, Local.addr);
     }
     if (e.context.looseStacks === true)
     {
@@ -4015,23 +4013,19 @@ export function stackLow(e, below){
         // the host folds into the access. A loose stack's access, not rebased, is
         // tested nowhere and adds the stack's delta or its group's (`armStack`,
         // `planned`), which the low half alone takes.
-        const from = e.b.size;
         e.b.localGet(rsp);
         if (below !== 0)
         {
             e.b.i64const(BigInt(below)).op(I64.sub);
         }
         e.b.localSet(e.space.whole);
-        e.b.computed(from, e.current, e.space.whole);
     }
-    const from = e.b.size;
     e.b.localGet(rsp).op(I64.wrap);
     if (below !== 0)
     {
         e.b.i32const(below).op(I32.sub);
     }
     e.b.localSet(Local.addr);
-    e.b.computed(from, e.current, Local.addr);
 }
 
 /**

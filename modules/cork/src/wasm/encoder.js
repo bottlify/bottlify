@@ -198,8 +198,6 @@ const valueOf = kind=>(kind.startsWith('i64') ? ValType.i64 : kind.startsWith('f
 /** A float constant's little-endian bytes, written here and copied out. */
 const FLOAT_BYTES = new Uint8Array(8);
 const FLOAT_VIEW = new DataView(FLOAT_BYTES.buffer);
-/** A push taken off a body's end (`Body.lift`): an opcode and an operand, six bytes at most. */
-const LIFTED = new Uint8Array(6);
 /** v128 memory access, as SIMD opcodes: `v128.load` and `v128.store`. */
 const SIMD_LOAD = 0;
 const SIMD_STORE = 11;
@@ -346,19 +344,6 @@ export class Body {
         this.constantEnd = -1;
         /** @type {number | bigint | undefined} */
         this.constantKey = undefined;
-        /** Where the last push of a local or a constant starts and ends (`lift`). */
-        this.pushAt = -1;
-        this.pushEnd = -1;
-        /** The locals `computed` notes, each with its last computation: where it starts
-         * (-1 once read), where it ends and whose it is.
-         * @type {{ local: number, from: number, end: number, owner: object | null }[]} */
-        this.notes = [];
-        /** Where the last set a push made a tee ends, its value read. */
-        this.teeEnd = -1;
-        /** The bytes of computations nothing read, as start and end in order: left out as
-         * `span` copies the body. @type {number[]} */
-        this.unread = [];
-        this.spanUnread = 0;
         this.depth = 0;
         // A pair of bits per local, read or written and written.
         this.allocate = allocate;
@@ -426,7 +411,7 @@ export class Body {
 
     /** A position may mark a fixup, so a tee cannot fuse across it. */
     get length(){
-        this.setEnd = this.pushEnd = -1;
+        this.setEnd = -1;
         return this.size;
     }
 
@@ -516,11 +501,6 @@ export class Body {
         this.size = 0;
         this.setEnd = -1;
         this.constantEnd = -1;
-        this.pushEnd = -1;
-        this.notes = [];
-        this.teeEnd = -1;
-        this.unread = [];
-        this.spanUnread = 0;
         this.hints = [];
         this.ranged = false;
         this.range = -1;
@@ -611,8 +591,7 @@ export class Body {
         {
             return;
         }
-        const lifted = above === undefined || twice ? 0 : this.lift();
-        const top = above === undefined || lifted > 0 ? -1 : wide.scratch(above);
+        const top = above === undefined ? -1 : wide.scratch(above);
         const under = twice && above !== undefined ? wide.scratch(above, 1) : -1;
         if (top >= 0)
         {
@@ -636,7 +615,6 @@ export class Body {
         {
             this.localGet(top);
         }
-        this.lower(lifted);
     }
 
     /** `memory.copy` of the places and the i32 length on the stack. */
@@ -656,23 +634,10 @@ export class Body {
 
     /**
      * Consume through `end` in order. A hint at the boundary belongs to the next span,
-     * after any fixups there. No tee can cross a fixup, even an empty one. Computations
-     * nothing read (`computed`) are left out.
+     * after any fixups there. No tee can cross a fixup, even an empty one.
      * @param {Body} source @param {number} end
      */
     span(source, end){
-        const { unread } = source;
-        while (source.spanUnread < unread.length && unread[source.spanUnread] < end)
-        {
-            this.copy(source, unread[source.spanUnread]);
-            source.spanStart = unread[source.spanUnread + 1];
-            source.spanUnread += 2;
-        }
-        return this.copy(source, end);
-    }
-
-    /** `span`, with nothing left out. @param {Body} source @param {number} end */
-    copy(source, end){
         const start = source.spanStart;
         if (end < start || end > source.size)
         {
@@ -701,7 +666,7 @@ export class Body {
         }
         source.spanStart = end;
         this.size = end + shift;
-        this.setEnd = this.constantEnd = this.pushEnd = -1;
+        this.setEnd = this.constantEnd = -1;
         this.ranged ||= source.ranged;
         return this;
     }
@@ -777,9 +742,7 @@ export class Body {
      */
     framed(above, twice, displacement){
         const frames = /** @type {NonNullable<Body['frames']>} */ (this.frames);
-        // A looked up frame writes locals the value may be read from: it is parked there.
-        const lifted = above === undefined || twice || frames.armed < 0 ? 0 : this.lift();
-        const top = above === undefined || lifted > 0 ? -1 : frames.scratch(above);
+        const top = above === undefined ? -1 : frames.scratch(above);
         const under = twice && above !== undefined ? frames.scratch(above, 1) : -1;
         if (top >= 0)
         {
@@ -814,7 +777,7 @@ export class Body {
         {
             this.localGet(top);
         }
-        return this.lower(lifted);
+        return this;
     }
 
     /**
@@ -1011,45 +974,11 @@ export class Body {
         this.touch(index, 1);
         if (this.setEnd === this.size && this.setLocal === index)
         {
-            this.setToTee();
+            this.buffer[this.size - leb128Length(index) - 1] = 0x22;
+            this.setEnd = -1;
             return this;
         }
-        this.readNoted(index);
-        this.pushAt = this.size;
-        this.byte(0x20).u32(index);
-        this.pushEnd = this.size;
-        return this;
-    }
-
-    /**
-     * Takes the last instruction off the body where it pushed a local or a constant and
-     * nothing else, answering its bytes' count (0 where it did not): code for what lies
-     * under it goes in, then `lower` puts it back. Parked in a scratch local meanwhile it
-     * was four bytes more at every store.
-     */
-    lift(){
-        if (this.pushEnd !== this.size)
-        {
-            return 0;
-        }
-        const count = this.size - this.pushAt;
-        for (let i = 0; i < count; i++)
-        {
-            LIFTED[i] = this.buffer[this.pushAt + i];
-        }
-        this.size = this.pushAt;
-        this.setEnd = this.constantEnd = this.pushEnd = -1;
-        return count;
-    }
-
-    /** The push `lift` took off, back on top. @param {number} count */
-    lower(count){
-        this.reserve(count);
-        for (let i = 0; i < count; i++)
-        {
-            this.buffer[this.size++] = LIFTED[i];
-        }
-        return this;
+        return this.byte(0x20).u32(index);
     }
 
     /** @param {number} index */
@@ -1073,69 +1002,11 @@ export class Body {
         const fused = this.setEnd === this.size && this.setConstant === key;
         if (fused)
         {
-            this.setToTee();
+            this.buffer[this.size - leb128Length(this.setLocal) - 1] = 0x22;
+            this.setEnd = -1;
         }
         this.constantKey = key;
         return fused;
-    }
-
-    /** The set just written made a tee. Of what `computed` noted, the tee alone is left
-     * that a push later may read. */
-    setToTee(){
-        const at = this.size - leb128Length(this.setLocal) - 1;
-        this.buffer[at] = 0x22;
-        this.setEnd = -1;
-        this.teeEnd = this.size;
-        for (let i = 0; i < this.notes.length; i++)
-        {
-            const note = this.notes[i];
-            if (note.local === this.setLocal && note.end === this.size)
-            {
-                note.from = at;
-            }
-        }
-    }
-
-    /** @param {number} local  a local pushed: what was computed into it is read */
-    readNoted(local){
-        for (let i = 0; i < this.notes.length; i++)
-        {
-            if (this.notes[i].local === local)
-            {
-                this.notes[i].from = -1;
-            }
-        }
-    }
-
-    /**
-     * Notes that the bytes from `from` on only compute scratch `local`, for `owner`, the
-     * instruction being translated. What was computed into it before is left out of the
-     * finished body (`span`) where no push of it followed: a scratch local holds nothing
-     * past its instruction, so only the same owner's may be read yet, on another way.
-     *
-     * @param {number} from @param {object} owner @param {number} local
-     */
-    computed(from, owner, local){
-        let note = this.notes.find(one=>one.local === local);
-        if (note === undefined)
-        {
-            note = { local, from: -1, end: -1, owner: null };
-            this.notes.push(note);
-        }
-        else if (note.from >= 0 && note.owner !== owner)
-        {
-            // In the body's order: another local's, later in it, may have gone in first.
-            let at = this.unread.length;
-            while (at > 0 && this.unread[at - 2] > note.from)
-            {
-                at -= 2;
-            }
-            this.unread.splice(at, 0, note.from, note.end);
-        }
-        // A first push that made the set before it a tee left its value there: no whole.
-        note.from = this.teeEnd === from ? -1 : from;
-        note.end = this.size;
-        note.owner = owner;
     }
 
     /** @param {number} index */
@@ -1296,9 +1167,7 @@ export class Body {
         {
             if (!this.teesConstant(value | 0))
             {
-                this.pushAt = this.size;
                 this.byte(0x41).s32(value);
-                this.pushEnd = this.size;
             }
             this.constantEnd = this.size;
             return this;
@@ -1335,9 +1204,7 @@ export class Body {
         {
             if (!this.teesConstant(value))
             {
-                this.pushAt = this.size;
                 this.byte(0x42).s32(Number(value));
-                this.pushEnd = this.size;
             }
             this.constantEnd = this.size;
             return this;

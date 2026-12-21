@@ -2234,10 +2234,8 @@ export function prepare(e, operand, options){
         e.fixedNext = fixedAddress(e, operand);
         if (!isLong(e))
         {
-            const from = e.b.size;
             emitAddress(e, operand, true);
             e.b.localSet(Local.addr);
-            e.b.computed(from, e.current, Local.addr);
         }
         else
         {
@@ -2324,9 +2322,7 @@ function windowed(e, operand, store){
         if (e.space !== null)
         {
             // A space's: the constant whole, past 4 GiB for an image there.
-            const from = b.size;
             b.i64const(BigInt(disp)).localSet(e.space.whole);
-            b.computed(from, e.current, e.space.whole);
             return 'whole';
         }
         return 'low';
@@ -2339,10 +2335,8 @@ function windowed(e, operand, store){
         // past the space inside their tables (`pageIndex`) as a 4 GiB one's 32-bit sum
         // is inside RAM; its low half that 32-bit sum, which the host folds into the
         // access where a cut of the whole took an instruction of its own.
-        const from = b.size;
         emitAddress64(e, operand);
         b.localSet(e.space.whole);
-        b.computed(from, e.current, e.space.whole);
         emitAddress(e, operand, true);
         b.localSet(Local.addr);
         return 'whole';
