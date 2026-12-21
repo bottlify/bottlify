@@ -1540,3 +1540,90 @@ test('a line read by a call with a large limit holds a piece of the line, not th
     assert.equal(line(), 'next\n');
     assert.ok(asked.largest <= 4097, `${asked.largest} bytes asked for a line`);
 });
+
+/**
+ * What one read of `count` bytes in text mode answers, as it was made whole:
+ * the range folded at once. The reference the pieces are held to.
+ *
+ * @param {Uint8Array} file @param {number} position @param {number} count
+ */
+function foldedWhole(file, position, count){
+    const raw = file.subarray(position, position + count);
+    /** @type {number[]} */
+    const out = [];
+    for (let at = 0; at < raw.length; at++)
+    {
+        if (raw[at] === 0x1a)
+        {
+            return { out, position: position + raw.length, ended: true };
+        }
+        if (raw[at] === 0x0d && at + 1 === raw.length)
+        {
+            const next = file[position + raw.length];
+            const alone = out.length === 0;
+            if (next !== 0x0a || alone)
+            {
+                out.push(next === 0x0a ? 0x0a : 0x0d);
+            }
+            return { out, position: position + raw.length + (next === 0x0a && alone ? 1 : 0),
+                ended: false };
+        }
+        if (raw[at] !== 0x0d || raw[at + 1] !== 0x0a)
+        {
+            out.push(raw[at]);
+        }
+    }
+    return { out, position: position + raw.length, ended: false };
+}
+
+test('random text files read by random counts answer as the range folded whole does', async()=>{
+    let seed = 0x2545f491;
+    /** @param {number} below */
+    const random = below=>{
+        seed ^= seed << 13;
+        seed ^= seed >>> 17;
+        seed ^= seed << 5;
+        return (seed >>> 0) % below;
+    };
+    const PIECE = 0x10000;
+    let ends = 0;
+    let marks = 0;
+    for (let run = 0; run < 60; run++)
+    {
+        const file = new Uint8Array(PIECE + random(2 * PIECE));
+        const dense = 2 + random(20);
+        for (let at = 0; at < file.length; at++)
+        {
+            file[at] = random(dense) === 0 ? [0x0d, 0x0a, 0x0d][random(3)] : 0x61 + random(26);
+        }
+        const start = random(4);
+        file.set([[0x0d, 0x0a], [0x0d, 0x61], [0x0d, 0x0d]][random(3)], start + PIECE - 1);
+        if (random(3) === 0)
+        {
+            file[random(file.length)] = 0x1a;
+            marks++;
+        }
+        const late = random(4) === 0;
+        const { flat, fns, open, BUFFER } = largeFile(file, random(2) ? 8 : 4, late);
+        const fd = await open(O_RDONLY | O_TEXT);
+        let expected = { out: /** @type {number[]} */ ([]), position: start, ended: false };
+        fns._lseek.handler([fd, start, SEEK_SET]);
+        for (let step = 0; step < 6 && !expected.ended; step++)
+        {
+            const count = step === 0 ? PIECE + random(3) * random(PIECE)
+                : 1 + random([3, 5000, 2 * PIECE][random(3)]);
+            expected = foldedWhole(file, expected.position, count);
+            const what = `run ${run} step ${step} count ${count}`;
+            assert.equal(await fns._read.handler([fd, BUFFER, count]), expected.out.length, what);
+            assert.ok(Buffer.from(flat.buffer, BUFFER, expected.out.length)
+                .equals(Uint8Array.from(expected.out)), what);
+            assert.equal(fns._tell.handler([fd]), expected.position, what);
+        }
+        if (expected.ended)
+        {
+            ends++;
+            assert.equal(await fns._read.handler([fd, BUFFER, 9]), 0, 'nothing past the ^Z');
+        }
+    }
+    assert.ok(marks > 5 && ends > 5, `${marks} files with a ^Z, ${ends} read to it`);
+});
