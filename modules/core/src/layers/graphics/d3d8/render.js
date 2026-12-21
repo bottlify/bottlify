@@ -3548,9 +3548,9 @@ export function createRenderer(options){
      * uploads, where the memory read can say what was written, instead of a
      * comparison of every byte against what the buffer holds. Every page is
      * written at the first look, and for a copy on the GPU made anew, since
-     * what it holds is not known to match -- a dynamic buffer's only stale
-     * (`stale`), and its watch counts from then: every draw from it uploads
-     * what it reaches of those, and an unlock only what was written. A
+     * what it holds is not known to match -- a dynamic buffer's, after a move,
+     * only stale (`stale`), and its watch counts from then: every draw from it
+     * uploads what it reaches of those, and an unlock only what was written. A
      * dynamic buffer moves between storages with one copy on the GPU, which
      * after a move holds the storage left; all of a 4.5 MB buffer counted
      * written at each move, and its unlock uploaded all of it every frame.
@@ -3606,8 +3606,9 @@ export function createRenderer(options){
         {
             return null;
         }
-        const dynamic = ((buffer.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0;
-        if (dynamic)
+        // A dynamic buffer moved: only the draws take what they reach of its new storage.
+        const moved = known !== undefined && ((buffer.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0;
+        if (moved)
         {
             // Looked at from now: only the look, not the pages, is wanted.
             if (watch.changed)
@@ -3620,8 +3621,8 @@ export function createRenderer(options){
             }
         }
         const tracked = { base: buffer.base, gpu, watch,
-            dirty: pageMarksOf(buffer.base, buffer.length, !dynamic),
-            stale: pageMarksOf(buffer.base, buffer.length, dynamic) };
+            dirty: pageMarksOf(buffer.base, buffer.length, !moved),
+            stale: pageMarksOf(buffer.base, buffer.length, moved) };
         writtenPages.set(buffer, tracked);
         return tracked;
     };

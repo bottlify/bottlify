@@ -2094,14 +2094,20 @@ export function createRecording(options){
             // what the part held when it was made, and a managed texture's
             // first upload takes its system copy whatever the locks said -- a
             // program that fills a level under D3DLOCK_READONLY is drawn with
-            // what it wrote on Windows. That first one goes as a write.
+            // what it wrote on Windows. That first one goes as a write. A buffer's never
+            // does: its device takes nothing at the unlock of a lock to read, and bytes
+            // lent to it then would be noted as sent.
             const readOnly = locking && readOnlyLock(args)
-                && (sentParts.get(target)?.has(partOf(args)) === true
+                && (name === 'Lock' || sentParts.get(target)?.has(partOf(args)) === true
                     || typeof (/** @type {any} */ (result))?.then === 'function');
             if (readOnly)
             {
                 const locks = lockedAt.get(target) ?? new Map();
-                locks.set(partOf(args), { address: 0, length: 0, readOnly });
+                // Inside a lock to write of the same part, that one's bytes are still owed.
+                if (!locks.has(partOf(args)))
+                {
+                    locks.set(partOf(args), { address: 0, length: 0, readOnly });
+                }
                 lockedAt.set(target, locks);
             }
             if (making || (locking && !readOnly))
