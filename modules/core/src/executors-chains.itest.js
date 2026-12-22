@@ -224,22 +224,36 @@ test('a program of one thread on a machine of four opens no executor past the pr
     });
 
 test('two threads computing open the executor they want, and run at once on it', async()=>{
-    const executable = buildProgram(['CreateThread', 'WaitForSingleObject', 'ExitProcess'],
-        { first: [0, 0, 0, 0], second: [0, 0, 0, 0] }, ({ call, at, start })=>{
+    // Opening takes half a second, and seconds on a busy machine: the two compute until one
+    // of them is on another processor, however long that is, and then as long again as the
+    // run at once is seen in. One that never opens is the run's limit passed.
+    const executable = buildProgram(
+        ['CreateThread', 'WaitForSingleObject', 'GetCurrentProcessorNumber', 'ExitProcess'],
+        { first: [0, 0, 0, 0], second: [0, 0, 0, 0], moved: [0, 0, 0, 0] },
+        ({ call, at, start })=>{
             /** WaitForSingleObject([slot], INFINITE) @param {string} slot */
             const wait = slot=>[0x6a, 0xff, 0xff, 0x35, ...u32(at(slot)),
                 ...call('WaitForSingleObject')];
+            const until = [
+                0xb9, ...u32(LOOPS / 10), //                 L: mov ecx, LOOPS / 10
+                0x49, 0x75, 0xfd, //                         M: dec ecx; jnz M
+                ...call('GetCurrentProcessorNumber'),
+                0x09, 0x05, ...u32(at('moved')), //          or [moved], eax
+                0x83, 0x3d, ...u32(at('moved')), 0x00, //    cmp dword [moved], 0
+            ];
             return {
                 main: [...start('first'), ...start('second'), ...wait('first'), ...wait('second'),
                     0x6a, 0x07, ...call('ExitProcess')],
                 worker: [
-                    0xb9, ...u32(LOOPS * 10), //       mov ecx, 10 * LOOPS
-                    0x49, 0x75, 0xfd, //               L: dec ecx; jnz L
-                    0x31, 0xc0, 0xc2, 0x04, 0x00, //   xor eax, eax; ret 4
+                    ...until, 0x74, -(until.length + 2) & 0xff, // je L
+                    0xb9, ...u32(LOOPS * 5), //              mov ecx, 5 * LOOPS
+                    0x49, 0x75, 0xfd, //                     N: dec ecx; jnz N
+                    0x31, 0xc0, 0xc2, 0x04, 0x00, //         xor eax, eax; ret 4
                 ],
             };
         });
-    const app = await createApp({ executable, cpu: { cores: 4, eager: false } });
+    const app = await createApp({ executable, windows: 'win7',
+        cpu: { cores: 4, eager: false } });
     try
     {
         assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 7);
