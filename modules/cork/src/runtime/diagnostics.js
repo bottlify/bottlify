@@ -882,7 +882,8 @@ export function createDiagnostics(state){
                     inlineHits: rt.emitCache.hits, handed: rt.keptCounts.handed,
                     notStored: rt.keptCounts.notStored,
                     // How often each was read again, under `timings`.
-                    ...rt.emitCache.tally ? { bodies: rt.emitCache.tally.figures() } : {} },
+                    ...rt.emitCache.tally
+                        ? { bodies: rt.emitCache.tally.figures(rt.regions) } : {} },
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
         };
     };

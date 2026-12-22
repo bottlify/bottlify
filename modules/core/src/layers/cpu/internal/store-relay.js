@@ -161,6 +161,10 @@ export function answerStoreAsks({ store, space, kept, failed }){
             recorded: modules.recorded,
             keepRoom: functions.room,
             kept: functions.recorded,
+            /** A function of the executor's on the run's disk, asked back into memory: only
+             * the process's reader has the keeper bring one back. Whether it is there now.
+             * @param {string} name @returns {boolean} */
+            keptBack: name=>kept?.with(name, ()=>true) === true,
             /** Only the process can reserve a body in the executor's cache.
              * @param {string} key @param {string} room */
             async inflate(key, room){
@@ -503,9 +507,28 @@ export function storeClient({ ask: request, call, tell }){
                 const at = request('keepRoom', [name, length]);
                 return writeRoom(memory, at, length, writeBody, 'kept', name);
             };
+            /** The names asked back and not answered yet. @type {Set<string>} */
+            const coming = new Set();
+            /** @param {string} name */
+            const askBack = name=>{
+                if (read.space.look(name) === 'cold' && !coming.has(name))
+                {
+                    coming.add(name);
+                    // A link closed meanwhile brings none: the function is emitted again.
+                    call('keptBack', [name]).catch(()=>false).then(()=>coming.delete(name));
+                }
+            };
             return {
                 space: {
-                    with: (name, take)=>read.space.with(name, take),
+                    with(name, take){
+                        const taken = read.space.with(name, take);
+                        if (taken === undefined)
+                        {
+                            askBack(name);
+                        }
+                        return taken;
+                    },
+                    look: read.space.look,
                     fill,
                     put: (name, bytes)=>fill(name, bytes.length, plainWriter(bytes)),
                 },

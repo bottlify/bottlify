@@ -154,7 +154,7 @@ export function createTranslators(state){
      * diagnostics say (`kept`). */
     const emitCache = kept !== null ? keptEmitCache(kept.space, keptCounts,
         import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
-            ? createKeptTally() : undefined) : undefined;
+            ? createKeptTally(kept.space) : undefined) : undefined;
     /** The options both the inline emitter and the worker's take. */
     const fixedOptions = {
         checkTransfers: rt.transferChecks !== undefined,

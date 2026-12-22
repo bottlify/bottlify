@@ -17,6 +17,15 @@ import { ownLayout } from './layout.js';
 
 const ok = /** @type {any} */ ({ ok: true });
 
+/** Where the tallies of one run leave their marks. */
+const marks = ()=>{
+    /** @type {Set<string>} */
+    const names = new Set();
+    return { put: (/** @type {string} */ name)=>Boolean(names.add(name)),
+        look: (/** @type {string} */ name)=>(names.has(name) ? /** @type {const} */ ('hot') : null) };
+};
+const none = { bodies: 0, bytes: 0 };
+
 test('a body is counted by its reads, its region\'s relink and who wrote it', ()=>{
     const tally = createKeptTally();
     for (const [name, bytes] of /** @type {[string, number][]} */ ([['a', 10], ['b', 20],
@@ -33,15 +42,45 @@ test('a body is counted by its reads, its region\'s relink and who wrote it', ()
     // Another runtime's body, and one not kept.
     tally.batch({ results: [ok, ok], keptAs: ['x other', '!too large'],
         keptHow: ['taken', 'emitted: never'] });
-    assert.deepEqual(tally.figures(), {
+    assert.deepEqual(tally.figures([{ kept: 'x c' }]), {
         written: { bodies: 4, bytes: 150 }, neverRead: { bodies: 3, bytes: 140 },
         readOnce: { bodies: 1, bytes: 10 }, readMore: { bodies: 0, bytes: 0 },
-        relinked: { bodies: 3, bytes: 110 }, elsewhere: { bodies: 1, reads: 1 } });
+        relinked: { bodies: 3, bytes: 110 },
+        unread: { waiting: { bodies: 1, bytes: 40 }, adopted: none, gone: none,
+            emittedAnew: { bodies: 2, bytes: 100 } },
+        elsewhere: { bodies: 1, reads: 1, byBatches: 1, afterWriter: 0, afterOther: 0 } });
+    const c = { bodies: 1, bytes: 40 };
+    assert.deepEqual(tally.figures([{ kept: 'x c', linked: true }]).unread.adopted, c);
+    assert.deepEqual(tally.figures([{ kept: '!too large' }, {}]).unread.gone, c);
     tally.batch({ results: [ok], keptAs: ['x a'], keptHow: ['taken'] });
-    assert.deepEqual(tally.figures().readMore, { bodies: 1, bytes: 10 });
+    assert.deepEqual(tally.figures([]).readMore, { bodies: 1, bytes: 10 });
     // Another function under the name is another body.
     tally.wrote('a', 11);
-    assert.deepEqual(tally.figures().neverRead, { bodies: 4, bytes: 151 });
+    assert.deepEqual(tally.figures([]).neverRead, { bodies: 4, bytes: 151 });
+});
+
+test('a take of another runtime\'s function is told apart by whose relink came before it', ()=>{
+    const space = marks();
+    const [writer, other, third] = [0, 1, 2].map(()=>createKeptTally(space));
+    writer.wrote('a', 10);
+    const take = { results: [ok], keptAs: ['x a'], keptHow: ['taken'] };
+    const seen = (/** @type {typeof writer} */ tally)=>tally.figures([]).elsewhere;
+    other.batch(take);
+    assert.deepEqual(seen(other),
+        { bodies: 1, reads: 1, byBatches: 1, afterWriter: 0, afterOther: 0 });
+    // Its own relink takes it: after no one's.
+    other.batch(take, ['x a']);
+    assert.deepEqual(seen(other),
+        { bodies: 1, reads: 2, byBatches: 1, afterWriter: 0, afterOther: 0 });
+    third.batch(take);
+    assert.deepEqual(seen(third),
+        { bodies: 1, reads: 1, byBatches: 1, afterWriter: 0, afterOther: 1 });
+    writer.batch(take, ['x a']);
+    third.batch(take, ['x a']);
+    assert.deepEqual(seen(third),
+        { bodies: 1, reads: 2, byBatches: 1, afterWriter: 1, afterOther: 2 });
+    assert.deepEqual(seen(writer),
+        { bodies: 0, reads: 0, byBatches: 0, afterWriter: 0, afterOther: 0 });
 });
 
 test('a relink told what its regions were kept as counts the function it takes', ()=>{
@@ -69,12 +108,12 @@ test('a relink told what its regions were kept as counts the function it takes',
     const first = relinkBatch(relink, layout, features, { hash: true }, cache);
     const [[, { length }]] = bodies;
     const all = { bodies: 1, bytes: length };
-    assert.deepEqual([tally.figures().neverRead, tally.figures().relinked],
+    assert.deepEqual([tally.figures([]).neverRead, tally.figures([]).relinked],
         [all, { bodies: 0, bytes: 0 }]);
     const second = relinkBatch({ ...relink, kept: first.keptAs }, layout, features,
         { hash: true }, cache);
     assert.deepEqual(second.keptHow, ['taken']);
-    assert.deepEqual([tally.figures().readOnce, tally.figures().relinked], [all, all]);
+    assert.deepEqual([tally.figures([]).readOnce, tally.figures([]).relinked], [all, all]);
 });
 
 for (const worker of [true, false])
@@ -88,7 +127,10 @@ for (const worker of [true, false])
         const space = { ...inner,
             /** @param {string} name @param {Uint8Array} bytes */
             put(name, bytes){
-                put.set(name, bytes.length);
+                if (!name.startsWith('relinked-by-'))
+                {
+                    put.set(name, bytes.length);
+                }
                 return inner.put(name, bytes);
             },
             fill: /** @type {NonNullable<typeof inner.fill>} */ ((name, length, write)=>{
@@ -125,7 +167,17 @@ for (const worker of [true, false])
             assert.equal(figures.written.bytes, [...put.values()].reduce((a, b)=>a + b, 0));
             assert.equal(figures.readOnce.bodies + figures.readMore.bodies, starts.length);
             assert.equal(figures.relinked.bodies, starts.length);
-            assert.deepEqual(figures.elsewhere, { bodies: 0, reads: 0 });
+            assert.equal(figures.elsewhere.reads, 0);
+            // Another runtime of the run comes to the same code only now.
+            const late = machine({ timings: true, kept: { space, prefix: 'cork/',
+                join: ()=>run.join() } });
+            late.write(starts[0], piece(0, 50, 3).code);
+            late.runtime.noteHot(starts[0], 0, 2);
+            await translateUntil(late, ()=>late.runtime.entryOf(starts[0]) >= 0);
+            const { elsewhere } = /** @type {any} */ (late.runtime.diagnostics()).kept.bodies;
+            assert.deepEqual(elsewhere,
+                { bodies: 1, reads: 1, byBatches: 1, afterWriter: 1, afterOther: 0 });
+            await late.runtime.flush();
         }
         finally
         {

@@ -146,9 +146,13 @@ test('the kept functions line says how often each was read again, and the batch 
     const [none, one, two] = [0, 1, 2].map(n=>({ bodies: n, bytes: n << 20 }));
     const said = describeKept({ keptBatch: {}, keptRelink: {}, kept: { bodies: { written: two,
         neverRead: one, readOnce: one, readMore: none, relinked: one,
-        elsewhere: { bodies: 3, reads: 4 } } } });
-    assert.ok(said.endsWith('; written 2 (2.0 MiB): never read 1 (1.0 MiB), once 1 (1.0 MiB),'
-        + ' more 0 (0.0 MiB), of regions relinked 1 (1.0 MiB); another runtime\'s 3, read 4 times'),
+        unread: { waiting: one, adopted: none, emittedAnew: none, gone: none },
+        elsewhere: { bodies: 3, reads: 4, byBatches: 3, afterWriter: 2, afterOther: 1 } } } });
+    assert.ok(said.endsWith('; written 2 (2.0 MiB): never read 1 (1.0 MiB) - not relinked'
+        + ' yet 1 (1.0 MiB), relinked elsewhere 0 (0.0 MiB), emitted anew 0 (0.0 MiB), no region\'s'
+        + ' 0 (0.0 MiB) -, once 1 (1.0 MiB),'
+        + ' more 0 (0.0 MiB), of regions relinked 1 (1.0 MiB); another runtime\'s 3, read 4 times,'
+        + ' 3 of them by batches, 2 after its writer\'s relink, 1 after another\'s'),
     said);
     assert.equal(describeBatchRooms({}), 'batch rooms: not measured');
     assert.equal(describeBatchRooms({ batchRooms: { batches: 5, none: 1, ranges: 9,

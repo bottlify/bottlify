@@ -51,10 +51,16 @@ function bodiesOf(bodies){
     }
     /** @param {{ bodies: number, bytes: number }} one */
     const said = one=>`${one.bodies} (${mib(one.bytes)} MiB)`;
-    return `; written ${said(bodies.written)}: never read ${said(bodies.neverRead)}, once`
+    const { waiting, adopted, emittedAnew, gone } = bodies.unread;
+    const { elsewhere } = bodies;
+    return `; written ${said(bodies.written)}: never read ${said(bodies.neverRead)} - not`
+        + ` relinked yet ${said(waiting)}, relinked elsewhere ${said(adopted)}, emitted anew`
+        + ` ${said(emittedAnew)}, no region's ${said(gone)} -, once`
         + ` ${said(bodies.readOnce)}, more ${said(bodies.readMore)}, of regions relinked`
-        + ` ${said(bodies.relinked)}; another runtime's ${bodies.elsewhere.bodies}, read`
-        + ` ${bodies.elsewhere.reads} times`;
+        + ` ${said(bodies.relinked)}; another runtime's ${elsewhere.bodies}, read`
+        + ` ${elsewhere.reads} times, ${elsewhere.byBatches} of them by batches,`
+        + ` ${elsewhere.afterWriter} after its writer's relink, ${elsewhere.afterOther} after`
+        + ' another\'s';
 }
 
 /**
