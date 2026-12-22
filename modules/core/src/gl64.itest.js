@@ -37,8 +37,9 @@ const holds = (bytes, part)=>{
 };
 
 /**
- * What fails with the image past 4 GiB, which fails this test once it passes: the command
- * ring carries an array's pointer as one dword (`glVertexPointer`, commands.js).
+ * What fails with the image past 4 GiB, which fails this test once it passes: opengl32's
+ * table says how many bytes a command takes and not which are addresses, so the bridge hands
+ * glVertexPointer the low half of its array's.
  */
 const FAILING_PAST_4_GIB = ['FAIL glGetPointerv writes the pointer whole'];
 
