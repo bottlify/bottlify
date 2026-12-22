@@ -111,6 +111,54 @@ function triangle(r, at){
     }
 }
 
+test('a value written in place after a draw does not change what the cached uniforms compare'
+    + ' with', ()=>{
+    /** @type {Record<string, (scene: any) => number[]>} */
+    const parts = {
+        color: scene=>scene.current.color,
+        secondary: scene=>scene.current.secondary,
+        normal: scene=>scene.current.normal,
+        texCoords: scene=>scene.current.texCoords[0],
+        'environment colour': scene=>scene.units[0].env.colour,
+        'fog colour': scene=>scene.fog.colour,
+        'clip plane': scene=>scene.clipPlanes[0],
+    };
+    for (const [name, listOf] of Object.entries(parts))
+    {
+        const r = rig();
+        const { context, renderer } = r;
+        triangle(r, 0x1000);
+        context.glEnableClientState(GL.VERTEX_ARRAY);
+        context.glVertexPointer(3, GL.FLOAT, STRIDE, 0x1000);
+        context.glEnable(GL.FOG);
+        context.glEnable(GL.CLIP_PLANE0);
+        context.glGenTextures(1);
+        context.glBindTexture(GL.TEXTURE_2D, 1);
+        context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+        context.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+            0x2000);
+        context.glEnable(GL.TEXTURE_2D);
+        let write = false;
+        const { drawArrays } = renderer;
+        renderer.drawArrays = (drawn, request, sceneOf)=>drawArrays(drawn, request, ()=>{
+            const scene = sceneOf();
+            if (write)
+            {
+                /** @type {any} */ (scene.current).version++;
+                /** @type {number[]} */ (listOf(scene))[0] += 0.25;
+            }
+            return scene;
+        });
+        const built = ()=>renderer.diagnostics().uniformsBuilt;
+        context.glDrawArrays(GL.TRIANGLES, 0, 3);
+        context.glDrawArrays(GL.TRIANGLES, 0, 3);
+        assert.equal(built(), 1, `${name}: nothing changed`);
+        write = true;
+        context.glDrawArrays(GL.TRIANGLES, 0, 3);
+        assert.equal(built(), 2, `${name}: written in place`);
+    }
+});
+
 test('a current colour taking turns between draws rebuilds each block and makes no record of'
     + ' the current attributes', async()=>{
     const r = rig();

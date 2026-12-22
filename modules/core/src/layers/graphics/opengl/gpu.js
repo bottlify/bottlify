@@ -3722,6 +3722,24 @@ export function createGpuRenderer(services){
         return matrices.mvp;
     };
 
+    /**
+     * `values` copied into the list at `at` of `lists`, made once: what a cache compares
+     * later is its own, since the context writes its lists in place.
+     *
+     * @param {any} lists @param {number | string} at @param {ArrayLike<number>} values
+     */
+    const keepNumbers = (lists, at, values)=>{
+        const own = lists[at] ??= [];
+        while (own.length > values.length)
+        {
+            own.pop();
+        }
+        for (let i = 0; i < values.length; i++)
+        {
+            own[i] = values[i];
+        }
+    };
+
     /** @param {readonly number[]} a @param {readonly number[]} b */
     const sameNumbers = (a, b)=>{
         if (a === b)
@@ -3760,8 +3778,8 @@ export function createGpuRenderer(services){
         for (let i = 0; i < units.length; i++)
         {
             const unit = units[i];
-            if (unit.index !== kept.unitIndices[i] || unit.env.colour !== kept.unitColours[i]
-                || unit.generation !== null)
+            if (unit.index !== kept.unitIndices[i] || unit.generation !== null
+                || !sameNumbers(unit.env.colour, kept.unitColours[i]))
             {
                 return false;
             }
@@ -3784,7 +3802,7 @@ export function createGpuRenderer(services){
         for (let i = 0; i < units.length; i++)
         {
             kept.unitIndices[i] = units[i].index;
-            kept.unitColours[i] = units[i].env.colour;
+            keepNumbers(kept.unitColours, i, units[i].env.colour);
             kept.unitsGenerate ||= units[i].generation !== null;
         }
     };
@@ -3792,7 +3810,7 @@ export function createGpuRenderer(services){
     /**
      * Whether the current attributes read as the cache's parts did: the context's record
      * (`currentAttributes`) at the version they were taken at, or the same values.
-     * @param {import('./pipeline.js').Scene['current']} a  the cache's own record of the parts
+     * @param {Omit<import('./pipeline.js').Scene['current'], 'position'>} a  the cache's own
      * @param {import('./pipeline.js').Scene['current']} b
      */
     const sameCurrent = (a, b)=>{
@@ -3851,7 +3869,8 @@ export function createGpuRenderer(services){
             return false;
         }
         return a.mode === b.mode && a.density === b.density && a.start === b.start
-            && a.end === b.end && a.fromCoordinate === b.fromCoordinate && a.colour === b.colour;
+            && a.end === b.end && a.fromCoordinate === b.fromCoordinate
+            && sameNumbers(a.colour, b.colour);
     };
 
     /**
@@ -3887,7 +3906,8 @@ export function createGpuRenderer(services){
      * @type {WeakMap<object, { matrices: object, matrixVersion: number,
      *           unitIndices: number[], unitColours: any[], unitCount: number,
      *           unitsGenerate: boolean,
-     *           current: import('./pipeline.js').Scene['current'],
+     *           current: { color: number[], secondary: number[], normal: number[],
+     *               texCoords: number[][], fogCoord: number, version: number | undefined },
      *           fog: import('./pipeline.js').Scene['fog'],
      *           fogValues: NonNullable<import('./pipeline.js').Scene['fog']>,
      *           alphaTest: import('./pipeline.js').Scene['alphaTest'],
@@ -4009,22 +4029,35 @@ export function createGpuRenderer(services){
         // nor its records, which the next draw fills again.
         const kept = cached ?? { matrices: scene.matrices, matrixVersion: 0,
             unitIndices: [], unitColours: [], unitCount: 0, unitsGenerate: false,
-            current: { ...scene.current },
+            current: { color: [], secondary: [], normal: [], texCoords: [], fogCoord: 0,
+                version: -1 },
             fog: null, fogValues: { mode: 0, density: 0, start: 0, end: 0, colour: [],
                 fromCoordinate: false }, alphaTest: null, depthDirection, block: slot,
             lit: false, clipPlanes: [], clipCount: 0, ySign, height: 0, upperLeft, zeroToOne };
         kept.matrices = scene.matrices;
         kept.matrixVersion = scene.matrices.version;
         keepUnits(kept, scene.units);
-        // The parts, which are never written in place, not the context's record, which is.
         const parts = kept.current;
-        parts.color = current.color;
-        parts.secondary = current.secondary;
-        parts.normal = current.normal;
-        parts.texCoords = current.texCoords;
+        keepNumbers(parts, 'color', current.color);
+        keepNumbers(parts, 'secondary', current.secondary);
+        keepNumbers(parts, 'normal', current.normal);
+        while (parts.texCoords.length > texCoords.length)
+        {
+            parts.texCoords.pop();
+        }
+        for (let unit = 0; unit < texCoords.length; unit++)
+        {
+            keepNumbers(parts.texCoords, unit, texCoords[unit]);
+        }
         parts.fogCoord = current.fogCoord;
         parts.version = current.version;
-        kept.fog = scene.fog === null ? null : Object.assign(kept.fogValues, scene.fog);
+        kept.fog = scene.fog === null ? null : kept.fogValues;
+        if (scene.fog !== null)
+        {
+            const { colour } = kept.fogValues;
+            Object.assign(kept.fogValues, scene.fog).colour = colour;
+            keepNumbers(kept.fogValues, 'colour', scene.fog.colour);
+        }
         kept.alphaTest = scene.alphaTest;
         kept.depthDirection = depthDirection;
         kept.block = slot;
@@ -4032,7 +4065,7 @@ export function createGpuRenderer(services){
         kept.clipCount = scene.clipPlanes.length;
         for (let plane = 0; plane < kept.clipCount; plane++)
         {
-            kept.clipPlanes[plane] = scene.clipPlanes[plane];
+            keepNumbers(kept.clipPlanes, plane, scene.clipPlanes[plane]);
         }
         kept.ySign = ySign;
         kept.height = target.height;
