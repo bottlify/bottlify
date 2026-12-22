@@ -140,31 +140,33 @@ async function run32(seed, translate){
 
 /**
  * @param {number} seed @param {boolean} translate
- * @param {boolean} [renamed]  the host names other bounds for the stack at each trap the
- *     function makes, its caller's call waiting: what a thread's never do
+ * @param {{ renamed?: boolean, codeHigh?: number }} [options]  `renamed`: the host names other
+ *     bounds for the stack at each trap the function makes, its caller's call waiting: what a
+ *     thread's never do; `codeHigh`: how far past its place the code lies
  * @returns {Promise<Ran>}
  */
-async function run64(seed, translate, renamed = false){
+async function run64(seed, translate, { renamed = false, codeHigh = 0 } = {}){
     // The data area across a frame's end below 4 GiB, its second part's frame elsewhere: the
     // thread's stack is what lies before that end, the other stack past it.
     const past = 0xf000;
     const low = CORPUS.dataAt + past;
     const high = low + 0x1000;
-    const m = machine({ space: 8 * 2 ** 30, high: past, apart: 0x40000,
+    const m = machine({ space: 8 * 2 ** 30, high: past, apart: 0x40000, codeHigh,
         config: { precise: false, leafCalls: false },
         ...renamed ? { trapPort: TRAP_PORT } : {} });
     const at = CORPUS.codeAt;
-    const table = at + 0x8000;
+    // In the other stack's area, above its top: reached by a disp32 wherever the code is.
+    const table = high + 0xc00;
     const program = generate(64, seed, { at, table, low: low + 0x40, high, other: high + 0x800,
         asks: renamed });
     // The program ends past its code, where the harness's jump out lies.
-    const code = [...program.code, ...new Array(table - at - program.code.length).fill(0x90),
-        ...program.table];
+    const { code } = program;
     code.splice(program.end, 5, 0xe9, ...le(code.length - (program.end + 5)));
     writeStackBounds(m.view, m.layout, low, high);
     load(m, { code: Buffer.from(code).toString('hex'), seed, flags: 0,
         regs: Array.from({ length: 16 }, (_, r)=>(r === 4 ? high - START : r * 0x1111)
             .toString(16)) });
+    new Uint8Array(m.memory.buffer).set(program.table, m.place(table) ?? 0);
     writeStackBounds(m.view, m.layout, low, high);
     let traps = 0;
     let waiting = 0;
@@ -210,8 +212,8 @@ test('a stack\'s bounds named anew while a call is out change nothing a program 
         let waiting = 0;
         for (let seed = 1; seed <= 80; seed++)
         {
-            const interpreted = await run64(seed, false, true);
-            const ran = await run64(seed, true, true);
+            const interpreted = await run64(seed, false, { renamed: true });
+            const ran = await run64(seed, true, { renamed: true });
             assert.deepEqual(ran.seen, interpreted.seen, `seed ${seed}`);
             missed += ran.missed > 0 ? 1 : 0;
             waiting += Number(ran.waiting);
@@ -219,3 +221,23 @@ test('a stack\'s bounds named anew while a call is out change nothing a program 
         assert.ok(missed > 40, `${missed} of 80 programs left for an esp elsewhere`);
         assert.ok(waiting > 80 * TURNS / 2, `${waiting} traps with a call waiting`);
     });
+
+test('a function met off its thread\'s stack is translated again without the stack\'s delta,'
+    + ' its code past 4 GiB too', async()=>{
+    for (const codeHigh of [0, 2 ** 32])
+    {
+        let missed = 0;
+        let most = 0;
+        for (let seed = 1; seed <= 40; seed++)
+        {
+            const interpreted = await run64(seed, false, { codeHigh });
+            const ran = await run64(seed, true, { codeHigh });
+            assert.deepEqual(ran.seen, interpreted.seen, `seed ${seed}, code at ${codeHigh}`);
+            missed += ran.missed > 0 ? 1 : 0;
+            most = Math.max(most, ran.missed);
+        }
+        assert.ok(missed > 20, `${missed} of 40 programs left for an esp elsewhere`);
+        // Each region once, and every instruction may start one here: not again each turn.
+        assert.ok(most < TURNS - WARM, `${most} ways out of one program, code at ${codeHigh}`);
+    }
+});

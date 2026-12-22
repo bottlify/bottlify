@@ -197,10 +197,10 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 const turns = TURNS * (TURNS + 1) / 2;
                 assert.equal(code >>> 0, (turns + 1 + 2 * (turns + 5)) >>> 0);
                 const { cork } = layerOf(app, 'cpu').metrics;
-                // In long mode only the thread's own stack is translated on.
-                assert.ok(cork.translatedShare > (bits === 32 ? 0.9 : 0.4),
-                    `translated share ${cork.translatedShare}`);
-                assert.ok(cork.untranslatedBy.stackFrame > 0, 'no function met the other stack');
+                assert.ok(cork.translatedShare > 0.9, `translated share ${cork.translatedShare}`);
+                // A function met on the other stack leaves once, then is made for either.
+                const { stackFrame } = cork.untranslatedBy;
+                assert.ok(stackFrame > 0 && stackFrame < 100, `${stackFrame} left for a stack`);
             }
             finally
             {

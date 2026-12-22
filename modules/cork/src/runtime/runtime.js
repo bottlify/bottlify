@@ -277,7 +277,7 @@ export function createCorkRuntime(env){
                     this.noteHot(record.entry, record.entryTop, 256);
                 }
             }
-            else if (!wide && kind === 'untranslated'
+            else if (kind === 'untranslated'
                 && (code >>> 8 === STACK_FRAME_MISS || code >>> 8 === FIXED_FRAME_MISS))
             {
                 const mask = code >>> 8 === STACK_FRAME_MISS ? 1 : 2;
