@@ -30,7 +30,7 @@ index 27fe13f1c..25946d1ed 100644
              const region = regionOfRecord(record, eip) ?? (record === null
                  ? formNew(eip, entryTop, shared) : formAt(eip, record.shape, shared));
 +            const formingTook = performance.now() - formingAt;
-+            if (formingTook > counts.longestForming.ms)
++            if (record === null && formingTook > counts.longestForming.ms)
 +            {
 +                counts.longestForming = { ms: formingTook, entry: eip, blocks: region.blocks.length,
 +                    bytes: region.blocks.reduce((sum, one)=>sum + one.end - one.start, 0),
