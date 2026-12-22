@@ -59,7 +59,7 @@ import {
     fixedFrameMiss, isStackPointer, leftUnwritten,
     planLoop, planInTables, WindowPlan, ramAlways, readsWrapped, registersChanged, registerValues,
     stackWindow,
-    HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS,
+    HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedEnd,
 } from './memory.js';
 import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, shiftCountMask, widthOf } from './width.js';
@@ -299,7 +299,7 @@ const EXIT_KINDS = 8;
 const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from: 13,
     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
     fixedBits: 20, frameMiss: 21, frameCode: 22, pageLow: 23, pageHigh: 24, openPage: 25,
-    pagesShut: 26 };
+    pagesShut: 26, runAway: 27, crtSize: 28 };
 
 /** The mark of the region's end, before its epilogue (`markBlock`). */
 export const BLOCK_MARK_END = 0xfff;
@@ -1653,7 +1653,7 @@ export class RegionEmitter {
         /** A memory64's (`Body.memory64`): a store's values held in the frames' scratch. */
         this.memory64 = memory64Of(this.layout, scratch);
         this.b.memory64 = this.memory64;
-        /** Each access group's frame delta local (`frameDelta`). @type {Map<object, number>} */
+        /** Each access group's frame delta local (`frameDelta`). @type {Map<object | number, number>} */
         this.frameDeltas = new Map();
         /** The stack's delta local (`stackDelta`), -1 until made. */
         this.stackDeltaLocal = -1;
@@ -1666,7 +1666,7 @@ export class RegionEmitter {
         this.fixedFrames = new Map();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
         this.fixedPages = new Map();
-        this.lazyLocals = i32Table(LOCAL_USES.pagesShut + 1).fill(-1);
+        this.lazyLocals = i32Table(LOCAL_USES.crtSize + 1).fill(-1);
         this.hasFixedOperands = this.frames !== null && !(frameFallback & 2)
             && this.use.fixed;
         this.stackLowOffset = 0;
@@ -2202,9 +2202,10 @@ export class RegionEmitter {
 
     /**
      * The local a group's frame delta is kept in from its check to its accesses
-     * (`emitGroupChecks`, `planned` in `memory.js`).
+     * (`emitGroupChecks`, `planned` in `memory.js`), or a pointer's, a local, whose frame
+     * was taken for a run (`takeFrame`).
      *
-     * @param {object} group
+     * @param {object | number} group
      */
     frameDelta(group){
         let local = this.frameDeltas.get(group);
@@ -6442,7 +6443,7 @@ export class RegionEmitter {
         if (table === undefined || next.instructions.length !== 1 || this.width.bits !== 32
             || this.x87.active || this.context.precise === true || !readsWrapped(this.context)
             || branch?.op !== 'ja' || compare?.op !== 'cmp'
-            || table.address + 4 * table.entries.length > this.layout.ramSize
+            || table.address + 4 * table.entries.length > fixedEnd(this)
         || this.layout.space !== undefined)
         {
             return false;

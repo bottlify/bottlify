@@ -527,6 +527,24 @@ export class BlockMemory {
     }
 
     /**
+     * `place` of the first of two runs, the second placed too: bringing the second's frame
+     * in may put the first's out, so the first is asked for until it stays.
+     *
+     * @param {number} first @param {number} second
+     */
+    placeBoth(first, second){
+        for (;;)
+        {
+            const at = this.place(first);
+            this.place(second);
+            if (this.place(first) === at)
+            {
+                return at;
+            }
+        }
+    }
+
+    /**
      * Ask the host to bring the frame back. Another thread can evict it again
      * before we load its entry, so the caller checks each new delta.
      *
@@ -897,7 +915,7 @@ export class BlockMemory {
      * @param {boolean} down
      */
     repeat(copy, to, from, size, count, value, down){
-        const { pageFlags, ramBytes } = this;
+        const { pageFlags } = this;
         let n = Math.min(count, pageRoom(to, size, down));
         if (copy)
         {
@@ -912,7 +930,6 @@ export class BlockMemory {
         // The run's lowest bytes: going down, the pointers less the bytes
         // before their own elements. Each run lies in one page, so in one frame.
         const low = down ? to + size - bytes : to;
-        const lowAt = this.place(low);
         if (copy)
         {
             if ((pageFlags[from >>> 12] & PageFlag.INACCESSIBLE) !== 0
@@ -920,16 +937,20 @@ export class BlockMemory {
             {
                 return 0;
             }
-            const source = this.place(down ? from + size - bytes : from);
-            ramBytes.copyWithin(lowAt, source, source + bytes);
+            const lowest = down ? from + size - bytes : from;
+            const lowAt = this.placeBoth(low, lowest);
+            const source = this.place(lowest);
+            // The views read after the places, which may have made them again (`fit`).
+            this.ramBytes.copyWithin(lowAt, source, source + bytes);
         }
         else
         {
+            const lowAt = this.place(low);
             const word = value >>> 0;
             const byte = word & 0xff;
             if (word === (size === 4 ? byte * 0x01010101 : size === 2 ? byte * 0x0101 : byte))
             {
-                ramBytes.fill(byte, lowAt, lowAt + bytes);
+                this.ramBytes.fill(byte, lowAt, lowAt + bytes);
             }
             else
             {
@@ -966,7 +987,7 @@ export class BlockMemory {
      * @param {boolean} down @param {boolean} stopOnEqual
      */
     pass(compare, to, from, size, count, value, down, stopOnEqual){
-        const { pageFlags, ramBytes, view, ramBase } = this;
+        const { pageFlags, ramBase } = this;
         let n = Math.min(count, pageRoom(to, size, down));
         if (compare)
         {
@@ -979,8 +1000,10 @@ export class BlockMemory {
         }
         const step = down ? -size : size;
         // Each pointer's elements lie in its one page, so in one frame.
-        const toAt = this.place(to);
+        const toAt = compare ? this.placeBoth(to, from) : this.place(to);
         const apart = compare ? this.place(from) - toAt : 0;
+        // The views after the places, which may have made them again (`fit`).
+        const { ramBytes, view } = this;
         const wanted = size === 4 ? value >>> 0 : value & (size === 2 ? 0xffff : 0xff);
         let k = 0;
         for (let address = toAt; k < n - 1; k++, address += step)
@@ -1014,8 +1037,8 @@ export class BlockMemory {
         {
             return sameBytes(this, address, bytes);
         }
-        const { ramBytes } = this;
         const at = this.place(address);
+        const { ramBytes } = this;
         for (let i = 0; i < n; i++)
         {
             if (ramBytes[at + i] !== bytes[i])
