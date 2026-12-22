@@ -28,7 +28,7 @@
  */
 
 import { writeMade } from '../../../system/port.js';
-import { ACCOUNT_UNIT, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_TRIMMED, RUN_HOLDER, deltaOf,
+import { ACCOUNT_UNIT, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_TRIMMED, RUN_HOLDER,
     framesBytes, isUnmapped, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
     bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
@@ -1002,10 +1002,11 @@ export function createCorkHost(config){
     /** Where frame `frame`'s entry, or its low half, is in the words. @param {number} frame */
     const entryWord = frame=>mmuWord + frame * entryWords;
     /**
-     * The delta of `address`'s frame, brought back first where it is paged out or
-     * trimmed (`faultIn`); a frame that does not come back is the access's page fault,
-     * and to a host call the memory layer's refused access (`GUEST_ACCESS`), which its
-     * program is handed as an access violation rather than the run ending on it.
+     * The delta of `address`'s frame, in frames: an entry's is a whole number of them, and in
+     * bytes it is past a small integer and boxed at a call. The frame is brought back first
+     * where it is paged out or trimmed (`faultIn`); one that does not come back is the access's
+     * page fault, and to a host call the memory layer's refused access (`GUEST_ACCESS`), which
+     * its program is handed as an access violation rather than the run ending on it.
      *
      * @param {number} address
      */
@@ -1020,7 +1021,7 @@ export function createCorkHost(config){
                 const flags = entry & BigInt(FRAME_ENTRY_BITS);
                 if ((Number(flags) & FRAME_AWAY) === 0 || frames === null)
                 {
-                    return Number(entry - flags);
+                    return Number(entry - flags) / 0x10000;
                 }
             }
             else
@@ -1028,7 +1029,7 @@ export function createCorkHost(config){
                 const entry = ramWords[mmuWord + frame];
                 if ((entry & FRAME_AWAY) === 0 || frames === null)
                 {
-                    return deltaOf(entry);
+                    return entry >>> 16;
                 }
             }
         }
@@ -1699,7 +1700,8 @@ export function createCorkHost(config){
     };
     /** Where the bytes of `address` lie in the RAM. @param {number} address */
     const placed = address=>(mmuWord < 0 ? address : entryWords === 2
-        ? address + entryOf(address) : (address + entryOf(address)) >>> 0);
+        ? address + entryOf(address) * 0x10000
+        : (address + entryOf(address) * 0x10000) >>> 0);
     /**
      * Whether `[address, address + length)` lies in frames apart in the RAM: one
      * of its frames' entries is not the first's (one entry is one run of the RAM).

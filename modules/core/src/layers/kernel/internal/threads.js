@@ -1819,7 +1819,8 @@ export function createScheduler(options){
     const answeredReady = [];
     /**
      * What a turn came to. One record a scheduler, written over by its next turn: read it
-     * before that.
+     * before that, and call nothing that makes a turn while one is held (`answerExecutors`,
+     * which a turn calls, answers a record of its own).
      *
      * @typedef {object} Turn
      * @property {any | null} ran
