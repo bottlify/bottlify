@@ -322,12 +322,6 @@ for (const where of PLACES)
 {
     for (const [what, { rounds, draws, size, texels }] of Object.entries(NEVER_SHOWN))
     {
-        if (where === 'graphics worker' && draws > 1)
-        {
-            // Enough calls to fill the ring, whose reader is on this thread here: the program
-            // asleep for room would wait for good.
-            continue;
-        }
         test(`drawn on the ${where}: one context that never swaps is sent as it fills: ${what}`,
             { timeout: 60_000 }, async t=>{
                 const { gpu, process } = await runOn(t, where, { quiet: true });
