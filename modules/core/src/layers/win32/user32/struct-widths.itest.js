@@ -18,16 +18,17 @@ import { JOURNAL, programOf, wordsOf } from '../../../../../../tools/fixtures/fi
 /** @typedef {import('../../../../../../tools/fixtures/file-programs.mjs').Step} Step */
 /** @typedef {import('../../../../../../tools/fixtures/file-programs.mjs').Operand} Operand */
 
-/** Where the program keeps its structures: known, so that one can point at another. */
-const AT = 0x20000000;
 const [TEXT, OUT, COUNT] = [0x800, 0x900, 0xa00];
 
-for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
+// A program's width, and where it keeps its structures: known, so one can point at another.
+for (const [bits, AT] of /** @type {[32 | 64, number][]} */ ([[32, 0x2000_0000],
+    [64, 0x2000_0000], [64, 0x1_2000_0000]]))
 {
     const wide = bits === 64;
     /** @param {number} narrow @param {number} far */
     const at = (narrow, far)=>(wide ? far : narrow);
-    test(`user32 takes and answers a ${bits}-bit program's structures`, { timeout: 60000 },
+    test(`user32 takes a ${bits}-bit program's structures at 0x${AT.toString(16)}, and answers`,
+        { timeout: 60000 },
         async t=>{
             /** @type {[string, (number | string)[]][]} */
             const expected = [];
@@ -43,8 +44,10 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
             const user = (call, given, args, answer, left = [])=>{
                 steps.push(...Array.from({ length: 24 }, (_, word)=>({ poke: 'm', at: word * 4,
                     value: 0 })),
-                ...Object.entries(given).map(([place, value])=>({ poke: 'm', at: Number(place),
-                    value })),
+                ...Object.entries(given).flatMap(([place, value])=>[
+                    { poke: 'm', at: Number(place), value: value % 2 ** 32 },
+                    ...value >= 2 ** 32 ? [{ poke: 'm', at: Number(place) + 4,
+                        value: Math.floor(value / 2 ** 32) }] : []]),
                 { call, dll: 'USER32.dll', into: 'status', with: args }, { note: 'status' },
                 ...left.map(([place])=>({ peek: 'm', at: place })));
                 expected.push([call, [answer, ...left.map(([, value])=>value)]]);
@@ -93,6 +96,61 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
                     with: [AT + OUT, 1] });
             user('TranslateAcceleratorA', { [at(4, 8)]: 0x100, [at(8, 16)]: 0x41 },
                 [w, { of: 'keys' }, AT], 1);
+            // A control's messages, and what DefWindowProc does with a window's.
+            const [WS_POPUP, LBS_MULTIPLESEL, ES_MULTILINE] = [0x80000000, 8, 4];
+            const made = /** @type {[string, string, number][]} */ ([['list', 'LISTBOX',
+                WS_POPUP | LBS_MULTIPLESEL], ['edit', 'EDIT', WS_POPUP | ES_MULTILINE],
+            ['combo', 'COMBOBOX', WS_POPUP | 3], ['bar', 'SCROLLBAR', WS_POPUP]]);
+            for (const [name, className, style] of made)
+            {
+                steps.push({ call: 'CreateEventA', into: name, with: [0, 0, 0, 0] },
+                    { call: 'CreateWindowExA', dll: 'USER32.dll', into: name, with: [0,
+                        { text: className }, 0, style >>> 0, 10, 20, 100, 50, 0, 0, 0, 0] });
+            }
+            /** @param {string} name @param {number} message @param {number} wParam */
+            const to = (name, message, wParam, given = {}, answer = /** @type {number | string} */ (
+                1), left = /** @type {[number, number | string][]} */ ([]))=>
+                user('SendMessageA', given, [{ of: name }, message, wParam, AT], answer, left);
+            const [LB_ADDSTRING, LB_SETSEL, LB_GETSELITEMS, LB_GETITEMRECT] = [0x180, 0x185, 0x191,
+                0x198];
+            for (const row of [0, 1])
+            {
+                to('list', LB_ADDSTRING, 0, { 0: 0x656c6946 }, row);
+            }
+            user('SendMessageA', {}, [{ of: 'list' }, LB_SETSEL, 1, 1], 0);
+            to('list', LB_GETSELITEMS, 4, { 0: 0xee }, 1, [[0, 1]]);
+            to('list', LB_GETITEMRECT, 1, {}, 'any', [[0, 0], [4, 'any'], [12, 'any']]);
+            const [EM_GETRECT, EM_SETRECT] = [0xb2, 0xb3];
+            to('edit', EM_SETRECT, 0, { 0: 5, 4: 6, 8: 170, 12: 90 }, 0);
+            to('edit', EM_GETRECT, 0, {}, 0, [[0, 5], [4, 6], [8, 170], [12, 90]]);
+            // COMBOBOXINFO: rcItem, rcButton, stateButton at 36, hwndCombo at 40.
+            to('combo', 0x152, 0, {}, 1, [[0, 10], [4, 20], [8, 110]]);
+            to('combo', 0x164, 0, { 0: at(52, 64) }, 1, [[at(40, 40), 'any']]);
+            // SCROLLINFO of 28: SIF_ALL.
+            to('bar', 0xe9, 0, { 0: 28, 4: 0x17, 8: 1, 12: 50, 16: 5, 20: 9 }, 9);
+            to('bar', 0xea, 0, { 0: 28, 4: 0x17 }, 1, [[8, 1], [12, 50], [16, 5], [20, 9]]);
+            // An item's data is the program's word: its high dword is there too.
+            const DATA = wide ? 0x1_2345_6789 : 0x2345_6789;
+            user('SendMessageA', {}, [{ of: 'list' }, 0x19a, 0, DATA], 1);
+            user('SendMessageA', {}, [{ of: 'list' }, 0x199, 0, 0], 0x2345_6789);
+            steps.push({ call: 'RtlMoveMemory', with: [AT, { to: 'v:status' }, wide ? 8 : 4] },
+                { peek: 'm', at: 4 });
+            expected.push(['LB_GETITEMDATA, its high dword', [wide ? 1 : 0]]);
+            // DefWindowProc takes its LPARAM as a dword still, so past 4 GiB it is not asked.
+            if (AT < 2 ** 32)
+            {
+                // WM_NCCALCSIZE of a bare RECT and of NCCALCSIZE_PARAMS: a caption, an edge.
+                steps.push({ call: 'CreateWindowExA', dll: 'USER32.dll', into: 'w', with: [0,
+                    { text: 'STATIC' }, 0, 0x80c00000, 0, 0, 200, 100, 0, 0, 0, 0] });
+                const rect = { 0: 0, 4: 0, 8: 200, 12: 100 };
+                for (const wParam of [0, 1])
+                {
+                    user('DefWindowProcA', rect, [w, 0x83, wParam, AT], 0,
+                        [[0, 'any'], [4, 'any'], [8, 'any']]);
+                }
+                // WINDOWPOS: SWP_NOMOVE | SWP_NOSIZE tells of neither.
+                user('DefWindowProcA', { [at(24, 32)]: 3 }, [w, 0x47, 0, AT], 0, [[at(24, 32), 3]]);
+            }
             const app = await createApp({ ...wide ? { machine: 'amd64' } : {}, windows: 'win10',
                 executable: programOf(bits, steps) });
             t.after(()=>app.dispose());
