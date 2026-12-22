@@ -322,7 +322,7 @@ export function registerMmDevApiClasses(host){
         methods: [
             { sig: 'HRESULT GetCount(DWORD *cProps)',
                 name: 'GetCount', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -332,7 +332,7 @@ export function registerMmDevApiClasses(host){
             /** The keys GetValue answers, in order. */
             { sig: 'HRESULT GetAt(DWORD iProp, PROPERTYKEY *pkey)',
                 name: 'GetAt', invoke: (_, [index, out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -350,7 +350,7 @@ export function registerMmDevApiClasses(host){
                 } },
             { sig: 'HRESULT GetValue(REFPROPERTYKEY key, PROPVARIANT *pv)',
                 name: 'GetValue', invoke: (_, [key, out])=>{
-                    if ((key >>> 0) === 0 || (out >>> 0) === 0)
+                    if (key === 0 || out === 0)
                     {
                         return E_POINTER;
                     }
@@ -369,7 +369,7 @@ export function registerMmDevApiClasses(host){
             { sig: 'HRESULT Activate(REFIID iid, DWORD dwClsCtx, PROPVARIANT *pActivationParams, '
                   + 'void **ppInterface)',
             name: 'Activate', invoke: (_, [iid, , , out])=>{
-                if ((iid >>> 0) === 0 || (out >>> 0) === 0)
+                if (iid === 0 || out === 0)
                 {
                     return E_POINTER;
                 }
@@ -403,21 +403,22 @@ export function registerMmDevApiClasses(host){
              * an access past STGM_READWRITE is refused with the out pointer
              * left as it was, as Windows leaves it.
              */
-            { name: 'OpenPropertyStore', argBytes: 12, invoke: (_, [access, out])=>{
-                if ((access >>> 0) > STGM_READWRITE)
-                {
-                    return E_INVALIDARG;
-                }
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                return handOut([propertyStore], IID_IPROPERTY_STORE, null, out);
-            } },
+            { sig: 'HRESULT OpenPropertyStore(DWORD stgmAccess, IPropertyStore **ppProperties)',
+                name: 'OpenPropertyStore', invoke: (_, [access, out])=>{
+                    if ((access >>> 0) > STGM_READWRITE)
+                    {
+                        return E_INVALIDARG;
+                    }
+                    if (out === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    return handOut([propertyStore], IID_IPROPERTY_STORE, null, out);
+                } },
             /** In task memory, the caller's to free. */
             { sig: 'HRESULT GetId(LPWSTR *ppstrId)',
                 name: 'GetId', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -431,7 +432,7 @@ export function registerMmDevApiClasses(host){
                 } },
             { sig: 'HRESULT GetState(DWORD *pdwState)',
                 name: 'GetState', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -444,7 +445,7 @@ export function registerMmDevApiClasses(host){
         methods: [
             { sig: 'HRESULT GetDataFlow(EDataFlow *pDataFlow)',
                 name: 'GetDataFlow', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -500,7 +501,7 @@ export function registerMmDevApiClasses(host){
         methods: [
             { sig: 'HRESULT GetCount(UINT *pcDevices)',
                 name: 'GetCount', invoke: (object, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -509,7 +510,7 @@ export function registerMmDevApiClasses(host){
                 } },
             { sig: 'HRESULT Item(UINT nDevice, IMMDevice **ppDevice)',
                 name: 'Item', invoke: (object, [index, out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -539,7 +540,7 @@ export function registerMmDevApiClasses(host){
                     { sig: 'HRESULT EnumAudioEndpoints(EDataFlow dataFlow, DWORD dwStateMask, '
                           + 'IMMDeviceCollection **ppDevices)',
                     name: 'EnumAudioEndpoints', invoke: (_, [flow, mask, out])=>{
-                        if ((out >>> 0) === 0)
+                        if (out === 0)
                         {
                             return E_POINTER;
                         }
@@ -555,7 +556,7 @@ export function registerMmDevApiClasses(host){
                     { sig: 'HRESULT GetDefaultAudioEndpoint(EDataFlow dataFlow, ERole role, '
                           + 'IMMDevice **ppEndpoint)',
                     name: 'GetDefaultAudioEndpoint', invoke: (_, [flow, role, out])=>{
-                        if ((out >>> 0) === 0)
+                        if (out === 0)
                         {
                             return E_POINTER;
                         }
@@ -568,7 +569,7 @@ export function registerMmDevApiClasses(host){
                     } },
                     { sig: 'HRESULT GetDevice(LPCWSTR pwstrId, IMMDevice **ppDevice)',
                         name: 'GetDevice', invoke: (_, [id, out])=>{
-                            if ((id >>> 0) === 0 || (out >>> 0) === 0)
+                            if (id === 0 || out === 0)
                             {
                                 return E_POINTER;
                             }
@@ -584,22 +585,22 @@ export function registerMmDevApiClasses(host){
                         } },
                     { sig: 'HRESULT RegisterEndpointNotificationCallback(IMMNotificationClient *)',
                         name: 'RegisterEndpointNotificationCallback', invoke: (_, [client])=>{
-                            if ((client >>> 0) === 0)
+                            if (client === 0)
                             {
                                 return E_POINTER;
                             }
                             // No endpoint ever comes or goes here: nothing is sent.
-                            clients.push(client >>> 0);
+                            clients.push(client);
                             return S_OK;
                         } },
                     { sig: 'HRESULT Unregis'
                         + 'terEndpointNotificationCallback(IMMNotificationClient *)',
                     name: 'UnregisterEndpointNotificationCallback', invoke: (_, [client])=>{
-                        if ((client >>> 0) === 0)
+                        if (client === 0)
                         {
                             return E_POINTER;
                         }
-                        const at = clients.indexOf(client >>> 0);
+                        const at = clients.indexOf(client);
                         if (at < 0)
                         {
                             return E_NOTFOUND;

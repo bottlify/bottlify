@@ -589,7 +589,7 @@ export function createPropVariantFunctions(host){
             return S_OK;
         }
         return calls.reduce((before, [object, slot])=>before.then(()=>
-            call(guest.u32(guest.u32(object) + slot * 4), [object], thread)),
+            call(guest.method(object, slot), [object], thread)),
         Promise.resolve(0)).then(()=>S_OK);
     };
 

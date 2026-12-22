@@ -943,12 +943,14 @@ export function createPropertySetFunctions(env){
 
     /** @type {import('./objects.js').ComMethod[]} */
     const PROPERTY_STORAGE_METHODS = [
-        { name: 'ReadMultiple', argBytes: 16, invoke: (object, [count, specs, variants])=>{
+        { sig: 'HRESULT ReadMultiple(ULONG cpspec, const PROPSPEC *rgpspec, PROPVARIANT '
+                + '*rgpropvar)',
+        name: 'ReadMultiple', invoke: (object, [count, specs, variants])=>{
             if ((count >>> 0) === 0)
             {
                 return S_FALSE;
             }
-            if ((specs >>> 0) === 0 || (variants >>> 0) === 0)
+            if (specs === 0 || variants === 0)
             {
                 return E_INVALIDARG;
             }
@@ -956,8 +958,8 @@ export function createPropertySetFunctions(env){
             let found = false;
             for (let index = 0; index < (count >>> 0); index++)
             {
-                const at = (variants >>> 0) + index * PROPVARIANT_BYTES;
-                const id = resolve(section, (specs >>> 0) + index * PROPSPEC_BYTES);
+                const at = variants + index * PROPVARIANT_BYTES;
+                const id = resolve(section, specs + index * PROPSPEC_BYTES);
                 const property = id === null ? undefined
                     : id === PID_CODEPAGE ? { vt: VT.I2, value: section.codepage }
                         : id === PID_LOCALE && section.locale !== null
@@ -976,13 +978,15 @@ export function createPropertySetFunctions(env){
             }
             return found ? S_OK : S_FALSE;
         } },
-        { name: 'WriteMultiple', argBytes: 20, invoke: (object, [count, specs, variants, first])=>{
+        { sig: 'HRESULT WriteMultiple(ULONG cpspec, const PROPSPEC *rgpspec, const PROPVARIANT '
+                + '*rgpropvar, PROPID propidNameFirst)',
+        name: 'WriteMultiple', invoke: (object, [count, specs, variants, first])=>{
             const state = stateOf(object);
             if ((count >>> 0) === 0)
             {
                 return S_OK;
             }
-            if ((specs >>> 0) === 0 || (variants >>> 0) === 0)
+            if (specs === 0 || variants === 0)
             {
                 return E_INVALIDARG;
             }
@@ -993,8 +997,8 @@ export function createPropertySetFunctions(env){
             const { section } = state;
             for (let index = 0; index < (count >>> 0); index++)
             {
-                const spec = (specs >>> 0) + index * PROPSPEC_BYTES;
-                const property = readVariant((variants >>> 0) + index * PROPVARIANT_BYTES);
+                const spec = specs + index * PROPSPEC_BYTES;
+                const property = readVariant(variants + index * PROPVARIANT_BYTES);
                 if (!property)
                 {
                     env.divergence?.('IPropertyStorage::WriteMultiple',
@@ -1026,47 +1030,50 @@ export function createPropertySetFunctions(env){
             }
             return S_OK;
         } },
-        { name: 'DeleteMultiple', argBytes: 12, invoke: (object, [count, specs])=>{
-            const state = stateOf(object);
-            if ((count >>> 0) === 0)
-            {
+        { sig: 'HRESULT DeleteMultiple(ULONG cpspec, const PROPSPEC *rgpspec)',
+            name: 'DeleteMultiple', invoke: (object, [count, specs])=>{
+                const state = stateOf(object);
+                if ((count >>> 0) === 0)
+                {
+                    return S_OK;
+                }
+                if (specs === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                if (!state.writable)
+                {
+                    return STG_E_ACCESSDENIED;
+                }
+                for (let index = 0; index < (count >>> 0); index++)
+                {
+                    const spec = specs + index * PROPSPEC_BYTES;
+                    const id = resolve(state.section, spec);
+                    if (id === PID_DICTIONARY || id === PID_CODEPAGE)
+                    {
+                        return STG_E_INVALIDPARAMETER;
+                    }
+                    if (id === null)
+                    {
+                        continue;
+                    }
+                    state.section.properties.delete(id);
+                    if (guest.u32(spec) === PRSPEC_LPWSTR)
+                    {
+                        state.section.names.delete(id);
+                    }
+                    state.dirty = true;
+                }
                 return S_OK;
-            }
-            if ((specs >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            if (!state.writable)
-            {
-                return STG_E_ACCESSDENIED;
-            }
-            for (let index = 0; index < (count >>> 0); index++)
-            {
-                const spec = (specs >>> 0) + index * PROPSPEC_BYTES;
-                const id = resolve(state.section, spec);
-                if (id === PID_DICTIONARY || id === PID_CODEPAGE)
-                {
-                    return STG_E_INVALIDPARAMETER;
-                }
-                if (id === null)
-                {
-                    continue;
-                }
-                state.section.properties.delete(id);
-                if (guest.u32(spec) === PRSPEC_LPWSTR)
-                {
-                    state.section.names.delete(id);
-                }
-                state.dirty = true;
-            }
-            return S_OK;
-        } },
-        { name: 'ReadPropertyNames', argBytes: 16, invoke: (object, [count, ids, names])=>{
+            } },
+        { sig: 'HRESULT ReadPropertyNames(ULONG cpropid, const PROPID *rgpropid, LPOLESTR '
+                + '*rglpwstrName)',
+        name: 'ReadPropertyNames', invoke: (object, [count, ids, names])=>{
             if ((count >>> 0) === 0)
             {
                 return S_FALSE;
             }
-            if ((ids >>> 0) === 0 || (names >>> 0) === 0)
+            if (ids === 0 || names === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1081,9 +1088,11 @@ export function createPropertySetFunctions(env){
             }
             return found ? S_OK : S_FALSE;
         } },
-        { name: 'WritePropertyNames', argBytes: 16, invoke: (object, [count, ids, names])=>{
+        { sig: 'HRESULT WritePropertyNames(ULONG cpropid, const PROPID *rgpropid, const LPOLESTR '
+                + '*rglpwstrName)',
+        name: 'WritePropertyNames', invoke: (object, [count, ids, names])=>{
             const state = stateOf(object);
-            if ((count >>> 0) !== 0 && ((ids >>> 0) === 0 || (names >>> 0) === 0))
+            if ((count >>> 0) !== 0 && (ids === 0 || names === 0))
             {
                 return E_INVALIDARG;
             }
@@ -1103,57 +1112,63 @@ export function createPropertySetFunctions(env){
             }
             return S_OK;
         } },
-        { name: 'DeletePropertyNames', argBytes: 12, invoke: (object, [count, ids])=>{
-            const state = stateOf(object);
-            if ((count >>> 0) !== 0 && (ids >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            if (!state.writable)
-            {
-                return STG_E_ACCESSDENIED;
-            }
-            for (let index = 0; index < (count >>> 0); index++)
-            {
-                state.dirty ||= state.section.names.delete(guest.u32(ids + index * 4));
-            }
-            return S_OK;
-        } },
-        { name: 'Commit', argBytes: 8, invoke: object=>{
-            const state = stateOf(object);
-            return state.writable ? commit(state, env.callerThread()) : S_OK;
-        } },
-        { name: 'Revert', argBytes: 4, invoke: object=>{
-            const state = stateOf(object);
-            state.section = cloneSection(state.set.sections[state.index]);
-            state.clsid = state.set.clsid;
-            state.dirty = false;
-            return S_OK;
-        } },
-        { name: 'Enum', argBytes: 8, invoke: (object, [out])=>{
-            if (out === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const { section } = stateOf(object);
-            const items = [...section.properties].sort(([a], [b])=>a - b)
-                .map(([id, property])=>({ id, vt: property.vt, name: section.names.get(id) }));
-            return publishEnumerator(env, { clsid: CLSID_PROPERTY_ENUMERATOR,
-                iid: IID_IENUMSTATPROPSTG, size: STATPROPSTG_BYTES }, {
-                items,
-                write: (at, item)=>{
-                    const name = item.name === undefined ? 0
-                        : taskCopy(utf16z(item.name));
-                    if (item.name !== undefined && name === 0)
-                    {
-                        return false;
-                    }
-                    guest.setBytes(at, join([le32(name), le32(item.id), le32(item.vt)]));
-                    return true;
-                },
-            }, wholeAddress(out));
-        } },
-        { name: 'SetTimes', argBytes: 16, invoke: (object, [created, accessed, modified])=>{
+        { sig: 'HRESULT DeletePropertyNames(ULONG cpropid, const PROPID *rgpropid)',
+            name: 'DeletePropertyNames', invoke: (object, [count, ids])=>{
+                const state = stateOf(object);
+                if ((count >>> 0) !== 0 && ids === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                if (!state.writable)
+                {
+                    return STG_E_ACCESSDENIED;
+                }
+                for (let index = 0; index < (count >>> 0); index++)
+                {
+                    state.dirty ||= state.section.names.delete(guest.u32(ids + index * 4));
+                }
+                return S_OK;
+            } },
+        { sig: 'HRESULT Commit(DWORD grfCommitFlags)',
+            name: 'Commit', invoke: object=>{
+                const state = stateOf(object);
+                return state.writable ? commit(state, env.callerThread()) : S_OK;
+            } },
+        { sig: 'HRESULT Revert(void)',
+            name: 'Revert', invoke: object=>{
+                const state = stateOf(object);
+                state.section = cloneSection(state.set.sections[state.index]);
+                state.clsid = state.set.clsid;
+                state.dirty = false;
+                return S_OK;
+            } },
+        { sig: 'HRESULT Enum(IEnumSTATPROPSTG **ppenum)',
+            name: 'Enum', invoke: (object, [out])=>{
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const { section } = stateOf(object);
+                const items = [...section.properties].sort(([a], [b])=>a - b)
+                    .map(([id, property])=>({ id, vt: property.vt, name: section.names.get(id) }));
+                return publishEnumerator(env, { clsid: CLSID_PROPERTY_ENUMERATOR,
+                    iid: IID_IENUMSTATPROPSTG, size: STATPROPSTG_BYTES }, {
+                    items,
+                    write: (at, item)=>{
+                        const name = item.name === undefined ? 0
+                            : taskCopy(utf16z(item.name));
+                        if (item.name !== undefined && name === 0)
+                        {
+                            return false;
+                        }
+                        guest.setBytes(at, join([le32(name), le32(item.id), le32(item.vt)]));
+                        return true;
+                    },
+                }, out);
+            } },
+        { sig: 'HRESULT SetTimes(const FILETIME *pctime, const FILETIME *patime, const FILETIME '
+                + '*pmtime)',
+        name: 'SetTimes', invoke: (object, [created, accessed, modified])=>{
             const state = stateOf(object);
             const pointers = [modified, created, accessed];
             for (const pointer of pointers)
@@ -1180,42 +1195,44 @@ export function createPropertySetFunctions(env){
             });
             return S_OK;
         } },
-        { name: 'SetClass', argBytes: 8, invoke: (object, [clsid])=>{
-            const state = stateOf(object);
-            if ((clsid >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            if (!state.writable)
-            {
-                return STG_E_ACCESSDENIED;
-            }
-            state.clsid = guest.guid(clsid);
-            state.dirty = true;
-            return S_OK;
-        } },
-        { name: 'Stat', argBytes: 8, invoke: (object, [out])=>{
-            const state = stateOf(object);
-            if (out === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const at = wholeAddress(out);
-            verifyGuestRange(guest, at, STATPROPSETSTG_BYTES, 'write');
-            guest.setGuid(at, state.section.fmtid);
-            guest.setGuid(at + 16, state.clsid);
-            guest.set32(at + 32, state.flags);
-            if (state.times)
-            {
-                guest.copy(at + 36, state.times, TIMES_BYTES);
-            }
-            else
-            {
-                guest.fill(at + 36, 0, TIMES_BYTES);
-            }
-            guest.set32(at + 60, state.set.osVersion);
-            return S_OK;
-        } },
+        { sig: 'HRESULT SetClass(REFCLSID clsid)',
+            name: 'SetClass', invoke: (object, [clsid])=>{
+                const state = stateOf(object);
+                if (clsid === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                if (!state.writable)
+                {
+                    return STG_E_ACCESSDENIED;
+                }
+                state.clsid = guest.guid(clsid);
+                state.dirty = true;
+                return S_OK;
+            } },
+        { sig: 'HRESULT Stat(STATPROPSETSTG *pstatpsstg)',
+            name: 'Stat', invoke: (object, [out])=>{
+                const state = stateOf(object);
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const at = out;
+                verifyGuestRange(guest, at, STATPROPSETSTG_BYTES, 'write');
+                guest.setGuid(at, state.section.fmtid);
+                guest.setGuid(at + 16, state.clsid);
+                guest.set32(at + 32, state.flags);
+                if (state.times)
+                {
+                    guest.copy(at + 36, state.times, TIMES_BYTES);
+                }
+                else
+                {
+                    guest.fill(at + 36, 0, TIMES_BYTES);
+                }
+                guest.set32(at + 60, state.set.osVersion);
+                return S_OK;
+            } },
     ];
 
     /**
@@ -1355,13 +1372,15 @@ export function createPropertySetFunctions(env){
      * @returns {import('./objects.js').ComMethod[]}
      */
     const propertySetMethods = storageOf=>[
-        { name: 'Create', argBytes: 24, invoke: async(object, [fmtid, clsid, flags, mode, out])=>{
+        { sig: 'HRESULT Create(REFFMTID rfmtid, const CLSID *pclsid, DWORD grfFlags, DWORD '
+                + 'grfMode, IPropertyStorage **ppprstg)',
+        name: 'Create', invoke: async(object, [fmtid, clsid, flags, mode, out])=>{
             if (out === 0)
             {
                 return E_INVALIDARG;
             }
             guest.setPtr(out, 0);
-            if ((fmtid >>> 0) === 0)
+            if (fmtid === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1380,7 +1399,7 @@ export function createPropertySetFunctions(env){
             }
             const thread = env.callerThread();
             const format = guest.guid(fmtid);
-            const klass = (clsid >>> 0) === 0 ? GUID_NULL
+            const klass = clsid === 0 ? GUID_NULL
                 : guest.guid(clsid);
             const storage = storageOf(object);
             const name = nameOfFormat(format);
@@ -1406,61 +1425,66 @@ export function createPropertySetFunctions(env){
             const { set, index } = newSet(format, klass, flags >>> 0, existing);
             return publishStorage({ stream, clsid: klass, flags: flags >>> 0, writable: true,
                 index, set, section: cloneSection(set.sections[index]), dirty: false,
-                times: 0 }, true, wholeAddress(out), thread);
+                times: 0 }, true, out, thread);
         } },
-        { name: 'Open', argBytes: 16, invoke: async(object, [fmtid, mode, out])=>{
-            if (out === 0 || (fmtid >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            guest.setPtr(out, 0);
-            if ((mode & STGM_CREATE) !== 0)
-            {
-                return STG_E_INVALIDFLAG;
-            }
-            const thread = env.callerThread();
-            const format = guest.guid(fmtid);
-            // A set is not transacted as a stream is: the flag is the set's.
-            const stream = await openStream(storageOf(object), nameOfFormat(format),
-                mode & ~STGM_TRANSACTED, thread);
-            if (stream === 0)
-            {
-                return STG_E_FILENOTFOUND;
-            }
-            return openSet(stream, format, (mode & STGM_ACCESS) !== STGM_READ,
-                wholeAddress(out), thread);
-        } },
-        { name: 'Delete', argBytes: 8, invoke: async(object, [fmtid])=>{
-            if ((fmtid >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const name = nameOfFormat(guest.guid(fmtid));
-            const hr = await withName(name, at=>call(storageOf(object), SLOT.DESTROY_ELEMENT, [at],
-                env.callerThread()));
-            return hr < 0 ? hr : S_OK;
-        } },
-        { name: 'Enum', argBytes: 8, invoke: async(object, [out])=>{
-            if (out === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const formats = await setsIn(storageOf(object), env.callerThread());
-            if (formats === null)
-            {
-                return E_OUTOFMEMORY;
-            }
-            return publishEnumerator(env, { clsid: CLSID_PROPERTY_SET_ENUMERATOR,
-                iid: IID_IENUMSTATPROPSETSTG, size: STATPROPSETSTG_BYTES, skipNothingEnds: true }, {
-                items: formats,
-                write: (at, format)=>{
-                    const record = new Uint8Array(STATPROPSETSTG_BYTES);
-                    record.set(/** @type {Uint8Array} */ (parseGuid(format)), 0);
-                    guest.setBytes(at, record);
-                    return true;
-                },
-            }, wholeAddress(out));
-        } },
+        { sig: 'HRESULT Open(REFFMTID rfmtid, DWORD grfMode, IPropertyStorage **ppprstg)',
+            name: 'Open', invoke: async(object, [fmtid, mode, out])=>{
+                if (out === 0 || fmtid === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                guest.setPtr(out, 0);
+                if ((mode & STGM_CREATE) !== 0)
+                {
+                    return STG_E_INVALIDFLAG;
+                }
+                const thread = env.callerThread();
+                const format = guest.guid(fmtid);
+                // A set is not transacted as a stream is: the flag is the set's.
+                const stream = await openStream(storageOf(object), nameOfFormat(format),
+                    mode & ~STGM_TRANSACTED, thread);
+                if (stream === 0)
+                {
+                    return STG_E_FILENOTFOUND;
+                }
+                return openSet(stream, format, (mode & STGM_ACCESS) !== STGM_READ,
+                    out, thread);
+            } },
+        { sig: 'HRESULT Delete(REFFMTID rfmtid)',
+            name: 'Delete', invoke: async(object, [fmtid])=>{
+                if (fmtid === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const name = nameOfFormat(guest.guid(fmtid));
+                const hr = await withName(name, at=>call(storageOf(object),
+                    SLOT.DESTROY_ELEMENT, [at],
+                    env.callerThread()));
+                return hr < 0 ? hr : S_OK;
+            } },
+        { sig: 'HRESULT Enum(IEnumSTATPROPSETSTG **ppenum)',
+            name: 'Enum', invoke: async(object, [out])=>{
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const formats = await setsIn(storageOf(object), env.callerThread());
+                if (formats === null)
+                {
+                    return E_OUTOFMEMORY;
+                }
+                return publishEnumerator(env, { clsid: CLSID_PROPERTY_SET_ENUMERATOR,
+                    iid: IID_IENUMSTATPROPSETSTG, size: STATPROPSETSTG_BYTES,
+                    skipNothingEnds: true }, {
+                    items: formats,
+                    write: (at, format)=>{
+                        const record = new Uint8Array(STATPROPSETSTG_BYTES);
+                        record.set(/** @type {Uint8Array} */ (parseGuid(format)), 0);
+                        guest.setBytes(at, record);
+                        return true;
+                    },
+                }, out);
+            } },
     ];
 
     /**

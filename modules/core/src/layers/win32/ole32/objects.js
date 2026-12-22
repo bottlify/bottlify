@@ -180,13 +180,16 @@ function checkDescriptor(descriptor){
  * controlling unknown's, called through it, rather than this object's own.
  */
 const DELEGATING_UNKNOWN = Object.freeze([
-    Object.freeze({ name: 'QueryInterface', argBytes: 12,
+    Object.freeze({ sig: 'HRESULT QueryInterface(REFIID riid, void **ppvObject)',
+        name: 'QueryInterface',
         invoke: (/** @type {ComObject} */ object, /** @type {number[]} */ args)=>
             /** @type {Aggregation} */ (object.aggregation).call(0, args) }),
-    Object.freeze({ name: 'AddRef', argBytes: 4,
+    Object.freeze({ sig: 'ULONG AddRef(void)',
+        name: 'AddRef',
         invoke: (/** @type {ComObject} */ object)=>
             /** @type {Aggregation} */ (object.aggregation).call(1, []) }),
-    Object.freeze({ name: 'Release', argBytes: 4,
+    Object.freeze({ sig: 'ULONG Release(void)',
+        name: 'Release',
         invoke: (/** @type {ComObject} */ object)=>
             /** @type {Aggregation} */ (object.aggregation).call(2, []) }),
 ]);

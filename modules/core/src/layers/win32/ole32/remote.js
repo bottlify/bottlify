@@ -52,7 +52,6 @@ import {
     createInterfaceCatalog, layoutOf, marshalReply, marshalRequest, unmarshalReply,
     unmarshalRequest, unsupportedAt,
 } from '../oleaut32/marshal.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
 const E_NOTIMPL = 0x80004001 | 0;
@@ -1331,12 +1330,15 @@ export function createRemoting(host){
         }
         /** @type {any[]} */
         const methods = [
-            { name: 'QueryInterface', argBytes: 12, addresses: [1, 2],
+            { sig: 'HRESULT QueryInterface(REFIID riid, void **ppvObject)',
+                name: 'QueryInterface',
                 invoke: (/** @type {Proxy} */ proxy, /** @type {number[]} */ [riid, out])=>
-                    queryProxy(proxy, wholeAddress(riid), wholeAddress(out)) },
-            { name: 'AddRef', argBytes: 4,
+                    queryProxy(proxy, riid, out) },
+            { sig: 'ULONG AddRef(void)',
+                name: 'AddRef',
                 invoke: (/** @type {Proxy} */ proxy)=>++proxy.local },
-            { name: 'Release', argBytes: 4,
+            { sig: 'ULONG Release(void)',
+                name: 'Release',
                 invoke: (/** @type {Proxy} */ proxy)=>releaseProxy(proxy, host.callerThread()) },
         ];
         for (let slot = 3; slot < description.methods.length; slot++)
@@ -1460,9 +1462,8 @@ export function createRemoting(host){
     const channelMethods = Object.freeze([
         ...IUNKNOWN_METHODS,
         {
+            sig: 'HRESULT GetBuffer(RPCOLEMESSAGE *pMessage, REFIID riid)',
             name: 'GetBuffer',
-            argBytes: 12,
-            addresses: [1, 2],
             /** HRESULT GetBuffer(RPCOLEMESSAGE *pMessage, REFIID riid) */
             invoke: (/** @type {any} */ _channel, /** @type {number[]} */ [message])=>{
                 const buffer = host.heap.allocate(
@@ -1477,19 +1478,17 @@ export function createRemoting(host){
             },
         },
         {
+            sig: 'HRESULT SendReceive(RPCOLEMESSAGE *pMessage, ULONG *pStatus)',
             name: 'SendReceive',
-            argBytes: 12,
-            addresses: [1, 2],
             /** HRESULT SendReceive(RPCOLEMESSAGE *pMessage, ULONG *pStatus) */
             invoke: (/** @type {{ side: ChannelSide }} */ channel,
                 /** @type {number[]} */ [message, status])=>channel.side
-                ? sendReceive(channel.side, wholeAddress(message), wholeAddress(status))
+                ? sendReceive(channel.side, message, status)
                 : E_NOTIMPL,
         },
         {
+            sig: 'HRESULT FreeBuffer(RPCOLEMESSAGE *pMessage)',
             name: 'FreeBuffer',
-            argBytes: 8,
-            addresses: [1],
             /** HRESULT FreeBuffer(RPCOLEMESSAGE *pMessage) */
             invoke: (/** @type {any} */ _channel, /** @type {number[]} */ [message])=>{
                 const buffer = guest.ptr(message + MESSAGE.BUFFER);
@@ -1502,16 +1501,15 @@ export function createRemoting(host){
             },
         },
         {
+            sig: 'HRESULT GetDestCtx(DWORD *pdwDestContext, void **ppvDestContext)',
             name: 'GetDestCtx',
-            argBytes: 12,
-            addresses: [1, 2],
             /** HRESULT GetDestCtx(DWORD *pdwDestContext, void **ppvDestContext) */
             invoke: (/** @type {any} */ _channel, /** @type {number[]} */ [context, pointer])=>{
-                if (wholeAddress(context) !== 0)
+                if (context !== 0)
                 {
                     guest.set32(context, MSHCTX_LOCAL);
                 }
-                if (wholeAddress(pointer) !== 0)
+                if (pointer !== 0)
                 {
                     guest.setPtr(pointer, 0);
                 }
@@ -1519,8 +1517,8 @@ export function createRemoting(host){
             },
         },
         {
+            sig: 'HRESULT IsConnected(void)',
             name: 'IsConnected',
-            argBytes: 4,
             /** HRESULT IsConnected(void) */
             invoke: (/** @type {{ side: ChannelSide }} */ channel)=>{
                 const side = channel.side;
