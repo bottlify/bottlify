@@ -107,6 +107,13 @@ const DISPATCHER64 = Object.freeze({
 /** CONTEXT_AMD64 | CONTROL | INTEGER | FLOATING_POINT: what a captured one says it holds. */
 const CONTEXT_FULL64 = 0x0010000b;
 
+/**
+ * Where a routine's return address is in the bridge's frame of its call, past the quadwords
+ * of the four argument registers, and the stack once it has returned.
+ */
+const RETURN_AT = 4 * 8;
+const PAST_RETURN = RETURN_AT + 8;
+
 /** Frames a walk takes at most before the stack is taken as damaged. */
 const WALK_LIMIT = 4096;
 
@@ -334,9 +341,15 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  *     Runs a funclet or filter with the x64 argument registers set and its
  *     stack at `stack`; answers RAX whole, as a catch block answers where its
  *     function goes on.
- * @property {(registers: { rip: number, rsp: number,
+ * @property {(registers: { rip: number, rsp: number, below?: number,
  *     long: { gpr: bigint[], xmm: Uint8Array, mxcsr: number } }) => any} continueAt
- *     Sends the thread on at a whole 64-bit context, abandoning the calls below.
+ *     Sends the thread on at a whole 64-bit context, abandoning the calls below it, or
+ *     below `below`.
+ * @property {(call: { entry: number, args: (number | bigint)[], thread: any,
+ *     stackAtRest: number }) => Promise<number>} callGuest
+ * @property {(thread: any) => number} stackPointer  Where the thread's stack is free from.
+ * @property {(thread: any) => number} callbackFrame  Where the frame of the last call made on
+ *     the thread by `callGuest` begins.
  * @property {() => any} currentThread
  * @property {(address: number) => boolean} [isMapped]  Whether an address is the process's.
  * @property {(rsp: number) => void} [stackOverflowed]  The running thread's stack overflowed
@@ -391,6 +404,23 @@ export function createSeh64(host){
         }
         return list;
     };
+
+    /**
+     * A call of the host's whose exceptions stop at it (`guarded`): where the bridge built
+     * its frame, the address its routine returns to, and what its caller is answered when
+     * the routine raised.
+     *
+     * @typedef {{ frame: number, returnTo: number, failed: number,
+     *     report?: (code: string, address: string) => void }} Guard
+     */
+    /**
+     * What a walk's step came to; at a `guard` the context is the guarded routine's
+     * return, not moved on.
+     *
+     * @typedef {{ visit?: FrameVisit, nested?: NestedCall, guard?: Guard }} Step
+     */
+    /** Each thread's guarded calls, innermost first. @type {WeakMap<object, Guard[]>} */
+    const guards = new WeakMap();
 
     /**
      * The dispatcher contexts of the program's own language handlers being
@@ -460,11 +490,15 @@ export function createSeh64(host){
         return context;
     };
 
-    /** @param {UnwindContext} context  registers handed to the thread */
-    const resumeOwned = context=>host.continueAt({
+    /**
+     * @param {UnwindContext} context  registers handed to the thread
+     * @param {number} [below]  what the calls under it are abandoned below, where not its RSP
+     */
+    const resumeOwned = (context, below)=>host.continueAt({
         rip: wholeAddress(context.rip),
         rsp: stackOf(context),
         long: { gpr: context.gpr, xmm: context.xmm, mxcsr: context.mxcsr },
+        ...below === undefined ? {} : { below },
     });
 
     /**
@@ -586,7 +620,7 @@ export function createSeh64(host){
      * @param {UnwindContext} context @param {any} thread @param {number} type
      *     UNW_FLAG.EHANDLER for the exception pass, UHANDLER for the unwind.
      * @param {Map<string, any>} memo
-     * @returns {Promise<{ visit?: FrameVisit, nested?: NestedCall } | null>}
+     * @returns {Promise<Step | null>}
      */
     const step = async(context, thread, type, memo)=>{
         const fn = await unwinder.resolve(context.rip);
@@ -616,6 +650,12 @@ export function createSeh64(host){
                 Object.assign(context, resume);
                 return { nested };
             }
+        }
+        const guard = guards.get(thread)?.find(({ frame, returnTo })=>
+            stack === frame + PAST_RETURN && wholeAddress(context.rip) === returnTo);
+        if (guard)
+        {
+            return { guard };
         }
         // A routine the host called back -- a comparator, a window
         // procedure -- returns into the guest code that called the host.
@@ -680,9 +720,10 @@ export function createSeh64(host){
      * unwind takes off the stack are told they will not return.
      *
      * @param {Pass} pass
-     * @param {{ frame: number, ip: number, state?: number }} target
+     * @param {{ frame: number, ip: number, state?: number, guard?: Guard }} target
      *     The target's establisher frame -- zero to unwind every frame -- and
-     *     the address and C++ state the thread goes on at there.
+     *     the address and C++ state the thread goes on at there; or a guarded
+     *     call, its stack the frame.
      * @returns {Promise<UnwindContext>} the target frame's own registers, or
      *     where the walk ended when it never met the target
      */
@@ -702,6 +743,16 @@ export function createSeh64(host){
             if (!taken)
             {
                 break;
+            }
+            if (taken.guard)
+            {
+                if (taken.guard === target.guard)
+                {
+                    return context;
+                }
+                // Past a guarded call, which will not return: a longjmp out of its routine.
+                forgetGuard(pass.thread, taken.guard);
+                continue;
             }
             if (taken.nested)
             {
@@ -1033,6 +1084,17 @@ export function createSeh64(host){
             {
                 break;
             }
+            if (taken.guard)
+            {
+                // Taken here: the frames below are unwound, and the routine returns `failed`.
+                const { failed, report, frame } = taken.guard;
+                report?.(record.code.toString(16), record.address.toString(16));
+                const resume = copyContext(await unwindFrames(pass,
+                    { frame: frame + PAST_RETURN, ip: 0, guard: taken.guard }));
+                resume.gpr[0] = quadOf(failed);
+                return { handled: true,
+                    continuation: resumeOwned(resume, frame) };
+            }
             const visit = taken.visit;
             if (visit && visit.handler !== 0)
             {
@@ -1223,8 +1285,34 @@ export function createSeh64(host){
         return { ...found, pass: passFor(pass.record, pass.faultContext, pass.thread, floor) };
     };
 
+    /** @param {any} thread @param {Guard} guard */
+    const forgetGuard = (thread, guard)=>{
+        guards.set(thread, (guards.get(thread) ?? []).filter(one=>one !== guard));
+    };
+
+    /**
+     * A routine called inside a frame of the host's own, as `createGuardedCaller`'s of a
+     * 32-bit process (`dllentry.js`): what it raises and does not handle ends it, and its
+     * caller is answered `failed`.
+     *
+     * @param {{ entry: number, args: (number | bigint)[], thread: any, failed: number,
+     *     report?: (code: string, address: string) => void }} call
+     * @returns {Promise<number>}
+     */
+    const guarded = ({ entry, args, thread, failed, report })=>{
+        const called = host.callGuest({ entry, args, thread,
+            stackAtRest: floorBelow(host.stackPointer(thread)) });
+        // Built by now: the bridge writes the frame before the call is sent.
+        const frame = host.callbackFrame(thread);
+        /** @type {Guard} */
+        const guard = { frame, returnTo: addressAt(frame + RETURN_AT), failed, report };
+        guards.set(thread, [guard, ...guards.get(thread) ?? []]);
+        return called.finally(()=>forgetGuard(thread, guard));
+    };
+
     return {
         dispatch,
+        guarded,
         unwindEx,
         captureContext,
         writeContext,

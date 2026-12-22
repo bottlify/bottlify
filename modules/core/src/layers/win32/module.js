@@ -2732,9 +2732,12 @@ export function createWin32Module(){
                     callFunclet: ({ entry, rcx = 0, rdx = 0, r8 = 0, r9 = 0, stack, thread })=>
                         raxOf(bridge.callGuest({ entry, args: [rcx, rdx, r8, r9], thread,
                             stackAtRest: stack })),
+                    callGuest: call=>bridge.callGuest(call),
+                    stackPointer: thread=>restingStack(thread),
+                    callbackFrame: thread=>thread.callbackFrames.at(-1).frameBase >>> 0,
                     /** @param {any} where */
                     continueAt: where=>bridge.continueAt({ eip: where.rip, esp: where.rsp,
-                        long: where.long }, { below: where.rsp }),
+                        long: where.long }, { below: where.below ?? where.rsp }),
                     currentThread: ()=>kernel.currentThread(),
                     isMapped,
                     stackOverflowed: (/** @type {number} */ rsp)=>kernel.stackOverflowed(rsp),
@@ -3410,11 +3413,10 @@ export function createWin32Module(){
                 thread?.hostCalls?.at(-1)?.restingStack ?? Infinity,
                 Infinity) >>> 0 || cpuRegisters.read('esp') >>> 0;
 
-            // Every DllMain and TLS callback this layer or the loader calls
-            // with DLL_PROCESS_DETACH goes through the loader's own frame, so
-            // an exception out of one ends it rather than reaching the
-            // program's handlers.
-            const callEntryPoint = createEntryPointCaller({
+            // A routine called inside a frame of the host's own, which takes what it raises:
+            // a method a COM stub runs for another process is answered to the caller as
+            // RPC_E_SERVERFAULT rather than ending the server.
+            const callGuarded = seh64?.guarded ?? createGuardedCaller({
                 register: (name, fn)=>bridge.register(name, fn),
                 callGuest: call=>bridge.callGuest(call),
                 continueAt: (registers, options)=>bridge.continueAt(registers, options),
@@ -3423,23 +3425,13 @@ export function createWin32Module(){
                 writeU32: (address, value)=>memory.writeU32(address, value),
                 stackPointer: restingStack,
                 teb: thread=>(thread?.tebAddress ?? kernel.currentThread()?.tebAddress ?? 0) >>> 0,
-                divergence: detail=>config?.divergence?.('DllMain', detail),
             });
 
-            // And every method a COM stub runs for another process, whose
-            // exception is answered to the caller as RPC_E_SERVERFAULT rather
-            // than ending the server. The stub has awaited by then, so the
-            // thread's stack is where its suspended calls left it.
-            const callGuarded = createGuardedCaller({
-                register: (name, fn)=>bridge.register(name, fn),
-                callGuest: call=>bridge.callGuest(call),
-                continueAt: (registers, options)=>bridge.continueAt(registers, options),
-                unwind: (frame, address, options)=>seh.unwind(frame, address, options),
-                readU32: address=>memory.readU32(address),
-                writeU32: (address, value)=>memory.writeU32(address, value),
-                stackPointer: restingStack,
-                teb: thread=>(thread?.tebAddress ?? kernel.currentThread()?.tebAddress ?? 0) >>> 0,
-            });
+            // Every DllMain and TLS callback this layer or the loader calls with
+            // DLL_PROCESS_DETACH goes through it, so an exception out of one ends it rather
+            // than reaching the program's handlers.
+            const callEntryPoint = createEntryPointCaller({ call: callGuarded,
+                divergence: detail=>config?.divergence?.('DllMain', detail) });
 
             /** Set once the process has begun to end, so that it ends only once. */
             let ending = false;

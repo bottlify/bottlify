@@ -33,6 +33,8 @@ export const le = (value, bytes)=>Array.from({ length: bytes },
  * @property {Record<string, number>} [adds]  cells, and the argument added to each
  * @property {string} [tag]   the cell its object's tag is added to, for a COM method
  * @property {(p: Writer) => void} [then]  what it does after
+ * @property {boolean} [leaf]  `then` makes no call: a 64-bit one keeps the stack as it was
+ *     entered, so an exception in it is walked past with no unwind data
  *
  * @typedef {Object} Writer
  * @property {boolean} long
@@ -159,8 +161,9 @@ export function callProgram({ bits, imageBase, imports, cells, variables = [], d
                 : [0x53]); // push ebx
             load(0, iat('ExitProcess'));
             bytes.push(0xff, 0x10);
-            for (const [name, { count, cdecl, adds = {}, tag, then }] of Object.entries(routines))
+            for (const [name, made] of Object.entries(routines))
             {
+                const { count, cdecl, adds = {}, tag, then, leaf } = made;
                 const start = ROUTINES_AT + names.indexOf(name) * ROUTINE_BYTES;
                 assert.ok(bytes.length <= start, `${name} at ${start}, ${bytes.length} taken`);
                 bytes.push(...new Array(start - bytes.length).fill(0xcc));
@@ -182,9 +185,10 @@ export function callProgram({ bits, imageBase, imports, cells, variables = [], d
                 {
                     add(tag, 0, true);
                 }
-                bytes.push(...long ? [0x48, 0x83, 0xec, 0x28] : []); // sub rsp, 28h
+                bytes.push(...long && !leaf ? [0x48, 0x83, 0xec, 0x28] : []); // sub rsp, 28h
                 then?.(p);
-                bytes.push(...long ? [0x48, 0x83, 0xc4, 0x28] : [], 0x31, 0xc0, // xor eax, eax
+                bytes.push(...long && !leaf ? [0x48, 0x83, 0xc4, 0x28] : [],
+                    0x31, 0xc0, // xor eax, eax
                     ...long || cdecl ? [0xc3] : [0xc2, 4 * count, 0]);
             }
             return bytes;

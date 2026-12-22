@@ -16,6 +16,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
+import { callProgram } from '../../../tools/fixtures/call-program.mjs';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
 /** @param {number} value @returns {number[]} */
@@ -79,3 +80,34 @@ test('a thread\'s fibre-local value is called back on it when it returns', { tim
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 40000 }), VALUE);
     });
+
+/** @param {32 | 64} bits */
+const faultingProgram = bits=>callProgram({
+    bits,
+    imports: { 'KERNEL32.dll': ['FlsAlloc', 'FlsSetValue', 'CreateThread', 'WaitForSingleObject'] },
+    cells: ['seen'],
+    variables: ['index', 'thread'],
+    routines: {
+        worker: { count: 1, then: p=>p.call('FlsSetValue', { of: 'index' }, VALUE) },
+        // xor eax, eax; mov eax, [eax]
+        callback: { count: 1, adds: { seen: 0 }, leaf: true,
+            then: p=>p.bytes.push(0x31, 0xc0, 0x8b, 0x00) },
+    },
+    main: p=>{
+        p.call('FlsAlloc', p.routine('callback'));
+        p.keep('index');
+        p.call('CreateThread', 0, 0, p.routine('worker'), 0, 0, 0);
+        p.keep('thread');
+        p.call('WaitForSingleObject', { of: 'thread' }, 0xffffffff);
+    },
+});
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a fibre-local callback that faults as its thread ends does not end the process, ${
+        bits}-bit`, { timeout: 60_000 }, async t=>{
+        const app = await createApp({ executable: faultingProgram(bits) });
+        t.after(()=>app.dispose());
+        assert.equal(await app.run({ timeoutMs: 40_000 }), VALUE);
+    });
+}
