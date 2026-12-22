@@ -729,8 +729,8 @@ export function createNamedPipes(host){
      */
     const nativeWaitEnded = (waiter, status)=>{
         const owner = waiter.ctx.host;
-        owner.guest.set32(/** @type {number} */ (waiter.block), status);
-        owner.guest.set32(/** @type {number} */ (waiter.block) + 4, 0);
+        overlappedResult(owner.guest.set32, overlappedLayout(owner.guest.pointerSize),
+            /** @type {number} */ (waiter.block), status, 0);
     };
     /**
      * An OVERLAPPED's event is reset as its operation begins, as the I/O
@@ -2791,8 +2791,7 @@ export function createNamedPipes(host){
         if (!end.canWrite || !peer || peer.closed || peer.inbox.length === 0
             || blocked(end, true) !== null)
         {
-            guest.set32(wholeAddress(block), STATUS.SUCCESS);
-            guest.set32(wholeAddress(block) + 4, 0);
+            overlappedResult(guest.set32, layout, wholeAddress(block), STATUS.SUCCESS, 0);
             return STATUS.SUCCESS;
         }
         /** @type {Op} */
@@ -3929,8 +3928,8 @@ export function createNamedPipes(host){
                 guest.setPtr(out, made.handle);
                 if (wholeAddress(status) !== 0)
                 {
-                    guest.set32(status, STATUS.SUCCESS);
-                    guest.set32(wholeAddress(status) + 4, FILE_CREATED);
+                    overlappedResult(guest.set32, layout, wholeAddress(status), STATUS.SUCCESS,
+                        FILE_CREATED);
                 }
                 return STATUS.SUCCESS;
             },

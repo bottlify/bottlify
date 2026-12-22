@@ -3328,13 +3328,13 @@ export function createFileFunctions(host){
         // Length padded to one; a UNICODE_STRING's Buffer lies a pointer in.
         const word = layout.word;
         const root = guest.u32(attributes + word);
-        const string = guest.u32(attributes + 2 * word);
+        const string = guest.ptr(attributes + 2 * word);
         if (string === 0)
         {
             return null;
         }
         const length = guest.u16(string);
-        const buffer = guest.u32(string + word);
+        const buffer = guest.ptr(string + word);
         const name = buffer === 0 ? '' : guest.text(buffer, true, length, true);
         return { root, name };
     };
@@ -4914,7 +4914,7 @@ export function createFileFunctions(host){
                     const held = host.handles.typeOf?.(handle >>> 0) ?? '';
                     const fileObject = held === 'pipe' || FILE_OBJECT_KINDS.has(held);
                     const bound = fileObject && host.ports?.bind?.(handle >>> 0,
-                        guest.u32(wholeAddress(from)), guest.u32(wholeAddress(from) + layout.word));
+                        guest.u32(wholeAddress(from)), guest.ptr(wholeAddress(from) + layout.word));
                     // A handle no port takes is refused before any I/O: the
                     // status block is left as it was.
                     return bound === 'synchronous' ? STATUS_INVALID_PARAMETER

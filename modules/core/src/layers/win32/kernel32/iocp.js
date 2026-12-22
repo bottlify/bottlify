@@ -1012,7 +1012,7 @@ export function createIoCompletionPorts(host){
             {
                 return 'synchronous';
             }
-            associations.set(file >>> 0, { port, key: key >>> 0 });
+            associations.set(file >>> 0, { port, key: wholeAddress(key) });
             return true;
         },
 

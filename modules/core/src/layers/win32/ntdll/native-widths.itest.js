@@ -203,3 +203,114 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
                 [name, ...expected({ process, thread })]));
         });
 }
+
+// Where the file program keeps what it hands over: at a known address, so that a structure of
+// its own can point at another.
+const AT = 0x20000000;
+const [ATTRIBUTES, BLOCK, NAME, OTHER, MASK, DATA, INTO] = [0x40, 0x80, 0x100, 0x120, 0x140,
+    0x200, 0x400];
+const SYNCHRONOUS = 0x20;
+
+for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
+{
+    const wide = bits === 64;
+    /** @param {number} a @param {number} b */
+    const at = (a, b)=>(wide ? b : a);
+    test(`the native file calls read and answer a ${bits}-bit program's structures`,
+        { timeout: 60000 }, async t=>{
+            /** @type {[string, any[]][]} */
+            const expected = [];
+            /** @type {Step[]} */
+            const steps = [];
+            /**
+             * A call whose IO_STATUS_BLOCK is filled before it: its status, then the block's
+             * own and Information whole, then the words asked for.
+             *
+             * @param {string} call @param {Operand[]} args
+             * @param {[number, number | null, ...number[]]} answers  the status, Information or
+             *     null where no block is, the words
+             * @param {number[]} [words]
+             */
+            const file = (call, args, [status, information, ...found], words = [])=>{
+                for (let offset = 0; offset < 0x18; offset += 4)
+                {
+                    steps.push({ poke: 'm', at: BLOCK + offset, value: LEFT });
+                }
+                steps.push({ call, dll: 'ntdll.dll', into: 'status', with: args },
+                    { note: 'status' });
+                if (information !== null)
+                {
+                    steps.push({ peek: 'm', at: BLOCK }, { peek: 'm', at: BLOCK + at(4, 8) },
+                        { peek: 'm', at: BLOCK + at(8, 12) });
+                }
+                steps.push(...words.map(word=>({ peek: 'm', at: word })));
+                expected.push([call, [status, ...information === null ? []
+                    : [status, information, at(LEFT, 0)], ...found]]);
+            };
+            /** @param {number} name  a UNICODE_STRING's place @returns {Step[]} */
+            const naming = name=>[
+                { poke: 'm', at: ATTRIBUTES, value: at(24, 48) },
+                { poke: 'm', at: ATTRIBUTES + at(8, 16), value: AT + name },
+                { poke: 'm', at: ATTRIBUTES + at(12, 24), value: 0x40 }];
+            /** @param {number} place @param {string} text @returns {Step} */
+            const named = (place, text)=>({ call: 'RtlCreateUnicodeStringFromAsciiz',
+                dll: 'ntdll.dll', with: [AT + place, { text }] });
+            const [OA, IO] = [AT + ATTRIBUTES, AT + BLOCK];
+            const h = { of: 'h' };
+            steps.push({ call: 'VirtualAlloc', into: 'm', with: [AT, 0x4000, MEM_COMMIT_RESERVE,
+                PAGE_READWRITE] },
+            ...['h', 'd', 'p', 's'].map(into=>/** @type {Step} */ ({ call: 'CreateEventA', into,
+                with: [0, 0, 0, 0] })),
+            { call: 'CreateDirectoryA', with: [{ text: 'C:\\it' }, 0] },
+            named(NAME, '\\??\\C:\\it\\a.bin'), named(OTHER, '\\??\\C:\\it'), named(MASK, '*.bin'),
+            ...naming(NAME));
+            // GENERIC_READ | GENERIC_WRITE | DELETE | SYNCHRONIZE, FILE_CREATE: FILE_CREATED.
+            file('NtCreateFile', [{ to: 'v:h' }, 0xc0110000, OA, IO, 0, 0x80, 7, 2,
+                SYNCHRONOUS | 0x40, 0, 0], [0, 2]);
+            steps.push({ poke: 'm', at: DATA, value: 0x11223344 },
+                { poke: 'm', at: DATA + 4, value: 0x55667788 });
+            file('NtWriteFile', [h, 0, 0, 0, IO, AT + DATA, 8, 0, 0], [0, 8]);
+            // FileStandardInformation: AllocationSize, EndOfFile, one link.
+            file('NtQueryInformationFile', [h, IO, AT + INTO, 24, 5], [0, 24, 8, 1],
+                [INTO + 8, INTO + 16]);
+            steps.push({ poke: 'm', at: DATA + 0x20, value: 4 });
+            file('NtSetInformationFile', [h, IO, AT + DATA + 0x20, 8, 14], [0, 0]);
+            file('NtReadFile', [h, 0, 0, 0, IO, AT + INTO, 8, 0, 0], [0, 4, 0x55667788], [INTO]);
+            file('NtFlushBuffersFile', [h, IO], [0, 0]);
+            file('NtLockFile', [h, 0, 0, 0, IO, AT + DATA + 0x20, AT + DATA + 0x20, 0, 1, 1],
+                [0, 0]);
+            file('NtUnlockFile', [h, IO, AT + DATA + 0x20, AT + DATA + 0x20, 0], [0, 0]);
+            file('NtCancelIoFile', [h, IO], [0, 0]);
+            // FILE_BASIC_INFORMATION's attributes; FILE_NETWORK_OPEN_INFORMATION's size.
+            file('NtQueryAttributesFile', [OA, AT + INTO], [0, null, 0x20], [INTO + 32]);
+            file('NtQueryFullAttributesFile', [OA, AT + INTO], [0, null, 8], [INTO + 40]);
+            // FILE_RENAME_INFORMATION: replace, a root a handle wide, the name's bytes, the name.
+            steps.push({ poke: 'm', at: DATA + 0x40 + at(8, 16), value: 10 },
+                { poke: 'm', at: DATA + 0x40 + at(12, 20), value: 0x002e0062 },
+                { poke: 'm', at: DATA + 0x40 + at(16, 24), value: 0x00690062 },
+                { poke: 'm', at: DATA + 0x40 + at(20, 28), value: 0x0000006e });
+            file('NtSetInformationFile', [h, IO, AT + DATA + 0x40, 0x40, 10], [0, 0]);
+            steps.push({ call: 'GetFileAttributesA', into: 'status',
+                with: [{ text: 'C:\\it\\b.bin' }] }, { note: 'status' }, ...naming(OTHER));
+            expected.push(['the renamed file is there', [0x20]]);
+            // The folder opened, FILE_LIST_DIRECTORY | SYNCHRONIZE: FILE_OPENED.
+            file('NtOpenFile', [{ to: 'v:d' }, 0x100001, OA, IO, 7, SYNCHRONOUS | 1], [0, 1]);
+            // FileDirectoryInformation of one entry under a mask: its name's length and start.
+            file('NtQueryDirectoryFile', [{ of: 'd' }, 0, 0, 0, IO, AT + INTO, 0x200, 1, 1,
+                AT + MASK, 1], [0, 74, 10, 0x002e0062], [INTO + 60, INTO + 64]);
+            steps.push(named(OTHER, '\\??\\pipe\\it'));
+            file('NtCreateNamedPipeFile', [{ to: 'v:p' }, 0xc0100000, OA, IO, 3, 2, SYNCHRONOUS, 0,
+                0, 0, 1, 4096, 4096, AT + DATA + 0x80], [0, 2]);
+            steps.push(named(OTHER, '\\??\\mailslot\\it'));
+            file('NtCreateMailslotFile', [{ to: 'v:s' }, 0x80100000, OA, IO, SYNCHRONOUS, 0, 0, 0],
+                [0, 2]);
+            file('NtClose', [h], [0, null]);
+            const app = await createApp({ ...wide ? { machine: 'amd64' } : {},
+                executable: programOf(bits, steps) });
+            t.after(()=>app.dispose());
+            assert.equal(await app.run({ timeoutMs: 40000 }), 0);
+            const words = wordsOf(await app.files.read(JOURNAL)) ?? [];
+            assert.deepEqual(expected.map(([call, answers])=>
+                [call, words.splice(0, answers.length)]), expected);
+        });
+}
