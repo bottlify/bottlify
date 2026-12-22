@@ -241,6 +241,8 @@ const EMITTED = {
     // mod 32 there, as no instruction); the digest's code has none.
     214: '39b17a88817147a4',
     215: '15fbcd2528646ad3',
+    // A window that ends before a flagged next page no longer calls its helper.
+    216: '0fbbe0fd31ec51d3',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
