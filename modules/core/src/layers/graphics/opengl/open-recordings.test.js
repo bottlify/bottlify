@@ -310,3 +310,113 @@ for (const where of PLACES)
         });
     }
 }
+
+/** What a program that draws and never swaps does between its draws. */
+const NEVER_SHOWN = {
+    'draws alone': { rounds: 400, draws: 200, size: 0, texels: 0 },
+    'a large buffer written again for each': { rounds: 400, draws: 1, size: 1 << 20, texels: 0 },
+    'a texture written again for each': { rounds: 400, draws: 1, size: 0, texels: 512 },
+};
+
+for (const where of PLACES)
+{
+    for (const [what, { rounds, draws, size, texels }] of Object.entries(NEVER_SHOWN))
+    {
+        test(`drawn on the ${where}: one context that never swaps is sent as it fills: ${what}`,
+            { timeout: 60_000 }, async t=>{
+                const { gpu, process } = await runOn(t, where, { quiet: true });
+                const { api, guest } = await process();
+                const table = api.create('opengl', { present: ()=>{} }).table;
+                /** @param {string} name @param {number[]} args */
+                const gl = (name, ...args)=>table[name].handler(args);
+                const at = guest.allocate(0x1000);
+                const data = guest.allocate(1 << 20);
+                gl('wglSetPixelFormat', HDC, 1, 0);
+                assert.equal(gl('wglMakeCurrent', HDC, gl('wglCreateContext', HDC)), 1);
+                gl('glGenBuffersARB', 1, at);
+                gl('glBindBufferARB', GL.ARRAY_BUFFER,
+                    new DataView(guest.whole.buffer).getUint32(at, true));
+                gl('glBufferDataARB', GL.ARRAY_BUFFER, size || 256, data, GL.STREAM_DRAW);
+                gl('glVertexPointer', 2, GL.FLOAT, 0, 0);
+                gl('glEnableClientState', GL.VERTEX_ARRAY);
+                if (texels)
+                {
+                    gl('glEnable', GL.TEXTURE_2D);
+                    gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+                    gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, texels, texels, 0, GL.RGBA,
+                        GL.UNSIGNED_BYTE, data);
+                }
+                /** The draws of the largest submit, and those submitted. */
+                let most = 0;
+                let sent = 0;
+                const { submit } = gpu.queue;
+                gpu.queue.submit = (/** @type {any[]} */ buffers)=>{
+                    most = Math.max(most, gpu.stats.draws - sent);
+                    sent = gpu.stats.draws;
+                    submit(buffers);
+                };
+                for (let round = 0; round < rounds; round++)
+                {
+                    if (size)
+                    {
+                        gl('glBufferDataARB', GL.ARRAY_BUFFER, size, data, GL.STREAM_DRAW);
+                    }
+                    if (texels)
+                    {
+                        gl('glTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, texels, texels, GL.RGBA,
+                            GL.UNSIGNED_BYTE, data);
+                    }
+                    for (let draw = 0; draw < draws; draw++)
+                    {
+                        gl('glColor4ub', draw & 255, 0, 0, 255);
+                        gl('glDrawArrays', GL.TRIANGLES, 0, 3);
+                    }
+                    // The program's thread yields now and then, and the replays run.
+                    await new Promise(resolve=>{
+                        setImmediate(resolve);
+                    });
+                }
+                await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, at + 0x100);
+                assert.ok(most < rounds * draws / 4, `${most} draws of ${rounds * draws} sent`
+                    + ' at once');
+                assert.equal(gpu.stats.draws, rounds * draws, 'every draw is sent, once');
+            });
+    }
+}
+
+test('one turn of the program holds no more than a recording may: the call that fills it waits',
+    { timeout: 60_000 }, async t=>{
+        const { gpu, process } = await runOn(t, 'engine thread', { quiet: true });
+        const { api, guest } = await process();
+        const table = api.create('opengl', { present: ()=>{} }).table;
+        const at = guest.allocate(0x1000);
+        const data = guest.allocate(1 << 20);
+        /** A thread goes on at once unless a call made it wait.
+         * @param {string} name @param {number[]} args */
+        const gl = (name, ...args)=>table[name].handler(args);
+        gl('wglSetPixelFormat', HDC, 1, 0);
+        assert.equal(gl('wglMakeCurrent', HDC, gl('wglCreateContext', HDC)), 1);
+        gl('glGenBuffersARB', 1, at);
+        gl('glBindBufferARB', GL.ARRAY_BUFFER,
+            new DataView(guest.whole.buffer).getUint32(at, true));
+        gl('glEnableClientState', GL.VERTEX_ARRAY);
+        const DRAWS = 400;
+        let most = 0;
+        for (let draw = 1; draw <= DRAWS; draw++)
+        {
+            for (const answer of [
+                gl('glBufferDataARB', GL.ARRAY_BUFFER, 1 << 20, data, GL.STREAM_DRAW),
+                gl('glVertexPointer', 2, GL.FLOAT, 0, 0),
+                gl('glDrawArrays', GL.TRIANGLES, 0, 3)])
+            {
+                if (answer instanceof Promise)
+                {
+                    assert.equal(await answer, 0);
+                }
+            }
+            most = Math.max(most, draw - gpu.stats.draws);
+        }
+        assert.ok(most < 40, `${most} draws of a megabyte each waited`);
+        await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, at + 0x100);
+        assert.equal(gpu.stats.draws, DRAWS, 'every draw is sent, once');
+    });

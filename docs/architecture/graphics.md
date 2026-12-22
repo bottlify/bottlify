@@ -365,7 +365,9 @@ flowchart TB
   `textureGone`). Contexts current on several threads record side by side: each
   recording has its number from when it opens (`Cuts.open` in `scope.js`), so whatever is let
   go of or written over waits for all those open, whichever is shown first. A context that never
-  swaps is sent once others have recorded eight more.
+  swaps is sent once others have recorded eight more, and any recording once it holds 32 MB of
+  commands, uniforms and texels and of what was let go of meanwhile (`recordingInto`): the call
+  that filled it waits for its replay.
   `gpu-allocation.test.js` counts each API's textures on the device, by format
   and size, on both threads that draw.
 - **Dynamic buffers.** A program may write a dynamic buffer through the pointer a lock gave it,

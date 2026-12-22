@@ -16,6 +16,9 @@ export class Cuts {
         /** How many were cut, and up to which all are submitted. */
         this.presents = 0;
         this.submits = 0;
+        /** The bytes let go of or renamed so far, each held until what may read it is
+         * submitted. */
+        this.aside = 0;
         /** The recordings not submitted yet, each cut with its number in the scope around,
          * -1 while it is open. @type {Map<number, number>} */
         this.waiting = new Map();

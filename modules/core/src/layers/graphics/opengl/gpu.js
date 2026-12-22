@@ -410,8 +410,20 @@ const DUMPS_KEPT = 120;
 const CHECKED_FRAME_BYTES = 32 << 20;
 /** The most of one range a check reads back: a draw from a large buffer reads its start. */
 const CHECKED_BYTES = 1 << 18;
-/** How many later recordings of other contexts one may stay open beside before it is sent. */
+/**
+ * How many later recordings of other contexts one may stay open beside before it is sent. A
+ * choice, not tuned: more holds more frames' releases, fewer adds a submit more often.
+ */
 const OPEN_CUTS = 8;
+/**
+ * The bytes a recording may hold, with what was let go of beside it, before it is sent in the
+ * middle of its frame. A choice between a frame split, which costs a submit, and what is held:
+ * a frame of 690 draws holds 1 MB, and uniform pages must fit a small run's cache. In bytes,
+ * not commands: a program that writes a 1 MB buffer again for each draw holds 1 MB a command.
+ */
+const RECORDING_BYTES = 32 << 20;
+/** What a command of a recording weighs with its records. */
+const COMMAND_BYTES = 640;
 /** Bytes of kept ranges' device buffers let go that wait for a range of their size. */
 const KEPT_SPARE_BYTES = 8 << 20;
 
@@ -796,13 +808,14 @@ export function createGpuRenderer(services){
      * them no more), and the key the command holds in their place. The frame
      * lets them go once it is replayed (`releaseKept`).
      *
-     * @param {{ texels: string[] }} recording @param {Uint8Array} bytes
+     * @param {{ texels: string[], bytes: number }} recording @param {Uint8Array} bytes
      * @returns {string}
      */
     const keptForReplay = (recording, bytes)=>{
         const key = `frame:${++keptForFrames}`;
         texelStore.put(key, bytes);
         recording.texels.push(key);
+        recording.bytes += bytes.byteLength;
         return key;
     };
     /** @param {Recording} recording */
@@ -967,7 +980,9 @@ export function createGpuRenderer(services){
      *     once it has been replayed and counted
      * @property {string[]} texels  the keys of what its uploads and depth writes keep in
      *     the store until it is replayed (`keptForReplay`)
+     * @property {number} bytes  what the store keeps for it
      * @property {number} cut  the number of its cut, had since it was opened
+     * @property {number} aside  the backend's count of what was let go of, as it was opened
      */
     /** By context, those open. @type {Map<object, Recording>} */
     const recordings = new Map();
@@ -999,7 +1014,7 @@ export function createGpuRenderer(services){
     const samplers = new ValueMap();
     const stats = {
         frames: 0, pipelines: 0, draws: 0, clears: 0, fallbacks: 0, uploads: 0, renames: 0,
-        refused: 0, skipped: 0, cut: 0,
+        refused: 0, skipped: 0, cut: 0, filled: 0,
         // Texels and S3TC blocks let go once on the device, in bytes, and
         // levels carried from a texture's old copy to the one that replaced
         // it (`textureFor`).
@@ -2234,6 +2249,7 @@ export function createGpuRenderer(services){
             const key = `frame:${++keptForFrames}`;
             texelStore.fill(key, length, write);
             recording.texels.push(key);
+            recording.bytes += length;
             recording.commands.push({ kind: 'upload',
                 upload: { ...request, origin: { ...request.origin }, staging: true }, key });
             return;
@@ -2689,7 +2705,7 @@ export function createGpuRenderer(services){
         givenTexture = null;
         // One with no base level is incomplete: nothing goes up until it has one.
         if (given && !given.texture.view && given.texture.dirty.size > 0 && given.alive()
-            && drawables.has(given.context) && hasBase(given.texture))
+            && hasBase(given.texture) && recordingInto(given.context))
         {
             textureFor(given.texture, recordingOf(given.context));
         }
@@ -3211,7 +3227,9 @@ export function createGpuRenderer(services){
                 replayed: null,
                 texels: [],
                 uniforms: backend.recordUniforms(),
+                bytes: 0,
                 cut: backend.openRecording(),
+                aside: backend.frames.aside,
             };
             unflushed.add(recording.id);
             recordings.set(context, recording);
@@ -5742,7 +5760,7 @@ export function createGpuRenderer(services){
      * @returns {boolean} whether the device copies it
      */
     const copyImage = (context, from, into, size)=>{
-        if (!drawables.has(context))
+        if (!recordingInto(context))
         {
             return false;
         }
@@ -5984,6 +6002,7 @@ export function createGpuRenderer(services){
             // A fan, a strip or a polygon too short for a triangle draws nothing.
             return;
         }
+        recordingInto(context);
         packedSample = dumpDraws ? vertices[0] : null;
         const packed = scratchVertices.put(vertices.length * CANONICAL_STRIDE, bytes=>{
             const out = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4);
@@ -6248,7 +6267,7 @@ export function createGpuRenderer(services){
      * @param {() => import('./pipeline.js').Scene} scene  built when the draw is recorded
      */
     const drawArrays = (context, request, scene)=>{
-        if (!drawables.has(context))
+        if (!recordingInto(context))
         {
             return false;
         }
@@ -6624,7 +6643,7 @@ export function createGpuRenderer(services){
     const copyToTexture = (context, texture, level, face, xoffset, yoffset, x, y, width,
         height, readFbo = null)=>
     {
-        const surfaces = drawables.get(context);
+        const surfaces = recordingInto(context);
         const layered = texture.target === TEX.TEXTURE_2D_ARRAY
             || texture.target === TEX.TEXTURE_1D_ARRAY
             || texture.target === TEX.TEXTURE_CUBE_MAP_ARRAY;
@@ -6752,7 +6771,7 @@ export function createGpuRenderer(services){
      * @param {import('./pipeline.js').Scene} scene  the draw target's, and the read one's
      */
     const blit = (context, request, scene)=>{
-        const surfaces = drawables.get(context);
+        const surfaces = recordingInto(context);
         if (!surfaces)
         {
             return;
@@ -6803,7 +6822,7 @@ export function createGpuRenderer(services){
      * @param {number} [only]
      */
     const generateMipmap = (context, texture, only)=>{
-        if (!drawables.has(context))
+        if (!recordingInto(context))
         {
             return;
         }
@@ -6868,7 +6887,7 @@ export function createGpuRenderer(services){
      * @param {ClearRequest} request
      */
     const clear = (context, request)=>{
-        const surfaces = drawables.get(context);
+        const surfaces = recordingInto(context);
         if (!surfaces)
         {
             return;
@@ -7666,6 +7685,29 @@ export function createGpuRenderer(services){
         return recording;
     };
 
+    /** The replay of the last recording sent for holding its fill, until `takeFilled`.
+     * @type {Promise<any> | null} */
+    let filled = null;
+    /**
+     * The surfaces of a context that draws, clears or copies, null for one with none. Asked
+     * before the call records anything: a recording that holds its fill, of a context that
+     * never swaps, is sent here.
+     *
+     * @param {object} context
+     * @returns {DrawableSurfaces | null}
+     */
+    const recordingInto = context=>{
+        const surfaces = drawables.get(context) ?? null;
+        const open = recordings.get(context);
+        if (surfaces && open && open.commands.length * COMMAND_BYTES + open.uniforms.bytes
+            + open.bytes + backend.frames.aside - open.aside > RECORDING_BYTES)
+        {
+            stats.filled++;
+            filled = flush(context, surfaces, null);
+        }
+        return surfaces;
+    };
+
     /**
      * Replays what the context recorded so far now, in a frame of its own
      * that shows nothing; what it draws next goes into a recording of its
@@ -7742,8 +7784,11 @@ export function createGpuRenderer(services){
          * @param {() => import('./pipeline.js').Scene} sceneOf
          * @returns {boolean} whether it was recorded
          */
-        dispatchCompute: (context, request, sceneOf)=>computes.dispatch(context, request,
-            { ...sceneOf(), arena: recordingOf(context).uniforms }),
+        dispatchCompute(context, request, sceneOf){
+            recordingInto(context);
+            return computes.dispatch(context, request,
+                { ...sceneOf(), arena: recordingOf(context).uniforms });
+        },
 
         /**
          * A buffer object's bytes as the device holds them, once every
@@ -8219,6 +8264,18 @@ export function createGpuRenderer(services){
 
         /** Every replay queued so far has run. */
         settled: ()=>chain,
+
+        /**
+         * What the call that filled a recording waits for, once: a replay runs when the
+         * program's thread yields, and one turn of it may record without end.
+         *
+         * @returns {Promise<any> | null}
+         */
+        takeFilled(){
+            const wait = filled;
+            filled = null;
+            return wait;
+        },
 
         /**
          * The texels of the given textures that no draw has needed, and the

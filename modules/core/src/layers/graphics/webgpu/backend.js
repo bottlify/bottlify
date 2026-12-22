@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { textureBytes } from './ledger.js';
 import { LockFlags, carriedRanges, createDynamicBuffer } from './internal/buffers.js';
 import { createBindingCache, createUniformPool, dynamicOffsetsOf } from './internal/bindings.js';
 import { ABSENT_PROFILER, createProfiler } from './internal/profiler.js';
@@ -1209,6 +1210,7 @@ export function createBackend(options){
          * @param {any} buffer @param {any} owner  the scope that let go of it
          */
         releaseDynamicBuffer(buffer, owner){
+            owner.frames.aside += buffer.size;
             for (const { gpu, at } of letGoOf(buffer))
             {
                 dying.push({ gpu, at, owner });
@@ -1224,10 +1226,13 @@ export function createBackend(options){
          * GPU memory goes back once the frames recorded so far, which may still
          * read it, are submitted, as a released dynamic buffer's does.
          *
-         * @param {{ texture: any }} surface @param {any} owner  the scope that let go of it
+         * @param {any} surface @param {any} owner  the scope that let go of it
          */
         releaseSurface(surface, owner){
             dying.push({ gpu: surface.texture, at: owner.frames.presents, owner });
+            owner.frames.aside += surface.width ? textureBytes({ format: surface.format,
+                size: [surface.width, surface.height, surface.layers],
+                mipLevelCount: surface.mipLevelCount }) : 0;
             profiler.count('surfacesReleased');
         },
 
