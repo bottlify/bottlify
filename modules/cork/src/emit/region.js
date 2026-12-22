@@ -1343,7 +1343,7 @@ const ITEM_COPY = 2;
 const ITEM_PAIR = 3;
 
 /** Whether `items` (`ranges`) hold the block `t` as an item of its own, not a loop's.
- * @param {number[]} items @param {number} t */
+ * @param {ArrayLike<number>} items @param {number} t */
 function ownItem(items, t){
     for (let k = 0; k < items.length; k += 3)
     {
@@ -1977,7 +1977,7 @@ export class RegionEmitter {
         this.lastEmitted = -1;
         /** The ranges being emitted, innermost last (`emitRange`); `items` three numbers
          * an item: its first block, its last and its kind (`ITEM_LOOP`...).
-         * @type {{ lo: number, hi: number, loop: boolean, items: number[] }[]} */
+         * @type {{ lo: number, hi: number, loop: boolean, items: ArrayLike<number> }[]} */
         this.ranges = [];
         /** The loop being emitted two turns a wasm turn, and which turn (`emitPairedRange`).
          * @type {{ lo: number, hi: number, turn: number } | null} */
@@ -4957,6 +4957,7 @@ export class RegionEmitter {
             }
             second.push(i, i, ITEM_PAIR);
         }
+        /** @type {{ lo: number, hi: number, loop: boolean, items: ArrayLike<number> }} */
         const range = { lo, hi, loop: true, items: first };
         this.ranges.push(range);
         for (let i = hi; i >= lo; i--)
@@ -4986,6 +4987,33 @@ export class RegionEmitter {
     }
 
     /**
+     * The items of a range (`ranges`), three numbers each.
+     * @param {number} lo @param {number} hi @param {boolean} loop
+     */
+    itemsOf(lo, hi, loop){
+        const { copies, loopEnds } = this;
+        const from = loop ? lo + 1 : lo;
+        let count = this.copyFunction ? copies.length : 0;
+        for (let i = from; i <= hi && !this.copyFunction; count++)
+        {
+            const end = loopEnds.get(i) ?? i;
+            i = end <= hi ? end + 1 : i + 1;
+        }
+        const items = lastingI32Table(3 * count);
+        for (let k = 0, i = from; k < count; k++)
+        {
+            const at = this.copyFunction ? copies[k] : i;
+            const end = this.copyFunction ? undefined : loopEnds.get(at);
+            const whole = end !== undefined && end <= hi;
+            items[3 * k] = at;
+            items[3 * k + 1] = whole ? end : at;
+            items[3 * k + 2] = this.copyFunction ? ITEM_COPY : whole ? ITEM_LOOP : 0;
+            i = items[3 * k + 1] + 1;
+        }
+        return items;
+    }
+
+    /**
      * The blocks `lo` to `hi` as the region's structure has them: each a wasm
      * block the code after its end follows, a loop among them as one item
      * whose blocks are a range of their own inside a wasm loop. A branch
@@ -5005,26 +5033,7 @@ export class RegionEmitter {
     emitRange(lo, hi, loop){
         const { b } = this;
         const blocks = this.region.blocks;
-        /** @type {number[]} three numbers an item (`ranges`) */
-        const items = [];
-        for (let k = 0; this.copyFunction && k < this.copies.length; k++)
-        {
-            items.push(this.copies[k], this.copies[k], ITEM_COPY);
-        }
-        for (let i = loop ? lo + 1 : lo; i <= hi && !this.copyFunction;)
-        {
-            const end = this.loopEnds.get(i);
-            if (end !== undefined && end <= hi)
-            {
-                items.push(i, end, ITEM_LOOP);
-                i = end + 1;
-            }
-            else
-            {
-                items.push(i, i, 0);
-                i++;
-            }
-        }
+        const items = this.itemsOf(lo, hi, loop);
         const range = { lo, hi, loop, items };
         this.ranges.push(range);
         for (let k = items.length - 3; k >= 0; k -= 3)
@@ -5048,7 +5057,7 @@ export class RegionEmitter {
                 b.localGet(Local.label).i32const(lo).op(I32.ne);
                 this.openGuard(controlName('enter', lo));
                 b.localGet(Local.label);
-                const table = new Array(blocks.length).fill(0);
+                const table = lastingI32Table(blocks.length).fill(0);
                 for (let k = 0; k < items.length; k += 3)
                 {
                     for (let t = items[k]; items[k + 2] === ITEM_LOOP && t <= items[k + 1]; t++)
@@ -5121,7 +5130,7 @@ export class RegionEmitter {
      * label to the item holding it, past its entry test to the block, a copy's
      * to the copy. Without entry tests or copies, only the blocks' own.
      *
-     * @param {number[]} items  three numbers an item (`ranges`)
+     * @param {ArrayLike<number>} items  three numbers an item (`ranges`)
      */
     dispatchTable(items){
         const n = this.region.blocks.length;
@@ -5383,16 +5392,27 @@ export class RegionEmitter {
     }
 
     /**
-     * The way into `target` (`carriesInto`), made by `way`, leaving the
-     * block's count owed to it where the way gets there: an x87 edge that
-     * leaves instead charges it on its way out.
+     * The way into `target` (`carriesInto`, `goOn`), leaving the block's
+     * count owed to it where the way gets there: an x87 edge that leaves
+     * instead charges it on its way out.
      *
-     * @param {number} target @param {() => void} way
+     * @param {number} target @param {number} falls
      */
-    carryInto(target, way){
+    carryInto(target, falls){
         this.carrying = /** @type {number} */ (this.labels.get(target));
-        way();
+        this.goOn(target, falls);
         this.carrying = -1;
+    }
+
+    /** On to the block at `target`: falling into it, where it is `falls`, else by a jump.
+     * @param {number} target @param {number} falls  the block emitted next, or -1 */
+    goOn(target, falls){
+        if (falls >= 0)
+        {
+            this.fallThrough(falls, target);
+            return;
+        }
+        this.jumpTo(target);
     }
 
     /**
@@ -6491,6 +6511,18 @@ export class RegionEmitter {
         }
     }
 
+    /** Whether a block of the region starts at one of `targets`. @param {number[]} targets */
+    holdsOneOf(targets){
+        for (let k = 0; k < targets.length; k++)
+        {
+            if (this.labels.has(targets[k]))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Whether a block's `cmp index, N; ja default` is a switch's bound test
      * that the switch's own `br_table` can take (`emitFusedSwitch`): the block
@@ -6505,7 +6537,8 @@ export class RegionEmitter {
     fusesSwitch(block, next){
         const table = next.exit.table;
         const { instructions } = block;
-        const [compare, branch] = instructions.slice(-2);
+        const branch = instructions[instructions.length - 1];
+        const compare = instructions[instructions.length - 2];
         if (table === undefined || next.instructions.length !== 1 || this.width.bits !== 32
             || this.x87.active || this.context.precise === true || !readsWrapped(this.context)
             || branch?.op !== 'ja' || compare?.op !== 'cmp'
@@ -6518,7 +6551,7 @@ export class RegionEmitter {
         return into.kind === 'reg' && into.size === 4 && into.reg === table.index
             && by.kind === 'imm' && (/** @type {number} */ (by.value) >>> 0) + 1
                 === table.entries.length
-            && table.entries.some(target=>this.labels.has(target));
+            && this.holdsOneOf(table.entries);
     }
 
     /**
@@ -6599,15 +6632,14 @@ export class RegionEmitter {
             case 'jump':
             {
                 const target = exit.targets[0];
-                const way = exit.kind === 'fallthrough' && next && next.start === target
-                    ? ()=>this.fallThrough(after, target) : ()=>this.jumpTo(target);
+                const falls = exit.kind === 'fallthrough' && next?.start === target ? after : -1;
                 if (this.carriesInto(target))
                 {
-                    this.carryInto(target, way);
+                    this.carryInto(target, falls);
                     return;
                 }
                 this.charge();
-                way();
+                this.goOn(target, falls);
                 return;
             }
             case 'jcc':
@@ -6660,7 +6692,7 @@ export class RegionEmitter {
                 this.payResultFor(taken);
                 if (intoTaken)
                 {
-                    this.carryInto(taken, ()=>this.jumpTo(taken));
+                    this.carryInto(taken, -1);
                 }
                 else
                 {
@@ -6674,15 +6706,14 @@ export class RegionEmitter {
                 }
                 this.close();
                 this.payResultFor(notTaken);
-                const way = next && next.start === notTaken
-                    ? ()=>this.fallThrough(after, notTaken) : ()=>this.jumpTo(notTaken);
+                const falls = next?.start === notTaken ? after : -1;
                 if (intoNext)
                 {
-                    this.carryInto(notTaken, way);
+                    this.carryInto(notTaken, falls);
                     return;
                 }
                 this.charge();
-                way();
+                this.goOn(notTaken, falls);
                 return;
             }
             case 'cut':
@@ -6758,26 +6789,22 @@ export class RegionEmitter {
         // in long mode on rcx (ecx under the prefix: jrcxz is jecxz there)
         const wide = !instruction.prefixes.address;
         const long = this.width.bits === 64;
-        const pushCount = ()=>{
-            b.localGet(this.width.regLocal[1]);
-            if (long && !wide)
-            {
-                b.op(I64.wrap);
-            }
-            else if (!wide)
-            {
-                b.i32const(0xffff).op(I32.and);
-            }
-        };
         const quad = long && wide;
+        b.localGet(this.width.regLocal[1]);
+        if (long && !wide)
+        {
+            b.op(I64.wrap);
+        }
+        else if (!wide)
+        {
+            b.i32const(0xffff).op(I32.and);
+        }
         if (op === 'jecxz')
         {
-            pushCount();
             b.op(quad ? I64.eqz : I32.eqz);
             return;
         }
         // The decrement happened in the instruction's own emission.
-        pushCount();
         if (quad)
         {
             b.op(I64.eqz).op(I32.eqz);
@@ -6795,6 +6822,19 @@ export class RegionEmitter {
             }
             b.op(I32.and);
         }
+    }
+
+    /** Whether the code being emitted is inside the loop whose head is `label`.
+     * @param {number} label */
+    inLoopAt(label){
+        for (let k = 0; k < this.ranges.length; k++)
+        {
+            if (this.ranges[k].loop && this.ranges[k].lo === label)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -6877,7 +6917,7 @@ export class RegionEmitter {
         // that loop; any other goes through the function's dispatch -- or,
         // to a block the dispatch does not hold, out through the entry hash:
         // a copy's (`emitCopies`), or, from a copy, the region's own.
-        const around = !this.copying && this.ranges.some(range=>range.loop && range.lo === label);
+        const around = !this.copying && this.inLoopAt(label);
         this.spentTest();
         this.openGuard('spent');
         this.exitAfterEdge(target, Exit.BUDGET);
