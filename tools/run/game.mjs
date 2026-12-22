@@ -979,7 +979,8 @@ function describeCork(cork, say){
         /** @param {Record<string, number>} of @param {(n: number) => string} as */
         const row = (of, as)=>Object.entries(of).map(([age, n])=>`${age}: ${as(n)}`).join(', ');
         say(`    entered, by windows of ${windowMs / 1000} s since (${windows} read): MB held`
-            + ` ${row(bytes, mib)}, no region's any more ${mib(dead)}; regions ${row(regions, String)}`);
+            + ` ${row(bytes, mib)}, no region's any more ${mib(dead)};`
+            + ` regions ${row(regions, String)}`);
         say(`    entries that came back, by windows idle: ${row(returned, String)}`);
         for (const one of modules)
         {
