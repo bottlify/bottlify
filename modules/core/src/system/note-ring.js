@@ -5,7 +5,7 @@
  */
 
 /**
- * note-ring — the last few things that happened, for a report to read: what a thread did,
+ * note-ring - the last few things that happened, for a report to read: what a thread did,
  * where one was resumed. A note is two names already there and four numbers, kept as they
  * are and written over in turn; the text is made when a report asks. Texts made as things
  * happened were garbage at every turn, for reports few runs ever ask for.

@@ -427,8 +427,9 @@ async function measure(bits, executors, options, compiles){
     const seconds = (performance.now() - startedAt) / 1000;
     for (const host of hosts.toReversed())
     {
-        host.release();
+        // As a process ends: the store is written while the entries it names are there.
         await host.cork().flush();
+        host.release();
     }
     return { inputs: INPUTS, bits, executors, share, rows, peak, seconds, retired,
         compiled: { modules: compiles.modules - compiledBefore.modules,
