@@ -835,6 +835,31 @@ function vertices(corners, textured){
     return out;
 }
 
+test('recorded: the report samples each material and light draws were lit by', async()=>{
+    const { device, target } = recorded();
+    const black = { r: 0, g: 0, b: 0, a: 0 };
+    assert.equal(device.SetRenderState(D3DRENDERSTATE.LIGHTING, 1), D3D_OK);
+    assert.equal(device.LightEnable(0, true), D3D_OK);
+    assert.equal(device.BeginScene(), D3D_OK);
+    for (const r of [0.25, 0.5, 0.75])
+    {
+        assert.equal(device.SetMaterial({ Diffuse: { r, g: 0, b: 0, a: 1 }, Ambient: black,
+            Specular: black, Emissive: black, Power: 0 }), D3D_OK);
+        assert.equal(device.SetLight(0, { Type: 1, Diffuse: { r: 0, g: r, b: 0, a: 1 },
+            Specular: black, Ambient: black, Position: { x: r, y: 0, z: 0 },
+            Direction: { x: 0, y: 0, z: 1 }, Range: 100, Falloff: 1, Attenuation0: 1,
+            Attenuation1: 0, Attenuation2: 0, Theta: 0, Phi: 0 }), D3D_OK);
+        assert.equal(device.DrawPrimitive(D3DPT.TRIANGLELIST, FVF.XYZ | FVF.NORMAL,
+            new Uint8Array(3 * 24), 3), D3D_OK);
+    }
+    assert.equal(device.EndScene(), D3D_OK);
+    device.present(target.buffer);
+    await device.idle();
+    const { materials, lightValues } = device.diagnostics().lighting;
+    assert.equal(materials.length, 3, materials.join('; '));
+    assert.equal(lightValues.length, 3, lightValues.join('; '));
+});
+
 test('recorded: a blended draw adds and writes every channel, as a D3D7 device always does',
     async()=>{
         // BLENDOP and COLORWRITEENABLE are Direct3D 8's: a program of this

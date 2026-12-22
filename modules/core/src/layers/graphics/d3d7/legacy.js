@@ -44,7 +44,7 @@ import {
     D3DTRANSFORMSTATE, D3D_OK, DDERR_INVALIDPARAMS, DDERR_NOTFOUND, DEVICE_IDS,
 } from './constants.js';
 import { D3DTSS } from '../d3d8/constants.js';
-import { IDENTITY, multiplyMatrices } from '../d3d8/render.js';
+import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { DDERR_OUTOFMEMORY, DDPF_ALPHAPIXELS } from '../ddraw/constants.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';

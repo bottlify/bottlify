@@ -4,19 +4,19 @@
  * See LICENSE for details
  */
 
-import { D3DFMT_INDEX } from './constants.js';
+import { D3DFILL, D3DFMT_INDEX, D3DPT, D3DRS, D3DSHADE } from './constants.js';
+import { D3DPOOL } from '../d3d9/constants.js';
 import { wroteSince } from '../opengl/kept-ranges.js';
 
 /** D3DUSAGE_DYNAMIC: a buffer the program may write while the GPU reads it. */
 const DYNAMIC = 0x200;
 
 /**
- * Tells `drawsFrom` which bytes of each dynamic buffer a draw reads: a
- * dynamic buffer's memory stays the buffer's after its unlock, as a driver
- * keeps it, and a program may write it there and draw, so a device that
- * draws elsewhere has to send those bytes with the draw. Only dynamic
- * buffers: any other is written only between a lock and its unlock, which
- * send what they let the program write.
+ * Tells `drawsFrom` which bytes a draw reads of each buffer the program may be
+ * writing: a dynamic one's memory stays the buffer's after its unlock, as a driver
+ * keeps it, and any other's is written between a lock and its unlock, where a
+ * program may draw too. A device that draws elsewhere has to send those bytes
+ * with the draw; what an unlock sent before it is there.
  *
  * The vertices are the draw's own (`first`, `count`); a stream read once per
  * instance is read whole from its offset, since its stride does not say how
@@ -49,7 +49,7 @@ export function reportDynamicReads(drawsFrom, streams, first, count, indices, st
     {
         const stream = streams[k];
         const buffer = stream?.buffer;
-        if (!stream || !buffer || (buffer.usage & DYNAMIC) === 0 || !(stream.stride > 0))
+        if (!stream || !buffer || !mayBeWritten(buffer) || !(stream.stride > 0))
         {
             continue;
         }
@@ -58,12 +58,15 @@ export function reportDynamicReads(drawsFrom, streams, first, count, indices, st
         const to = stream.whole ? buffer.length : from + count * stream.stride;
         reportClamped(drawsFrom, buffer, from, to);
     }
-    if (indices && (indices.usage & DYNAMIC) !== 0)
+    if (indices && mayBeWritten(indices))
     {
         const size = indices.format === D3DFMT_INDEX.INDEX32 ? 4 : 2;
         reportClamped(drawsFrom, indices, startIndex * size, (startIndex + indexCount) * size);
     }
 }
+
+/** Whether the program may write a buffer now: a dynamic one, or one it holds locked. @param {any} buffer */
+const mayBeWritten = buffer=>(buffer.usage & DYNAMIC) !== 0 || buffer.locks?.count > 0;
 
 /** @param {(buffer: any, from: number, to: number) => void} drawsFrom @param {any} buffer @param {number} from @param {number} to */
 const reportClamped = (drawsFrom, buffer, from, to)=>{
@@ -73,6 +76,134 @@ const reportClamped = (drawsFrom, buffer, from, to)=>{
     {
         drawsFrom(buffer, start, end);
     }
+};
+
+/**
+ * Tells `reads` what the processor reads of managed buffers, whose bytes are guest memory's
+ * alone (A302), to make a draw: the indices of one rewritten, and the vertices of points.
+ *
+ * @param {((address: number, length: number) => void) | undefined} reads
+ * @param {Map<number, number>} states  the device's render states @param {number} type  D3DPT
+ * @param {{ buffer: any, offset?: number, stride: number }} stream  the first
+ * @param {number} first  the first vertex named @param {number} count  how many may be
+ * @param {any} indices @param {number} startIndex @param {number} indexCount
+ */
+export function reportProcessorReads(reads, states, type, stream, first, count, indices,
+    startIndex, indexCount)
+{
+    if (!reads)
+    {
+        return;
+    }
+    const triangles = type === D3DPT.TRIANGLELIST || type === D3DPT.TRIANGLESTRIP
+        || type === D3DPT.TRIANGLEFAN;
+    const fill = triangles ? states.get(D3DRS.FILLMODE) ?? D3DFILL.SOLID : D3DFILL.SOLID;
+    const points = type === D3DPT.POINTLIST || fill === D3DFILL.POINT;
+    if (!points && fill !== D3DFILL.WIREFRAME && type !== D3DPT.TRIANGLEFAN
+        && !(type === D3DPT.TRIANGLESTRIP && states.get(D3DRS.SHADEMODE) === D3DSHADE.FLAT))
+    {
+        if (indices.pool === D3DPOOL.MANAGED
+            && (type === D3DPT.TRIANGLESTRIP || type === D3DPT.LINESTRIP))
+        {
+            noteStrip(reads, indices, startIndex, indexCount);
+        }
+        return;
+    }
+    if (indices.pool === D3DPOOL.MANAGED)
+    {
+        const size = indexBytes(indices);
+        reportRange(reads, indices, startIndex * size, (startIndex + indexCount) * size);
+    }
+    if (points && stream.buffer?.pool === D3DPOOL.MANAGED)
+    {
+        const from = (stream.offset ?? 0) + first * stream.stride;
+        reportRange(reads, stream.buffer, from, from + count * stream.stride);
+    }
+}
+
+/**
+ * @param {(address: number, length: number) => void} reads @param {any} buffer
+ * @param {number} from @param {number} to
+ */
+const reportRange = (reads, buffer, from, to)=>{
+    const start = Math.max(0, from);
+    const end = Math.min(buffer.length, to);
+    if (end > start && typeof buffer.base === 'number')
+    {
+        reads(buffer.base + start, end - start);
+    }
+};
+
+/** @param {{ format?: number }} indices */
+const indexBytes = indices=>(indices.format === D3DFMT_INDEX.INDEX32 ? 4 : 2);
+
+/**
+ * A strip the GPU draws as it is, unless WebGPU's restart value is among its indices: whether
+ * one is, is looked for when the program next locks the buffer (`namesRestart`), or never.
+ *
+ * @param {(address: number, length: number) => void} reads
+ * @param {any} indices @param {number} startIndex @param {number} indexCount
+ */
+const noteStrip = (reads, indices, startIndex, indexCount)=>{
+    const size = indexBytes(indices);
+    const from = startIndex * size;
+    const to = from + indexCount * size;
+    if (indices.locks.count > 0)
+    {
+        // Its bytes may change with no lock to come.
+        reportRange(reads, indices, from, to);
+        return;
+    }
+    const { strips } = indices;
+    strips.from = strips.to > strips.from ? Math.min(strips.from, from) : from;
+    strips.to = Math.max(strips.to, Math.min(to, indices.length));
+};
+
+/**
+ * Whether WebGPU's restart value is among the indices of the strips drawn from a buffer since
+ * it was last looked for, asked where a lock lets the program write any of them: a strip that
+ * names it is rewritten whole from guest memory where it is played, so the program may write
+ * there only after that.
+ *
+ * @param {import('../../../system/port.js').Port | undefined} guest  none where no strip is
+ *     noted: a device that draws elsewhere has one
+ * @param {any} buffer @param {number} offset @param {number} size  of the lock, 0 to the end
+ */
+export function namesRestart(guest, buffer, offset, size){
+    const { strips } = buffer;
+    const { from, to } = strips;
+    if (!guest || offset >= to || (size !== 0 && offset + size <= from))
+    {
+        return false;
+    }
+    strips.from = 0;
+    strips.to = 0;
+    const bytes = indexBytes(buffer);
+    return guest.foldRuns(buffer.base + from, Math.floor((to - from) / bytes) * bytes,
+        bytes === 2 ? restartIn16 : restartIn32, false);
+}
+
+/**
+ * @param {boolean} found @param {number} at @param {Uint8Array} bytes  the piece, or what it
+ *     lies in from `from`
+ * @param {number} [from] @param {number} [length]
+ */
+const restartIn16 = (found, at, bytes, from = 0, length = bytes.length)=>{
+    for (let k = from; !found && k < from + length; k += 2)
+    {
+        found = bytes[k] === 0xff && bytes[k + 1] === 0xff;
+    }
+    return found;
+};
+
+/** The same of 32-bit indices. @type {typeof restartIn16} */
+const restartIn32 = (found, at, bytes, from = 0, length = bytes.length)=>{
+    for (let k = from; !found && k < from + length; k += 4)
+    {
+        found = bytes[k] === 0xff && bytes[k + 1] === 0xff && bytes[k + 2] === 0xff
+            && bytes[k + 3] === 0xff;
+    }
+    return found;
 };
 
 /** Index bytes read for each byte of vertices the scan would spare comparing, at most. */
@@ -93,17 +224,17 @@ const SCAN_RATIO = 4;
  * whole indices made for it.
  *
  * @param {{ size: number, low: number, high: number, pending: number, seen: number }} scan
- * @param {number} offset @param {Uint8Array} part
+ * @param {number} offset @param {Uint8Array} part @param {number} [from] @param {number} [length]
  */
-function scanIndices(scan, offset, part){
+function scanIndices(scan, offset, part, from = 0, length = part.length){
     const mask = scan.size - 1;
     let low = scan.low;
     let high = scan.high;
     let value = scan.pending;
-    for (let k = 0; k < part.length; k++)
+    for (let k = 0; k < length; k++)
     {
         const byte = (offset + k) & mask;
-        value |= part[k] << (8 * byte);
+        value |= part[from + k] << (8 * byte);
         if (byte === mask)
         {
             low = Math.min(low, value >>> 0);
@@ -114,7 +245,7 @@ function scanIndices(scan, offset, part){
     scan.pending = value;
     scan.low = low;
     scan.high = high;
-    scan.seen += part.length;
+    scan.seen += length;
     return scan;
 }
 
@@ -163,7 +294,7 @@ function namedRange(streams, count, indices, startIndex, indexCount, indexed){
     SCAN.high = 0;
     SCAN.pending = 0;
     SCAN.seen = 0;
-    const { low, high, seen } = indexed.guest.foldBytes(at, bytes, scanIndices, SCAN);
+    const { low, high, seen } = indexed.guest.foldRuns(at, bytes, scanIndices, SCAN);
     if (seen !== bytes)
     {
         return false;

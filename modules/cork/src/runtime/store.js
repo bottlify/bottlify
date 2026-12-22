@@ -19,6 +19,7 @@
  * page's going away ends leaves it all the same.
  */
 
+import { NO_FACTS } from './region-facts.js';
 import { formRegion, formationOf, formedWith, releaseBlocks } from '../region.js';
 import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
@@ -354,12 +355,12 @@ export function createStore(state){
     };
     const liveBase = formHere.mode?.bits === 64 ? registerBase : undefined;
     /**
-     * The blocks' spans of the region with an entry at an address and top, or null.
+     * The facts of the region with an entry at an address and top, or `NO_FACTS`.
      * @param {number} address @param {number} top
      */
     const holderAt = (address, top)=>{
         const index = rt.entries.entryOf(address, top);
-        return index < 0 ? null : rt.recordOf.get(index)?.spans ?? null;
+        return index < 0 ? NO_FACTS : rt.recordOf.get(index)?.facts ?? NO_FACTS;
     };
     /** Whether the interpreters have jumped to an address (`seenWith`); null where no host
      * says, and then every address counts as run. @type {((address: number) => boolean)
@@ -386,7 +387,7 @@ export function createStore(state){
         counts.formedBlocks += region.blocks.length;
         for (const block of region.blocks)
         {
-            if (block.start !== eip && holderAt(block.start, entryTop) !== null)
+            if (block.start !== eip && holderAt(block.start, entryTop) !== NO_FACTS)
             {
                 counts.formedHeld++;
             }
@@ -401,7 +402,8 @@ export function createStore(state){
         {
             releaseBlocks(region);
         }
-        const held = settings.translateOnce === false ? [] : stopsOf(reachable, entryTop, holderAt);
+        const held = settings.translateOnce === false ? [] : stopsOf(reachable, entryTop, holderAt,
+            rt.facts.holds);
         counts.onceStops += held.length;
         counts.unrunStops += unrun.length;
         const stopped = held.length === 0 ? reachable : formAt(eip, {

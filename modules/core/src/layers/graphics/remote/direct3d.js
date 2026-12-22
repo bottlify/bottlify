@@ -133,6 +133,11 @@ export function recordedDirect3D(factory, services, transport){
         // what was sent.
         drawsFrom: (/** @type {any} */ buffer, /** @type {number} */ from, /** @type {number} */ to)=>
             recording?.drawsFrom(buffer, from, to),
+        // What the played side's processor reads of guest memory to make a draw
+        // (`reportProcessorReads`), sent with it.
+        drawReads: (/** @type {number} */ address, /** @type {number} */ length)=>
+            recording?.read(address, length),
+        playedFirst: ()=>recording?.playedFirst(),
         // A buffer moved off a storage (`d3d8/storages.js`): the program may
         // write there again once what was lent of it is claimed.
         /** @param {number} address @param {number} length @param {any} buffer */

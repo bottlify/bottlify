@@ -313,7 +313,8 @@ for (const [apiName, programOf] of Object.entries(RESOURCES))
  * What an OpenGL program gives another shape, whose old surface the device gets back.
  *
  * @type {Record<string, (gl: (name: string, ...args: number[]) => any,
- *     kit: { drawable: { width: number, height: number }, view: DataView, at: number,
+ *     kit: { drawable: { width: number, height: number,
+ *     window?: number }, view: DataView, at: number,
  *         context: number }) => void>}
  */
 const RESHAPED = {
@@ -334,6 +335,42 @@ const RESHAPED = {
             gl('wglMakeCurrent', HDC, context);
             gl('glClear', GL.COLOR_BUFFER_BIT);
         }
+    },
+    'a window destroyed and another made, its context before it or after': (gl,
+        { drawable })=>
+    {
+        for (const contextFirst of [true, false])
+        {
+            const before = gl('wglGetCurrentContext');
+            gl('wglMakeCurrent', 0, 0);
+            if (contextFirst)
+            {
+                gl('wglDeleteContext', before);
+            }
+            drawable.window = (drawable.window ?? 0) + 1;
+            if (!contextFirst)
+            {
+                gl('wglDeleteContext', before);
+            }
+            gl('wglSetPixelFormat', HDC, 1, 0);
+            gl('wglMakeCurrent', HDC, gl('wglCreateContext', HDC));
+            gl('glClear', GL.COLOR_BUFFER_BIT);
+        }
+    },
+    'a pbuffer destroyed': (gl, { context })=>{
+        let pbuffer = 0;
+        for (let format = 1; pbuffer === 0 && format < 100; format++)
+        {
+            pbuffer = gl('wglCreatePbufferARB', HDC, format, 32, 32, 0);
+        }
+        const dc = gl('wglGetPbufferDCARB', pbuffer);
+        assert.notEqual(dc, 0);
+        const other = gl('wglCreateContext', dc);
+        assert.equal(gl('wglMakeCurrent', dc, other), 1);
+        gl('glClear', GL.COLOR_BUFFER_BIT);
+        gl('wglMakeCurrent', HDC, context);
+        gl('wglDeleteContext', other);
+        gl('wglDestroyPbufferARB', pbuffer);
     },
     'a window resized with another context on it': (gl, { drawable, context })=>{
         const other = gl('wglCreateContext', HDC);

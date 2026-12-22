@@ -30,8 +30,8 @@ function recorder(){
             releaseSurface: (/** @type {any} */ one, /** @type {any} */ owner)=>
                 log.push(`release ${one.texture.number} of ${owner.name}`),
             createDynamicBuffer: texture,
-            releaseDynamicBuffer: (/** @type {any} */ one, /** @type {any} */ owner)=>
-                log.push(`release ${one.number} of ${owner.name}`),
+            // Its own frames are what it waits for, whoever lets go of it.
+            releaseDynamicBuffer: (/** @type {any} */ one)=>log.push(`release ${one.number}`),
             ownerEnded: (/** @type {any} */ owner)=>log.push(`${owner.name} ended`),
         },
     };
@@ -53,8 +53,8 @@ test('a scope gives back what its owner made and did not give back itself, once'
     assert.equal(scope.other(), 'kept', 'every other call is the backend\'s');
     assert.deepEqual(scope.held(), { textures: 2, buffers: 1 });
     scope.giveBack();
-    assert.deepEqual(log, ['destroy 1', 'release 3 of device', 'release 5 of device',
-        'release 0 of device', 'release 2 of device', 'release 4 of device', 'device ended']);
+    assert.deepEqual(log, ['destroy 1', 'release 3 of device', 'release 5',
+        'release 0 of device', 'release 2 of device', 'release 4', 'device ended']);
     assert.deepEqual(scope.held(), { textures: 0, buffers: 0 });
     log.length = 0;
     scope.giveBack();
@@ -72,8 +72,7 @@ test('what a device made goes with its process, whichever of the two ends first'
     device.releaseDynamicBuffer(device.createDynamicBuffer({}));
     assert.deepEqual(process.held(), { textures: 1, buffers: 1 }, 'let go of in both');
     process.giveBack();
-    assert.deepEqual(log, ['release 2 of device', 'release 0 of process', 'release 1 of process',
-        'process ended']);
+    assert.deepEqual(log, ['release 2', 'release 0 of process', 'release 1', 'process ended']);
     const other = scopeOf(process);
     other.name = 'other';
     other.createSurface({});

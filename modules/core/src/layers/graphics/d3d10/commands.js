@@ -16,18 +16,88 @@
  * device, which is what the ring's gate holds them to.
  */
 
+import { sizedList } from '../internal/sized-list.js';
 import { commandSet } from '../d3d8/commands.js';
 import { ID3D10DEVICE_SLOTS } from './slots.js';
 
+/** The lists `objectsOf` hands on: the device copies one into its slots before it returns. */
+const OBJECTS = /** @type {any[][]} */ ([]);
 /**
  * The next `count` objects the record names.
  *
  * @param {import('../d3d8/commands.js').CommandArgs} c @param {number} count
  */
-const objectsOf = (c, count)=>Array.from({ length: count }, ()=>c.object());
+const objectsOf = (c, count)=>{
+    const objects = sizedList(OBJECTS, count);
+    for (let k = 0; k < count; k++)
+    {
+        objects[k] = c.object();
+    }
+    return objects;
+};
 
-/** @param {number} word */
-const floatOf = word=>new Float32Array(new Uint32Array([word]).buffer)[0];
+/**
+ * Structures of a call, as many as it says, filled again by the next call of that many: the
+ * device copies each.
+ *
+ * @template T
+ * @param {()=>T} blank
+ * @param {(one: T, c: import('../d3d8/commands.js').CommandArgs, k: number) => void} fill
+ * @returns {(c: import('../d3d8/commands.js').CommandArgs) => T[]}
+ */
+const structures = (blank, fill)=>{
+    /** @type {T[][]} */
+    const lists = [];
+    return c=>{
+        const count = c.arg(0);
+        const list = lists[count] ??= Array.from({ length: count }, blank);
+        for (let k = 0; k < count; k++)
+        {
+            fill(list[k], c, k);
+        }
+        return list;
+    };
+};
+
+const blankViewport = ()=>({ TopLeftX: 0, TopLeftY: 0, Width: 0, Height: 0, MinDepth: 0,
+    MaxDepth: 0 });
+/** Six words a viewport: two signed, two unsigned, two floats. */
+const viewportsOf = structures(blankViewport, (one, c, k)=>{
+    one.TopLeftX = c.ints[k * 6];
+    one.TopLeftY = c.ints[k * 6 + 1];
+    one.Width = c.words[k * 6 + 2];
+    one.Height = c.words[k * 6 + 3];
+    one.MinDepth = c.floats[k * 6 + 4];
+    one.MaxDepth = c.floats[k * 6 + 5];
+});
+/** Direct3D 11's: six floats a viewport. */
+const floatViewportsOf = structures(blankViewport, (one, c, k)=>{
+    one.TopLeftX = c.floats[k * 6];
+    one.TopLeftY = c.floats[k * 6 + 1];
+    one.Width = c.floats[k * 6 + 2];
+    one.Height = c.floats[k * 6 + 3];
+    one.MinDepth = c.floats[k * 6 + 4];
+    one.MaxDepth = c.floats[k * 6 + 5];
+});
+const scissorsOf = structures(()=>({ left: 0, top: 0, right: 0, bottom: 0 }), (one, c, k)=>{
+    one.left = c.ints[k * 4];
+    one.top = c.ints[k * 4 + 1];
+    one.right = c.ints[k * 4 + 2];
+    one.bottom = c.ints[k * 4 + 3];
+});
+
+/** The strides and the offsets of `IASetVertexBuffers`, by how many. */
+const STRIDES = /** @type {Uint32Array[]} */ ([]);
+const OFFSETS = /** @type {Uint32Array[]} */ ([]);
+/** @param {Uint32Array[]} lists @param {Uint32Array} words @param {number} from @param {number} count */
+const wordsFrom = (lists, words, from, count)=>{
+    const list = lists[count] ??= new Uint32Array(count);
+    for (let k = 0; k < count; k++)
+    {
+        list[k] = words[from + k];
+    }
+    return list;
+};
 
 /** A shader, a layout or a state: one object. @param {string} name */
 const one = name=>({ args: 1, objects: [0],
@@ -63,10 +133,9 @@ const TABLE = {
     // The buffers, then the strides and the offsets, `count` words each.
     IASetVertexBuffers: { args: 2, copiedObjects: arg=>arg(1), make: (d, c)=>{
         const count = c.arg(1);
-        // The strides and offsets as they lie in the ring: the device copies
-        // them into its slots at once.
         d.IASetVertexBuffers(c.arg(0), objectsOf(c, count),
-            c.words.subarray(count, count * 2), c.words.subarray(count * 2, count * 3));
+            wordsFrom(STRIDES, c.words, count, count),
+            wordsFrom(OFFSETS, c.words, count * 2, count));
     } },
     IASetIndexBuffer: { args: 3, objects: [0], make: (d, c)=>{
         d.IASetIndexBuffer(c.object(), c.arg(1), c.arg(2));
@@ -78,24 +147,16 @@ const TABLE = {
     } },
     // The state, the mask, whether there is a factor, and its four floats.
     OMSetBlendState: { args: 3, objects: [0], make: (d, c)=>{
-        d.OMSetBlendState(c.object(), c.arg(2) === 0 ? null : c.floats.subarray(0, 4), c.arg(1));
+        d.OMSetBlendState(c.object(), c.arg(2) === 0 ? null : c.first('floats', 4), c.arg(1));
     } },
     OMSetDepthStencilState: { args: 2, objects: [0], make: (d, c)=>{
         d.OMSetDepthStencilState(c.object(), c.arg(1));
     } },
-    // Six words a viewport: two signed, two unsigned, two floats.
     RSSetViewports: { args: 1, make: (d, c)=>{
-        d.RSSetViewports(Array.from({ length: c.arg(0) }, (_, i)=>({
-            TopLeftX: c.ints[i * 6], TopLeftY: c.ints[i * 6 + 1], Width: c.words[i * 6 + 2],
-            Height: c.words[i * 6 + 3], MinDepth: c.floats[i * 6 + 4],
-            MaxDepth: c.floats[i * 6 + 5],
-        })));
+        d.RSSetViewports(viewportsOf(c));
     } },
     RSSetScissorRects: { args: 1, make: (d, c)=>{
-        d.RSSetScissorRects(Array.from({ length: c.arg(0) }, (_, i)=>({
-            left: c.ints[i * 4], top: c.ints[i * 4 + 1], right: c.ints[i * 4 + 2],
-            bottom: c.ints[i * 4 + 3],
-        })));
+        d.RSSetScissorRects(scissorsOf(c));
     } },
     Draw: { args: 2, make: (d, c)=>{
         d.Draw(c.arg(0), c.arg(1));
@@ -111,10 +172,10 @@ const TABLE = {
     } },
     ClearRenderTargetView: { args: 1, objects: [0], make: (d, c)=>{
         // The device copies the colour at once.
-        d.ClearRenderTargetView(c.object(), c.floats.subarray(0, 4));
+        d.ClearRenderTargetView(c.object(), c.first('floats', 4));
     } },
     ClearDepthStencilView: { args: 4, objects: [0], make: (d, c)=>{
-        d.ClearDepthStencilView(c.object(), c.arg(1), floatOf(c.arg(2)), c.arg(3) & 0xff);
+        d.ClearDepthStencilView(c.object(), c.arg(1), c.argFloats[2], c.arg(3) & 0xff);
     } },
     // A buffer updated whole: the buffer, the pitches, how many bytes, then the bytes.
     UpdateSubresource: { args: 4, objects: [0], kept: true, make: (d, c)=>{
@@ -124,13 +185,8 @@ const TABLE = {
     'Buffer.Unmap': { args: 3, objects: [0], make: (d, c)=>{
         c.object()?.UnmapStorage(c.arg(1), c.arg(2));
     } },
-    // Direct3D 11's viewports: six floats a viewport.
     'Context.RSSetViewports': { args: 1, make: (d, c)=>{
-        d.RSSetViewports(Array.from({ length: c.arg(0) }, (_, i)=>({
-            TopLeftX: c.floats[i * 6], TopLeftY: c.floats[i * 6 + 1], Width: c.floats[i * 6 + 2],
-            Height: c.floats[i * 6 + 3], MinDepth: c.floats[i * 6 + 4],
-            MaxDepth: c.floats[i * 6 + 5],
-        })));
+        d.RSSetViewports(floatViewportsOf(c));
     } },
 };
 

@@ -33,6 +33,7 @@ export const oneExecutorCpu = Object.freeze({
     raiseFault: ()=>{},
     remoteFault: ()=>{},
     useGuestClock: ()=>{},
+    virtualNow: ()=>null,
     prepareContext: ()=>{},
     cancelContext: ()=>{},
     releaseContext: ()=>{},

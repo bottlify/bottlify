@@ -585,3 +585,28 @@ test('wglCopyContext copies the groups asked for, into a context current nowhere
     f.wgl.wglDeleteContext(destination);
     f.assertAllReleased(source, destination);
 });
+
+test('a window destroyed takes its pixel format and its surfaces with it; one of another process,'
+    + ' which this one does not list, keeps both', ()=>{
+    /** @type {Set<number>} */
+    const listed = new Set([1]);
+    let window = 1;
+    /** @type {string[]} */
+    const gone = [];
+    const wgl = createWgl({ currentThread: ()=>1,
+        gdi: { describeDrawable: ()=>({ key: `window:${window}`, window, width: 8, height: 8,
+            memory: false }), windowLives: id=>listed.has(id) },
+        drawableGone: key=>gone.push(key) });
+    assert.equal(wgl.SetPixelFormat(0x10, 1), true);
+    window = 2;
+    assert.equal(wgl.SetPixelFormat(0x10, 1), true);
+    assert.deepEqual(gone, [], 'the first is there still, the second is another process\'s');
+    listed.delete(1);
+    window = 3;
+    assert.equal(wgl.SetPixelFormat(0x10, 1), true);
+    assert.deepEqual(gone, ['window:1']);
+    window = 1;
+    assert.equal(wgl.GetPixelFormat(0x10), 0, 'a window made later under the handle has none');
+    window = 2;
+    assert.equal(wgl.GetPixelFormat(0x10), 1);
+});

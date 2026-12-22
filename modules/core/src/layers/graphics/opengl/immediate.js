@@ -61,12 +61,14 @@ export function createImmediate(hold){
             count = piece = before = 0;
         },
         /**
-         * @param {number} x @param {number} y @param {number} z @param {number} w
-         * @param {ArrayLike<number>} color @param {ArrayLike<number>} secondary
-         * @param {ArrayLike<number>} normal @param {number} fogCoord
+         * Lists all: a fraction handed over by itself is made on the heap.
+         *
+         * @param {ArrayLike<number>} position @param {ArrayLike<number>} color
+         * @param {ArrayLike<number>} secondary
+         * @param {ArrayLike<number>} normal @param {ArrayLike<number>} fogCoord  its one value
          * @param {readonly ArrayLike<number>[]} texCoords  of every unit
          */
-        vertex(x, y, z, w, color, secondary, normal, fogCoord, texCoords){
+        vertex(position, color, secondary, normal, fogCoord, texCoords){
             if (count === room)
             {
                 more();
@@ -78,19 +80,16 @@ export function createImmediate(hold){
             }
             const into = floats[piece];
             const at = (count++ - before) * FLOATS;
-            into[at] = x;
-            into[at + 1] = y;
-            into[at + 2] = z;
-            into[at + 3] = w;
             for (let k = 0; k < 4; k++)
             {
+                into[at + k] = position[k];
                 into[at + 4 + k] = color[k];
                 into[at + 8 + k] = secondary[k];
             }
             into[at + 12] = normal[0];
             into[at + 13] = normal[1];
             into[at + 14] = normal[2];
-            into[at + 15] = fogCoord;
+            into[at + 15] = fogCoord[0];
             for (let unit = 0; unit < UNITS; unit++)
             {
                 const coords = texCoords[unit];

@@ -23,7 +23,7 @@
  * `opengl/exports.js` keeps rather than written out here.
  */
 
-import { ARGUMENT_WORDS, floatArguments } from '../opengl/exports.js';
+import { ARGUMENT_WORDS, argumentShape } from '../opengl/exports.js';
 import { createGlu } from '../glu/exports.js';
 import { createComObject } from '../../win32/ole32/objects.js';
 import { createCountCells, createPublisher } from './com.js';
@@ -578,11 +578,10 @@ export function createGraphicsLibraries(
             // the runtime's table is fixed once it is built.
             /** @type {((args: number[]) => number) | null} */
                 let resolved = null;
-                const floats = floatArguments(name);
                 openglEntries[name] = {
                     argBytes: Number(words) * 4,
-                    // Where a 64-bit caller's floats and doubles are (`floatArguments`).
-                    ...floats ? { floats } : {},
+                    // Where a 64-bit caller's arguments are, and which are addresses.
+                    ...argumentShape(name),
                     // GL reports through glGetError and touches nothing of
                     // Win32's; only the wgl half of this library is a Windows
                     // API and may set the thread's last error.
