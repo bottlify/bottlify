@@ -16,9 +16,10 @@ import {
 } from './internal/threads.js';
 import { SyncKind, WaitResult, createSyncObjects } from './internal/sync.js';
 import { STILL_ACTIVE, createProcessTable, observedProcesses } from './internal/processes.js';
-import { createClock } from './internal/time.js';
+import { createClock, createHostClock } from './internal/time.js';
 import { createStackPool } from './internal/stacks.js';
 import { wholeAddress } from '../../system/address.js';
+import { noteRing } from '../../system/note-ring.js';
 
 /** Host ms a turn among ready threads lasts at least (`createScheduler`'s `turnMs`). */
 const TURN_MS = 0.25;
@@ -224,7 +225,8 @@ export function createKernelModule(){
              * own threads, sync objects and handles.
              *
              * @type {{ scheduler: any, sync: any, handles: any, clock: any, switcher: any,
-             *          processes: any, stacks: any, disposed: boolean, resumeLog: string[],
+             *          processes: any, stacks: any, disposed: boolean,
+             *          resumeLog: ReturnType<typeof noteRing>,
              *          mixedParks: string[],
              *          refreshClock: (() => void) | undefined,
              *          othersRunning: (() => boolean) | undefined,
@@ -253,9 +255,9 @@ export function createKernelModule(){
                 words: null,
                 mirror: null,
                 readWord: null,
-                // The last parks, holds and scheduled resumes, newest last: what a
-                // thread that sits in the park loop is read by.
-                resumeLog: [],
+                // The last parks, holds and scheduled resumes: what a thread that sits
+                // in the park loop is read by.
+                resumeLog: noteRing(16),
                 // Parks made with another thread's registers (`checkRegistersOwner`).
                 mixedParks: [],
             };
@@ -301,14 +303,6 @@ export function createKernelModule(){
                     log.error('kernel', detail);
                 }
             };
-            /** @param {string} entry */
-            const noteResume = entry=>{
-                state.resumeLog.push(entry);
-                if (state.resumeLog.length > 16)
-                {
-                    state.resumeLog.shift();
-                }
-            };
             // A stub's return address, a quadword in a 64-bit process: whole,
             // where the caller is an image past 4 GiB, and the park loop's put
             // over it whole, not over its low dword alone.
@@ -337,7 +331,8 @@ export function createKernelModule(){
             };
 
             state.switcher = createSwitcher({ cpu, memory });
-            state.clock = createClock(config?.clock);
+            const hostClock = createHostClock(()=>cpu.virtualNow());
+            state.clock = createClock({ now: hostClock.now, ...config?.clock });
             // The time-stamp counter counts the same time QueryPerformanceCounter
             // reads, so a program calibrating one against the other measures the
             // frequency CPUID states, on whichever executor it reads it.
@@ -350,6 +345,7 @@ export function createKernelModule(){
                 // The guest's clock, which is what a timed wait is timed against
                 // and what the scheduler moves when every thread is waiting on one.
                 now: ()=>state.clock.virtualTime(),
+                ...hostClock.virtual ? { wall: hostClock.now } : {},
                 // Moved *to* the deadline rather than *by* an interval, because
                 // the clock is the one that knows the host's, and a wait nobody has
                 // to sit through must never carry the guest past real time.
@@ -685,8 +681,8 @@ export function createKernelModule(){
                     const esp = cpu.readReg32('esp');
                     const returnAddress = readReturn(esp);
                     writeReturn(esp, cpu.parkAddress());
-                    noteResume(`hold ${state.scheduler.current()?.name}`
-                        + `@0x${(returnAddress >>> 0).toString(16)}`);
+                    state.resumeLog.note('hold', `${state.scheduler.current()?.name}`,
+                        returnAddress);
                     endTurnAtCall();
                     return returnAddress;
                 },
@@ -706,8 +702,7 @@ export function createKernelModule(){
                     checkRegistersOwner(thread);
                     const esp = cpu.readReg32('esp');
                     thread.parkedReturn = readReturn(esp);
-                    noteResume(`park ${thread.name}@0x${(thread.parkedReturn >= 2 ** 32
-                        ? thread.parkedReturn : thread.parkedReturn >>> 0).toString(16)}`);
+                    state.resumeLog.note('park', thread.name, thread.parkedReturn);
                     thread.resumeStack = restingStack;
                     thread.parkedInStub = true;
                     writeReturn(esp, cpu.parkAddress());
@@ -731,7 +726,7 @@ export function createKernelModule(){
                  *        before it sets them. EAX here wins over `returnValue`.
                  */
                 scheduleResume(thread, { eip, esp, returnValue = 0, registers }){
-                    noteResume(`schedule ${thread.name}@0x${(eip >>> 0).toString(16)}`);
+                    state.resumeLog.note('schedule', thread.name, eip);
                     thread.parkedReturn = eip;
                     thread.parkedInStub = false;
                     thread.resumeStack = esp ?? null;
@@ -853,7 +848,8 @@ export function createKernelModule(){
                 },
                 runOnce: ()=>live()
                     ? state.scheduler.runOnce()
-                    : { ran: null, instructions: 0, switched: false },
+                    : { ran: null, instructions: 0, switched: false, elsewhere: false,
+                        rung: undefined },
 
                 /** The scheduler's own view, for a caller driving the machine. */
                 diagnosticsSnapshot: ()=>live() ? state.scheduler.diagnostics() : {},
@@ -1140,15 +1136,26 @@ export function createKernelModule(){
                 },
 
                 /**
+                 * Takes the wake from the wait `reason` names back from a thread
+                 * that has not run since it.
+                 *
+                 * @param {any} thread @param {string} reason
+                 * @returns {boolean} whether it waits again
+                 */
+                rewait: (thread, reason)=>live() && state.scheduler.rewait(thread, reason),
+
+                /**
                  * Told when a thread's timed wait ran out, so a queue kept outside
                  * the kernel can drop a thread that has stopped waiting.
                  *
                  * @param {(thread: any) => void} handler
+                 * @param {{ readonly size: number }} [among]  where the handler looks for
+                 *     the thread: not told while it is empty
                  */
-                onTimeout: handler=>{
+                onTimeout: (handler, among)=>{
                     if (live())
                     {
-                        state.scheduler.onTimeout(handler);
+                        state.scheduler.onTimeout(handler, among);
                     }
                 },
 
@@ -1534,6 +1541,7 @@ export function createKernelModule(){
                 },
 
                 clock: state.clock,
+                hostClock,
             };
         },
 
@@ -1554,7 +1562,9 @@ export function createKernelModule(){
                     ...instance.stacks.diagnostics(),
                     // The threads' stacks are the guest's memory (`memory-zones.js`).
                     bytesHeld: { guest: { stacks: instance.stacks.diagnostics().stackBytesHeld } },
-                    recentScheduled: instance.resumeLog.slice(),
+                    recentScheduled: instance.resumeLog.read((/** @type {string} */ what,
+                        /** @type {string} */ name, /** @type {number} */ at)=>
+                        `${what} ${name}@0x${(at >= 0 ? at : at >>> 0).toString(16)}`),
                     mixedParks: instance.mixedParks.slice(),
                     handles: instance.handles.diagnostics(),
                     sync: instance.sync.summary(),

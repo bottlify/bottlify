@@ -324,10 +324,6 @@
    "read branched": 2,
    "read uses": 2
   },
-  "layers/win32/winmm/mmio.js": {
-   "read branched": 1,
-   "read uses": 2
-  },
   "process/controller.js": {
    "read uses": 2
   },

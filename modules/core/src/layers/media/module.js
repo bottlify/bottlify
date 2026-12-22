@@ -284,7 +284,7 @@ export function createMediaModule(){
         async dispose(){
             // Only this machine's clips close. The instance itself is not this
             // machine's to end: the process that replaces it -- or the next game in
-            // the session -- attaches to the same compiled module and memory.
+            // the session -- attaches to the same compiled module.
             if (current)
             {
                 current.disposed = true;

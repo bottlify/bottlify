@@ -313,7 +313,8 @@ for (const [apiName, programOf] of Object.entries(RESOURCES))
  * What an OpenGL program gives another shape, whose old surface the device gets back.
  *
  * @type {Record<string, (gl: (name: string, ...args: number[]) => any,
- *     kit: { drawable: { width: number, height: number }, view: DataView, at: number,
+ *     kit: { drawable: { width: number, height: number,
+ *     window?: number }, view: DataView, at: number,
  *         context: number }) => void>}
  */
 const RESHAPED = {
@@ -335,6 +336,72 @@ const RESHAPED = {
             gl('glClear', GL.COLOR_BUFFER_BIT);
         }
     },
+    'a window destroyed and another made, its context before it or after': (gl,
+        { drawable })=>
+    {
+        for (const contextFirst of [true, false])
+        {
+            const before = gl('wglGetCurrentContext');
+            gl('wglMakeCurrent', 0, 0);
+            if (contextFirst)
+            {
+                gl('wglDeleteContext', before);
+            }
+            drawable.window = (drawable.window ?? 0) + 1;
+            if (!contextFirst)
+            {
+                gl('wglDeleteContext', before);
+            }
+            gl('wglSetPixelFormat', HDC, 1, 0);
+            gl('wglMakeCurrent', HDC, gl('wglCreateContext', HDC));
+            gl('glClear', GL.COLOR_BUFFER_BIT);
+        }
+    },
+    'a pbuffer destroyed': (gl, { context })=>{
+        let pbuffer = 0;
+        for (let format = 1; pbuffer === 0 && format < 100; format++)
+        {
+            pbuffer = gl('wglCreatePbufferARB', HDC, format, 32, 32, 0);
+        }
+        const dc = gl('wglGetPbufferDCARB', pbuffer);
+        assert.notEqual(dc, 0);
+        const other = gl('wglCreateContext', dc);
+        assert.equal(gl('wglMakeCurrent', dc, other), 1);
+        gl('glClear', GL.COLOR_BUFFER_BIT);
+        gl('wglMakeCurrent', HDC, context);
+        gl('wglDeleteContext', other);
+        gl('wglDestroyPbufferARB', pbuffer);
+    },
+    'a window resized with another context on it': (gl, { drawable, context })=>{
+        const other = gl('wglCreateContext', HDC);
+        for (const side of [32, 64, 4])
+        {
+            drawable.width = drawable.height = side;
+            gl('wglMakeCurrent', HDC, side === 64 ? other : context);
+            gl('glClear', GL.COLOR_BUFFER_BIT);
+        }
+        gl('wglDeleteContext', other);
+    },
+    'a framebuffer deleted after what it was drawn into': (gl, { view, at })=>{
+        gl('glGenFramebuffersEXT', 1, at);
+        gl('glBindFramebufferEXT', GL.FRAMEBUFFER, view.getUint32(at, true));
+        gl('glGenRenderbuffersEXT', 1, at + 4);
+        gl('glBindRenderbufferEXT', GL.RENDERBUFFER, view.getUint32(at + 4, true));
+        gl('glRenderbufferStorageEXT', GL.RENDERBUFFER, GL.DEPTH_COMPONENT24, 32, 32);
+        gl('glFramebufferRenderbufferEXT', GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT,
+            GL.RENDERBUFFER, view.getUint32(at + 4, true));
+        gl('glGenTextures', 1, at + 8);
+        gl('glBindTexture', GL.TEXTURE_2D, view.getUint32(at + 8, true));
+        gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 32, 32, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
+        gl('glFramebufferTexture2DEXT', GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D,
+            view.getUint32(at + 8, true), 0);
+        gl('glClear', GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
+        // Attached to a framebuffer that is not bound, both live on past their names.
+        gl('glBindFramebufferEXT', GL.FRAMEBUFFER, 0);
+        gl('glDeleteTextures', 1, at + 8);
+        gl('glDeleteRenderbuffersEXT', 1, at + 4);
+        gl('glDeleteFramebuffersEXT', 1, at);
+    },
     'a renderbuffer given new storage, and deleted': (gl, { view, at })=>{
         gl('glGenFramebuffersEXT', 1, at);
         gl('glBindFramebufferEXT', GL.FRAMEBUFFER, view.getUint32(at, true));
@@ -355,13 +422,13 @@ const RESHAPED = {
 };
 const HDC = 0x900d;
 
-for (const [what, does] of Object.entries(RESHAPED))
+for (const [where, what] of PLACES.flatMap(place=>Object.keys(RESHAPED)
+    .map(shape=>/** @type {const} */ ([place, shape]))))
 {
-    test(`OpenGL: ${what} holds no more of the GPU than before`,
-        { skip: what.startsWith('a texture') ? false
-            : 'opengl/gpu.js still leaves these surfaces to the collector' },
+    const does = RESHAPED[what];
+    test(`OpenGL drawn on the ${where}: ${what} holds no more of the GPU than before`,
         async t=>{
-            const { api, held, guest, drawable } = await layerOn(t, 'engine thread', []);
+            const { api, gpu, held, guest, drawable } = await layerOn(t, where, []);
             const table = api.create('opengl', { present: ()=>{} }).table;
             const gl = (/** @type {string} */ name, /** @type {number[]} */ ...args)=>
                 table[name].handler(args);
@@ -389,5 +456,6 @@ for (const [what, does] of Object.entries(RESHAPED))
                 await shown();
             }
             assert.deepEqual(held.all().textures, textures);
+            assert.deepEqual(gpu.errors, []);
         });
 }

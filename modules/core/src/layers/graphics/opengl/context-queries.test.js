@@ -27,7 +27,8 @@ function fixture(samples){
             device: gpu.device, queue: gpu.queue, presentTo: ()=>{} }),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
     }) : null;
-    const gl = /** @type {any} */ (createGlContext(renderer ? { run: glRun, gpu: renderer }
+    const gl = /** @type {any} */ (createGlContext(renderer
+        ? { run: glRun, holds: roomy.api.hold, gpu: renderer }
         : { run: glRun }));
     gl.attach({ width: 8, height: 4, doubleBuffered: true, depthBits: 24 });
     gl.glMatrixMode(GL.PROJECTION);

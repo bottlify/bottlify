@@ -32,13 +32,14 @@ function harness(options){
 }
 
 test('a phase inside ours is not counted as ours', ()=>{
-    const { at } = harness();
+    const { profiler, at } = harness();
 
     at(0).beginFrame();
     at(10).begin('present', PhaseKind.HOST);
     at(20).begin('run', PhaseKind.GUEST);
     at(80).end('run');
-    assert.equal(at(90).end('present'), 80, 'the outer phase lasted from 10 to 90');
+    at(90).end('present');
+    assert.equal(profiler.measured(), 80, 'the outer phase lasted from 10 to 90');
     const frame = at(100).endFrame();
 
     assert.equal(frame.ms, 100);
@@ -236,7 +237,8 @@ test('a weight scales the estimate over a window, never what one occurrence meas
     at(0).beginFrame();
     at(0).begin('guest', PhaseKind.GUEST);
     at(20).begin('trap');
-    assert.equal(at(30).end('trap', { weight: 8 }), 10, 'end() answers what was measured');
+    at(30).end('trap', { weight: 8 });
+    assert.equal(profiler.measured(), 10, 'what was measured, not what it stands for');
     at(60).end('guest');
     const frame = at(100).endFrame();
 

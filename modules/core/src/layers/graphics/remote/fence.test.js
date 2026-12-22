@@ -13,6 +13,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { NumberList } from '../internal/number-list.js';
 import { createOpengl } from '../opengl/exports.js';
 import { GL } from '../opengl/constants.js';
 import { createBackend } from '../webgpu/backend.js';
@@ -460,6 +461,13 @@ test('a level\'s uploads from page-aligned sources put none of their texels in t
     }
 });
 
+/** The range as one run. @param {number} address @param {number} length @param {NumberList} into */
+const onePiece = (address, length, into)=>{
+    into.clear();
+    into.push(address);
+    into.push(length);
+};
+
 test('a range is lent as it is, the pages it lies on held; pages that cannot be held lend'
     + ' nothing', ()=>{
     /** @type {[number, number][]} */
@@ -467,9 +475,7 @@ test('a range is lent as it is, the pages it lies on held; pages that cannot be 
     const lender = /** @type {import('./lending.js').Lender} */ (/** @type {unknown} */ ({
         lend: (/** @type {number} */ address, /** @type {number} */ length)=>
             lent.push([address, length]) + 6,
-        pieces: (/** @type {number} */ address, /** @type {number} */ length,
-            /** @type {number[]} */ into)=>Object.assign(into, { length: 2, 0: address,
-            1: length }),
+        pieces: onePiece,
         claim: ()=>true, reader: {} }));
     /** @type {[number, number][]} */
     const held = [];
@@ -478,20 +484,19 @@ test('a range is lent as it is, the pages it lies on held; pages that cannot be 
             held.push([address, length]);
             return { lend: -1 };
         } } });
-    /** @type {number[]} */
-    const into = [];
+    const into = new NumberList();
     assert.equal(locker.lendWhole(0x1800, 0x10, undefined, into), 0x10);
-    assert.deepEqual(into, [0x1800, 0x10, 7], 'its address, length and slot on the array');
+    assert.deepEqual(into.slice(), [0x1800, 0x10, 7], 'its address, length and slot on the array');
     assert.deepEqual(held, [[0x1000, 0x1000]], 'the one page it lies on');
     assert.equal(locker.lendWhole(0x1ff0, 0x20, undefined, into), 0x20);
-    assert.deepEqual(into, [0x1800, 0x10, 7, 0x1ff0, 0x20, 8], 'put after the one before');
+    assert.deepEqual(into.slice(), [0x1800, 0x10, 7, 0x1ff0, 0x20, 8], 'put after the one before');
     assert.deepEqual(held[1], [0x1000, 0x2000], 'both pages it lies across');
     assert.deepEqual(lent, [[0x1800, 0x10], [0x1ff0, 0x20]], 'lent as it is');
     assert.equal(locker.lendWhole(0x1800, 0, undefined, into), 0, 'nothing to lend');
     const refused = createLocker({ lender, pages: { hold: ()=>null } });
-    into.length = 0;
+    into.clear();
     assert.equal(refused.lendWhole(0, 1 << 20, undefined, into), 0);
-    assert.deepEqual(into, [], 'pages that cannot be held are not lent');
+    assert.deepEqual(into.slice(), [], 'pages that cannot be held are not lent');
     assert.equal(lent.length, 2, 'and not lent: a lend never sent would hold the stash');
 });
 
@@ -511,8 +516,7 @@ test('a lend is read where the frame table puts its pages, and frames apart are 
             lost: ()=>{} });
         const borrower = createBorrower(lending, placed, borrowing);
         const locker = createLocker({ lender, pages: { hold: ()=>({ lend: -1 }) } });
-        /** @type {number[]} */
-        const lent = [];
+        const lent = new NumberList();
         locker.lendWhole(0x10000, 0x8000, undefined, lent);
         assert.equal(lent.length, 3, 'one frame, one lend');
         /** The first bytes of a lend, read. @param {number} lend */
@@ -521,16 +525,15 @@ test('a lend is read where the frame table puts its pages, and frames apart are 
             assert.ok(borrower.lends.copyInto(lend, into));
             return [...into.subarray(0, 4)];
         };
-        assert.deepEqual(first(lent[2]), [7, 7, 7, 7], 'read where it lies');
+        assert.deepEqual(first(lent.at(2)), [7, 7, 7, 7], 'read where it lies');
         ram.fill(7, 0x30000, 0x40000);
         ram.fill(9, 0x20000, 0x30000);
-        /** @type {number[]} */
-        const apart = [];
+        const apart = new NumberList();
         locker.lendWhole(0x1c000, 0x8000, undefined, apart);
-        assert.deepEqual([apart[0], apart[1], apart[3], apart[4]],
+        assert.deepEqual([0, 1, 3, 4].map(at=>apart.at(at)),
             [0x1c000, 0x4000, 0x20000, 0x4000], 'a lend each frame');
-        assert.deepEqual(first(apart[2]), [7, 7, 7, 7]);
-        assert.deepEqual(first(apart[5]), [9, 9, 9, 9]);
+        assert.deepEqual(first(apart.at(2)), [7, 7, 7, 7]);
+        assert.deepEqual(first(apart.at(5)), [9, 9, 9, 9]);
     });
 
 test('a write the played side never reads for is let through after the wait, said as a loss',
@@ -1063,10 +1066,9 @@ test('a stack lend made ahead cannot be published without room for its immediate
         const full = lender.lend(0, STASH_BYTES, 'other', true);
         assert.ok(full >= 0);
         lender.sent();
-        /** @type {number[]} */
-        const sent = [];
+        const sent = new NumberList();
         assert.equal(locker.lendWhole(at, 4, 'outside', sent, true), 0);
-        assert.deepEqual(sent, []);
+        assert.deepEqual(sent.slice(), []);
         assert.equal(lender.unsent(), false);
         assert.equal(lender.reader.reads(at, 4), -1);
         assert.equal(lender.diagnostics().stashRoomless, 1);
@@ -1080,7 +1082,7 @@ test('a stack lend made ahead cannot be published without room for its immediate
         lender.sent();
         ram.fill(9, at, at + 4);
         const read = new Uint8Array(4);
-        assert.ok(borrower.lends.copyInto(sent[2], read));
+        assert.ok(borrower.lends.copyInto(sent.at(2), read));
         assert.deepEqual([...read], [1, 2, 3, 4]);
         assert.equal(lender.diagnostics().stashedAtOnce, 1);
         assert.deepEqual(losses, []);

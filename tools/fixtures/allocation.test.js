@@ -31,6 +31,13 @@ test('a buffer reused each call counts nothing', async()=>{
     assert.ok(await bytesPerCall(()=>{ kept.fill(2, 0, 64); }, { calls: 200 }) < 64);
 });
 
+test('a promise counts its own bytes, not what a test runner\'s hooks keep of it', async()=>{
+    const settled = Promise.resolve();
+    const nothing = ()=>{};
+    const { heap } = await allocationPerAwait(()=>settled.then(nothing));
+    assert.ok(heap > 40 && heap < 130, `${heap} a promise`);
+});
+
 test('an awaited call counts the buffers it makes', async()=>{
     let last = null;
     const made = await allocationPerAwait(async()=>{ last = new ArrayBuffer(SIZE); },

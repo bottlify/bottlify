@@ -47,23 +47,24 @@ export function createRegions(state){
     /**
      * An inner entry can inherit a window its caller never uses. Give it its
      * own region. A region's own entry may need a split at a frame seam.
-     * @param {number} index  the entry run @param {import('./entries.js').Entry} one
+     * @param {number} index  the entry run
      */
-    const heldOnEntry = (index, one)=>{
+    const heldOnEntry = index=>{
         const record = recordOf.get(index);
-        if (record === undefined || view().getUint32(layout.eip, true) !== one.eip)
+        const eip = view().getUint32(layout.eip, true);
+        if (record === undefined || eip !== entries.eipOf(index))
         {
             return;
         }
-        if (record.entry === one.eip)
+        if (record.entry === eip)
         {
             return rt.heldWindow(record);
         }
-        heldStarts.add(one.eip * 16 + one.top);
+        heldStarts.add(eip * 16 + entries.topOf(index));
         entries.remove(index);
         recordOf.delete(index);
         record.slots = record.slots.filter(slot=>slot !== index);
-        entries.noteStart(one.eip);
+        entries.noteStart(eip);
         counts.heldEntries++;
     };
     /** By the start of a block inside a structured region's loop that has no entry, the
@@ -99,7 +100,7 @@ export function createRegions(state){
     const byPage = new Map();
     const GRANULES = 1 << (12 - Tables.CODE_GRANULE_SHIFT);
     /**
-     * By code page, how many regions' extents there start at each granule and
+     * By code page, how many pieces of regions' code there start at each granule and
      * end at each: the page's code range is the first start and the last end,
      * so a region that goes takes its own out rather than the range being made
      * again from every region left -- a page of small functions formed into
@@ -110,8 +111,7 @@ export function createRegions(state){
     const pageExtents = new Map();
     /** @param {RegionRecord} record @param {1 | -1} sign */
     const countExtents = (record, sign)=>{
-        for (const [page, [from, to]] of record.extents)
-        {
+        rt.facts.granules(record.facts, (page, from, to)=>{
             let tally = pageExtents.get(page);
             if (tally === undefined)
             {
@@ -120,7 +120,7 @@ export function createRegions(state){
             }
             tally[from] += sign;
             tally[GRANULES + 1 + to] += sign;
-        }
+        });
     };
 
     /**
@@ -131,9 +131,9 @@ export function createRegions(state){
      * @param {RegionRecord[]} records
      */
     const unpublish = records=>{
-        // The pages the dropped regions spanned, taken before the records
-        // leave their sets.
-        const touched = new Set(records.flatMap(record=>[...record.pages]));
+        // The pages the dropped regions lay on.
+        /** @type {Set<number>} */
+        const touched = new Set();
         for (const record of records)
         {
             for (const slot of record.slots)
@@ -143,17 +143,19 @@ export function createRegions(state){
             }
             releaseFunction(record);
             leaveHeld(record);
-            for (const p of record.pages)
+            for (const p of rt.facts.pages(record.facts))
             {
+                touched.add(p);
                 byPage.get(p)?.delete(record);
             }
             countExtents(record, -1);
-            for (const start of record.closed ?? [])
+            for (const start of rt.facts.closed(record.facts))
             {
                 forgetClosed(start, record);
             }
             copiesWanted.delete(record);
             regions.delete(record);
+            rt.facts.drop(record);
         }
         for (const p of touched)
         {
@@ -199,7 +201,6 @@ export function createRegions(state){
         forgetClosed,
         copiesWanted,
         byPage,
-        GRANULES,
         countExtents,
         unpublish,
     };

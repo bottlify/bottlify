@@ -7,8 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
-import { regionModule } from '../../../../../cork/src/region-module.js';
-import { allocationPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
+import { regionModule } from '../region-module.js';
+import { allocationPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { deflateRaw, frame, framing, inflateRaw, plain, unframe, unframeLater }
     from './record-frame.js';
 
@@ -148,6 +148,26 @@ test('a burst needs no streams and delayed writers survive reuse of the workspac
     const raw = await allocationPerCall(()=>{ deflateRaw(large); }, { calls: 200 });
     t.diagnostic(`bytes per deflate: ${raw.heap} heap, ${raw.buffers} buffers`);
     assert.ok(raw.heap < 32 && raw.buffers < 1);
+});
+
+test('a large record\'s output goes once written, and it is written again whole', ()=>{
+    // Noise barely compresses: its output passes what a thread keeps between records.
+    const noise = new Uint8Array(3 << 20);
+    let state = 7;
+    for (let i = 0; i < noise.length; i++)
+    {
+        state = Math.imul(state, 1664525) + 1013904223 | 0;
+        noise[i] = i % 8 === 0 ? 0 : state >>> 24;
+    }
+    const framed = framing(noise);
+    assert.ok(framed.length > 1 << 20 && framed.length < noise.length);
+    for (let write = 0; write < 2; write++)
+    {
+        const out = new Uint8Array(framed.length);
+        framed.write(out);
+        assert.ok(Buffer.from(noise).equals(unframe(out) ?? out), `write ${write}`);
+    }
+    assert.ok(deflateRaw(new Uint8Array(2000)).output.length <= 1 << 20, 'the output kept');
 });
 
 test('a record compressed before it carried its length still reads back', async()=>{

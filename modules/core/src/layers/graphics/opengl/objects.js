@@ -1065,6 +1065,10 @@ export function attachedLevelKey(attachment){
         : levelKey(attachment.level, attachment.face);
 }
 
+/** What an attachment attaches. @param {Attachment} attachment */
+export const attachedObject = attachment=>(attachment.kind === 'texture' ? attachment.texture
+    : attachment.renderbuffer);
+
 /**
  * A texture attachment is layered (3.2) when a cube map or an array was
  * attached whole: a geometry shader's gl_Layer chooses which face or layer a

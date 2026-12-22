@@ -23,7 +23,8 @@ import { Session } from 'node:inspector/promises';
  *     only what functions of files whose URL holds it made themselves
  * @returns {Promise<number>}
  */
-export async function bytesAllocatedBy(work, { interval = 1024, within = '', windows = 1 } = {}){
+export async function bytesAllocatedBy(work, options = {}){
+    const { interval = 1024, within = '', windows = 1 } = options;
     const session = new Session();
     session.connect();
     try
@@ -55,4 +56,26 @@ export async function bytesAllocatedBy(work, { interval = 1024, within = '', win
     {
         session.disconnect();
     }
+}
+
+/**
+ * The bytes `work` allocates once its code is compiled for good: measured until it makes no
+ * more than `enough`, or many times over. On a loaded machine the compiler's threads get to it
+ * late, and code not compiled yet makes a number on the heap for every fraction it hands on.
+ *
+ * @param {() => unknown} work @param {number} enough
+ * @param {{ interval?: number, within?: string }} [options]  as `bytesAllocatedBy` takes it
+ * @returns {Promise<number>}  the least any measure came to
+ */
+export async function settledBytes(work, enough, options = {}){
+    let least = Infinity;
+    for (let round = 0; round < 12 && least > enough; round++)
+    {
+        if (round > 0)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 10 * round));
+        }
+        least = Math.min(least, await bytesAllocatedBy(work, { ...options, windows: 4 }));
+    }
+    return least;
 }

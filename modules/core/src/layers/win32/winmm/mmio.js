@@ -38,10 +38,9 @@
  * that is not where the bytes are.
  */
 
-import { verifyGuestRange } from '../../../system/port.js';
 import { encodeAnsi } from '../kernel32/locale.js';
-import { writeAt } from '../kernel32/vfs.js';
-import { bufferPort } from '../../../system/port.js';
+import { guestPut, writeAt } from '../kernel32/vfs.js';
+import { bufferPort, verifyGuestRange, writeRange } from '../../../system/port.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
 
@@ -176,8 +175,11 @@ const MAX_PATH = 260;
  * procedure of the program's. Each may answer with a promise.
  *
  * @typedef {Object} FileStore
- * @property {(at: number, length: number) => Uint8Array | Promise<Uint8Array>} read
- *           Short at the end of the file, and empty past it or on a failure.
+ * @property {(at: number, length: number, into: number) => number | Promise<number>} read
+ *           Into guest memory: how many, short at the end of the file and none
+ *           past it or on a failure.
+ * @property {(at: number) => number | Promise<number>} head
+ *           The twelve bytes a chunk starts with, into the file's `head`: how many.
  * @property {(at: number, bytes: Written, flushing: boolean) => number | Promise<number>}
  *           write  How many were taken. `flushing` for a buffer written out
  *           because the program asked, which a procedure is told.
@@ -226,12 +228,16 @@ const MAX_PATH = 260;
  * @property {boolean} dirty  The buffer holds bytes the file does not yet.
  * @property {number} disk    lDiskOffset: where the file itself stands.
  * @property {number[]} info  adwInfo; for a memory file, how much it grows by.
+ * @property {Uint32Array} head  A chunk's first three words, as last read.
  * @property {FileStore | null} store  Null for a memory file.
  * @property {Procedure | null} procedure  The program's, when the file is its.
  * @property {number} record  The MMIOINFO the procedure is handed, whose
  *                            adwInfo and lDiskOffset are the procedure's.
  * @property {unknown} caller  Whose call on the file is being answered.
  */
+
+/** What a chunk's header may take: its code, its size, and a RIFF's or LIST's form type. */
+const CHUNK_HEAD = 12;
 
 /** Dwords as a file holds them, little-endian. @param {...number} values */
 const dwords = (...values)=>new Uint8Array(Uint32Array.from(values, value=>value >>> 0).buffer);
@@ -432,20 +438,28 @@ export function createMmioFunctions(host){
     };
 
     /**
-     * Bytes of the file at an offset, the buffer's unwritten ones included,
-     * without moving through it.
+     * The first words of the chunk at an offset into the file's `head`, the
+     * buffer's unwritten bytes included, without moving through it.
      *
-     * @param {MmioFile} file @param {number} at @param {number} length
-     * @returns {Uint8Array | Promise<Uint8Array>}
+     * @param {MmioFile} file @param {number} at
+     * @returns {number | Promise<number>} the bytes there were of the twelve
      */
-    const peek = (file, at, length)=>{
+    const peekHead = (file, at)=>{
         if (file.memory)
         {
-            const count = Math.max(0, Math.min(length, file.end - at));
-            // A copy: the reader takes it across the guest's running.
-            return guest.snapshot(file.buffer + at, count);
+            return headFrom(file, file.buffer + at,
+                Math.max(0, Math.min(CHUNK_HEAD, file.end - at)));
         }
-        return then(flush(file), ()=>storeOf(file).read(at, length));
+        return then(flush(file), ()=>storeOf(file).head(at));
+    };
+
+    /** The words of a chunk's head out of guest memory. @param {MmioFile} file @param {number} from @param {number} count */
+    const headFrom = (file, from, count)=>{
+        for (let word = 0; word * 4 + 4 <= count; word++)
+        {
+            file.head[word] = guest.u32(from + word * 4);
+        }
+        return count;
     };
 
     /**
@@ -459,14 +473,10 @@ export function createMmioFunctions(host){
         file.origin = at;
         file.next = 0;
         file.end = 0;
-        return then(storeOf(file).read(at, file.size), bytes=>{
-            if (bytes.length > 0)
-            {
-                guest.setBytes(file.buffer, bytes);
-            }
-            file.end = bytes.length;
-            file.disk = at + bytes.length;
-            return bytes.length;
+        return then(storeOf(file).read(at, file.size, file.buffer), count=>{
+            file.end = count;
+            file.disk = at + count;
+            return count;
         });
     };
 
@@ -521,12 +531,11 @@ export function createMmioFunctions(host){
         }
         if (!buffered(file))
         {
-            /** @type {Uint8Array} */
-            const bytes = yield storeOf(file).read(file.origin, wanted);
-            guest.setBytes(into, bytes);
-            file.origin += bytes.length;
+            /** @type {number} */
+            const count = yield storeOf(file).read(file.origin, wanted, into);
+            file.origin += count;
             file.disk = file.origin;
-            return bytes.length;
+            return count;
         }
         let done = 0;
         while (done < wanted)
@@ -547,11 +556,10 @@ export function createMmioFunctions(host){
             if (wanted - done >= file.size)
             {
                 const at = position(file);
-                /** @type {Uint8Array} */
-                const bytes = yield storeOf(file).read(at, wanted - done);
-                guest.setBytes(into + done, bytes);
-                done += bytes.length;
-                file.origin = at + bytes.length;
+                /** @type {number} */
+                const count = yield storeOf(file).read(at, wanted - done, into + done);
+                done += count;
+                file.origin = at + count;
                 file.next = 0;
                 file.end = 0;
                 file.disk = file.origin;
@@ -761,20 +769,20 @@ export function createMmioFunctions(host){
         const reach = at=>(guest.u32(file.record + MMIOINFO.lDiskOffset) === at ? at
             : send(file, MMIOM_SEEK, at, SEEK_SET));
         /**
-         * @param {number} at @param {number} length
-         * @returns {Generator<any, Uint8Array, any>}
+         * Straight into `into`, the program's buffer or mmio's, as Windows
+         * hands the procedure the address the bytes are for.
+         *
+         * @param {number} at @param {number} length @param {number} into
+         * @returns {Generator<any, number, any>}
          */
-        function* reading(at, length){
-            const buffer = length > 0 ? space(length) : 0;
-            if (buffer === 0 || (yield reach(at)) !== at)
+        function* reading(at, length, into){
+            if (length <= 0 || into === 0 || (yield reach(at)) !== at)
             {
-                return new Uint8Array(0);
+                return 0;
             }
             /** @type {number} */
-            const count = yield send(file, MMIOM_READ, buffer, length);
-            // A copy: the procedure's buffer is the program's, written again later.
-            return count > 0 ? guest.snapshot(buffer, Math.min(count, length))
-                : new Uint8Array(0);
+            const count = yield send(file, MMIOM_READ, into, length);
+            return Math.max(0, Math.min(count, length));
         }
         /**
          * @param {number} at @param {Written} bytes @param {boolean} flushing
@@ -793,7 +801,12 @@ export function createMmioFunctions(host){
             return Math.max(0, Math.min(count, bytes.length));
         }
         return {
-            read: (at, length)=>drive(reading(at, length)),
+            read: (at, length, into)=>drive(reading(at, length, into)),
+            head: at=>{
+                const into = space(CHUNK_HEAD);
+                return then(drive(reading(at, CHUNK_HEAD, into)),
+                    count=>headFrom(file, into, count));
+            },
             write: (at, bytes, flushing)=>drive(writing(at, bytes, flushing)),
             // The end is where a seek to it lands. The procedure is left
             // there, which the next read or write moves it on from.
@@ -819,20 +832,18 @@ export function createMmioFunctions(host){
      * @param {MmioFile} file @param {number} at
      * @returns {Promise<ChunkHeader | null> | ChunkHeader | null}
      */
-    const headerAt = (file, at)=>then(peek(file, at, 12), bytes=>{
-        if (bytes.length < 8)
+    const headerAt = (file, at)=>then(peekHead(file, at), count=>{
+        if (count < 8)
         {
             return null;
         }
-        const { u32 } = bufferPort(bytes);
-        const id = u32(0);
-        const size = u32(4);
+        const [id, size, type] = file.head;
         const formed = id === FOURCC_RIFF || id === FOURCC_LIST;
-        if (formed && bytes.length < 12)
+        if (formed && count < CHUNK_HEAD)
         {
             return null;
         }
-        return { id, size, type: formed ? u32(8) : 0, data: at + 8,
+        return { id, size, type: formed ? type : 0, data: at + 8,
             after: at + (formed ? 12 : 8) };
     });
 
@@ -1024,6 +1035,7 @@ export function createMmioFunctions(host){
             disk: start,
             info: [0, 1, 2].map(index=>(record === 0 ? 0
                 : guest.u32(record + MMIOINFO.adwInfo + index * 4))),
+            head: new Uint32Array(3),
             store: null,
             procedure,
             record: own,
@@ -1044,8 +1056,13 @@ export function createMmioFunctions(host){
         };
         if (procedure === null)
         {
+            const headBytes = new Uint8Array(file.head.buffer);
+            /** @param {Uint8Array} bytes @param {number} offset */
+            const headPut = (bytes, offset)=>writeRange(headBytes, offset, bytes);
             file.store = memory ? null : {
-                read: (at, length)=>host.files.read(node, at, length),
+                read: (at, length, into)=>host.files.readInto(node, at, length,
+                    guestPut(guest, into)),
+                head: at=>host.files.readInto(node, at, CHUNK_HEAD, headPut),
                 write: (at, bytes)=>bytes.write(node, at),
                 size: ()=>host.files.stat(file.path)?.size ?? 0,
                 release: ()=>{},

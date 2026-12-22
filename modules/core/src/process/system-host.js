@@ -16,6 +16,7 @@ import { LAYER_NAMES } from '../layers/index.js';
 import { createRunRegistry } from '../layers/win32/run-registry.js';
 import { GRAPHICS_CHOICES } from '../layers/graphics/choice.js';
 import { SETTINGS, processorName } from '../settings.js';
+import { engineContractProblem } from '../layers/cpu/engine.js';
 import { CORK_TSC_MHZ, processorsFor } from '../layers/cpu/machine.js';
 import { createWindowDirectory } from '../layers/win32/user32/directory.js';
 import { windowCells } from '../layers/win32/user32/manager.js';
@@ -96,6 +97,20 @@ export function corkArtifacts(asked, here = import.meta.url){
 export async function engineVersion(cork){
     const engine = await import(corkArtifacts(cork).moduleUrl);
     return typeof engine.version === 'string' ? engine.version : undefined;
+}
+
+/**
+ * How the translator keeps its records (`RecordFrames`), which the store this side of it
+ * reads and writes them by. Null for a module that is no engine of this core's: the
+ * machine's own load of it says why.
+ *
+ * @param {{ moduleUrl?: string } | undefined} cork
+ * @returns {Promise<import('../layers/cpu/engine.js').RecordFrames | null>}
+ */
+export async function recordFramesOf(cork){
+    const { moduleUrl } = corkArtifacts(cork);
+    const engine = await import(moduleUrl);
+    return engineContractProblem(engine, moduleUrl) === null ? engine.recordFrames : null;
 }
 
 /**
@@ -321,7 +336,8 @@ export async function buildSystemHost(deps){
         filesystem, registry: system.registry, inherited: false, system });
     // Cork's own decoder reads the bundle's blocks: no processor is asked.
     const blocks = await furnishVolume({ options, events, filesystem,
-        blocks: await mountBundle({ options, events, translationStore, home }), seeded, reader,
+        blocks: await mountBundle({ options, events, translationStore, home,
+            framesOf: ()=>recordFramesOf(options.cork) }), seeded, reader,
         registry: system.registry });
     system.bundle = blocks;
     // The output every process plays into, each placing its voices' mirrors in

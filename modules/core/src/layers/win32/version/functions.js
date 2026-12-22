@@ -5,7 +5,9 @@
  */
 
 import { guestFields, guestBytesEqual, verifyGuestRange } from '../../../system/port.js';
-import { expandFile } from '../lz32/expand.js';
+import { pourFile } from '../common/pour-file.js';
+import { readNamed } from '../kernel32/vfs.js';
+import { expanded } from '../lz32/expand.js';
 import { windowsVersion } from '../kernel32/versions.js';
 import { DIRECTX_VERSION } from '../advapi32/registry.js';
 import { ANSI_PAGE, writeSingleByte } from '../kernel32/locale.js';
@@ -675,32 +677,23 @@ export function createVersionFunctions(host){
                     return VIF_CANNOTREADSRC;
                 }
                 const files = host.files;
-                const install = ()=>{
-                    const input = files.open(source, { read: true });
-                    if (!input)
-                    {
-                        return VIF_CANNOTREADSRC;
-                    }
+                const install = ()=>readNamed(files, source, (input, size)=>{
                     const output = files.open(destination,
                         { write: true, create: true, truncate: true });
                     if (!output)
                     {
-                        files.close(input);
                         return VIF_CANNOTCREATE;
                     }
-                    // Expanded as it is read and written as it expands, as
-                    // LZCopy does: no copy of the file whole anywhere.
-                    const done = ()=>{
-                        files.close(input);
-                        files.close(output);
-                    };
-                    /** @param {number | null} written */
-                    const installed = written=>{
-                        done();
-                        if (written === null)
+                    /** @param {import('../common/pour-file.js').Poured<number>} poured */
+                    const installed = ({ error, read })=>{
+                        if (error !== 0)
+                        {
+                            return VIF_OUTOFSPACE;
+                        }
+                        if (read !== size)
                         {
                             files.remove(destination);
-                            return VIF_OUTOFSPACE;
+                            return VIF_CANNOTREADSRC;
                         }
                         // The temp-file out-parameters name no temp file, because
                         // none was left: an empty string and a length of zero, which
@@ -715,20 +708,11 @@ export function createVersionFunctions(host){
                         }
                         return 0;
                     };
-                    let read;
-                    try
-                    {
-                        read = expandFile(files, input, stat.size, output);
-                    }
-                    catch (e){
-                        done();
-                        throw e;
-                    }
-                    return read instanceof Promise ? read.then(installed, e=>{
-                        done();
-                        throw e;
-                    }) : installed(read);
-                };
+                    const poured = pourFile(files, output, expanded(files, input, size),
+                        destination);
+                    return poured instanceof Promise ? poured.then(installed)
+                        : installed(poured);
+                }) ?? VIF_CANNOTREADSRC;
                 if (!files.stat(destination)?.exists
                     || ((flags >>> 0) & VIFF_FORCEINSTALL) !== 0)
                 {

@@ -2192,7 +2192,7 @@ export function createDirectDrawSeam(
                             caps2: 0,
                             pixelFormat,
                         });
-                        const answer = await call({ entry: callback >>> 0,
+                        const answer = await call({ entry: callback,
                             args: [desc, context >>> 0], thread: asked });
                         if ((answer >>> 0) === DDENUMRET_CANCEL)
                         {

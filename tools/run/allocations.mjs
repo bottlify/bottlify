@@ -15,10 +15,12 @@
  * host calls, a call's. The sites are the same difference per function, the
  * largest first: the allocations to remove. Two runs of one engine differ by
  * a tenth: `--runs N` measures N pairs and reports the median, each pair's
- * figure beside it, and the median pair's sites.
+ * figure beside it, and the median pair's sites. Each thread apart: the engine's
+ * (the program's own), and the executors' together, a program thread being on
+ * whichever is free.
  *
  *   node tools/run/allocations.mjs [--program d3d8,d3d9,gl,gl-vsync,threads] [--frames 20,80]
- *       [--draws 50] [--interval 512] [--top 15] [--runs 1] [--root DIR] [--json]
+ *       [--draws 50] [--interval 1064] [--top 15] [--runs 1] [--root DIR] [--json]
  *
  * The sampler counts a typed array's header, not its backing store, which
  * lives outside the JS heap (`tools/fixtures/allocation.mjs` reads those for
@@ -29,13 +31,14 @@
  * program as a browser's device does.
  */
 
-import { Session } from 'node:inspector/promises';
-import { relative, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { d3d8FramesProgram } from '../fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../fixtures/d3d9-frames-program.mjs';
 import { glFramesProgram } from '../fixtures/gl-frames-program.mjs';
 import { threadsProgram } from '../fixtures/threads-program.mjs';
+import { heapSites, siteLabel } from '../lib/heap-sites.mjs';
+import { MAIN, sampleHeaps } from '../lib/node-heaps.mjs';
 
 const args = process.argv.slice(2);
 /** @param {string} name @param {string} fallback */
@@ -45,7 +48,7 @@ const root = pathToFileURL(`${rootDir}/`).href;
 const programs = flag('--program', 'd3d8,d3d9,gl').split(',');
 const [fewFrames, manyFrames] = flag('--frames', '20,80').split(',').map(Number);
 const draws = Number(flag('--draws', '50'));
-const interval = Number(flag('--interval', '512'));
+const interval = Number(flag('--interval', '1064'));
 const top = Number(flag('--top', '15'));
 const runs = Number(flag('--runs', '1'));
 const json = args.includes('--json');
@@ -84,44 +87,18 @@ const BUILD = {
     threads: { build: rounds=>threadsProgram({ rounds, threads: 2 }), calls: 2, cores: 3 },
 };
 
-/**
- * A sampled function's name and place, repository-relative.
- * @param {any} frame  a profile node's callFrame
- */
-function siteOf(frame){
-    let where = frame.url;
-    if (where.startsWith('file:'))
-    {
-        where = relative(rootDir, fileURLToPath(where)).replaceAll('\\', '/');
-    }
-    return `${frame.functionName || '(anonymous)'} ${where || '(native)'}:${frame.lineNumber + 1}`;
-}
+/** The threads of a run by what they do: this one's the engine, the executors one kind. */
+const kindOf = (/** @type {string} */ thread)=>(thread === MAIN ? 'engine'
+    : thread.startsWith('executor') ? 'executors' : thread);
 
-/**
- * Self bytes by site over a profile's tree; a native function's (`push`,
- * `subarray`) go to the script function that called it, which is the one to change.
- * @param {any} node @param {Map<string, number>} into @param {string} caller
- */
-function collect(node, into, caller = '(root)'){
-    const native = !node.callFrame.url;
-    const site = native ? `${node.callFrame.functionName || '(native)'} in ${caller}`
-        : siteOf(node.callFrame);
-    if (node.selfSize > 0)
-    {
-        into.set(site, (into.get(site) ?? 0) + node.selfSize);
-    }
-    for (const child of node.children)
-    {
-        collect(child, into, native ? caller : site);
-    }
-    return into;
-}
+/** Each site with the built-ins that made its bytes, as last met. @type {Map<string, string>} */
+const labels = new Map();
 
 /**
  * One run of a program under the sampler.
- * @param {Session} session @param {string} kind @param {number} frames
+ * @param {string} kind @param {number} frames
  */
-async function measure(session, kind, frames){
+async function measure(kind, frames){
     // A device that says when it finished (`workDone`), every millisecond all
     // that was submitted: without it the frame-latency bound holds nothing, the
     // program runs dozens of frames ahead and every frame makes its own arena,
@@ -131,26 +108,36 @@ async function measure(session, kind, frames){
     const pace = setInterval(()=>gpu.finish(), 1);
     Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
+    const heaps = await sampleHeaps({ interval });
+    const { cores } = BUILD[kind];
     const app = await createApp({ executable: BUILD[kind].build(frames),
-        imagePath: 'C:\\frames.exe', device: { device: gpu.device, queue: gpu.queue,
-            screen: gpu.screen, canvas: gpu.canvas,
+        imagePath: 'C:\\frames.exe',
+        ...(cores ? { cpu: { cores } } : {}),
+        device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
             adapter: { vendor: 'fake', architecture: '', description: 'stand-in' } } });
     /** @type {string[]} */
     const divergences = [];
     app.on('divergence', (/** @type {any} */ said)=>divergences.push(said.detail));
-    await session.post('HeapProfiler.startSampling', { samplingInterval: interval,
-        includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
     /** @type {number | undefined} */
     let code;
-    /** @type {any} */
-    let profile;
+    // The run alone: what making the machine allocated is no frame's, and its size is noise.
+    await heaps.begin();
+    /** @type {{ name: string, profile: any }[]} */
+    let profiles;
     try
     {
         code = await app.run({ timeoutMs: 600000 });
     }
     finally
     {
-        ({ profile } = await session.post('HeapProfiler.stopSampling'));
+        try
+        {
+            profiles = await heaps.end();
+        }
+        finally
+        {
+            heaps.stop();
+        }
     }
     const calls = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'bridge')
         ?.metrics?.calls;
@@ -164,14 +151,37 @@ async function measure(session, kind, frames){
     {
         throw new Error('the bridge reported no count of host calls');
     }
-    const sites = collect(profile.head, new Map());
-    const bytes = [...sites.values()].reduce((sum, value)=>sum + value, 0);
-    return { bytes, calls, sites, divergences: divergences.length };
+    /** @type {Map<string, Map<string, number>>} */
+    const threads = new Map();
+    for (const { name, profile } of profiles)
+    {
+        const sites = threads.get(kindOf(name)) ?? new Map();
+        threads.set(kindOf(name), sites);
+        for (const one of heapSites(profile, { interval }).sites)
+        {
+            sites.set(one.site, (sites.get(one.site) ?? 0) + one.bytes);
+            labels.set(one.site, siteLabel(one));
+        }
+    }
+    return { calls, threads, divergences: divergences.length };
 }
 
-const session = new Session();
-session.connect();
-await session.post('HeapProfiler.enable');
+/**
+ * What a thread's sites made more in one run than in another, and their sum.
+ * @param {Map<string, number>} many @param {Map<string, number>} few
+ */
+const past = (many, few)=>{
+    const sites = new Map([...many].map(([site, value])=>[site, value - (few.get(site) ?? 0)]));
+    for (const [site, value] of few)
+    {
+        if (!many.has(site))
+        {
+            sites.set(site, -value);
+        }
+    }
+    return { sites, bytes: [...sites.values()].reduce((sum, value)=>sum + value, 0) };
+};
+
 /** @type {any[]} */
 const results = [];
 for (const kind of programs)
@@ -182,33 +192,36 @@ for (const kind of programs)
     }
     // A first run warms node's own caches (module loading, the compiler's
     // code): the two measured runs then differ only in frames.
-    await measure(session, kind, 2);
+    await measure(kind, 2);
     const frames = manyFrames - fewFrames;
-    /** @type {{ bytes: number, calls: number, divergences: number, sites: Map<string, number> }[]} */
+    /** @type {{ calls: number, divergences: number,
+     *     threads: Map<string, ReturnType<typeof past>> }[]} */
     const pairs = [];
     for (let run = 0; run < runs; run++)
     {
-        const few = await measure(session, kind, fewFrames);
-        const many = await measure(session, kind, manyFrames);
-        const sites = new Map([...many.sites].map(([site, value])=>
-            [site, value - (few.sites.get(site) ?? 0)]));
-        pairs.push({ bytes: many.bytes - few.bytes, calls: many.calls - few.calls,
-            divergences: many.divergences, sites });
+        const few = await measure(kind, fewFrames);
+        const many = await measure(kind, manyFrames);
+        pairs.push({ calls: many.calls - few.calls, divergences: many.divergences,
+            threads: new Map([...many.threads].map(([thread, sites])=>
+                [thread, past(sites, few.threads.get(thread) ?? new Map())])) });
     }
-    // The pair of the median figure, its sites with it.
-    const median = pairs.slice().sort((a, b)=>a.bytes - b.bytes)[(runs - 1) >> 1];
-    const sites = [...median.sites].filter(([, value])=>value > 0)
-        .sort((a, b)=>b[1] - a[1])
-        .slice(0, top)
-        .map(([site, value])=>({ site, perFrame: Math.round(value / frames) }));
+    const calls = BUILD[kind].calls;
+    const threads = [...pairs[0].threads.keys()].map(thread=>{
+        // The pair of the thread's median figure, its sites with it.
+        const all = pairs.map(pair=>pair.threads.get(thread) ?? past(new Map(), new Map()));
+        const middle = all.slice().sort((a, b)=>a.bytes - b.bytes)[(runs - 1) >> 1];
+        return { thread, bytesPerFrame: Math.round(middle.bytes / frames),
+            bytesPerCall: Math.round(middle.bytes / frames / calls),
+            runs: all.map(one=>Math.round(one.bytes / frames)),
+            sites: [...middle.sites].filter(([, value])=>value > 0)
+                .sort((a, b)=>b[1] - a[1]).slice(0, top)
+                .map(([site, value])=>({ site: labels.get(site),
+                    perFrame: Math.round(value / frames) })) };
+    });
     results.push({ program: kind, frames: [fewFrames, manyFrames], draws, interval,
-        callsPerFrame: BUILD[kind].calls, hostCallsPerFrame: Math.round(median.calls / frames),
-        bytesPerFrame: Math.round(median.bytes / frames),
-        bytesPerCall: Math.round(median.bytes / frames / BUILD[kind].calls),
-        runs: pairs.map(pair=>Math.round(pair.bytes / frames)),
-        divergences: median.divergences, sites });
+        callsPerFrame: calls, hostCallsPerFrame: Math.round(pairs[0].calls / frames),
+        divergences: pairs[0].divergences, threads });
 }
-session.disconnect();
 
 if (json)
 {
@@ -220,13 +233,16 @@ else
         + ` frame, sampled every ${interval} bytes; the difference of the two runs`);
     for (const r of results)
     {
-        console.log(`\n${r.program}: ${r.bytesPerFrame} bytes a frame${r.runs.length > 1
-            ? ` (median of ${r.runs.join(', ')})` : ''}, ${r.bytesPerCall} a call`
-            + ` (${r.callsPerFrame} calls, ${r.hostCallsPerFrame} host calls a frame)`
-            + `${r.divergences ? `, ${r.divergences} divergences` : ''}`);
-        for (const { site, perFrame } of r.sites)
+        console.log(`\n${r.program}: ${r.callsPerFrame} calls, ${r.hostCallsPerFrame} host calls`
+            + ` a frame${r.divergences ? `, ${r.divergences} divergences` : ''}`);
+        for (const { thread, bytesPerFrame, bytesPerCall, runs: each, sites } of r.threads)
         {
-            console.log(`${String(perFrame).padStart(10)}  ${site}`);
+            console.log(`  ${thread}: ${bytesPerFrame} bytes a frame${each.length > 1
+                ? ` (median of ${each.join(', ')})` : ''}, ${bytesPerCall} a call`);
+            for (const { site, perFrame } of sites)
+            {
+                console.log(`${String(perFrame).padStart(10)}  ${site}`);
+            }
         }
     }
 }

@@ -19,7 +19,6 @@
 import { formRegion, formedWith } from '../region.js';
 import { relinkBatch, relinkJob, relinkPages } from './emit-built.js';
 import { readableFrameOffset } from './pages.js';
-import { spansHold } from './spans.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 /** @typedef {import('./state.js').Placed} Placed */
@@ -206,7 +205,7 @@ export function createRelink(state){
      * from: a few kilobytes a page, where posting the formed regions cloned
      * every decoded instruction (a seventh of a cold start's engine time).
      *
-     * @param {Iterable<Set<number>>} pageSets
+     * @param {Iterable<Iterable<number>>} pageSets
      * @returns {Map<number, Uint8Array>}
      */
     const copyPages = pageSets=>{
@@ -239,7 +238,7 @@ export function createRelink(state){
      * here), a copy of each, given over, only to a worker it cannot be shared
      * with. A region the guest wrote under while it was formed fails its hash.
      *
-     * @param {Iterable<Set<number>>} pageSets @param {boolean} [here]  formed on this thread
+     * @param {Iterable<Iterable<number>>} pageSets @param {boolean} [here]  formed on this thread
      * @returns {{ given: any, transfer: ArrayBuffer[] }}
      */
     const pagesFor = (pageSets, here = false)=>{
@@ -283,6 +282,8 @@ export function createRelink(state){
     let backFewest = Infinity;
     let backAt = 0;
     let backLooks = 0;
+    /** When the chunk under way was first held back; NaN where it is not. */
+    let heldAt = NaN;
     /**
      * Whether the next chunk waits for its functions to come back from the run's disk: while
      * they come, each look finding fewer away - the keeper brings them back on its own thread,
@@ -302,7 +303,21 @@ export function createRelink(state){
         if (away === 0 || now - backAt > KEPT_BACK_MS || ++backLooks > KEPT_BACK_LOOKS)
         {
             backFewest = Infinity;
+            if (!Number.isNaN(heldAt))
+            {
+                const held = now - heldAt, waits = counts.keptWaits;
+                waits.ms += held;
+                waits.longestMs = Math.max(waits.longestMs, held);
+                waits.notBack += away;
+                heldAt = NaN;
+            }
             return false;
+        }
+        if (Number.isNaN(heldAt))
+        {
+            heldAt = now;
+            counts.keptWaits.chunks++;
+            counts.keptWaits.away += away;
         }
         return true;
     };
@@ -441,9 +456,7 @@ export function createRelink(state){
             let fresh = record.crossed ?? 0;
             for (const slot of record.slots)
             {
-                const entry = entries.at(slot);
-                fresh += entry.heat;
-                entry.heat = 0;
+                fresh += entries.takeHeat(slot);
             }
             record.crossed = 0;
             record.heat = sweep ? fresh : (record.heat ?? 0) + fresh;
@@ -775,7 +788,7 @@ export function createRelink(state){
             // formed after the call's first due, or formed again without it, takes
             // its callees as the first did.
             const spanning = [...byPage.get(site >>> 12) ?? []]
-                .filter(record=>spansHold(record.spans, site));
+                .filter(record=>rt.facts.holds(record.facts, site));
             const log = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? logOf(site) : undefined;
             if (log)
             {
@@ -956,7 +969,7 @@ export function createRelink(state){
             // Asked once: its closed blocks are then the runtime's as any
             // block with no entry is, and the region is formed from the code
             // as it is now, whether or not that is what it was formed from.
-            for (const start of record.closed ?? [])
+            for (const start of rt.facts.closed(record.facts))
             {
                 forgetClosed(start, record);
             }
@@ -996,10 +1009,12 @@ export function createRelink(state){
         }
         const translator = freeTranslator();
         // A region gone from the run before the relink is applied is dropped (`relinkOne`).
-        const { given, transfer } = pagesFor(chunk.map(record=>record.reads ?? record.pages),
+        const { given, transfer } = pagesFor(chunk.map(record=>rt.facts.reads(record.facts)),
             translator === null);
         const relink = {
-            jobs: chunk.map(record=>relinkJob(record, record, precisionJob(record))),
+            jobs: chunk.map(record=>relinkJob({ entry: record.entry, hash: record.hash,
+                stops: record.stops, bases: record.bases,
+                formable: rt.facts.formable(record.facts) }, record, precisionJob(record))),
             kept: chunk.map(record=>record.kept),
             ...given,
             form: formOptions,

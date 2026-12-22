@@ -206,7 +206,7 @@ let nextDynamicId = 1;
  *     shadow is kept, a lock's `data` is a view on it, and what an unlock names
  *     goes to the queue at once - the caller may change its copy after, and
  *     the queue keeps the bytes as they were at the unlock.
- * @param {{ presents: number, submits: number }} [options.frames]  The frames
+ * @param {{ presents: number, submits: number, aside: number }} [options.frames]  The frames
  *     presented and submitted, counted once for every buffer of a backend; without
  *     it the buffer counts its own `markPresent` and `endFrame` calls.
  * @param {(buffer: any)=>void} [options.touched]  Told each time the buffer comes
@@ -252,7 +252,7 @@ export function createDynamicBuffer(options){
     const retired = [];
     // A backend's frames when it counts them for all its buffers, else this
     // buffer's own.
-    const frames = options.frames ?? { presents: 0, submits: 0 };
+    const frames = options.frames ?? { presents: 0, submits: 0, aside: 0 };
     const own = options.frames === undefined;
     /** @type {any} */
     let self = null;
@@ -295,63 +295,96 @@ export function createDynamicBuffer(options){
     // before. A program that wraps its ring with DISCARD, draws bytes it wrote
     // before the wrap and then reaches them again in the same frame relies on
     // that; a lock over such a range renames instead.
+    // The first `readCount` records are the ranges; the rest wait to be filled again.
     /** @type {{ start: number, end: number, frame: number }[]} */
-    let reads = [];
+    const reads = [];
+    let readCount = 0;
     /** @type {any} */
     let held = null;
     /** The buffer's one lease (`BufferLock`), filled again by each lock. */
     const lease = new Lease();
+
+    /** The record at `from` moved to `to`, those between a place back. @param {number} from @param {number} to */
+    const moveRead = (from, to)=>{
+        const moved = reads[from];
+        const step = from < to ? 1 : -1;
+        for (let at = from; at !== to; at += step)
+        {
+            reads[at] = reads[at + step];
+        }
+        reads[to] = moved;
+    };
 
     /** @param {number} start @param {number} end */
     const noteRead = (start, end)=>{
         const frame = frames.presents;
         // Draws mostly read ranges at or past the last one, so the search
         // starts from the end.
-        let at = reads.length;
+        let at = readCount;
         while (at > 0 && reads[at - 1].start > start)
         {
             at--;
         }
         if (at > 0 && reads[at - 1].end >= start)
         {
-            // Into the range before, in place: the common case allocates
-            // nothing.
-            const merged = reads[at - 1];
-            merged.end = Math.max(merged.end, end);
-            merged.frame = frame;
-            let past = at;
-            while (past < reads.length && reads[past].start <= merged.end)
-            {
-                merged.end = Math.max(merged.end, reads[past].end);
-                past++;
-            }
-            if (past > at)
-            {
-                reads.splice(at, past - at);
-            }
-            return;
+            at--;
         }
-        const merged = { start, end, frame };
-        let past = at;
-        while (past < reads.length && reads[past].start <= merged.end)
+        else if (at === readCount || reads[at].start > end)
         {
-            merged.end = Math.max(merged.end, reads[past].end);
-            past++;
+            // It touches no range: a record of its own, one let go before where there is one.
+            if (readCount === reads.length)
+            {
+                reads.push({ start: 0, end: 0, frame: 0 });
+            }
+            moveRead(readCount++, at);
+            reads[at].start = start;
+            reads[at].end = end;
         }
-        reads.splice(at, past - at, merged);
+        // Into the first range it touches, in place, the others it reaches with it.
+        const merged = reads[at];
+        merged.start = Math.min(merged.start, start);
+        merged.end = Math.max(merged.end, end);
+        merged.frame = frame;
+        while (at + 1 < readCount && reads[at + 1].start <= merged.end)
+        {
+            merged.end = Math.max(merged.end, reads[at + 1].end);
+            moveRead(at + 1, --readCount);
+        }
     };
 
     /** @param {number} start @param {number} end */
     const readUnsubmitted = (start, end)=>{
-        for (const range of reads)
+        for (let at = 0; at < readCount && reads[at].start < end; at++)
         {
-            if (range.start >= end)
-            {
-                return false;
-            }
-            if (range.end > start && range.frame >= frames.submits)
+            if (reads[at].end > start && reads[at].frame >= frames.submits)
             {
                 return true;
+            }
+        }
+        return false;
+    };
+
+    /**
+     * Whether `bytes` at `offset` are others than a draw not submitted yet reads there.
+     *
+     * @param {number} offset @param {Uint8Array} bytes
+     */
+    const changesRead = (offset, bytes)=>{
+        const end = offset + bytes.length;
+        for (let at = 0; at < readCount && reads[at].start < end; at++)
+        {
+            if (reads[at].frame < frames.submits)
+            {
+                continue;
+            }
+            const now = content();
+            const to = Math.min(reads[at].end, end);
+            for (let k = Math.max(reads[at].start, offset); k < to; k++)
+            {
+                if (now[k] !== bytes[k - offset])
+                {
+                    return true;
+                }
             }
         }
         return false;
@@ -411,13 +444,14 @@ export function createDynamicBuffer(options){
         flush();
         const old = gpu;
         retired.push({ gpu, at: frames.presents });
+        frames.aside += options.size;
         touch();
         gpu = available.length > 0 ? available.shift() : allocate();
         renames++;
         renamedAt = frames.submits;
         // Nothing has read the replacement yet.
         readIn = -1;
-        reads = [];
+        readCount = 0;
         carryInto = null;
         if (options.keep === false)
         {
@@ -464,7 +498,7 @@ export function createDynamicBuffer(options){
             hazards++;
             rename();
         }
-        else if (reads.length > 0 && readUnsubmitted(offset, offset + length))
+        else if (readCount > 0 && readUnsubmitted(offset, offset + length))
         {
             overwrites++;
             rename();
@@ -516,6 +550,21 @@ export function createDynamicBuffer(options){
         },
 
         /**
+         * Before the bytes of a lock held are written: a draw made inside it keeps what it
+         * read, the backing renamed under it as for a lock taken now.
+         *
+         * @param {import('../contract.js').BufferLock} lock
+         */
+        writeOver(lock){
+            if (lock === held && readCount > 0
+                && readUnsubmitted(lock.offset, lock.offset + lock.length))
+            {
+                overwrites++;
+                rename();
+            }
+        },
+
+        /**
          * A full replacement with no shadow: `length` bytes of `bytes` from `from`. Each
          * write reaches the queue before the frame is released. Only a split or final
          * partial word needs scratch, and an unsubmitted draw keeps its old backing.
@@ -538,7 +587,7 @@ export function createDynamicBuffer(options){
             const whole = length - length % alignment;
             if (whole && bytes instanceof GuestSpan)
             {
-                visitRecordRanges(bytes.guest.foldBytes, bytes.address + from,
+                visitRecordRanges(bytes.guest.foldRuns, bytes.address + from,
                     whole / alignment, alignment, (part, at, run, first)=>{
                         options.queue.writeBuffer(gpu, first * alignment, part, at, run);
                         writes++;
@@ -595,9 +644,9 @@ export function createDynamicBuffer(options){
         flush,
 
         /**
-         * Bytes put into the live backing as they are, renaming nothing and
-         * asking nothing of the draws that read it: for bytes inside a lock
-         * still held, which no draw recorded before the lock reads.
+         * Bytes a draw about to be recorded reads, put into the live backing: what the
+         * program stored in a lock it still holds, or after one. A draw not submitted yet
+         * that read other bytes there keeps its own, the backing renamed under it.
          *
          * @param {number} offset @param {Uint8Array} bytes
          */
@@ -605,6 +654,11 @@ export function createDynamicBuffer(options){
             if (source)
             {
                 throw new Error(`"${label}" reads its bytes from its source`);
+            }
+            if (readCount > 0 && changesRead(offset, bytes))
+            {
+                overwrites++;
+                rename();
             }
             shadowed().set(bytes, offset);
             marked += bytes.length;
@@ -695,14 +749,16 @@ export function createDynamicBuffer(options){
             carryInto = null;
             // Kept in place: a list made again at each buffer's every frame was garbage.
             let kept = 0;
-            for (let index = 0; index < reads.length; index++)
+            for (let index = 0; index < readCount; index++)
             {
                 if (reads[index].frame >= submits)
                 {
-                    reads[kept++] = reads[index];
+                    const one = reads[index];
+                    reads[index] = reads[kept];
+                    reads[kept++] = one;
                 }
             }
-            reads.length = kept;
+            readCount = kept;
             for (let index = retired.length - 1; index >= 0; index--)
             {
                 if (retired[index].at < submits)

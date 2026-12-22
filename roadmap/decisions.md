@@ -2933,12 +2933,13 @@ scheduler until the block commits (`frameComing`, `framesComing`). A host call c
 slice: in a process on a thread of its own (`concurrency` 2 or 4) the run's thread fetches the
 bundle, so the call waits for the block where it stands, answering its link meanwhile
 (`bringNow`, `fetchNow` across the link, `bringBody`), and nothing is fetched ahead. What stays
-temporary is a process on the bundle's own thread (`concurrency` 1): its fetch runs on the event
+temporary is a process on the bundle's own thread (`concurrency` 1) with a bundle that has to be
+waited for (one on this device is read before `bringNow` returns): its fetch runs on the event
 loop a host call holds, so every block the image needs is fetched before its frames are mapped
 (`imageLies`), and a block let go of since that such a call meets is a loss and the access's
 fault. A file whose blocks do not all stay, or one the program wrote, is written where it is
 mapped. It goes once the bundle's fetch runs on a thread of its own in that configuration too.
-*2026-12-10, narrowed 2026-12-12 twice.*
+*2026-12-10, narrowed 2026-12-12 twice and 2026-12-21.*
 
 **A298. A thread resumed in two turns and suspended again before each ended takes the processor at
 its next resume.** A turn is counted in retired instructions (`threads.js`), so a thread that
@@ -2988,16 +2989,40 @@ the old bytes instead. A frame that cannot be zeroed is mapped again; a reservat
 takes none. `HEAP_ZERO_MEMORY` zeroes as before. Commit, `GetProcessMemoryInfo` and
 `VirtualQuery` answer by blocks and do not change. *2026-12-18.*
 
-**A302. A managed vertex buffer's bytes are guest memory's alone, and points gathered from it on
-the processor read them as they are when the draw is played.** Direct3D keeps a managed resource's
-system copy and one on the GPU. Here the lock hands out the system copy, guest memory, and the
-renderer kept a third in the run's cache to upload from; now it sends the unlock's bytes straight
-from guest memory. Reading them back from the GPU instead would make a lock wait for a frame. One
-draw reads vertices on the processor: an indexed `D3DPT_POINTLIST`, whose points are gathered in
-index order. If the program locks the buffer and writes it again before the graphics
-worker plays that draw, its points stand where the new vertices are. Index buffers keep their copy:
-a strip is looked through for WebGPU's restart value and a fan rewritten as a list from what the
-unlock sent. *2026-12-21.*
+**A302. A managed buffer's bytes are guest memory's alone, and a lock waits where a draw not played
+yet has still to read them.** Direct3D keeps a managed resource's system copy and one on the GPU.
+Here the lock hands out the system copy, guest memory, and the renderer kept a third in the run's
+cache to upload from; now it sends the unlock's bytes straight from guest memory. Reading them back
+from the GPU instead would make a lock wait for a frame. What the processor reads of such a buffer to
+make a draw - the indices of a fan, a flat-shaded strip, a wireframe or points, and the vertices of
+points - goes to the graphics worker with the draw. An indexed strip with 0xFFFF (0xFFFFFFFF in 32
+bits) among its indices is rewritten too, and looking for one at every strip would cost each draw its
+indices: they are looked through when the program next locks any of them to write, and if one is there
+the lock returns once the draws before it are played. A lock that finds none costs 5 us at 3000
+indices drawn, 39 at 30000 and 140 to 280 at 100000 (16-bit, median of 200 locks, node 24 over a
+test's shared memory; in a browser not measured). *2026-12-21, indices 2026-12-22.*
+
+**A303. Views of one file agree at the edges of a turn, through the file.**
+Windows keeps one copy of a file's pages, which every view and handle reads and writes. Here the
+volume's file is that copy, and a view's frames are filled from it (`kernel32/file-views.js`): a
+handle's write is put in every view at once, a view's written pages are found by the engine's
+write watch and go to the file when they are flushed, unmapped or read by a handle, and at the
+edges of a turn where another view of the file stands. So a store through one view is in another
+from the next turn on, not within one, and a process in a worker of its own is not told of
+another's. One frame under several views would end both limits: Cellar's `share` takes only a frame
+with no source, and a view read only cannot lie on a cached block while the engine has no page that
+faults on a write alone. *2026-12-21.*
+
+**A304. A critical section is not first come, first served, on every Windows this machine can be.**
+Windows XP handed a section left to its first waiter; since Server 2003 SP1 a thread that enters
+before the waiter has run takes it. Handing it over made a pattern that keeps itself going where
+threads take turns on one processor: the thread that left finds the section taken at its next entry
+and gives its turn away there, every time. Two threads that look up files in one archive as Call of
+Duty 4 does (`archive.c`) read another entry's header in 2942 of 3000 lookups on one processor, and
+now in under 1 %. An SRW lock is the same (2580 of 3000), handed to a writer or to readers; those
+are documented as neither fair nor first come, first served. A waiter passed over for 100 ms of the
+guest's clock keeps the lock it is handed (the bound is chosen, not Windows'). An XP program that
+counts on the order does not get it. *2026-12-22.*
 
 ## Graphics replies under pressure (2026-12-15)
 

@@ -111,8 +111,8 @@ export function createDeviceRing(deps){
     // The records where they lie: every call they hold is made before the
     // guest runs again and before the reader zeroes the ring, and what a call
     // keeps it copies (`kept` in the command set).
-    /** The objects each run names, a list the device's runs share (`commandObjects`). */
-    const runObjects = /** @type {any[]} */ ([]);
+    /** The lists the objects each run names go into, the device's own (`commandObjects`). */
+    const runObjects = /** @type {any[][]} */ ([]);
     const reader = createCommandReader({
         block,
         ring,

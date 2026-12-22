@@ -195,7 +195,7 @@ export function createMailslots(host){
         {
             slot.readers = slot.readers.filter(reader=>reader.thread !== thread);
         }
-    });
+    }, slots);
 
     /**
      * Makes a slot under a name: its handle, or the Win32 error that refused it.

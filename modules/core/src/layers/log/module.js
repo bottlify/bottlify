@@ -379,10 +379,16 @@ export function createLogModule(){
                 },
                 /**
                  * @param {string} [name] @param {{ instructions?: number }} [detail]
-                 * @returns {number} the phase's duration
                  */
-                end: (name, detail)=>(import.meta.BOTTLIFY_DIAGNOSTICS !== false && live()
-                    ? profiler?.end(name, detail) ?? 0 : 0),
+                end: (name, detail)=>{
+                    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && live())
+                    {
+                        profiler?.end(name, detail);
+                    }
+                },
+                /** What the last phase to end took; 0 where phases are not timed. */
+                measured: ()=>(import.meta.BOTTLIFY_DIAGNOSTICS !== false && live()
+                    ? profiler?.measured() ?? 0 : 0),
                 /** @param {number} [count] */
                 compiled: count=>{
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && live())

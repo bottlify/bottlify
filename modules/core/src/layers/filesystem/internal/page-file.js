@@ -79,6 +79,35 @@ export const WORKING_BYTES = 8 * 1024 * 1024;
 const RETRY_EVERY = 256;
 
 /**
+ * A `Put` that copies into `target`, or is filled there by a device.
+ *
+ * @param {Uint8Array} target @returns {import('./memory-store.js').Put}
+ */
+const putTo = target=>Object.assign(
+    (/** @type {Uint8Array} */ bytes, /** @type {number} */ at)=>target.set(bytes, at), {
+        into: (/** @type {number} */ at, /** @type {number} */ length)=>
+            target.subarray(at, at + length),
+        adopted: ()=>{},
+    });
+
+/**
+ * Has `read` fill `target`, a store's memory past the end of a file: zeroes
+ * again where it throws, as what lies past an end is.
+ *
+ * @param {Uint8Array} target @param {(put: import('./memory-store.js').Put) => void} read
+ */
+export function fillFrom(target, read){
+    try
+    {
+        read(putTo(target));
+    }
+    catch (e){
+        target.fill(0);
+        throw e;
+    }
+}
+
+/**
  * A page file over `space`, holding at most `workingBytes` of pieces being
  * written.
  *
@@ -518,6 +547,19 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
 
         trim,
 
+        /**
+         * Puts a piece filled to its end now, not once the bound is passed:
+         * what appends a file whole does not come back to it.
+         *
+         * @param {Piece} piece
+         */
+        finish(piece){
+            if (piece.bytes && stalled < 0)
+            {
+                putOne(piece);
+            }
+        },
+
         /** @param {object} token @param {(Piece | undefined)[]} pieces */
         lend(token, pieces){
             outstanding++;
@@ -697,7 +739,7 @@ export function createPageFileStore(pageFile){
      * @param {Uint8Array} out @param {number} into
      */
     const copyOut = (pieces, offset, length, out, into)=>
-        putOut(pieces, offset, length, (bytes, at)=>out.set(bytes, at), into, true);
+        putOut(pieces, offset, length, putTo(out), into, true);
 
     /**
      * The bytes of the piece at `index`, this file's own and able to hold
@@ -898,6 +940,30 @@ export function createPageFileStore(pageFile){
         },
 
         write,
+
+        /**
+         * @param {string} path @param {number} length
+         * @param {(put: import('./memory-store.js').Put) => void} read
+         */
+        append(path, length, read){
+            const entry = file(path);
+            const index = Math.floor(entry.size / PIECE_SIZE);
+            const within = entry.size % PIECE_SIZE;
+            const held = pieceFor(entry, index, within + length);
+            try
+            {
+                fillFrom(held.subarray(within, within + length), read);
+                entry.size += length;
+                if (within + length === PIECE_SIZE)
+                {
+                    pageFile.finish(/** @type {Piece} */ (entry.pieces[index]));
+                }
+            }
+            finally
+            {
+                pageFile.trim();
+            }
+        },
 
         /** @param {string} path @param {number} size */
         truncate(path, size){

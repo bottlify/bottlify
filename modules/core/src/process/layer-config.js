@@ -252,6 +252,7 @@ export async function layerConfig(deps){
             // the first stands on the first one's, its writes and all, rather
             // than on a copy of it.
             volume: options.system?.volume,
+            watchReads: options.watchFileReads === true,
         },
         media: {
             // The starter chooses a decoder. A URL travels to every worker
@@ -635,7 +636,8 @@ export async function layerConfig(deps){
             // A bundle's block found gone by a thread reading it in place, fetched again;
             // waited for here only where the bundle is fetched on another thread.
             bring: (/** @type {string} */ space, /** @type {string} */ name)=>{
-                void blocks()?.bring?.(space, name);
+                const bundle = blocks();
+                return bundle?.refusal?.(space, name) ?? bundle?.bring?.(space, name) ?? null;
             },
             bringNow: (/** @type {string} */ space, /** @type {string} */ name)=>{
                 const bundle = blocks();

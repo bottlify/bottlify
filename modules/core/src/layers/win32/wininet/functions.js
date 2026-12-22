@@ -1773,7 +1773,7 @@ export function createWininetFunctions(host){
                 return fail(ERROR_INVALID_HANDLE);
             }
             const previous = target.state.callback ?? 0;
-            target.state.callback = callback >>> 0;
+            target.state.callback = callback;
             return previous;
         },
     };

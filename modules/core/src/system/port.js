@@ -37,6 +37,15 @@
  */
 
 /**
+ * `FoldBytes` with a piece handed as a place in the bytes it lies in, `length` of them from
+ * `from`, so that a memory read where it lies makes no view of each piece. A memory without
+ * it hands views, and neither number: a taker reads a piece given without them whole.
+ *
+ * @typedef {<T>(address: number, length: number, take: (state: T, offset: number,
+ *     bytes: Uint8Array, from?: number, length?: number) => T, seed: T) => T} FoldRuns
+ */
+
+/**
  * Fill each writable piece synchronously in guest order. Neither retain a
  * piece nor re-enter the guest. By default produce all bytes. With preserve
  * the existing bytes can be edited in place and the range must be readable.
@@ -59,6 +68,7 @@
  * @property {(address: number, length: number) => Uint8Array} window
  *     One contiguous result, valid until anything else runs.
  * @property {FoldBytes} [foldBytes]
+ * @property {FoldRuns} [foldRuns]
  * @property {(address: number, length: number) => Uint8Array | null} [contiguous]
  * @property {(address: number, length: number, mode: 'read' | 'write') => void} [assert]
  * @property {WriteInto} [writeInto]
@@ -130,6 +140,7 @@
  *     One contiguous result, possibly joined from several frames. Never kept.
  * @property {PortMemory['readInto']} [readInto]
  * @property {FoldBytes} foldBytes
+ * @property {FoldRuns} foldRuns
  * @property {(address: number, length: number) => Uint8Array | null} contiguous
  *     Borrow a single run until the next guest operation. Null when a direct
  *     range is unavailable. Use foldBytes to consume separate pieces.
@@ -392,6 +403,7 @@ export function createPort(memory, pointerSize = 4){
         },
         readInto,
         foldBytes,
+        foldRuns: memory.foldRuns ?? foldBytes,
         assertRange: memory.assert,
         contiguous: memory.contiguous ?? ((address, length)=>
             !memory.foldBytes && length <= 0x1000 - (address >>> 0) % 0x1000
@@ -479,6 +491,10 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
         foldBytes: (address, length, take, seed)=>{
             read(address, length);
             return port.foldBytes(address, length, take, seed);
+        },
+        foldRuns: (address, length, take, seed)=>{
+            read(address, length);
+            return port.foldRuns(address, length, take, seed);
         },
         contiguous: (address, length)=>{
             const bytes = port.contiguous(address, length);

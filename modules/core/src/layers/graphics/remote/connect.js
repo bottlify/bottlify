@@ -19,7 +19,7 @@ import { placeRings } from './ring.js';
 import { bufferReaching, mayWait } from '@bottlify/cellar';
 import { linkSide } from '../../../system/run-link.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
-import { placeLending } from './lending.js';
+import { LOW_FRAMES, placeLending } from './lending.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
 import { recordedDirect3D } from './direct3d.js';
 import { recordedDirect3D7 } from './d3d7.js';
@@ -662,6 +662,7 @@ function join(worker, connection, run, link){
  *     pixels read back
  * @param {() => number} [options.framesAt]  where the frame table lies in that RAM's
  *     buffer, -1 where there is none: a lend goes where it puts the range
+ * @param {() => number} [options.frameCount]  how many frames it has
  * @param {() => Uint8Array | null} [options.sharedMemory]  the guest's RAM over a
  *     SharedArrayBuffer, which the worker then writes such pixels into itself; asked
  *     when a root is made, once the machine has memory
@@ -690,7 +691,7 @@ function join(worker, connection, run, link){
  * @returns {GraphicsWorkerEnd}
  */
 export function connectGraphicsWorker(options){
-    const { worker, link, device, presentTo, framePlayed, guest, sharedMemory, framesAt,
+    const { worker, link, device, presentTo, framePlayed, guest, sharedMemory, framesAt, frameCount,
         ramInRun, run, memoryGrown, adoptMemory, openWrite, holdPages, divergence, lost,
         failed, source, maxFrameLatency, pointerSize = 4 } = options;
     /**
@@ -823,6 +824,8 @@ export function connectGraphicsWorker(options){
             const joined = served === null ? null : cache?.join() ?? null;
             const memory = sharedMemory?.() ?? null;
             const table = framesAt?.() ?? -1;
+            const tableShape = { frames: table, frameCount: frameCount?.() ?? LOW_FRAMES,
+                entryBytes: run.entryBytes };
             // What a Direct3D 8 or 9 unlock or an OpenGL read lets the worker read, lent
             // where it lies, placed in the run's memory beside the RAM it lends from.
             const lending = memory && table >= 0 && holdPages && lendable()
@@ -835,7 +838,7 @@ export function connectGraphicsWorker(options){
                 memory: lending && memory ? { at: memory.byteOffset, length: memory.length }
                     : null,
                 lending: lending && { at: lending.at, slots: lending.slots,
-                    stash: lending.stash, frames: table, entryBytes: run.entryBytes },
+                    stash: lending.stash, ...tableShape },
                 cache: joined && served ? cachePlace(joined, served) : null }]);
             const sender = createSender({
                 rings,
@@ -863,7 +866,7 @@ export function connectGraphicsWorker(options){
                 },
                 gapMs: BATCH_GAP_MS,
                 lending: lending
-                    ? { lending, identity: run.identity, frames: table, entryBytes: run.entryBytes,
+                    ? { lending, identity: run.identity, ...tableShape,
                         ramAt: /** @type {Uint8Array} */ (memory).byteOffset }
                     : null,
             });

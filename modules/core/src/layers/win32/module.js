@@ -55,7 +55,7 @@ import { createAtomFunctions } from './kernel32/atoms.js';
 import { createSeh } from './kernel32/seh.js';
 import { createUnwinder } from './kernel32/unwind.js';
 import { createSeh64, raxOf } from './kernel32/seh64.js';
-import { GUEST_EXCEPTION } from './common/raise.js';
+import { GUEST_EXCEPTION, accessRefused } from './common/raise.js';
 import { createEntryPointCaller, createGuardedCaller } from './kernel32/dllentry.js';
 import { createThreadCalls, DLL_THREAD_DETACH } from './kernel32/thread-calls.js';
 import { createCrtSeh } from './msvcrt/seh.js';
@@ -2337,6 +2337,9 @@ export function createWin32Module(){
                 block: (thread, reason)=>kernel.block(thread, reason),
                 /** @param {any} thread @param {number} [result] */
                 wake: (thread, result)=>kernel.wake(thread, result),
+                /** @param {any} thread @param {string} reason */
+                rewait: (thread, reason)=>kernel.rewait(thread, reason),
+                now: ()=>kernel.clock.virtualTime(),
                 /** @param {any} thread */
                 park: thread=>bridge.park(thread),
                 /** @param {number} bytes */
@@ -2646,8 +2649,15 @@ export function createWin32Module(){
             // A host call's refused guest access is the program's exception,
             // as Windows raises it in the DLL, not the end of the run; so is
             // an exception a handler raises (`common/raise.js`).
-            bridge.onGuestFault((/** @type {any} */ raised)=>(raised.code === GUEST_EXCEPTION
-                ? seh.raiseException(raised) : seh.raiseAccess(raised)));
+            bridge.onGuestFault((/** @type {any} */ raised)=>{
+                if (seh64 !== null)
+                {
+                    return seh64.raise(raised.code === GUEST_EXCEPTION
+                        ? { ...raised, code: raised.status } : accessRefused(raised));
+                }
+                return raised.code === GUEST_EXCEPTION
+                    ? seh.raiseException(raised) : seh.raiseAccess(raised);
+            });
 
             // The same, table-based, for a 64-bit process: no chain at FS:[0],
             // the handlers found through the images' unwind tables instead
@@ -2681,6 +2691,7 @@ export function createWin32Module(){
                     guest,
                     unwinder,
                     longState: ()=>cpuRegisters.long(),
+                    vectored: seh.vectored,
                     /** @param {any} call */
                     callFunclet: ({ entry, rcx = 0, rdx = 0, r8 = 0, r9 = 0, stack, thread })=>
                         raxOf(bridge.callGuest({ entry, args: [rcx, rdx, r8, r9], thread,
@@ -3279,7 +3290,6 @@ export function createWin32Module(){
             const threadPool = createThreadPool({
                 guest,
                 kernel,
-                pointerSize,
                 // A timer's due time and a wait's time-out are read
                 // from the caller's FILETIME, against the wall clock.
                 register: (name, fn)=>bridge.register(name, fn),
@@ -4270,9 +4280,15 @@ export function createWin32Module(){
                         /** @param {number} bytes @param {{ alignment?: number }} [options] */
                         allocate: (bytes, options)=>allocator.allocate(bytes,
                             { ...options, owner: viewOwner }),
-                        /** @param {number} address @param {number} bytes */
-                        allocateAt: (address, bytes)=>allocator.allocateAt(address, bytes,
-                            { owner: viewOwner }),
+                        /**
+                         * @param {number} address @param {number} bytes
+                         * @param {{ reserving?: boolean }} [options]
+                         */
+                        allocateAt: (address, bytes, options)=>allocator.allocateAt(address, bytes,
+                            { ...options, owner: viewOwner }),
+                        mapFile: memory.mapFile,
+                        back: memory.back,
+                        own: memory.own,
                         /**
                          * Zeroes a view's span, but for a block of arena never
                          * handed out, which reads zero already.
@@ -4315,6 +4331,9 @@ export function createWin32Module(){
                             close: node=>volume.close(node),
                             /** @param {any} node @param {any} kind */
                             section: (node, kind)=>volume.section(node, kind),
+                            /** @param {any} node */
+                            placeOf: node=>volume.placeOf(node),
+                            whenHere: action=>volume.whenHere(action),
                         },
                         currentThread: ()=>kernel.currentThread(),
                         setLastErrorFor: setErrorOn,

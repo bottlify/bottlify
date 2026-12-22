@@ -21,21 +21,21 @@ const BENCH = fileURLToPath(new URL('../../../../../../tools/bench/gl-ring-draws
     import.meta.url));
 
 /**
- * The worker's bytes a frame of 690 draws, at most: 55 to 59 KB (the tree made 137 to 144,
+ * The worker's bytes a frame of 690 draws, at most: 51 to 53 KB (the tree made 137 to 144,
  * then 85 to 87, then 62 to 68 with an argument list a call record, then 60 to 64 with
- * three views and the pieces a ring run). Counted after twelve
- * frames, once compiling has settled: counted after three, the code tiered later beside
- * other work and the number moved with the load.
+ * three views and the pieces a ring run, then 55 to 59 with views of each batch and each page
+ * read). Counted after twelve frames, once compiling has settled: counted after three, the
+ * code tiered later beside other work and the number moved with the load.
  */
-const FRAME_KB = 65;
+const FRAME_KB = 58;
 
 /**
  * The engine's, in the GL calls, watching the program's writes by the processor's write
- * clock as a run does: 24 to 28 KB over 48 frames (38 to 39 while the engine's write watch
- * emptied its list of pages at every clean look; 42 to 44 with a stand-in for the ring's
- * service and a span for each kept range made every time).
+ * clock as a run does: 21 to 23 KB over 48 frames (24 to 28 with an argument list a call;
+ * 38 to 39 while the engine's write watch emptied its list of pages at every clean look; 42
+ * to 44 with a stand-in for the ring's service and a span for each kept range every time).
  */
-const ENGINE_KB = 31;
+const ENGINE_KB = 26;
 
 const REALTIME = process.env.BOTTLIFY_REALTIME === '1';
 const ALONE = 'runs alone, where nothing else takes the processor: npm run test:realtime';

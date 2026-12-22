@@ -206,7 +206,8 @@ export function createBridgeModule(){
             const reserveTrap = (name, popBytes, options)=>
                 cpu.registerTrap(name, popBytes, options);
 
-            state.callbacks = createCallbacks({ cpu, kernel, memory, reserveTrap });
+            state.callbacks = createCallbacks({ cpu, kernel, memory, reserveTrap,
+                regionAt: memory.find });
 
             /**
              * An answer that comes after its call returned to the dispatcher, as

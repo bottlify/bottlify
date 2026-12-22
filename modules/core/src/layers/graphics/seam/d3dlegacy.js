@@ -424,7 +424,7 @@ export function createLegacyDirect3DSeam(
                 d3d7.writeString(text, device.text);
                 d3d7.writeString(name, device.name);
                 writeDescriptions(device, hal, size, hel, size, size);
-                const answer = await call({ entry: callback >>> 0,
+                const answer = await call({ entry: callback,
                     args: [at, text, name, hal, hel, context >>> 0], thread: asked });
                 if ((answer >>> 0) === D3DENUMRET_CANCEL)
                 {
@@ -1231,7 +1231,7 @@ export function createLegacyDirect3DSeam(
                     backBufferCount: 0, mipMapCount: 0, caps: DDSCAPS_TEXTURE, caps2: 0,
                     pixelFormat: format,
                 });
-                const answer = await call({ entry: callback >>> 0, args: [at, context >>> 0],
+                const answer = await call({ entry: callback, args: [at, context >>> 0],
                     thread: asked });
                 if ((answer >>> 0) === D3DENUMRET_CANCEL)
                 {

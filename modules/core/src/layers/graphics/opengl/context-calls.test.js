@@ -894,7 +894,7 @@ test('a scalar form refuses a parameter only the vector form takes, and changes 
     }, before);
 });
 
-test('a current normal, coordinate or colour set again unchanged is the one the vertices kept;'
+test('a current normal, coordinate or colour set again unchanged reads the same;'
     + ' a new one, minus zero too, is what the next vertex and a query read', ()=>{
     const { context } = drawing({ raster: false });
     const SECONDARY = 0x8459;
@@ -916,10 +916,11 @@ test('a current normal, coordinate or colour set again unchanged is the one the 
     const [first, again, other] = context.submittedPrimitives.at(-1).vertices;
     for (const name of ['normal', 'texCoord', 'secondary'])
     {
-        assert.equal(again[name], first[name], `${name} set again is the one kept`);
+        assert.deepEqual(again[name], first[name], `${name} set again`);
+        assert.ok(Object.is(first[name][0], 0), `${name} kept as it was`);
         assert.ok(Object.is(other[name][0], -0), `${name} is minus zero after`);
     }
-    assert.equal(again.texCoords[1], first.texCoords[1]);
+    assert.deepEqual(again.texCoords[1], first.texCoords[1]);
     assert.ok(Object.is(other.texCoords[1][0], -0));
     assert.ok(Object.is(context.glGetFloatv(GL.CURRENT_NORMAL)[0], -0));
     assert.ok(Object.is(context.glGetFloatv(GL.CURRENT_TEXTURE_COORDS)[0], -0));

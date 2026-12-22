@@ -191,12 +191,23 @@ export function createSharedUserData(options){
         }
     };
 
+    /** The milliseconds the page was last written with, the guest's and the system's. */
+    const written = new Float64Array([NaN, NaN]);
     return {
         address: SHARED_USER_DATA,
         // ponytail: TimeZoneBias stays zero; fill it from GetTimeZoneInformation's
         // zone when a program is seen reading local time from here.
         refresh(milliseconds, systemTimeMs){
             const ticks = Math.floor(milliseconds);
+            const system = Math.floor(systemTimeMs);
+            // The page counts whole milliseconds and is brought up to date many times in
+            // each: its words are written once a change.
+            if (ticks === written[0] && system === written[1])
+            {
+                return;
+            }
+            written[0] = ticks;
+            written[1] = system;
             put(KUSER.TICK_COUNT_LOW, ticks % TWO_32);
             // The tick count in milliseconds (the multiplier is one), its high
             // word in both high slots.
@@ -205,7 +216,7 @@ export function createSharedUserData(options){
             put(KUSER.TICK_COUNT, ticks % TWO_32);
             put(KUSER.TICK_COUNT + 4, tickHigh);
             writeTime(KUSER.INTERRUPT_TIME, ticks);
-            writeTime(KUSER.SYSTEM_TIME, Math.floor(systemTimeMs) + FILETIME_EPOCH_MS);
+            writeTime(KUSER.SYSTEM_TIME, system + FILETIME_EPOCH_MS);
         },
     };
 }

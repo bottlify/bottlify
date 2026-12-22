@@ -11,10 +11,15 @@ import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE, UNDER_WAY, answerStoreAsks, stor
     from './store-relay.js';
 import { testCache } from '../../cache/testing.fixture.js';
 import { createCacheTranslationStore, sharedRecords } from './translation-store.js';
-import { createLinkMemory, createMemory, linkBytes, openLink } from '@bottlify/cellar';
+import { createLinkMemory, createMemory, createReader, linkBytes, openKeeper, openLink }
+    from '@bottlify/cellar';
+import { cacheSpace } from '../../cache/module.js';
+import { opfsDisk } from '../../filesystem/internal/opfs-disk.js';
+import { fakeOpfs } from '../../filesystem/internal/opfs.fixture.js';
 import { LINK_BYTES } from './executor-channel.js';
-import { framing } from './record-frame.js';
+import { frame, framing } from '../../../../../cork/src/runtime/record-frame.js';
 import { linkSide } from '../../../system/run-link.js';
+import * as recordFrames from '../../../../../cork/src/runtime/record-frame.js';
 
 /** The links opened here, closed once the tests end: a link served keeps node alive. */
 const links = /** @type {import('@bottlify/cellar').Link[]} */ ([]);
@@ -26,8 +31,9 @@ after(()=>links.forEach(link=>link.close()));
  * answered.
  *
  * @param {ReturnType<typeof answerStoreAsks>} answerer
+ * @param {import('../engine.js').RecordFrames} [frames]  the executor's
  */
-function linked(answerer){
+function linked(answerer, frames = recordFrames){
     /** @type {any[]} */
     const crossed = [];
     const memory = createLinkMemory();
@@ -43,7 +49,7 @@ function linked(answerer){
     executor.serve().catch(()=>{});
     const client = storeClient({ ask: (method, args)=>executor.ask('store', method, args, 5000),
         call: (method, args)=>executor.call('store', method, args),
-        tell: (method, args)=>executor.tell('store', method, args) });
+        tell: (method, args)=>executor.tell('store', method, args) }, frames);
     return { client, crossed };
 }
 
@@ -234,7 +240,7 @@ test('an executor reads and writes functions in place and joins its translation 
         return made.reader.reserve('scratch', 2)?.byteOffset ?? -1;
     }, call: async()=>null, tell: (method, args)=>{
         sent.push({ method, args });
-    } });
+    } }, recordFrames);
     assert.equal(client.kept(), null, 'none before the executor is joined');
     client.join({ shared: keeper.shared });
     const kept = /** @type {import('../engine.js').KeptStore} */ (client.kept());
@@ -308,7 +314,7 @@ function linkedInRun(options, run = inRun){
     executor.serve().catch(()=>{});
     return storeClient({ ask: (method, args)=>executor.ask('store', method, args, 5000),
         call: (method, args)=>executor.call('store', method, args),
-        tell: (method, args)=>executor.tell('store', method, args) });
+        tell: (method, args)=>executor.tell('store', method, args) }, recordFrames);
 }
 
 // A translated module, a relink's above all, is often longer than the 64 KiB the executor's
@@ -358,13 +364,32 @@ for (const length of [300 << 10, 3 << 20])
 // long as it, then one twice that as the arguments after it were written, and a run with no
 // such room lost it. Written by the executor into the room the process reserves in the run's
 // cache, it crosses the link as a key and a place, whatever the link's arena holds.
+test('a module put from the run\'s memory reaches a store of the caller\'s own as it was, though'
+    + ' its range is another\'s once the put settles', async()=>{
+    const records = /** @type {Map<string, Uint8Array>} */ (new Map());
+    const client = linkedInRun({ store: { get: async()=>null, put: async(key, bytes)=>{
+        records.set(key, bytes.slice());
+    } }, failed: detail=>assert.fail(detail) });
+    const at = inRun.place(MODULE.length);
+    const lent = new Uint8Array(inRun.memory.buffer, at, MODULE.length);
+    lent.set(MODULE);
+    await client.store.put('module', lent);
+    lent.fill(0xff);
+    inRun.give(at);
+    while (!records.has('module'))
+    {
+        await new Promise(resolve=>setTimeout(resolve, 1));
+    }
+    assert.ok(Buffer.from(records.get('module') ?? []).equals(MODULE), 'the bytes it was put as');
+});
+
 test('a module longer than the link\'s arena holds is written into the run\'s cache from the '
     + 'executor, framed there, and crosses the link as a place', async t=>{
     const made = await testCache();
     const store = createCacheTranslationStore({
         reader: made.reader, persistent: false, persist: ()=>{}, join: made.join,
         under: prefix=>made.keeper.under(prefix),
-    }, 'big');
+    }, 'big', recordFrames);
     t.after(()=>store.close());
     /** @type {string[]} */
     const said = [];
@@ -390,7 +415,7 @@ test('a module the run\'s cache has no room for is a loss, said once', async t=>
     const store = createCacheTranslationStore({
         reader: made.reader, persistent: false, persist: ()=>{}, join: made.join,
         under: prefix=>made.keeper.under(prefix),
-    }, 'full');
+    }, 'full', recordFrames);
     t.after(()=>store.close());
     /** @type {string[]} */
     const said = [];
@@ -418,7 +443,7 @@ test('two executors asking room for one record: one writes it, the other is told
         const store = createCacheTranslationStore({
             reader: made.reader, persistent: false, persist: ()=>{}, join: made.join,
             under: prefix=>made.keeper.under(prefix),
-        }, 'twice');
+        }, 'twice', recordFrames);
         t.after(()=>store.close());
         /** @type {string[]} */
         const said = [];
@@ -460,7 +485,7 @@ test('two executors borrow plain records and release inflation rooms after readi
         reader: made.reader, persistent: false, persist: ()=>{},
         join: ()=>({ shared: made.keeper.shared }),
         under: prefix=>made.keeper.under(prefix),
-    }, 'translator');
+    }, 'translator', recordFrames);
     const index = made.keeper.shared;
     assert.equal(sharedRecords(store, { shared: { ...index } }), store.records);
     assert.equal(sharedRecords(store, { shared: { ...index, root: index.root + 1 } }), undefined);
@@ -523,7 +548,7 @@ test('executor loans match owned reads as the same key changes between frames', 
     const store = createCacheTranslationStore({
         reader: made.reader, persistent: false, persist: ()=>{}, join: made.join,
         under: prefix=>made.keeper.under(prefix),
-    }, 'gate');
+    }, 'gate', recordFrames);
     t.after(()=>store.close());
     const [first, second] = wired(store, 2, made);
     let seed = 59;
@@ -554,31 +579,86 @@ test('executor loans match owned reads as the same key changes between frames', 
     assert.equal(made.keeper.under(STORE_SPACE + '/').bodies, 0);
 });
 
+test('a record its worker framed is written from there, compressed neither by the executor nor'
+    + ' the process', async t=>{
+    const made = await testCache();
+    const none = { ...recordFrames, framing: ()=>assert.fail('compressed again') };
+    const store = createCacheTranslationStore({
+        reader: made.reader, persistent: false, persist: ()=>{}, join: made.join,
+        under: prefix=>made.keeper.under(prefix),
+    }, 'framed', none);
+    t.after(()=>store.close());
+    const answer = answerStoreAsks({ store, failed: detail=>assert.fail(detail) });
+    const { client } = linked(answer, none);
+    const joined = made.join();
+    client.join(joined, sharedRecords(store, joined));
+    const framed = frame(MODULE);
+    await client.store.put('module', MODULE, { framed });
+    framed.fill(0xff);
+    for (let turn = 0; turn < 100 && store.getNow?.('module') === null; turn++)
+    {
+        await new Promise(resolve=>setImmediate(resolve));
+    }
+    assert.deepEqual(store.getNow?.('module'), MODULE);
+});
+
+test('a record asked for as the link closes is a miss, compressed or not there', async t=>{
+    const made = await testCache();
+    const store = createCacheTranslationStore({
+        reader: made.reader, persistent: false, persist: ()=>{}, join: made.join,
+        under: prefix=>made.keeper.under(prefix),
+    }, 'closing', recordFrames);
+    t.after(()=>store.close());
+    await store.put('compressed', new Uint8Array(4096).fill(17));
+    /** @type {string[]} */
+    const asked = [];
+    const client = storeClient({ ask: ()=>assert.fail(), call(method){
+        asked.push(method);
+        return Promise.reject(new Error('closed'));
+    }, tell: ()=>assert.fail('nothing was laid to release') }, recordFrames);
+    const joined = made.join();
+    client.join(joined, sharedRecords(store, joined));
+    const take = ()=>assert.fail('no bytes came');
+    assert.equal(await client.store.readCurrent?.('compressed', take), null);
+    assert.equal(await client.store.readCurrent?.('absent', take), null);
+    assert.deepEqual(asked, ['inflate', 'warm']);
+});
+
 test('allocation for requesting an inflation room', async t=>{
     const made = await testCache();
     const store = createCacheTranslationStore({
         reader: made.reader, persistent: false, persist: ()=>{}, join: made.join,
         under: prefix=>made.keeper.under(prefix),
-    }, 'requests');
+    }, 'requests', recordFrames);
     t.after(()=>store.close());
     await store.put('compressed', new Uint8Array(4096).fill(17));
     // Refuse the reservation to isolate the executor's request from the
     // link and the process that would inflate the record.
     const refused = Promise.resolve(false);
     let last = '';
-    const client = storeClient({ ask: ()=>assert.fail(), call(method, args){
+    /** @param {string} method @param {any[]} args */
+    const call = (method, args)=>{
         assert.equal(method, 'inflate');
         assert.notEqual(args[1], last);
         last = args[1];
         return refused;
-    }, tell: ()=>assert.fail() });
+    };
+    const client = storeClient({ ask: ()=>assert.fail(), call, tell: ()=>assert.fail() },
+        recordFrames);
     const joined = made.join();
     client.join(joined, sharedRecords(store, joined));
+    // The engine charges each awaiting function by its version: the same call and waits
+    // alone are the measure.
+    let sequence = 0;
+    const bare = async()=>(await call('inflate', ['compressed', `bare/${sequence++}`]) ? 0 : null);
     const { heap } = await allocationPerAwait(async()=>{
         assert.equal(await client.store.readCurrent?.('compressed', ()=>0), null);
-    }, { calls: 1000 });
+    }, { calls: 5000, empty: async()=>{
+        assert.equal(await bare(), null);
+    } });
+    t.diagnostic(`${heap} bytes a request past its call and waits`);
     assert.ok(last);
-    assert.ok(heap < 2350, `${heap} B/request`);
+    assert.ok(heap < 720, `${heap} B/request`);
 });
 
 test('a kept function crosses a full link arena through its final cache body', async t=>{
@@ -598,7 +678,7 @@ test('a kept function crosses a full link arena through its final cache body', a
     });
     const client = storeClient({ call: async()=>assert.fail(),
         ask: (method, args)=>sender.ask('store', method, args, 5000),
-        tell: (method, args)=>sender.tell('store', method, args) });
+        tell: (method, args)=>sender.tell('store', method, args) }, recordFrames);
     client.join(made.join());
     const space = client.kept()?.space;
     assert.ok(space);
@@ -613,6 +693,49 @@ test('a kept function crosses a full link arena through its final cache body', a
         assert.equal(space.with(name, body=>body.every((byte, i)=>bytes[i] === byte)
             && body.length === length), true);
     }
+});
+
+test('a kept function on the run\'s disk comes back for an executor that looks for it, asked for'
+    + ' once until the process has answered', async t=>{
+    const keeper = await openKeeper({ budget: 2 << 20, segmentBytes: 1 << 20,
+        disk: opfsDisk(fakeOpfs().root) });
+    await keeper.ready();
+    t.after(()=>keeper.close());
+    let raised = 0;
+    const reader = createReader({ shared: keeper.shared, keeper: { ownThread: true,
+        reserve: keeper.reserve, raise: name=>keeper.raise(name),
+        raiseLater: name=>{
+            raised++;
+            keeper.raise(name);
+        },
+        drop: name=>{
+            keeper.drop(name);
+        } } });
+    const kept = cacheSpace(reader, KEPT_SPACE, KEPT_OPTIONS);
+    const answer = answerStoreAsks({ store: null, kept, failed: detail=>assert.fail(detail) });
+    const { client } = linked(answer);
+    client.join({ shared: keeper.shared });
+    const space = client.kept()?.space;
+    assert.ok(space);
+    assert.ok(kept.put('function', Uint8Array.of(9, 8, 7)));
+    // Other bodies of the run take the room: the function goes to the disk.
+    const other = cacheSpace(reader, 'other');
+    for (let n = 0; n < 16; n++)
+    {
+        assert.ok(other.put(`b${n}`, new Uint8Array(256 << 10).fill(n)));
+    }
+    assert.equal(space.look?.('function'), 'cold');
+    assert.equal(space.with('absent', ()=>true), undefined);
+    for (let look = 0; look < 100; look++)
+    {
+        assert.equal(space.with('function', ()=>true), undefined, 'not waited for');
+    }
+    for (let turn = 0; turn < 100 && space.with('function', ()=>true) === undefined; turn++)
+    {
+        await new Promise(resolve=>setImmediate(resolve));
+    }
+    assert.deepEqual(space.with('function', body=>[...body]), [9, 8, 7]);
+    assert.ok(raised >= 1 && raised < 10, `${raised} times brought back`);
 });
 
 test('a function has one writer until it commits, fails or its executor ends', async()=>{

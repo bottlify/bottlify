@@ -181,12 +181,13 @@ const pixelAt = (surface, x, y)=>
  * queue rather than out of what the test wrote.
  *
  * @param {ReturnType<typeof harness>} h @param {any} command
+ * @param {Uint8Array} [bytes]  what the draw's buffer holds from its offset: by default what
+ *     one write to the queue put there, through the first vertex and not from it, since the
+ *     draw names its start as an index into the buffer, where an offset stream ends up
  */
-function queuedTriangle(h, command){
-    // Through the first vertex, not from it: the draw names its start as an
-    // index into the buffer, which is where an offset stream ends up.
-    const bytes = queuedBytes(
-        h.gpu, command.vertices, (command.first + command.count) * TRIANGLE_STRIDE);
+function queuedTriangle(h, command, bytes = queuedBytes(
+    h.gpu, command.vertices, (command.first + command.count) * TRIANGLE_STRIDE))
+{
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const points = [];
     for (let index = 0; index < command.count; index++)
@@ -609,8 +610,14 @@ test('a draw in a run of the command ring reads what another thread wrote after 
     const draws = h.device.diagnostics().lastFrame.filter(
         (/** @type {any} */ command)=>command.kind === 'draw');
     assert.equal(draws.length, 2);
-    assert.deepEqual(queuedTriangle(h, draws[1]).map(point=>[point.x, point.y]), moved,
+    // Each from its own copy of the buffer, the second's carried from the first's on the GPU.
+    const drawn = (/** @type {any} */ command)=>queuedTriangle(h, command,
+        command.vertices.gpu.bytes.subarray(command.vertices.offset))
+        .map(point=>[point.x, point.y]);
+    assert.deepEqual(drawn(draws[1]), moved,
         'the second draw reads the triangle as written after the first draw read it');
+    assert.deepEqual(drawn(draws[0]).slice(3), [[1, 1], [2, 1], [1, 2]],
+        'and the first as it was');
     created.buffer.release();
 });
 

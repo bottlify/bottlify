@@ -253,10 +253,10 @@ export function createOverlay({
     const changed = (path, kind)=>onChanged?.({ path, kind });
     const root = makeNode(null, '');
     /**
-     * A copy up a miss stopped, and how far it had gone, at the writable path
-     * it was copying to.
+     * A copy up a miss stopped, and the writable path it was copying to: the
+     * file there is as long as the copy had gone.
      *
-     * @type {WeakMap<Node, { path: string, at: number }>}
+     * @type {WeakMap<Node, string>}
      */
     const copying = new WeakMap();
     root.directory = true;
@@ -600,7 +600,8 @@ export function createOverlay({
      * Copy-on-write: the moment a source file is first written to, its bytes
      * move into the writable layer and every later read comes from there.
      * A piece at a time: a game's archive of a gigabyte read whole was the
-     * gigabyte held three times over at once -- read, decoded, written.
+     * gigabyte held three times over at once -- read, decoded, written. The
+     * source hands a piece straight to the memory the writable layer keeps it in.
      *
      * A source that fetches what is not here stops the copy at the first
      * piece it lacks (a miss), and the copy done again goes on where it
@@ -617,18 +618,17 @@ export function createOverlay({
         }
         materialise(/** @type {Node} */ (node.parent));
         const size = source?.stat(node.sourcePath)?.size ?? 0;
-        const begun = copying.get(node);
-        let at = begun && begun.path === node.path
-            && (writable.stat(node.path)?.size ?? -1) >= begun.at ? begun.at : 0;
+        let at = copying.get(node) === node.path ? writable.stat(node.path)?.size ?? 0 : 0;
         if (at === 0)
         {
-            writable.write(node.path, 0, new Uint8Array(0));
+            writable.truncate(node.path, 0);
         }
         for (; at < size; at += PIECE_SIZE)
         {
-            copying.set(node, { path: node.path, at });
-            const part = source?.read(node.sourcePath, at, Math.min(PIECE_SIZE, size - at));
-            writable.write(node.path, at, part ?? new Uint8Array(0));
+            copying.set(node, node.path);
+            const length = Math.min(PIECE_SIZE, size - at);
+            writable.append(node.path, length, put=>readFromInto(
+                /** @type {import('./memory-store.js').SourceStore} */ (source), node.sourcePath, at, length, put));
         }
         copying.delete(node);
         node.inWritable = true;

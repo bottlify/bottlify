@@ -904,7 +904,7 @@ export function createProcessFunctions(host){
      * @param {string | null} name
      */
     const moduleHandleOf = name=>{
-        const handle = host.moduleHandle(name) >>> 0;
+        const handle = host.moduleHandle(name);
         if (handle === 0)
         {
             setError(ERROR_MOD_NOT_FOUND);
@@ -934,9 +934,9 @@ export function createProcessFunctions(host){
                 return 0;
             }
             const base = (asked & FROM_ADDRESS) !== 0
-                ? (host.moduleContaining?.(name >>> 0) ?? 0) >>> 0
-                : host.moduleHandle((name >>> 0) === 0 ? null : read(wholeAddress(name))) >>> 0;
-            guest.set32(wholeAddress(out), base);
+                ? host.moduleContaining?.(name) ?? 0
+                : host.moduleHandle((name >>> 0) === 0 ? null : read(wholeAddress(name)));
+            guest.setPtr(wholeAddress(out), base);
             if (base === 0)
             {
                 setError(ERROR_MOD_NOT_FOUND);
@@ -1428,7 +1428,7 @@ export function createProcessFunctions(host){
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const base = moduleHandleOf(null) >>> 0;
+                const base = moduleHandleOf(null);
                 const optional = base + guest.u32(base + 0x3c) + 24;
                 const words = guest.u32(optional + 48);
                 return ((words & 0xffff) << 16 | words >>> 16) >>> 0;

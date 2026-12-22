@@ -381,11 +381,11 @@ export function createUnknownFunctions(host){
                 }
                 if ((callback >>> 0) !== 0)
                 {
-                    await host.call(callback >>> 0, [data], thread);
+                    await host.call(callback, [data], thread);
                 }
                 const create = host.library?.('KERNEL32.dll')?.CreateThread;
                 const handle = create ? /** @type {number} */ (await create.handler([0, 0,
-                    routine >>> 0, Number(data), 0, 0])) >>> 0 : 0;
+                    routine, Number(data), 0, 0])) >>> 0 : 0;
                 if (handle !== 0)
                 {
                     await host.library?.('KERNEL32.dll')?.CloseHandle?.handler([handle]);
@@ -393,7 +393,7 @@ export function createUnknownFunctions(host){
                 }
                 if ((flags & CTF_INSIST) !== 0)
                 {
-                    await host.call(routine >>> 0, [data], thread);
+                    await host.call(routine, [data], thread);
                     return 1;
                 }
                 return 0;

@@ -22,7 +22,6 @@ import { flatAddressing, frameTableOf } from './layout.js';
 import { GUEST_PAGE } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
 import { throughStack, usesX87 } from './summary.js';
-import { spansHold } from './spans.js';
 
 /** @typedef {import('../emit/region.js').X87Precision} X87Precision */
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
@@ -113,7 +112,7 @@ export function createVariants(state, onStackChecks){
     const frameMissed = (eip, mask)=>{
         const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>
             ((record.frameFallback ?? 0) & mask) === 0
-            && spansHold(record.spans, eip));
+            && rt.facts.holds(record.facts, eip));
         for (const record of going)
         {
             const key = keyOf(record.entry, record.entryTop);
@@ -196,7 +195,7 @@ export function createVariants(state, onStackChecks){
         // stack. Tell the image on the first switch, including a high rsp.
         onStackChecks?.(why);
         const on = new Set([...regions].filter(record=>record.loose)
-            .flatMap(record=>[...record.pages]));
+            .flatMap(record=>rt.facts.pages(record.facts)));
         for (const page of on)
         {
             rt.invalidatePage(page);
@@ -224,7 +223,7 @@ export function createVariants(state, onStackChecks){
     /** The regions that wrapped their reads into RAM go. */
     const dropWrapped = ()=>{
         const on = new Set([...regions].filter(record=>record.wrapped)
-            .flatMap(record=>[...record.pages]));
+            .flatMap(record=>rt.facts.pages(record.facts)));
         for (const page of on)
         {
             rt.invalidatePage(page);
@@ -288,7 +287,7 @@ export function createVariants(state, onStackChecks){
         counts.mapSwitches++;
         codeShared?.raise(SharedSwitch.FRAMES_MAPPED);
         const on = new Set([...regions].filter(record=>record.flat)
-            .flatMap(record=>[...record.pages]));
+            .flatMap(record=>rt.facts.pages(record.facts)));
         for (const page of on)
         {
             rt.invalidatePage(page);
@@ -313,7 +312,7 @@ export function createVariants(state, onStackChecks){
         const under = single ? 'narrow' : 'wide';
         const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>
             (single ? record.wide : record.narrow) === true
-            && spansHold(record.spans, eip));
+            && rt.facts.holds(record.facts, eip));
         for (const record of going)
         {
             const known = precisionAt.get(record.entry);
@@ -393,9 +392,10 @@ export function createVariants(state, onStackChecks){
     let leaving = [];
     /** @param {RegionRecord} record */
     const countHeld = record=>{
-        if (!record.ownWindows && !ownKeys.has(keyOf(record.entry, record.entryTop))
-            && spansHold(record.spans, heldAddress)
-            && (record.heldMisses = (record.heldMisses ?? 0) + 1) >= HELD_OWN)
+        // The key last: it is a number past 31 bits, an object of the heap each time.
+        if (!record.ownWindows && rt.facts.holds(record.facts, heldAddress)
+            && (record.heldMisses = (record.heldMisses ?? 0) + 1) >= HELD_OWN
+            && !ownKeys.has(keyOf(record.entry, record.entryTop)))
         {
             leaving.push(record);
         }
@@ -431,7 +431,7 @@ export function createVariants(state, onStackChecks){
     const floatMissed = eip=>{
         counts.floatMisses++;
         const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>record.floats === true
-            && spansHold(record.spans, eip)
+            && rt.facts.holds(record.facts, eip)
             && (record.floatMisses = (record.floatMisses ?? 0) + 1) >= settings.checkedAfter);
         for (const record of going)
         {

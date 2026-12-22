@@ -67,12 +67,20 @@ A translator takes one batch at a time. Its [record](../../modules/cork/src/runt
 uses the worker's shared workspace before and after emission. The worker reads the request
 before taking any tables. The executor reads the answer before sending another batch.
 Numbers that do not fit travel in the same order in the message. Text travels as a list.
-The compiled module travels by handle. Each backing buffer changes hands once.
+The compiled module travels by handle. Its bytes, and the functions the worker hands over to
+keep, are written once into ranges of the run's memory that the executor lends the batch
+([`batch-rooms.js`](../../modules/cork/src/runtime/batch-rooms.js)): compiled, hashed and given
+its record's header there, stored from there, and the ranges given back when the store has read
+them. A module made on the executor's own thread lies in such a range too. A batch is lent only
+pages free at that moment, an eighth of them at most, in as many as eight runs: none is asked of
+the program's frames or the cache, and none is waited for. What does not fit, and every batch
+where no page is to spare, the engine does not compile from shared memory or the store keeps the
+arrays it is put (it does not say `lent`), goes into arrays of its own, each handed over once.
 
 A pool loan has a word for the current job. A runtime’s own worker keeps that word
 after its tables and reports progress at job boundaries on a clock. A silent worker loses its batch after the timeout and two event loop turns.
-Recall lets the last batch finish. A cancelled worker's workspace stays reserved while it
-could still write to it.
+Recall lets the last batch finish. A cancelled worker's workspace and its batch's ranges stay
+reserved while it could still write to them.
 
 A relink can reuse a function from the run's cache without forming its region again.
 The worker and the inline translator check the emitting options and the inputs that
@@ -86,11 +94,15 @@ data and optional formation proof. The encoder records the call operands that ma
 as it writes them. A hit copies the bodies into the new module before the loan ends.
 The persistent [region record](../../modules/cork/src/runtime/cache.js) keeps its summary
 as text. Publication and relinking pass that text through. Only a reader that needs
-the summary's fields parses it.
+the summary's fields parses it. What the runtime asks of a running region all the time -
+its blocks, labels and pages, and what its hash is taken over - lies in
+[one run of words](../../modules/cork/src/runtime/region-facts.js) from publication until the
+region is taken out. An executor whose journal of code writes was lapped checks every region
+against those words, without the store.
 
 Each executor's entry hash maps a block address and x87 top to a function table cell
 and a label in that function. Addresses 0 and 0xffffffff mark empty and removed slots,
-so only the host map holds entries at those addresses. Each region record owns its cell,
+so only the host's rows hold entries at those addresses. Each region record owns its cell,
 even when two tops use the same stored function. A relink installs the new function and
 moves the entries before releasing the old cell. A write that changes the code removes
 the entries, including any shortcut for an empty function, before the cell can be reused.

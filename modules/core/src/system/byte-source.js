@@ -184,7 +184,7 @@ export function visitRecords(fold, address, count, size, take, scratch){
  * `visitRecords` with each run handed as a place in the bytes it lies in, `length` bytes
  * from `from`: a caller that hands it on by offsets (a queue's write) makes no view a run.
  *
- * @param {import('./port.js').FoldBytes} fold
+ * @param {import('./port.js').FoldRuns} fold  `foldBytes` where the runs come as views
  * @param {number} address @param {number} count @param {number} size
  * @param {(bytes: Uint8Array, from: number, length: number, first: number) => void} take
  * @param {Uint8Array} [scratch] One reusable record for split frames.
@@ -220,9 +220,10 @@ let visitTake = ()=>{};
  * across the piece's end carried to the next.
  *
  * @param {Uint8Array | undefined} pending @param {number} offset @param {Uint8Array} bytes
+ * @param {number} [from] @param {number} [length]
  * @returns {Uint8Array | undefined}
  */
-const visitPart = (pending, offset, bytes)=>{
+const visitPart = (pending, offset, bytes, from = 0, length = bytes.length)=>{
     const size = visitSize;
     const take = visitTake;
     let at = 0;
@@ -230,11 +231,11 @@ const visitPart = (pending, offset, bytes)=>{
     if (held)
     {
         const carry = /** @type {Uint8Array} */ (pending);
-        at = Math.min(size - held, bytes.length);
+        at = Math.min(size - held, length);
         // A record's few bytes, copied one by one: no view of them made.
         for (let k = 0; k < at; k++)
         {
-            carry[held + k] = bytes[k];
+            carry[held + k] = bytes[from + k];
         }
         if (held + at < size)
         {
@@ -242,17 +243,17 @@ const visitPart = (pending, offset, bytes)=>{
         }
         take(carry, 0, size, (offset - held) / size);
     }
-    const end = bytes.length - (bytes.length - at) % size;
+    const end = length - (length - at) % size;
     if (end > at)
     {
-        take(bytes, at, end - at, (offset + at) / size);
+        take(bytes, from + at, end - at, (offset + at) / size);
     }
-    if (end < bytes.length)
+    if (end < length)
     {
         pending ??= new Uint8Array(size);
-        for (let k = end; k < bytes.length; k++)
+        for (let k = end; k < length; k++)
         {
-            pending[k - end] = bytes[k];
+            pending[k - end] = bytes[from + k];
         }
     }
     return pending;

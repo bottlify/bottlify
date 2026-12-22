@@ -104,9 +104,6 @@
   "src/layers/cpu/internal/store-writes.js": {
    "block copied (.slice)": 1
   },
-  "src/layers/cpu/internal/record-frame.js": {
-   "block into block (.set)": 6
-  },
   "src/layers/cache/store.js": {
    "guest -> host, string": 1
   },
@@ -130,17 +127,17 @@
   "src/layers/filesystem/internal/tree.js": {
    "block copied (.slice)": 1
   },
+  "src/layers/graphics/webgpu/internal/uploadable.js": {
+   "block into block (.set)": 1
+  },
+  "src/layers/graphics/webgpu/internal/textures.js": {
+   "block into block (.set)": 2
+  },
   "src/layers/graphics/webgpu/internal/buffers.js": {
    "block into block (.set)": 1
   },
   "src/layers/graphics/webgpu/internal/bindings.js": {
    "block copied (.slice)": 1,
-   "block into block (.set)": 2
-  },
-  "src/layers/graphics/webgpu/internal/uploadable.js": {
-   "block into block (.set)": 1
-  },
-  "src/layers/graphics/webgpu/internal/textures.js": {
    "block into block (.set)": 2
   },
   "src/layers/graphics/webgpu/internal/depth.js": {
@@ -303,8 +300,14 @@
   "src/layers/graphics/d3d7/device.js": {
    "block copied (TypedArray.from)": 3
   },
+  "src/layers/graphics/opengl/texture.js": {
+   "block into block (.set)": 3
+  },
   "src/layers/graphics/opengl/objects.js": {
    "block copied (.slice)": 1
+  },
+  "src/layers/graphics/opengl/gpu-layout.js": {
+   "block into a JS array ([...])": 1
   },
   "src/layers/graphics/opengl/texture-transfer.js": {
    "block into block (.set)": 1
@@ -312,14 +315,8 @@
   "src/layers/graphics/opengl/texture-levels.js": {
    "block into block (.set)": 3
   },
-  "src/layers/graphics/opengl/texture.js": {
-   "block into block (.set)": 3
-  },
   "src/layers/graphics/opengl/texture-views.js": {
    "block into block (.set)": 1
-  },
-  "src/layers/graphics/opengl/gpu-layout.js": {
-   "block into a JS array ([...])": 1
   },
   "src/layers/graphics/opengl/level-spill.js": {
    "block into block (.set)": 1,
@@ -539,11 +536,11 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/input/dinput/devices.js": {
-   "block copied (.slice)": 3
+   "block into block (.set)": 2
   },
   "src/layers/input/dinput/seam.js": {
    "block into block (.set)": 6,
-   "host -> guest (writeMemory)": 8
+   "host -> guest (writeMemory)": 7
   },
   "src/system/deadlines.js": {
    "block into block (.set)": 1
@@ -667,7 +664,6 @@
    "guest -> host, string": 2
   },
   "src/layers/win32/kernel32/debug-events.js": {
-   "block into a JS array ([...])": 1,
    "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/kernel32/guest-heap.js": {
@@ -881,6 +877,17 @@
   "src/layers/win32/d3dx10/functions.js": {
    "host -> guest (writeMemory)": 2,
    "guest -> host, string": 7
+  },
+  "src/layers/win32/shlwapi/text.js": {
+   "guest -> host, string": 2
+  },
+  "src/layers/win32/steamclient/objects.js": {
+   "host -> guest (writeMemory)": 1
+  },
+  "src/layers/win32/steamclient/functions.js": {
+   "host -> guest (writeMemory)": 7,
+   "block into a JS array ([...])": 1,
+   "guest -> host, string": 4
   },
   "src/layers/win32/advpack/functions.js": {
    "guest -> host, string": 1
@@ -1116,9 +1123,6 @@
   },
   "src/layers/win32/msi/database.js": {
    "block into a JS array ([...])": 1
-  },
-  "src/layers/win32/shlwapi/text.js": {
-   "guest -> host, string": 2
   },
   "src/layers/win32/msi/registration.js": {
    "block into a JS array ([...])": 1
@@ -1487,9 +1491,8 @@
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/winmm/mmio.js": {
-   "guest -> host (readMemory)": 2,
-   "host -> guest (writeMemory)": 10,
-   "guest read use": 2,
+   "host -> guest (writeMemory)": 7,
+   "block into block (.set)": 1,
    "block into a JS array ([...])": 1,
    "guest -> host, string": 8
   },
@@ -1621,7 +1624,7 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/kernel32/pool.js": {
-   "host -> guest (writeMemory)": 3
+   "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/kernel32/format-message.js": {
    "guest -> host, string": 1
@@ -1654,7 +1657,7 @@
    "guest -> host (readMemory)": 1
   },
   "src/layers/win32/kernel32/thread-calls.js": {
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/msvcrt/eh.js": {
    "guest -> host, string": 3
@@ -1787,7 +1790,7 @@
    "guest -> host, string": 2
   },
   "src/layers/win32/user32/system.js": {
-   "host -> guest (writeMemory)": 13,
+   "host -> guest (writeMemory)": 12,
    "guest -> unverified destination": 2,
    "guest -> host, string": 9,
    "block into block (.set)": 3,
@@ -1889,14 +1892,6 @@
   },
   "src/layers/win32/steamclient/steam-start.js": {
    "block into a JS array ([...])": 1
-  },
-  "src/layers/win32/steamclient/objects.js": {
-   "host -> guest (writeMemory)": 1
-  },
-  "src/layers/win32/steamclient/functions.js": {
-   "host -> guest (writeMemory)": 7,
-   "block into a JS array ([...])": 1,
-   "guest -> host, string": 4
   },
   "src/layers/win32/wsock32/sockets.js": {
    "block copied (.slice)": 2,
