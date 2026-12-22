@@ -165,7 +165,8 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
                         with: [{ of: 'policy' }, 5, { to: 'v:made' }] },
                     { note: 'status' }, { peek: 'made', at: 0 }, { peek: 'made', at: 4 },
                     { peek: 'made', at: at(4, 8) },
-                    { peek: 'made', at: at(8, 16) }], ()=>[0, 0, 'any', at('any', 0), 'any', 'any']],
+                    { peek: 'made', at: at(8, 16) }],
+                ()=>[0, 0, 'any', at('any', 0), 'any', 'any']],
                 ['RTL_HANDLE_TABLE', [
                     { call: 'RtlInitializeHandleTable', dll: 'ntdll.dll',
                         with: [4, 16, m(BUFFER)] },
