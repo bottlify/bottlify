@@ -33,9 +33,8 @@ const LR_LOADFROMFILE = 0x10;
 const ICON_METRICS = [[49, 50], [11, 12]];
 const E_INVALIDARG = 0x80070057 | 0;
 const E_OUTOFMEMORY = 0x8007000e | 0;
-const HRESULT_FILE_NOT_FOUND = 0x80070002 | 0;
-/** HRESULT_FROM_WIN32(ERROR_RESOURCE_NAME_NOT_FOUND). */
-const HRESULT_NAME_NOT_FOUND = 0x80070716 | 0;
+/** HRESULT_FROM_WIN32(ERROR_RESOURCE_TYPE_NOT_FOUND). */
+const HRESULT_NOT_FOUND = 0x80070715 | 0;
 
 /** The list box messages a hit test asks. */
 const LB_GETCOUNT = 0x018b;
@@ -165,10 +164,17 @@ export function createHelperFunctions(host){
             text && !module ? LR_LOADFROMFILE : 0]), (/** @type {number} */ loaded)=>{
             if ((loaded >>> 0) === 0)
             {
-                return module ? HRESULT_NAME_NOT_FOUND : HRESULT_FILE_NOT_FOUND;
+                // Windows answers so for a file and a name alike (misc.c).
+                return HRESULT_NOT_FOUND;
             }
-            const icon = api('user32', 'CopyImage', [loaded, IMAGE_ICON, cx, cy, 0]) >>> 0;
-            api('user32', 'DestroyIcon', [loaded]);
+            // The system's own icon is shared: it is handed as it is, never copied.
+            const shared = !module && !text;
+            const icon = shared ? loaded
+                : api('user32', 'CopyImage', [loaded, IMAGE_ICON, cx, cy, 0]) >>> 0;
+            if (!shared)
+            {
+                api('user32', 'DestroyIcon', [loaded]);
+            }
             guest.setPtr(out, icon);
             return icon === 0 ? E_OUTOFMEMORY : 0;
         });
