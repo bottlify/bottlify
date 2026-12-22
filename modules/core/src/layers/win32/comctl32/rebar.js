@@ -43,6 +43,10 @@ import {
 import { NMHDR, notifyWindow, sendNotify } from './notify.js';
 import { CCS_NOPARENTALIGN, CCS_NORESIZE, CCS_VERT, dividerOf, placeAlong } from './placement.js';
 import { readText, writeText } from './strings.js';
+import {
+    COLORSCHEME, NMREBARCHEVRON, RBHITTESTINFO, REBARBANDINFO, REBARINFO, fieldsIn,
+} from './structs.js';
+import { RECT } from '../../../system/layout.js';
 import { CCM_GETVERSION, CCM_SETVERSION, answerVersion } from './version.js';
 
 /** The class name a program creates the control by. */
@@ -179,22 +183,13 @@ const CHEVRON = 13;
 const BORDER_EDGE = 2;
 const NO_MAXIMUM = 0x7fffffff;
 
-/**
- * Where REBARBANDINFO's fields sit, by the width of a pointer; `v3` and
- * `v6` are the sizes of the shorter versions of the structure a program may
- * hand over (REBARBANDINFO_V3_SIZE, _V6_SIZE).
- *
- * @param {number} pointer
- */
-const bandInfoLayout = pointer=>(pointer === 8
-    ? { fMask: 4, fStyle: 8, clrFore: 12, clrBack: 16, lpText: 24, cch: 32, iImage: 36,
-        hwndChild: 40, cxMinChild: 48, cyMinChild: 52, cx: 56, hbmBack: 64, wID: 72,
-        cyChild: 76, cyMaxChild: 80, cyIntegral: 84, cxIdeal: 88, lParam: 96, cxHeader: 104,
-        v3: 76, v6: 108 }
-    : { fMask: 4, fStyle: 8, clrFore: 12, clrBack: 16, lpText: 20, cch: 24, iImage: 28,
-        hwndChild: 32, cxMinChild: 36, cyMinChild: 40, cx: 44, hbmBack: 48, wID: 52,
-        cyChild: 56, cyMaxChild: 60, cyIntegral: 64, cxIdeal: 68, lParam: 72, cxHeader: 76,
-        v3: 56, v6: 80 });
+/** The messages that point at a structure, and which. */
+export const REBAR_STRUCTURES = new Map([
+    ...[RB_INSERTBANDA, RB_INSERTBANDW, RB_SETBANDINFOA, RB_SETBANDINFOW, RB_GETBANDINFO_OLD,
+        RB_GETBANDINFOA, RB_GETBANDINFOW]
+        .map(message=>/** @type {const} */ ([message, REBARBANDINFO])),
+    [RB_GETBARINFO, REBARINFO], [RB_SETBARINFO, REBARINFO], [RB_HITTEST, RBHITTESTINFO],
+    [RB_GETRECT, RECT], [RB_GETBANDBORDERS, RECT], [RB_GETCOLORSCHEME, COLORSCHEME]]);
 
 /**
  * @typedef {import('../user32/controls.js').ControlHost} ControlHost
@@ -208,7 +203,7 @@ const bandInfoLayout = pointer=>(pointer === 8
  * @property {number} cxMinChild @property {number} cyMinChild @property {number} cx
  * @property {number} bitmap @property {number} id
  * @property {number} cyChild @property {number} cyMaxChild @property {number} cyIntegral
- * @property {number} cxIdeal @property {bigint} param  an LPARAM, all of it at either width
+ * @property {number} cxIdeal @property {number} param  The program's own.
  * @property {number | null} fixedHeader  RBBIM_HEADERSIZE's, until the style is set again.
  * @property {number} header  As last measured.
  * @property {number} least  The shortest the band can be, as last measured.
@@ -229,14 +224,11 @@ const bandInfoLayout = pointer=>(pointer === 8
  */
 export function createRebarProcedure(host, tk, images){
     const { guest } = host;
-    const pointer = guest.pointerSize;
-    const INFO = bandInfoLayout(pointer);
-    /** A band's LPARAM, read whole at either width. @param {number} at */
-    const paramOf = at=>(pointer === 8 ? guest.u64(at) : BigInt(guest.u32(at)));
-    /** @param {number} at @param {bigint} value */
-    const putParam = (at, value)=>(pointer === 8 ? guest.set64(at, value)
-        : guest.set32(at, Number(value)));
-
+    const { get, put, getPoint, getRect, putRect } = fieldsIn(guest);
+    const [INFO, BAR, HIT, SCHEME, CHEVRON_PUSHED] = [REBARBANDINFO, REBARINFO, RBHITTESTINFO,
+        COLORSCHEME, NMREBARCHEVRON].map(each=>each.at(guest.pointerSize));
+    /** The sizes of the shorter versions a program may hand over. */
+    const [V3, V6] = [INFO.cyChild, INFO.rcChevronLocation];
     /**
      * @param {any} record
      * @returns {{ bands: Band[], dropped: number[], rows: { top: number, height: number }[],
@@ -264,10 +256,6 @@ export function createRebarProcedure(host, tk, images){
         held.placing ??= false;
         return held;
     };
-
-    /** @param {number} address @param {Rect} rect */
-    const setRect = (address, rect)=>guest.set32s(address,
-        [rect.left, rect.top, rect.right, rect.bottom]);
 
     /** @param {any} record */
     const ownerOf = record=>state(record).owner ?? notifyWindow(record);
@@ -559,16 +547,12 @@ export function createRebarProcedure(host, tk, images){
         .reduce((done, step)=>after(done, ()=>step()), /** @type {unknown} */ (0));
 
     /**
-     * The NMHDR every notification starts with, followed by `rest` bytes the
-     * caller fills, in guest memory for as long as the parent answers.
-     *
      * @param {any} record @param {number} code @param {unknown} thread
-     * @param {number} [rest] @param {(address: number) => void} [fill]
-     * @returns {number | Promise<number>}
+     * @param {number} [size]  The notification's, for one longer than its NMHDR.
+     * @param {(block: number) => void} [fill]
      */
-    const notify = (record, code, thread, rest = 0, fill)=>sendNotify(host, record,
-        ownerOf(record), code, NMHDR.sizeOf(pointer) + rest, thread,
-        fill && (block=>fill(block + NMHDR.sizeOf(pointer))));
+    const notify = (record, code, thread, size = NMHDR.sizeOf(guest.pointerSize), fill)=>
+        sendNotify(host, record, ownerOf(record), code, size, thread, fill);
 
     /**
      * Lays the bands out again and puts the bar and the children where the
@@ -599,7 +583,7 @@ export function createRebarProcedure(host, tk, images){
     const newBand = ()=>({
         style: 0, fore: 0, back: host.sysColor(COLOR_3DFACE), text: '', image: -1, child: 0,
         cxMinChild: 0, cyMinChild: 0, cx: 0, bitmap: 0, id: 0, cyChild: 0,
-        cyMaxChild: NO_MAXIMUM, cyIntegral: 0, cxIdeal: 0, param: 0n,
+        cyMaxChild: NO_MAXIMUM, cyIntegral: 0, cxIdeal: 0, param: 0,
         fixedHeader: null, header: 0, least: 0, length: null, row: 0, dropped: [],
         rect: { left: 0, top: 0, right: 0, bottom: 0 },
     });
@@ -611,35 +595,35 @@ export function createRebarProcedure(host, tk, images){
      * @param {Band} band @param {number} address @param {boolean} wide
      */
     const readInfo = (band, address, wide)=>{
-        const size = guest.u32(address);
-        if (address === 0 || size < INFO.v3)
+        const size = address === 0 ? 0 : get(address, INFO, 'cbSize');
+        if (size < V3)
         {
             return false;
         }
-        const mask = guest.u32(address + INFO.fMask);
-        const v6 = size >= INFO.v6;
+        const mask = get(address, INFO, 'fMask');
+        const v6 = size >= V6;
         if ((mask & RBBIM_STYLE) !== 0)
         {
-            band.style = guest.u32(address + INFO.fStyle) & ~RBBS_FIXEDHEADER;
+            band.style = get(address, INFO, 'fStyle') & ~RBBS_FIXEDHEADER;
             band.fixedHeader = null;
         }
         if ((mask & RBBIM_COLORS) !== 0)
         {
-            band.fore = guest.u32(address + INFO.clrFore);
-            band.back = guest.u32(address + INFO.clrBack);
+            band.fore = get(address, INFO, 'clrFore');
+            band.back = get(address, INFO, 'clrBack');
         }
         if ((mask & RBBIM_TEXT) !== 0)
         {
-            const text = guest.ptr(address + INFO.lpText);
+            const text = get(address, INFO, 'lpText');
             band.text = text === 0 ? '' : readText(host, text, wide);
         }
         if ((mask & RBBIM_IMAGE) !== 0)
         {
-            band.image = guest.u32(address + INFO.iImage) | 0;
+            band.image = get(address, INFO, 'iImage');
         }
         if ((mask & RBBIM_CHILD) !== 0)
         {
-            const child = guest.ptr(address + INFO.hwndChild);
+            const child = get(address, INFO, 'hwndChild');
             if (band.child !== 0 && band.child !== child)
             {
                 band.dropped.push(band.child);
@@ -648,38 +632,38 @@ export function createRebarProcedure(host, tk, images){
         }
         if ((mask & RBBIM_CHILDSIZE) !== 0)
         {
-            band.cxMinChild = guest.u32(address + INFO.cxMinChild) | 0;
-            band.cyMinChild = guest.u32(address + INFO.cyMinChild) | 0;
+            band.cxMinChild = get(address, INFO, 'cxMinChild');
+            band.cyMinChild = get(address, INFO, 'cyMinChild');
             // Only a band of variable height keeps the rest: any other is
             // as tall as its least (Wine's rebar test, test_bandinfo).
             const variable = (band.style & RBBS_VARIABLEHEIGHT) !== 0;
-            band.cyChild = variable ? guest.u32(address + INFO.cyChild) | 0 : band.cyMinChild;
-            band.cyMaxChild = variable ? guest.u32(address + INFO.cyMaxChild) | 0 : NO_MAXIMUM;
-            band.cyIntegral = variable ? guest.u32(address + INFO.cyIntegral) | 0 : 0;
+            band.cyChild = variable ? get(address, INFO, 'cyChild') : band.cyMinChild;
+            band.cyMaxChild = variable ? get(address, INFO, 'cyMaxChild') : NO_MAXIMUM;
+            band.cyIntegral = variable ? get(address, INFO, 'cyIntegral') : 0;
         }
         if ((mask & RBBIM_SIZE) !== 0)
         {
-            band.cx = guest.u32(address + INFO.cx) | 0;
+            band.cx = get(address, INFO, 'cx');
         }
         if ((mask & RBBIM_BACKGROUND) !== 0)
         {
-            band.bitmap = guest.ptr(address + INFO.hbmBack);
+            band.bitmap = get(address, INFO, 'hbmBack');
         }
         if ((mask & RBBIM_ID) !== 0)
         {
-            band.id = guest.u32(address + INFO.wID);
+            band.id = get(address, INFO, 'wID');
         }
         if (v6 && (mask & RBBIM_IDEALSIZE) !== 0)
         {
-            band.cxIdeal = guest.u32(address + INFO.cxIdeal) | 0;
+            band.cxIdeal = get(address, INFO, 'cxIdeal');
         }
         if (v6 && (mask & RBBIM_LPARAM) !== 0)
         {
-            band.param = paramOf(address + INFO.lParam);
+            band.param = get(address, INFO, 'lParam');
         }
         if (v6 && (mask & RBBIM_HEADERSIZE) !== 0)
         {
-            band.fixedHeader = guest.u32(address + INFO.cxHeader) | 0;
+            band.fixedHeader = get(address, INFO, 'cxHeader');
         }
         return true;
     };
@@ -692,71 +676,71 @@ export function createRebarProcedure(host, tk, images){
      * @param {any} record @param {Band} band @param {number} address @param {boolean} wide
      */
     const writeInfo = (record, band, address, wide)=>{
-        const size = guest.u32(address);
-        if (size < INFO.v3)
+        const size = get(address, INFO, 'cbSize');
+        if (size < V3)
         {
             return false;
         }
         measureBands(record);
-        const mask = guest.u32(address + INFO.fMask);
-        const v6 = size >= INFO.v6;
+        const mask = get(address, INFO, 'fMask');
+        const v6 = size >= V6;
         if ((mask & RBBIM_STYLE) !== 0)
         {
-            guest.set32(address + INFO.fStyle, band.style
+            put(address, INFO, 'fStyle', band.style
                 | (band.fixedHeader !== null ? RBBS_FIXEDHEADER : 0));
         }
         if ((mask & RBBIM_COLORS) !== 0)
         {
-            guest.set32(address + INFO.clrFore, band.fore);
-            guest.set32(address + INFO.clrBack, band.back);
+            put(address, INFO, 'clrFore', band.fore);
+            put(address, INFO, 'clrBack', band.back);
         }
         if ((mask & RBBIM_TEXT) !== 0)
         {
-            writeText(host, guest.ptr(address + INFO.lpText), band.text, wide,
-                guest.u32(address + INFO.cch) | 0);
+            writeText(host, get(address, INFO, 'lpText'), band.text, wide,
+                get(address, INFO, 'cch'));
         }
         if ((mask & RBBIM_IMAGE) !== 0)
         {
-            guest.set32(address + INFO.iImage, band.image);
+            put(address, INFO, 'iImage', band.image);
         }
         if ((mask & RBBIM_CHILD) !== 0)
         {
-            guest.setPtr(address + INFO.hwndChild, band.child);
+            put(address, INFO, 'hwndChild', band.child);
         }
         if ((mask & RBBIM_CHILDSIZE) !== 0)
         {
-            guest.set32(address + INFO.cxMinChild, band.cxMinChild);
-            guest.set32(address + INFO.cyMinChild, band.cyMinChild);
+            put(address, INFO, 'cxMinChild', band.cxMinChild);
+            put(address, INFO, 'cyMinChild', band.cyMinChild);
             if ((band.style & RBBS_VARIABLEHEIGHT) !== 0)
             {
-                guest.set32(address + INFO.cyChild, childHeight(band));
-                guest.set32(address + INFO.cyMaxChild, band.cyMaxChild);
-                guest.set32(address + INFO.cyIntegral, band.cyIntegral);
+                put(address, INFO, 'cyChild', childHeight(band));
+                put(address, INFO, 'cyMaxChild', band.cyMaxChild);
+                put(address, INFO, 'cyIntegral', band.cyIntegral);
             }
         }
         if ((mask & RBBIM_SIZE) !== 0)
         {
-            guest.set32(address + INFO.cx, band.cx);
+            put(address, INFO, 'cx', band.cx);
         }
         if ((mask & RBBIM_BACKGROUND) !== 0)
         {
-            guest.setPtr(address + INFO.hbmBack, band.bitmap);
+            put(address, INFO, 'hbmBack', band.bitmap);
         }
         if ((mask & RBBIM_ID) !== 0)
         {
-            guest.set32(address + INFO.wID, band.id);
+            put(address, INFO, 'wID', band.id);
         }
         if (v6 && (mask & RBBIM_IDEALSIZE) !== 0)
         {
-            guest.set32(address + INFO.cxIdeal, band.cxIdeal);
+            put(address, INFO, 'cxIdeal', band.cxIdeal);
         }
         if (v6 && (mask & RBBIM_LPARAM) !== 0)
         {
-            putParam(address + INFO.lParam, band.param);
+            put(address, INFO, 'lParam', band.param);
         }
         if (v6 && (mask & RBBIM_HEADERSIZE) !== 0)
         {
-            guest.set32(address + INFO.cxHeader, band.header);
+            put(address, INFO, 'cxHeader', band.header);
         }
         return true;
     };
@@ -909,8 +893,7 @@ export function createRebarProcedure(host, tk, images){
      */
     const hitTest = (record, address)=>{
         const held = state(record);
-        const x = guest.i32(address);
-        const y = guest.i32(address + 4);
+        const { x, y } = getPoint(address);
         const [along, across] = held.vertical ? [y, x] : [x, y];
         const index = held.bands.findIndex(band=>visible(band) && along >= band.rect.left
             && along < band.rect.right && across >= band.rect.top && across < band.rect.bottom);
@@ -924,8 +907,8 @@ export function createRebarProcedure(host, tk, images){
                     && band.header >= GRIPPER ? RBHT_GRABBER
                     : along < band.rect.left + band.header ? RBHT_CAPTION : RBHT_CLIENT;
         }
-        guest.set32(address + 8, flags);
-        guest.set32(address + 12, index);
+        put(address, HIT, 'flags', flags);
+        put(address, HIT, 'iBand', index);
         return index;
     };
 
@@ -963,9 +946,8 @@ export function createRebarProcedure(host, tk, images){
                 // WS_BORDER gives a rebar an edge two pixels wide.
                 if ((record.style & (WS_BORDER | WS_DLGFRAME)) === WS_BORDER && lParam !== 0)
                 {
-                    const [left, top, right, bottom] = [0, 4, 8, 12]
-                        .map(offset=>guest.i32(lParam + offset));
-                    setRect(lParam, { left: left + BORDER_EDGE, top: top + BORDER_EDGE,
+                    const { left, top, right, bottom } = getRect(lParam);
+                    putRect(lParam, { left: left + BORDER_EDGE, top: top + BORDER_EDGE,
                         right: right - BORDER_EDGE, bottom: bottom - BORDER_EDGE });
                     return 0;
                 }
@@ -1026,19 +1008,19 @@ export function createRebarProcedure(host, tk, images){
             }
             case RB_GETBARINFO:
             case RB_SETBARINFO: {
-                if (lParam === 0 || guest.u32(lParam) < 8 + pointer)
+                if (lParam === 0 || get(lParam, BAR, 'cbSize') < BAR.SIZE)
                 {
                     return 0;
                 }
-                if ((guest.u32(lParam + 4) & RBIM_IMAGELIST) !== 0)
+                if ((get(lParam, BAR, 'fMask') & RBIM_IMAGELIST) !== 0)
                 {
                     if (id === RB_GETBARINFO)
                     {
-                        guest.setPtr(lParam + 8, held.list);
+                        put(lParam, BAR, 'himl', held.list);
                     }
                     else
                     {
-                        held.list = guest.ptr(lParam + 8);
+                        held.list = get(lParam, BAR, 'himl');
                         return after(layout(record, thread), ()=>1);
                     }
                 }
@@ -1057,7 +1039,7 @@ export function createRebarProcedure(host, tk, images){
                 {
                     return 0;
                 }
-                setRect(lParam, band.rect);
+                putRect(lParam, band.rect);
                 return 1;
             }
             case RB_GETBANDCOUNT:
@@ -1094,8 +1076,8 @@ export function createRebarProcedure(host, tk, images){
                 {
                     return 0;
                 }
-                guest.set32(lParam + 4, CLR_DEFAULT);
-                guest.set32(lParam + 8, CLR_DEFAULT);
+                put(lParam, SCHEME, 'clrBtnHighlight', CLR_DEFAULT);
+                put(lParam, SCHEME, 'clrBtnShadow', CLR_DEFAULT);
                 return 1;
             case RB_SETCOLORSCHEME:
                 return 0;
@@ -1125,7 +1107,7 @@ export function createRebarProcedure(host, tk, images){
                 }
                 measureBands(record);
                 const edge = (band.style & RBBS_CHILDEDGE) !== 0 ? CHILD_EDGE : 0;
-                setRect(lParam, (record.style & RBS_BANDBORDERS) !== 0
+                putRect(lParam, (record.style & RBS_BANDBORDERS) !== 0
                     ? { left: band.header, top: edge, right: AFTER_CHILD, bottom: edge }
                     : { left: band.header, top: 0, right: 0, bottom: 0 });
                 return 1;
@@ -1165,16 +1147,13 @@ export function createRebarProcedure(host, tk, images){
                 {
                     return 0;
                 }
-                // NMREBARCHEVRON after its NMHDR: the band, its id and
-                // lParam, the chevron's rectangle and the caller's lParam.
-                return after(notify(record, RBN_CHEVRONPUSHED, thread, 4 * pointer + 16,
-                    address=>{
-                        guest.set32(address, wParam);
-                        guest.set32(address + 4, band.id);
-                        putParam(address + 8, band.param);
-                        const rect = address + 8 + pointer;
-                        setRect(rect, onClient(record, chevronOf(band)));
-                        guest.setPtr(rect + 16, lParam);
+                return after(notify(record, RBN_CHEVRONPUSHED, thread, CHEVRON_PUSHED.SIZE,
+                    block=>{
+                        put(block, CHEVRON_PUSHED, 'uBand', wParam);
+                        put(block, CHEVRON_PUSHED, 'wID', band.id);
+                        put(block, CHEVRON_PUSHED, 'lParam', band.param);
+                        putRect(block + CHEVRON_PUSHED.rc, onClient(record, chevronOf(band)));
+                        put(block, CHEVRON_PUSHED, 'lParamNM', lParam);
                     }), ()=>0);
             }
             case RB_SETPALETTE: {

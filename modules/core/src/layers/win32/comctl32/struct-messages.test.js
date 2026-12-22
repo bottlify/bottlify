@@ -17,6 +17,7 @@ import { fieldsOf } from '../../../system/layout.js';
 import { wideControl } from './wide.fixture.js';
 import { HEADER_STRUCTURES, createHeaderProcedure } from './header.js';
 import { LISTVIEW_STRUCTURES, createListViewProcedure } from './listview.js';
+import { REBAR_STRUCTURES, createRebarProcedure } from './rebar.js';
 import { STATUSBAR_STRUCTURES, createStatusBarProcedure } from './statusbar.js';
 import { TAB_STRUCTURES, createTabProcedure } from './tab.js';
 import {
@@ -32,6 +33,7 @@ import { TREEVIEW_STRUCTURES, createTreeViewProcedure } from './treeview.js';
  * @type {[string, Map<number, import('../../../system/layout.js').Layout>, any, number[]?][]}
  */
 const CONTROLS = [
+    ['ReBarWindow32', REBAR_STRUCTURES, createRebarProcedure],
     ['msctls_statusbar32', STATUSBAR_STRUCTURES, createStatusBarProcedure],
     ['SysHeader32', HEADER_STRUCTURES, createHeaderProcedure],
     ['SysListView32', LISTVIEW_STRUCTURES, createListViewProcedure],

@@ -116,6 +116,20 @@ const endEdit = unit=>struct([['hdr', NMHDR], ['fChanged', 'i32'], ['iNewSelecti
 export const NMCBEENDEDITA = endEdit('u8');
 export const NMCBEENDEDITW = endEdit('u16');
 
+/** Version 3 ends before cyChild, version 6 before rcChevronLocation. */
+export const REBARBANDINFO = struct([['cbSize', 'u32'], ['fMask', 'u32'], ['fStyle', 'u32'],
+    ['clrFore', 'u32'], ['clrBack', 'u32'], ['lpText', 'ptr'], ['cch', 'i32'], ['iImage', 'i32'],
+    ['hwndChild', 'ptr'], ['cxMinChild', 'i32'], ['cyMinChild', 'i32'], ['cx', 'i32'],
+    ['hbmBack', 'ptr'], ['wID', 'u32'], ['cyChild', 'i32'], ['cyMaxChild', 'i32'],
+    ['cyIntegral', 'i32'], ['cxIdeal', 'i32'], ['lParam', 'iptr'], ['cxHeader', 'i32'],
+    ['rcChevronLocation', RECT], ['uChevronState', 'u32']]);
+export const REBARINFO = struct([['cbSize', 'u32'], ['fMask', 'u32'], ['himl', 'ptr']]);
+export const RBHITTESTINFO = struct([['pt', POINT], ['flags', 'u32'], ['iBand', 'i32']]);
+export const COLORSCHEME = struct([['dwSize', 'u32'], ['clrBtnHighlight', 'u32'],
+    ['clrBtnShadow', 'u32']]);
+export const NMREBARCHEVRON = struct([['hdr', NMHDR], ['uBand', 'u32'], ['wID', 'u32'],
+    ['lParam', 'iptr'], ['rc', RECT], ['lParamNM', 'iptr']]);
+
 export const NMUPDOWN = struct([['hdr', NMHDR], ['iPos', 'i32'], ['iDelta', 'i32']]);
 export const PBRANGE = struct([['iLow', 'i32'], ['iHigh', 'i32']]);
 export const INITCOMMONCONTROLSEX = struct([['dwSize', 'u32'], ['dwICC', 'u32']]);
