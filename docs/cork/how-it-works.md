@@ -82,16 +82,12 @@ after its tables and reports progress at job boundaries on a clock. A silent wor
 Recall lets the last batch finish. A cancelled worker's workspace and its batch's ranges stay
 reserved while it could still write to them.
 
-A relink can reuse a function from the run's cache without forming its region again.
-The worker and the inline translator check the emitting options and the inputs that
-decided the shape. These include the pages allowed, predictions, stops, switch bases
-and every byte forming read, even in a callee it left out. A mismatch sends the job
-through forming again. The executor still checks for writes before publication.
+A relink takes a region's function out of its stored batch's module without forming the region
+again. The worker and the inline translator check the region's record: its bytes' hash, what
+forming was told (predictions, stops, switch bases), its variant and the options it was emitted
+under. A mismatch sends the job through forming and emitting. The executor still checks for writes
+before publication.
 
-The run's [function record](../../modules/cork/src/runtime/kept.js) has its own version.
-It holds the complete key, numeric shape, wasm bodies, declarations, hints, publication
-data and optional formation proof. The encoder records the call operands that may move
-as it writes them. A hit copies the bodies into the new module before the loan ends.
 The persistent [region record](../../modules/cork/src/runtime/cache.js) keeps its
 [summary](../../modules/cork/src/runtime/summary.js) as words, written once from the region's
 blocks. A relink passes them through, a later run reads what it needs of them where they lie, and
@@ -159,7 +155,7 @@ its memory has room, so a translation is made for the range at 0 (`placedLayout`
 in it is an offset from where the range lies. A region function takes that place as its last
 parameter (`Width.range`, in place of carrying ebx, where the host has SIMD), so it stays in a
 register across calls and transfers; what has no such parameter reads the module's first global
-(`RANGE_IMPORT`). The bytes, the key they are stored under, a kept function and the compiled code
+(`RANGE_IMPORT`). The bytes, the key they are stored under and the compiled code
 are the same in every run and every process: a module is compiled from the store's bytes where
 they lie and shared by processes whose ranges lie apart. The benchmark programs' regions are 8 %
 smaller than with each address a five-byte constant moved as the module was loaded, which copied

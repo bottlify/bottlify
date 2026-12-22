@@ -12,9 +12,6 @@
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { createBatchRooms } from './batch-rooms.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
-import { keptEmitCache, putAll } from './kept.js';
-import { createKeptTally } from './kept-tally.js';
-import { createModuleTally } from './module-tally.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { openTranslationWorker } from './translator.js';
 import { usesX87 } from './variants.js';
@@ -45,7 +42,7 @@ export function translatorWorkerUrl(){
  */
 export function createTranslators(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { nowMs, clock, emitLayout, formOptions, found, leaveOut, profiling, resumable, settings,
+    const { clock, emitLayout, formOptions, found, leaveOut, profiling, resumable, settings,
         sharedMemory, table, transfersCounted
     } = /** @type {import('./state.js').Base} */ (state);
     const { counts, inFlight, noteStall, noteWay, refused } = rt;
@@ -116,9 +113,6 @@ export function createTranslators(state){
     /** Whether a region formed and not published will have an entry at an address and top.
      * @param {Set<number> | Map<number, number>} keys @param {number} eip @param {number} top */
     const coveredIn = (keys, eip, top)=>keys.has(keyOf(eip, ANY_TOP)) || keys.has(keyOf(eip, top));
-    /** The run's cache the host gives the functions emitted to (`KeptStore`): every
-     * thread of the run reads them there in place, this one writes them. */
-    const kept = settings.kept ?? null;
     /** The run the workers' workspaces are taken from: the host's, else this thread's own's. */
     const runOfWorkspace = settings.run ?? workspaceRun();
     /**
@@ -147,17 +141,6 @@ export function createTranslators(state){
         refused[`batch room: ${reason.slice(0, 120)}`] = 1;
     }, import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
         ? ()=>performance.now() : undefined);
-    /** The functions translation workers took from the run's cache, and handed over to keep. */
-    const keptCounts = { workerHits: 0, handed: 0, notStored: 0 };
-    /** What emitting inline keeps for a relink to take again: the run's cache, and nothing
-     * where the host gave none - a relink then emits every function again, which the
-     * diagnostics say (`kept`). */
-    const tallied = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true;
-    const emitCache = kept !== null ? keptEmitCache(kept.space, keptCounts,
-        tallied ? createKeptTally(kept.space) : undefined) : undefined;
-    /** @type {ReturnType<typeof createModuleTally> | undefined} */
-    const moduleTally = kept !== null && tallied ? createModuleTally(kept.space, nowMs)
-        : undefined;
     /** The options both the inline emitter and the worker's take. */
     const fixedOptions = {
         checkTransfers: rt.transferChecks !== undefined,
@@ -227,10 +210,6 @@ export function createTranslators(state){
             return;
         }
         translator.pending = null;
-        if (data.batch)
-        {
-            emitCache?.tally?.batch(data.batch, pending.relink?.map(record=>record.kept));
-        }
         batchRooms.answered(pending.room, (pending.relink ?? pending.metas ?? [0]).length,
             data.made);
         // The regions cover their blocks until they are published.
@@ -356,17 +335,8 @@ export function createTranslators(state){
                 {
                     return;
                 }
-                const answer = readAnswer(translator.words ?? null, data.record);
-                data.batch = answer.batch;
-                data.kept = answer.kept;
+                data.batch = readAnswer(translator.words ?? null, data.record);
             }
-            // Only the executor writes the run's cache.
-            if (kept !== null && data?.kept !== undefined)
-            {
-                keptCounts.notStored += putAll(kept.space, data.kept, emitCache?.tally);
-                keptCounts.handed += data.kept.length;
-            }
-            keptCounts.workerHits += data?.keptHits ?? 0;
             if (data?.ready === true)
             {
                 if (data.indexed)
@@ -407,13 +377,10 @@ export function createTranslators(state){
             refused[`worker: ${reason}`] = 1;
             dropTranslator(translator);
         });
-        // Joined to the run's cache, to read every thread's functions in place.
-        const joined = kept?.join?.() ?? null;
         adapter.post({ ready: true, doorbell: settings.doorbell ?? null,
             workspace, current, setup: { layout: emitLayout, features: found, form: formOptions,
                 options: fixedOptions, inFlightMs: settings.inFlightMs },
-            kept: joined === null ? null : { shared: joined.shared,
-                prefix: /** @type {import('./kept.js').KeptStore} */ (kept).prefix } }, []);
+            stored: rt.storeHere()?.recordIndex ?? null }, []);
     };
 
     /** One of the runtime's own workers opened: at the start, and in place of one that
@@ -470,11 +437,7 @@ export function createTranslators(state){
         cover,
         uncoverKeys,
         coveredIn,
-        kept,
-        keptCounts,
         batchRooms,
-        moduleTally,
-        emitCache,
         emitOptions,
         postBatch,
         dropTranslator,
@@ -482,12 +445,5 @@ export function createTranslators(state){
         openTranslator,
         detachTranslator,
         closeTranslators,
-        /** @param {{ name: string, bytes: Uint8Array }[]} entries */
-        keepHanded: entries=>{
-            if (kept !== null)
-            {
-                keptCounts.notStored += putAll(kept.space, entries, emitCache?.tally);
-            }
-        },
     };
 }

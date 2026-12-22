@@ -6,10 +6,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeBatchRooms, describeBuffers, describeFrames, describeKept, describeLinks,
+import { describeBatchRooms, describeBuffers, describeFrames, describeRelinked, describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeStart, describeCodeMarks,
-    describeStoresOnCode, describeStoredModules, describeWriteWatch, liveWriteWatch,
+    describeStoresOnCode, describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
@@ -131,41 +131,16 @@ test('frame lines separate the current runs from backing over time', ()=>{
     assert.match(describeFrames(runs), /backing not measured/);
 });
 
-test('the kept functions line counts a batch\'s and a relink\'s regions by what became of them',
-    ()=>{
-        assert.equal(describeKept({}), 'kept functions: not measured');
-        const counted = { keptBatch: { kept: 7, 'not kept: adds more to the module': 1 },
-            keptRelink: { 'emitted: gone from the run\'s cache': 2, taken: 5 }, keptNotStored: 2,
-            keptWaits: { chunks: 3, away: 40, notBack: 2, ms: 310.4, longestMs: 250.2 } };
-        assert.equal(describeKept(counted), 'kept functions: batches 8: kept 7, not kept: adds'
-            + ' more to the module 1; relinks 7: taken 5, emitted: gone from the run\'s cache 2;'
-            + ' puts refused for room 2; relinks held for functions on the disk 3 chunks, 310 ms,'
-            + ' longest 250 ms, 2 of 40 functions not back; read again: not measured');
-        assert.equal(describeKept({ keptBatch: {}, keptRelink: {}, keptNotStored: 0 }),
-            'kept functions: batches none; relinks none; puts refused for room 0;'
-            + ' relinks held for functions on the disk not measured; read again: not measured');
-    });
-
-test('the kept functions line says how often each was read again, and the batch rooms line where'
-    + ' batches were made', ()=>{
-    const [none, one, two] = [0, 1, 2].map(n=>({ bodies: n, bytes: n << 20 }));
-    const said = describeKept({ keptBatch: {}, keptRelink: {}, kept: { bodies: { written: two,
-        neverRead: one, readOnce: one, readMore: none, relinked: one,
-        unread: { waiting: one, adopted: none, emittedAnew: none, gone: none },
-        elsewhere: { bodies: 3, reads: 4, byBatches: 3, afterWriter: 2, afterOther: 1 } } } });
-    assert.ok(said.endsWith('; written 2 (2.0 MiB): never read 1 (1.0 MiB) - not relinked'
-        + ' yet 1 (1.0 MiB), relinked elsewhere 0 (0.0 MiB), emitted anew 0 (0.0 MiB), no region\'s'
-        + ' 0 (0.0 MiB) -, once 1 (1.0 MiB),'
-        + ' more 0 (0.0 MiB), of regions relinked 1 (1.0 MiB); another runtime\'s 3, read 4 times,'
-        + ' 3 of them by batches, 2 after its writer\'s relink, 1 after another\'s'),
-    said);
-    assert.equal(describeStoredModules({}), 'stored modules: not measured');
-    const [nil, some] = [0, 1].map(n=>({ modules: n, bytes: n << 20 }));
-    assert.equal(describeStoredModules({ storedModules: { put: some, read: nil,
-        readFromEarlierRun: nil, replaced: some, replacedUnread: some, replacedMs: 2500,
-        replacedLongestMs: 2500 } }), 'stored modules: put 1 (1.0 MiB); read first here, put in'
-        + ' this run 0 (0.0 MiB), in an earlier one 0 (0.0 MiB); replaced by a relink 1 (1.0 MiB),'
-        + ' no one having read 1 (1.0 MiB), after 2.5 s on average, 2.5 s at most');
+test('the relinked functions line says whence each came, and the batch rooms line where batches'
+    + ' were made', ()=>{
+    assert.equal(describeRelinked({}), 'relinked functions: not measured');
+    const waits = { chunks: 3, away: 4, notBack: 2, ms: 310.4, longestMs: 250.2 };
+    assert.equal(describeRelinked({ relinkHow: { 'emitted: no record': 2, taken: 5 },
+        relinkWaits: waits }), 'relinked functions: 7: taken 5, emitted: no record 2; held for'
+        + ' records on the disk 3 chunks, 310 ms, longest 250 ms; 4 records not there, 2 not'
+        + ' waited for');
+    assert.match(describeRelinked({ relinkHow: {}, relinkWaits: waits }),
+        /^relinked functions: 0; held/);
     assert.equal(describeBatchRooms({}), 'batch rooms: not measured');
     assert.equal(describeBatchRooms({ batchRooms: { batches: 5, none: 1, ranges: 9,
         bytes: 3 << 20, ownBytes: 1 << 19, takeMs: 1.25, longestMs: 0.5 } }),

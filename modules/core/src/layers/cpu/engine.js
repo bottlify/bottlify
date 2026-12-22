@@ -181,24 +181,6 @@ export function engineContractProblem(engineModule, url){
  */
 
 /**
- * The run's cache as the cpu layer gives it to the translator (`EngineConfig.kept`): the
- * space of names its functions are kept under on this thread, the prefix that space puts
- * before a name, and how a worker of this thread's is joined to the run's cache to read the
- * same names in place. An executor asks the process for room, fills the reserved body
- * and tells the process to publish it. The link carries only the name, length, offset
- * and completion status, whatever the size of the function. A miss on a cold body has it
- * brought back, on an executor through the process.
- *
- * @typedef {Object} KeptStore
- * @property {{ with: <T>(name: string, read: (body: Uint8Array) => T) => T | undefined,
- *     put: (name: string, bytes: Uint8Array) => boolean,
- *     look?: (name: string) => 'hot' | 'cold' | null,
- *     fill?: (name: string, length: number, write: (into: Uint8Array) => void) => boolean }} space
- * @property {string} prefix
- * @property {(() => ({ shared: import('@bottlify/cellar').SharedIndex } | null)) | null} [join]
- */
-
-/**
  * The engine's own configuration, the `cork` object of the cpu layer's.
  *
  * @typedef {Object} EngineConfig
@@ -383,9 +365,6 @@ export function engineContractProblem(engineModule, url){
  *     translated code lies on a stack. Default true.
  * @property {number} [translators]  Translation workers the runtime opens itself (0: a host's
  *     pool lends them). Default 1.
- * @property {KeptStore} [kept]  The run's cache the functions emitted are kept in: what any
- *     thread of the run emitted - an executor, a translation worker - the others take, read
- *     in place. None: the runtime keeps its own.
  * @property {number} [cacheBytes]  Wasm bytes of the modules running regions are in, past
  *     which those gone longest without running are let go and brought back from the store
  *     when asked for (0: no ceiling). Default 256 MiB; the cpu layer gives each executor's
@@ -553,6 +532,9 @@ export function engineContractProblem(engineModule, url){
  * @property {(key: string) => boolean | Promise<boolean>} [warm]  Ask the keeper to
  *     bring a cold record into the same cache where every executor reads it.
  * @property {import('@bottlify/cellar').SharedIndex} [recordIndex] The cache owning the prefix.
+ * @property {(key: string) => string} [nameOf]  Where a record lies in that cache, framed: with
+ *     `recordIndex` a translation worker reads batches' modules there for a relink. Optional: a
+ *     relink of a store without them emits its regions again.
  * @property {string} [records]  The names its records lie under in the run's cache, where it
  *     keeps them there: a process in a worker of its own reads them in place (`recordsIn`).
  *     Optional.
@@ -890,9 +872,6 @@ export function engineContractProblem(engineModule, url){
  *     by the host's pool: it takes batches of its own once it has answered its first message.
  * @property {(adapter: TranslatorPort) => void} [detachTranslator]  The same worker asked
  *     back: it takes no batch from then on, and goes once the one it holds is answered.
- * @property {(entries: { name: string, bytes: Uint8Array }[]) => void} [keepHanded]
- *     Functions another thread of the run emitted (an executor's), kept in the run's cache
- *     this runtime writes (`EngineConfig.kept`).
  * @property {() => number} [translatedHere]  The milliseconds emitted on the
  *     machine's own thread, ever: what a pool reads as a process wanting a worker
  * @property {(page: number) => void} invalidatePage  A host or guest write into code.

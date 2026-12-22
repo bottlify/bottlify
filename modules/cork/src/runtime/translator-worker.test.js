@@ -103,7 +103,7 @@ test('a loan reports the last job in its own word and sends only the answer',
             assert.ok(reply.compiled instanceof WebAssembly.Module, reply.message);
             assert.equal(loan.load(4), jobs.length);
             assert.equal(Atomics.load(ready.progress, 0), jobs.length);
-            const { batch } = readAnswer(words, reply.record);
+            const batch = readAnswer(words, reply.record);
             assert.equal(batch.results.length, jobs.length);
             assert.ok(batch.results.every(result=>result.ok));
             done();

@@ -479,16 +479,9 @@
   },
   "cork/src/runtime/emit-built.js": {
    "JSON.stringify": {
-    "count": 2,
-    "repeating": 0,
-    "reason": "cache key once per compile job"
-   }
-  },
-  "cork/src/runtime/values.js": {
-   "new TextEncoder": {
     "count": 1,
     "repeating": 0,
-    "reason": "module top level, made once"
+    "reason": "cache key once per compile job"
    }
   },
   "cork/src/runtime/runtime.js": {
@@ -496,13 +489,6 @@
     "count": 1,
     "repeating": 0,
     "reason": "the bounded transfer report on a fatal wasm trap with checkTransfers enabled"
-   }
-  },
-  "cork/src/runtime/text.js": {
-   "new TextDecoder": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "the one decoder of the translator, made at load"
    }
   },
   "cork/src/runtime/translator.js": {

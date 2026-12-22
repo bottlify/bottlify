@@ -34,23 +34,7 @@ export function markFormation(record){
 }
 
 export let formMs = 0;
-export const clocks = { get form(){ return formMs; }, prepare: 0, emit: 0, lookup: 0 };
-
-/** @param {import('../../modules/cork/src/runtime/emit-built.js').EmitCache} cache */
-export function timeLookup(cache){
-    const lookup = cache.withFunction;
-    cache.withFunction = (key, shape, consume)=>{
-        const start = performance.now();
-        // A hit installs the function inside the loan. Stop at delivery.
-        let found;
-        const result = lookup(key, shape, loan=>{
-            found = performance.now();
-            return consume(loan);
-        });
-        clocks.lookup += (found ?? performance.now()) - start;
-        return result;
-    };
-}
+export const clocks = { get form(){ return formMs; }, prepare: 0, emit: 0 };
 
 /** @type {typeof emitter.prepareModule} */
 export function prepareModule(m, layout, features, memory, options){

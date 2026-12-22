@@ -97,14 +97,11 @@ const settledOnce = ()=>{
 
 /** A pump of an executor's closed side that reads only why it failed (`failed`). */
 const FAILED_ONLY = Object.freeze({ only: { executor: ['failed'] } });
-// An executor can wait for room while it holds a guest lock. Serve its commit
-// too, so another reservation never waits behind it.
-const FUNCTIONS = ['keepRoom', 'kept'];
 /** An executor may be stopped on a memory access inside a guest critical section. */
-const MEMORY_ONLY = Object.freeze({ only: { executor: ['held', 'fault'], store: FUNCTIONS } });
+const MEMORY_ONLY = Object.freeze({ only: { executor: ['held', 'fault'] } });
 /** What an executor asks of the process's account alone, no thread of its put on the process. */
 const ACCOUNT_ONLY = Object.freeze({ only: { executor: ['room', 'refused', 'evict', 'restore',
-    'drop', 'warm', 'lost'], store: FUNCTIONS } });
+    'drop', 'warm', 'lost'] } });
 
 /** How a step answers when nothing is run about it. @param {() => void} reply */
 const DIRECT = reply=>reply();
@@ -225,8 +222,7 @@ export function createBell(run){
  *     unbroken?: import('../../../system/placed-words.js').PlacedWords,
  *     store?: import('../engine.js').TranslationStore | null,
  *     cache?: { join: import('../../cache/module.js').Join,
- *         space: import('../../cache/module.js').CacheSpace,
- *         kept: import('../../cache/module.js').CacheSpace } | null,
+ *         space: import('../../cache/module.js').CacheSpace } | null,
  *     account: { room: ((bytes: number) => boolean) | null,
  *         refused: (refusal: any) => void,
  *         pageFile?: import('@bottlify/cellar').PageFile | null,
@@ -275,11 +271,11 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     const joined = cache?.join() ?? null;
     /**
      * What the executor's translator asks of the run's store across the link
-     * (`store-relay.js`), including room for functions it emits into the run's cache.
+     * (`store-relay.js`).
      */
     const storeAsks = answerStoreAsks({ store,
         space: joined === null ? undefined : cache?.space,
-        kept: cache?.kept, failed: storeFailed });
+        failed: storeFailed });
     /** Whether it joined the run (`attach`): a worker lost before is its attach's failure. */
     let ready = false;
     /**

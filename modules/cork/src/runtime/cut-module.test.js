@@ -12,45 +12,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
-import { MODE_64 } from '../decode/decoder.js';
-import { formRegion } from '../region.js';
-import { features } from '../wasm/features.js';
+import { BATCHES, batchOf } from '../testing/image-batches.js';
 import { decodeFunctions } from '../testing/wasm-liveness.js';
 import { cutModule } from './cut-module.js';
-import { emitBatch } from './emit-built.js';
-import { ownLayout } from './layout.js';
-
-const IMAGE_BASE = 0x401000;
-const FEATURES = features();
-
-/** The first regions of an image, as one batch; every third with its copies.
- * @param {number} bits @param {string} name @param {boolean} place */
-function batchOf(bits, name, place){
-    const image = readFileSync(new URL(`../../bench/micro/images${bits === 64 ? '64' : ''}/${name}`,
-        import.meta.url));
-    const read = (/** @type {number} */ at)=>image[at - IMAGE_BASE] ?? 0xf4;
-    const form = { ...bits === 64 ? { mode: MODE_64 } : {}, translatable: (/** @type {number} */ at)=>
-        at >= IMAGE_BASE && at < IMAGE_BASE + image.length };
-    const entries = [IMAGE_BASE];
-    const regions = [];
-    for (let i = 0; i < entries.length && i < 24; i++)
-    {
-        const region = formRegion(read, entries[i], form);
-        regions.push(region);
-        for (const target of region.blocks.flatMap(block=>block.exit.targets))
-        {
-            if (form.translatable(target) && !entries.includes(target))
-            {
-                entries.push(target);
-            }
-        }
-    }
-    const layout = ownLayout({ ramSize: 8 << 20, hashSlots: 1 << 16,
-        ...bits === 64 ? { bits } : {} });
-    return emitBatch(regions.map((region, i)=>({ region, entryTop: 0, copies: i % 3 === 0 })),
-        layout, FEATURES, { hash: true, place }).module;
-}
 
 /** A module's functions by index: imported ones undefined. @param {Uint8Array} wasm */
 function opened(wasm){
@@ -80,11 +44,7 @@ function exported(wasm){
     return found;
 }
 
-const modules = [32, 64].flatMap(bits=>readdirSync(new URL(
-    `../../bench/micro/images${bits === 64 ? '64' : ''}/`, import.meta.url))
-    .filter(name=>/^(crc|fmath|game|load|lua|sort|str|switch)/.test(name)).sort()
-    .flatMap(name=>[false, true].map(place=>({ where: `${name}, ${place ? 'placed' : 'free'}`,
-        place, wasm: batchOf(bits, name, place) }))));
+const modules = BATCHES.map(one=>({ ...one, wasm: batchOf(one.bits, one.name, one.place) }));
 
 test('a batch module\'s shared functions come first, then each region\'s own, its copies after it,'
     + ' and a region calls no other', ()=>{

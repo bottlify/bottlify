@@ -18,7 +18,7 @@ import { ModuleBuilder } from '../wasm/encoder.js';
 const said = read=>(read === null ? null : { module: [...read.module], labels: read.labels,
     cut: read.cut, closed: read.closed, privateLabels: read.privateLabels,
     entryTop: read.entryTop, instructions: read.instructions, exportName: read.exportName,
-    moduleKey: read.moduleKey, linked: read.linked, shape: read.shape });
+    moduleKey: read.moduleKey, options: read.options, linked: read.linked, shape: read.shape });
 
 test('records of every shape read back as they were put, from any byte; damaged, they are a miss or'
     + ' read without a fault', ()=>{
@@ -44,6 +44,8 @@ test('records of every shape read back as they were put, from any byte; damaged,
             ...maybe({ privateLabels: some(3, ()=>[pick(65536), word()]) }),
             ...maybe({ exportName: `r${pick(3000)}` }), ...maybe({ linked: true }),
             ...maybe({ moduleKey: `cork/227st/x-${pick(9)}/a b/module/${pick(1e9).toString(16)}-1f` }),
+            ...maybe({ options: `${(1 + pick(2 ** 32 - 1)).toString(16).padStart(8, '0')}${
+                word().toString(16).padStart(8, '0')}` }),
             ...maybe({ shape: { hash: pick(2 ** 32).toString(16).padStart(8, '0')
                 + pick(2 ** 32).toString(16).padStart(8, '0'),
             ...flag('wide'), ...flag('narrow'), ...flag('floats'), ...flag('moved'),

@@ -21,7 +21,6 @@ import { machine, observe, piece, random, translateUntil, untilTranslatorsLoaded
 import { createBatchRooms, piecesOf } from './batch-rooms.js';
 import { CACHE_VERSION, moduleDigest, packRegion, unpackRegion } from './cache.js';
 import { emitBatch } from './emit-built.js';
-import { keptEmitCache, putAll, readingSpace } from './kept.js';
 import { ownLayout } from './layout.js';
 import * as recordFrames from './record-frame.js';
 
@@ -127,10 +126,7 @@ for (const [bits, apart] of /** @type {[32 | 64, boolean][]} */ ([[32, false], [
                         // The buffers a thread keeps spare would take the bodies first.
                         trimBodyBuffers();
                     }
-                    const space = readingSpace(()=>undefined, undefined, room);
-                    const batch = emitBatch(jobs, layout, HOST, { ...options, room },
-                        keptEmitCache(space));
-                    const kept = space.taken();
+                    const batch = emitBatch(jobs, layout, HOST, { ...options, room });
                     const digest = moduleDigest(batch.module);
                     const record = packRegion({ module: batch.module, labels: [], cut: [],
                         entryTop: 0, instructions: 0 }, CACHE_VERSION, true);
@@ -141,14 +137,11 @@ for (const [bits, apart] of /** @type {[32 | 64, boolean][]} */ ([[32, false], [
                     rooms.readUntil(batch.module, turn().then(turn).then(()=>{
                         late.push(hashOf(record));
                     }));
-                    const entries = kept.map(({ name: key, bytes })=>({ key,
-                        length: bytes.length, digest: hashOf(bytes) }));
-                    return { batch, store, seen: { digest, record: hashOf(record), entries,
-                        results: batch.results, keptAs: batch.keptAs } };
+                    return { batch, store, seen: { digest, record: hashOf(record),
+                        results: batch.results } };
                 };
                 const plain = arm('own', undefined);
                 assert.ok(plain.batch.module.buffer instanceof ArrayBuffer);
-                assert.ok(plain.seen.entries.length > 0, 'nothing kept');
                 // Every piece an array of its own: what a range holding all of it comes to.
                 const single = piecesOf(null);
                 const arms = [arm('here', rooms.here), arm('single', single.take)];
@@ -281,18 +274,6 @@ test('a batch takes only pages free now, a share of them: no frame of the progra
     assert.deepEqual(emits(), { here: true, pages: 2 }, 'an eighth of those free each time');
     await turn();
     assert.equal(run.pages.free(), free, 'given back');
-});
-
-test('functions handed over in a range are put from there', async()=>{
-    const range = new Uint8Array(new SharedArrayBuffer(4096));
-    const pieces = piecesOf([range]);
-    /** @type {Map<string, Uint8Array>} */
-    const bodies = new Map();
-    const entries = ['a', 'b'].map((name, i)=>({ name, bytes: pieces.take(100).fill(i + 1) }));
-    assert.equal(putAll({ with: ()=>undefined,
-        put: (name, bytes)=>Boolean(bodies.set(name, new Uint8Array(bytes))) }, entries), 0);
-    assert.ok(entries.every(({ bytes })=>bytes.buffer === range.buffer));
-    assert.deepEqual([...bodies.values()].map(bytes=>bytes[99]), [1, 2]);
 });
 
 /** Programs down the translation worker, by what the run gives its batches. */

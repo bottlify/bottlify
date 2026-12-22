@@ -25,6 +25,7 @@ import { stopKinds } from './block-profile.js';
 import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { Cut, cutModule } from './cut-module.js';
+import { same } from './stored-functions.js';
 import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion,
     unpackRegion } from './cache.js';
 import { regionOfSummary, summaryOf } from './summary.js';
@@ -189,9 +190,6 @@ export function createStore(state){
             const shape = unpackRegion(bytes, cacheVersion)?.shape;
             return shape?.hash === one.region.hash ? shape.summary ?? null : null;
         }) ?? null;
-    /** @param {unknown} a @param {unknown} b @returns {boolean} */
-    const same = (a, b)=>a === b || Array.isArray(a) && Array.isArray(b)
-        && a.length === b.length && a.every((value, i)=>same(value, b[i]));
     /**
      * Whether a record's shape is of the code a running region is: its bytes and what it
      * was formed and compiled with.
@@ -754,7 +752,6 @@ export function createStore(state){
     const storeModule = (store, batch)=>{
         const key = moduleKey(namespace, batch.module, batch.digest);
         const { module, packed, framed } = batch;
-        rt.moduleTally?.put(key, module.length);
         const put = store.put(key, packed ?? packRegion({ module, labels: [], cut: [], entryTop: 0,
             instructions: 0 }, cacheVersion, true), framed ? { framed } : undefined).catch(()=>{});
         rt.batchRooms.readUntil(module, put);
@@ -921,7 +918,6 @@ export function createStore(state){
      * @returns {WebAssembly.Module | import('./state.js').Compiling | null}
      */
     const compileStored = (store, key, module)=>{
-        rt.moduleTally?.read(key, module.length);
         if (rt.holding())
         {
             return { length: module.length, start: async()=>{

@@ -12,12 +12,9 @@ import { signalStopped } from './executor-channel.js';
 // Reserve before reporting ready so the same write can be interrupted during boot or later.
 const { parent, extra } = await joined();
 const action = getEnvironmentData('executor-write');
-for (const ask of ['keepRoom', 'room'])
-{
-    const at = parent.ask('store', ask, ['same', 4096]);
-    assert.ok(at >= 0);
-    new Uint8Array(extra.cache.shared.memory.buffer, at, 4096).fill(1);
-}
+const at = parent.ask('store', 'room', ['same', 4096]);
+assert.ok(at >= 0);
+new Uint8Array(extra.cache.shared.memory.buffer, at, 4096).fill(1);
 if (action === 'boot')
 {
     process.exit(7);

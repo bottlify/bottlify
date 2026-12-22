@@ -117,12 +117,11 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     // The layout translations are made for: the process's shared one where it
     // has several executors, whose bytes every executor instantiates over its
     // own state block and tables, given as the instance's bases -- so a
-    // translation's key and its kept function are the same on every executor;
-    // this executor's own otherwise. Whatever reads or writes the state from
-    // here, the helpers included, keeps to the executor's own (`layout`). Made for
-    // the process's range at 0 where it names one (`placedLayout`), the range's place
-    // given to each instance (`RANGE_IMPORT`): the same translation, key, kept function
-    // and compiled module wherever the run put the process.
+    // translation's key is the same on every executor; this executor's own otherwise.
+    // Whatever reads or writes the state from here, the helpers included, keeps to the
+    // executor's own (`layout`). Made for the process's range at 0 where it names one
+    // (`placedLayout`), the range's place given to each instance (`RANGE_IMPORT`): the same
+    // translation, key and compiled module wherever the run put the process.
     const emitLayout = placedLayout(sharedLayout ?? layout);
     const rangeAt = (sharedLayout ?? layout).place ?? 0;
     /** Where the range lies, handed to a region as its last parameter where its width
@@ -284,8 +283,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {number} entryTop  the x87 top it was formed for
  * @property {string} hash      of its bytes, which a relink forms it from again
  * @property {boolean} [linked]  its function is in a relinked module already
- * @property {string} [kept]  where its function is in the run's cache, or why not, as its
- *     last emitting said (`BuiltBatch.keptAs`): a relink names why it emits it again
+ * @property {string} [moduleKey]  the stored module its function is in: a relink takes it there
  * @property {boolean} [wide]  an x87 region compiled for the wide precision controls
  * @property {boolean} [narrow]  an x87 region compiled for single precision
  * @property {boolean} [floats]  of those, one computing on floats in f32 (`floatSingles`)
@@ -358,7 +356,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * relink moves to the instance, and where the store keeps the module.
  * @typedef {{ one: any, built: any, instance: WebAssembly.Instance | null,
  *     source?: string | object, bytes?: StoredModule,
- *     relink?: { store: any, key: string | undefined } }} Waiting
+ *     relink?: { store: any, key: string | undefined, options?: string } }} Waiting
  */
 
 /**

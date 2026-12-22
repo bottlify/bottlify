@@ -188,7 +188,7 @@ const EMITTED = {
     190: 'fcad0097bd257155',
     191: 'fcad0097bd257155',
     // The same code: 192 is for a process's range made at 0 and moved as it is loaded
-    // (`placedLayout`), and a kept function's places.
+    // (`placedLayout`).
     192: 'fcad0097bd257155',
     // A loop that only reads is cleared by its window test no further than a frame.
     193: 'bca6c16def9e51e2',
@@ -262,7 +262,7 @@ const EMITTED = {
     // A switch's base read from a register leads near its jump.
     234: 'e9dd876dd714ad18',
     // rdtsc's import takes what is left of the budget.
-    236: '32ad4a21a523d4d4',
+    237: '32ad4a21a523d4d4',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

@@ -18,13 +18,12 @@
  * clone carries.
  */
 
+import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from '../hash.js';
 import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { DecodeWorkspace } from '../decode/decoder.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
-import { pageFlagsAt } from './layout.js';
-import { PageFlag, readableFrameOffset } from './pages.js';
-import { valueBytes } from './values.js';
+import { readableFrameOffset } from './pages.js';
 import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
 
 /**
@@ -72,36 +71,9 @@ import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
  */
 
 /**
- * Per job, where its function is in the run's cache (`keptAs`: its context's and key's
- * names, or `!` and why it is not kept) and whence it came (`keptHow`: `taken`, or
- * `emitted: ` and why, `missedWhy`).
- * @typedef {BuiltModule & { keptAs: string[], keptHow: string[] }} BuiltBatch
- */
-
-/**
- * @typedef {import('./kept.js').FunctionLoan} FunctionLoan
- * @typedef {import('./kept.js').KeptFunction} KeptFunction
- */
-
-/**
- * The same module context assigns the same helper and import indices.
- * A formed region can match its numeric shape directly. A relink proves
- * that shape by checking the inputs to forming before it builds any blocks.
- *
- * @typedef {Object} EmitCache
- * @property {(signature: string) => string} context  what keys name a module's context by
- * @property {(key: string, shape: ArrayLike<number>) => KeptFunction | undefined} take
- * @property {<T>(key: string, shape: ArrayLike<number> | import('./kept.js').Replay,
- *     consume: (kept: FunctionLoan) => T)
- *     => T | undefined} withFunction  borrow the body for a synchronous call
- * @property {(key: string, shape: ArrayLike<number>, kept: KeptFunction) => void} keep  `kept.body`
- *     may be the module builder's, read during the call only
- * @property {number} hits  the functions this cache handed back
- * @property {string} missed  why the last lookup found nothing: `absent`, `cold` (on the
- *     run's disk), `other key`, `unverified` (shape only) or `shape`; '' after a hit
- * @property {(key: string) => string} nameOf  the name a key's function is kept under
- * @property {ReturnType<typeof import('./kept-tally.js').createKeptTally>} [tally]
- *     counts what is read again, for a run under `timings`
+ * `options`: what its functions were emitted under besides their regions, hashed (`optionsOf`);
+ * `how`: of a relink, whence each job's function came: `taken`, or `emitted: ` and why.
+ * @typedef {BuiltModule & { options: string, how?: string[] }} BuiltBatch
  */
 
 /**
@@ -130,116 +102,48 @@ function contextKey(layout, features, options, leaveOut){
         + (options.checkTransfers ? '/' + TRANSFER_CHECKS_VARIANT : '');
 }
 
-/** @type {Map<string, number>} */
-const EXIT_CODES = new Map(['fallthrough', 'jump', 'jcc', 'loop', 'ret', 'indirect', 'call',
-    'trap', 'hlt', 'refused', 'fault', 'cut'].map((kind, code)=>[kind, code]));
+/** The last text hashed by `optionsOf`: a run's batches differ in it a few times. */
+let lastOptions = '';
+let lastHash = '';
 
-/** Why a call's callee stayed apart (`Apart`), as the number a shape keeps; 0 when none. */
-const APART_CODES = new Map(['blocks', 'bytes', 'shape', 'nested', 'unpredicted', 'translated']
-    .map((apart, code)=>[apart, code + 1]));
-
-/** Where `shapeOf` writes a shape, read before the next region's is written. */
-let shapeWritten = new Float64Array(256);
-
-/**
- * Everything of a formed region the emitter reads that its bytes do not decide
- * -- its blocks' spans and exits, the bytes themselves being the hash's -- as
- * numbers, or null for an exit this does not know.
- *
- * @param {import('../region.js').Region} region
- * @returns {Float64Array | null}  good until the next region's shape is written
- */
-function shapeOf(region){
-    let n = 0;
-    /** @param {number} value */
-    const put = value=>{
-        if (n === shapeWritten.length)
-        {
-            const grown = new Float64Array(2 * n);
-            grown.set(shapeWritten);
-            shapeWritten = grown;
-        }
-        shapeWritten[n++] = value;
-    };
-    for (const { start, end, exit } of region.blocks)
+/** `contextKey` as a record says it: sixteen digits, two lanes of FNV-1a over its characters.
+ * @param {string} text */
+function optionsOf(text){
+    if (text !== lastOptions)
     {
-        const code = EXIT_CODES.get(exit.kind);
-        if (code === undefined)
+        let low = FNV_OFFSET;
+        let high = POSITION_OFFSET;
+        for (let i = 0; i < text.length; i++)
         {
-            return null;
+            const unit = text.charCodeAt(i) & 0xff;
+            low = fnv1aStep(low, unit);
+            high = positionStep(high, unit, i);
         }
-        put(start);
-        put(end);
-        put(code);
-        put(exit.next);
-        put((exit.backEdge ? 1 : 0) | (exit.predicted === true ? 2 : 0)
-            | (APART_CODES.get(exit.apart ?? '') ?? 0) << 2);
-        put(exit.targets.length);
-        exit.targets.forEach(put);
-        const table = exit.table;
-        if (table === undefined)
-        {
-            put(-1);
-        }
-        else
-        {
-            put(table.index);
-            put(table.address);
-            put(table.entries.length);
-            table.entries.forEach(put);
-        }
+        lastOptions = text;
+        lastHash = [high, low].map(lane=>(lane >>> 0).toString(16).padStart(8, '0')).join('');
     }
-    return shapeWritten.subarray(0, n);
+    return lastHash;
 }
 
-/**
- * A job already formed and a request to form it name the same function.
- * @param {EmitJob | RelinkJob} job
- */
-function jobKey({ entryTop, checked, copies, precision, floats, ownWindows, frameFallback }){
-    return JSON.stringify([entryTop, !!checked, !!copies, precision, !!floats, !!ownWindows,
-        frameFallback || 0]);
-}
-
-/**
- * Include every allowed page. Even an unread one can admit a new callee.
- * @typedef {{ form: Uint8Array, lists: [number[], RelinkJob['targets'],
- *     RelinkJob['stops'], RelinkJob['bases']] }} Inputs
- * @param {Pick<RelinkJob, 'targets' | 'stops' | 'bases'>} job
- * @param {Uint8Array} form @param {number[]} pages @param {Inputs} [reuse]
- * @returns {Inputs}
- */
-export function inputsOf(job, form, pages, reuse = undefined){
-    /** @type {Inputs} */
-    const inputs = reuse ?? { form, lists: [pages, undefined, undefined, undefined] };
-    inputs.form = form;
-    inputs.lists[0] = pages;
-    inputs.lists[1] = job.targets;
-    inputs.lists[2] = job.stops;
-    inputs.lists[3] = job.bases;
-    return inputs;
-}
-
-/** A body renumbered for its module, written here and copied by the module (`installKept`). */
+/** A body renumbered for its module, written here and copied by the module (`installFunctions`). */
 let scratch = new Uint8Array(1 << 16);
 
 /**
- * A kept region's functions put into `m` after its others, the indices by which they name
+ * A stored region's functions put into `m` after its others, the indices by which they name
  * each other renumbered for where they land, and the branch hints past a renumbered index
  * moved by the bytes it grew or shrank.
  *
- * @param {ModuleBuilder} m @param {FunctionLoan} kept
- * @returns {{ index: number, copies: number, region: KeptFunction['region'] }}
+ * @param {ModuleBuilder} m @param {import('./stored-functions.js').StoredFunction} stored
+ * @returns {{ index: number, copies: number, region: Omit<BatchRegion, 'exportName'> }}
  */
-function installKept(m, kept){
-    const { count, own, calls, body } = kept;
+function installFunctions(m, { functions, own, calls, body, region }){
+    const count = functions.length;
     const base = m.importedFunctions + m.functions.length;
     let from = 0;
     let call = 0;
     for (let i = 0; i < count; i++)
     {
-        const typeIndex = kept.uint(), length = kept.uint();
-        const declared = kept.numbers(), hints = kept.numbers();
+        const [typeIndex, declared, hints, length] = functions[i];
         const end = from + length;
         let bytes = count === 1 ? body : body.subarray(from, end);
         let moved = hints;
@@ -277,45 +181,7 @@ function installKept(m, kept){
         m.defined(typeIndex, declared, bytes, moved);
         from = end;
     }
-    return { index: base + own, copies: count > 1 ? base + 1 - own : -1,
-        region: kept.region() };
-}
-
-/**
- * Only prepared functions have stable indices. Any other call must name a
- * function in this group so it can move with the caller.
- *
- * @param {ModuleBuilder} m @param {number} first @param {number} own  the region's function
- * @param {KeptFunction['region']} region @returns {KeptFunction | string}
- */
-function keptOf(m, first, own, region){
-    const count = m.importedFunctions + m.functions.length - first;
-    /** @type {KeptFunction['functions']} */
-    const functions = [];
-    /** @type {number[]} */
-    const calls = [];
-    let length = 0;
-    for (let index = first; index < first + count; index++)
-    {
-        const { typeIndex, locals, hints, body, calls: found } =
-            m.functions[index - m.importedFunctions];
-        functions.push([typeIndex, locals, hints, body.length]);
-        if (found)
-        {
-            for (let k = 0; k < found.length; k += 3)
-            {
-                const relative = found[k + 2] - first;
-                if (relative < 0 || relative >= count)
-                {
-                    return 'names another region\'s function';
-                }
-                calls.push(length + found[k], found[k + 1], relative);
-            }
-        }
-        length += body.length;
-    }
-    return { functions, own: own - first, calls, body: m.bodyOf(first),
-        second: count > 1 ? m.bodyOf(first + 1) : undefined, region };
+    return { index: base + own, copies: count > 1 ? base + 1 - own : -1, region };
 }
 
 /**
@@ -328,8 +194,7 @@ function keptOf(m, first, own, region){
  * @param {({ region: import('../region.js').Region, entryTop: number, checked?: boolean,
  *     frameFallback?: number, ownWindows?: boolean,
  *     copies?: boolean, precision?: import('../emit/region.js').X87Precision,
- *     floats?: boolean, inputs?: Inputs } | null)[]} jobs  null for changed bytes;
- *     inputs: the replay signature of a region formed from snapshots;
+ *     floats?: boolean } | null)[]} jobs  null for changed bytes;
  *     checked: an x87 region whose entries test nothing of the stack's shape;
  *     copies: the blocks inside a structured region's loops are entered through copies of
  *     them, where without they have no entry; precision: the precision control its x87 is
@@ -358,11 +223,10 @@ function keptOf(m, first, own, region){
  *     and one out of it counted (`finishModule`); resume: a miss of the hash runs the
  *     interpreter tier in wasm (`prepareModule`); memory: how the modules import the
  *     memory, shared for a shared one
- * @param {EmitCache} [cache]  functions emitted before, taken again rather than emitted
  * @returns {BuiltBatch}
  */
-export function emitBatch(jobs, layout, features, options = {}, cache = undefined){
-    return emitJobs(jobs.length, index=>jobs[index], layout, features, options, cache);
+export function emitBatch(jobs, layout, features, options = {}){
+    return emitJobs(jobs.length, index=>jobs[index], layout, features, options);
 }
 
 /** @typedef {NonNullable<Parameters<typeof emitBatch>[0][number]>} EmitJob */
@@ -397,17 +261,15 @@ const listOf = of=>(of.size === 0 ? NOTHING : [...of]);
 
 /**
  * A relink forms one miss at a time so only one region needs to fit.
- * `before` gives each job's last `keptAs` for diagnosing misses.
  * @param {number} count @param {(index: number) => EmitJob | RelinkJob | null} jobAt
  * @param {{ form: (index: number) => import('../region.js').Region,
- *     inputs: (job: RelinkJob) => Inputs | undefined, read: (address: number) => number }} [replay]
+ *     take?: (index: number, options: string)
+ *         => import('./stored-functions.js').StoredFunction | string }} [replay]
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @param {Parameters<typeof emitBatch>[2]} features @param {EmitCache | undefined} cache
+ * @param {Parameters<typeof emitBatch>[2]} features
  * @param {NonNullable<Parameters<typeof emitBatch>[3]>} options
- * @param {(string | undefined)[]} [before] @returns {BuiltBatch} */
-function emitJobs(count, jobAt, layout, features, options, cache, before = undefined,
-    replay = undefined)
-{
+ * @returns {BuiltBatch} */
+function emitJobs(count, jobAt, layout, features, options, replay = undefined){
     const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && options.timings === true
         ? ()=>performance.now() : ()=>0;
     const leaveOut = options.leaveOut instanceof Set
@@ -438,25 +300,21 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
         ...(options.trapPort === undefined ? {} : { trapPort: options.trapPort }),
     });
     const emitAt = clock();
-    if (cache)
-    {
-        m.relocateFrom = m.importedFunctions + m.functions.length;
-    }
-    const prepared = cache === undefined ? ''
-        : cache.context(contextKey(layout, features, options, leaveOut));
-    const contextName = cache === undefined ? '' : cache.nameOf(prepared);
-    /** @type {string[]} */
-    const keptAs = new Array(count).fill('!emit failed');
-    /** @type {string[]} */
-    const keptHow = new Array(count).fill('emitted: failed');
+    const under = optionsOf(contextKey(layout, features, options, leaveOut));
+    /** @type {string[] | undefined} */
+    const how = replay?.take && new Array(count).fill('emitted: failed');
     /** Each job's function, for the dispatcher. @type {(number | null)[]} */
     const functions = new Array(count).fill(null);
-    /** @param {FunctionLoan} kept */
-    const install = kept=>installKept(m, kept);
+    /** @param {number} index @param {string} what */
+    const say = (index, what)=>{
+        if (how !== undefined)
+        {
+            how[index] = what;
+        }
+    };
     /** @param {number} index @returns {BuiltBatch['results'][number]} */
     const changed = index=>{
-        keptAs[index] = before?.[index] ?? '!changed';
-        keptHow[index] = 'emitted: changed';
+        say(index, 'emitted: changed');
         return { ok: false, message: 'changed' };
     };
     /** @type {BuiltBatch['results']} */
@@ -471,50 +329,30 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
         const { entry, hash } = 'region' in job ? job.region : job;
         try
         {
-            const key = cache === undefined ? '' : `${prepared}:${entry}:${hash}:${jobKey(job)}`;
-            const inputs = 'region' in job ? job.inputs : replay?.inputs(job);
-            let kept = replay && inputs !== undefined
-                ? cache?.withFunction(key, { inputs, read: replay.read }, install) : undefined;
-            let region = 'region' in job ? job.region : undefined;
-            let shape = null;
-            if (kept === undefined)
-            {
-                region ??= replay?.form(index);
-                if (!region || region.hash !== hash)
-                {
-                    return changed(index);
-                }
-                shape = cache === undefined ? null : shapeOf(region);
-                if (shape && (!replay || cache?.missed === 'unverified'))
-                {
-                    kept = cache?.withFunction(key, shape, install);
-                }
-            }
+            const found = replay?.take?.(index, under);
             let functionIndex;
             let copiesIndex = -1;
             /** @type {Omit<BatchRegion, 'exportName'>} */
             let built;
-            const here = !kept && shape === null ? '' : `${contextName} ${cache?.nameOf(key)}`;
-            if (kept !== undefined)
+            if (typeof found === 'object')
             {
-                functionIndex = kept.index;
-                copiesIndex = kept.copies;
-                built = kept.region;
-                keptAs[index] = here;
-                keptHow[index] = 'taken';
+                const taken = installFunctions(m, found);
+                functionIndex = taken.index;
+                copiesIndex = taken.copies;
+                built = taken.region;
+                say(index, 'taken');
             }
             else
             {
-                keptHow[index] = `emitted: ${cache === undefined ? 'no run cache'
-                    : shape === null ? 'shape unknown'
-                        : missedWhy(before?.[index], here, cache.missed)}`;
-                const { functions: made, types, globals, imports } = m;
-                const madeBefore = made.length, typesBefore = types.length;
-                const globalsBefore = globals.length, importsBefore = imports.length;
+                const region = 'region' in job ? job.region : replay?.form(index);
+                if (!region || region.hash !== hash)
+                {
+                    return changed(index);
+                }
+                say(index, `emitted: ${found}`);
                 // The emitter adds the function only once the region is written,
                 // so a region it fails on leaves the module as it was.
-                const formed = /** @type {import('../region.js').Region} */ (region);
-                const translation = emitRegion(context, formed,
+                const translation = emitRegion(context, region,
                     { entryTop, checked: checked === true, copies: copies === true, precision,
                         floats: floats === true, frameFallback: frameFallback || 0,
                         ownWindows: ownWindows === true });
@@ -533,32 +371,6 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
                     relaxedReads: listOf(translation.relaxedReads),
                     x87RelaxedReads: translation.x87RelaxedReads,
                 };
-                // Kept only when the region added its function, and its copies'
-                // when it has them, and nothing else to the module: what they name
-                // of it is then what `prepareModule` hands out alike in every
-                // module, and each other.
-                const first = m.importedFunctions + madeBefore;
-                const keeping = cache === undefined ? 'no run cache'
-                    : shape === null ? 'shape unknown'
-                        : made.length === madeBefore + (copiesIndex >= 0 ? 2 : 1)
-                            && functionIndex >= first
-                            && types.length === typesBefore && globals.length === globalsBefore
-                            && imports.length === importsBefore
-                            ? keptOf(m, first, functionIndex, built)
-                            : 'adds more to the module';
-                if (typeof keeping === 'string')
-                {
-                    keptAs[index] = `!${keeping}`;
-                }
-                else
-                {
-                    if (inputs !== undefined && formed.sources?.length)
-                    {
-                        keeping.formation = { inputs, sources: formed.sources };
-                    }
-                    cache?.keep(key, /** @type {Float64Array} */ (shape), keeping);
-                    keptAs[index] = here;
-                }
             }
             const exportName = `r${index}`;
             m.exportFunction(exportName, functionIndex);
@@ -583,39 +395,8 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
     const encodedAt = clock();
     // Room before the bytes for the record the store keeps them as (`packRegion`).
     const module = m.toBytes(RECORD_ROOM);
-    const batch = { module, results, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
-        keptAs, keptHow };
-    cache?.tally?.batch(batch, before);
-    return batch;
-}
-
-/**
- * Why a function emitted again was not taken from the run's cache, by where it was the
- * last time (`keptAs`, undefined for a job no relink asked of) and where it is asked now.
- *
- * @param {string | undefined} last @param {string} here
- * @param {string} missed  the cache's `missed`
- */
-function missedWhy(last, here, missed){
-    if (last === undefined || last === '')
-    {
-        return 'never emitted in this run';
-    }
-    if (last.startsWith('!'))
-    {
-        return `not kept: ${last.slice(1)}`;
-    }
-    if (last.slice(0, last.indexOf(' ')) !== here.slice(0, here.indexOf(' ')))
-    {
-        return 'context differs';
-    }
-    if (last !== here)
-    {
-        return 'job differs';
-    }
-    return missed === 'absent' ? 'gone from the run\'s cache'
-        : missed === 'cold' ? 'on the run\'s disk, not back in time'
-            : missed === 'other key' ? 'its name holds another key' : 'shape differs';
+    return { module, results, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
+        options: under, ...how ? { how } : {} };
 }
 
 /**
@@ -663,8 +444,8 @@ export function relinkJob(region, one, precision){
         ...formationOf(region, one.targets), formable: [...region.formable ?? region.pages ?? []] };
 }
 
-/** A nested relink must leave the outer job's instructions and signature intact.
- * @type {{workspace: DecodeWorkspace, chunks: Int16Array[], signature?: Uint8Array}[]} */
+/** A nested relink must leave the outer job's instructions intact.
+ * @type {{workspace: DecodeWorkspace, chunks: Int16Array[]}[]} */
 const idleDecoders = [];
 
 /**
@@ -676,19 +457,20 @@ const idleDecoders = [];
  *     pages?: [number, Uint8Array][], ram?: RelinkPages, formable?: number[],
  *     form: { maxBlocks: number, leafCalls?: boolean,
  *         helpers?: boolean | readonly import('../helpers.js').RuntimeHelper[] },
- *     kept?: (string | undefined)[] }} relink
+ *     from?: (import('./stored-functions.js').StoredAt | undefined)[] }} relink
  *     `pages` copies of every page forming read, or `ram` those pages where they lie,
  *     `formable` the ones a job without its own may span (all of the given when absent),
- *     `kept` each running region's `keptAs` (`emitJobs`)
+ *     `from` where each running region's function is stored, a module's regions together
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
  *     armHost?: boolean }} features
  * @param {Parameters<typeof emitBatch>[3]} [options]
- * @param {EmitCache} [cache]
+ * @param {ReturnType<typeof import('./stored-functions.js').storedFunctions>} [stored]
+ *     the functions of the regions `from` names, taken rather than emitted
  * @returns {BuiltBatch}
  */
-export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, features,
-    options = {}, cache = undefined)
+export function relinkBatch({ jobs, pages, ram, form, formable, from }, layout, features,
+    options = {}, stored = undefined)
 {
     // The pages formed over: copies of them by page, or their numbers, read
     // where they lie in the guest's memory (`RelinkPages`).
@@ -697,10 +479,6 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
     const memory = ram === undefined ? null : new Uint8Array(ram.buffer);
     // The pages a region may be formed over: its own, else the batch's, else the given.
     const batchFormable = formable === undefined ? given : new Set(formable);
-    let allowed = formable;
-    /** @type {Inputs | undefined} */
-    let inputs;
-    const flags = ram && pageFlagsAt(ram);
     // The page read last, kept: forming reads a region's bytes in runs.
     let lastPage = -1;
     /** @type {Uint8Array | undefined} */
@@ -732,30 +510,12 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
         }
         return lastBytes?.[address & 0xfff] ?? 0;
     };
-    // A denied page can read as all zeros. Those zeros cannot prove permission.
-    /** @param {number} address */
-    const verify = address=>{
-        if (ram && memory && flags !== undefined && address >>> 12 !== lastPage)
-        {
-            const page = address >>> 12;
-            const flag = memory[flags + Math.floor(ram.codeBase / 4096) + page];
-            if (!given.has(page) || flag === undefined
-                || (flag & (PageFlag.INACCESSIBLE | PageFlag.NO_EXECUTE | PageFlag.VOLATILE)) !== 0)
-            {
-                return -1;
-            }
-        }
-        return read(address);
-    };
     const decoder = idleDecoders.pop() ?? { workspace: new DecodeWorkspace(), chunks: [] };
     const { workspace, chunks } = decoder;
-    // The module context omits forming limits and helpers. Only the lists vary by job.
-    // The cache consumes them synchronously, including on a miss that keeps a function.
-    const signature = cache && (decoder.signature = valueBytes(form, decoder.signature));
-    // A writer could change a byte between its decoding and its inclusion in
-    // sources. On shared memory misses give both the first value observed.
+    // A writer could change a byte between its decoding and its hash. On shared memory both
+    // are given the first value observed.
     /** @type {Map<number, Int16Array> | null} */
-    const seen = cache && ram && typeof SharedArrayBuffer !== 'undefined'
+    const seen = ram && typeof SharedArrayBuffer !== 'undefined'
         && ram.buffer instanceof SharedArrayBuffer ? new Map() : null;
     // Keep only small runs of observed bytes. A jump to a distant page need
     // not copy a page, and an unread byte (-1) may still change.
@@ -834,20 +594,13 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
         return emitJobs(jobs.length, index=>{
             lastPage = -1;
             return jobs[index];
-        }, layout, features, options, cache, kept, {
-            form: formAt, read: verify,
-            inputs(job){
-                if (signature)
-                {
-                    const pagesAllowed = job.formable ?? (allowed ??= [...given.keys()]);
-                    inputs = inputsOf(job, signature, pagesAllowed, inputs);
-                }
-                return inputs;
-            },
-        });
+        }, layout, features, options, { form: formAt,
+            ...from ? { take: (index, under)=>(stored === undefined ? 'no store to read'
+                : stored.take(from[index], jobs[index], under)) } : {} });
     }
     finally
     {
+        stored?.release();
         idleDecoders.push(decoder);
     }
 }

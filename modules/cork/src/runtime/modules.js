@@ -336,7 +336,6 @@ export function createModules(state){
                 if (from !== undefined && to !== undefined && from !== to)
                 {
                     retire(from);
-                    rt.moduleTally?.replaced(from);
                 }
             }
             leaveHeld(record);

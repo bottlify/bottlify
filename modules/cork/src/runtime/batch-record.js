@@ -13,7 +13,6 @@
 /**
  * @typedef {Parameters<typeof import('./emit-built.js').relinkBatch>[0]} Request
  * @typedef {import('./emit-built.js').BuiltBatch} Batch
- * @typedef {{name: string, bytes: Uint8Array}} Handed
  * @typedef {{memory: WebAssembly.Memory, at: number, bytes: number}} Workspace
  */
 
@@ -139,7 +138,7 @@ Object.freeze(empty);
 const precisions = [undefined, 'wide', 'narrow', 'mixed'];
 
 /** @param {Float64Array | null} words @param {Request} request */
-export function writeRequest(words, { jobs, kept, pages, ram, formable }){
+export function writeRequest(words, { jobs, from, pages, ram, formable }){
     const row = new RecordWords(words);
     const text = [];
     row.at = jobs.length;
@@ -153,8 +152,8 @@ export function writeRequest(words, { jobs, kept, pages, ram, formable }){
         row.put((job.checked ? 1 : 0) | (job.copies ? 2 : 0) | (job.floats ? 4 : 0)
             | (job.ownWindows ? 8 : 0) | precisions.indexOf(job.precision) << 4);
         row.put(job.frameFallback ?? 0);
-        const name = kept?.[i];
-        row.put(name === undefined ? -1 : text.push(name) - 1);
+        const at = from?.[i];
+        row.put(at === undefined ? -1 : text.push(at.record, at.key, at.module) - 3);
         row.numbers(job.formable);
         row.numbers(job.stops);
         row.pairs(job.bases);
@@ -190,16 +189,18 @@ export function readRequest(words, { count, end, tail, text, copies, ram }, form
     const row = new RecordWords(words, tail);
     /** @type {Request['jobs']} */
     const jobs = new Array(count);
-    /** @type {Request['kept']} */
-    let kept;
+    /** @type {Request['from']} */
+    let from;
     for (let i = 0; i < count; i++)
     {
         row.at = row.get(i);
         const entry = row.take(), entryTop = row.take(), hash = text[row.take()];
-        const flags = row.take(), frameFallback = row.take(), name = row.take();
-        if (name >= 0)
+        const flags = row.take(), frameFallback = row.take();
+        const at = row.take();
+        if (at >= 0)
         {
-            (kept ??= new Array(count))[i] = text[name];
+            (from ??= new Array(count).fill(undefined))[i] = { record: text[at], key: text[at + 1],
+                module: text[at + 2] };
         }
         jobs[i] = { entry, entryTop, hash, checked: !!(flags & 1),
             copies: !!(flags & 2), floats: !!(flags & 4), ownWindows: !!(flags & 8),
@@ -217,36 +218,32 @@ export function readRequest(words, { count, end, tail, text, copies, ram }, form
     }
     row.at = end;
     const formable = row.readNumbers(), numbers = row.readNumbers();
-    return { jobs, kept, form, formable, ram: ram && { ...ram, pages: numbers ?? [] },
+    return { jobs, ...from ? { from } : {}, form, formable,
+        ram: ram && { ...ram, pages: numbers ?? [] },
         pages: ram ? undefined : copies.map(bytes=>[row.take(), bytes]) };
 }
 
-/** @param {Float64Array | null} words @param {Batch} batch @param {Handed[]} handed */
-export function writeAnswer(words, batch, handed){
+/** @param {Float64Array | null} words @param {Batch} batch */
+export function writeAnswer(words, batch){
     const row = new RecordWords(words);
-    const count = batch.results.length;
-    // Each result has three strings, including a failure. Diagnostics follow
-    // them and the kept names stay at the end for readAnswer.
+    const { results, how, module, packed, framed, digest, options, emitMs, encodeMs } = batch;
+    const count = results.length;
+    // Each result has a string, a failure its message; diagnostics follow them.
     /** @type {string[]} */
-    const text = new Array(3 * count);
+    const text = new Array(count);
     row.at = count;
     for (let i = 0; i < count; i++)
     {
         row.set(i, row.at);
-        const result = batch.results[i];
-        const at = i * 3;
-        text[at] = batch.keptAs[i];
-        text[at + 1] = batch.keptHow[i];
-        row.put(at);
+        const result = results[i];
+        row.put(result.ok ? 1 : 0);
         if (!result.ok)
         {
-            text[at + 2] = result.message;
-            row.put(-at - 3);
+            text[i] = result.message;
             continue;
         }
         const r = result.region;
-        text[at + 2] = r.exportName;
-        row.put(at + 2);
+        text[i] = r.exportName;
         row.put(r.entryTop);
         row.put(r.instructions);
         row.put(r.x87RelaxedReads);
@@ -261,36 +258,24 @@ export function writeAnswer(words, batch, handed){
             row.pairs(r.privateLabels);
         }
     }
-    /** @type {Uint8Array[]} */
-    const bodies = new Array(handed.length);
-    for (let i = 0; i < handed.length; i++)
-    {
-        text.push(handed[i].name);
-        bodies[i] = handed[i].bytes;
-    }
-    const { module, packed, framed, digest, emitMs, encodeMs } = batch;
-    return { module, packed, framed, digest, emitMs, encodeMs, count, text, tail: row.tail, bodies,
-        end: row.at };
+    return { module, packed, framed, digest, options, emitMs, encodeMs, count, text, how,
+        tail: row.tail, end: row.at };
 }
 
 /** @param {Float64Array | null} words @param {ReturnType<typeof writeAnswer>} record
- * @returns {{batch: Batch, kept: Handed[]}} */
-export function readAnswer(words, { count, end, text, tail, bodies, module, packed, framed, digest,
-    emitMs, encodeMs })
+ * @returns {Batch} */
+export function readAnswer(words, { count, end, text, how, tail, module, packed, framed, digest,
+    options, emitMs, encodeMs })
 {
     const row = new RecordWords(words, tail);
     /** @type {Batch['results']} */
     const results = new Array(count);
-    const keptAs = new Array(count), keptHow = new Array(count);
     for (let i = 0; i < count; i++)
     {
         row.at = row.get(i);
-        const at = row.take(), name = row.take();
         const limit = i + 1 < count ? row.get(i + 1) : end;
-        keptAs[i] = text[at];
-        keptHow[i] = text[at + 1];
-        results[i] = name < 0 ? { ok: false, message: text[-name - 1] }
-            : { ok: true, region: { exportName: text[name], entryTop: row.take(),
+        results[i] = row.take() === 0 ? { ok: false, message: text[i] }
+            : { ok: true, region: { exportName: text[i], entryTop: row.take(),
                 instructions: row.take(), x87RelaxedReads: row.take(),
                 labels: row.readPairs() ?? empty,
                 cut: row.readNumbers() ?? empty, closed: row.readNumbers() ?? empty,
@@ -299,9 +284,8 @@ export function readAnswer(words, { count, end, text, tail, bodies, module, pack
                 relaxedReads: row.readPairs(text) ?? empty,
                 ...row.at < limit ? { privateLabels: row.readPairs() } : {} } };
     }
-    const kept = bodies.map((bytes, i)=>({ name: text[text.length - bodies.length + i], bytes }));
-    return { batch: { results, keptAs, keptHow, module, packed, framed, digest,
-        emitMs, encodeMs }, kept };
+    return { results, ...how ? { how } : {}, module, packed, framed, digest, options, emitMs,
+        encodeMs };
 }
 
 /**
@@ -310,12 +294,10 @@ export function readAnswer(words, { count, end, text, tail, bodies, module, pack
  * `postMessage` throw - the answer never went.
  *
  * @param {{ module: Uint8Array, packed?: Uint8Array, framed?: Uint8Array }} batch
- * @param {{ bytes: Uint8Array }[]} handed
  * @returns {ArrayBuffer[]}
  */
-export function transferOf(batch, handed){
+export function transferOf(batch){
     const { module, packed = module, framed = module } = batch;
-    const buffers = new Set([module.buffer, packed.buffer, framed.buffer,
-        ...handed.map(({ bytes })=>bytes.buffer)]);
+    const buffers = new Set([module.buffer, packed.buffer, framed.buffer]);
     return [...buffers].filter(buffer=>buffer instanceof ArrayBuffer);
 }
