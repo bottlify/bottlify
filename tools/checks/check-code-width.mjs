@@ -56,7 +56,6 @@ const KNOWN = {
     'layers/graphics/seam/d3d10.js': { placeCode: CALLER },
     'layers/win32/d3dx9/effect.js': { placeResolve: 'codeOf picks the compiled code by width' },
     'layers/win32/d3dx9/line.js': { guest: SLOT },
-    'layers/win32/kernel32/actctx.js': { guest: EXPORT },
     'layers/win32/kernel32/heap.js': { place: EXPORT },
     'layers/win32/kernel32/process.js': { place: EXPORT, placedSleep: EXPORT },
     'layers/win32/kernel32/slimsync.js': { srwPlaced: EXPORT, place: EXPORT,

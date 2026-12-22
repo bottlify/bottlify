@@ -664,12 +664,11 @@ export function createAudioClients(host, endpoint){
     /**
      * IAudioStreamVolume and IChannelAudioVolume: the same five calls over a
      * stream's own channels and over the session's. The session's takes an
-     * event context after each level, and refuses a null as a remote call
-     * does, where the stream's answers E_POINTER.
+     * event context (`context`, as a signature has it) after each level, and
+     * refuses a null as a remote call does, where the stream's answers E_POINTER.
      *
      * @param {string} id @param {(stream: any) => number[]} levels
-     * @param {string} context  the parameter after a level, as a signature has it
-     * @param {number} nullError
+     * @param {string} context @param {number} nullError
      * @returns {import('./objects.js').ComInterfaceDescriptor}
      */
     const channelVolume = (id, levels, context, nullError)=>({
