@@ -69,7 +69,7 @@ const CUT = {
         [/extraSurfacesOf /, 3], [/prepareProgram /, 3], [/bufferFor /, 3],
         [/drawIndexedPrimitive /, 3], [/<- take render\.js/, 3], [/prepareDraw /, 3],
         [/shaderVertexBlocks /, 3], [/record render\.js/, 3], [/replayInto /, 4],
-        [/next :0 <- replay /, 3], [/pipelineKey /, 3], [/keepBounded /, 3],
+        [/next :0 <- replay /, 3], [/pipelineKey /, 3], [/keepState /, 3],
         [/constantBlocks /, 3], [/noteRead /, 3], [/^clock render\.js/, 11],
         [/^play replay\.js/, 3], [/samplerFlagsOf /, 3], [/allSettled /, 3]],
 };

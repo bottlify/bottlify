@@ -2433,40 +2433,59 @@ test('recorded: a fan drawn from user memory is expanded, and unbinds stream zer
     out.buffer.release();
 });
 
-test('a state drawn between any number of others is prepared once, and the one let go of is the'
-    + ' one drawn longest ago', async()=>{
-    // As many preparations as `PREPARED_CACHE_LIMIT` keeps.
-    const KEPT = 64;
-    const { device } = harness();
+test('a frame of any number of states prepares each once, and states no frame draws go', async()=>{
+    // More than `PREPARED_KEPT`: kept as the last sixty-four drawn with, a frame of more let go
+    // of every state before its next draw and prepared all of them again in every frame.
+    const [STATES, KEPT] = [200, 64];
+    const { device } = harness({ gpu: { quiet: true } });
+    assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
+    /** How many states a frame of these prepared. @param {number} from @param {number} count */
+    const frame = async(from, count)=>{
+        const before = device.diagnostics().prepared.built;
+        assert.equal(device.BeginScene(), D3D_OK);
+        for (let state = from; state < from + count; state++)
+        {
+            assert.equal(device.SetRenderState(D3DRS.ALPHAREF, state), D3D_OK);
+            assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(60), 20),
+                D3D_OK);
+        }
+        assert.equal(device.EndScene(), D3D_OK);
+        assert.equal(device.Present(), D3D_OK);
+        await device.idle();
+        return device.diagnostics().prepared.built - before;
+    };
+    assert.equal(await frame(0, STATES), STATES);
+    for (let f = 0; f < 20; f++)
+    {
+        assert.equal(await frame(0, STATES), 0, `frame ${f} draws with what was prepared`);
+    }
+    assert.equal(device.diagnostics().preparedDropped, 0);
+    // Few enough are kept whether they are drawn or not; past that, only the drawn.
+    for (let f = 0; f < 20; f++)
+    {
+        await frame(0, 10);
+    }
+    assert.equal(device.diagnostics().preparedDropped, STATES - 10);
+    assert.equal(await frame(0, KEPT), KEPT - 10);
+    for (let f = 0; f < 20; f++)
+    {
+        await frame(0, 1);
+    }
+    assert.equal(await frame(0, KEPT), 0);
+});
+
+test('states without number in a frame that never ends are let go of at a bound', ()=>{
+    const { device } = harness({ gpu: { quiet: true } });
     assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
     assert.equal(device.BeginScene(), D3D_OK);
-    /** Draws under a state of its own; whether it was prepared anew. @param {number} state */
-    const drawn = state=>{
-        const before = device.diagnostics().prepared.built;
-        assert.equal(device.SetRenderState(D3DRS.ALPHAREF, state), D3D_OK);
+    const MOST = 2048;
+    for (let state = 0; state <= MOST; state++)
+    {
+        assert.equal(device.SetRenderState(D3DRS.TEXTUREFACTOR, state), D3D_OK);
         assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(60), 20), D3D_OK);
-        return device.diagnostics().prepared.built > before;
-    };
-    assert.ok(drawn(0));
-    for (let state = 1; state < 3 * KEPT; state++)
-    {
-        assert.ok(drawn(state), `state ${state} is new`);
-        assert.ok(!drawn(0), `the state drawn throughout is kept past ${state} others`);
     }
-    assert.equal(device.diagnostics().preparedDropped, 2 * KEPT);
-    // The kept ones, all but the oldest drawn again: one more lets go of that one.
-    const oldest = 2 * KEPT + 1;
-    for (let state = oldest + 1; state < 3 * KEPT; state++)
-    {
-        assert.ok(!drawn(state), `state ${state} is kept`);
-    }
-    assert.ok(!drawn(0));
-    assert.ok(drawn(3 * KEPT));
-    assert.ok(!drawn(oldest + 1), 'one drawn since stays');
-    assert.ok(drawn(oldest), 'the one drawn longest ago went');
-    assert.equal(device.EndScene(), D3D_OK);
-    assert.equal(device.Present(), D3D_OK);
-    await device.idle();
+    assert.equal(device.diagnostics().prepared.built, MOST + 1);
+    assert.equal(device.diagnostics().preparedDropped, MOST);
 });
 
 test('a frame replayed holds nothing its commands named once its list is taken again', async()=>{
