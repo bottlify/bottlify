@@ -4,8 +4,9 @@
  * See LICENSE for details
  */
 
-import { createRingMemory, createSeqlockMemory, createTableMemory, openByteRing, openSeqlock,
-    openTable, ringBytes, ringMemoryAt, seqlockBytes, tableBytes } from '@bottlify/cellar';
+import { bufferReaching, createRingMemory, createSeqlockMemory, createTableMemory, openByteRing,
+    openSeqlock, openTable, ringBytes, ringMemoryAt, seqlockBytes,
+    tableBytes } from '@bottlify/cellar';
 
 /**
  * The track table's layout and the arithmetic that reads it: resampling and
@@ -359,8 +360,10 @@ export function createTable(table, outputRate, arena, maker){
  * there, which a voice's `BASE` counts from.
  *
  * @param {Uint8Array} table
+ * @param {{ buffer: ArrayBufferLike } | null} [memory]  the table's, for a thread
+ *     whose view of it may end before the arena: the memory grew since the thread last looked
  */
-export function tableViews(table){
+export function tableViews(table, memory = null){
     const buffer = sharedOf(table);
     const { byteOffset } = table;
     const slots = [];
@@ -379,7 +382,8 @@ export function tableViews(table){
         arenaAt: words[ARENA_HEAD] * ARENA_UNIT,
         maker: words[MAKER],
         arenaStart,
-        arena: new Uint8Array(buffer, arenaStart, ARENA_BYTES),
+        arena: new Uint8Array(memory === null ? buffer
+            : bufferReaching(memory, arenaStart + ARENA_BYTES), arenaStart, ARENA_BYTES),
     };
 }
 
@@ -421,11 +425,11 @@ const createSource = ()=>({ bytes: new Uint8Array(0), mask: -1, origin: 0, start
  * A track table as the device opens it, once: everything a block reads,
  * made here so that a block makes nothing.
  *
- * @param {Uint8Array} table
+ * @param {Uint8Array} table @param {Parameters<typeof tableViews>[1]} [memory]
  * @returns {PlayedTable}
  */
-export function playedTable(table){
-    const views = tableViews(table);
+export function playedTable(table, memory = null){
+    const views = tableViews(table, memory);
     return {
         rate: wordsOf(views.rate),
         counts: writerOf(views.counts),

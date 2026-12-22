@@ -11,7 +11,8 @@ import { soundMemory } from './sound.fixture.js';
 import {
     resampleInto, createTable, tableViews, playedTable, writerOf,
     STATE, OPENING, GENERATION, RATE, CHANNELS, BITS, GAIN, PAUSED, DROP_TO,
-    STATE_OPEN, GAIN_SCALE, TABLE_BYTES, KIND, KIND_DMA, BASE, LENGTH, LOOPING, PLAY, PLAYS,
+    STATE_OPEN, GAIN_SCALE, ARENA_BYTES, TABLE_BYTES, KIND, KIND_DMA, BASE,
+    LENGTH, LOOPING, PLAY, PLAYS,
     FRESH, STREAM, STREAMS, POSITION, LAPS, ENDS, HELD, ENDED, GAVE_UP,
     FLOAT_SAMPLES, pcmSample,
 } from './mix.js';
@@ -163,6 +164,21 @@ test('gain scales the samples and a paused slot contributes nothing', ()=>{
 test('a mixer over the table stays within TABLE_BYTES', ()=>{
     const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
     assert.equal(mixer.table.byteLength, TABLE_BYTES);
+});
+
+test('a table placed before its memory grew is opened with an arena past what the view of it'
+    + ' reaches', ()=>{
+    const PAGE = 65536;
+    const tablePages = Math.ceil(TABLE_BYTES / PAGE);
+    const memory = new WebAssembly.Memory({ initial: tablePages, maximum: 4096, shared: true });
+    // What the audio thread's look at the memory still is once another thread grew it.
+    const early = new Uint8Array(memory.buffer, 0, TABLE_BYTES);
+    memory.grow(1 + ARENA_BYTES / PAGE);
+    const at = tablePages * PAGE;
+    createTable(new Uint8Array(memory.buffer, 0, TABLE_BYTES), 48000, { at, start: at + PAGE }, 1);
+    tableViews(new Uint8Array(memory.buffer, 0, TABLE_BYTES)).arena[ARENA_BYTES - 1] = 7;
+    assert.throws(()=>playedTable(early), RangeError, 'the view of it alone does not reach');
+    assert.equal(playedTable(early, memory).arena[ARENA_BYTES - 1], 7);
 });
 
 /**
