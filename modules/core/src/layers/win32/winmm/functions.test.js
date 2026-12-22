@@ -117,12 +117,36 @@ async function deviceOf(mixer){
     };
 }
 
+const TIMERR_NOCANDO = 97;
+
 test('the clock a frame loop reads is the guest\'s own', ()=>{
     const m = machine();
     assert.equal(m.winmm.timeGetTime.handler([]), 1000);
     m.tick(250);
     assert.equal(m.winmm.timeGetTime.handler([]), 1250,
         'it moves with the guest, not with the host');
+});
+
+test('a timer period is granted from a millisecond up, ended as often as begun, and the clock '
+    + 'counts milliseconds with it and without', ()=>{
+    const m = machine();
+    const { timeBeginPeriod: begin, timeEndPeriod: end, timeGetTime } = m.winmm;
+    m.tick(20);
+    assert.equal(timeGetTime.handler([]), 1020);
+    assert.equal(begin.handler([0]), TIMERR_NOCANDO);
+    assert.equal(end.handler([0]), TIMERR_NOCANDO);
+    assert.equal(end.handler([1]), TIMERR_NOCANDO, 'nobody began it');
+    assert.equal(begin.handler([1]), 0);
+    assert.equal(end.handler([2]), TIMERR_NOCANDO, 'another period');
+    assert.equal(end.handler([1]), 0);
+    assert.equal(end.handler([1]), TIMERR_NOCANDO);
+    assert.equal(end.handler([16]), 0, 'the tick and longer: nothing to hold');
+    for (let held = 0; held < 0xffff; held++)
+    {
+        begin.handler([1]);
+    }
+    assert.equal(begin.handler([1]), TIMERR_NOCANDO, 'held as often as it may be');
+    assert.equal(timeGetTime.handler([]), 1020);
 });
 
 test('a buffer just written is queued, and is not yet done', ()=>{
@@ -955,7 +979,6 @@ test('PlaySound plays a WAVE image from memory, loops it, and null stops it', as
 test('the timer reports the periods timeSetEvent accepts', ()=>{
     // timer.c test_timeGetDevCaps.
     const m = machine();
-    const TIMERR_NOCANDO = 97;
     assert.equal(m.winmm.timeGetDevCaps.handler([0x400, 0]), TIMERR_NOCANDO);
     assert.equal(m.winmm.timeGetDevCaps.handler([0, 8]), TIMERR_NOCANDO);
     assert.equal(m.winmm.timeGetDevCaps.handler([0, 0]), TIMERR_NOCANDO);

@@ -336,7 +336,8 @@ export function createKernelModule(){
             // reads, so a program calibrating one against the other measures the
             // frequency CPUID states, on whichever executor it reads it.
             cpu.useGuestClock(()=>state.clock.virtualTime(),
-                (/** @type {() => void} */ listener)=>state.clock.whenMoved(listener));
+                (/** @type {() => void} */ listener)=>state.clock.whenMoved(listener),
+                ()=>state.refreshClock?.());
             state.scheduler = createScheduler({
                 run: config?.run,
                 cpu,
