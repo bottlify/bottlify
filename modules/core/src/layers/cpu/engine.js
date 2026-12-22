@@ -276,11 +276,10 @@ export function engineContractProblem(engineModule, url){
  *     translation's working tables (cork's `emit/workspace.js`); the cpu layer sets it where
  *     the process runs in the run's memory. Absent, a thread that translates must have one
  *     placed by its host, or it fails.
- * @property {{ at: number, index: number, identity: import('@bottlify/cellar').Identity }
- *     | null} [sharedCode]  Where the process's record of code shared between its executors
- *     lies in memory, which executor this runtime is and its thread's identity in the run's
- *     memory (a writer of the record's journal), when other executors share its page flags
- *     (cork's `shared-code.js`); the cpu layer sets it. Absent or null, one executor.
+ * @property {{ at: number, index: number } | null} [sharedCode]  Where the process's record of
+ *     code shared between its executors lies in memory and which executor this runtime is, when
+ *     other executors share its page flags (cork's `shared-code.js`); the cpu layer sets it.
+ *     Absent or null, one executor.
  * @property {() => boolean} [awaited]  Whether another executor waits for this thread's
  *     answer: forming and looking up regions stop at the next region, as when their time is
  *     up, and go on once it is answered. Absent, nothing waits.

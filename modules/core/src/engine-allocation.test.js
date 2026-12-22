@@ -8,8 +8,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDoorbell, createMemory, openDoorbell } from '@bottlify/cellar';
 import { allocationPerAwait, heapPerCall } from '../../../tools/fixtures/allocation.mjs';
-import { createCodeWrites } from '../../cork/src/runtime/code-writes.js';
-import { CODE_WRITE_SLOTS, SHARED_CODE_BYTES, createSharedCode }
+import { createSharedCode, sharedCodeBytes }
     from '../../cork/src/runtime/shared-code.js';
 import { openTsc, placeTsc } from './layers/cpu/internal/tsc.js';
 import { createApp } from './app.js';
@@ -47,15 +46,15 @@ test('engine allocation per publication of the shared guest clock', async t=>{
 });
 
 test('engine allocation per slice taking shared code writes', async t=>{
-    const at = run.place(SHARED_CODE_BYTES);
-    const own = createSharedCode(run.memory, at, 0, run.identity);
-    const peer = createSharedCode(run.memory, at, 1, run.identities.join());
+    const at = run.place(sharedCodeBytes(2));
+    const own = createSharedCode(run.memory, at, 0);
+    const peer = createSharedCode(run.memory, at, 1);
     let seen = 0;
     const apply = ()=>{
         seen++;
     };
     const bytes = await heapPerCall(()=>{
-        peer.publish(0x401000, 4);
+        peer.mark(0x401, 0x401);
         own.take(apply);
     });
     assert.ok(seen > 0);
@@ -64,62 +63,22 @@ test('engine allocation per slice taking shared code writes', async t=>{
     run.give(at);
 });
 
-test('engine allocation taking a lap of local writes', async t=>{
-    const at = run.place(SHARED_CODE_BYTES);
-    const own = createSharedCode(run.memory, at, 0, run.identity);
-    // Its own writes check no region: one looked at here throws, as these have no facts.
-    const regions = new Set(Array.from({ length: 64 }, ()=>({})));
-    const writes = createCodeWrites({ codeShared: own, regions, read: ()=>0, byPage: new Map() });
-    let taken = 0;
-    const bytes = await heapPerCall(()=>{
-        for (let i = 0; i <= CODE_WRITE_SLOTS; i++)
-        {
-            own.publish(i * 4, 4);
-        }
-        taken += writes.takeCodeWrites();
-    }, { calls: 32 });
-    t.diagnostic(String(bytes));
-    assert.ok(bytes < 512);
-    assert.equal(taken, 0);
-    run.give(at);
-});
-
-test('advancing over local writes never steps past an unseen peer', ()=>{
-    const at = run.place(SHARED_CODE_BYTES);
-    const own = createSharedCode(run.memory, at, 0, run.identity);
-    const peer = createSharedCode(run.memory, at, 1, run.identities.join());
-    /** @type {number[]} */
-    const expected = [];
-    /** @type {number[]} */
-    const seen = [];
-    let seed = 41;
-    for (let i = 0; i < CODE_WRITE_SLOTS * 2; i++)
-    {
-        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-        if (seed & 64)
-        {
-            peer.publish(i, 1);
-            expected.push(i);
-        }
-        else
-        {
-            own.publish(i, 1);
-        }
-        if (seed % 7 === 0)
-        {
-            own.take(address=>seen.push(address));
-        }
-    }
-    own.take(address=>seen.push(address));
-    assert.deepEqual(seen, expected);
-    peer.publish(0, 1);
-    for (let i = 0; i < CODE_WRITE_SLOTS; i++)
-    {
-        own.publish(i, 1);
-    }
-    assert.equal(own.take((address, size)=>assert.equal(size, -1)), 1);
-    run.give(at);
-});
+test('engine allocation of an executor\'s own stores into code, none of which it is told of',
+    async t=>{
+        const at = run.place(sharedCodeBytes(2));
+        const own = createSharedCode(run.memory, at, 0);
+        createSharedCode(run.memory, at, 1);
+        let taken = 0;
+        const apply = ()=>{};
+        const bytes = await heapPerCall(()=>{
+            own.mark(0x401, 0x402);
+            taken += own.take(apply);
+        });
+        t.diagnostic(String(bytes));
+        assert.ok(bytes < 8);
+        assert.equal(taken, 0);
+        run.give(at);
+    });
 
 test('engine allocation per scheduler turn over its microtask', async t=>{
     const zero = ()=>0;

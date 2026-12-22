@@ -69,7 +69,7 @@ import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } fro
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeKept,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
-    describeLaps, describeStoredModules, describeWriteWatch, liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
+    describeCodeMarks, describeStoredModules, describeWriteWatch, liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -996,7 +996,7 @@ function describeCork(cork, say){
     say(`    ${describeKept(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
     say(`    ${describeStoredModules(cork)}`);
-    say(`    ${describeLaps(cork)}`);
+    say(`    ${describeCodeMarks(cork)}`);
     // Modules alive past those held: code a relink replaced that something still keeps.
     say(`    ${describeModuleLives(cork)}`);
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).

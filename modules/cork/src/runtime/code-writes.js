@@ -262,17 +262,6 @@ export function createCodeWrites(state){
         return changed;
     };
 
-    /**
-     * Whether a region's bytes read otherwise now than when it was formed: by every
-     * byte forming read where it keeps them, else by the hash of its record's
-     * summary; one with neither to be had now has changed.
-     *
-     * @param {RegionRecord} record
-     */
-    const bytesChanged = record=>{
-        return rt.facts.hash(record.facts, read) !== record.hash;
-    };
-
     /** @param {any} record */
     const sourcesOf = record=>
         /** @type {{ start: number, bytes: Uint8Array }[]} */ (record.sources);
@@ -449,6 +438,17 @@ export function createCodeWrites(state){
         pages.markWrittenRange(address, size);
         storeIntoBlock(address, size, own);
     };
+    /** @param {number} offset @param {number} length */
+    const markPages = (offset, length)=>codeShared?.mark(Math.floor(offset / 4096),
+        Math.floor((offset + length - 1) / 4096));
+    /** The pages of a store into code, already made, marked for the process's other executors.
+     * @param {number} address @param {number} size */
+    const tellOthers = (address, size)=>{
+        if (codeShared !== null)
+        {
+            inBlock(address, size, markPages, true);
+        }
+    };
     /**
      * A store this executor met reached code: `stored` as the program's own,
      * and the other executors of the process are told their translations of
@@ -462,7 +462,7 @@ export function createCodeWrites(state){
             return;
         }
         stored(address, size, true);
-        codeShared?.publish(address, size);
+        tellOthers(address, size);
     };
     /**
      * The pages of `[address, address + length)` written since they were
@@ -508,29 +508,8 @@ export function createCodeWrites(state){
     const markWritten = (address, length)=>{
         pages.markWrittenRange(address, length);
     };
-    /** @param {number} address @param {number} size */
-    const applyCodeWrite = (address, size)=>{
-        if (size === -1 || size === 0xffffffff)
-        {
-            // A lap loses the addresses. Check every region against its bytes.
-            const { laps } = counts;
-            // Timed always: a lap is rare, and its cost is one hitch.
-            const began = performance.now();
-            laps.laps++;
-            laps.checked += rt.regions.size;
-            const changed = new Set([...rt.regions].filter(bytesChanged));
-            laps.dropped += changed.size;
-            for (const [page, on] of [...byPage])
-            {
-                invalidatePage(page, [...on].filter(record=>changed.has(record)));
-            }
-            const took = performance.now() - began;
-            laps.ms += took;
-            laps.longestMs = Math.max(laps.longestMs, took);
-            return;
-        }
-        storeIntoBlock(address, size);
-    };
+    /** A page of the block another executor wrote. @param {number} page */
+    const pageWritten = page=>storedInto(page * 4096, 4096);
     /**
      * The stores into code the process's other executors met since this
      * one last looked: its translations of those pages go. Asked before
@@ -555,7 +534,7 @@ export function createCodeWrites(state){
         {
             rt.flatPageClosed();
         }
-        return codeShared?.take(applyCodeWrite) ?? 0;
+        return codeShared?.take(pageWritten) ?? 0;
     };
     /**
      * Unchecked stack stores target the low 4 GiB, regardless of where
@@ -600,6 +579,7 @@ export function createCodeWrites(state){
         formableFrom,
         stored,
         codeWritten,
+        tellOthers,
         takeWrites,
         markWritten,
         takeCodeWrites,

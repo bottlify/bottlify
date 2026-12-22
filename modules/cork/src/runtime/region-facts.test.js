@@ -7,7 +7,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
-import { hashOfPlan } from '../region.js';
 import { random } from '../testing/sequences.js';
 import { summaryOfLists } from '../testing/summary-lists.js';
 import { Tables } from './layout.js';
@@ -40,8 +39,8 @@ function covered(code){
 const putOf = (facts, of)=>facts.put(summaryOfLists(of), of.labels, of.closed);
 
 /** What the runtime asks of a region's facts, of the words. @param {RegionFacts} facts
- * @param {number} at @param {number[]} probes @param {(address: number) => number} read */
-function asked(facts, at, probes, read){
+ * @param {number} at @param {number[]} probes */
+function asked(facts, at, probes){
     /** @type {string[]} */
     const granules = [];
     facts.granules(at, (page, from, to)=>{
@@ -53,19 +52,17 @@ function asked(facts, at, probes, read){
     return { pages: facts.pages(at).sort(), reads: facts.reads(at).sort(),
         formable: facts.formable(at), closed: facts.closed(at), spans: facts.spans(at),
         blocks: facts.blocks(at), holds: probes.map(address=>facts.holds(at, address)),
-        granules: [...new Set(granules)].sort(), hash: facts.hash(at, read) };
+        granules: [...new Set(granules)].sort() };
 }
 
-/** The same, of the lists they were made of. @param {Facts} of @param {number[]} probes
- * @param {(address: number) => number} read */
-function plain({ pages, reads = pages, formable = pages, closed, plan }, probes, read){
+/** The same, of the lists they were made of. @param {Facts} of @param {number[]} probes */
+function plain({ pages, reads = pages, formable = pages, closed, plan }, probes){
     return { pages: [...pages].sort(), reads: [...reads].sort(), formable: [...formable],
         closed, spans: plan.spans, blocks: plan.spans.length,
         holds: probes.map(address=>plan.spans.some(([start, end])=>
             address >= start && address < end)),
         granules: covered([...plan.spans, ...plan.helpers.map(([address, length])=>
-            /** @type {[number, number]} */ ([address, address + length]))]),
-        hash: hashOfPlan(read, plan) };
+            /** @type {[number, number]} */ ([address, address + length]))]) };
 }
 
 /** A region's lists: mostly small, some of thousands of blocks, some up to the end of 4 GiB.
@@ -117,8 +114,6 @@ for (const where of ['spare pages', 'arrays of its own'])
             const next = random(seed);
             const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
             const facts = createRegionFacts(where === 'spare pages' ? run : undefined);
-            const read = (/** @type {number} */ address)=>Math.imul(
-                address ^ Math.floor(address / 2 ** 32) * 0x85ebca6b, 0x9e3779b1) >>> 24;
             /** @type {{ facts: number, of: Facts }[]} */
             const live = [];
             for (let step = 0; step < 250; step++)
@@ -140,8 +135,8 @@ for (const where of ['spare pages', 'arrays of its own'])
                         const [start, end] = spans[pick(spans.length)];
                         return [start - 1, start, end - 1, end][pick(4)];
                     });
-                    assert.deepEqual(asked(facts, one.facts, probes, read),
-                        plain(one.of, probes, read));
+                    assert.deepEqual(asked(facts, one.facts, probes),
+                        plain(one.of, probes));
                     const { labels } = one.of;
                     assert.ok(facts.labelled(one.facts, labels.map(([a, b])=>[a, b])));
                     const other = labels.map(([a, b])=>/** @type {[number, number]} */ ([a, b]));
