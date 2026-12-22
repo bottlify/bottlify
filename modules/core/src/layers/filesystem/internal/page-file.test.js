@@ -219,8 +219,9 @@ async function differential(seed, workingBytes, steps, cache){
         }
     }
     const counts = { ...pageFile.diagnostics(), keeper: keeper.figures() };
-    // Ended, not dropped: Node 24 runs no finalizer of the process again once a registry with a
-    // dead target is collected before its turn, and the finalizers' own tests below need them.
+    // Ended, not dropped: Node 22 and 24 run no finalizer of the process again once a registry
+    // with a dead target is collected before its turn, and the finalizers' own tests below
+    // need them.
     for (const { paged: contents } of handed)
     {
         contents.paged.release();
