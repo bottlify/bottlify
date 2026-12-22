@@ -743,7 +743,8 @@ export function installTextureCalls(context, kernel){
             }
             if (query === GL.CURRENT_TEXTURE_COORDS)
             {
-                return [...texCoords[active]];
+                const [s, t, r, q] = texCoords[active];
+                return [s, t, r, q];
             }
             if (query === GL.ACTIVE_TEXTURE)
             {
