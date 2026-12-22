@@ -58,6 +58,8 @@ import {
 } from './objref.js';
 import { utf16z } from '../common/utf16.js';
 import { signed, partsOf } from '../../../system/signature.js';
+import { struct } from '../../../system/layout.js';
+import { blockLayouts } from '../kernel32/teb.js';
 
 /** HRESULTs this file produces. */
 const S_OK = 0x00000000;
@@ -251,12 +253,11 @@ const APTTYPEQUALIFIER_NONE = 0;
 const APTTYPEQUALIFIER_IMPLICIT_MTA = 1;
 
 /**
- * ole32's per-thread record, where TEB.ReservedForOle points: its flags are
- * the fourth dword, and these three say which apartment the thread entered.
+ * SOleTlsData, ole32's per-thread record, where TEB.ReservedForOle points: these three flags
+ * say which apartment the thread entered.
  */
-const TEB_RESERVED_FOR_OLE = 0xf80;
-const OLETLS_SIZE = 0x40;
-const OLETLS_FLAGS = 12;
+const OLETLS = struct([['pvThreadBase', 'ptr'], ['pSmAllocator', 'ptr'], ['dwApartmentID', 'u32'],
+    ['dwFlags', 'u32'], [null, 'ptr', 12]]);
 const OLETLS_DISABLE_OLE1DDE = 0x40;
 const OLETLS_APARTMENTTHREADED = 0x80;
 const OLETLS_MULTITHREADED = 0x100;
@@ -394,8 +395,6 @@ const MAX_PROGID = 255;
 
 const IID_IMALLOCSPY = '{0000001D-0000-0000-C000-000000000046}';
 const IID_IINITIALIZESPY = '{00000034-0000-0000-C000-000000000046}';
-/** Where a TEB keeps its thread's id: CLIENT_ID.UniqueThread. */
-const TEB_CLIENT_ID_THREAD = 0x24;
 /** The longest clipboard format name read back from user32, in characters. */
 const CLIPBOARD_NAME_UNITS = 256;
 
@@ -412,6 +411,8 @@ const MEMCTX_TASK = 1;
  */
 export function createOleFunctions(host){
     const { guest } = host;
+    const { teb: TEB } = blockLayouts(guest.pointerSize);
+    const OT = OLETLS.at(guest.pointerSize);
 
     const width = pointerWidth(guest.pointerSize);
     /** An IStream::Seek's offset of zero, as the process's width passes it. */
@@ -570,12 +571,17 @@ export function createOleFunctions(host){
      * @param {number[]} outs
      */
     const writeBlanket = outs=>{
-        const values = [RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, 0, RPC_C_AUTHN_LEVEL_CONNECT,
-            RPC_C_IMP_LEVEL_IDENTIFY, 0, EOAC_NONE];
+        const values = [RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, null, RPC_C_AUTHN_LEVEL_CONNECT,
+            RPC_C_IMP_LEVEL_IDENTIFY, null, EOAC_NONE];
         outs.forEach((out, index)=>{
-            if (out !== 0)
+            const value = values[index];
+            if (out !== 0 && value === null)
             {
-                guest.set32(out, values[index]);
+                guest.setPtr(out, 0);
+            }
+            else if (out !== 0)
+            {
+                guest.set32(out, value ?? 0);
             }
         });
     };
@@ -1034,7 +1040,7 @@ export function createOleFunctions(host){
                 return CO_E_DLLNOTFOUND;
             }
             return andThen(scratch(ansi('DllGetClassObject'),
-                name=>procAddress(module >>> 0, name)), (/** @type {number | null} */ entry)=>{
+                name=>procAddress(wholeAddress(module), name)), (/** @type {number | null} */ entry)=>{
                 if (!entry || !host.call)
                 {
                     return CO_E_ERRORINDLL;
@@ -1143,22 +1149,22 @@ export function createOleFunctions(host){
      * @param {any} thread @param {number} flags
      */
     const writeOleFlags = (thread, flags)=>{
-        const teb = thread?.tebAddress >>> 0;
+        const teb = wholeAddress(thread?.tebAddress ?? 0);
         if (!teb)
         {
             return;
         }
         if (!thread.oleRecord)
         {
-            thread.oleRecord = host.heap.allocate(OLETLS_SIZE);
+            thread.oleRecord = host.heap.allocate(OT.SIZE);
             if (thread.oleRecord === 0)
             {
                 return;
             }
-            guest.fill(thread.oleRecord, 0, OLETLS_SIZE);
-            guest.set32(teb + TEB_RESERVED_FOR_OLE, thread.oleRecord);
+            guest.fill(thread.oleRecord, 0, OT.SIZE);
+            guest.setPtr(teb + TEB.RESERVED_FOR_OLE, thread.oleRecord);
         }
-        guest.set32(thread.oleRecord + OLETLS_FLAGS, flags);
+        guest.set32(thread.oleRecord + OT.dwFlags, flags);
     };
 
     /**
@@ -1319,8 +1325,8 @@ export function createOleFunctions(host){
 
     /** The thread's id, where its TEB keeps it: an initialize spy's cookie names it. @param {any} thread */
     const threadIdOf = thread=>{
-        const teb = thread?.tebAddress >>> 0;
-        return teb ? guest.u32(teb + TEB_CLIENT_ID_THREAD) : 0;
+        const teb = wholeAddress(thread?.tebAddress ?? 0);
+        return teb ? guest.u32(teb + TEB.THREAD_ID) : 0;
     };
 
     /** The process's malloc spy, or 0. */
@@ -2425,7 +2431,7 @@ export function createOleFunctions(host){
 
     /**
      * The free-threaded marshaler: within the process the object's own
-     * pointer -- its flags, the pointer, a word and a GUID -- since any of
+     * pointer - its flags, the pointer in eight bytes and a GUID - since any of
      * the process's threads may call it; to another process the standard
      * marshaler's packet. An aggregate's IMarshal counts on this object, not
      * on its outer one.
@@ -2443,7 +2449,8 @@ export function createOleFunctions(host){
         const readPacket = async(stream, thread)=>{
             const bytes = await readStream(stream, FREE_THREADED_BYTES, thread);
             return bytes && bytes.length === FREE_THREADED_BYTES
-                ? { flags: wordOf(bytes, 0), pointer: wordOf(bytes, 4) } : null;
+                ? { flags: wordOf(bytes, 0),
+                    pointer: wordOf(bytes, 4) + wordOf(bytes, 8) * 2 ** 32 } : null;
         };
         return {
             interfaces: [{
@@ -2496,7 +2503,7 @@ export function createOleFunctions(host){
                         const bytes = new Uint8Array(FREE_THREADED_BYTES);
                         const view = new DataView(bytes.buffer);
                         view.setUint32(0, flags >>> 0, true);
-                        view.setUint32(4, found >>> 0, true);
+                        view.setBigUint64(4, BigInt(wholeAddress(found)), true);
                         return writeStream(stream, bytes, thread);
                     } },
                     { sig: 'HRESULT UnmarshalInterface(IStream *pStm, REFIID riid, void **ppv)',
@@ -2678,7 +2685,7 @@ export function createOleFunctions(host){
         guest,
         heap: host.heap,
         taskAlloc: bytes=>host.heap.allocate(bytes >>> 0),
-        taskFree: address=>((address >>> 0) === 0 ? 0 : host.heap.free(address >>> 0)),
+        taskFree: address=>(address === 0 ? 0 : host.heap.free(wholeAddress(address))),
         callMethod,
         callerThread: ()=>host.callerThread?.(),
         registry: host.registry,

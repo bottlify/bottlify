@@ -52,6 +52,7 @@ import {
     createInterfaceCatalog, layoutOf, marshalReply, marshalRequest, unmarshalReply,
     unmarshalRequest, unsupportedAt,
 } from '../oleaut32/marshal.js';
+import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
 const E_NOTIMPL = 0x80004001 | 0;
@@ -1161,7 +1162,7 @@ export function createRemoting(host){
      * @returns {Promise<Reference>}
      */
     const exportInterface = async(pointer, iid, transfer, thread)=>{
-        const proxy = proxyAt.get(pointer >>> 0);
+        const proxy = proxyAt.get(wholeAddress(pointer));
         if (proxy)
         {
             await send(proxy.endpoint, { kind: 'addref', object: proxy.object });
@@ -1174,7 +1175,7 @@ export function createRemoting(host){
         await during(thread, 'apartment window', ensureWindow(thread));
         const identity = await during(thread, 'QueryInterface(IUnknown) in the guest',
             queryGuest(pointer, IID_IUNKNOWN, thread));
-        const unknown = identity.hr < 0 ? pointer >>> 0 : identity.pointer;
+        const unknown = identity.hr < 0 ? wholeAddress(pointer) : identity.pointer;
         let entry = exported.get(byIdentity.get(unknown) ?? 0);
         if (!entry)
         {
@@ -1195,7 +1196,7 @@ export function createRemoting(host){
         }
         if (!entry.interfaces.has(iid))
         {
-            entry.interfaces.set(iid, pointer >>> 0);
+            entry.interfaces.set(iid, wholeAddress(pointer));
             if (!transfer)
             {
                 await callSlot(pointer, SLOT_ADD_REF, [], thread);
@@ -2071,7 +2072,7 @@ export function createRemoting(host){
             // so an idle server holds its class object by the registration's
             // one count, as ole_server.c counts it.
             /** @type {Exported} */
-            const entry = { id: nextObject++, unknown: object >>> 0, interfaces: new Map(),
+            const entry = { id: nextObject++, unknown: wholeAddress(object), interfaces: new Map(),
                 stubs: new Map(), refs: 1, thread, borrowed: true };
             exported.set(entry.id, entry);
             registered.set(cookie, entry.id);
@@ -2114,10 +2115,10 @@ export function createRemoting(host){
         async lockExternal(pointer, lock, lastUnlockReleases, thread = host.callerThread()){
             if (lock)
             {
-                await exportInterface(pointer >>> 0, IID_IUNKNOWN, false, thread);
+                await exportInterface(wholeAddress(pointer), IID_IUNKNOWN, false, thread);
                 return;
             }
-            const entry = await exportedFor(pointer >>> 0, thread);
+            const entry = await exportedFor(wholeAddress(pointer), thread);
             if (!entry)
             {
                 return;
@@ -2139,7 +2140,7 @@ export function createRemoting(host){
          * @param {number} pointer @param {unknown} [thread]
          */
         async disconnect(pointer, thread = host.callerThread()){
-            const entry = await exportedFor(pointer >>> 0, thread);
+            const entry = await exportedFor(wholeAddress(pointer), thread);
             if (entry)
             {
                 await dropExported(entry, entry.refs, thread);
@@ -2182,7 +2183,7 @@ export function createRemoting(host){
         },
 
         /** Whether a pointer is a proxy of this process's for another's object. @param {number} pointer */
-        isProxy: pointer=>proxyAt.has(pointer >>> 0),
+        isProxy: pointer=>proxyAt.has(wholeAddress(pointer)),
 
         /**
          * An object of a class served by another process: registered already,
@@ -2257,7 +2258,7 @@ export function createRemoting(host){
          * @returns {Promise<Reference>}
          */
         exportReference: (pointer, iid, thread = host.callerThread())=>
-            exportInterface(pointer >>> 0, iid, false, thread),
+            exportInterface(wholeAddress(pointer), iid, false, thread),
 
         /**
          * A reference as a pointer of this process, which takes the reference
