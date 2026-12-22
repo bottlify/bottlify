@@ -382,8 +382,7 @@ async function program(next, pool, lagging, version = 9, { usage = 0, ofIndices 
             draws.length * 2);
     };
     return { device, drawRun, parameters, order, ram, lentBytes: ()=>lentBytes(),
-        fences: ()=>fences, buffers, ok, lock,
-        store, draw, drawThrough, begin, take: ()=>take(),
+        fences: ()=>fences, buffers, ok, lock, store, draw, drawThrough, begin, take: ()=>take(),
         /** What the probe of a device played later found (`verifyDynamic`). */
         probed: ()=>played.diagnostics().verifyDynamic,
         /** The last frame shown: what each draw read, and the copies its buffers kept. */

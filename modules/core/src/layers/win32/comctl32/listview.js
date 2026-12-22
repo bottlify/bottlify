@@ -47,7 +47,7 @@ import {
     NMLVCUSTOMDRAW, NMLVDISPINFO, NMLVFINDITEM, NMLVKEYDOWN, NMLVODSTATECHANGE, fieldsIn,
 } from './structs.js';
 import { POINT, RECT } from '../../../system/layout.js';
-import { LPSTR_TEXTCALLBACK, MAX_TEXT, readText, textPointer, writeText } from './strings.js';
+import { LPSTR_TEXTCALLBACK, readText, textPointer, writeText } from './strings.js';
 import { HDM, HEADER_CLASS } from './header.js';
 import { CCM_GETVERSION, CCM_SETVERSION, answerVersion } from './version.js';
 import { stableSort } from './stable-sort.js';
@@ -249,6 +249,8 @@ const CDRF_NOTIFYSUBITEMDRAW = 0x20;
 /** Colours, and the one a colour of "none" reads back as. */
 const CLR_NONE = 0xffffffff;
 const CLR_DEFAULT = 0xff000000;
+/** The room a program is given for a text it answers LVN_GETDISPINFO with, in characters. */
+const DISPLAY_TEXT = 260;
 const COLOR_WINDOW = 5;
 const COLOR_WINDOWTEXT = 8;
 const COLOR_HIGHLIGHT = 13;
@@ -444,9 +446,9 @@ export function createListViewProcedure(host, tk, setBkMode){
     const askDisplay = (record, index, subItem, mask, stateMask, thread, given)=>{
         const held = state(record);
         const wide = held.unicode;
-        const own = mask & LVIF_TEXT && !given?.buffer ? host.allocate?.(MAX_TEXT * 2) ?? 0 : 0;
+        const own = mask & LVIF_TEXT && !given?.buffer ? host.allocate?.(DISPLAY_TEXT * 2) ?? 0 : 0;
         const buffer = given?.buffer || own;
-        const room = given?.buffer ? given.room : MAX_TEXT;
+        const room = given?.buffer ? given.room : DISPLAY_TEXT;
         if (own !== 0)
         {
             guest.fill(own, 0, 2);
@@ -1619,6 +1621,12 @@ export function createListViewProcedure(host, tk, setBkMode){
         }
         const centred = view(record) === LVS_ICON ? DT_CENTER : DT_LEFT;
         const text = await shownText(record, index, 0, thread);
+        if (!selected && ![CLR_NONE, CLR_DEFAULT, held.background].includes(held.textBackground))
+        {
+            const width = draw.measure(hdc, text).width + 2 * LABEL_MARGIN;
+            draw.fill(hdc, { ...label, right: Math.min(label.right, label.left + width) },
+                held.textBackground);
+        }
         tk.drawText(hdc, text, { left: label.left + LABEL_MARGIN, top: label.top,
             right: label.right - LABEL_MARGIN, bottom: label.bottom },
         centred | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, textColor);
@@ -1644,8 +1652,17 @@ export function createListViewProcedure(host, tk, setBkMode){
         }
     };
 
+    /** @param {any} record @param {number} hdc @param {any} rect */
+    const fillBackground = (record, hdc, rect)=>{
+        const { background } = state(record);
+        if (background !== CLR_NONE)
+        {
+            /** @type {any} */ (host.draw).fill(hdc, rect, background);
+        }
+    };
+
     /**
-     * The background, then each visible item, the parent told of each stage
+     * Each visible item, the parent told of each stage
      * it asked to hear of (NM_CUSTOMDRAW): before the whole, before and
      * after each item and, in report view, each subitem, after the whole.
      *
@@ -1653,11 +1670,6 @@ export function createListViewProcedure(host, tk, setBkMode){
      */
     const paint = async(record, hdc, rect, thread)=>{
         const held = state(record);
-        const draw = /** @type {any} */ (host.draw);
-        if (held.background !== CLR_NONE)
-        {
-            draw.fill(hdc, rect, held.background);
-        }
         // The items are painted, and their custom draw told, with the
         // context's background mode TRANSPARENT, whatever the text's
         // background colour: the list fills a background itself (Wine's
@@ -1895,11 +1907,25 @@ export function createListViewProcedure(host, tk, setBkMode){
                 return after(!ownerData(record) && held.items.length > 0
                     ? deleteAll(record, thread) : 0, ()=>tk.common(record, message, thread));
             case WM_ERASEBKGND:
+                if (message.wParam !== 0 && host.draw)
+                {
+                    fillBackground(record, message.wParam, { left: 0, top: 0,
+                        right: host.clientSize(record).width,
+                        bottom: host.clientSize(record).height });
+                }
                 return 1;
             case WM_PAINT:
             case WM_PRINTCLIENT:
-                return tk.painting(record, message, (/** @type {number} */ hdc, /** @type {any} */ rect)=>
-                    paint(record, hdc, rect, thread));
+                return tk.painting(record, message, (/** @type {number} */ hdc,
+                    /** @type {any} */ rect)=>
+                {
+                    // Printed, its items alone: the background is WM_ERASEBKGND's.
+                    if (message.message === WM_PAINT)
+                    {
+                        fillBackground(record, hdc, rect);
+                    }
+                    return paint(record, hdc, rect, thread);
+                });
             case WM_SIZE:
             case WM_STYLECHANGED:
                 return after(view(record) === LVS_REPORT ? ensureHeader(record, thread) : 0,

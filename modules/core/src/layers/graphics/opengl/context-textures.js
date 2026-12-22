@@ -788,8 +788,10 @@ export function installTextureCalls(context, kernel){
             for (let index = 0; index < units.length && index < CONVENTIONAL_UNITS; index++)
             {
                 const unit = units[index];
-                for (const target of TARGETS_HIGHEST_FIRST)
+                // By index: an iterator a unit was half of the graphics worker's garbage.
+                for (let k = 0; k < TARGETS_HIGHEST_FIRST.length; k++)
                 {
+                    const target = TARGETS_HIGHEST_FIRST[k];
                     if (unit.enabled.get(target) !== 1)
                     {
                         continue;

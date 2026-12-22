@@ -43,7 +43,7 @@ node tools/bench/serve.mjs                  # the same stand as a page, for any 
   bit.
 - **Gates**: every fast path has a slow twin, and the two are compared on generated programs.
   Translated against interpreted (`machine.test.js`), a worker's translation against one on the
-  same thread (`runtime/translators.test.js`), the run's cache of emitted functions (`runtime/kept.test.js`), a batch
+  same thread (`runtime/translators.test.js`), the relink from the stored modules (`runtime/stored-functions.test.js`), a batch
   formed and published in parts against one formed whole (`runtime/forming-parts.test.js`), a
   process started again on the modules an earlier one compiled and the regions it formed against
   one making them (`runtime/run-shared.itest.js`),

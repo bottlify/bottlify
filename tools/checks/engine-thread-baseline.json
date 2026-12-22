@@ -73,6 +73,7 @@
  "layers/graphics/internal/held-bytes.js",
  "layers/graphics/internal/number-list.js",
  "layers/graphics/internal/sized-list.js",
+ "layers/graphics/internal/span-words.js",
  "layers/graphics/internal/texel-store.js",
  "layers/graphics/opengl/constants.js",
  "layers/graphics/opengl/kept-ranges.js",

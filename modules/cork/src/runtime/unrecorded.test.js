@@ -201,7 +201,8 @@ function copied({ name, read, form }, entry){
     const made = module(standing(full, 0, read, ()=>full));
     assert.deepEqual(made, module(full), `${where}: emitted otherwise`);
     const [one] = made.results;
-    return one.ok && one.region.labels.some((at, i, all)=>i > 0 && at < all[i - 1]);
+    return one.ok && Array.from(one.region.labels).some((at, i, all)=>
+        i > 1 && i % 2 === 0 && at < all[i - 2]);
 }
 
 test('a region standing on its record is copied and emitted as the region formed', ()=>{

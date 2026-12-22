@@ -753,7 +753,8 @@ export function createReader({ ref, service, owned = false }){
             buffer = batch;
             view = new DataView(batch);
             bytes = new Uint8Array(batch);
-            words = new Uint32Array(batch, 0, batch.byteLength >>> 2);
+            // A memory of 4 GiB has a length that a shift takes for 0.
+            words = new Uint32Array(batch, 0, Math.floor(batch.byteLength / 4));
         }
         at = start;
         base = start;

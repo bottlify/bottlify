@@ -11,135 +11,266 @@
  */
 
 import { functionReferences } from '../wasm/calls.js';
-import { Bytes, CODE, EXPORTS, FUNCTION, FUNCTIONS, HINTS, IMPORTS, exportsAt, importedAt, isRegion,
-    sectionsOf } from './module-bytes.js';
+import { Bytes, CODE, EXPORTS, FUNCTION, FUNCTIONS, HINTS, IMPORTS, importedAt, sectionsOf }
+    from './module-bytes.js';
+
+/** @type {never[]} */
+const NONE = [];
+Object.freeze(NONE);
+
+/** A column as long as `length` at least, what is in it lost.
+ * @param {Int32Array<ArrayBuffer>} column @param {number} length */
+const longer = (column, length)=>(column.length >= length ? column : new Int32Array(2 * length));
+
+/** Where a region's two functions name each other, as `functionReferences` answers it, filled
+ * from its start. @type {number[]} */
+const named = [];
 
 /**
- * A region's function and its copies', if it has them.
- * @typedef {Object} RegionFunctions
- * @property {[number, number[], number[], number][]} functions  of each its type, its locals as
- *     the module declares them, where its branch hints lie and its body's length
- * @property {number} own  which of them is the region's
- * @property {number[]} calls  triples: where one names another, how long that is, and which
- * @property {Uint8Array} body  the bodies, one after another
+ * A batch's module opened to take its regions' functions from: where each lies, in columns
+ * the next module opened takes over, as a relink takes thousands of functions.
  */
+export class ModuleFunctions {
+    constructor(){
+        /** @type {Uint8Array} */
+        this.wasm = new Uint8Array(0);
+        this.imported = 0;
+        this.count = 0;
+        /** By function: its type, where its code starts with its length, and its hints; -1. */
+        this.types = new Int32Array(0);
+        this.codes = new Int32Array(0);
+        this.hints = new Int32Array(0);
+        /** By the number in its name, a region's first function and past its last; -1. */
+        this.firsts = new Int32Array(0);
+        this.ends = new Int32Array(0);
+        this.regions = 0;
+        /** A function renumbered for the module it goes to, which copies it. */
+        this.scratch = new Uint8Array(0);
+    }
 
-/**
- * @param {Uint8Array} wasm  a batch's module, read while what this returns is asked
- * @returns {{ of: (name: string) => RegionFunctions | null }}  by export; `body` lies in the
- *     module for a region of one function. Null for no such region, and for one with an
- *     instruction whose length is not known
- */
-export function moduleFunctions(wasm){
-    const sections = sectionsOf(wasm);
-    /** @param {number} id */
-    const inside = id=>sections.find(one=>one.id === id)?.from;
-    const [imports, functions, exported, code] = [IMPORTS, FUNCTIONS, EXPORTS, CODE].map(inside);
-    if (functions === undefined || exported === undefined || code === undefined)
-    {
-        return { of: ()=>null };
-    }
-    const imported = imports === undefined ? 0 : importedAt(wasm, imports);
-    const typed = new Bytes(wasm, functions);
-    const types = Array.from({ length: typed.number() }, ()=>typed.number());
-    /** Where each function's body starts, and past the last. @type {number[]} */
-    const bodies = [];
-    const written = new Bytes(wasm, code);
-    for (let left = written.number(); left > 0; left--)
-    {
-        bodies.push(written.at);
-        written.skip();
-    }
-    bodies.push(written.at);
-    const regions = exportsAt(wasm, exported).filter(one=>one.kind === FUNCTION
-        && isRegion(one.name)).sort((a, b)=>a.index - b.index);
-    const places = new Map(regions.map(({ name, index }, i)=>
-        [name, [index, regions[i + 1]?.index ?? imported + types.length]]));
-    /** Where a function's hints are said. @type {Map<number, number>} */
-    const hinted = new Map();
-    for (const { id, from } of sections)
-    {
-        const bytes = new Bytes(wasm, from);
-        if (id === 0 && bytes.text() === HINTS)
+    /** @param {Uint8Array} wasm  read until the next is opened
+     * @returns {boolean}  whether it is a module of functions */
+    open(wasm){
+        this.wasm = wasm;
+        this.count = this.regions = this.imported = 0;
+        const sections = sectionsOf(wasm);
+        for (const { id, from } of sections)
         {
-            for (let left = bytes.number(); left > 0; left--)
+            const bytes = new Bytes(wasm, from);
+            if (id === IMPORTS)
             {
-                hinted.set(bytes.number(), bytes.at);
-                for (let count = bytes.number(); count > 0; count--)
+                this.imported = importedAt(wasm, from);
+            }
+            else if (id === FUNCTIONS)
+            {
+                this.count = bytes.number();
+                this.types = longer(this.types, this.count);
+                this.codes = longer(this.codes, this.count);
+                this.hints = longer(this.hints, this.count).fill(-1);
+                for (let i = 0; i < this.count; i++)
                 {
-                    bytes.number();
+                    this.types[i] = bytes.number();
+                }
+            }
+            else if (id === EXPORTS)
+            {
+                this.readExports(bytes);
+            }
+            else if (id === CODE)
+            {
+                for (let i = 0, count = bytes.number(); i < count; i++)
+                {
+                    this.codes[i] = bytes.at;
                     bytes.skip();
                 }
             }
-        }
-    }
-    /** @param {number} index @param {number} before  the length of its locals' declarations,
-     *     which the module counts a hint's place from @returns {number[]} */
-    const hintsOf = (index, before)=>{
-        const at = hinted.get(index);
-        if (at === undefined)
-        {
-            return [];
-        }
-        const bytes = new Bytes(wasm, at);
-        return Array.from({ length: bytes.number() }, ()=>{
-            const place = bytes.number() - before;
-            bytes.skip();
-            return place;
-        });
-    };
-    return {
-        of(name){
-            const place = places.get(name);
-            if (place === undefined)
+            else if (id === 0 && bytes.text() === HINTS)
             {
-                return null;
-            }
-            const [first, end] = place;
-            /** @type {RegionFunctions['functions']} */
-            const own = [];
-            const parts = [];
-            const calls = [];
-            let length = 0;
-            for (let index = first; index < end; index++)
-            {
-                const at = index - imported;
-                const bytes = new Bytes(wasm, bodies[at]);
-                const until = bytes.number() + bytes.at;
-                const from = bytes.at;
-                for (let runs = bytes.number(); runs > 0; runs--)
+                for (let left = bytes.number(); left > 0; left--)
                 {
-                    bytes.number();
-                    bytes.at++;
-                }
-                const body = wasm.subarray(bytes.at, until);
-                /** @type {number[]} */
-                const named = [];
-                // A region of one function names no other of its own.
-                if (end - first > 1 && !functionReferences(body, named))
-                {
-                    return null;
-                }
-                for (let k = 0; k < named.length; k += 3)
-                {
-                    if (named[k + 2] >= first && named[k + 2] < end)
+                    this.hints[bytes.number() - this.imported] = bytes.at;
+                    for (let count = bytes.number(); count > 0; count--)
                     {
-                        calls.push(length + named[k], named[k + 1], named[k + 2] - first);
+                        bytes.number();
+                        bytes.skip();
                     }
                 }
-                own.push([types[at], [...wasm.subarray(from, bytes.at)],
-                    hintsOf(index, bytes.at - from), body.length]);
-                parts.push(body);
-                length += body.length;
             }
-            // Its functions' bodies one after another, without what is between them.
-            const body = parts.length === 1 ? parts[0] : new Uint8Array(length);
-            for (let k = 0, at = 0; parts.length > 1 && k < parts.length; k++)
+        }
+        return this.count > 0;
+    }
+
+    /** The regions among the exports, `r<number>`, in the order of their functions.
+     * @param {Bytes} bytes */
+    readExports(bytes){
+        const { wasm } = this;
+        const count = bytes.number();
+        let before = -1;
+        for (let i = 0; i < count; i++)
+        {
+            const length = bytes.number();
+            let region = wasm[bytes.at] === 0x72 && length > 1 ? 0 : -1;
+            for (let k = 1; k < length && region >= 0; k++)
             {
-                body.set(parts[k], at);
-                at += parts[k].length;
+                const digit = wasm[bytes.at + k] - 0x30;
+                region = digit >= 0 && digit <= 9 ? 10 * region + digit : -1;
             }
-            return { own: 0, calls, functions: own, body };
-        },
-    };
+            bytes.at += length;
+            const kind = wasm[bytes.at++];
+            const index = bytes.number();
+            if (region < 0 || kind !== FUNCTION)
+            {
+                continue;
+            }
+            if (region >= this.firsts.length)
+            {
+                const [firsts, ends] = [this.firsts, this.ends];
+                this.firsts = longer(NOTHING, region + 1);
+                this.ends = longer(NOTHING, region + 1);
+                this.firsts.set(firsts);
+                this.ends.set(ends);
+            }
+            for (; this.regions <= region; this.regions++)
+            {
+                this.firsts[this.regions] = -1;
+            }
+            this.firsts[region] = index;
+            this.ends[region] = this.imported + this.count;
+            if (before >= 0)
+            {
+                this.ends[before] = index;
+            }
+            before = region;
+        }
+    }
+
+    /**
+     * Puts region `region`'s functions into `m` after its others: each whole, its locals'
+     * declarations with its code, as the module has them. Two name each other by index, which is
+     * written for where they land, the hints past it moved by the bytes it grew or shrank.
+     *
+     * @param {import('../wasm/encoder.js').ModuleBuilder} m @param {number} region
+     * @returns {number}  the region's own function in `m`, its copies' the one after; -1 for no
+     *     such region, or one with an instruction whose length is not known
+     */
+    put(m, region){
+        const first = region < this.regions ? this.firsts[region] : -1;
+        if (first < 0)
+        {
+            return -1;
+        }
+        const { wasm, imported } = this;
+        const end = this.ends[region];
+        const own = m.importedFunctions + m.functions.length;
+        // Asked of both before either is put, so a refusal leaves the module as it was.
+        const several = end - first > 1;
+        for (let index = first; index < end; index++)
+        {
+            if (several && this.referencesOf(index - imported) < 0)
+            {
+                return -1;
+            }
+        }
+        for (let index = first; index < end; index++)
+        {
+            const at = index - imported;
+            const code = new Bytes(wasm, this.codes[at]);
+            const length = code.number();
+            const from = code.at;
+            const hints = this.hintsOf(at);
+            let whole = wasm.subarray(from, from + length);
+            if (several)
+            {
+                const count = this.referencesOf(at);
+                whole = this.renumbered(from, length, count, hints, first, end, own - first);
+            }
+            m.whole(this.types[at], whole, hints);
+        }
+        return own;
+    }
+
+    /** Fills `named` with a function's references, from its code's start.
+     * @param {number} at @returns {number}  how many; -1 where one cannot be told */
+    referencesOf(at){
+        const code = new Bytes(this.wasm, this.codes[at]);
+        const length = code.number();
+        const from = code.at;
+        for (let runs = code.number(); runs > 0; runs--)
+        {
+            code.number();
+            code.at++;
+        }
+        return functionReferences(this.wasm, named, code.at, from + length);
+    }
+
+    /** @param {number} at @returns {number[]}  counted from the function's locals on */
+    hintsOf(at){
+        if (this.hints[at] < 0)
+        {
+            return NONE;
+        }
+        const bytes = new Bytes(this.wasm, this.hints[at]);
+        const places = new Array(bytes.number());
+        for (let i = 0; i < places.length; i++)
+        {
+            places[i] = bytes.number();
+            bytes.skip();
+        }
+        return places;
+    }
+
+    /**
+     * A function of `[first, end)` with the indices it names of them moved by `moved`, and its
+     * hints with it.
+     * @param {number} from @param {number} length @param {number} count  of `named`
+     * @param {number[]} hints @param {number} first @param {number} end @param {number} moved
+     */
+    renumbered(from, length, count, hints, first, end, moved){
+        const { wasm } = this;
+        if (this.scratch.length < length + 4 * count)
+        {
+            this.scratch = new Uint8Array(2 * (length + 4 * count));
+        }
+        const { scratch } = this;
+        let read = from;
+        let out = 0;
+        let grown = 0;
+        let hint = 0;
+        for (let k = 0; k < count; k++)
+        {
+            const at = named[3 * k], width = named[3 * k + 1], index = named[3 * k + 2];
+            if (index < first || index >= end)
+            {
+                continue;
+            }
+            for (; read < at; read++)
+            {
+                scratch[out++] = wasm[read];
+            }
+            for (; hint < hints.length && hints[hint] <= at - from; hint++)
+            {
+                hints[hint] += grown;
+            }
+            const before = out;
+            let rest = index + moved;
+            for (; rest >= 128; rest >>>= 7)
+            {
+                scratch[out++] = rest & 127 | 128;
+            }
+            scratch[out++] = rest;
+            grown += out - before - width;
+            read = at + width;
+        }
+        for (; read < from + length; read++)
+        {
+            scratch[out++] = wasm[read];
+        }
+        for (; hint < hints.length; hint++)
+        {
+            hints[hint] += grown;
+        }
+        return scratch.subarray(0, out);
+    }
 }
+
+const NOTHING = new Int32Array(0);

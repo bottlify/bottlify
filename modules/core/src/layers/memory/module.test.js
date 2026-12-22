@@ -450,6 +450,7 @@ test('a word past 4 GiB is never taken from the shared word `>>>` wraps it onto'
     memory.writeU32(0x10, 0x11111111);
     memory.writeU32(high, 0x22222222);
     assert.equal(memory.wordsOver(high, 4), null, 'no view over the RAM reaches it');
+    assert.equal(memory.placedWords(high, 1, { words: new Int32Array(0), at: 0 }), false);
     // Twice: the second read finds the span validated and takes the fast path.
     assert.equal(memory.readU32(high), 0x22222222);
     assert.equal(memory.readU32(high), 0x22222222, 'the fast path keeps the whole address');
@@ -616,6 +617,13 @@ test('a shared word is loaded and swapped where the frame table puts it', async(
         assert.equal(memory.readU32(at), 0x77);
     }
     assert.equal(memory.wordsOver(0x1fff8, 16), null, 'no view over two frames apart');
+    const lie = { words: new Int32Array(0), at: 0 };
+    memory.writeU32(0x1fffc, 0x4321);
+    assert.equal(memory.placedWords(0x1fff0, 4, lie), true);
+    assert.equal(lie.words[lie.at + 3], 0x4321, 'the words by their place in the RAM');
+    assert.equal(memory.placedWords(0x1fff8, 4, lie), false, 'two frames apart');
+    assert.equal(memory.placedWords(0x10002, 1, lie), false, 'no dword of the RAM\'s');
+    assert.equal(memory.placedWords(0x2fff8, 4, lie), false, 'past the RAM');
     await memoryModule.dispose();
 });
 

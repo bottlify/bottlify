@@ -12,7 +12,7 @@
 
 import { createReader } from '@bottlify/cellar';
 import { unpackRegion } from './cache.js';
-import { moduleFunctions } from './module-functions.js';
+import { ModuleFunctions } from './module-functions.js';
 import { compressedLength, inflateInto, unframe } from './record-frame.js';
 
 /**
@@ -21,8 +21,10 @@ import { compressedLength, inflateInto, unframe } from './record-frame.js';
  * @typedef {{ record: string, key: string, module: string }} StoredAt
  */
 
-/** @typedef {import('./module-functions.js').RegionFunctions
- *     & { region: Omit<import('./emit-built.js').BatchRegion, 'exportName'> }} StoredFunction */
+/** @typedef {{ index: number, copies: number,
+ *     region: Omit<import('./emit-built.js').BatchRegion, 'exportName'> }} TakenFunction
+ *     its functions' indices in the module they were put into, `copies` -1 for none, and what
+ *     its record says of it */
 
 /** What an emitter counts as it emits, and a function taken as it is was counted by once. */
 const COUNTED = Object.freeze({ unsupported: Object.freeze([]), refusals: Object.freeze([]),
@@ -67,18 +69,20 @@ export function storedIn(shared){
 export function storedFunctions(withBody){
     // One module at a time: a relink's jobs come with a module's regions together.
     let name = '';
-    /** @type {ReturnType<typeof moduleFunctions> | null} */
-    let functions = null;
+    const functions = new ModuleFunctions();
+    /** Whether the module of that name was one. */
+    let opened = false;
     /** Where a module is inflated, for the next one too. */
     let room = new Uint8Array(0);
     /** @param {string} wanted */
     const open = wanted=>{
         if (wanted === name)
         {
-            return functions;
+            return opened;
         }
         name = wanted;
-        functions = withBody(wanted, framed=>{
+        opened = false;
+        return opened = withBody(wanted, framed=>{
             const length = compressedLength(framed);
             const size = length < 0 ? framed.length - 1 : length;
             if (room.length < size)
@@ -95,17 +99,18 @@ export function storedFunctions(withBody){
                 record.set(/** @type {Uint8Array} */ (unframe(framed)));
             }
             const wasm = unpackRegion(record)?.module;
-            return wasm?.length ? moduleFunctions(wasm) : null;
-        }) ?? null;
-        return functions;
+            return wasm !== undefined && wasm.length > 0 && functions.open(wasm);
+        }) ?? false;
     };
     return {
         /**
+         * A region's functions put into `m` as they were emitted, or why not.
          * @param {StoredAt | undefined} at @param {import('./emit-built.js').RelinkJob} job
          * @param {string} options  what the relink emits under (`BuiltBatch.options`)
-         * @returns {StoredFunction | string}  the module's until the next is asked for; why not
+         * @param {import('../wasm/encoder.js').ModuleBuilder} m
+         * @returns {TakenFunction | string}
          */
-        take(at, job, options){
+        take(at, job, options, m){
             const record = at && withBody(at.record, framed=>{
                 const bytes = unframe(framed);
                 return bytes && unpackRegion(bytes);
@@ -126,26 +131,30 @@ export function storedFunctions(withBody){
             {
                 return 'another module since';
             }
-            let own = null;
+            const before = m.functions.length;
+            let index = -1;
             try
             {
-                own = open(at.module)?.of(record.exportName ?? 'r0') ?? null;
+                index = open(at.module) ? functions.put(m, Number(record.exportName?.slice(1) ?? 0))
+                    : -1;
             }
             catch {
                 // Cut short, or bytes of something else: made again.
-                functions = null;
+                opened = false;
+                m.functions.length = before;
             }
-            return own === null ? 'no module' : { ...own, region: {
-                .../** @type {any} */ (COUNTED), labels: record.labels, cut: record.cut,
-                closed: record.closed ?? [], entryTop: record.entryTop,
-                instructions: record.instructions,
-                ...record.privateLabels ? { privateLabels: record.privateLabels } : {} } };
+            return index < 0 ? 'no module' : { index,
+                copies: m.functions.length - before > 1 ? index + 1 : -1,
+                region: { .../** @type {any} */ (COUNTED), labels: record.labels, cut: record.cut,
+                    closed: record.closed ?? [], entryTop: record.entryTop,
+                    instructions: record.instructions,
+                    ...record.privateLabels ? { privateLabels: record.privateLabels } : {} } };
         },
         /** Lets go of the module read last: a batch done, nothing of it is held. */
         release(){
             name = '';
-            functions = null;
-            room = new Uint8Array(0);
+            opened = false;
+            functions.wasm = room = new Uint8Array(0);
         },
     };
 }

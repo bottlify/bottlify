@@ -15,8 +15,10 @@ import { summaryOfLists } from '../testing/summary-lists.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 
 /** What a record says, every part asked for. @param {any} read */
-const said = read=>(read === null ? null : { module: [...read.module], labels: read.labels,
-    cut: read.cut, closed: read.closed, privateLabels: read.privateLabels,
+const said = read=>(read === null ? null : { module: [...read.module],
+    labels: Array.from(read.labels),
+    cut: read.cut, closed: read.closed,
+    privateLabels: read.privateLabels && Array.from(read.privateLabels),
     entryTop: read.entryTop, instructions: read.instructions, exportName: read.exportName,
     moduleKey: read.moduleKey, options: read.options, linked: read.linked, shape: read.shape });
 
@@ -38,10 +40,10 @@ test('records of every shape read back as they were put, from any byte; damaged,
             spans: some(5, ()=>[4096, 4096 + pick(99)]), named: some(3, word), tables: [],
             helpers: [] } });
         const region = { module: Uint8Array.from(some(9, ()=>pick(256))),
-            labels: some(9, ()=>[word(), pick(65536)]), cut: some(4, ()=>pick(65536)),
+            labels: some(9, ()=>[word(), pick(65536)]).flat(), cut: some(4, ()=>pick(65536)),
             entryTop: pick(9), instructions: pick(99999),
             ...maybe({ closed: [word(), ...some(3, word)] }),
-            ...maybe({ privateLabels: some(3, ()=>[pick(65536), word()]) }),
+            ...maybe({ privateLabels: some(3, ()=>[pick(65536), word()]).flat() }),
             ...maybe({ exportName: `r${pick(3000)}` }), ...maybe({ linked: true }),
             ...maybe({ moduleKey: `cork/227st/x-${pick(9)}/a b/module/${pick(1e9).toString(16)}-1f` }),
             ...maybe({ options: `${(1 + pick(2 ** 32 - 1)).toString(16).padStart(8, '0')}${
@@ -71,14 +73,14 @@ test('records of every shape read back as they were put, from any byte; damaged,
 test('a record round-trips, and bytes of another version or shape are a miss', ()=>{
     const region = {
         module: new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 9, 9]),
-        labels: /** @type {[number, number][]} */ ([[0x1000, 0], [0x1010, 1]]),
+        labels: [0x1000, 0, 0x1010, 1],
         cut: [1], entryTop: 6, instructions: 42,
     };
     const bytes = packRegion(region);
     const back = unpackRegion(bytes);
     assert.ok(back);
     assert.deepEqual([...back.module], [...region.module]);
-    assert.deepEqual(back.labels, region.labels);
+    assert.deepEqual(Array.from(back.labels), region.labels);
     assert.deepEqual(back.cut, [1]);
     assert.equal(back.entryTop, 6);
     assert.equal(back.instructions, 42);
@@ -195,7 +197,7 @@ test('a seed takes the region records and the modules they name, and nothing els
     const module = (/** @type {number} */ fill)=>packRegion({ module: new Uint8Array(8).fill(fill),
         labels: [], cut: [], entryTop: 0, instructions: 0 });
     const region = (/** @type {string} */ key, linked = false)=>packRegion({
-        module: new Uint8Array(0), moduleKey: key, labels: [[0x1000, 0]], cut: [], entryTop: 0,
+        module: new Uint8Array(0), moduleKey: key, labels: [0x1000, 0], cut: [], entryTop: 0,
         instructions: 3, exportName: 'r0', ...(linked ? { linked: true } : {}) });
     const otherVersion = region('batch');
     new DataView(otherVersion.buffer).setUint32(4, CACHE_VERSION - 1, true);
@@ -221,7 +223,7 @@ test('a module made with room before it is packed with its record\'s header ther
         const builder = new ModuleBuilder();
         const module = builder.toBytes(RECORD_ROOM);
         assert.equal(module.byteOffset, RECORD_ROOM, 'room before the bytes, in their buffer');
-        const region = { module, labels: /** @type {[number, number][]} */ ([]), cut: [],
+        const region = { module, labels: [], cut: [],
             entryTop: 0, instructions: 0 };
         const record = packRegion(region, CACHE_VERSION, true);
         assert.equal(record.buffer, module.buffer, 'a view over the module\'s buffer');

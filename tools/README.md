@@ -836,59 +836,61 @@ From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of e
 [`bench/emit-stages.mjs`](bench/emit-stages.mjs): `node tools/bench/emit-stages.mjs [--runs 3] [--json FILE] [--check | --write | --buffers]`
 
 ```
-32   decode           6486       93.11     23708.4
-32   unrecorded       6486      216.49     15068.5
-32   form             6486      234.46     40720.1
-32   prepare          6486       36.12     10606.7
-32   emit             6486      755.31    116891.1
-32   encode           6486       19.14       431.4
-32   compile          6486      163.57       283.8
-32   instantiate      6486       44.36      3273.0
-32   freshForm         681      271.29     10644.7
-32   fresh             681     1374.56    190079.7      0   19.7%
-32   replay            681      220.91     15827.9    681   not measured
-32   fresh+copies      681     1572.90    208671.6      0   17.4%
-32   replay+copies     681      130.23     17786.2    681   not measured
-32   shared            681     1399.28    186779.9
-32   answer            681        3.57      1174.4
-32   worker            681        0.37       361.1
-32   executor          681        1.73      3240.5
+Median of 3 sweeps after warmup, JS heap budget +5%
+bits stage         regions   us/region    B/region   hits   form share
+32   decode           6486       76.13     23770.2
+32   unrecorded       6486      217.08     15041.0
+32   form             6486      232.33     40877.1
+32   prepare          6486       38.48     10595.2
+32   emit             6486      752.19    116895.8
+32   encode           6486       20.73       406.0
+32   compile          6486      168.38       283.0
+32   instantiate      6486       44.84      3285.2
+32   freshForm         681      314.02     10745.8
+32   fresh             681     1561.46    189224.9      0   19.7%
+32   replay            681      166.96      4617.5    681   not measured
+32   fresh+copies      681     1852.46    208943.8      0   17.2%
+32   replay+copies     681      203.33      4585.2    681   not measured
+32   shared            681     1567.14    185374.5
+32   answer            681        1.36        28.3
+32   worker            681        0.65       356.3
+32   executor          681        2.25      1237.2
 bits buffers   modules  wasm bytes  made B/wasm B  copied B/wasm B
 32   worker         33     8927684          0.520            1.251
 32   inline         33     8927684          0.067            1.251
 us/job                   form       prepare          emit        encode       compile   instantiate
-fresh                  271.29          2.02       1062.52          7.67         43.41          5.97
-replay           not measured          1.80          1.78          7.21         21.84          5.25
-fresh+copies           272.38          2.06       1267.04          8.61         45.36          6.30
-replay+copies    not measured          1.31          1.61          6.75          8.12          4.89
-64   decode           3258      146.78     35243.5
-64   unrecorded       3258      340.51     24573.4
-64   form             3258      435.64     62328.4
-64   prepare          3258       38.01     10188.7
-64   emit             3258      890.40    150797.4
-64   encode           3258       24.09       403.0
-64   compile          3258      185.71       272.5
-64   instantiate      3258       47.69      3288.6
-64   freshForm         543      289.45     11371.1
-64   fresh             543     1288.00    173101.3      0   24.4%
-64   replay            543      113.92     17129.2    543   not measured
-64   fresh+copies      543     1304.28    184616.9      0   22.4%
-64   replay+copies     543      137.02     19474.9    543   not measured
-64   shared            543     1372.66    166880.6
-64   answer            543        3.76      1303.9
-64   worker            543        0.65       384.8
-64   executor          543        1.62      3413.9
+fresh                  314.02          2.02       1200.40          7.89         51.13          5.24
+replay           not measured          1.75          1.85          5.50          8.29          5.05
+fresh+copies           329.72          2.25       1475.97         11.93         52.74          5.44
+replay+copies    not measured          1.60          1.96          5.59          8.40          4.35
+64   decode           3258      201.55     35023.9
+64   unrecorded       3258      389.51     24499.9
+64   form             3258      451.29     62564.5
+64   prepare          3258       48.11     10482.9
+64   emit             3258      967.64    151003.5
+64   encode           3258       26.00       431.4
+64   compile          3258      221.86       278.6
+64   instantiate      3258       51.54      3264.0
+64   freshForm         543      312.14     11827.5
+64   fresh             543     1303.90    172306.8      0   23.4%
+64   replay            543      176.53      4406.7    543   not measured
+64   fresh+copies      543     1671.35    183130.7      0   21.6%
+64   replay+copies     543      269.47      4442.1    543   not measured
+64   shared            543     2700.93    167154.5
+64   answer            543        1.12       100.2
+64   worker            543        0.53       382.6
+64   executor          543        1.17      1295.0
 bits buffers   modules  wasm bytes  made B/wasm B  copied B/wasm B
 64   worker         27     7360089          0.600            1.276
 64   inline         27     7360089          0.069            1.276
 us/job                   form       prepare          emit        encode       compile   instantiate
-fresh                  289.45          2.13        952.48          7.62         29.46          5.90
-replay           not measured          1.38          1.69          6.47         15.07          4.51
-fresh+copies           303.83          1.89        973.75          8.55         36.85          6.19
-replay+copies    not measured          1.46          1.76          7.36          7.81          4.48
+fresh                  312.14          2.50        951.11         14.20         35.73          7.90
+replay           not measured          1.82          1.69          5.19          8.34          4.35
+fresh+copies           360.45          2.65       1173.99         10.16         46.76          5.96
+replay+copies    not measured          2.26          2.40          7.73          9.37          6.26
 ```
 
-From `node --max-old-space-size=2048 tools/bench/emit-stages.mjs --runs 3, Node 24.22.3, shared 4-core x86-64 VM, tests running alongside, 2026-12-22; the budgets of replay and of the buffers are from it, the rest from Node 26.15.0 on arm64 (emit-stages.md)`. The digest walk uses six configurations per entry and adds seeded sequences only at 32 bits. Decode replays recorded regular and scratch calls on a plain reader. Unrecorded is forming as an executor does it, without instruction records (formRegion's records: false), in a sampling pass of its own: sampled in the same pass as form, the two shared sites and form read 7% high. Form includes decoding, so the two rows overlap. Host features come from the corpus. Probing the engine would compile a module during setup. Standalone prepare includes the builder, layout and prepareModule. Emit includes finish and export. Encode is toBytes. Compile constructs a WebAssembly.Module and can hit the engine cache. Instantiate constructs an Instance over existing memory, table and helper exports. It excludes publication and execution. Time is the median sweep divided by its region count. A separate V8 sampling pass uses markers in allocation order and includes collected objects. Those bytes cover the JS heap only, excluding native compiler memory. The buffers behind arrays are counted exactly instead (external-bytes.mjs), per wasm byte, from emitting to stored in a run's cache: worker is a batch in a range its executor lent, inline one made on the storing thread. A range of the run's memory is not a buffer made; a loop writing byte by byte is not seen. --buffers prints only these, with the lines that make and copy most, in under a minute. On Node 24.22.3 x64: 32 bits worker 0.520 made and 1.251 copied, inline 0.067 and 1.251; 64 bits worker 0.600 and 1.276, inline 0.069 and 1.276. Relink uses image jobs in batches of up to 32, first emitting every region (fresh) and then taking each function out of the modules just made, framed as a store keeps them (replay). The freshForm row measures the part of fresh spent forming. Its bytes and time are included in fresh. +copies requests all function copies. Hits count the functions taken and form share is the median fraction of relink time spent inside formRegion, excluding compilation and instantiation; a replay forms nothing. The us/job rows time formRegion, prepareModule, emitRegion plus finishModule, encoding, compilation and instantiation separately. Their sum omits bookkeeping, reading the stored modules, installation and storage. A missing clock reads "not measured". Worker and executor measure receiving the shared request and fresh answer on a local MessagePort, including record decoding. They exclude sender work and scheduling. Delivery time uses five passes. --runs controls timing alone. Each allocation profile warms its workload after the preceding collection, except compilation, which averages three separate profiles to limit cache reuse. Relinks average three passes, delivery six. Compilation, instantiation and delivery sample at 128 B and the rest at 4096 B. JSON includes sweep totals in ms, per-pass byte estimates by stage and site, and wasm digests. --check gates bytes alone against emit-stages.json. See the [calibration](bench/emit-stages.md) for spread and sensitivity. Use --write to replace the budget after verifying a change.
+From `node --max-old-space-size=2048 tools/bench/emit-stages.mjs --runs 3, Node 24.22.3, shared 4-core x86-64 VM, tests running alongside, 2026-12-22; the budgets of replay, answer, executor and of the buffers are from it, the rest from Node 26.15.0 on arm64 (emit-stages.md)`. The digest walk uses six configurations per entry and adds seeded sequences only at 32 bits. Decode replays recorded regular and scratch calls on a plain reader. Unrecorded is forming as an executor does it, without instruction records (formRegion's records: false), in a sampling pass of its own: sampled in the same pass as form, the two shared sites and form read 7% high. Form includes decoding, so the two rows overlap. Host features come from the corpus. Probing the engine would compile a module during setup. Standalone prepare includes the builder, layout and prepareModule. Emit includes finish and export. Encode is toBytes. Compile constructs a WebAssembly.Module and can hit the engine cache. Instantiate constructs an Instance over existing memory, table and helper exports. It excludes publication and execution. Time is the median sweep divided by its region count. A separate V8 sampling pass uses markers in allocation order and includes collected objects. Those bytes cover the JS heap only, excluding native compiler memory. The buffers behind arrays are counted exactly instead (external-bytes.mjs), per wasm byte, from emitting to stored in a run's cache: worker is a batch in a range its executor lent, inline one made on the storing thread. A range of the run's memory is not a buffer made; a loop writing byte by byte is not seen. --buffers prints only these, with the lines that make and copy most, in under a minute. On Node 24.22.3 x64: 32 bits worker 0.520 made and 1.251 copied, inline 0.067 and 1.251; 64 bits worker 0.600 and 1.276, inline 0.069 and 1.276. Relink uses image jobs in batches of up to 32, first emitting every region (fresh) and then taking each function out of the modules just made, framed as a store keeps them (replay). The freshForm row measures the part of fresh spent forming. Its bytes and time are included in fresh. +copies requests all function copies. Hits count the functions taken and form share is the median fraction of relink time spent inside formRegion, excluding compilation and instantiation; a replay forms nothing. The us/job rows time formRegion, prepareModule, emitRegion plus finishModule, encoding, compilation and instantiation separately. Their sum omits bookkeeping, reading the stored modules, installation and storage. A missing clock reads "not measured". Worker and executor measure receiving the shared request and fresh answer on a local MessagePort, including record decoding. They exclude sender work and scheduling. Delivery time uses five passes. --runs controls timing alone. Each allocation profile warms its workload after the preceding collection, except compilation, which averages three separate profiles to limit cache reuse. Relinks average three passes, delivery six. Compilation, instantiation and delivery sample at 128 B and the rest at 4096 B. JSON includes sweep totals in ms, per-pass byte estimates by stage and site, and wasm digests. --check gates bytes alone against emit-stages.json. See the [calibration](bench/emit-stages.md) for spread and sensitivity. Use --write to replace the budget after verifying a change.
 
 ### How many 64 KiB frames does a heap map and give back while a load's temporaries come and go, by the caller the space's frames line names, with and without the frames a heap keeps backed?
 
@@ -1066,6 +1068,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`gates/gs-gate.mjs`](gates/gs-gate.mjs) - Do geometry shaders and stream output write what Direct3D writes? (CI) (`npm run cdp:gs`)
 - [`gates/vertex-pull-gate.mjs`](gates/vertex-pull-gate.mjs) - Do vertex streams a stage pulls itself match WebGPU's own fetch? (CI) (`npm run cdp:pull`)
 - [`gates/arb-frames-gate.mjs`](gates/arb-frames-gate.mjs) - Does an OpenGL program that loads an ARB vertex program show its frames in a browser through the launcher's path (engine worker, process worker, graphics worker, page), the run not stopped? (CI) (`npm run cdp:arb`)
+- [`gates/high-address-gate.mjs`](gates/high-address-gate.mjs) - Does a frame leave the same garbage in Chromium wherever the program's memory lies, below 1 GB or above it? (`npm run cdp:high`)
 - [`gates/gl-lighting-gate.mjs`](gates/gl-lighting-gate.mjs) - Does the GPU light a fixed-function OpenGL vertex as the CPU does? (`npm run cdp:lighting`)
 - [`gates/spirv-gate.mjs`](gates/spirv-gate.mjs) - Does OpenGL's SPIR-V path compute what its GLSL source does? (`npm run cdp:spirv`)
 

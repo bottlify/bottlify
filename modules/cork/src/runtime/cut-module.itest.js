@@ -71,7 +71,10 @@ function machine(image, bits, records, config){
     };
     const runtime = createCorkRuntime({ memory, layout, read: address=>ram[address] ?? 0,
         imports: { trap: ()=>0, rdtsc: ()=>0 }, now: ()=>0,
-        config: { store, bundleId: 'gate', relinkAfter: 0, volatileAfter: Infinity, ...config,
+        // The calls not sampled: which runs a sample falls in differs between the two machines,
+        // and its flag lies in the state page they are compared by.
+        config: { store, bundleId: 'gate', relinkAfter: 0, volatileAfter: Infinity,
+            callTargets: false, ...config,
             ...long ? { mode: MODE_64, bits: 64 } : {} } });
     const clean = all.slice(0, STATE_PAGE);
     const start = ram.slice();

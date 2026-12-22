@@ -926,6 +926,25 @@ export function createMemoryModule(){
                     return state.accessors.readU32(address);
                 },
                 /**
+                 * Where `count` dwords from `address` lie together in the shared RAM, for
+                 * reads like `loadU32`'s by their place there; false where they do not.
+                 *
+                 * @param {number} address @param {number} count
+                 * @param {{ words: Int32Array, at: number }} into
+                 */
+                placedWords: (address, count, into)=>{
+                    const from = wholeAddress(address);
+                    const at = live() && from % 4 === 0 ? placedRun(from, count * 4) : -1;
+                    const shared = at >= 0 ? sharedWords(at + count * 4) : null;
+                    if (shared === null || !within(shared, at, count * 4))
+                    {
+                        return false;
+                    }
+                    into.words = shared;
+                    into.at = at / 4;
+                    return true;
+                },
+                /**
                  * The dword at `address` replaced by `value` if it is `expected`, as
                  * one indivisible step against the threads running on other
                  * executors where the RAM is shared; answers what it was. How the

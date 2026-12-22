@@ -2245,13 +2245,42 @@ export function createRecording(options){
             return reply instanceof Promise ? tookLater(reply, args.slice())
                 : took(args, reply);
         };
+        // Its arguments by name: `arguments`, or a rest of them, is a list a browser's V8 makes
+        // at every call. One left out at the end and one given as undefined are the same here.
         /** @type {(...args: any[]) => any} */
-        const call = function(){
-            const count = arguments.length;
+        const call = (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15,
+            more)=>
+        {
+            if (more !== undefined)
+            {
+                throw new RangeError(`remote: ${name} given more than ${GIVEN.length} arguments`);
+            }
+            GIVEN[0] = a0;
+            GIVEN[1] = a1;
+            GIVEN[2] = a2;
+            GIVEN[3] = a3;
+            GIVEN[4] = a4;
+            GIVEN[5] = a5;
+            GIVEN[6] = a6;
+            GIVEN[7] = a7;
+            GIVEN[8] = a8;
+            GIVEN[9] = a9;
+            GIVEN[10] = a10;
+            GIVEN[11] = a11;
+            GIVEN[12] = a12;
+            GIVEN[13] = a13;
+            GIVEN[14] = a14;
+            GIVEN[15] = a15;
+            let count = GIVEN.length;
+            while (count > 0 && GIVEN[count - 1] === undefined)
+            {
+                count--;
+            }
             const args = listOf(argLists, count);
             for (let index = 0; index < count; index++)
             {
-                args[index] = arguments[index];
+                args[index] = GIVEN[index];
+                GIVEN[index] = undefined;
             }
             nested++;
             try
@@ -2277,6 +2306,8 @@ export function createRecording(options){
     const argLists = [];
     /** @type {any[][][]} */
     const ownLists = [];
+    /** The arguments of the call being made, until its list has them. @type {any[]} */
+    const GIVEN = new Array(16).fill(undefined);
     let nested = 0;
     /** @param {any[][][]} lists @param {number} count @returns {any[]} */
     const listOf = (lists, count)=>(lists[nested] ??= [])[count] ??= new Array(count).fill(null);

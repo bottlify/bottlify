@@ -41,25 +41,26 @@ function skipMemarg(/** @type {Uint8Array} */ body, /** @type {number} */ at){
 }
 
 /**
- * Every function index `body` names, as triples into `found`: where its LEB128
- * starts, how many bytes it takes and the index. False when the body holds an
- * instruction this does not know, whose immediates it cannot step over: then
- * nothing it found is to be trusted.
+ * Every function index a body names, as three numbers in `found`: where its LEB128 starts, how
+ * many bytes it takes and the index.
  *
  * @param {Uint8Array} body  instructions, the final `end` included (`ModuleBuilder.bodyOf`)
- * @param {number[]} found
- * @returns {boolean}
+ * @param {number[]} found  filled from its start; past the count it is stale
+ * @param {number} [at] @param {number} [end]  where in `body` they lie
+ * @returns {number}  how many; -1 for an instruction whose immediates are not known
  */
-export function functionReferences(body, found){
-    let at = 0;
-    while (at < body.length)
+export function functionReferences(body, found, at = 0, end = body.length){
+    let count = 0;
+    while (at < end)
     {
         const op = body[at++];
         if (op === 0x10 || op === 0x12 || op === 0xd2)
         {
-            const end = skipLeb(body, at);
-            found.push(at, end - at, readLeb(body, at));
-            at = end;
+            const past = skipLeb(body, at);
+            found[3 * count] = at;
+            found[3 * count + 1] = past - at;
+            found[3 * count++ + 2] = readLeb(body, at);
+            at = past;
         }
         else if (op <= 0x01 || op === 0x05 || op === 0x0b || op === 0x0f || op === 0x1a
             || op === 0x1b || op === 0xd1 || op >= 0x45 && op <= 0xc4)
@@ -80,9 +81,9 @@ export function functionReferences(body, found){
         else if (op === 0x0e || op === 0x1c)
         {
             // br_table's depths and default; a typed select's types.
-            const count = readLeb(body, at) + (op === 0x0e ? 1 : 0);
+            const items = readLeb(body, at) + (op === 0x0e ? 1 : 0);
             at = skipLeb(body, at);
-            for (let k = 0; k < count; k++)
+            for (let k = 0; k < items; k++)
             {
                 at = skipLeb(body, at);
             }
@@ -102,16 +103,16 @@ export function functionReferences(body, found){
             const next = prefixed(op, sub, body, at);
             if (next < 0)
             {
-                return false;
+                return -1;
             }
             at = next;
         }
         else
         {
-            return false;
+            return -1;
         }
     }
-    return at === body.length;
+    return at === end ? count : -1;
 }
 
 /**

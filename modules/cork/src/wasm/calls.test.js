@@ -37,7 +37,7 @@ test('the function indices a body names, past immediates that hold their bytes',
     const body = bytesOf(b);
     /** @type {number[]} */
     const found = [];
-    assert.equal(functionReferences(body, found), true);
+    assert.equal(functionReferences(body, found), 3);
     assert.deepEqual(found.filter((_, k)=>k % 3 === 2), [300, 5, 70000]);
     for (let k = 0; k < found.length; k += 3)
     {
@@ -49,8 +49,8 @@ test('the function indices a body names, past immediates that hold their bytes',
 test('a body with an instruction it does not know is not walked', ()=>{
     /** @type {number[]} */
     const found = [];
-    assert.equal(functionReferences(new Uint8Array([0x06, 0x40, 0x0b, 0x0b]), found), false);
-    assert.equal(functionReferences(new Uint8Array([0xfd, 0xff, 0x7f, 0x0b]), found), false);
+    assert.equal(functionReferences(new Uint8Array([0x06, 0x40, 0x0b, 0x0b]), found), -1);
+    assert.equal(functionReferences(new Uint8Array([0xfd, 0xff, 0x7f, 0x0b]), found), -1);
 });
 
 test('call positions follow a draft through inserted exits and index widths', ()=>{
@@ -79,7 +79,7 @@ test('call positions follow a draft through inserted exits and index widths', ()
         const index = m.function(0, [], body);
         /** @type {number[]} */
         const found = [];
-        assert.ok(functionReferences(m.bodyOf(index), found));
+        assert.equal(functionReferences(m.bodyOf(index), found), written.length);
         assert.deepEqual(found.filter((_, i)=>i % 3 === 2), written);
     }
 });
