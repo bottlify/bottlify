@@ -41,7 +41,7 @@ import {
 } from './matrix.js';
 import { createImmediate } from './immediate.js';
 import { createShareGroup } from './objects.js';
-import { TEXTURE_UNITS, createDefaultState, readState, settleDrawableState }
+import { TEXTURE_UNITS, createDefaultState, readState, settleDrawableState, stateList }
     from './state.js';
 import {
     DEFAULT_VERSION, shadingLanguageVersion, versionState, versionString,
@@ -2340,7 +2340,7 @@ export function createGlContext(options = {}){
      * @type {Map<number, number[]>}
      */
     const extStencilBack = new Map([...STENCIL_FACE_QUERIES.values()]
-        .map(query=>[query, [...record(query).values]]));
+        .map(query=>[query, stateList(record(query).values)]));
     kernel.side.extStencilBack = extStencilBack;
 
     /**
@@ -2740,7 +2740,7 @@ export function createGlContext(options = {}){
     function restore(values){
         for (const [query, saved] of values)
         {
-            record(query).values = [...saved];
+            record(query).values = stateList(saved);
         }
         matrixMode = record(GL.MATRIX_MODE).values[0];
     }

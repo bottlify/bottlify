@@ -1242,6 +1242,21 @@ export function resolveStateDefault(entry, inputs){
 }
 
 /**
+ * A state's values in a list of any values rather than of doubles, which one made of a number
+ * past the small integers is (a mask of all ones): each read of those makes the number again.
+ *
+ * @param {ArrayLike<number>} values @returns {number[]}
+ */
+export function stateList(values){
+    const list = /** @type {any[]} */ (new Array(values.length).fill(null));
+    for (let k = 0; k < values.length; k++)
+    {
+        list[k] = values[k];
+    }
+    return list;
+}
+
+/**
  * @typedef {Object} StateRecord
  * @property {'bool' | 'int' | 'enum' | 'float'} kind
  * @property {number[]} values
@@ -1259,7 +1274,7 @@ export function createDefaultState(inputs){
     {
         state.set(entry.query, {
             kind: entry.kind,
-            values: resolveStateDefault(entry, inputs),
+            values: stateList(resolveStateDefault(entry, inputs)),
             normalised: entry.normalised,
         });
     }
