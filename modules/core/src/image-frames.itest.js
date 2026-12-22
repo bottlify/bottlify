@@ -577,3 +577,61 @@ for (const bits of [32, 64])
         }
     });
 }
+
+// A file's clean frame costs no commit; the write that makes it the program's needs one. A write
+// is not refused for want of it, and what it wrote is not lost: it goes past the limit, said.
+for (const bits of [32, 64])
+{
+    for (const by of ['a host call', 'the program', 'the program on another executor'])
+    {
+        test(`a clean frame written by ${by} with no commit left keeps what was written`
+            + ` (${bits}-bit)`, async()=>{
+            const size = 0x20000;
+            const base = 0x20000000;
+            const hot = 64 << 20;
+            // No page file: what may be committed is the RAM.
+            const run = await createMemory({ memory: { hot, limit: hot } });
+            const { cacheSpace } = blocksOf(new Uint8Array(size).fill(7));
+            /** @type {string[]} */
+            const losses = [];
+            const shared = { run, cacheSpace, memorySize: RAM, onLoss: (/** @type {string} */ detail)=>
+                losses.push(detail), ...bits === 64 ? { bits, space: 2 ** 34 } : {} };
+            const first = host(shared);
+            const other = host({ ...shared, executor: 1, slotAt: first.slotAt() });
+            assert.equal(first.mapFile(base, base + size, { place: { space: 'blocks', prefix: 'f/',
+                firstBlock: 0, blockSize: BLOCK, size }, layout: { base, size,
+                runs: [[0, 0, size]], delta: 0, relocations: null, imageBaseAt: -1, width: 4,
+                writable: [] } }), true);
+            assert.equal(first.back(0x20000, 0x30000), true, 'the code frame');
+            // mov byte [0x20000005], 0x5a; hlt
+            first.writePhysical(0x20000,
+                Uint8Array.of(0xc6, 0x04, 0x25, 5, 0, 0, 0x20, 0x5a, 0xf4));
+            assert.equal(first.readPhysical(base, 1)[0], 7, 'here and clean');
+            // Promised and not touched, so the RAM has pages and only the commit is out.
+            let full = 0x30000000;
+            while (first.frames().map(full, 0x10000, { deferred: true }) === 'ok')
+            {
+                full += 0x10000;
+            }
+            if (by === 'a host call')
+            {
+                first.writePhysical(base + 5, Uint8Array.of(0x5a));
+            }
+            else
+            {
+                const on = by === 'the program' ? first : other;
+                // As VirtualProtect does before it opens the page.
+                first.own(base, base + 0x1000);
+                bits === 64 ? on.writeReg64('rip', 0x20000n) : on.writeReg32('eip', 0x20000);
+                on.runSlice(100);
+                assert.equal(on.fault(), null);
+            }
+            assert.equal(first.readPhysical(base + 5, 1)[0], 0x5a, 'written');
+            first.frames().evictNow(base, 0x10000);
+            first.frames().settle();
+            assert.equal(first.readPhysical(base + 5, 1)[0], 0x5a, 'still there once let go of');
+            assert.equal(first.readPhysical(base + 6, 1)[0], 7);
+            assert.deepEqual(losses, []);
+        });
+    }
+}

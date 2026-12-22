@@ -212,6 +212,9 @@ const IMAGES_BYTES = 64 + IMAGE_SLOTS * IMAGE_SLOT_BYTES;
 const GIVEN_WORD = 2;
 /** In a slot, its last word: how many of its frames are the file's still, charged to none. */
 const CLEAN_WORD = IMAGE_SLOT_BYTES / 4 - 1;
+/** How a frame about to be written is made its program's: the write is made whatever is
+ * answered, so past the commit limit where it must be. */
+const WRITTEN = Object.freeze({ past: true });
 /** A range's clean frames once it is unmapped: far below 0, whoever subtracts from it late. */
 const UNMAPPED = -(2 ** 30);
 
@@ -1308,7 +1311,7 @@ export function createCorkHost(config){
         const end = frameOf(to - 1);
         for (let frame = frameOf(from); frame <= end; frame++)
         {
-            if (frames.own(frame * 0x10000, 1) > 0)
+            if (frames.own(frame * 0x10000, 1, WRITTEN) > 0)
             {
                 syncImages();
                 owns(rangeAt(frame));
