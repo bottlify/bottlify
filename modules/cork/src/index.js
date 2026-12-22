@@ -55,6 +55,8 @@ export { slotOf } from './runtime/entries.js';
 export { replaySlice, translatorWorkerUrl };
 export { createMachine } from './machine.js';
 export { regionModule } from './region-module.js';
+/** How a translation's record is kept: compressed, laid and read back. */
+export * as recordFrames from './runtime/record-frame.js';
 
 /**
  * Builds a runtime over the memory and layout the core hands in.

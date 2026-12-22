@@ -14,6 +14,7 @@ import { createBatchRooms } from './batch-rooms.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { keptEmitCache, putAll } from './kept.js';
 import { createKeptTally } from './kept-tally.js';
+import { createModuleTally } from './module-tally.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { spansOf } from './summary.js';
 import { openTranslationWorker } from './translator.js';
@@ -45,7 +46,7 @@ export function translatorWorkerUrl(){
  */
 export function createTranslators(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { clock, emitLayout, formOptions, found, leaveOut, profiling, resumable, settings,
+    const { nowMs, clock, emitLayout, formOptions, found, leaveOut, profiling, resumable, settings,
         sharedMemory, table, transfersCounted
     } = /** @type {import('./state.js').Base} */ (state);
     const { counts, inFlight, noteStall, noteWay, refused } = rt;
@@ -152,9 +153,12 @@ export function createTranslators(state){
     /** What emitting inline keeps for a relink to take again: the run's cache, and nothing
      * where the host gave none - a relink then emits every function again, which the
      * diagnostics say (`kept`). */
+    const tallied = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true;
     const emitCache = kept !== null ? keptEmitCache(kept.space, keptCounts,
-        import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
-            ? createKeptTally(kept.space) : undefined) : undefined;
+        tallied ? createKeptTally(kept.space) : undefined) : undefined;
+    /** @type {ReturnType<typeof createModuleTally> | undefined} */
+    const moduleTally = kept !== null && tallied ? createModuleTally(kept.space, nowMs)
+        : undefined;
     /** The options both the inline emitter and the worker's take. */
     const fixedOptions = {
         checkTransfers: rt.transferChecks !== undefined,
@@ -470,6 +474,7 @@ export function createTranslators(state){
         kept,
         keptCounts,
         batchRooms,
+        moduleTally,
         emitCache,
         emitOptions,
         postBatch,

@@ -7,8 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
-import { regionModule } from '../../../../../cork/src/region-module.js';
-import { allocationPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
+import { regionModule } from '../region-module.js';
+import { allocationPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { deflateRaw, frame, framing, inflateRaw, plain, unframe, unframeLater }
     from './record-frame.js';
 

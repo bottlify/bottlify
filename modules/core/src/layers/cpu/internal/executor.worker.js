@@ -175,11 +175,11 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
 {
     const link = side.open(here.parent);
     opened = link;
+    const engine = await import(engineUrl);
     storeRelay = storeClient({ ask: (method, args)=>link.ask('store', method, args),
         call: (method, args)=>link.call('store', method, args),
-        tell: (method, args)=>link.tell('store', method, args) });
+        tell: (method, args)=>link.tell('store', method, args) }, engine.recordFrames);
     storeRelay.join(cache, records);
-    const engine = await import(engineUrl);
     // The run's cache the translator keeps its functions in, read here in place.
     const kept = storeRelay?.kept() ?? null;
     // Its takes of the run's account ask the process across the link, which

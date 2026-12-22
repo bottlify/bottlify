@@ -17,6 +17,7 @@ import { openRunCache } from '../../modules/core/src/process/run-cache.js';
 import { createBatchRooms, piecesOf } from '../../modules/cork/src/runtime/batch-rooms.js';
 import { CACHE_VERSION, moduleDigest, packRegion } from '../../modules/cork/src/runtime/cache.js';
 import { keptEmitCache, putAll, readingSpace } from '../../modules/cork/src/runtime/kept.js';
+import * as recordFrames from '../../modules/cork/src/runtime/record-frame.js';
 
 /** @typedef {{ made: number, copied: number, sites: Record<string, number> }} External */
 
@@ -108,7 +109,7 @@ export async function externalOf(batches, emit, jobsOf){
         let wasm = 0;
         const pass = async()=>{
             const run = await openRunCache({ budget: 64 << 20 });
-            const store = createCacheTranslationStore(run, 'bench');
+            const store = createCacheTranslationStore(run, 'bench', recordFrames);
             const space = cacheSpace(run.reader, 'cork');
             wasm = 0;
             const counted = await countExternal(async()=>{

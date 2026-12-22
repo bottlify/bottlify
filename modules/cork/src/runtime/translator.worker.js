@@ -14,6 +14,7 @@ import { piecesOf } from './batch-rooms.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
 import { moduleDigest, packRegion } from './cache.js';
+import { framing } from './record-frame.js';
 import { relinkBatch } from './emit-built.js';
 import { keptEmitCache, readingSpace } from './kept.js';
 
@@ -108,7 +109,7 @@ function connection(send, loan = null){
     /**
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
-     *     doorbell?: any, storeVersion?: number, room?: Uint8Array[] | null,
+     *     doorbell?: any, storeVersion?: number, frames?: boolean, room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     kept?: { shared: import('@bottlify/cellar').SharedIndex, prefix: string } | null }} data
      */
@@ -146,7 +147,7 @@ function connection(send, loan = null){
             ring();
             return;
         }
-        const { id, storeVersion } = data;
+        const { id, storeVersion, frames } = data;
         const { layout, features, options } = setup;
         // The whole of what the batch held this worker for, forming a relink and
         // compiling included: how busy the worker is, which its parts do not say.
@@ -176,13 +177,19 @@ function connection(send, loan = null){
             const compileAt = performance.now();
             const { compiled, compileError } = compileHere(batch.module);
             const packAt = performance.now();
-            // What the engine stores the module under, and as: hashing its
-            // megabytes there held the thread a few milliseconds an answer.
+            // What the engine stores the module under, and as: hashing and
+            // compressing its megabytes there held the thread some twenty
+            // milliseconds a megabyte.
             if (typeof storeVersion === 'number')
             {
                 batch.digest = moduleDigest(batch.module);
                 batch.packed = packRegion({ module: batch.module, labels: [], cut: [],
                     entryTop: 0, instructions: 0 }, storeVersion, true);
+                if (frames)
+                {
+                    const { length, write } = framing(batch.packed);
+                    write(batch.framed = take(length));
+                }
             }
             const handed = kept?.space.taken() ?? [];
             const record = writeAnswer(words, batch, handed);

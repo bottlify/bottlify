@@ -760,12 +760,13 @@ export function createStore(state){
     };
 
     /** What asks a translator to digest and pack the module it answers with, where it is to be
-     * stored. @param {any} store */
-    const storeVersionFor = store=>(store === null ? {} : { storeVersion: cacheVersion });
+     * stored, and to frame it for the run's store. @param {any} store */
+    const storeVersionFor = store=>(store === null ? {}
+        : { storeVersion: cacheVersion, frames: store.lent === true });
 
     /**
-     * Puts a batch's module in the store, as the translation worker digested
-     * and packed it where it did, and answers the key it is kept under. One
+     * Puts a batch's module in the store, as the translation worker digested, packed
+     * and framed it where it did, and answers the key it is kept under. One
      * made here, a relink's too, is packed in the room before it, not copied.
      * The store reads it where it was made (`batch-rooms.js`).
      *
@@ -774,9 +775,16 @@ export function createStore(state){
      */
     const storeModule = (store, batch)=>{
         const key = moduleKey(namespace, batch.module, batch.digest);
-        rt.batchRooms.readUntil(batch.module, store.put(key, batch.packed
-            ?? packRegion({ module: batch.module, labels: [], cut: [], entryTop: 0,
-                instructions: 0 }, cacheVersion, true)).catch(()=>{}));
+        const { module, packed, framed } = batch;
+        rt.moduleTally?.put(key, module.length);
+        const put = store.put(key, packed ?? packRegion({ module, labels: [], cut: [], entryTop: 0,
+            instructions: 0 }, cacheVersion, true), framed ? { framed } : undefined).catch(()=>{});
+        rt.batchRooms.readUntil(module, put);
+        if (framed)
+        {
+            // Often in another range than the module.
+            rt.batchRooms.readUntil(framed, put);
+        }
         return key;
     };
 
@@ -928,6 +936,7 @@ export function createStore(state){
      * @returns {WebAssembly.Module | import('./state.js').Compiling | null}
      */
     const compileStored = (store, key, module)=>{
+        rt.moduleTally?.read(key, module.length);
         if (rt.holding())
         {
             return { length: module.length, start: async()=>{

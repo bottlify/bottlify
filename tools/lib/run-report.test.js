@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeBatchRooms, describeBuffers, describeFrames, describeKept, describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
-    describeWriteWatch, liveWriteWatch, parseWriteWatches } from './run-report.mjs';
+    describeStoredModules, describeWriteWatch, liveWriteWatch,
+    parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
 
@@ -154,6 +155,13 @@ test('the kept functions line says how often each was read again, and the batch 
         + ' more 0 (0.0 MiB), of regions relinked 1 (1.0 MiB); another runtime\'s 3, read 4 times,'
         + ' 3 of them by batches, 2 after its writer\'s relink, 1 after another\'s'),
     said);
+    assert.equal(describeStoredModules({}), 'stored modules: not measured');
+    const [nil, some] = [0, 1].map(n=>({ modules: n, bytes: n << 20 }));
+    assert.equal(describeStoredModules({ storedModules: { put: some, read: nil,
+        readFromEarlierRun: nil, replaced: some, replacedUnread: some, replacedMs: 2500,
+        replacedLongestMs: 2500 } }), 'stored modules: put 1 (1.0 MiB); read first here, put in'
+        + ' this run 0 (0.0 MiB), in an earlier one 0 (0.0 MiB); replaced by a relink 1 (1.0 MiB),'
+        + ' no one having read 1 (1.0 MiB), after 2.5 s on average, 2.5 s at most');
     assert.equal(describeBatchRooms({}), 'batch rooms: not measured');
     assert.equal(describeBatchRooms({ batchRooms: { batches: 5, none: 1, ranges: 9,
         bytes: 3 << 20, ownBytes: 1 << 19, takeMs: 1.25, longestMs: 0.5 } }),
