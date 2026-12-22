@@ -42,11 +42,12 @@ import {
 } from './iids.js';
 import { D3DPRIMCAPS, D3DRECT, D3DVERTEXBUFFERDESC, createFields } from './structs.js';
 import {
-    D3DDEVICEDESC, D3DEXECUTEBUFFERDESC, D3DEXECUTEDATA, D3DFINDDEVICERESULT,
+    D3DDEVICEDESC, D3DEXECUTEDATA, D3DFINDDEVICERESULT,
     D3DFINDDEVICESEARCH, D3DLIGHT, D3DMATERIAL, D3DSTATS, D3DVIEWPORT, D3DVIEWPORT2,
+    EXECUTEBUFFERDESC, TRANSFORMDATA,
 } from './structs-legacy.js';
 import { readGuid } from '../../../system/guid.js';
-import { DDSURFACEDESC, writeSurfaceDesc } from '../ddraw/structs.js';
+import { SURFACE_DESC, writeSurfaceDesc } from '../ddraw/structs.js';
 import { guidBytes } from '../../../system/guid.js';
 import {
     D3DCOLOR_MONO, D3DCOLOR_RGB, D3DDD, D3DDEVCAPS_FLOATTLVERTEX,
@@ -66,8 +67,6 @@ import { loadTexture } from '../d3d7/load.js';
 import { createExecuteBuffer, executeBuffer } from '../d3d7/execute.js';
 import { wholeAddress } from '../../../system/address.js';
 
-/** D3DTRANSFORMDATA's size, which TransformVertices checks its dwSize against. */
-const D3DTRANSFORMDATA_SIZE = 0x34;
 /** D3DTRANSFORM_CLIPPED and D3DTRANSFORM_UNCLIPPED. */
 const D3DTRANSFORM_CLIPPED = 1;
 const D3DTRANSFORM_UNCLIPPED = 2;
@@ -147,6 +146,9 @@ export function createLegacyDirect3DSeam(
     { publisher, memory, d3d7, callGuest, currentThread, scratch, ownerOf = ()=>null })
 {
     const fields = createFields(memory);
+    const DDSURFACEDESC = SURFACE_DESC.at(memory.guest.pointerSize);
+    const D3DEXECUTEBUFFERDESC = EXECUTEBUFFERDESC.at(memory.guest.pointerSize);
+    const D3DTRANSFORMDATA = TRANSFORMDATA.at(memory.guest.pointerSize);
     const { guest } = memory;
     // The graphics service owns storage. A bare memory port need not
     // carry process services (for example on the graphics thread).
@@ -730,7 +732,7 @@ export function createLegacyDirect3DSeam(
          * @param {any} viewport @param {number[]} args
          */
         TransformVertices: (viewport, [count, at, flags, offscreen])=>{
-            if (at === 0 || fields.readU32(at) !== D3DTRANSFORMDATA_SIZE
+            if (at === 0 || fields.readU32(at) !== D3DTRANSFORMDATA.SIZE
                 || (flags & (D3DTRANSFORM_CLIPPED | D3DTRANSFORM_UNCLIPPED)) === 0)
             {
                 return DDERR_INVALIDPARAMS;
@@ -740,11 +742,8 @@ export function createLegacyDirect3DSeam(
             {
                 return hr;
             }
-            const input = fields.readU32(at + 4);
-            const inSize = fields.readU32(at + 8);
-            const output = fields.readU32(at + 12);
-            const outSize = fields.readU32(at + 16);
-            const homogeneous = fields.readU32(at + 20);
+            const { lpIn: input, dwInSize: inSize, lpOut: output, dwOutSize: outSize,
+                lpHOut: homogeneous } = fields.readStruct(at, D3DTRANSFORMDATA);
             const clipped = (flags & D3DTRANSFORM_CLIPPED) !== 0;
             const clip = clipVolumeMatrix(v);
             let all = clipped ? 0xffffffff : 0;

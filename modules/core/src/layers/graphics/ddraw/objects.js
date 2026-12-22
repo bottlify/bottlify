@@ -2211,7 +2211,7 @@ export function createDirectDraw(options = {}){
                 const named = request.flags >>> 0;
                 const has = (/** @type {number} */ flag)=>(named & flag) !== 0;
                 if ((named & ~SETTABLE_FIELDS) !== 0 || !has(DDSD_LPSURFACE)
-                    || (request.surfacePointer ?? 0) >>> 0 === 0)
+                    || (request.surfacePointer ?? 0) === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
@@ -2232,7 +2232,7 @@ export function createDirectDraw(options = {}){
                     free(buffer);
                     ownsBuffer = false;
                 }
-                buffer = /** @type {number} */ (request.surfacePointer) >>> 0;
+                buffer = /** @type {number} */ (request.surfacePointer);
                 if (has(DDSD_WIDTH))
                 {
                     width = /** @type {number} */ (request.width);
@@ -2513,7 +2513,7 @@ export function createDirectDraw(options = {}){
             const given = (request.pitch ?? 0) | 0;
             const blockRow = blockRowBytes(pixelFormat, width);
             const row = blockRow ?? rowBytes(pixelFormat, width, bytesPerPixel(pixelFormat));
-            if (((request.surfacePointer ?? 0) >>> 0) === 0)
+            if ((request.surfacePointer ?? 0) === 0)
             {
                 return { hr: DDERR_INVALIDPARAMS, surface: null };
             }
@@ -2535,7 +2535,7 @@ export function createDirectDraw(options = {}){
             {
                 return { hr: DDERR_INVALIDPARAMS, surface: null };
             }
-            userMemory = { pointer: /** @type {number} */ (request.surfacePointer) >>> 0,
+            userMemory = { pointer: /** @type {number} */ (request.surfacePointer),
                 pitch: blockRow ?? given };
         }
         const owner = OWNING_GENERATIONS.has(generation) ? generation : null;

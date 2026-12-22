@@ -56,9 +56,9 @@ import {
     IID_IDirect3D3, IID_IDirect3DTexture, IID_IDirect3DTexture2, IID_IDirectDrawColorControl,
 } from './iids.js';
 import {
-    DDBLTFX, DDCAPS, DDCAPS_SIZES, DDCOLORKEY, DDSCAPS2, RECT, createFields, } from './structs.js';
+    BLTFX, DDCAPS, DDCAPS_SIZES, DDCOLORKEY, DDSCAPS2, RECT, createFields, } from './structs.js';
 import {
-    DDDEVICEIDENTIFIER2, DDSURFACEDESC, DDSURFACEDESC2, MAX_DDDEVICEID_STRING, bytesPerPixel,
+    DDDEVICEIDENTIFIER2, SURFACE_DESC, SURFACE_DESC2, MAX_DDDEVICEID_STRING, bytesPerPixel,
     readSurfaceDesc, writePixelFormat, writeSurfaceDesc,
 } from '../ddraw/structs.js';
 import {
@@ -99,6 +99,7 @@ import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, registryMode } from '../../wi
 import { readGuid } from '../../../system/guid.js';
 import { wholeAddress } from '../../../system/address.js';
 import { slotsOf } from '../../../system/signature.js';
+import { WNDCLASSA, write } from '../../../system/layout.js';
 
 /** The classes DDRAW.dll's DllGetClassObject makes. */
 const CLSID_DirectDraw = '{D7B70EE0-4340-11CF-B063-0020AFC2CD35}';
@@ -217,12 +218,12 @@ const RDH_RECTANGLES = 1;
  * generation the interface is (Wine's test_surface_desc_size: every
  * generation's Lock and GetDisplayMode take both).
  *
- * @param {number} size
- * @returns {typeof DDSURFACEDESC | typeof DDSURFACEDESC2 | null}
+ * @param {number} size @param {4 | 8} width
+ * @returns {import('../../../system/layout.js').Table | null}
  */
-function describedBy(size){
-    return size === DDSURFACEDESC.SIZE ? DDSURFACEDESC
-        : size === DDSURFACEDESC2.SIZE ? DDSURFACEDESC2 : null;
+function describedBy(size, width){
+    return [SURFACE_DESC, SURFACE_DESC2].map(layout=>layout.at(width))
+        .find(layout=>layout.SIZE === size) ?? null;
 }
 
 /**
@@ -233,16 +234,17 @@ function describedBy(size){
  * is touched); one made through an older generation does not.
  *
  * @param {{ caps: number, generation: string }} surface
- * @param {number} size
+ * @param {number} size @param {4 | 8} width
  */
-function lockLayoutOf(surface, size){
-    const named = describedBy(size);
+function lockLayoutOf(surface, size, width){
+    const named = describedBy(size, width);
     if (named || surface.generation !== '7'
         || (surface.caps & (DDSCAPS_TEXTURE | DDSCAPS_VIDEOMEMORY)) !== DDSCAPS_TEXTURE)
     {
         return named;
     }
-    return size >= DDSURFACEDESC2.SIZE ? DDSURFACEDESC2 : DDSURFACEDESC;
+    const newer = SURFACE_DESC2.at(width);
+    return size >= newer.SIZE ? newer : SURFACE_DESC.at(width);
 }
 
 /**
@@ -253,26 +255,26 @@ function lockLayoutOf(surface, size){
  */
 const GENERATIONS = Object.freeze({
     1: { id: IID_IDirectDraw, name: 'IDirectDraw', slots: IDIRECTDRAW_SLOTS,
-        surface: IID_IDirectDrawSurface, layout: DDSURFACEDESC },
+        surface: IID_IDirectDrawSurface, layout: SURFACE_DESC },
     2: { id: IID_IDirectDraw2, name: 'IDirectDraw2', slots: IDIRECTDRAW2_SLOTS,
-        surface: IID_IDirectDrawSurface, layout: DDSURFACEDESC },
+        surface: IID_IDirectDrawSurface, layout: SURFACE_DESC },
     4: { id: IID_IDirectDraw4, name: 'IDirectDraw4', slots: IDIRECTDRAW4_SLOTS,
-        surface: IID_IDirectDrawSurface4, layout: DDSURFACEDESC2 },
+        surface: IID_IDirectDrawSurface4, layout: SURFACE_DESC2 },
     7: { id: IID_IDirectDraw7, name: 'IDirectDraw7', slots: IDIRECTDRAW7_SLOTS,
-        surface: IID_IDirectDrawSurface7, layout: DDSURFACEDESC2 },
+        surface: IID_IDirectDrawSurface7, layout: SURFACE_DESC2 },
 });
 
 /** The surface generations, with the descriptor each takes and the ddraw interface it names. */
 const SURFACE_GENERATIONS = Object.freeze([
-    { id: IID_IDirectDrawSurface, slots: IDIRECTDRAWSURFACE_SLOTS, layout: DDSURFACEDESC,
+    { id: IID_IDirectDrawSurface, slots: IDIRECTDRAWSURFACE_SLOTS, layout: SURFACE_DESC,
         ddraw: 'IDirectDraw' },
-    { id: IID_IDirectDrawSurface2, slots: IDIRECTDRAWSURFACE2_SLOTS, layout: DDSURFACEDESC,
+    { id: IID_IDirectDrawSurface2, slots: IDIRECTDRAWSURFACE2_SLOTS, layout: SURFACE_DESC,
         ddraw: 'IDirectDraw' },
-    { id: IID_IDirectDrawSurface3, slots: IDIRECTDRAWSURFACE3_SLOTS, layout: DDSURFACEDESC,
+    { id: IID_IDirectDrawSurface3, slots: IDIRECTDRAWSURFACE3_SLOTS, layout: SURFACE_DESC,
         ddraw: 'IDirectDraw' },
-    { id: IID_IDirectDrawSurface4, slots: IDIRECTDRAWSURFACE4_SLOTS, layout: DDSURFACEDESC2,
+    { id: IID_IDirectDrawSurface4, slots: IDIRECTDRAWSURFACE4_SLOTS, layout: SURFACE_DESC2,
         ddraw: 'IDirectDraw4' },
-    { id: IID_IDirectDrawSurface7, slots: IDIRECTDRAWSURFACE7_SLOTS, layout: DDSURFACEDESC2,
+    { id: IID_IDirectDrawSurface7, slots: IDIRECTDRAWSURFACE7_SLOTS, layout: SURFACE_DESC2,
         ddraw: 'IDirectDraw7' },
 ]);
 
@@ -456,6 +458,7 @@ export function createDirectDrawSeam(
 {
     const fields = createFields(memory);
     const { guest } = memory;
+    const DDBLTFX = BLTFX.at(guest.pointerSize);
     /** Where this seam's blits work, one call at a time (`ddraw/blit.js`). */
     const rooms = scratches ? blitRooms(scratches) : undefined;
     /**
@@ -529,7 +532,7 @@ export function createDirectDrawSeam(
     const descriptorScratch = ()=>{
         if (descriptorBlock === 0 && scratch)
         {
-            descriptorBlock = scratch.allocate(DDSURFACEDESC2.SIZE);
+            descriptorBlock = scratch.allocate(SURFACE_DESC2.sizeOf(guest.pointerSize));
         }
         return descriptorBlock;
     };
@@ -1104,12 +1107,12 @@ export function createDirectDrawSeam(
             const name = scratch.allocate(DEVICE_WINDOW.length + 1);
             memory.writeMemory(name, new Uint8Array([...DEVICE_WINDOW, '\0']
                 .map(c=>c.charCodeAt(0))));
-            // WNDCLASSA: the procedure at 4, the class name at 36.
-            const wndclass = scratch.allocate(40);
-            memory.writeMemory(wndclass, new Uint8Array(40));
-            fields.writeU32(wndclass + 4, procedure('ddraw device window',
+            const layout = WNDCLASSA.at(guest.pointerSize);
+            const wndclass = scratch.allocate(layout.SIZE);
+            memory.writeMemory(wndclass, new Uint8Array(layout.SIZE));
+            write(guest, wndclass, layout, 'lpfnWndProc', procedure('ddraw device window',
                 args=>defaults.handler(args)));
-            fields.writeU32(wndclass + 36, name);
+            write(guest, wndclass, layout, 'lpszClassName', name);
             user32?.('RegisterClassA')?.handler([wndclass]);
             deviceClass = name;
         }
@@ -1264,8 +1267,8 @@ export function createDirectDrawSeam(
      * @param {typeof SURFACE_GENERATIONS[number]} generation
      */
     const surfaceMethods = generation=>{
-        const layout = generation.layout;
-        const wide = layout === DDSURFACEDESC2;
+        const layout = generation.layout.at(guest.pointerSize);
+        const wide = 'dwCaps2' in layout;
 
         /** @param {number} pointer DDSCAPS or DDSCAPS2, by generation */
         const readCaps = pointer=>fields.readU32(pointer
@@ -1641,7 +1644,7 @@ export function createDirectDrawSeam(
                     return DDERR_INVALIDPARAMS;
                 }
                 const given = fields.readU32(desc);
-                const lockLayout = lockLayoutOf(surface, given);
+                const lockLayout = lockLayoutOf(surface, given, guest.pointerSize);
                 if (!lockLayout)
                 {
                     return DDERR_INVALIDPARAMS;
@@ -1656,7 +1659,7 @@ export function createDirectDrawSeam(
                 }
                 if (locked.hr !== DD_OK)
                 {
-                    fields.writeU32(desc + lockLayout.lpSurface, 0);
+                    write(guest, desc, lockLayout, 'lpSurface', 0);
                     return locked.hr;
                 }
                 writeSurfaceDesc(memory.guest, desc, lockLayout,
@@ -1831,7 +1834,8 @@ export function createDirectDrawSeam(
             settlesDevices(surface);
             const pointer = publisher.publish(surface, surfaceInterfaces, generation.id);
             const desc = descriptorScratch();
-            writeSurfaceDesc(memory.guest, desc, generation.layout, descriptorOf(surface));
+            writeSurfaceDesc(memory.guest, desc, generation.layout.at(guest.pointerSize),
+                descriptorOf(surface));
             const answer = await call({
                 entry: callback, args: [pointer, desc, context], thread: asked,
             });
@@ -1848,7 +1852,7 @@ export function createDirectDrawSeam(
      * flags name: the size, and the depth its pixel format has.
      *
      * @param {number} address  The descriptor, or zero for every mode.
-     * @param {typeof DDSURFACEDESC | typeof DDSURFACEDESC2} layout
+     * @param {import('../../../system/layout.js').Table} layout
      * @returns {(width: number, height: number, depth: number) => boolean}
      */
     const describedMode = (address, layout)=>{
@@ -1883,7 +1887,7 @@ export function createDirectDrawSeam(
      *
      * @param {any} root
      * @param {import('../ddraw/structs.js').SurfaceDescFields | null} asked
-     * @param {typeof DDSURFACEDESC | typeof DDSURFACEDESC2} layout
+     * @param {import('../../../system/layout.js').Table} layout
      * @param {number} callback @param {number} context
      */
     async function enumerateCreatable(root, asked, layout, callback, context){
@@ -2075,8 +2079,9 @@ export function createDirectDrawSeam(
      *
      * @param {typeof GENERATIONS[keyof typeof GENERATIONS]} generation
      * @param {1 | 2 | 4 | 7} version
+     * @param {import('../../../system/layout.js').Table} [layout]  its descriptor's
      */
-    const ddrawMethods = (generation, version)=>({
+    const ddrawMethods = (generation, version, layout = generation.layout.at(guest.pointerSize))=>({
         Compact: ()=>DD_OK,
 
         /** @param {any} root @param {number[]} args */
@@ -2130,7 +2135,7 @@ export function createDirectDrawSeam(
             }
             const request = desc === 0
                 ? null
-                : readSurfaceDesc(memory.guest, desc, generation.layout);
+                : readSurfaceDesc(memory.guest, desc, layout);
             const made = root.createSurface(request, { version, outer: outer });
             if (made.hr !== DD_OK)
             {
@@ -2165,7 +2170,7 @@ export function createDirectDrawSeam(
             const sizes = [...new Map(displayModes(screen())
                 .map(mode=>[`${mode.width}x${mode.height}`, [mode.width, mode.height]])).values()];
             // A descriptor names the modes wanted by the fields it flags.
-            const wanted = describedMode(filter, generation.layout);
+            const wanted = describedMode(filter, layout);
             return (async()=>{
                 for (const [width, height] of sizes)
                 {
@@ -2179,7 +2184,7 @@ export function createDirectDrawSeam(
                             /** @type {import('../ddraw/structs.js').PixelFormatFields} */ (
                                 pixelFormatForDepth(depth));
                         const desc = descriptorScratch();
-                        writeSurfaceDesc(memory.guest, desc, generation.layout, {
+                        writeSurfaceDesc(memory.guest, desc, layout, {
                             flags: DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT
                                 | DDSD_REFRESHRATE,
                             width,
@@ -2229,10 +2234,10 @@ export function createDirectDrawSeam(
                 return DD_OK;
             }
             const asked = desc === 0 ? null
-                : readSurfaceDesc(memory.guest, desc, generation.layout);
+                : readSurfaceDesc(memory.guest, desc, layout);
             if (creatable)
             {
-                return enumerateCreatable(root, asked, generation.layout, callback,
+                return enumerateCreatable(root, asked, layout, callback,
                     context);
             }
             const matches = (/** @type {any} */ surface)=>!asked || describes(asked, surface);
@@ -2285,7 +2290,7 @@ export function createDirectDrawSeam(
         /** @param {any} root @param {number[]} args */
         GetDisplayMode: (root, [out])=>{
             const given = out === 0 ? 0 : fields.readU32(out);
-            const written = describedBy(given);
+            const written = describedBy(given, guest.pointerSize);
             if (!written)
             {
                 return DDERR_INVALIDPARAMS;
@@ -2309,7 +2314,7 @@ export function createDirectDrawSeam(
                 caps2: 0,
                 pixelFormat,
             });
-            fields.writeU32(out, generation.layout.SIZE);
+            fields.writeU32(out, layout.SIZE);
             return DD_OK;
         },
 

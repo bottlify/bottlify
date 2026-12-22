@@ -14,19 +14,11 @@
  * that uses them cannot drift apart.
  */
 import { paramsOf, wideParams } from '../common/pointers.js';
-import { POINT, RECT as RECT_LAYOUT, fieldOf, highOf, struct, union }
-    from '../../../system/layout.js';
+import { POINT, RECT as RECT_LAYOUT, WNDCLASSA as WNDCLASSA_LAYOUT, WNDCLASS_FIELDS, fieldOf,
+    highOf, struct, union } from '../../../system/layout.js';
 
 /** @typedef {import('../../../system/layout.js').Table} Table */
 
-/** WNDCLASSA's fields, which WNDCLASSEXA has between its cbSize and its hIconSm. */
-const WNDCLASS_FIELDS = /** @type {const} */ ([
-    ['style', 'u32'], ['lpfnWndProc', 'ptr'], ['cbClsExtra', 'i32'], ['cbWndExtra', 'i32'],
-    ['hInstance', 'ptr'], ['hIcon', 'handle'], ['hCursor', 'handle'],
-    ['hbrBackground', 'handle'], ['lpszMenuName', 'ptr'], ['lpszClassName', 'ptr'],
-]);
-/** WNDCLASSA, the classic form RegisterClassA takes. */
-const WNDCLASSA_LAYOUT = struct(WNDCLASS_FIELDS);
 /**
  * WNDCLASSEXA. Not WNDCLASSA with two fields bolted on: cbSize comes first, so
  * at 32 bits every other field sits four bytes further along than its classic

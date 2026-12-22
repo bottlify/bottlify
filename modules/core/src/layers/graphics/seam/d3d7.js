@@ -36,6 +36,7 @@ import {
     D3DVIEWPORT7, RECT, createFields, floatsAt, transformInto,
 } from './structs.js';
 import { readGuid } from '../../../system/guid.js';
+import { struct } from '../../../system/layout.js';
 import { TEXTURE_FORMATS } from './texture-formats.js';
 import { writePixelFormat } from '../ddraw/structs.js';
 import { depthFormatForDepth } from '../ddraw/objects.js';
@@ -165,6 +166,9 @@ const S_FALSE = 1;
 /** The most vertices one draw may name (d3dtypes.h). */
 const D3DMAXNUMVERTICES = 0xffff;
 
+/** D3DDP_PTRSTRIDE, a stream of a D3DDRAWPRIMITIVESTRIDEDDATA. */
+const STRIDED_ENTRY = struct([['lpvData', 'ptr'], ['dwStride', 'u32']]);
+
 /**
  * Which entry of a D3DDRAWPRIMITIVESTRIDEDDATA holds an attribute, and where
  * in that entry's element it starts; the coordinate sets follow at four on.
@@ -207,6 +211,7 @@ export function createDirect3D7Seam(
 {
     const kept = createTrapFilter(traps);
     const fields = createFields(memory);
+    const STRIDED = STRIDED_ENTRY.at(memory.guest.pointerSize);
     const { guest } = memory;
 
     /**
@@ -661,8 +666,8 @@ export function createDirect3D7Seam(
         {
             return null;
         }
-        const at = data + entry * 8;
-        return { base: (fields.readU32(at) + offset) >>> 0, stride: fields.readU32(at + 4) };
+        const { lpvData, dwStride } = fields.readStruct(data + entry * STRIDED.SIZE, STRIDED);
+        return { base: lpvData + offset, stride: dwStride };
     };
 
     /**
