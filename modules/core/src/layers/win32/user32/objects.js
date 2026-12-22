@@ -40,7 +40,7 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { readText, writeText } from './unicode.js';
 import { charactersOf } from '../common/scan-windows.js';
 import { wholeAddress } from '../common/pointers.js';
-import { ICONINFO } from './structs.js';
+import { ICONINFO, MENUBARINFO, MENUITEMINFO, structIn, userLayouts } from './structs.js';
 import { signed } from '../../../system/signature.js';
 
 /** @param {string} text @param {number} offset @param {Uint8Array} part */
@@ -159,24 +159,6 @@ const SYSTEM_MENU_ITEMS = Object.freeze([
     { id: 0xf060, text: '&Close\tAlt+F4' },
 ]);
 
-/** MENUITEMINFOA, whose cbSize says which of the two versions was compiled. */
-const MENUITEMINFO = Object.freeze({
-    cbSize: 0,
-    fMask: 4,
-    fType: 8,
-    fState: 12,
-    wID: 16,
-    hSubMenu: 20,
-    hbmpChecked: 24,
-    hbmpUnchecked: 28,
-    dwItemData: 32,
-    dwTypeData: 36,
-    cch: 40,
-    hbmpItem: 44,
-    /** Before hbmpItem existed; a program compiled against either is served. */
-    SIZE_LEGACY: 44,
-    SIZE: 48,
-});
 
 /** Which members of a MENUITEMINFO the caller filled in, or wants back. */
 const MIIM_STATE = 0x0001;
@@ -607,6 +589,7 @@ const ERROR_INVALID_CURSOR_HANDLE = 1402;
 export function createObjectFunctions(options){
     const { host, live, clipboardService, menuChanged, send, menuBar } = options;
     const { guest } = host;
+    const [ITEM, BAR] = [structIn(guest, MENUITEMINFO), structIn(guest, MENUBARINFO)];
     /**
      * GetIconInfo needs the original mask and unmasked colour. The displayed
      * picture can outlive all handles when SetSystemCursor consumes one.
@@ -1117,24 +1100,24 @@ export function createObjectFunctions(options){
      * @returns {any | null}
      */
     const readItemInfo = (address, wide)=>{
-        const declared = guest.u32(address + MENUITEMINFO.cbSize);
-        if (declared !== MENUITEMINFO.SIZE && declared !== MENUITEMINFO.SIZE_LEGACY)
+        const declared = ITEM.get(address, 'cbSize');
+        if (declared !== ITEM.SIZE && declared !== ITEM.at.hbmpItem)
         {
             return null;
         }
-        const mask = guest.u32(address + MENUITEMINFO.fMask);
+        const mask = ITEM.get(address, 'fMask');
         if ((mask & MIIM_TYPE) !== 0 && (mask & (MIIM_STRING | MIIM_FTYPE | MIIM_BITMAP)) !== 0)
         {
             return null;
         }
-        const type = guest.u32(address + MENUITEMINFO.fType);
+        const type = ITEM.get(address, 'fType');
         // MFT_BITMAP is MIIM_TYPE's way of naming a bitmap; the newer
         // members name it with MIIM_BITMAP and refuse the type bit.
         if ((mask & MIIM_FTYPE) !== 0 && (type & MF_BITMAP) !== 0)
         {
             return null;
         }
-        const typeData = guest.u32(address + MENUITEMINFO.dwTypeData);
+        const typeData = ITEM.get(address, 'dwTypeData');
         const notText = (mask & MIIM_TYPE) !== 0 && !isStringType(type);
         /** @type {string | null} null when the mask gives no text */
         let text = null;
@@ -1147,19 +1130,19 @@ export function createObjectFunctions(options){
         return {
             mask,
             type,
-            state: guest.u32(address + MENUITEMINFO.fState),
-            id: guest.u32(address + MENUITEMINFO.wID),
-            submenu: guest.u32(address + MENUITEMINFO.hSubMenu),
-            data: guest.u32(address + MENUITEMINFO.dwItemData),
+            state: ITEM.get(address, 'fState'),
+            id: ITEM.get(address, 'wID'),
+            submenu: ITEM.get(address, 'hSubMenu'),
+            data: ITEM.get(address, 'dwItemData'),
             text,
             noText,
             // What dwTypeData held in place of text, which MIIM_TYPE hands
             // back: a bitmap item's handle.
             typeData: notText && (type & MF_BITMAP) !== 0 ? typeData : 0,
             // hbmpItem, which a structure of the older size does not have.
-            bitmap: declared === MENUITEMINFO.SIZE ? guest.u32(address + MENUITEMINFO.hbmpItem) : 0,
-            checked: guest.u32(address + MENUITEMINFO.hbmpChecked),
-            unchecked: guest.u32(address + MENUITEMINFO.hbmpUnchecked),
+            bitmap: declared === ITEM.SIZE ? ITEM.get(address, 'hbmpItem') : 0,
+            checked: ITEM.get(address, 'hbmpChecked'),
+            unchecked: ITEM.get(address, 'hbmpUnchecked'),
         };
     };
 
@@ -1560,12 +1543,12 @@ export function createObjectFunctions(options){
             {
                 return 0;
             }
-            const declared = guest.u32(info + MENUITEMINFO.cbSize);
-            if (declared !== MENUITEMINFO.SIZE && declared !== MENUITEMINFO.SIZE_LEGACY)
+            const declared = ITEM.get(info, 'cbSize');
+            if (declared !== ITEM.SIZE && declared !== ITEM.at.hbmpItem)
             {
                 return 0;
             }
-            const mask = guest.u32(info + MENUITEMINFO.fMask);
+            const mask = ITEM.get(info, 'fMask');
             if ((mask & MIIM_TYPE) !== 0
                 && (mask & (MIIM_STRING | MIIM_FTYPE | MIIM_BITMAP)) !== 0)
             {
@@ -1579,25 +1562,25 @@ export function createObjectFunctions(options){
             const bitmapped = (mask & MIIM_TYPE) !== 0 && (held.bitmap ?? 0) > HBMMENU_LAST;
             const type = (isStringType(held.type) && held.noText === true
                 ? held.type | MFT_SEPARATOR : held.type) | (bitmapped ? MF_BITMAP : 0);
-            /** @type {[number, number, number][]} */
+            /** @type {[number, string, number][]} */
             const members = [
-                [MIIM_TYPE | MIIM_FTYPE, MENUITEMINFO.fType, type],
-                [MIIM_STATE, MENUITEMINFO.fState, held.state],
-                [MIIM_ID, MENUITEMINFO.wID, held.id],
-                [MIIM_SUBMENU, MENUITEMINFO.hSubMenu, held.submenu],
-                [MIIM_DATA, MENUITEMINFO.dwItemData, held.data],
-                [MIIM_CHECKMARKS, MENUITEMINFO.hbmpChecked, held.checked ?? 0],
-                [MIIM_CHECKMARKS, MENUITEMINFO.hbmpUnchecked, held.unchecked ?? 0],
+                [MIIM_TYPE | MIIM_FTYPE, 'fType', type],
+                [MIIM_STATE, 'fState', held.state],
+                [MIIM_ID, 'wID', held.id],
+                [MIIM_SUBMENU, 'hSubMenu', held.submenu],
+                [MIIM_DATA, 'dwItemData', held.data],
+                [MIIM_CHECKMARKS, 'hbmpChecked', held.checked ?? 0],
+                [MIIM_CHECKMARKS, 'hbmpUnchecked', held.unchecked ?? 0],
             ];
-            if (declared === MENUITEMINFO.SIZE)
+            if (declared === ITEM.SIZE)
             {
-                members.push([MIIM_BITMAP, MENUITEMINFO.hbmpItem, held.bitmap ?? 0]);
+                members.push([MIIM_BITMAP, 'hbmpItem', held.bitmap ?? 0]);
             }
-            for (const [bit, offset, value] of members)
+            for (const [bit, name, value] of members)
             {
                 if ((mask & bit) !== 0)
                 {
-                    guest.set32s(info + offset, [value]);
+                    ITEM.put(info, { [name]: value });
                 }
             }
             const length = held.noText === true ? 0 : held.text.length;
@@ -1606,22 +1589,21 @@ export function createObjectFunctions(options){
                 // dwTypeData is not a buffer for an item that is no string:
                 // a bitmap item's is its handle, any other's nothing, and
                 // cch is the length of what text the item has.
-                guest.set32s(info + MENUITEMINFO.dwTypeData,
-                    [bitmapped ? held.bitmap : held.typeData ?? 0]);
-                guest.set32s(info + MENUITEMINFO.cch, [length]);
+                ITEM.put(info, { dwTypeData: bitmapped ? held.bitmap : held.typeData ?? 0,
+                    cch: length });
             }
             else if ((mask & (MIIM_STRING | MIIM_TYPE)) !== 0)
             {
                 // cch is the buffer's size going in and the length coming
                 // out, and dwTypeData being null means the caller is asking
                 // for that length rather than for the text.
-                const buffer = guest.u32(info + MENUITEMINFO.dwTypeData);
-                const room = guest.u32(info + MENUITEMINFO.cch);
+                const buffer = ITEM.get(info, 'dwTypeData');
+                const room = ITEM.get(info, 'cch');
                 const text = held.noText === true ? '' : held.text;
                 const written = buffer === 0
                     ? text.length
                     : writeText(host, buffer, text, room, wide);
-                guest.set32s(info + MENUITEMINFO.cch, [written]);
+                ITEM.put(info, { cch: written });
             }
             return 1;
         },
@@ -1777,12 +1759,13 @@ export function createObjectFunctions(options){
         {
             return 0;
         }
-        const message = guest.u32(wholeAddress(msg) + 4);
+        const { MSG } = userLayouts(guest.pointerSize);
+        const message = guest.u32(wholeAddress(msg) + MSG.message);
         if (message !== WM_KEYDOWN && message !== WM_SYSKEYDOWN)
         {
             return 0;
         }
-        const key = guest.u32(wholeAddress(msg) + 8) & 0xffff;
+        const key = guest.u32(wholeAddress(msg) + MSG.wParam) & 0xffff;
         const match = record.entries.find((/** @type {any} */ entry)=>
             entry.key === key
             && (entry.flags & FVIRTKEY) !== 0
@@ -2424,7 +2407,6 @@ export function createObjectFunctions(options){
             handler: ([hwnd, object, item, out])=>{
                 const OBJID_MENU = -3;
                 const OBJID_CLIENT = -4;
-                const MENUBARINFO_SIZE = 32;
                 const record = live(hwnd);
                 if (!record)
                 {
@@ -2441,7 +2423,7 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
-                if (wholeAddress(out) === 0 || guest.u32(out) !== MENUBARINFO_SIZE)
+                if (wholeAddress(out) === 0 || BAR.get(wholeAddress(out), 'cbSize') !== BAR.SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -2463,11 +2445,11 @@ export function createObjectFunctions(options){
                 {
                     rect = layout.rects[(item | 0) - 1];
                 }
-                guest.set32s(out + 4, rect
+                guest.set32s(wholeAddress(out) + BAR.at.rcBar, rect
                     ? [rect.left + origin.x, rect.top + origin.y, rect.right + origin.x,
                         rect.bottom + origin.y]
                     : [0, 0, 0, 0]);
-                guest.set32s(out + 20, [record.menu >>> 0, 0, 0]);
+                BAR.put(wholeAddress(out), { hMenu: record.menu, hwndMenu: 0, focused: 0 });
                 return 1;
             },
         },
@@ -3534,7 +3516,7 @@ export function createObjectFunctions(options){
 
 /** The layouts a test asserts against, so a change to one is visible. */
 export const OBJECT_LAYOUT = Object.freeze({
-    MENUITEMINFO,
+    MENUITEMINFO: MENUITEMINFO.at(4),
     SCROLLINFO,
     ACCEL_SIZE,
     SB_HORZ,

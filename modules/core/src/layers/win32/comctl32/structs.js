@@ -95,8 +95,6 @@ export const PSHNOTIFY = struct([['hdr', NMHDR], ['lParam', 'iptr']]);
 
 export const NMUPDOWN = struct([['hdr', NMHDR], ['iPos', 'i32'], ['iDelta', 'i32']]);
 export const PBRANGE = struct([['iLow', 'i32'], ['iHigh', 'i32']]);
-export const TRACKMOUSEEVENT = struct([['cbSize', 'u32'], ['dwFlags', 'u32'],
-    ['hwndTrack', 'handle'], ['dwHoverTime', 'u32']]);
 export const INITCOMMONCONTROLSEX = struct([['dwSize', 'u32'], ['dwICC', 'u32']]);
 /** What a list draws by, as long at least as its third version: up to dwRop, dwRop with it. */
 export const IMAGELISTDRAWPARAMS = struct([['cbSize', 'u32'], ['himl', 'ptr'], ['i', 'i32'],
@@ -114,10 +112,13 @@ export const IMAGEINFO = struct([['hbmImage', 'handle'], ['hbmMask', 'handle'],
  */
 export const fieldsIn = guest=>{
     /**
+     * A field. No structure here has a 64-bit integer, so only an `iptr` can be a bigint: the
+     * program's own word past 2^53, which a control keeps and hands back and never counts with.
+     *
      * @param {number} at @param {import('../../../system/layout.js').Table} table
      * @param {string} name @returns {number}
      */
-    const get = (at, table, name)=>Number(read(guest, at, table, name));
+    const get = (at, table, name)=>/** @type {number} */ (read(guest, at, table, name));
     /**
      * @param {number} at @param {import('../../../system/layout.js').Table} table
      * @param {string} name @param {number} value

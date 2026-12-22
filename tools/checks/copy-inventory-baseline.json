@@ -542,11 +542,11 @@
    "block into block (.set)": 6,
    "host -> guest (writeMemory)": 8
   },
-  "src/system/deadlines.js": {
-   "block into block (.set)": 1
-  },
   "src/layers/win32/user32/structs.js": {
    "host -> guest (writeMemory)": 1
+  },
+  "src/system/deadlines.js": {
+   "block into block (.set)": 1
   },
   "src/layers/win32/user32/messages.js": {
    "block copied (.slice)": 1

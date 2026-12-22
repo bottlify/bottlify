@@ -60,6 +60,7 @@ import {
     writeMessage,
     writeRect,
     writeWindowClass,
+    BSMINFO, COPYDATASTRUCT, FLASHWINFO, TRACKMOUSEEVENT, structIn,
 } from './structs.js';
 import { convertCharacter, readText, translated, writeText } from './unicode.js';
 import { DESKTOP_WINDOW, HWND_BROADCAST, createWindowDirectory } from './directory.js';
@@ -651,15 +652,13 @@ const ISMEX_REPLIED = 8;
 
 /**
  * The message whose block a sender in another process lends the receiver:
- * COPYDATASTRUCT's three words, then the bytes it points at.
+ * a COPYDATASTRUCT, then the bytes it points at.
  */
 const WM_COPYDATA = 0x004a;
-const COPYDATASTRUCT_SIZE = 12;
 /** The longest text a message carries to another process, in characters. */
 const MAX_CARRIED_TEXT = 0x10000;
 
 /** TrackMouseEvent's request, its flags, and the messages its tracking posts. */
-const TRACKMOUSEEVENT_SIZE = 16;
 const TME_HOVER = 0x00000001;
 const TME_LEAVE = 0x00000002;
 const TME_NONCLIENT = 0x00000010;
@@ -1078,6 +1077,8 @@ export function createWindowFunctions(host){
     const { guest } = host;
     const pointers = pointerWidth(guest.pointerSize);
     const DWLP = dialogLongs.at(guest.pointerSize);
+    const [TRACK, COPIED, REFUSED, FLASH] = [TRACKMOUSEEVENT, COPYDATASTRUCT, BSMINFO, FLASHWINFO]
+        .map(layout=>structIn(guest, layout));
     /**
      * The structures a handler here reads and writes, at the process's
      * width: a 64-bit process's have their pointers, handles and message
@@ -1819,7 +1820,8 @@ export function createWindowFunctions(host){
     const carriedOf = (message, wParam, lParam, unicode)=>{
         if (message === WM_COPYDATA && lParam !== 0)
         {
-            const [data, count, at] = [0, 4, 8].map(offset=>guest.u32(lParam + offset));
+            const [data, count, at] = ['dwData', 'cbData', 'lpData']
+                .map(name=>COPIED.get(lParam, name));
             const bytes = count > 0 && at !== 0 ? checkedSpan(guest, at, count)
                 : new GuestSpan(guest, 0, 0);
             return { kind: 'copydata', data, bytes };
@@ -1970,7 +1972,7 @@ export function createWindowFunctions(host){
         if (carried)
         {
             const size = carried.kind === 'copydata'
-                ? COPYDATASTRUCT_SIZE + carried.bytes.length
+                ? COPIED.SIZE + carried.bytes.length
                 : carried.kind === 'text' ? carried.bytes.length + (carried.terminator ?? 0)
                     : carried.bytes;
             lent = host.allocate?.(Math.max(size, 1)) ?? 0;
@@ -1982,9 +1984,9 @@ export function createWindowFunctions(host){
             {
                 if (carried.kind === 'copydata')
                 {
-                    guest.set32s(lent, [carried.data, carried.bytes.length,
-                        carried.bytes.length > 0 ? lent + COPYDATASTRUCT_SIZE : 0]);
-                    deliverBytes(lent + COPYDATASTRUCT_SIZE, carried.bytes);
+                    COPIED.put(lent, { dwData: carried.data, cbData: carried.bytes.length,
+                        lpData: carried.bytes.length > 0 ? lent + COPIED.SIZE : 0 });
+                    deliverBytes(lent + COPIED.SIZE, carried.bytes);
                 }
                 else if (carried.kind === 'text')
                 {
@@ -5988,19 +5990,20 @@ export function createWindowFunctions(host){
      */
     const trackMouseEvent = request=>{
         const at = wholeAddress(request);
-        if (at === 0 || guest.u32(at) !== TRACKMOUSEEVENT_SIZE)
+        if (at === 0 || TRACK.get(at, 'cbSize') !== TRACK.SIZE)
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
         }
-        const flags = guest.u32(at + 4);
+        const flags = TRACK.get(at, 'dwFlags');
         if ((flags & TME_QUERY) !== 0)
         {
             const track = tracking && live(tracking.hwnd) ? tracking : null;
-            guest.set32s(at + 4, track ? [track.flags, track.hwnd, track.hoverTime] : [0, 0, 0]);
+            TRACK.put(at, { dwFlags: track?.flags ?? 0, hwndTrack: track?.hwnd ?? 0,
+                dwHoverTime: track?.hoverTime ?? 0 });
             return 1;
         }
-        const record = live(guest.u32(at + 8));
+        const record = live(TRACK.get(at, 'hwndTrack'));
         if (!record || record === desktop)
         {
             host.setLastError?.(ERROR_INVALID_WINDOW_HANDLE);
@@ -6051,7 +6054,7 @@ export function createWindowFunctions(host){
         tracking.flags |= asked;
         if ((flags & TME_HOVER) !== 0)
         {
-            const time = guest.u32(at + 12);
+            const time = TRACK.get(at, 'dwHoverTime');
             tracking.hoverTime = time === 0 || time === HOVER_DEFAULT ? HOVER_TIME : time;
             armHover(pointer.x, pointer.y);
         }
@@ -7964,7 +7967,7 @@ export function createWindowFunctions(host){
      */
     const broadcastEx = (args, unicode)=>{
         const BSF_RETURNHDESK = 0x0200;
-        const info = args[5] >>> 0;
+        const info = wholeAddress(args[5]);
         if ((args[0] & BSF_RETURNHDESK) === 0 || info === 0)
         {
             return broadcastSystem(args, unicode);
@@ -7972,7 +7975,7 @@ export function createWindowFunctions(host){
         return broadcastSystem(args, unicode, hwnd=>{
             const thread = (/** @type {any} */ (table)).GetWindowThreadProcessId.handler([hwnd, 0]);
             const desk = (/** @type {any} */ (table)).GetThreadDesktop.handler([thread]);
-            guest.set32s(info + 4, [desk >>> 0, hwnd >>> 0]);
+            REFUSED.put(info, { hdesk: desk, hwnd });
         });
     };
 
@@ -8893,13 +8896,13 @@ export function createWindowFunctions(host){
             /** @param {number[]} args */
             handler: ([info])=>{
                 const at = wholeAddress(info);
-                if (at === 0 || guest.u32(at) !== 20)
+                if (at === 0 || FLASH.get(at, 'cbSize') !== FLASH.SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const caption = (guest.u32(at + 8) & FLASHW_CAPTION) !== 0;
-                return table.FlashWindow.handler([guest.u32(at + 4), caption ? 1 : 0]);
+                const caption = (FLASH.get(at, 'dwFlags') & FLASHW_CAPTION) !== 0;
+                return table.FlashWindow.handler([FLASH.get(at, 'hwnd'), caption ? 1 : 0]);
             },
         },
 

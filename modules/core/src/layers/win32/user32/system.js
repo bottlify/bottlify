@@ -53,6 +53,7 @@ import {
     readRect,
     userLayouts,
     writeRect,
+    CURSORINFO, HIGHCONTRAST, structIn,
 } from './structs.js';
 import { readText, writeText } from './unicode.js';
 import { HWND_BROADCAST, createWindowDirectory } from './directory.js';
@@ -1041,6 +1042,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     const layouts = userLayouts(host.pointerSize);
     /** @type {import('../common/guest.js').Guest} */
     const guest = host.guest;
+    const [CONTRAST, SHOWN] = [structIn(guest, HIGHCONTRAST), structIn(guest, CURSORINFO)];
 
     /**
      * @param {number} source @param {number} target @param {number} count
@@ -3037,8 +3039,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             host.divergence?.('SystemParametersInfo', detail);
         }
     };
-    /** HIGHCONTRAST: cbSize, dwFlags, lpszDefaultScheme. */
-    const HIGHCONTRAST_SIZE = 12;
     /** The default scheme's name, an empty string of each spelling, made once. */
     const schemeNames = { ansi: 0, wide: 0 };
     /** @param {boolean} wide */
@@ -3457,21 +3457,22 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 return 1;
             }
             case SPI_GETHIGHCONTRAST: {
-                if (guest.u32(wholeAddress(value)) !== HIGHCONTRAST_SIZE)
+                if (CONTRAST.get(wholeAddress(value), 'cbSize') !== CONTRAST.SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.set32s((value >>> 0) + 4, [highContrast, schemeName(wide)]);
+                CONTRAST.put(wholeAddress(value), { dwFlags: highContrast,
+                    lpszDefaultScheme: schemeName(wide) });
                 return 1;
             }
             case SPI_SETHIGHCONTRAST:
-                if (guest.u32(wholeAddress(value)) !== HIGHCONTRAST_SIZE)
+                if (CONTRAST.get(wholeAddress(value), 'cbSize') !== CONTRAST.SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                highContrast = guest.u32(wholeAddress(value) + 4);
+                highContrast = CONTRAST.get(wholeAddress(value), 'dwFlags');
                 return settled(asked, ini);
             case SPI_GETDESKWALLPAPER: {
                 const unit = wide ? 2 : 1;
@@ -5780,16 +5781,17 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             sig: 'BOOL GetCursorInfo(PCURSORINFO pci)',
             /** @param {number[]} args */
             handler: ([info])=>{
-                const CURSORINFO_SIZE = 20;
                 const CURSOR_SHOWING = 0x1;
-                if (wholeAddress(info) === 0 || guest.u32(wholeAddress(info)) !== CURSORINFO_SIZE)
+                if (wholeAddress(info) === 0
+                    || SHOWN.get(wholeAddress(info), 'cbSize') !== SHOWN.SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
                 const at = host.cursor?.() ?? { x: 0, y: 0 };
-                guest.set32s(wholeAddress(info) + 4, [cursorShowCount >= 0 ? CURSOR_SHOWING : 0,
-                    currentCursor, at.x, at.y]);
+                SHOWN.put(wholeAddress(info), { hCursor: currentCursor,
+                    flags: cursorShowCount >= 0 ? CURSOR_SHOWING : 0 });
+                guest.set32s(wholeAddress(info) + SHOWN.at.ptScreenPos, [at.x, at.y]);
                 return 1;
             },
         },

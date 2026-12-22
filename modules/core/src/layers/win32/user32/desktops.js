@@ -23,6 +23,7 @@ import { writeRecords } from '../../../system/records.js';
 
 import { threadIdOf } from './messages.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
+import { readSecurityAttributes } from '../common/security-attributes.js';
 import { readText, writeText } from './unicode.js';
 
 const ERROR_INVALID_HANDLE = 6;
@@ -163,8 +164,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 name: text ?? `Service-0x0-${(0x3e7 + ++unnamed).toString(16)}$`, flags: 0 };
             stations.push(made);
         }
-        const inherit = (attributes >>> 0) !== 0
-            && guest.u32(wholeAddress(attributes) + 8) !== 0;
+        const inherit = readSecurityAttributes(guest, wholeAddress(attributes))?.inherit === true;
         return open(made, inherit);
     };
 

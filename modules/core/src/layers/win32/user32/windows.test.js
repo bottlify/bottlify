@@ -6076,6 +6076,39 @@ test('a queued cross-process message owns its text and data before the sender re
         assert.equal(released.length, before + 1);
     });
 
+for (const [from, to] of /** @type {(4 | 8)[][]} */ ([[8, 8], [8, 4], [4, 8]]))
+{
+    test(`WM_COPYDATA from a ${from * 8}-bit program is laid out for a ${to * 8}-bit one`,
+        async()=>{
+            const directory = createWindowDirectory();
+            const sender = setup({ directory, processId: 0x100, pointerSize: from,
+                caller: { current: { name: 'main', id: 0x104 } } });
+            const { memory, fns, dispatched } = setup({ directory, processId: 0x200, heap: true,
+                pointerSize: to, caller: { current: { name: 'other', id: 0x204 } } });
+            memory.putString(CLASS_NAME, 'MainWnd');
+            memory.putU32s(CLASS_STRUCT, to === 8 ? [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0,
+                0x11, 0, 0x22, 0, 0x33, 0, 0, 0, CLASS_NAME, 0] : [0x0003, WNDPROC, 0, 0,
+                HINSTANCE, 0x11, 0x22, 0x33, 0, CLASS_NAME]);
+            assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
+            const target = createWindow(fns, memory);
+            const { guest } = sender.memory;
+            guest.setBytes(0x10800, Uint8Array.of(1, 2, 3, 4, 5));
+            // COPYDATASTRUCT: dwData, cbData, lpData, the pointers eight bytes at 64 bits.
+            guest.setPtr(CLASS_STRUCT, 0x1234);
+            guest.set32(CLASS_STRUCT + from, 5);
+            guest.setPtr(CLASS_STRUCT + 2 * from, 0x10800);
+            assert.equal(await sender.fns.SendNotifyMessageA.handler([target, 0x4a, 0,
+                CLASS_STRUCT]), 1);
+            fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, PM_REMOVE]);
+            const { lParam } = /** @type {any} */ (
+                dispatched.find(each=>each.message === 0x4a));
+            assert.deepEqual([memory.guest.ptr(lParam), memory.guest.u32(lParam + to)],
+                [0x1234, 5]);
+            const at = memory.guest.ptr(lParam + 2 * to);
+            assert.deepEqual([...memory.bytes.subarray(at, at + 5)], [1, 2, 3, 4, 5]);
+        });
+}
+
 test('a wide message crossing pages has a complete zero unit in the receiving process',
     async()=>{
         const directory = createWindowDirectory();

@@ -2657,7 +2657,7 @@ export function createFileFunctions(host){
      * @param {number} attributes
      */
     const securityOf = attributes=>readSecurityAttributes(guest,
-        wholeAddress(attributes), host.pointerSize);
+        wholeAddress(attributes));
     /**
      * The security descriptor a SECURITY_ATTRIBUTES points at, or 0.
      *
