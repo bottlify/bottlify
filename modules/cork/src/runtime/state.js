@@ -171,9 +171,9 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     }
     // Past three quarters of the entry hash's slots live, a block start is kept
     // in the host's map alone (`createEntries`' own share).
-    const entries = createEntries(
-        table ? { memory, hashBase: layout.tables + Tables.HASH, shift: layout.hashShift ?? 16,
-            zeroed: settings.tablesZeroed === true } : {});
+    const entries = createEntries({ run: settings.run,
+        ...table ? { memory, hashBase: layout.tables + Tables.HASH,
+            shift: layout.hashShift ?? 16, zeroed: settings.tablesZeroed === true } : {} });
     /** @type {DataView | null} */
     let cachedView = null;
     // One view, taken again only when the memory grew (which detaches the

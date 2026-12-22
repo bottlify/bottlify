@@ -457,9 +457,7 @@ export function createRelink(state){
             let fresh = record.crossed ?? 0;
             for (const slot of record.slots)
             {
-                const entry = entries.at(slot);
-                fresh += entry.heat;
-                entry.heat = 0;
+                fresh += entries.takeHeat(slot);
             }
             record.crossed = 0;
             record.heat = sweep ? fresh : (record.heat ?? 0) + fresh;
