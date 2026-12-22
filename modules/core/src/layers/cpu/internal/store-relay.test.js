@@ -358,6 +358,25 @@ for (const length of [300 << 10, 3 << 20])
 // long as it, then one twice that as the arguments after it were written, and a run with no
 // such room lost it. Written by the executor into the room the process reserves in the run's
 // cache, it crosses the link as a key and a place, whatever the link's arena holds.
+test('a module put from the run\'s memory reaches a store of the caller\'s own as it was, though'
+    + ' its range is another\'s once the put settles', async()=>{
+    const records = /** @type {Map<string, Uint8Array>} */ (new Map());
+    const client = linkedInRun({ store: { get: async()=>null, put: async(key, bytes)=>{
+        records.set(key, bytes.slice());
+    } }, failed: detail=>assert.fail(detail) });
+    const at = inRun.place(MODULE.length);
+    const lent = new Uint8Array(inRun.memory.buffer, at, MODULE.length);
+    lent.set(MODULE);
+    await client.store.put('module', lent);
+    lent.fill(0xff);
+    inRun.give(at);
+    while (!records.has('module'))
+    {
+        await new Promise(resolve=>setTimeout(resolve, 1));
+    }
+    assert.ok(Buffer.from(records.get('module') ?? []).equals(MODULE), 'the bytes it was put as');
+});
+
 test('a module longer than the link\'s arena holds is written into the run\'s cache from the '
     + 'executor, framed there, and crosses the link as a place', async t=>{
     const made = await testCache();
@@ -554,6 +573,28 @@ test('executor loans match owned reads as the same key changes between frames', 
     assert.equal(made.keeper.under(STORE_SPACE + '/').bodies, 0);
 });
 
+test('a record asked for as the link closes is a miss, compressed or not there', async t=>{
+    const made = await testCache();
+    const store = createCacheTranslationStore({
+        reader: made.reader, persistent: false, persist: ()=>{}, join: made.join,
+        under: prefix=>made.keeper.under(prefix),
+    }, 'closing');
+    t.after(()=>store.close());
+    await store.put('compressed', new Uint8Array(4096).fill(17));
+    /** @type {string[]} */
+    const asked = [];
+    const client = storeClient({ ask: ()=>assert.fail(), call(method){
+        asked.push(method);
+        return Promise.reject(new Error('closed'));
+    }, tell: ()=>assert.fail('nothing was laid to release') });
+    const joined = made.join();
+    client.join(joined, sharedRecords(store, joined));
+    const take = ()=>assert.fail('no bytes came');
+    assert.equal(await client.store.readCurrent?.('compressed', take), null);
+    assert.equal(await client.store.readCurrent?.('absent', take), null);
+    assert.deepEqual(asked, ['inflate', 'warm']);
+});
+
 test('allocation for requesting an inflation room', async t=>{
     const made = await testCache();
     const store = createCacheTranslationStore({
@@ -566,19 +607,28 @@ test('allocation for requesting an inflation room', async t=>{
     // link and the process that would inflate the record.
     const refused = Promise.resolve(false);
     let last = '';
-    const client = storeClient({ ask: ()=>assert.fail(), call(method, args){
+    /** @param {string} method @param {any[]} args */
+    const call = (method, args)=>{
         assert.equal(method, 'inflate');
         assert.notEqual(args[1], last);
         last = args[1];
         return refused;
-    }, tell: ()=>assert.fail() });
+    };
+    const client = storeClient({ ask: ()=>assert.fail(), call, tell: ()=>assert.fail() });
     const joined = made.join();
     client.join(joined, sharedRecords(store, joined));
+    // The engine charges each awaiting function by its version: the same call and waits
+    // alone are the measure.
+    let sequence = 0;
+    const bare = async()=>(await call('inflate', ['compressed', `bare/${sequence++}`]) ? 0 : null);
     const { heap } = await allocationPerAwait(async()=>{
         assert.equal(await client.store.readCurrent?.('compressed', ()=>0), null);
-    }, { calls: 1000 });
+    }, { calls: 5000, empty: async()=>{
+        assert.equal(await bare(), null);
+    } });
+    t.diagnostic(`${heap} bytes a request past its call and waits`);
     assert.ok(last);
-    assert.ok(heap < 2350, `${heap} B/request`);
+    assert.ok(heap < 720, `${heap} B/request`);
 });
 
 test('a kept function crosses a full link arena through its final cache body', async t=>{

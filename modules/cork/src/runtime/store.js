@@ -767,14 +767,16 @@ export function createStore(state){
      * Puts a batch's module in the store, as the translation worker digested
      * and packed it where it did, and answers the key it is kept under. One
      * made here, a relink's too, is packed in the room before it, not copied.
+     * The store reads it where it was made (`batch-rooms.js`).
      *
      * @param {any} store @param {import('./emit-built.js').BuiltBatch} batch
      * @returns {string}
      */
     const storeModule = (store, batch)=>{
         const key = moduleKey(namespace, batch.module, batch.digest);
-        store.put(key, batch.packed ?? packRegion({ module: batch.module, labels: [], cut: [],
-            entryTop: 0, instructions: 0 }, cacheVersion, true)).catch(()=>{});
+        rt.batchRooms.readUntil(batch.module, store.put(key, batch.packed
+            ?? packRegion({ module: batch.module, labels: [], cut: [], entryTop: 0,
+                instructions: 0 }, cacheVersion, true)).catch(()=>{}));
         return key;
     };
 

@@ -36,6 +36,8 @@ export const STORE_SPACE = 'translations';
 export const KEPT_SPACE = 'cork';
 /** A room asked for a record whose room another executor holds: its write is under way. */
 export const UNDER_WAY = -2;
+/** What a read answers where the cache holds no such record. */
+const ABSENT = Symbol('absent');
 
 export const KEPT_OPTIONS = Object.freeze({ idle: /** @type {const} */ ('stay'),
     disk: /** @type {const} */ ('run') });
@@ -339,6 +341,7 @@ export function storeClient({ ask: request, call, tell }){
     const store = {
         // Made for this executor's runtime, the only one its thread has.
         alone: true,
+        lent: true,
         get: key=>ask(key, false, bytes=>bytes),
         // A record read in place lies in the run's cache once this executor or
         // another asked for it: read there, the process not asked; else asked
@@ -360,7 +363,9 @@ export function storeClient({ ask: request, call, tell }){
             {
                 return record(key, bytes);
             }
-            write('put', [key, bytes, options]);
+            // A view of the run's memory would cross as its place, which the caller gives
+            // back before the process reads it.
+            write('put', [key, writeInput(store, 'put', bytes), options]);
             return Promise.resolve();
         },
         append(key, bytes){
@@ -403,8 +408,15 @@ export function storeClient({ ask: request, call, tell }){
              * @param {(bytes: Uint8Array, lent: boolean) => T} take */
             const inflated = async(key, take)=>{
                 const room = prefix + sequence++;
-                if (!await call('inflate', [key, room]).catch(()=>false))
+                try
                 {
+                    if (!await call('inflate', [key, room]))
+                    {
+                        return null;
+                    }
+                }
+                catch {
+                    // A link closed meanwhile is a miss.
                     return null;
                 }
                 try
@@ -420,41 +432,49 @@ export function storeClient({ ask: request, call, tell }){
                     tell('release', [room]);
                 }
             };
+            /** The record under `name` as the cache holds it, `ABSENT` where it does not.
+             * @template T @param {string} name @param {string} key
+             * @param {(bytes: Uint8Array, lent: boolean) => T} take */
+            const read = (name, key, take)=>{
+                let found = false;
+                let compressed = false;
+                const result = reader.with(name, body=>{
+                    found = true;
+                    if (body[0] !== 0)
+                    {
+                        compressed = true;
+                        return null;
+                    }
+                    counts.reads++;
+                    counts.borrowedBytes += body.length - 1;
+                    return take(body.subarray(1), true);
+                });
+                return compressed ? inflated(key, take) : found ? result ?? null : ABSENT;
+            };
+            /** @template T @param {string} name @param {string} key
+             * @param {(bytes: Uint8Array, lent: boolean) => T} take
+             * @returns {Promise<T | null>} */
+            const warmed = async(name, key, take)=>{
+                if (!await call('warm', [key]).catch(()=>false))
+                {
+                    return null;
+                }
+                counts.cachePut++;
+                const result = read(name, key, take);
+                return result === ABSENT ? null : result;
+            };
             /** @template T @param {string} key
              * @param {(bytes: Uint8Array, lent: boolean) => T} take
              * @returns {T | null | Promise<T | null>} */
             const current = (key, take)=>{
                 const name = records + fileNameOf(key);
-                let found = false;
-                const read = ()=>{
-                    let compressed = false;
-                    const result = reader.with(name, body=>{
-                        found = true;
-                        if (body[0] !== 0)
-                        {
-                            compressed = true;
-                            return null;
-                        }
-                        counts.reads++;
-                        counts.borrowedBytes += body.length - 1;
-                        return take(body.subarray(1), true);
-                    });
-                    return compressed ? inflated(key, take) : result ?? null;
-                };
-                const result = read();
-                if (found)
+                const result = read(name, key, take);
+                if (result === ABSENT)
                 {
-                    counts.cacheHits++;
-                    return result;
+                    return warmed(name, key, take);
                 }
-                return call('warm', [key]).catch(()=>false).then(ready=>{
-                    if (!ready)
-                    {
-                        return null;
-                    }
-                    counts.cachePut++;
-                    return read();
-                });
+                counts.cacheHits++;
+                return result;
             };
             store.readCurrent = current;
             store.withRecord = current;

@@ -67,8 +67,8 @@ import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
 import { diffLines, dumpMemory, followWorkers, memoryLines } from '../lib/memory-dump.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
-import { describeBuffers, describeFrameAudit, describeFrames, describeKept, describeLinks,
-    describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
+import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeKept,
+    describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeWriteWatch, liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -994,6 +994,7 @@ function describeCork(cork, say){
             + ' for another executor\'s' : ''));
     // Where a relink's functions came from: the run's cache, or emitted again and why.
     say(`    ${describeKept(cork)}`);
+    say(`    ${describeBatchRooms(cork)}`);
     // Modules alive past those held: code a relink replaced that something still keeps.
     say(`    ${describeModuleLives(cork)}`);
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).

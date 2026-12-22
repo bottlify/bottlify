@@ -10,6 +10,7 @@
  */
 
 import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
+import { piecesOf } from './batch-rooms.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
 import { moduleDigest, packRegion } from './cache.js';
@@ -64,6 +65,10 @@ function connection(send, loan = null){
     let kept = null;
     /** @type {Float64Array | null} */
     let words = null;
+    /** Where the batch under way makes its module and the functions it hands over. */
+    let room = piecesOf(null);
+    /** @param {number} length */
+    const take = length=>room.take(length);
     /** @type {any} */
     let setup;
     const progress = loan && loan.place.count > JOB ? loan.view.subarray(JOB, JOB + 1) : undefined;
@@ -103,7 +108,7 @@ function connection(send, loan = null){
     /**
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
-     *     doorbell?: any, storeVersion?: number,
+     *     doorbell?: any, storeVersion?: number, room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     kept?: { shared: import('@bottlify/cellar').SharedIndex, prefix: string } | null }} data
      */
@@ -128,7 +133,7 @@ function connection(send, loan = null){
                     keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false,
                         raiseLater(){}, drop(){} } });
                 const space = readingSpace((name, read)=>reader.with(prefix + name, read),
-                    name=>reader.look(prefix + name));
+                    name=>reader.look(prefix + name), take);
                 kept = { reader, space };
                 cache = keptEmitCache(space);
             }
@@ -155,6 +160,8 @@ function connection(send, loan = null){
         next = job ? started + interval : 0;
         Object.assign(options, data.options);
         options.progress = began;
+        room = piecesOf(data.room);
+        options.room = take;
         const hitsBefore = cache?.hits ?? 0;
         try
         {
@@ -169,9 +176,8 @@ function connection(send, loan = null){
             const compileAt = performance.now();
             const { compiled, compileError } = compileHere(batch.module);
             const packAt = performance.now();
-            // What the engine stores the module under, and as: hashing and
-            // copying its megabytes there held the thread a few milliseconds
-            // an answer.
+            // What the engine stores the module under, and as: hashing its
+            // megabytes there held the thread a few milliseconds an answer.
             if (typeof storeVersion === 'number')
             {
                 batch.digest = moduleDigest(batch.module);
@@ -186,6 +192,7 @@ function connection(send, loan = null){
             const compileMs = packAt - compileAt;
             const packMs = started + busyMs - packAt;
             send({ id, record, compiled, compileError, busyMs, compileMs, packMs,
+                made: { needed: room.needed, own: room.own },
                 keptHits: (cache?.hits ?? 0) - hitsBefore }, transferOf(batch, handed));
             if (loan)
             {

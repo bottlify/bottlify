@@ -252,23 +252,25 @@ export function trimBodyBuffers(){
 
 /**
  * A buffer of at least `size` bytes: a spare one where one of its size is kept, a power of
- * two from `SPARE_LEAST` on.
+ * two from `SPARE_LEAST` on, else one `lend` gives or a new one.
  *
- * @param {number} size
+ * @param {number} size @param {(length: number) => Uint8Array} [lend]
  */
-function bufferOf(size){
+function bufferOf(size, lend = undefined){
     if (size < SPARE_LEAST)
     {
         return new Uint8Array(size);
     }
     const whole = 2 ** Math.ceil(Math.log2(size));
-    return SPARE.get(whole)?.pop() ?? new Uint8Array(whole);
+    return SPARE.get(whole)?.pop() ?? lend?.(whole) ?? new Uint8Array(whole);
 }
 
 /** A buffer no body writes any more, kept for `bufferOf`. @param {Uint8Array} buffer */
 function spare(buffer){
     const size = buffer.length;
-    if (size < SPARE_LEAST || size > SPARE_LARGEST || (size & size - 1) !== 0)
+    // A lent buffer (`ModuleBuilder.lend`) lies in the run's memory and is not this thread's.
+    if (size < SPARE_LEAST || size > SPARE_LARGEST || (size & size - 1) !== 0
+        || !(buffer.buffer instanceof ArrayBuffer))
     {
         return;
     }
@@ -1314,7 +1316,10 @@ export class Body {
  * A module under construction.
  */
 export class ModuleBuilder {
-    constructor(){
+    /** @param {(length: number) => Uint8Array} [lend]  gives buffers for the module's bytes
+     *     and for bodies past the spare ones, the lender's again once the module is done with */
+    constructor(lend = undefined){
+        this.lend = lend;
         /** @type {string[]} signatures, as "params|results" keys, by type index */
         this.types = [];
         /** @type {ReturnType<ModuleBuilder['preparedImports']> | undefined} */
@@ -1587,9 +1592,11 @@ export class ModuleBuilder {
             {
                 throw new Error('encoder: layout belongs to another module');
             }
-            if (body.buffer.buffer === this.chunk.buffer)
+            // Lent chunks share one memory: this one's is told by where it lies.
+            const at = body.buffer.byteOffset - this.chunk.byteOffset;
+            if (body.buffer.buffer === this.chunk.buffer && at >= 0 && at < this.chunk.length)
             {
-                this.chunkUsed = body.buffer.byteOffset + bytes.length;
+                this.chunkUsed = at + bytes.length;
             }
             body.release();
             return bytes;
@@ -1653,7 +1660,7 @@ export class ModuleBuilder {
     room(length){
         if (this.chunkUsed + length > this.chunk.length)
         {
-            this.chunk = bufferOf(Math.max(CHUNK, length));
+            this.chunk = bufferOf(Math.max(CHUNK, length), this.lend);
             this.chunkUsed = 0;
             this.held.push(this.chunk);
         }
@@ -1929,7 +1936,9 @@ class Sections extends Body {
             this.finish(names);
         }
 
-        const bytes = new Uint8Array(before + this.size + this.extra);
+        const length = before + this.size + this.extra;
+        const bytes = /** @type {Uint8Array<ArrayBuffer>} */ (
+            m.lend?.(length) ?? new Uint8Array(length));
         const out = this.out;
         out.buffer = bytes;
         out.size = before;

@@ -64,6 +64,30 @@ test('the store says whether its translators share: a key put again, a miss of a
     run.close();
 });
 
+test('a record the cache has no room for is said once, counted each time, and the store goes on',
+    async()=>{
+        const run = await runOn(null);
+        let full = true;
+        const reader = { ...run.reader,
+            reserve: (/** @type {Parameters<typeof run.reader.reserve>} */ ...args)=>(full
+                ? null : run.reader.reserve(...args)) };
+        /** @type {string[]} */
+        const said = [];
+        const store = await resolveTranslationStore('local', 'game', { ...run, reader },
+            detail=>said.push(detail));
+        assert.ok(store?.stats && store.getNow && store.close);
+        await store.put('module/a', LARGE);
+        await store.put('module/b', SMALL);
+        assert.equal(store.stats().refused, 2);
+        assert.equal(said.length, 1);
+        assert.match(said[0], /did not write module\/a: no room/);
+        full = false;
+        await store.put('module/a', LARGE);
+        assert.deepEqual(store.getNow('module/a'), LARGE);
+        await store.close();
+        run.close();
+    });
+
 test('opening and reporting count only live records without collecting their names', async()=>{
     const run = await runOn(null);
     const prefix = recordsPrefixOf('game');

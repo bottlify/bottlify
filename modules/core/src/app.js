@@ -2138,7 +2138,8 @@ async function buildApp(options){
     const storeSpec = options.cork?.config?.store === undefined ? 'local'
         : options.cork.config.store;
     const translationStore = await resolveTranslationStore(storeSpec,
-        options.bundle?.id ?? options.id ?? 'bundle', /** @type {any} */ (options.cache)?.home);
+        options.bundle?.id ?? options.id ?? 'bundle', /** @type {any} */ (options.cache)?.home,
+        detail=>reportDivergence('cork', detail, 'loss'));
     // Closed with this machine only when opened for it: a store handed in is
     // the run's, shared with the machines of the processes still running.
     const ownsTranslationStore = storeSpec === 'local';
@@ -4131,7 +4132,8 @@ async function startApp(options, onFailure){
         : options.cork.config.store;
     // Its records are bodies of the run's cache, kept for later runs in its store.
     const openedStore = await resolveTranslationStore(runStoreSpec,
-        options.bundle?.id ?? options.id ?? 'bundle', runCache);
+        options.bundle?.id ?? options.id ?? 'bundle', runCache,
+        detail=>events.emit('loss', { api: 'cork', detail }));
     // Processes in workers of their own: the batch modules they compile are
     // kept alive here, beside the store they are stored in, for the next ones
     // to find compiled (`withHeldModules`), where the engine hands code by
