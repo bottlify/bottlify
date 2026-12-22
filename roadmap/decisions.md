@@ -3048,7 +3048,7 @@ different: the journal says once a class that its menu was loaded. A
 dialog has the menu its template names, else its class's, and is made taller by the bar, since a
 template gives the size of the client area. *2026-12-22.*
 
-**A307. A file dialog waits for a person, and in an unattended run it is cancelled aloud.**
+**A308. A file dialog waits for a person, and in an unattended run it is cancelled aloud.**
 `GetOpenFileName` and `GetSaveFileName` show one dialog of ours over the bottle's volume; before,
 each was cancelled at once. So a program that opens one by itself, as an installer asking for a
 disc, now stops for an answer. With `unattended` there is nobody to give one: FALSE with an
