@@ -4973,6 +4973,19 @@ export function createWin32Module(){
                     /** @param {number} hwnd */
                     isWindow: hwnd=>libraries['USER32.dll'].IsWindow.handler([hwnd]) === 1,
                     divergence: config?.divergence,
+                    unattended: config?.unattended === true,
+                    dialogs: {
+                        guest,
+                        files: volume,
+                        drives: ()=>filesystem.drives(),
+                        user32: (name, args, thread)=>bridge.answering(thread, ()=>
+                            /** @type {any} */ (libraries['USER32.dll'])[name].handler(args)),
+                        callerThread: ()=>bridge.callerThread(),
+                        allocate: bytes=>heap.allocate(bytes),
+                        release: address=>heap.free(address),
+                        procedure: (name, handler)=>bridge.register(`<${name}>`,
+                            { argBytes: 16, handler }),
+                    },
                 }),
 
                 'IMM32.dll': ({ createImmFunctions })=>createImmFunctions({

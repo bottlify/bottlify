@@ -933,6 +933,13 @@
    "host -> guest (writeMemory)": 1,
    "guest -> host, string": 1
   },
+  "src/layers/win32/comdlg32/file-dialog.js": {
+   "host -> guest (writeMemory)": 1,
+   "guest -> host, string": 1
+  },
+  "src/layers/win32/comdlg32/open-file-name.js": {
+   "guest -> host, string": 2
+  },
   "src/layers/win32/comdlg32/functions.js": {
    "guest -> host, string": 2
   },
