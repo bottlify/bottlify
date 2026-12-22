@@ -351,7 +351,12 @@ export function describeFrames(runs, backing){
         : `backed since open: map ${(backing.mapped - backing.zeroFaults) >>> 0},`
             + ` ZERO ${backing.zeroFaults}, fill ${backing.filled}, disk ${backing.pagesIn},`
             + ` lend ${backing.lent}; placement: alternate ${backing.alternatePages},`
-            + ` single takes ${backing.fallbackPages}, spaces ${backing.pages.spaces}`;
+            + ` single takes ${backing.fallbackPages}, spaces ${backing.pages.spaces};`
+            // A frame's fault answered `real` found it closed, not backed, or brought back
+            // by another thread first; one of these is behind an access violation.
+            + ` faults: real ${backing.realFaults}, later ${backing.later}, brought back`
+            + ` ${backing.pagesIn + backing.touched + backing.cancelled}, timed out`
+            + ` ${backing.waitTimedOut}, failed ${backing.restoreFailed + backing.fillFailed}`;
     const callers = backing?.callers
         ? Object.entries(/** @type {Record<string, number[]>} */ (backing.callers))
             .map(([name, counts])=>`${name} ${counts.join('/')}`).join(', ') || 'none'

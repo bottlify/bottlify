@@ -28,8 +28,8 @@
  */
 
 import { writeMade } from '../../../system/port.js';
-import { ACCOUNT_UNIT, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_TRIMMED, RUN_HOLDER,
-    framesBytes, isUnmapped, mapFrame,
+import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
+    RUN_HOLDER, framesBytes, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
     bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
 import { exceptionName, hostFault } from './faults.js';
@@ -1120,17 +1120,22 @@ export function createCorkHost(config){
     /** Whether the program closed a page of a frame not backed. @param {number} page */
     const keptShut = page=>(/** @type {NonNullable<typeof keptClosed>} */ (keptClosed)
         .load(page >>> 5) & (1 << (page & 31))) !== 0;
-    /** The frame table as words (`mapFrame`, `isUnmapped`), made again only as the RAM's views are. */
+    /** The frame table as words (`mapFrame`), made again only as the RAM's views are. */
     /** @type {Int32Array | BigInt64Array | null} */
     let frameWords = null;
     const frameTable = ()=>(frameWords?.buffer === ramWords.buffer ? frameWords
         : (frameWords = entryWords === 2
             ? new BigInt64Array(ramWords.buffer, mmuWord * 4, spaceFrames)
             : ramWords.subarray(mmuWord, mmuWord + spaceFrames)));
-    /** Whether a frame of the space is backed. @param {number} frame */
-    const isBacked = frame=>{
-        return !isUnmapped(frameTable(), frame, engine.nullFrameOf(layout));
-    };
+    const nullAt = mmuWord < 0 ? 0 : engine.nullFrameOf(layout);
+    /**
+     * Whether a frame of the space is backed, by one look at its entry: put out by another
+     * thread between two, a backed one was the null frame's with nothing kept elsewhere.
+     *
+     * @param {number} frame
+     */
+    const isBacked = frame=>(Atomics.load(ramWords, entryWord(frame)) & ~FRAME_SEAM)
+        !== (nullAt - frame * 0x10000 | FRAME_CHECK);
     /**
      * Raises CHECK on the mapped frames of [from, to) with a page the program or the
      * engine closed, and drops it where none is left (`markFrameClosed`): an entry
@@ -1282,8 +1287,11 @@ export function createCorkHost(config){
                 {
                     unbrought = frame;
                     lose(`frame 0x${frame.toString(16)} of the space could not be brought back`);
+                    return false;
                 }
-                return false;
+                // `real` is also the answer where another thread brought the frame back
+                // before this one asked and a page of it is closed: the access is made again.
+                return isBacked(frame);
             }
             const source = sourceAt(frame);
             if (slice)
@@ -3237,10 +3245,15 @@ export function createCorkHost(config){
         {
             return faultIn(frameOf(address), true);
         }
-        // A hold waited out is an access to make again, whatever the flags say by now:
-        // another thread may have held the page again since (the next draw's lend), and
-        // the access then waits that hold out too.
-        if ((flags.get(pageOf(address)) & PAGE_HELD) !== 0 && heldPageHandler?.(address) === true)
+        // One look: a page another thread holds between two, for the next draw's lend, was
+        // the program's own closed one by them. A hold waited out is an access to make
+        // again, whatever the flags say by now: it waits the next one out too.
+        const found = flags.get(pageOf(address));
+        if ((found & PAGE_HELD) === 0)
+        {
+            return (found & PAGE_INACCESSIBLE) === 0;
+        }
+        if (heldPageHandler?.(address) === true)
         {
             return true;
         }
