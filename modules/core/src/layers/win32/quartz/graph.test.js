@@ -643,6 +643,39 @@ test('Run with a clip plays it instead of completing at once', ()=>{
     assert.equal(host.f64(OUT), 0.1, 'the position is what has been shown');
 });
 
+test('a film whose bytes are on their way stands still, and ends no sooner for it', ()=>{
+    const clip = fakeClip({ frameCount: 5, fps: 10 });
+    const { decode, decodeAudio } = clip;
+    let waiting = false;
+    clip.decode = ()=>(waiting ? /** @type {any} */ ('wait') : decode());
+    clip.decodeAudio = ()=>(waiting ? /** @type {any} */ ('wait') : decodeAudio());
+    const { object, host, tick } = createObject(CLSID_FILTER_GRAPH, { clip });
+    host.putWide(PATH, MOVIE);
+    call(object, IID_IGRAPH_BUILDER, 'RenderFile', [PATH, 0]);
+    call(object, IID_IMEDIA_CONTROL, 'Run');
+    const position = ()=>{
+        call(object, IID_IMEDIA_POSITION, 'get_CurrentPosition', [OUT]);
+        return host.f64(OUT);
+    };
+    tick(1000);
+    tick(1100);
+    assert.equal(position(), 0.1);
+    waiting = true;
+    for (let at = 1200; at <= 3000; at += 100)
+    {
+        assert.equal(tick(at)?.bgra ?? null, null);
+    }
+    assert.equal(position(), 0.1, 'two seconds of waiting are no part of the film');
+    waiting = false;
+    tick(3100);
+    assert.equal(position(), 0.2, 'it goes on from the next frame, none passed over');
+    for (let at = 3200; at <= 3700; at += 100)
+    {
+        tick(at);
+    }
+    assert.equal(position(), 0.5, 'and every frame is shown');
+});
+
 test('the picture is shown where the sound has got to, not where the clock has', ()=>{
     // The defect this pins: the picture was decoded against the host clock and
     // the sound played at whatever rate a device drained it, so the two ran on

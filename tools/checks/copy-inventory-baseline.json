@@ -580,7 +580,6 @@
    "guest -> host (readMemory)": 2
   },
   "src/layers/media/internal/decoder.js": {
-   "block into block (.set)": 2,
    "block copied (.slice)": 1
   },
   "src/layers/media/internal/jpeg.js": {

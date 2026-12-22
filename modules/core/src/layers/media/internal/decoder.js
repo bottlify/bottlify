@@ -4,46 +4,14 @@
  * See LICENSE for details
  */
 
-import { ByteRange } from '../../../system/byte-range.js';
-import { writeRange } from '../../../system/port.js';
 import { utf8 } from '../../../system/text.js';
+import { createReading, isMiss, patience } from './film-reading.js';
 
 /**
- * @typedef {(chunk: Uint8Array, at: number, size: number) => void} PutPiece
- * @typedef {(put: PutPiece) => Promise<number | null>} ReadContainer
- * @typedef {{ block: number, byteLength: number }} Container
+ * @typedef {import('./film-reading.js').FilmFile} FilmFile
+ * @typedef {ReturnType<typeof createReading>} Reading
  * @typedef {Set<{ close: () => void }>} Clips
  */
-
-/**
- * Each piece is borrowed, at an offset within the file. A cache miss can
- * replay a prefix. Never expose a gap or let a retry change the file size.
- * @param {ReadContainer} read
- * @param {(size: number) => Uint8Array} destination  renewed after every wait
- */
-async function fillContainer(read, destination){
-    let filled = 0;
-    let length = 0;
-    const count = await read((bytes, at, size)=>{
-        const end = at + bytes.length;
-        if (!Number.isSafeInteger(size) || size <= 0 || size > 0x7fffffff
-            || (length && size !== length) || !Number.isSafeInteger(at)
-            || at < 0 || at > filled || end > size)
-        {
-            throw new RangeError('media: invalid container range');
-        }
-        length = size;
-        if (end > filled)
-        {
-            writeRange(destination(size), at, bytes);
-            filled = end;
-        }
-    });
-    if (!length || count !== filled || filled !== length)
-    {
-        throw new Error('media: incomplete container');
-    }
-}
 
 /**
  * The JavaScript half of the video decoder: the C surface of the wasm module
@@ -71,7 +39,7 @@ const Info = {
 };
 const INFO_FIELDS = 12;
 
-/** Which of a container's streams a clip keeps (media_open_streams in decoder.c). */
+/** Which of a container's streams a clip keeps (media_open in decoder.c). */
 const Keep = { VIDEO: 1, AUDIO: 2 };
 /** media_open's refusal of a file with no stream of the kind asked for. */
 const NO_STREAM = -5;
@@ -97,8 +65,7 @@ const Failure = new Map([
  * @property {WebAssembly.Memory} memory
  * @property {(bytes: number) => number} media_alloc
  * @property {(block: number) => void} media_free
- * @property {(data: number, size: number) => number} media_open
- * @property {(data: number, size: number, keep: number) => number} media_open_streams
+ * @property {(source: number, size: number, keep: number) => number} media_open
  * @property {(id: number, out: number) => number} media_info
  * @property {(id: number) => number} media_codec_name
  * @property {(id: number) => number} media_decode
@@ -139,17 +106,18 @@ function namespace(real){
 /**
  * Everything the module imports.
  *
- * It reaches the browser through nothing at all: the container comes from
- * memory, there is no clock, no argv and no filesystem behind it. But a curated
+ * It reaches the browser through nothing but the film's file (`media_read`):
+ * there is no clock, no argv and no filesystem behind it. But a curated
  * FFmpeg still *references* a handful of host entry points it never calls, and
  * which ones they are changes whenever the codec set does. Answering the whole
  * namespace with a function that returns zero keeps a rebuild from turning into
  * a link error here, and leaves the ones that need real behaviour explicit.
  *
  * @param {() => WebAssembly.Memory} memory
+ * @param {(source: number, offset: number, into: number, count: number) => number} read
  * @returns {WebAssembly.Imports}
  */
-function hostImports(memory){
+function hostImports(memory, read){
     return {
         wasi_snapshot_preview1: namespace({
             // A decoder that decides to exit has nothing left to say through a
@@ -173,6 +141,7 @@ function hostImports(memory){
             },
         }),
         env: namespace({
+            media_read: read,
             // Linear memory moves when it grows; every view here is taken from
             // the live buffer at the moment of use, so there is nothing to do.
             emscripten_notify_memory_growth: ()=>{},
@@ -219,28 +188,39 @@ export async function fetchDecoder(url, signal){
 }
 
 /**
- * The decoder over one compiled module. Linear memory only grows, and a film is
- * read into it whole: with no clip open the instance is let go of, and the next
- * film makes a new one. A closed clip a program still holds reaches the memory
- * through `wasm` alone, so it keeps nothing alive.
+ * The decoder over one compiled module. Linear memory only grows: with no clip
+ * open the instance is let go of, and the next film makes a new one. A closed
+ * clip a program still holds reaches the memory through `wasm` alone, so it
+ * keeps nothing alive.
  *
  * @param {WebAssembly.Module} module
  */
 function decoderOver(module){
+    if (!WebAssembly.Module.imports(module).some(({ name })=>name === 'media_read'))
+    {
+        throw new Error('media: the decoder binary is of an older build, which reads no file');
+    }
     /** @type {DecoderExports} */
     let wasm;
     let infoBuffer = 0;
     let live = false;
+    /** The readings open, by the number the decoder names each by. @type {Map<number, Reading>} */
+    const readings = new Map();
+    let nextReading = 1;
 
-    const counters = { opened: 0, frames: 0, audioBytes: 0 };
+    const counters = { opened: 0, frames: 0, audioBytes: 0, reopened: 0 };
     /** @type {Set<{ close: () => void }>} */
     const open = new Set();
+    /** Where the last open that failed on its file did. */
+    let missedAt = 0;
     /** Opens under way, which hold the instance as an open clip does. */
     let opening = 0;
     const enter = ()=>{
         if (!live)
         {
-            const instance = new WebAssembly.Instance(module, hostImports(()=>wasm.memory));
+            const instance = new WebAssembly.Instance(module, hostImports(()=>wasm.memory,
+                (source, offset, into, count)=>/** @type {Reading} */ (readings.get(source))
+                    .read(offset, view(into, count))));
             wasm = /** @type {DecoderExports} */ (/** @type {unknown} */ (instance.exports));
             infoBuffer = wasm.media_alloc(INFO_FIELDS * 4);
             if (!infoBuffer)
@@ -305,71 +285,69 @@ function decoderOver(module){
         };
     };
 
-    /** @param {number} size */
-    const allocate = size=>{
-        if (!Number.isSafeInteger(size) || size <= 0 || size > 0x7fffffff)
+    /**
+     * A clip of the decoder's over one reading. What the reading failed on, a
+     * miss above all, is thrown in place of what the decoder made of it.
+     *
+     * @param {number} source @param {number} keep  a `Keep`
+     * @returns {number} the clip's id, or null when the file has none of that kind
+     */
+    const openId = (source, keep)=>{
+        const reading = /** @type {Reading} */ (readings.get(source));
+        const id = wasm.media_open(source, reading.file.size, keep);
+        const error = reading.failure();
+        if (error)
         {
-            throw new RangeError('media: invalid container size');
+            missedAt = reading.failedAt;
+            if (id >= 0)
+            {
+                wasm.media_close(id);
+            }
+            throw error;
         }
-        const block = wasm.media_alloc(size);
-        if (!block)
-        {
-            throw new Error(`media: no room for ${size} bytes in the decoder`);
-        }
-        return block;
+        return id;
     };
 
     /**
      * One of a file's two readings: its picture or its sound, the other kind
      * discarded by the demuxer. Null when the file has none of that kind.
      *
-     * @param {Uint8Array | Container} bytes @param {number} keep  a `Keep`
+     * @param {FilmFile} file @param {number} keep  a `Keep`
      * @returns {any}
      */
-    const openKept = (bytes, keep)=>{
-        const size = bytes.byteLength;
-        let block;
-        if ('block' in bytes && keep === Keep.AUDIO)
-        {
-            // The final reader takes the block the volume filled.
-            block = bytes.block;
-            bytes.block = 0;
-        }
-        else
-        {
-            block = allocate(size);
-            try
-            {
-                // Allocation can grow memory. Only take views after it returned.
-                const source = 'block' in bytes ? view(bytes.block, size) : bytes;
-                writeRange(view(block, size), 0, source);
-            }
-            catch (e){
-                wasm.media_free(block);
-                throw e;
-            }
-        }
-        // The decoder owns the block from here, whether or not it succeeds.
-        const id = wasm.media_open_streams(block, size, keep);
-        if (id === NO_STREAM)
-        {
-            return null;
-        }
-        if (id < 0)
-        {
-            throw new Error(`media: ${Failure.get(id) ?? `unknown failure ${id}`}`);
-        }
-
+    const openKept = (file, keep)=>{
+        const source = nextReading++;
+        const reading = createReading(file);
+        readings.set(source, reading);
+        let id = NO_STREAM;
         let info;
         try
         {
-            info = infoOf(id);
+            id = openId(source, keep);
+            if (id < 0 && id !== NO_STREAM)
+            {
+                throw new Error(`media: ${Failure.get(id) ?? `unknown failure ${id}`}`);
+            }
+            info = id < 0 ? null : infoOf(id);
         }
-        catch (e){
-            wasm.media_close(id);
-            throw e;
+        finally
+        {
+            if (!info)
+            {
+                readings.delete(source);
+            }
+        }
+        if (!info)
+        {
+            return null;
         }
         let closed = false;
+        /** Set while the film stands still for bytes on their way. */
+        let waiting = false;
+        /** The file could not be read on: the reading is over, which was said. */
+        let over = false;
+        /** What was taken of this reading: frames, or bytes of sound. */
+        let taken = 0;
         /** @param {string} what */
         const alive = what=>{
             if (closed)
@@ -378,25 +356,151 @@ function decoderOver(module){
             }
         };
 
+        /** Bytes of sound decoded and not wanted again, `most` at most. @param {number} most */
+        const dropAudio = most=>{
+            const pending = Math.min(most, wasm.media_audio_pending(id));
+            const scratch = pending > 0 ? wasm.media_alloc(pending) : 0;
+            if (!scratch)
+            {
+                return 0;
+            }
+            wasm.media_audio_read(id, scratch, pending);
+            wasm.media_free(scratch);
+            return pending;
+        };
+
+        /** Decodes a reading opened again up to what was taken of it. */
+        const replay = ()=>{
+            wasm.media_close(id);
+            id = NO_STREAM;
+            id = openId(source, keep);
+            for (let done = 0; done < taken;)
+            {
+                const status = wasm.media_decode(id);
+                const error = reading.failure();
+                if (error)
+                {
+                    throw error;
+                }
+                if (keep === Keep.VIDEO)
+                {
+                    done++;
+                }
+                else
+                {
+                    done += dropAudio(taken - done);
+                }
+                if (status < 0 || Status[status] === 'end')
+                {
+                    break;
+                }
+            }
+        };
+
+        /**
+         * Stands still until `blocks` are here. FFmpeg does not go on from a
+         * read that failed inside a packet: a reading that met one is opened
+         * again and decoded up to where it was, which a stretch fetched ahead
+         * (`film-reading.js`) leaves to a jump nobody could foresee.
+         *
+         * @param {any[]} blocks @param {boolean} broken
+         */
+        const wait = async(blocks, broken)=>{
+            waiting = true;
+            const again = patience();
+            try
+            {
+                for (let need = /** @type {any[] | null} */ (blocks); need;)
+                {
+                    await file.fetch?.(need);
+                    need = null;
+                    if (broken && !closed)
+                    {
+                        try
+                        {
+                            counters.reopened++;
+                            replay();
+                        }
+                        catch (e){
+                            if (!isMiss(e) || !file.fetch)
+                            {
+                                throw e;
+                            }
+                            again(reading.failedAt);
+                            need = /** @type {any} */ (e).blocks;
+                        }
+                    }
+                }
+            }
+            catch (e){
+                stop(e);
+            }
+            finally
+            {
+                waiting = false;
+            }
+        };
+
+        /** @param {unknown} error */
+        const stop = error=>{
+            if (!closed && !over)
+            {
+                over = true;
+                file.lost?.(error);
+            }
+        };
+
+        /**
+         * One step of the decoder: 'wait' while bytes are on their way.
+         * @returns {'frame' | 'audio' | 'wait' | 'end'}
+         */
+        const step = ()=>{
+            if (over)
+            {
+                return 'end';
+            }
+            const wanted = waiting ? null : reading.wanted();
+            if (wanted)
+            {
+                void wait(wanted, false);
+            }
+            if (waiting)
+            {
+                return 'wait';
+            }
+            const status = wasm.media_decode(id);
+            const error = reading.failure();
+            if (isMiss(error) && file.fetch)
+            {
+                void wait(error.blocks, true);
+                return 'wait';
+            }
+            if (error)
+            {
+                stop(error);
+                return 'end';
+            }
+            if (status < 0)
+            {
+                throw new Error(`media: decode failed (${status})`);
+            }
+            return Status[status];
+        };
+
         const clip = {
             ...info,
 
             /**
              * Advances the clip by one video frame, or until the audio it
              * is holding has to be taken away from it.
-             *
-             * @returns {"frame" | "audio" | "end"}
              */
             decode(){
                 alive('decode');
-                const status = wasm.media_decode(id);
-                if (status < 0)
-                {
-                    throw new Error(`media: decode failed (${status})`);
-                }
-                if (status === 0)
+                const status = step();
+                if (status === 'frame')
                 {
                     counters.frames++;
+                    taken++;
                     // A stream that only settles its size once a frame
                     // exists is the reason this is read back rather than
                     // trusted from the header.
@@ -404,7 +508,7 @@ function decoderOver(module){
                     clip.width = now.width;
                     clip.height = now.height;
                 }
-                return Status[status];
+                return status;
             },
 
             /**
@@ -456,6 +560,7 @@ function decoderOver(module){
                     const count = wasm.media_audio_read(id, scratch, pending);
                     const pcm = new Int16Array(wasm.memory.buffer, scratch, count >> 1);
                     counters.audioBytes += count;
+                    taken += count;
                     if (consume)
                     {
                         consume(pcm);
@@ -476,6 +581,7 @@ function decoderOver(module){
                 }
                 closed = true;
                 open.delete(clip);
+                readings.delete(source);
                 wasm.media_close(id);
                 rest();
             },
@@ -486,37 +592,49 @@ function decoderOver(module){
 
     const decoder = {
         /**
-         * Fill a decoder allocation as the volume lends each piece. A miss may
-         * replay a prefix. Never give an unfilled range to a reader or keep a
-         * view across a wait, when another clip can grow the decoder memory.
-         * @param {ReadContainer} read @param {Clips} [owner]
+         * Opens a film's file as `open` does, its missing blocks fetched and
+         * the open begun again: nothing of it was shown yet. The file is the
+         * decoder's from here, closed with the clip or where none is made.
+         *
+         * @param {FilmFile} file @param {Clips} [owner]
+         * @param {() => void} [check]  throws where nobody waits for the clip any more
          * @returns {Promise<any>}
          */
-        async openFrom(read, owner){
-            const source = { block: 0, byteLength: 0 };
+        async openFile(file, owner, check){
             enter();
+            const again = patience();
             try
             {
-                await fillContainer(read, size=>{
-                    source.block ||= allocate(size);
-                    source.byteLength = size;
-                    return view(source.block, size);
-                });
-                return decoder.open(source, owner);
+                for (;;)
+                {
+                    try
+                    {
+                        return decoder.open(file, owner);
+                    }
+                    catch (e){
+                        if (!isMiss(e) || !file.fetch)
+                        {
+                            throw e;
+                        }
+                        again(missedAt);
+                        await file.fetch(/** @type {any} */ (e).blocks);
+                        check?.();
+                    }
+                }
+            }
+            catch (e){
+                file.close();
+                throw e;
             }
             finally
             {
-                if (source.block)
-                {
-                    wasm.media_free(source.block);
-                }
                 leave();
             }
         },
 
         /**
-         * Opens a container held in memory, read twice over: once for its
-         * picture and once for its sound, each with the other discarded.
+         * Opens a film, its file read twice over: once for its picture and
+         * once for its sound, each with the other discarded.
          *
          * A file lays its sound out wherever its muxer chose, and an MPEG
          * intro was measured with it up to 5 s behind the picture it belongs
@@ -525,22 +643,21 @@ function decoderOver(module){
          * as far ahead as the device needs (`decodeAudio`) while the picture is
          * decoded only as it is due.
          *
-         * ponytail: the file is copied into the decoder once per reading, a
-         * second copy while a film plays; one shared block needs the C side
-         * to stop owning what it is given.
-         *
-         * @param {Uint8Array | Container} bytes The whole file.
-         * @param {Clips} [owner]
+         * @param {FilmFile} file @param {Clips} [owner]
          * @returns {any} the clip
          */
-        open(bytes, owner){
+        open(file, owner){
+            if (!Number.isSafeInteger(file.size) || file.size <= 0)
+            {
+                throw new RangeError('media: invalid container size');
+            }
             let picture = null;
             let sound = null;
             enter();
             try
             {
-                picture = openKept(bytes, Keep.VIDEO);
-                sound = openKept(bytes, Keep.AUDIO);
+                picture = openKept(file, Keep.VIDEO);
+                sound = openKept(file, Keep.AUDIO);
             }
             catch (e){
                 picture?.close();
@@ -572,7 +689,7 @@ function decoderOver(module){
                 hasAudio: Boolean(sound),
                 /**
                  * Advances the picture by one frame.
-                 * @returns {"frame" | "end"}
+                 * @returns {"frame" | "wait" | "end"}
                  */
                 decode(){
                     alive('decode');
@@ -583,26 +700,31 @@ function decoderOver(module){
                     const status = picture.decode();
                     clip.width = picture.width;
                     clip.height = picture.height;
-                    return status === 'frame' ? 'frame' : 'end';
+                    return status;
                 },
                 /**
                  * Advances the sound alone, by as much as the decoder holds:
                  * take it with `readAudio`.
-                 * @returns {"audio" | "end"}
+                 * @returns {"audio" | "wait" | "end"}
                  */
                 decodeAudio(){
                     alive('decodeAudio');
-                    return sound && sound.decode() === 'audio' ? 'audio' : 'end';
+                    return sound ? sound.decode() : 'end';
                 },
                 frame: ()=>picture?.frame() ?? null,
                 audioPending: ()=>sound?.audioPending() ?? 0,
                 /** @param {(samples: Int16Array) => void} [consume] */
                 readAudio: consume=>sound?.readAudio(consume) ?? null,
                 close(){
+                    if (closed)
+                    {
+                        return;
+                    }
                     closed = true;
                     owner?.delete(clip);
                     picture?.close();
                     sound?.close();
+                    file.close();
                 },
             };
             return clip;
@@ -628,49 +750,6 @@ function decoderOver(module){
 }
 
 /**
- * An older decoder may have only open(bytes) and may borrow its argument
- * for the whole clip. Lend it a run range until close, including when a
- * pending open outlives its process. Never give it a private host buffer.
- * @param {any} instance @param {ReadContainer} read @param {Clips} owner
- * @param {() => void} check @param {import('../../../system/byte-range.js').ByteRun} [run]
- */
-async function openLegacy(instance, read, owner, check, run){
-    const source = new ByteRange(run);
-    try
-    {
-        await fillContainer(read, size=>{
-            source.reserveInRun(size);
-            return source.bytes;
-        });
-        check();
-        const clip = await instance.open(source.bytes);
-        let closed = false;
-        const lent = Object.create(clip, {
-            close: { value(){
-                if (!closed)
-                {
-                    closed = true;
-                    owner.delete(lent);
-                    try
-                    {
-                        clip.close();
-                    }
-                    finally
-                    {
-                        source.dispose();
-                    }
-                }
-            } },
-        });
-        return lent;
-    }
-    catch (e){
-        source.dispose();
-        throw e;
-    }
-}
-
-/**
  * A view of one decoder instance for one owner.
  *
  * A machine is a process, and the decoder is not: the compiled module outlives
@@ -685,22 +764,15 @@ async function openLegacy(instance, read, owner, check, run){
  * used it.
  *
  * @param {any} instance  A decoder built by `createDecoder`.
- * @param {import('../../../system/byte-range.js').ByteRun} [run]
  * @returns {any}
  */
-export function decoderSession(instance, run = undefined){
+export function decoderSession(instance){
     /** @type {Set<{ close: () => void }>} */
     const mine = new Set();
     let generation = 0;
     return {
-        /** @param {Uint8Array} bytes @returns {any} */
-        open(bytes){
-            const clip = instance.open(bytes, mine);
-            mine.add(clip);
-            return clip;
-        },
-        /** @param {ReadContainer} read @returns {Promise<any>} */
-        async openFrom(read){
+        /** @param {FilmFile} file @returns {Promise<any>} */
+        async openFile(file){
             const started = generation;
             const check = ()=>{
                 if (started !== generation)
@@ -708,21 +780,11 @@ export function decoderSession(instance, run = undefined){
                     throw new Error('media: closed during open');
                 }
             };
-            /** @type {ReadContainer} */
-            const receive = async put=>{
-                const count = await read((bytes, at, size)=>{
-                    check();
-                    put(bytes, at, size);
-                });
-                check();
-                return count;
-            };
-            const clip = instance.openFrom ? await instance.openFrom(receive, mine)
-                : await openLegacy(instance, receive, mine, check, run);
+            const clip = await instance.openFile(file, mine, check);
             if (started !== generation)
             {
                 clip.close();
-                throw new Error('media: closed during open');
+                check();
             }
             mine.add(clip);
             return clip;
