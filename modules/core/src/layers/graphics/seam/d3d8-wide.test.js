@@ -148,13 +148,14 @@ const UNREAD = {
         ...of('IDirect3DDevice8.DrawTriPatch', 'segments', 'info')),
 };
 
-test('no Direct3D 8 method cuts an address past 4 GiB, or takes one for null', ()=>{
-    const { wrong, reached } = wrongAddresses(INTERFACES, UNREAD, 8, 2 ** 32 + 0x20000000);
+test('no Direct3D 8 method cuts an address past 4 GiB, or takes one for null', async()=>{
+    const { wrong, reached } = await wrongAddresses(INTERFACES, UNREAD, 8, 2 ** 32 + 0x20000000);
     assert.deepEqual(wrong, []);
     assert.ok(reached > 90, `${reached} arguments`);
 });
 
-test('a 32-bit program\'s addresses above 2 GiB, negative dwords on its stack, are its own', ()=>{
-    const { wrong } = wrongAddresses(INTERFACES, UNREAD, 4, 0x90000000);
-    assert.deepEqual(wrong, []);
-});
+test('a 32-bit program\'s addresses above 2 GiB, negative dwords on its stack, are its own',
+    async()=>{
+        const { wrong } = await wrongAddresses(INTERFACES, UNREAD, 4, 0x90000000);
+        assert.deepEqual(wrong, []);
+    });

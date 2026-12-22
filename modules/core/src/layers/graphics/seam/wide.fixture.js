@@ -138,35 +138,36 @@ export function processAt(pointerSize, base){
  * @param {readonly WideInterface[]} interfaces @param {Record<string, string>} unread
  *     `Interface.Method argument` for one that reaches nothing, and why
  * @param {4 | 8} size @param {number} base
- * @returns {{ wrong: string[], reached: number }}
+ * @returns {Promise<{ wrong: string[], reached: number }>}
  */
-export function wrongAddresses(interfaces, unread, size, base){
+export async function wrongAddresses(interfaces, unread, size, base){
     /** @type {string[]} */
     const wrong = [];
     const listed = new Set(Object.keys(unread));
     let reached = 0;
     for (const { name, slots, make, given = {}, before = {}, only, first = 3 } of interfaces)
     {
-        slots.forEach(([method, , sig], index)=>{
+        for (const [index, [method, , sig]] of slots.entries())
+        {
             if (only && !only.includes(method))
             {
-                return;
+                continue;
             }
             if (sig === undefined)
             {
                 wrong.push(`${name}.${method} declares no signature`);
-                return;
+                continue;
             }
             const parameters = parametersOf(partsOf(sig).params);
             const pointers = parameters.flatMap(({ kind }, word)=>(kind === 'ptr' ? [word] : []));
             if (pointers.length === 0)
             {
-                return;
+                continue;
             }
             const ways = given[method]
                 ?? [1, 0].map(value=>parameters.map(({ kind })=>(kind === 'ptr' ? null : value)));
             /** @param {number} at  the first address of the program's memory */
-            const reach = at=>{
+            const reach = async at=>{
                 /** @type {Set<number>} */
                 const whole = new Set();
                 /** @type {Set<number>} */
@@ -183,7 +184,7 @@ export function wrongAddresses(interfaces, unread, size, base){
                     process.seen.clear();
                     try
                     {
-                        process.call(object, first + index, args);
+                        await process.call(object, first + index, args);
                     }
                     catch {
                         // What lies there is no structure of the method's: it was read.
@@ -208,7 +209,7 @@ export function wrongAddresses(interfaces, unread, size, base){
                 }
                 return { whole, cut };
             };
-            const { whole, cut } = reach(base);
+            const { whole, cut } = await reach(base);
             for (const word of pointers)
             {
                 const argument = `${name}.${method} ${parameters[word].written.split(/[\s*]+/).at(-1)}`;
@@ -225,12 +226,12 @@ export function wrongAddresses(interfaces, unread, size, base){
                 reached += whole.has(word) ? 1 : 0;
                 // An address whose low dword is zero is no null pointer.
                 if (size === 8 && whole.has(word)
-                    && !reach(2 ** 33 - (word + 1) * PART).whole.has(word))
+                    && !(await reach(2 ** 33 - (word + 1) * PART)).whole.has(word))
                 {
                     wrong.push(`${argument} is taken for null at 2^33`);
                 }
             }
-        });
+        }
     }
     return { wrong: [...wrong, ...[...listed].map(one=>`${one} is listed and is no argument`)],
         reached };

@@ -22,26 +22,19 @@
  *   and breaks all of them. Completeness here matters more than coverage.
  * - **A method is its signature**, from which its argument bytes and what each argument is
  *   are read (`slotsOf`). COM is stdcall, the callee popping everything: a miscount does not
- *   return a wrong value, it returns to a wrong address. A table still written as names and
- *   counts of arguments has neither its addresses nor its sizes known.
+ *   return a wrong value, it returns to a wrong address.
  */
 
 import { slotsOf } from '../../../system/signature.js';
 
 /**
- * Builds a descriptor from an interface's slots: its signatures' (`slotsOf`), or, where a
- * table has none yet, `[name, argumentCount]` pairs, whose addresses reach a method cut to a
- * dword in a 64-bit process.
- *
- * The argument count excludes `this`, because that is how a header reads and
- * transcribing from a header is what this file is. The four bytes `this`
- * occupies are added here, once, rather than in ninety-four places.
+ * Builds a descriptor from an interface's slots, its signatures' (`slotsOf`).
  *
  * A method may answer with a promise instead of a number: a call into the
  * guest is asynchronous, and the bridge suspends the caller on the promise.
  *
  * @param {string} id
- * @param {readonly [name: string, args: number, sig?: string][]} slots
+ * @param {readonly [name: string, words: number, sig: string][]} slots
  * @param {Record<string, (target: any, args: number[]) => number | Promise<number>>} [implemented]
  * @param {Record<string, (builder: { trap: number }) => number>} [guests]
  *        Methods that run in the guest, by name; each answers the address of
@@ -60,9 +53,9 @@ export function describe(id, slots, implemented = {}, guests = {}, released = un
     return {
         id,
         released,
-        methods: slots.map(([name, args, sig])=>({
+        methods: slots.map(([name, , sig])=>({
             name,
-            ...sig === undefined ? { argBytes: 4 + args * 4 } : { sig },
+            sig,
             // A method that runs in the guest: its builder is handed the
             // method's own trap to fall back to, and answers the slot.
             guest: guests[name],
@@ -77,12 +70,14 @@ export function describe(id, slots, implemented = {}, guests = {}, released = un
 }
 
 /** IDirect3D7, after IUnknown's three. */
-export const IDIRECT3D7_SLOTS = /** @type {[string, number][]} */ ([
-    ['EnumDevices', 2],
-    ['CreateDevice', 3],
-    ['CreateVertexBuffer', 3],
-    ['EnumZBufferFormats', 3],
-    ['EvictManagedTextures', 0],
+export const IDIRECT3D7_SLOTS = slotsOf([
+    'HRESULT EnumDevices(LPD3DENUMDEVICESCALLBACK7 callback, void *context)',
+    'HRESULT CreateDevice(REFCLSID clsid, IDirectDrawSurface7 *surface, IDirect3DDevice7 **device)',
+    'HRESULT CreateVertexBuffer(D3DVERTEXBUFFERDESC *desc, IDirect3DVertexBuffer7 **buffer,'
+        + ' DWORD flags)',
+    'HRESULT EnumZBufferFormats(REFCLSID clsid, LPD3DENUMPIXELFORMATSCALLBACK callback, void'
+        + ' *context)',
+    'HRESULT EvictManagedTextures(void)',
 ]);
 
 /**
@@ -92,63 +87,75 @@ export const IDIRECT3D7_SLOTS = /** @type {[string, number][]} */ ([
  * MultiplyTransform and GetViewport sit in that order, with the multiply
  * between the pair; and GetTexture precedes SetTexture, as it does in D3D8.
  */
-export const IDIRECT3DDEVICE7_SLOTS = /** @type {[string, number][]} */ ([
-    ['GetCaps', 1],
-    ['EnumTextureFormats', 2],
-    ['BeginScene', 0],
-    ['EndScene', 0],
-    ['GetDirect3D', 1],
-    ['SetRenderTarget', 2],
-    ['GetRenderTarget', 1],
-    ['Clear', 6],
-    ['SetTransform', 2],
-    ['GetTransform', 2],
-    ['SetViewport', 1],
-    ['MultiplyTransform', 2],
-    ['GetViewport', 1],
-    ['SetMaterial', 1],
-    ['GetMaterial', 1],
-    ['SetLight', 2],
-    ['GetLight', 2],
-    ['SetRenderState', 2],
-    ['GetRenderState', 2],
-    ['BeginStateBlock', 0],
-    ['EndStateBlock', 1],
-    ['PreLoad', 1],
-    ['DrawPrimitive', 5],
-    ['DrawIndexedPrimitive', 7],
-    ['SetClipStatus', 1],
-    ['GetClipStatus', 1],
-    ['DrawPrimitiveStrided', 5],
-    ['DrawIndexedPrimitiveStrided', 7],
-    ['DrawPrimitiveVB', 5],
-    ['DrawIndexedPrimitiveVB', 7],
-    ['ComputeSphereVisibility', 5],
-    ['GetTexture', 2],
-    ['SetTexture', 2],
-    ['GetTextureStageState', 3],
-    ['SetTextureStageState', 3],
-    ['ValidateDevice', 1],
-    ['ApplyStateBlock', 1],
-    ['CaptureStateBlock', 1],
-    ['DeleteStateBlock', 1],
-    ['CreateStateBlock', 2],
-    ['Load', 5],
-    ['LightEnable', 2],
-    ['GetLightEnable', 2],
-    ['SetClipPlane', 2],
-    ['GetClipPlane', 2],
-    ['GetInfo', 3],
+export const IDIRECT3DDEVICE7_SLOTS = slotsOf([
+    'HRESULT GetCaps(D3DDEVICEDESC7 *desc)',
+    'HRESULT EnumTextureFormats(LPD3DENUMPIXELFORMATSCALLBACK callback, void *context)',
+    'HRESULT BeginScene(void)',
+    'HRESULT EndScene(void)',
+    'HRESULT GetDirect3D(IDirect3D7 **direct3d)',
+    'HRESULT SetRenderTarget(IDirectDrawSurface7 *target, DWORD flags)',
+    'HRESULT GetRenderTarget(IDirectDrawSurface7 **target)',
+    'HRESULT Clear(DWORD count, D3DRECT *rects, DWORD flags, D3DCOLOR colour, D3DVALUE depth,'
+        + ' DWORD stencil)',
+    'HRESULT SetTransform(D3DTRANSFORMSTATETYPE state, D3DMATRIX *matrix)',
+    'HRESULT GetTransform(D3DTRANSFORMSTATETYPE state, D3DMATRIX *matrix)',
+    'HRESULT SetViewport(D3DVIEWPORT7 *viewport)',
+    'HRESULT MultiplyTransform(D3DTRANSFORMSTATETYPE state, D3DMATRIX *matrix)',
+    'HRESULT GetViewport(D3DVIEWPORT7 *viewport)',
+    'HRESULT SetMaterial(D3DMATERIAL7 *material)',
+    'HRESULT GetMaterial(D3DMATERIAL7 *material)',
+    'HRESULT SetLight(DWORD index, D3DLIGHT7 *light)',
+    'HRESULT GetLight(DWORD index, D3DLIGHT7 *light)',
+    'HRESULT SetRenderState(D3DRENDERSTATETYPE state, DWORD value)',
+    'HRESULT GetRenderState(D3DRENDERSTATETYPE state, DWORD *value)',
+    'HRESULT BeginStateBlock(void)',
+    'HRESULT EndStateBlock(DWORD *token)',
+    'HRESULT PreLoad(IDirectDrawSurface7 *texture)',
+    'HRESULT DrawPrimitive(D3DPRIMITIVETYPE type, DWORD fvf, void *vertices, DWORD count, DWORD'
+        + ' flags)',
+    'HRESULT DrawIndexedPrimitive(D3DPRIMITIVETYPE type, DWORD fvf, void *vertices, DWORD'
+        + ' count, WORD *indices, DWORD indexCount, DWORD flags)',
+    'HRESULT SetClipStatus(D3DCLIPSTATUS *status)',
+    'HRESULT GetClipStatus(D3DCLIPSTATUS *status)',
+    'HRESULT DrawPrimitiveStrided(D3DPRIMITIVETYPE type, DWORD fvf, D3DDRAWPRIMITIVESTRIDEDDATA'
+        + ' *data, DWORD count, DWORD flags)',
+    'HRESULT DrawIndexedPrimitiveStrided(D3DPRIMITIVETYPE type, DWORD fvf,'
+        + ' D3DDRAWPRIMITIVESTRIDEDDATA *data, DWORD count, WORD *indices, DWORD indexCount, DWORD'
+        + ' flags)',
+    'HRESULT DrawPrimitiveVB(D3DPRIMITIVETYPE type, IDirect3DVertexBuffer7 *buffer, DWORD'
+        + ' start, DWORD count, DWORD flags)',
+    'HRESULT DrawIndexedPrimitiveVB(D3DPRIMITIVETYPE type, IDirect3DVertexBuffer7 *buffer,'
+        + ' DWORD start, DWORD count, WORD *indices, DWORD indexCount, DWORD flags)',
+    'HRESULT ComputeSphereVisibility(D3DVECTOR *centres, D3DVALUE *radii, DWORD count, DWORD'
+        + ' flags, DWORD *answers)',
+    'HRESULT GetTexture(DWORD stage, IDirectDrawSurface7 **texture)',
+    'HRESULT SetTexture(DWORD stage, IDirectDrawSurface7 *texture)',
+    'HRESULT GetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD *value)',
+    'HRESULT SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD value)',
+    'HRESULT ValidateDevice(DWORD *passes)',
+    'HRESULT ApplyStateBlock(DWORD token)',
+    'HRESULT CaptureStateBlock(DWORD token)',
+    'HRESULT DeleteStateBlock(DWORD token)',
+    'HRESULT CreateStateBlock(D3DSTATEBLOCKTYPE type, DWORD *token)',
+    'HRESULT Load(IDirectDrawSurface7 *target, POINT *point, IDirectDrawSurface7 *source, RECT'
+        + ' *rect, DWORD flags)',
+    'HRESULT LightEnable(DWORD index, BOOL enable)',
+    'HRESULT GetLightEnable(DWORD index, BOOL *enable)',
+    'HRESULT SetClipPlane(DWORD index, D3DVALUE *plane)',
+    'HRESULT GetClipPlane(DWORD index, D3DVALUE *plane)',
+    'HRESULT GetInfo(DWORD id, void *information, DWORD size)',
 ]);
 
 /** IDirect3DVertexBuffer7, after IUnknown's three. */
-export const IDIRECT3DVERTEXBUFFER7_SLOTS = /** @type {[string, number][]} */ ([
-    ['Lock', 3],
-    ['Unlock', 0],
-    ['ProcessVertices', 7],
-    ['GetVertexBufferDesc', 1],
-    ['Optimize', 2],
-    ['ProcessVerticesStrided', 7],
+export const IDIRECT3DVERTEXBUFFER7_SLOTS = slotsOf([
+    'HRESULT Lock(DWORD flags, void **data, DWORD *size)',
+    'HRESULT Unlock(void)',
+    'HRESULT ProcessVertices(DWORD operation, DWORD target, DWORD count, IDirect3DVertexBuffer7'
+        + ' *source, DWORD start, IDirect3DDevice7 *device, DWORD flags)',
+    'HRESULT GetVertexBufferDesc(D3DVERTEXBUFFERDESC *desc)',
+    'HRESULT Optimize(IDirect3DDevice7 *device, DWORD flags)',
+    'HRESULT ProcessVerticesStrided(DWORD operation, DWORD target, DWORD count,'
+        + ' D3DDRAWPRIMITIVESTRIDEDDATA *data, DWORD fvf, IDirect3DDevice7 *device, DWORD flags)',
 ]);
 
 /**
@@ -422,34 +429,37 @@ export const IDIRECT3DINDEXBUFFER8_SLOTS = IDIRECT3DVERTEXBUFFER8_SLOTS;
  * declares with three arguments and every later one with five -- so the first
  * generation's table is a slice with one entry replaced, not a slice.
  */
-export const IDIRECTDRAW7_SLOTS = /** @type {[string, number][]} */ ([
-    ['Compact', 0],
-    ['CreateClipper', 3],
-    ['CreatePalette', 4],
-    ['CreateSurface', 3],
-    ['DuplicateSurface', 2],
-    ['EnumDisplayModes', 4],
-    ['EnumSurfaces', 4],
-    ['FlipToGDISurface', 0],
-    ['GetCaps', 2],
-    ['GetDisplayMode', 1],
-    ['GetFourCCCodes', 2],
-    ['GetGDISurface', 1],
-    ['GetMonitorFrequency', 1],
-    ['GetScanLine', 1],
-    ['GetVerticalBlankStatus', 1],
-    ['Initialize', 1],
-    ['RestoreDisplayMode', 0],
-    ['SetCooperativeLevel', 2],
-    ['SetDisplayMode', 5],
-    ['WaitForVerticalBlank', 2],
-    ['GetAvailableVidMem', 3],
-    ['GetSurfaceFromDC', 2],
-    ['RestoreAllSurfaces', 0],
-    ['TestCooperativeLevel', 0],
-    ['GetDeviceIdentifier', 2],
-    ['StartModeTest', 3],
-    ['EvaluateMode', 2],
+export const IDIRECTDRAW7_SLOTS = slotsOf([
+    'HRESULT Compact(void)',
+    'HRESULT CreateClipper(DWORD flags, IDirectDrawClipper **clipper, IUnknown *outer)',
+    'HRESULT CreatePalette(DWORD flags, PALETTEENTRY *entries, IDirectDrawPalette **palette,'
+        + ' IUnknown *outer)',
+    'HRESULT CreateSurface(DDSURFACEDESC2 *desc, IDirectDrawSurface7 **surface, IUnknown *outer)',
+    'HRESULT DuplicateSurface(IDirectDrawSurface7 *source, IDirectDrawSurface7 **surface)',
+    'HRESULT EnumDisplayModes(DWORD flags, DDSURFACEDESC2 *desc, void *context,'
+        + ' LPDDENUMMODESCALLBACK2 callback)',
+    'HRESULT EnumSurfaces(DWORD flags, DDSURFACEDESC2 *desc, void *context,'
+        + ' LPDDENUMSURFACESCALLBACK7 callback)',
+    'HRESULT FlipToGDISurface(void)',
+    'HRESULT GetCaps(DDCAPS *driver, DDCAPS *emulation)',
+    'HRESULT GetDisplayMode(DDSURFACEDESC2 *desc)',
+    'HRESULT GetFourCCCodes(DWORD *count, DWORD *codes)',
+    'HRESULT GetGDISurface(IDirectDrawSurface7 **surface)',
+    'HRESULT GetMonitorFrequency(DWORD *frequency)',
+    'HRESULT GetScanLine(DWORD *line)',
+    'HRESULT GetVerticalBlankStatus(BOOL *blank)',
+    'HRESULT Initialize(GUID *guid)',
+    'HRESULT RestoreDisplayMode(void)',
+    'HRESULT SetCooperativeLevel(HWND window, DWORD flags)',
+    'HRESULT SetDisplayMode(DWORD width, DWORD height, DWORD bits, DWORD refresh, DWORD flags)',
+    'HRESULT WaitForVerticalBlank(DWORD flags, HANDLE event)',
+    'HRESULT GetAvailableVidMem(DDSCAPS2 *caps, DWORD *total, DWORD *free)',
+    'HRESULT GetSurfaceFromDC(HDC dc, IDirectDrawSurface7 **surface)',
+    'HRESULT RestoreAllSurfaces(void)',
+    'HRESULT TestCooperativeLevel(void)',
+    'HRESULT GetDeviceIdentifier(DDDEVICEIDENTIFIER2 *identifier, DWORD flags)',
+    'HRESULT StartModeTest(SIZE *modes, DWORD count, DWORD flags)',
+    'HRESULT EvaluateMode(DWORD flags, DWORD *seconds)',
 ]);
 
 /** IDirectDraw4: everything up to and including GetDeviceIdentifier. */
@@ -459,10 +469,11 @@ export const IDIRECTDRAW4_SLOTS = IDIRECTDRAW7_SLOTS.slice(0, 25);
 export const IDIRECTDRAW2_SLOTS = IDIRECTDRAW7_SLOTS.slice(0, 21);
 
 /** IDirectDraw: through WaitForVerticalBlank, with the three-argument SetDisplayMode. */
-export const IDIRECTDRAW_SLOTS = /** @type {[string, number][]} */ (
-    IDIRECTDRAW7_SLOTS.slice(0, 20).map(function narrow(slot){
-        return slot[0] === 'SetDisplayMode' ? [slot[0], 3] : slot;
-    }));
+export const IDIRECTDRAW_SLOTS = [
+    ...IDIRECTDRAW7_SLOTS.slice(0, 18),
+    ...slotsOf(['HRESULT SetDisplayMode(DWORD width, DWORD height, DWORD bits)']),
+    ...IDIRECTDRAW7_SLOTS.slice(19, 20),
+];
 
 /**
  * IDirectDrawSurface7, after IUnknown's three.
@@ -478,53 +489,55 @@ export const IDIRECTDRAW_SLOTS = /** @type {[string, number][]} */ (
  * accident rather than design -- Blt, BltBatch, BltFast -- which is the sort of
  * thing worth noting because it looks like a transcription slip and is not.
  */
-export const IDIRECTDRAWSURFACE7_SLOTS = /** @type {[string, number][]} */ ([
-    ['AddAttachedSurface', 1],
-    ['AddOverlayDirtyRect', 1],
-    ['Blt', 5],
-    ['BltBatch', 3],
-    ['BltFast', 5],
-    ['DeleteAttachedSurface', 2],
-    ['EnumAttachedSurfaces', 2],
-    ['EnumOverlayZOrders', 3],
-    ['Flip', 2],
-    ['GetAttachedSurface', 2],
-    ['GetBltStatus', 1],
-    ['GetCaps', 1],
-    ['GetClipper', 1],
-    ['GetColorKey', 2],
-    ['GetDC', 1],
-    ['GetFlipStatus', 1],
-    ['GetOverlayPosition', 2],
-    ['GetPalette', 1],
-    ['GetPixelFormat', 1],
-    ['GetSurfaceDesc', 1],
-    ['Initialize', 2],
-    ['IsLost', 0],
-    ['Lock', 4],
-    ['ReleaseDC', 1],
-    ['Restore', 0],
-    ['SetClipper', 1],
-    ['SetColorKey', 2],
-    ['SetOverlayPosition', 2],
-    ['SetPalette', 1],
-    ['Unlock', 1],
-    ['UpdateOverlay', 5],
-    ['UpdateOverlayDisplay', 1],
-    ['UpdateOverlayZOrder', 2],
-    ['GetDDInterface', 1],
-    ['PageLock', 1],
-    ['PageUnlock', 1],
-    ['SetSurfaceDesc', 2],
-    ['SetPrivateData', 4],
-    ['GetPrivateData', 3],
-    ['FreePrivateData', 1],
-    ['GetUniquenessValue', 1],
-    ['ChangeUniquenessValue', 0],
-    ['SetPriority', 1],
-    ['GetPriority', 1],
-    ['SetLOD', 1],
-    ['GetLOD', 1],
+export const IDIRECTDRAWSURFACE7_SLOTS = slotsOf([
+    'HRESULT AddAttachedSurface(IDirectDrawSurface7 *surface)',
+    'HRESULT AddOverlayDirtyRect(RECT *rect)',
+    'HRESULT Blt(RECT *target, IDirectDrawSurface7 *source, RECT *rect, DWORD flags, DDBLTFX'
+        + ' *effects)',
+    'HRESULT BltBatch(DDBLTBATCH *batch, DWORD count, DWORD flags)',
+    'HRESULT BltFast(DWORD x, DWORD y, IDirectDrawSurface7 *source, RECT *rect, DWORD flags)',
+    'HRESULT DeleteAttachedSurface(DWORD flags, IDirectDrawSurface7 *surface)',
+    'HRESULT EnumAttachedSurfaces(void *context, LPDDENUMSURFACESCALLBACK7 callback)',
+    'HRESULT EnumOverlayZOrders(DWORD flags, void *context, LPDDENUMSURFACESCALLBACK7 callback)',
+    'HRESULT Flip(IDirectDrawSurface7 *target, DWORD flags)',
+    'HRESULT GetAttachedSurface(DDSCAPS2 *caps, IDirectDrawSurface7 **surface)',
+    'HRESULT GetBltStatus(DWORD flags)',
+    'HRESULT GetCaps(DDSCAPS2 *caps)',
+    'HRESULT GetClipper(IDirectDrawClipper **clipper)',
+    'HRESULT GetColorKey(DWORD flags, DDCOLORKEY *key)',
+    'HRESULT GetDC(HDC *dc)',
+    'HRESULT GetFlipStatus(DWORD flags)',
+    'HRESULT GetOverlayPosition(LONG *x, LONG *y)',
+    'HRESULT GetPalette(IDirectDrawPalette **palette)',
+    'HRESULT GetPixelFormat(DDPIXELFORMAT *format)',
+    'HRESULT GetSurfaceDesc(DDSURFACEDESC2 *desc)',
+    'HRESULT Initialize(IDirectDraw *directDraw, DDSURFACEDESC2 *desc)',
+    'HRESULT IsLost(void)',
+    'HRESULT Lock(RECT *rect, DDSURFACEDESC2 *desc, DWORD flags, HANDLE event)',
+    'HRESULT ReleaseDC(HDC dc)',
+    'HRESULT Restore(void)',
+    'HRESULT SetClipper(IDirectDrawClipper *clipper)',
+    'HRESULT SetColorKey(DWORD flags, DDCOLORKEY *key)',
+    'HRESULT SetOverlayPosition(LONG x, LONG y)',
+    'HRESULT SetPalette(IDirectDrawPalette *palette)',
+    'HRESULT Unlock(void *rect)',
+    'HRESULT UpdateOverlay(RECT *source, IDirectDrawSurface7 *surface, RECT *target, DWORD'
+        + ' flags, DDOVERLAYFX *effects)',
+    'HRESULT UpdateOverlayDisplay(DWORD flags)',
+    'HRESULT UpdateOverlayZOrder(DWORD flags, IDirectDrawSurface7 *reference)',
+    'HRESULT GetDDInterface(void **directDraw)',
+    'HRESULT PageLock(DWORD flags)',
+    'HRESULT PageUnlock(DWORD flags)',
+    'HRESULT SetSurfaceDesc(DDSURFACEDESC2 *desc, DWORD flags)',
+    'HRESULT SetPrivateData(REFGUID guid, void *data, DWORD size, DWORD flags)',
+    'HRESULT GetPrivateData(REFGUID guid, void *data, DWORD *size)',
+    'HRESULT FreePrivateData(REFGUID guid)',
+    'HRESULT GetUniquenessValue(DWORD *value)',
+    'HRESULT ChangeUniquenessValue(void)',
+    'HRESULT SetPriority(DWORD priority)',
+    'HRESULT GetPriority(DWORD *priority)',
+    'HRESULT SetLOD(DWORD level)',
+    'HRESULT GetLOD(DWORD *level)',
 ]);
 
 export const IDIRECTDRAWSURFACE4_SLOTS = IDIRECTDRAWSURFACE7_SLOTS.slice(0, 42);
@@ -533,19 +546,19 @@ export const IDIRECTDRAWSURFACE2_SLOTS = IDIRECTDRAWSURFACE7_SLOTS.slice(0, 36);
 export const IDIRECTDRAWSURFACE_SLOTS = IDIRECTDRAWSURFACE7_SLOTS.slice(0, 33);
 
 /** IDirectDrawPalette, after IUnknown's three. One shape for every generation. */
-export const IDIRECTDRAWPALETTE_SLOTS = /** @type {[string, number][]} */ ([
-    ['GetCaps', 1],
-    ['GetEntries', 4],
-    ['Initialize', 3],
-    ['SetEntries', 4],
+export const IDIRECTDRAWPALETTE_SLOTS = slotsOf([
+    'HRESULT GetCaps(DWORD *caps)',
+    'HRESULT GetEntries(DWORD flags, DWORD base, DWORD count, PALETTEENTRY *entries)',
+    'HRESULT Initialize(IDirectDraw *directDraw, DWORD flags, PALETTEENTRY *entries)',
+    'HRESULT SetEntries(DWORD flags, DWORD start, DWORD count, PALETTEENTRY *entries)',
 ]);
 
 /** IDirectDrawClipper, after IUnknown's three. */
-export const IDIRECTDRAWCLIPPER_SLOTS = /** @type {[string, number][]} */ ([
-    ['GetClipList', 3],
-    ['GetHWnd', 1],
-    ['Initialize', 2],
-    ['IsClipListChanged', 1],
-    ['SetClipList', 2],
-    ['SetHWnd', 2],
+export const IDIRECTDRAWCLIPPER_SLOTS = slotsOf([
+    'HRESULT GetClipList(RECT *rect, RGNDATA *list, DWORD *size)',
+    'HRESULT GetHWnd(HWND *window)',
+    'HRESULT Initialize(IDirectDraw *directDraw, DWORD flags)',
+    'HRESULT IsClipListChanged(BOOL *changed)',
+    'HRESULT SetClipList(RGNDATA *list, DWORD flags)',
+    'HRESULT SetHWnd(DWORD flags, HWND window)',
 ]);

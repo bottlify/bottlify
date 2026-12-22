@@ -2154,7 +2154,7 @@ export function createDirect3D7(ddraw, services = {}){
                     return hr;
                 }
                 const bytes = typeof indices === 'number' ? null : indices;
-                const address = typeof indices === 'number' ? indices >>> 0 : 0;
+                const address = typeof indices === 'number' ? indices : 0;
                 if (buffer.locked || (bytes ? bytes.length < indexCount * 2 : address === 0)
                     || startVertex + vertexCount > buffer.numVertices)
                 {

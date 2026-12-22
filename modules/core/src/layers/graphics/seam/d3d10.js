@@ -1205,7 +1205,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
 
     /** @param {any} object @param {number[]} args */
     const setPrivateDataInterface = (object, [guid, pointer])=>object.SetPrivateDataInterface(
-        readGuid(memory.guest, guid), publisher.objectAt(pointer), pointer >>> 0);
+        readGuid(memory.guest, guid), publisher.objectAt(pointer), pointer);
 
     /**
      * An interface entry is answered as the pointer of a published IUnknown;
@@ -1217,6 +1217,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         const answer = object.GetPrivateData(readGuid(memory.guest, guid), {
             size: sizeAt === 0 ? null : fields.readU32(sizeAt),
             wantsData: data !== 0,
+            pointerBytes: pointerSize,
         });
         if (sizeAt !== 0)
         {
@@ -1234,7 +1235,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         {
             // The pointer the program stored, through whichever interface it
             // was; one stored before the pointer was kept, as IUnknown.
-            fields.writeU32(data, answer.object
+            guest.setPtr(data, answer.object
                 ? answer.pointer || publisher.publish(answer.object, [], IID.IUnknown)
                 : 0);
         }

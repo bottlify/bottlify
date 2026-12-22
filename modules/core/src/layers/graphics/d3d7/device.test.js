@@ -756,7 +756,7 @@ test('the material, clip status and clip planes read back as copies', ()=>{
  *
  * @param {{ driverRules?: 'legacy' | 'current',
  *     divergence?: (api: string, detail: string, severity?: 'loss') => any,
- *     reuse?: boolean, compressedTextures?: boolean }} [options]
+ *     reuse?: boolean, compressedTextures?: boolean, far?: Uint8Array }} [options]
  *     Whether the device may write guest memory, the renderer's rules, where it diverges,
  *     whether the heap hands a freed address out again, and whether DXT blocks stay blocks
  *     (on a GPU that samples BC).
@@ -791,7 +791,13 @@ function recorded(options = {}){
         },
         free: address=>given.push(address),
     });
-    const guest = portOver(ram);
+    // `far` lies at 4 GiB, in a 64-bit process's memory.
+    const { far } = options;
+    /** @param {number} at @param {number} length */
+    const where = (at, length)=>(far && at >= 2 ** 32
+        ? far.subarray(at - 2 ** 32, at - 2 ** 32 + length) : ram.subarray(at, at + length));
+    const guest = far ? portOver(ram, { window: where,
+        readBytes: (at, length)=>where(at, length).slice() }, 8) : portOver(ram);
     const d3d = createDirect3D7(root, { ...deviceRooms(), backend,
         guest,
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
@@ -1371,6 +1377,22 @@ test('recorded: indices by pointer and vertices in a buffer draw as one indexed 
     assert.equal(target.release(), 0);
     assert.equal(root.release('IDirectDraw7'), 0);
     assert.ok(root.destroyed);
+});
+
+test('indices past 4 GiB are read where they lie, not 4 GiB below', async()=>{
+    const far = new Uint8Array(0x1000);
+    const { d3d, device, gpu, target } = recorded({ far });
+    const { buffer } = d3d.createVertexBuffer({ caps: 0, fvf: FVF_TL, numVertices: 4 });
+    far.set(new Uint8Array(Uint16Array.from([2, 1, 3]).buffer), 0x100);
+    assert.equal(device.BeginScene(), D3D_OK);
+    assert.equal(device.DrawIndexedPrimitiveVB(D3DPT.TRIANGLELIST, buffer, 0, 4,
+        2 ** 32 + 0x100, 3), D3D_OK);
+    assert.equal(device.EndScene(), D3D_OK);
+    device.present(target.buffer);
+    await device.idle();
+    const { buffer: bound } = gpu.of('setIndexBuffer')[0];
+    const { bytes } = gpu.of('writeBuffer').find(call=>call.buffer === bound);
+    assert.deepEqual([...new Uint16Array(bytes.buffer, bytes.byteOffset, 3)], [2, 1, 3]);
 });
 
 test('recorded: a render target\'s pixels are read back into its guest bytes when asked for,'

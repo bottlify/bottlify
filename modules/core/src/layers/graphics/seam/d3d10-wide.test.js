@@ -331,16 +331,17 @@ const UNREAD = {
     ...because('no display here takes it', 'IDXGISwapChain4.SetHDRMetaData metadata'),
 };
 
-test('no Direct3D 10 or DXGI method cuts an address past 4 GiB, or takes one for null', ()=>{
-    const { wrong, reached } = wrongAddresses(INTERFACES, UNREAD, 8, 2 ** 32 + 0x20000000);
+test('no Direct3D 10 or DXGI method cuts an address past 4 GiB, or takes one for null', async()=>{
+    const { wrong, reached } = await wrongAddresses(INTERFACES, UNREAD, 8, 2 ** 32 + 0x20000000);
     assert.deepEqual(wrong, []);
     assert.ok(reached > 200, `${reached} arguments`);
 });
 
-test('a 32-bit program\'s addresses above 2 GiB, negative dwords on its stack, are its own', ()=>{
-    const { wrong } = wrongAddresses(INTERFACES, UNREAD, 4, 0x90000000);
-    assert.deepEqual(wrong, []);
-});
+test('a 32-bit program\'s addresses above 2 GiB, negative dwords on its stack, are its own',
+    async()=>{
+        const { wrong } = await wrongAddresses(INTERFACES, UNREAD, 4, 0x90000000);
+        assert.deepEqual(wrong, []);
+    });
 
 test('a reflection\'s structures lie at the process\'s width, their names whole pointers', ()=>{
     const process = processAt(8, 2 ** 32 + 0x20000000);

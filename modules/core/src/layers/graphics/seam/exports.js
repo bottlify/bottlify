@@ -529,7 +529,7 @@ export function createGraphicsLibraries(
      *        emulation; any other is the one display there is.
      */
     const createDirectDrawInto = (version, out, guid = 0)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return DDERR_INVALIDPARAMS;
         }
@@ -761,10 +761,13 @@ export function createGraphicsLibraries(
                         interfaces: [{
                             id: SHADER_VALIDATOR,
                             methods: [
-                                { name: 'Begin', argBytes: 16, invoke: method('Begin') },
-                                { name: 'Instruction', argBytes: 20,
-                                    invoke: method('Instruction') },
-                                { name: 'End', argBytes: 4, invoke: method('End') },
+                                { sig: 'HRESULT Begin(FARPROC callback, void *context,'
+                                    + ' DWORD_PTR reserved)', name: 'Begin',
+                                invoke: method('Begin') },
+                                { sig: 'HRESULT Instruction(const char *file, int line,'
+                                    + ' const DWORD *tokens, UINT count)', name: 'Instruction',
+                                invoke: method('Instruction') },
+                                { sig: 'HRESULT End(void)', name: 'End', invoke: method('End') },
                             ],
                         }],
                     }), SHADER_VALIDATOR);
@@ -836,7 +839,7 @@ export function createGraphicsLibraries(
             DirectDrawCreate: {
                 sig: 'HRESULT DirectDrawCreate(GUID*, LPDIRECTDRAW*, IUnknown*)',
                 /** @param {number[]} args */
-                handler: ([guid, out, outer])=>((outer >>> 0) !== 0
+                handler: ([guid, out, outer])=>(outer !== 0
                     ? CLASS_E_NOAGGREGATION
                     : createDirectDrawInto(1, out, guid)),
             },
@@ -850,11 +853,11 @@ export function createGraphicsLibraries(
                 sig: 'HRESULT DirectDrawCreateEx(GUID*, LPVOID*, REFIID, IUnknown*)',
                 /** @param {number[]} args */
                 handler: ([guid, out, riid, outer])=>{
-                    if ((outer >>> 0) !== 0)
+                    if (outer !== 0)
                     {
                         return CLASS_E_NOAGGREGATION;
                     }
-                    if ((riid >>> 0) === 0 || readGuid(memory.guest, riid) !== IID_IDirectDraw7)
+                    if (riid === 0 || readGuid(memory.guest, riid) !== IID_IDirectDraw7)
                     {
                         return DDERR_INVALIDPARAMS;
                     }
@@ -874,7 +877,7 @@ export function createGraphicsLibraries(
                 handler: ([callback, context])=>ddraw().enumerate.ansi(callback, context),
             },
             DirectDrawEnumerateExA: {
-                argBytes: 12,
+                sig: 'HRESULT DirectDrawEnumerateExA(LPDDENUMCALLBACKEXA, LPVOID, DWORD)',
                 /** @param {number[]} args */
                 handler: ([callback, context, flags])=>
                     ddraw().enumerate.ansiEx(callback, context, flags),
@@ -884,7 +887,10 @@ export function createGraphicsLibraries(
                 /** @param {number[]} args */
                 handler: ([callback])=>ddraw().enumerate.wide(callback),
             },
-            DirectDrawEnumerateExW: { argBytes: 12, handler: ()=>ddraw().enumerate.wideEx() },
+            DirectDrawEnumerateExW: {
+                sig: 'HRESULT DirectDrawEnumerateExW(LPDDENUMCALLBACKEXW, LPVOID, DWORD)',
+                handler: ()=>ddraw().enumerate.wideEx(),
+            },
 
             DllGetClassObject: {
                 sig: 'HRESULT DllGetClassObject(REFCLSID, REFIID, LPVOID *ppv)',
@@ -916,7 +922,7 @@ export function createGraphicsLibraries(
                 sig: 'HRESULT DirectDrawCreateClipper(DWORD, LPDIRECTDRAWCLIPPER*, IUnknown*)',
                 /** @param {number[]} args */
                 handler: ([flags, out, outer])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return DDERR_INVALIDPARAMS;
                     }
@@ -926,7 +932,7 @@ export function createGraphicsLibraries(
                     {
                         return made.hr;
                     }
-                    fields.writeU32(wholeAddress(out), publisher.publish(
+                    memory.guest.setPtr(wholeAddress(out), publisher.publish(
                         made.clipper, ddraw().interfaces.clipper, IID_IDirectDrawClipper));
                     return DD_OK;
                 },

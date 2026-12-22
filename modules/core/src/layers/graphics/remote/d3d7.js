@@ -222,7 +222,7 @@ export function recordedDirect3D7(ddraw, services, transport){
     const ship = (address, length)=>{
         if (length > 0)
         {
-            live.read(address >>> 0, length);
+            live.read(address, length);
         }
     };
 

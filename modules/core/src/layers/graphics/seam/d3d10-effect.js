@@ -985,7 +985,9 @@ export function createEffectSeam(context){
     // A pool is its effect: one object, one count, AsEffect the same object
     // as ID3D10Effect, no reference taken. An effect that is no pool answers
     // a query for ID3D10EffectPool with its own pointer, as Windows does.
-    const poolDescriptor = describe(IID.ID3D10EffectPool, [['AsEffect', 0]], {
+    const poolDescriptor = describe(IID.ID3D10EffectPool, slotsOf([
+        'ID3D10Effect *AsEffect(void)',
+    ]), {
         /** @param {any} effect */
         AsEffect: effect=>publisher.publish(effect, poolInterfaces, IID.ID3D10Effect),
     }, false);

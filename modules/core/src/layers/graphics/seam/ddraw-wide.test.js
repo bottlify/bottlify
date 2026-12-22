@@ -1,0 +1,382 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * Every method of DirectDraw and of the Direct3D it leads to, DirectX 3's to 7's, that takes a
+ * pointer, called with ones past 4 GiB as a 64-bit program may hold them, and above 2 GiB as a
+ * 32-bit one may: each is taken whole. The structures are a 32-bit program's.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { guidBytes } from '../../../system/guid.js';
+import { testScratch } from '../../cache/testing.fixture.js';
+import { DEVICE_IDS } from '../d3d7/constants.js';
+import {
+    DDPCAPS_8BIT, DDPF_RGB, DDPF_ZBUFFER, DDSCAPS2_TEXTUREMANAGE, DDSCAPS_3DDEVICE,
+    DDSCAPS_OFFSCREENPLAIN, DDSCAPS_TEXTURE, DDSCAPS_ZBUFFER,
+    DDSCL_NORMAL, DDSD_CAPS, DDSD_HEIGHT, DDSD_PIXELFORMAT, DDSD_WIDTH,
+} from '../ddraw/constants.js';
+import { createDirectDraw } from '../ddraw/objects.js';
+import { DDSURFACEDESC, DDSURFACEDESC2, writeSurfaceDesc } from '../ddraw/structs.js';
+import { createGraphicsLibraries } from './exports.js';
+import {
+    IID_IDirect3D, IID_IDirect3D3, IID_IDirect3D7, IID_IDirect3DTexture,
+    IID_IDirectDraw4, IID_IDirectDraw7, IID_IDirectDrawGammaControl,
+} from './iids.js';
+import { D3DEXECUTEBUFFERDESC, D3DVIEWPORT2 } from './structs-legacy.js';
+import { D3DVERTEXBUFFERDESC } from './structs.js';
+import { FVF } from '../webgpu/internal/vertexformat.js';
+import {
+    OUT, P, after, asked, because, holding, made, of, placed, room, wrongAddresses,
+} from './wide.fixture.js';
+import {
+    IDIRECT3D7_SLOTS, IDIRECT3DDEVICE7_SLOTS, IDIRECT3DVERTEXBUFFER7_SLOTS, IDIRECTDRAW7_SLOTS,
+    IDIRECTDRAWCLIPPER_SLOTS, IDIRECTDRAWPALETTE_SLOTS,
+    IDIRECTDRAWSURFACE7_SLOTS, IDIRECTDRAW_SLOTS,
+} from './vtables.js';
+import {
+    IDIRECT3D3_SLOTS, IDIRECT3DDEVICE3_SLOTS, IDIRECT3DDEVICE_SLOTS,
+    IDIRECT3DEXECUTEBUFFER_SLOTS, IDIRECT3DLIGHT_SLOTS, IDIRECT3DMATERIAL_SLOTS,
+    IDIRECT3DTEXTURE_SLOTS, IDIRECT3DVERTEXBUFFER_SLOTS, IDIRECT3DVIEWPORT3_SLOTS,
+    IDIRECT3D_SLOTS, IDIRECTDRAWGAMMACONTROL_SLOTS,
+} from './vtables-ddraw.js';
+
+/** @typedef {import('./wide.fixture.js').WideProcess} WideProcess */
+/** @typedef {import('./wide.fixture.js').WideInterface} WideInterface */
+
+const WINDOW = 0x10044;
+const SCREEN = { width: 16, height: 16, bitsPerPixel: 32 };
+const XRGB32 = { size: 0x20, flags: DDPF_RGB, fourCC: 0, bitCount: 32, redMask: 0xff0000,
+    greenMask: 0xff00, blueMask: 0xff, alphaMask: 0 };
+const D16 = { size: 0x20, flags: DDPF_ZBUFFER, fourCC: 0, bitCount: 16, redMask: 0,
+    greenMask: 0xffff, blueMask: 0, alphaMask: 0 };
+/** DDCKEY_SRCBLT; D3DNEXT_HEAD, the first of a list; D3DTRANSFORM_UNCLIPPED. */
+const SOURCE_KEY = 8;
+const HEAD = 2;
+const UNCLIPPED = 2;
+const DDCAPS_SIZE = 0x17c;
+const D3DTRANSFORMDATA_SIZE = 0x34;
+const TARGET = DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN;
+
+/** @param {WideProcess} process @param {string} guid */
+const guidIn = (process, guid)=>{
+    const at = process.allocate(16);
+    process.memory.guest.setBytes(at, guidBytes(guid));
+    return at;
+};
+
+/** An IDirectDraw at a cooperative level. @param {WideProcess} process */
+const draw1 = process=>{
+    const { memory, publisher, allocate, seen } = process;
+    const libraries = createGraphicsLibraries({
+        scratches: testScratch,
+        graphics: { create: (/** @type {string} */ name, /** @type {any} */ options)=>(
+            name === 'ddraw' ? createDirectDraw({ ...options, allocate }) : null),
+        available: ()=>false, adapter: ()=>null, videoMemory: ()=>64 << 20 },
+        memory, publisher, publishInterface: ()=>0, screen: ()=>SCREEN, present: ()=>{},
+        // The program's own: where it lies and what it is handed are noted, and it stops.
+        callGuest: async(/** @type {{ entry: number, args: number[] }} */ { entry, args })=>{
+            [entry, ...args].forEach(value=>seen.add(value));
+            return 0;
+        },
+        scratch: { allocate },
+    });
+    const out = allocate(8);
+    assert.equal(/** @type {any} */ (libraries.libraries['DDRAW.dll']).DirectDrawCreate.handler(
+        [0, out, 0]), 0);
+    const pointer = memory.guest.ptr(out);
+    process.call(pointer, 3 + IDIRECTDRAW_SLOTS.findIndex(([name])=>
+        name === 'SetCooperativeLevel'), [WINDOW, DDSCL_NORMAL]);
+    return pointer;
+};
+/** A later generation of one, at the level of its own. @param {string} id */
+const drawAs = id=>(/** @type {WideProcess} */ process)=>{
+    const pointer = asked(process, draw1(process), id);
+    process.call(pointer, 3 + IDIRECTDRAW7_SLOTS.findIndex(([name])=>
+        name === 'SetCooperativeLevel'), [WINDOW, DDSCL_NORMAL]);
+    return pointer;
+};
+const draw4 = drawAs(IID_IDirectDraw4);
+const draw7 = drawAs(IID_IDirectDraw7);
+
+/** @param {WideProcess} process @param {any} layout @param {number} caps
+ *  @param {number} [caps2] @param {any} [pixelFormat] */
+const surfaceDesc = (process, layout, caps, caps2 = 0, pixelFormat = XRGB32)=>{
+    const at = process.allocate(layout.SIZE);
+    writeSurfaceDesc(process.memory.guest, at, layout, {
+        flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT, width: 8, height: 8,
+        pitch: 0, backBufferCount: 0, mipMapCount: 0, caps, caps2, pixelFormat });
+    return at;
+};
+/** A surface of a DirectDraw object. @param {WideProcess} process @param {number} owner
+ *  @param {number} [caps] @param {any} [layout] @param {number} [caps2] @param {any} [format] */
+const surfaceOf = (process, owner, caps = TARGET, layout = DDSURFACEDESC2, caps2 = 0,
+    format = XRGB32)=>made(process, IDIRECTDRAW7_SLOTS, owner, 'CreateSurface',
+    surfaceDesc(process, layout, caps, caps2, format), OUT, 0);
+/** An object made of the object `owner` makes. @param {(process: WideProcess) => number} owner
+ *  @param {WideInterface['slots']} slots @param {string} name
+ *  @param {(number | ((process: WideProcess, owner: number) => number))[]} args */
+const from = (owner, slots, name, ...args)=>(/** @type {WideProcess} */ process)=>{
+    const pointer = owner(process);
+    return made(process, slots, pointer, name, ...args.map(one=>(typeof one === 'function'
+        ? one(process, pointer) : one)));
+};
+const hal = (/** @type {WideProcess} */ process)=>guidIn(process, DEVICE_IDS.HAL);
+const VERTICES = [D3DVERTEXBUFFERDESC.SIZE, 0, FVF.XYZ, 8];
+const vertexDesc = (/** @type {WideProcess} */ process)=>placed(process, VERTICES);
+
+const d3d7 = (/** @type {WideProcess} */ process)=>asked(process, draw7(process), IID_IDirect3D7);
+const device7 = (/** @type {WideProcess} */ process)=>{
+    const owner = draw7(process);
+    return made(process, IDIRECT3D7_SLOTS, asked(process, owner, IID_IDirect3D7), 'CreateDevice',
+        hal(process), surfaceOf(process, owner), OUT);
+};
+const d3d3 = (/** @type {WideProcess} */ process)=>asked(process, draw4(process), IID_IDirect3D3);
+const device3 = (/** @type {WideProcess} */ process)=>{
+    const owner = draw4(process);
+    return made(process, IDIRECT3D3_SLOTS, asked(process, owner, IID_IDirect3D3), 'CreateDevice',
+        hal(process), surfaceOf(process, owner), OUT, 0);
+};
+const d3d1 = (/** @type {WideProcess} */ process)=>asked(process, draw1(process), IID_IDirect3D);
+/** A device of DirectX 3's: its surface's, asked for by the device's own identifier. */
+const device1 = (/** @type {WideProcess} */ process)=>asked(process, surfaceOf(process,
+    draw1(process), TARGET, DDSURFACEDESC), DEVICE_IDS.HAL);
+
+const SURFACE = IDIRECTDRAWSURFACE7_SLOTS;
+const clipper = from(draw7, IDIRECTDRAW7_SLOTS, 'CreateClipper', 0, OUT, 0);
+const vertices7 = from(d3d7, IDIRECT3D7_SLOTS, 'CreateVertexBuffer', vertexDesc, OUT, 0);
+const vertices3 = from(d3d3, IDIRECT3D3_SLOTS, 'CreateVertexBuffer', vertexDesc, OUT, 0, 0);
+const light = from(d3d3, IDIRECT3D3_SLOTS, 'CreateLight', OUT, 0);
+/** Another surface of a surface's own DirectDraw object. */
+const beside = (/** @type {WideProcess} */ process, /** @type {number} */ surface,
+    /** @type {number} */ caps, /** @type {any} */ format = XRGB32)=>surfaceOf(process,
+    made(process, SURFACE, surface, 'GetDDInterface', OUT), caps, DDSURFACEDESC2, 0, format);
+const copyOf = (/** @type {WideProcess} */ process, /** @type {number} */ surface)=>
+    beside(process, surface, DDSCAPS_OFFSCREENPLAIN);
+/** A depth buffer attached to a surface. @type {NonNullable<WideInterface['before']>[string]} */
+const depthAttached = (process, surface, part)=>{
+    const depth = beside(process, surface, DDSCAPS_ZBUFFER, D16);
+    after(SURFACE, 'AddAttachedSurface', ()=>[depth])(process, surface, part);
+    holding([0, [DDSCAPS_ZBUFFER, 0, 0, 0]])(process, surface, part);
+};
+/** The DirectDraw object an interface of its Direct3D's leads to, as a later generation. */
+const drawOf = (/** @type {WideProcess} */ process, /** @type {number} */ d3d,
+    /** @type {string} */ id)=>asked(process, d3d, id);
+/** What a device of a generation was made of: its Direct3D. @param {WideInterface['slots']} slots */
+const d3dOf = slots=>(/** @type {WideProcess} */ process, /** @type {number} */ device)=>
+    made(process, slots, device, 'GetDirect3D', OUT);
+const d3dOf7 = d3dOf(IDIRECT3DDEVICE7_SLOTS);
+const d3dOf3 = d3dOf(IDIRECT3DDEVICE3_SLOTS);
+const buffer7 = (/** @type {WideProcess} */ process, /** @type {number} */ device)=>
+    made(process, IDIRECT3D7_SLOTS, d3dOf7(process, device), 'CreateVertexBuffer',
+        vertexDesc(process), OUT, 0);
+const buffer3 = (/** @type {WideProcess} */ process, /** @type {number} */ device)=>
+    made(process, IDIRECT3D3_SLOTS, d3dOf3(process, device), 'CreateVertexBuffer',
+        vertexDesc(process), OUT, 0, 0);
+/** A viewport of a device's, on it and current. */
+const viewport3 = (/** @type {WideProcess} */ process, /** @type {number} */ device)=>{
+    const viewport = made(process, IDIRECT3D3_SLOTS, d3dOf3(process, device), 'CreateViewport',
+        OUT, 0);
+    for (const name of ['AddViewport', 'SetCurrentViewport'])
+    {
+        after(IDIRECT3DDEVICE3_SLOTS, name, ()=>[viewport])(process, device, ()=>0);
+    }
+    const desc = placed(process, [D3DVIEWPORT2.SIZE, 0, 0, 8, 8, 0xbf800000, 0x3f800000,
+        0x40000000, 0x40000000, 0, 0x3f800000]);
+    after(IDIRECT3DVIEWPORT3_SLOTS, 'SetViewport2', ()=>[desc])(process, viewport, ()=>0);
+    return viewport;
+};
+/** @typedef {NonNullable<WideInterface['before']>[string]} Before */
+/** Some of them, in turn. @param {Before[]} steps @returns {Before} */
+const both = (...steps)=>(process, pointer, part)=>steps.forEach(step=>
+    step(process, pointer, part));
+/** @param {number} word @param {number} caps @returns {Before} */
+const surfaceAt = (word, caps = DDSCAPS_OFFSCREENPLAIN)=>(process, _, part)=>
+    process.memory.guest.copy(part(word), surfaceDesc(process, DDSURFACEDESC2, caps),
+        DDSURFACEDESC2.SIZE);
+/** Bytes under a GUID of zeros, and room to read them back. */
+const PRIVATE = { GetPrivateData: both((process, pointer, part)=>
+    after(SURFACE, 'SetPrivateData', ()=>[part(0), placed(process, [1]), 4, 0])(process, pointer,
+        part), room(2)) };
+/** A region of one rectangle, as RGNDATA. */
+const REGION = [32, 1, 1, 16, 0, 0, 4, 4, 0, 0, 4, 4];
+/** An untransformed triangle's draws: of what a program's pointer leads to. */
+const DRAWS = {
+    DrawPrimitive: [[4, FVF.XYZ, P, 3, 0]], DrawPrimitiveStrided: [[4, FVF.XYZ, P, 3, 0]],
+    DrawIndexedPrimitive: [[4, FVF.XYZ, P, 3, P, 3, 0]],
+    DrawIndexedPrimitiveStrided: [[4, FVF.XYZ, P, 3, P, 3, 0], [4, FVF.XYZ, 0, 3, P, 3, 0]],
+};
+/** @param {WideInterface['slots']} slots @param {Before} first */
+const inScene = (slots, first = ()=>{})=>Object.fromEntries([...Object.keys(DRAWS),
+    'DrawIndexedPrimitiveVB'].map(name=>[name, both(first, after(slots, 'BeginScene', ()=>[]))]));
+
+/** @type {WideInterface[]} */
+const INTERFACES = [
+    { name: 'IDirectDraw7', slots: IDIRECTDRAW7_SLOTS, make: draw7, given: {
+        CreateClipper: [[0, P, 0]], CreatePalette: [[DDPCAPS_8BIT, P, P, 0]],
+        CreateSurface: [[P, P, 0]],
+        // Every surface there is; and what could be made like the one described.
+        EnumSurfaces: [[0x11, 0, P, P], [0x0a, P, P, P]],
+    }, before: {
+        CreateSurface: surfaceAt(0),
+        EnumSurfaces: both(surfaceAt(1), (process, pointer)=>void surfaceOf(process, pointer)),
+        GetCaps: holding([0, [DDCAPS_SIZE]], [1, [DDCAPS_SIZE]]),
+        GetFourCCCodes: room(0),
+    } },
+    { name: 'IDirectDrawSurface7', slots: SURFACE, make: process=>
+        surfaceOf(process, draw7(process)),
+    only: SURFACE.map(([name])=>name).filter(name=>name !== 'GetPriority'), given: {
+        BltFast: [[0, 0, copyOf, P, 0], [0, 0, P, P, 0]], Lock: [[P, P, 1, 0]],
+        GetColorKey: [[SOURCE_KEY, P]], GetAttachedSurface: [[P, P]],
+    }, before: {
+        ...PRIVATE,
+        Lock: holding([0, [0, 0, 4, 4]], [1, [DDSURFACEDESC2.SIZE]]),
+        GetColorKey: after(SURFACE, 'SetColorKey', process=>[SOURCE_KEY, placed(process, [0, 0])]),
+        GetClipper: after(SURFACE, 'SetClipper', process=>[clipper(process)]),
+        GetAttachedSurface: depthAttached, EnumAttachedSurfaces: depthAttached,
+    } },
+    { name: 'a managed IDirectDrawSurface7', slots: SURFACE, only: ['GetPriority'],
+        make: process=>surfaceOf(process, draw7(process), DDSCAPS_TEXTURE, DDSURFACEDESC2,
+            DDSCAPS2_TEXTUREMANAGE) },
+    { name: 'IDirectDrawPalette', slots: IDIRECTDRAWPALETTE_SLOTS, make: from(draw7,
+        IDIRECTDRAW7_SLOTS, 'CreatePalette', DDPCAPS_8BIT, process=>
+            placed(process, Array(256).fill(0)), OUT, 0) },
+    { name: 'IDirectDrawClipper', slots: IDIRECTDRAWCLIPPER_SLOTS,
+        make: clipper, before: { GetClipList: both(room(2), after(IDIRECTDRAWCLIPPER_SLOTS,
+            'SetClipList', process=>[placed(process, REGION), 0])) } },
+    { name: 'IDirectDrawGammaControl', slots: IDIRECTDRAWGAMMACONTROL_SLOTS, make: process=>
+        asked(process, surfaceOf(process, draw7(process)), IID_IDirectDrawGammaControl) },
+    { name: 'IDirect3D7', slots: IDIRECT3D7_SLOTS, make: d3d7, before: {
+        CreateVertexBuffer: holding([0, VERTICES]) } },
+    { name: 'IDirect3DDevice7', slots: IDIRECT3DDEVICE7_SLOTS, make: device7, given: {
+        ...DRAWS, GetLight: [[1, P]], GetLightEnable: [[1, P]], GetRenderState: [[7, P]],
+        DrawIndexedPrimitiveVB: [[4, buffer7, 0, 3, P, 3, 0], [4, P, 0, 3, P, 3, 0]],
+    }, before: {
+        ...inScene(IDIRECT3DDEVICE7_SLOTS),
+        GetLight: after(IDIRECT3DDEVICE7_SLOTS, 'LightEnable', ()=>[1, 1]),
+        GetLightEnable: after(IDIRECT3DDEVICE7_SLOTS, 'LightEnable', ()=>[1, 1]),
+        EndStateBlock: after(IDIRECT3DDEVICE7_SLOTS, 'BeginStateBlock', ()=>[]),
+    } },
+    { name: 'IDirect3DVertexBuffer7', slots: IDIRECT3DVERTEXBUFFER7_SLOTS,
+        make: vertices7, given: {
+            ProcessVertices: [[1, 0, 1, vertices7, 0, P, 0], [1, 0, 1, P, 0, P, 0]],
+            ProcessVerticesStrided: [[1, 0, 1, P, FVF.XYZ, P, 0],
+                [1, 0, 1, P, FVF.XYZ, device7, 0]] } },
+    { name: 'IDirect3D3', slots: IDIRECT3D3_SLOTS, make: d3d3, given: {
+        CreateLight: [[P, 0]], CreateMaterial: [[P, 0]], CreateViewport: [[P, 0]],
+        CreateVertexBuffer: [[P, P, 0, 0]],
+        CreateDevice: [[P, (process, d3d)=>surfaceOf(process,
+            drawOf(process, d3d, IID_IDirectDraw4)), P, 0], [P, P, P, 0]],
+    }, before: {
+        CreateVertexBuffer: holding([0, VERTICES]),
+        CreateDevice: (process, _, part)=>
+            process.memory.guest.setBytes(part(0), guidBytes(DEVICE_IDS.HAL)),
+    } },
+    { name: 'IDirect3DDevice3', slots: IDIRECT3DDEVICE3_SLOTS, make: device3, given: {
+        ...DRAWS, NextViewport: [[0, P, HEAD], [P, P, HEAD]],
+        DrawIndexedPrimitiveVB: [[4, buffer3, P, 3, 0], [4, P, P, 3, 0]],
+        BeginIndexed: [[4, FVF.XYZ, P, 3, 0]],
+    }, before: {
+        ...inScene(IDIRECT3DDEVICE3_SLOTS, (process, device)=>void viewport3(process, device)),
+        NextViewport: (process, device)=>void viewport3(process, device),
+        GetCurrentViewport: (process, device)=>void viewport3(process, device),
+        BeginIndexed: (process, device)=>void viewport3(process, device),
+        Vertex: both((process, device)=>void viewport3(process, device),
+            after(IDIRECT3DDEVICE3_SLOTS, 'Begin', ()=>[4, FVF.XYZ, 0])),
+    } },
+    { name: 'IDirect3DVertexBuffer', slots: IDIRECT3DVERTEXBUFFER_SLOTS,
+        make: vertices3, given: {
+            ProcessVertices: [[1, 0, 1, vertices3, 0, P, 0], [1, 0, 1, P, 0, P, 0]] } },
+    { name: 'IDirect3DViewport3', slots: IDIRECT3DVIEWPORT3_SLOTS,
+        make: process=>viewport3(process, device3(process)), given: {
+            TransformVertices: [[1, P, UNCLIPPED, P]], NextLight: [[0, P, HEAD], [P, P, HEAD]],
+        }, before: {
+            TransformVertices: (process, _, part)=>process.memory.guest.setBytes(part(1),
+                new Uint8Array(new Uint32Array([D3DTRANSFORMDATA_SIZE,
+                    placed(process, [0, 0, 0]), 12, placed(process, [0, 0, 0, 0]), 16,
+                    0, 0, 0, 0]).buffer)),
+            NextLight: after(IDIRECT3DVIEWPORT3_SLOTS, 'AddLight', process=>[light(process)]),
+        } },
+    { name: 'IDirect3DLight', slots: IDIRECT3DLIGHT_SLOTS,
+        make: light },
+    { name: 'IDirect3D', slots: IDIRECT3D_SLOTS, make: d3d1, given: {
+        CreateLight: [[P, 0]], CreateMaterial: [[P, 0]], CreateViewport: [[P, 0]] } },
+    { name: 'IDirect3DMaterial', slots: IDIRECT3DMATERIAL_SLOTS,
+        make: from(d3d1, IDIRECT3D_SLOTS, 'CreateMaterial', OUT, 0),
+        given: { GetHandle: [[device1, P], [P, P]] } },
+    { name: 'IDirect3DTexture', slots: IDIRECT3DTEXTURE_SLOTS, make: process=>
+        asked(process, surfaceOf(process, draw1(process), DDSCAPS_TEXTURE, DDSURFACEDESC),
+            IID_IDirect3DTexture), given: { GetHandle: [[device1, P], [P, P]] } },
+    { name: 'IDirect3DDevice', slots: IDIRECT3DDEVICE_SLOTS, make: device1, given: {
+        CreateExecuteBuffer: [[P, P, 0]], NextViewport: [[0, P, HEAD], [P, P, HEAD]],
+        GetMatrix: [[(process, device)=>{
+            const out = process.allocate(4);
+            after(IDIRECT3DDEVICE_SLOTS, 'CreateMatrix', ()=>[out])(process, device, ()=>0);
+            return process.memory.guest.u32(out);
+        }, P]],
+    }, before: {
+        CreateExecuteBuffer: holding([0, [D3DEXECUTEBUFFERDESC.SIZE, 1, 0, 256, 0]]),
+        NextViewport: after(IDIRECT3DDEVICE_SLOTS, 'AddViewport', process=>
+            [from(d3d1, IDIRECT3D_SLOTS, 'CreateViewport', OUT, 0)(process)]),
+    } },
+    { name: 'IDirect3DExecuteBuffer', slots: IDIRECT3DEXECUTEBUFFER_SLOTS,
+        make: from(device1, IDIRECT3DDEVICE_SLOTS, 'CreateExecuteBuffer',
+            process=>placed(process, [D3DEXECUTEBUFFERDESC.SIZE, 1, 0, 256, 0]), OUT, 0) },
+];
+
+/** The arguments nothing reads, by why. */
+const UNREAD = {
+    ...because('an outer object is refused by its being given', ...['Clipper', 'Palette', 'Surface',
+    ].map(made7=>`IDirectDraw7.Create${made7} outer`), ...['IDirect3D3', 'IDirect3D'].flatMap(d3d=>
+        ['Light', 'Material', 'Viewport'].map(thing=>`${d3d}.Create${thing} outer`)),
+    'IDirect3D3.CreateDevice outer', 'IDirect3D3.CreateVertexBuffer outer',
+    'IDirect3DDevice.CreateExecuteBuffer outer'),
+    ...because('one is made initialized, and is refused another', 'IDirectDraw7.Initialize guid',
+        ...of('IDirectDrawSurface7.Initialize', 'directDraw', 'desc'),
+        ...of('IDirectDrawPalette.Initialize', 'directDraw', 'entries'),
+        'IDirectDrawClipper.Initialize directDraw', 'IDirect3D.Initialize clsid',
+        ...['Viewport3', 'Light', 'Material'].map(one=>`IDirect3D${one}.Initialize direct3d`),
+        ...of('IDirect3DTexture.Initialize', 'device', 'surface'),
+        ...of('IDirect3DDevice.Initialize', 'direct3d', 'guid', 'desc'),
+        ...of('IDirect3DExecuteBuffer.Initialize', 'device', 'desc')),
+    ...because('not implemented', ...of('IDirectDraw7.DuplicateSurface', 'source', 'surface'),
+        'IDirectDraw7.StartModeTest modes', 'IDirectDraw7.EvaluateMode seconds',
+        'IDirectDrawSurface7.AddOverlayDirtyRect rect', 'IDirectDrawSurface7.BltBatch batch',
+        'IDirectDrawSurface7.GetLOD level', 'IDirect3DViewport3.LightElements data',
+        ...of('IDirect3DDevice.Pick', 'buffer', 'viewport', 'rect'),
+        ...of('IDirect3DDevice.GetPickRecords', 'count', 'records'),
+        ...of('IDirect3DExecuteBuffer.Validate', 'offset', 'callback', 'context')),
+    ...because('no surface is an overlay',
+        ...of('IDirectDrawSurface7.GetOverlayPosition', 'x', 'y'),
+        ...of('IDirectDrawSurface7.UpdateOverlay', 'source', 'surface', 'target', 'effects'),
+        'IDirectDrawSurface7.UpdateOverlayZOrder reference',
+        ...of('IDirectDrawSurface7.EnumOverlayZOrders', 'context', 'callback')),
+    ...because('every device has the same depth formats', 'IDirect3D7.EnumZBufferFormats clsid',
+        'IDirect3D3.EnumZBufferFormats clsid'),
+    ...because('nothing is loaded ahead or laid out for a device',
+        'IDirect3DDevice7.PreLoad texture', 'IDirect3DVertexBuffer7.Optimize device',
+        'IDirect3DVertexBuffer.Optimize device'),
+    ...because('one memory for every kind of surface', 'IDirectDraw7.GetAvailableVidMem caps'),
+    ...because('read by the renderer, which draws nothing here (`d3d7/device.test.js`)',
+        'IDirect3DDevice7.DrawIndexedPrimitiveVB indices',
+        'IDirect3DDevice3.DrawIndexedPrimitiveVB indices'),
+    ...because('no information is kept', 'IDirect3DDevice7.GetInfo information'),
+};
+
+test('no DirectDraw or Direct3D 1 to 7 method cuts an address past 4 GiB, or takes one for null',
+    async()=>{
+        const { wrong, reached } = await wrongAddresses(INTERFACES, UNREAD, 8,
+            2 ** 32 + 0x20000000);
+        assert.deepEqual(wrong, []);
+        assert.ok(reached > 150, `${reached} arguments`);
+    });
+
+test('a 32-bit program\'s addresses above 2 GiB, negative dwords on its stack, are its own',
+    async()=>{
+        const { wrong } = await wrongAddresses(INTERFACES, UNREAD, 4, 0x90000000);
+        assert.deepEqual(wrong, []);
+    });

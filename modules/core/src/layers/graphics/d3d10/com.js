@@ -47,6 +47,7 @@ export class PrivateInput extends GuestSpan {
  * @typedef {Object} PrivateDataQuery
  * @property {number | null} size     What the caller has room for; null for no size pointer.
  * @property {boolean} wantsData      Whether the caller supplied somewhere to put it.
+ * @property {4 | 8} [pointerBytes]  An interface entry's size, the caller's pointer: 4 if absent.
  */
 
 /**
@@ -170,7 +171,8 @@ export function createPrivateData(){
             {
                 return { hr: DXGI_ERROR_NOT_FOUND, size: 0 };
             }
-            const size = held.isInterface ? 4 : /** @type {Uint8Array} */ (held.data).length;
+            const size = held.isInterface ? query.pointerBytes ?? 4
+                : /** @type {Uint8Array} */ (held.data).length;
             if (!query.wantsData)
             {
                 return { hr: S_OK, size };
