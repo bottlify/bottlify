@@ -78,6 +78,7 @@ test('an executor\'s report its link refused is said in its row and counted, and
         'not answered yet: asked now, for the first time, no slice out on it');
     await settled();
     const unanswered = executorRow(instance, remote);
+    assert.equal(unanswered.waiting, false, 'refused is answered');
     assert.equal(unanswered.answer, `not answered: ${refusal.name}: ${refusal.message}`);
     assert.equal(unanswered.instructions, 9, 'what it retired is the process\'s to say');
     await settled();
@@ -99,7 +100,7 @@ test('an executor that does not answer says since when and what it does, and one
     const answers = [];
     const remote = { index: 2, retired: ()=>40, busy: ()=>true,
         diagnostics: ()=>new Promise(resolve=>answers.push(resolve)) };
-    executorRow(instance, remote);
+    assert.equal(executorRow(instance, remote).waiting, true);
     await new Promise(resolve=>setTimeout(resolve, 30));
     const [, ms] = /^not answered yet: asked (\d+) ms ago, a slice out on it$/.exec(
         String(executorRow(instance, remote).answer)) ?? [];

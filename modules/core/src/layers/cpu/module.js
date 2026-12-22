@@ -402,7 +402,7 @@ export function executorRow(instance, remote){
         said,
         // Why the last report asked was not answered: the figures above are the one before.
         unanswered,
-    } : { index: remote.index, instructions, said,
+    } : { index: remote.index, instructions, said, waiting: unanswered === null,
         answer: unanswered ?? `not answered yet: ${asked === undefined
             ? 'asked now, for the first time'
             : `asked ${Math.round(performance.now() - asked)} ms ago`},`
