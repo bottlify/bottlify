@@ -97,7 +97,7 @@ test('results own their lists after reuse, including failures, diagnostics and k
     const kept = [{ name: 'one', bytes: body }, { name: 'two', bytes: body.subarray(1) }];
     /** @type {Parameters<typeof writeAnswer>[1]} */
     const batch = { module: body, packed: body.subarray(0, 2),
-        framed: body.subarray(1), digest: 'digest',
+        framed: body.subarray(1), digest: 'digest', options: '0123456789abcdef',
         keptAs: ['a', 'b'], keptHow: ['taken', 'emitted: changed'], emitMs: 1, encodeMs: 2,
         results: [{ ok: true, region: { exportName: 'r0', entryTop: 6, instructions: 4,
             labels: [[0xffffffff, 2], [3, 5]], closed: [3], cut: [5], x87RelaxedReads: 9,

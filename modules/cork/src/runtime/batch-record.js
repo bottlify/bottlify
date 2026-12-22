@@ -268,15 +268,15 @@ export function writeAnswer(words, batch, handed){
         text.push(handed[i].name);
         bodies[i] = handed[i].bytes;
     }
-    const { module, packed, framed, digest, emitMs, encodeMs } = batch;
-    return { module, packed, framed, digest, emitMs, encodeMs, count, text, tail: row.tail, bodies,
-        end: row.at };
+    const { module, packed, framed, digest, options, emitMs, encodeMs } = batch;
+    return { module, packed, framed, digest, options, emitMs, encodeMs, count, text,
+        tail: row.tail, bodies, end: row.at };
 }
 
 /** @param {Float64Array | null} words @param {ReturnType<typeof writeAnswer>} record
  * @returns {{batch: Batch, kept: Handed[]}} */
-export function readAnswer(words, { count, end, text, tail, bodies, module, packed, framed, digest,
-    emitMs, encodeMs })
+export function readAnswer(words, { count, end, text, tail, bodies, module, packed, framed,
+    digest, options, emitMs, encodeMs })
 {
     const row = new RecordWords(words, tail);
     /** @type {Batch['results']} */
@@ -301,7 +301,7 @@ export function readAnswer(words, { count, end, text, tail, bodies, module, pack
     }
     const kept = bodies.map((bytes, i)=>({ name: text[text.length - bodies.length + i], bytes }));
     return { batch: { results, keptAs, keptHow, module, packed, framed, digest,
-        emitMs, encodeMs }, kept };
+        options, emitMs, encodeMs }, kept };
 }
 
 /**

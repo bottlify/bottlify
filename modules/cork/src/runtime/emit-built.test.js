@@ -13,7 +13,7 @@ import { enterRegion, mathImports } from '../emit/region.js';
 import { random } from '../testing/seeded-pieces.js';
 import { formRegion } from '../region.js';
 import { readAnswer, readRequest, writeAnswer, writeRequest } from './batch-record.js';
-import { emitBatch, relinkBatch, relinkPages } from './emit-built.js';
+import { emitBatch, relinkBatch, relinkJob, relinkPages } from './emit-built.js';
 import { keptEmitCache } from './kept.js';
 import { frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, placedLayout,
     sharedLayout, tablesSize } from './layout.js';
@@ -694,4 +694,25 @@ test('a store with the watch off emits the same bytes and shares no watched func
     const off = emitBatch(jobs, layout, FEATURES, { ...OPTIONS, watchWrites: false }, cache);
     assert.equal(cache.hits, 1);
     assert.deepEqual(off.module, plain.module);
+});
+
+test('a batch says the options its functions were emitted under: alike for the same, across'
+    + ' batches and a relink, and another for each that changes the code', ()=>{
+    const region = formRegion(at=>[0x40, 0xf4][at - 0x1000] ?? 0xf4, 0x1000, {});
+    const state = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16 });
+    /** @param {object} [options] @param {object} [given] */
+    const said = (options = {}, given = {})=>emitBatch([{ region, entryTop: 0 }], state,
+        { ...FEATURES, ...given }, { hash: true, ...options }).options;
+    const own = said();
+    assert.match(own, /^[0-9a-f]{16}$/);
+    assert.equal(said({ timings: true }), own, 'one that changes no code');
+    const { module, options } = relinkBatch({ jobs: [relinkJob(region, { entryTop: 0 }, {})],
+        form: { maxBlocks: 128 }, pages: [[1, Uint8Array.from({ length: 4096 },
+            (_, i)=>[0x40, 0xf4][i] ?? 0xf4)]] }, state, FEATURES, { hash: true });
+    assert.ok(module.length > 0);
+    assert.equal(options, own);
+    const others = [said({ looseStacks: true }), said({ checkReads: true }), said({ flat: true }),
+        said({ precise: true }), said({ atomic: true }), said({ hash: false }),
+        said({ leaveOut: ['x'] }), said({}, { tailCalls: false })];
+    assert.equal(new Set([own, ...others]).size, others.length + 1);
 });

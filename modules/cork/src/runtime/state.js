@@ -358,7 +358,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * relink moves to the instance, and where the store keeps the module.
  * @typedef {{ one: any, built: any, instance: WebAssembly.Instance | null,
  *     source?: string | object, bytes?: StoredModule,
- *     relink?: { store: any, key: string | undefined } }} Waiting
+ *     relink?: { store: any, key: string | undefined, options?: string } }} Waiting
  */
 
 /**

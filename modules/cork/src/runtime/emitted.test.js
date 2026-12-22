@@ -247,6 +247,8 @@ const EMITTED = {
     225: 'b9abbf08b941317d',
     // The same code: the rest of a record is words too.
     227: 'b9abbf08b941317d',
+    // The same code: a record says what options its function was emitted under.
+    237: 'b9abbf08b941317d',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

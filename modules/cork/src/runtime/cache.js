@@ -32,7 +32,7 @@ import { wholeSummary } from './summary.js';
  * Bumped whenever the emitter changes what it emits for the same bytes, or
  * the record's format changes: a record of another version is a miss.
  */
-export const CACHE_VERSION = 227;
+export const CACHE_VERSION = 237;
 
 /** Only checked functions need the private labels and the live MMX top. */
 export const TRANSFER_CHECKS_VARIANT = 'V2';
@@ -126,6 +126,8 @@ export function moduleKey(of, bytes, digest = moduleDigest(bytes)){
  *     record whose module is a batch's, kept apart under `moduleKey`
  * @property {string} [exportName]     the region's function in the module (`r0` when absent)
  * @property {string} [moduleKey]      where the batch module's bytes are kept
+ * @property {string} [options]        what else its function was emitted under, hashed
+ *     (`optionsOf`): a relink takes it only for the same
  * @property {boolean} [linked]        the module is a relinked one, which gathers many regions
  * @property {[number, number][]} labels  block start -> label
  * @property {[number, number][]} [privateLabels]  copy label -> guest address, checked code only
@@ -144,14 +146,15 @@ export const RECORD_ROOM = 128;
  * A record's words, by place: MAGIC and VERSION; WORDS, how many there are, the summary's last
  * (`summary.js`), and FROM, where it begins; what `CachedRegion` says in a number each, EXPORT
  * the function's of `r<number>` plus one; how many there are of each list, plus one where one
- * can be absent, TARGETS in words; and the two words of the bytes' hash. The lists follow in
+ * can be absent, TARGETS in words; the two words of the bytes' hash and of OPTIONS, 0 for
+ * none said. The lists follow in
  * the order of their counts, KEY the module key's characters, four a word.
  */
 const VERSION = 1, WORDS = 2, FROM = 3, FLAGS = 4, ENTRY_TOP = 5, INSTRUCTIONS = 6, EXPORT = 7,
     FALLBACK = 8, HASH = 9;
 const LABELS = 11, CUT = 12, CLOSED = 13, PRIVATE = 14, STOPS = 15, BASES = 16, TARGETS = 17,
-    KEY = 18;
-const HEADER = 19;
+    KEY = 18, OPTIONS = 19;
+const HEADER = 21;
 /** The words one of each list takes, from LABELS on; an address of a list a run's samples or
  * registers gave takes two, as it can lie past 4 GiB. */
 const WIDTHS = [2, 1, 1, 2, 2, 4, 1, 1];
@@ -216,6 +219,7 @@ export function packRegion(region, version = CACHE_VERSION, inPlace = false){
     page[ENTRY_TOP] = region.entryTop;
     page[INSTRUCTIONS] = region.instructions;
     page[EXPORT] = region.exportName === undefined ? 0 : exportNumber(region.exportName) + 1;
+    putHash(OPTIONS, region.options ?? '');
     page[LABELS] = labels.length;
     page[CUT] = cut.length;
     page[CLOSED] = closed.length;
@@ -271,14 +275,23 @@ function putPairs(pairs){
     }
 }
 
+/** @param {number} at @param {string} hash  sixteen digits, or none */
+function putHash(at, hash){
+    page[at] = parseInt(hash.slice(0, 8), 16);
+    page[at + 1] = parseInt(hash.slice(8), 16);
+}
+
+/** @param {Uint32Array} words @param {number} at */
+const hashAt = (words, at)=>words[at].toString(16).padStart(8, '0')
+    + words[at + 1].toString(16).padStart(8, '0');
+
 /** @param {RegionShape} shape */
 function putShape(shape){
     SHAPE_FLAGS.forEach((name, i)=>{
         page[FLAGS] |= shape[name] === true ? SHAPE_FLAG << i : 0;
     });
     page[FALLBACK] = shape.frameFallback ?? 0;
-    page[HASH] = parseInt(shape.hash.slice(0, 8), 16);
-    page[HASH + 1] = parseInt(shape.hash.slice(8), 16);
+    putHash(HASH, shape.hash);
     if (shape.stops !== undefined)
     {
         page[STOPS] = shape.stops.length + 1;
@@ -359,6 +372,11 @@ class StoredRegion {
         return this.words[KEY] === 0 ? undefined : keyOfWords(this.words);
     }
 
+    get options(){
+        return this.words[OPTIONS] === 0 && this.words[OPTIONS + 1] === 0 ? undefined
+            : hashAt(this.words, OPTIONS);
+    }
+
     get shape(){
         if (this.made === undefined)
         {
@@ -431,10 +449,8 @@ function keyOfWords(words){
 
 /** @param {Uint32Array} words @returns {RegionShape} */
 function shapeOfWords(words){
-    /** @param {number} at */
-    const lane = at=>words[at].toString(16).padStart(8, '0');
     /** @type {RegionShape} */
-    const shape = { hash: lane(HASH) + lane(HASH + 1) };
+    const shape = { hash: hashAt(words, HASH) };
     for (let i = 0; i < SHAPE_FLAGS.length; i++)
     {
         if ((words[FLAGS] & SHAPE_FLAG << i) !== 0)

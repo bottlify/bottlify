@@ -18,6 +18,7 @@
  * clone carries.
  */
 
+import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from '../hash.js';
 import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { DecodeWorkspace } from '../decode/decoder.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
@@ -75,7 +76,8 @@ import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
  * Per job, where its function is in the run's cache (`keptAs`: its context's and key's
  * names, or `!` and why it is not kept) and whence it came (`keptHow`: `taken`, or
  * `emitted: ` and why, `missedWhy`).
- * @typedef {BuiltModule & { keptAs: string[], keptHow: string[] }} BuiltBatch
+ * `options`: what its functions were emitted under besides their regions, hashed (`optionsOf`).
+ * @typedef {BuiltModule & { options: string, keptAs: string[], keptHow: string[] }} BuiltBatch
  */
 
 /**
@@ -128,6 +130,29 @@ function contextKey(layout, features, options, leaveOut){
         options.crossTailCalls !== false, [...leaveOut].sort(),
         ...options.watchWrites ? ['watchWrites'] : []])
         + (options.checkTransfers ? '/' + TRANSFER_CHECKS_VARIANT : '');
+}
+
+/** The last text hashed by `optionsOf`: a run's batches differ in it a few times. */
+let lastOptions = '';
+let lastHash = '';
+
+/** `contextKey` as a record says it: sixteen digits, two lanes of FNV-1a over its characters.
+ * @param {string} text */
+function optionsOf(text){
+    if (text !== lastOptions)
+    {
+        let low = FNV_OFFSET;
+        let high = POSITION_OFFSET;
+        for (let i = 0; i < text.length; i++)
+        {
+            const unit = text.charCodeAt(i) & 0xff;
+            low = fnv1aStep(low, unit);
+            high = positionStep(high, unit, i);
+        }
+        lastOptions = text;
+        lastHash = [high, low].map(lane=>(lane >>> 0).toString(16).padStart(8, '0')).join('');
+    }
+    return lastHash;
 }
 
 /** @type {Map<string, number>} */
@@ -414,8 +439,8 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
     {
         m.relocateFrom = m.importedFunctions + m.functions.length;
     }
-    const prepared = cache === undefined ? ''
-        : cache.context(contextKey(layout, features, options, leaveOut));
+    const under = contextKey(layout, features, options, leaveOut);
+    const prepared = cache === undefined ? '' : cache.context(under);
     const contextName = cache === undefined ? '' : cache.nameOf(prepared);
     /** @type {string[]} */
     const keptAs = new Array(count).fill('!emit failed');
@@ -557,7 +582,7 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
     // Room before the bytes for the record the store keeps them as (`packRegion`).
     const module = m.toBytes(RECORD_ROOM);
     const batch = { module, results, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
-        keptAs, keptHow };
+        options: optionsOf(under), keptAs, keptHow };
     cache?.tally?.batch(batch, before);
     return batch;
 }

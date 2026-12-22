@@ -523,8 +523,8 @@ export function createPublish(state){
                 const storeAt = clock();
                 trace('put', metas[i]);
                 store.put(storeKey(metas[i]), packRegion({ ...result.region,
-                    module: new Uint8Array(0), moduleKey: key, shape: shapeOf(metas[i]) },
-                cacheVersion),
+                    module: new Uint8Array(0), moduleKey: key, options: batch.options,
+                    shape: shapeOf(metas[i]) }, cacheVersion),
                 key === undefined ? undefined : { needs: key }).catch(()=>{});
                 counts.storeMs += clock() - storeAt;
             }
@@ -597,10 +597,10 @@ export function createPublish(state){
             if (waiting !== null)
             {
                 waiting.push({ one: records[i], built: result.region, instance,
-                    relink: { store, key } });
+                    relink: { store, key, options: batch.options } });
                 continue;
             }
-            place(records[i], result.region, instance, { store, key });
+            place(records[i], result.region, instance, { store, key, options: batch.options });
         }
         if (waiting !== null && waiting.length > 0)
         {
@@ -613,10 +613,10 @@ export function createPublish(state){
      * still run the code the relink formed again, and stores it as that.
      *
      * @param {RegionRecord} record @param {any} region  its translation in the module
-     * @param {WebAssembly.Instance} instance @param {any} store
-     * @param {string | undefined} key  where the store keeps the module
+     * @param {WebAssembly.Instance} instance
+     * @param {NonNullable<Waiting['relink']>} relink  where the store keeps the module
      */
-    const relinkOne = (record, region, instance, store, key)=>{
+    const relinkOne = (record, region, instance, { store, key, options })=>{
         if (!regions.has(record) || !rt.facts.labelled(record.facts, region.labels))
         {
             return;
@@ -636,7 +636,7 @@ export function createPublish(state){
             const one = storedOf(record);
             /** @param {import('./summary.js').RegionSummary | null} kept */
             const again = kept=>store.put(storeKey(one), packRegion({ ...region,
-                module: new Uint8Array(0), moduleKey: key, linked: true,
+                module: new Uint8Array(0), moduleKey: key, options, linked: true,
                 shape: shapeOf({ ...one, summary: kept }) },
             cacheVersion), key === undefined ? undefined : { needs: key });
             // Read before the record is put over.
@@ -663,7 +663,7 @@ export function createPublish(state){
     const place = (one, built, instance, relink)=>{
         if (relink !== undefined)
         {
-            relinkOne(one, built, instance, relink.store, relink.key);
+            relinkOne(one, built, instance, relink);
             return 0;
         }
         const published = applyBuilt(one, built, instance);

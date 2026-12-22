@@ -73,6 +73,7 @@ async function relinked(seed, reads, between){
     await m.runtime.flush();
     const said = keys().map(key=>{
         const region = unpackRegion(/** @type {Uint8Array} */ (whole.getNow?.(key)));
+        assert.match(String(region?.options), /^[0-9a-f]{16}$/, 'what it was emitted under');
         return { key, linked: region?.linked, labels: region?.labels, shape: region?.shape };
     });
     await whole.close();
