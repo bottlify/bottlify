@@ -237,8 +237,8 @@ test('two threads spinning on a zero sleep for a token hand it alike with the gu
             if (cores === 1)
             {
                 // Each spin finds the other thread waiting for the one executor:
-                // the host gives it the turn, as before.
-                assert.ok(guest.crossings >= ROUNDS,
+                // the host gives it the turn, as before; the last hand may need no sleep.
+                assert.ok(guest.crossings >= ROUNDS - 1,
                     `${name}: ${guest.crossings} crossings on one executor`);
             }
             else
