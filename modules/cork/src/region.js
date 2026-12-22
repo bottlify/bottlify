@@ -825,7 +825,7 @@ export function sited(region, room = SITE_BLOCKS){
             blocks[at] = { ...site, exit: { ...site.exit, targets } };
         }
     }
-    return copies === 0 ? region : { ...region, blocks };
+    return copies === 0 ? region : withBlocks(region, blocks);
 }
 
 /**
@@ -1702,6 +1702,19 @@ export const recordsOf = (region, block)=>(unrecorded(block)
     ? decodeBlock(block, readOf(region.sources ?? []), region.mode) : block.instructions);
 
 /**
+ * A region with other blocks. Its fields by name: one standing on its record answers them by
+ * getters, which a spread leaves out. The type refuses a field of `Region` not named here.
+ * @param {Region} region @param {Block[]} blocks
+ * @returns {Region & Record<keyof Region, unknown>}
+ */
+export function withBlocks(region, blocks){
+    return { blocks, entry: region.entry, entries: region.entries, bytes: region.bytes,
+        pages: region.pages, reads: region.reads, formable: region.formable,
+        tables: region.tables, hash: region.hash, sources: region.sources,
+        refused: region.refused, bases: region.bases, stops: region.stops, mode: region.mode };
+}
+
+/**
  * A region whose blocks answer their records, decoded again a block at a time from the bytes
  * it read, where it was formed without them: what reads each block's once, without the
  * region's records all held at once.
@@ -1709,8 +1722,8 @@ export const recordsOf = (region, block)=>(unrecorded(block)
  */
 export function recorded(region){
     return region.blocks.some(unrecorded)
-        ? { ...region, blocks: recordedBlocks(region.blocks, readOf(region.sources ?? []),
-            region.mode) }
+        ? withBlocks(region, recordedBlocks(region.blocks, readOf(region.sources ?? []),
+            region.mode))
         : region;
 }
 

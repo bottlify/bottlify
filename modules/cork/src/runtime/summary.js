@@ -478,6 +478,11 @@ class StandingRegion {
     get tables(){
         return (this.formed ??= this.form()).tables;
     }
+
+    /** With `blocks`, whose records are decoded in it. */
+    get mode(){
+        return (this.formed ??= this.form()).mode;
+    }
 }
 
 /**

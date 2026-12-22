@@ -87,7 +87,7 @@ const I32_REINTERPRET_F32 = 0xbc;
 const I32_EXTEND16_S = 0xc1;
 const I64_REINTERPRET_F64 = 0xbd;
 import { BlockEdges, CARRY, FLAGS, JUMP, TEST } from './edges.js';
-import { SITE, callsOut, guestOf, inlineReturns, sited } from '../region.js';
+import { SITE, callsOut, guestOf, inlineReturns, sited, withBlocks } from '../region.js';
 import {
     analyseX87, floatCondition, prepareX87, sameState, x87BlockEnd, x87BlockStart,
     x87Edge, x87EntryCheck, x87Epilogue, x87LoadRegisters, x87Normalise,
@@ -1599,8 +1599,8 @@ export class RegionEmitter {
         // A structured region's blocks in the order they are emitted, which
         // is their labels' order too.
         this.region = planned?.region ?? (!this.structure.reordered
-            ? region : { ...region,
-                blocks: region.blocks.map((_, i)=>region.blocks[this.structure.order[i]]) });
+            ? region : withBlocks(region,
+                region.blocks.map((_, i)=>region.blocks[this.structure.order[i]])));
         /** The planning of the region's x87 (`analyseX87`). */
         this.x87Plan = planned !== null ? planned.x87
             : analyseX87(this.region, context.leaveOut, entryTop, checked, this.callReturn,
