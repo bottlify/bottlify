@@ -15,7 +15,9 @@ import { createDirect3D9Seam } from './d3d9.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { D3DFMT, D3DFMT_INDEX, D3DPOOL, D3DUSAGE } from '../d3d8/constants.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
-import { wrongAddresses } from './wide.fixture.js';
+import {
+    OUT, P, PRIVATE, after, because, made, of, placed, room, wrongAddresses,
+} from './wide.fixture.js';
 import {
     IDIRECT3D9EX_SLOTS, IDIRECT3D9_SLOTS, IDIRECT3DCUBETEXTURE9_SLOTS, IDIRECT3DDEVICE9EX_SLOTS,
     IDIRECT3DDEVICE9_SLOTS, IDIRECT3DINDEXBUFFER9_SLOTS, IDIRECT3DQUERY9_SLOTS,
@@ -32,7 +34,6 @@ const DEVICE = [...IDIRECT3DDEVICE9_SLOTS, ...IDIRECT3DDEVICE9EX_SLOTS];
 const CHAIN = [...IDIRECT3DSWAPCHAIN9_SLOTS, ...IDIRECT3DSWAPCHAIN9EX_SLOTS];
 const SCREEN = { width: 800, height: 600, bitsPerPixel: 32, displayWidth: 800,
     displayHeight: 600 };
-const P = null;
 
 /** An IDirect3D9, or an IDirect3D9Ex. @param {WideProcess} process @param {boolean} extended */
 function root(process, extended){
@@ -50,27 +51,6 @@ function root(process, extended){
     assert.equal(seam.publishRootEx(direct3d, out), 0);
     return memory.guest.ptr(out);
 }
-
-/**
- * What a call writes to its last argument. @param {WideProcess} process
- * @param {readonly (readonly [string, number, string?])[]} slots @param {number} pointer
- * @param {string} name @param {number[]} args  `OUT` where the interface goes
- */
-function made(process, slots, pointer, name, ...args){
-    const out = process.allocate(8);
-    const slot = 3 + slots.findIndex(([one])=>one === name);
-    const hr = process.call(pointer, slot, args.map(value=>(value === OUT ? out : value)));
-    assert.equal(hr, 0, `${name} answered 0x${(hr >>> 0).toString(16)}`);
-    return process.memory.guest.ptr(out);
-}
-const OUT = -7;
-
-/** @param {WideProcess} process @param {number[]} words */
-const placed = (process, words)=>{
-    const at = process.allocate(words.length * 4);
-    process.memory.guest.setBytes(at, new Uint8Array(new Uint32Array(words).buffer));
-    return at;
-};
 
 /** @param {WideProcess} process @param {boolean} [extended] */
 function device(process, extended = false){
@@ -95,29 +75,6 @@ const volumeTexture = from('CreateVolumeTexture', 4, 4, 4, 1, 0, D3DFMT.X8R8G8B8
 const FORMAT = D3DFMT.X8R8G8B8;
 /** D3DDISPLAYMODEEX's size, its first member, which a program fills in. */
 const MODE_EX_BYTES = 24;
-/**
- * A method called first, on the object the one after it is.
- *
- * @param {readonly (readonly [string, number, string?])[]} slots @param {string} name
- * @param {(process: WideProcess, part: (word: number) => number) => number[]} args
- * @returns {NonNullable<import('./wide.fixture.js').WideInterface['before']>[string]}
- */
-const after = (slots, name, args)=>(process, pointer, part)=>{
-    process.call(pointer, 3 + slots.findIndex(([one])=>one === name), args(process, part));
-};
-/** Room said in the count a getter reads. @param {number} word @param {number} [bytes] */
-const room = (word, bytes = 256)=>(/** @type {WideProcess} */ process, /** @type {number} */ _,
-    /** @type {(word: number) => number} */ part)=>
-    process.memory.guest.set32(part(word), bytes);
-/** A resource's data under a GUID of zeros, and room to read it back. */
-const PRIVATE = {
-    GetPrivateData: (/** @type {WideProcess} */ process, /** @type {number} */ pointer,
-        /** @type {(word: number) => number} */ part)=>
-    {
-        process.call(pointer, 4, [part(0), placed(process, [1]), 4, 0]);
-        room(2)(process, pointer, part);
-    },
-};
 /** @type {import('./wide.fixture.js').WideInterface[]} */
 const INTERFACES = [
     { name: 'IDirect3D9Ex', slots: ROOT, make: process=>root(process, true), given: {
@@ -202,10 +159,6 @@ const INTERFACES = [
         before: { GetData: after(IDIRECT3DQUERY9_SLOTS, 'Issue', ()=>[1]) } },
 ];
 
-/** @param {string} why @param {string[]} names @returns {Record<string, string>} */
-const because = (why, ...names)=>Object.fromEntries(names.map(name=>[name, why]));
-/** @param {string} method @param {string[]} names */
-const of = (method, ...names)=>names.map(name=>`${method} ${name}`);
 /** The arguments nothing reads, by why. */
 const UNREAD = {
     ...because('no software device is registered',

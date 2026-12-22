@@ -20,15 +20,13 @@
  *   with no implementation answers E_NOTIMPL, which is a documented reply a
  *   program handles; a method left *out* shifts every method after it up one
  *   and breaks all of them. Completeness here matters more than coverage.
- * - **`argBytes` counts the interface pointer and every argument.** A COM
- * method is stdcall, and
- *   the bridge has the callee pop everything but `this` -- so a miscount does
- *   not return a wrong value, it returns to a wrong address.
- *
- * Where a method takes a structure by pointer that is still one argument: four
- * bytes, like every other. Only the count of arguments matters here, never
- * their size.
+ * - **A method is its signature**, from which its argument bytes and what each argument is
+ *   are read (`slotsOf`). COM is stdcall, the callee popping everything: a miscount does not
+ *   return a wrong value, it returns to a wrong address. A table still written as names and
+ *   counts of arguments has neither its addresses nor its sizes known.
  */
+
+import { slotsOf } from '../../../system/signature.js';
 
 /**
  * The methods with a float among their arguments, by name, and where it is
@@ -180,20 +178,25 @@ export const IDIRECT3DVERTEXBUFFER7_SLOTS = /** @type {[string, number][]} */ ([
  * The last of these is the one that matters: CreateDevice is how a program
  * gets everything else.
  */
-export const IDIRECT3D8_SLOTS = /** @type {[string, number][]} */ ([
-    ['RegisterSoftwareDevice', 1],
-    ['GetAdapterCount', 0],
-    ['GetAdapterIdentifier', 3],
-    ['GetAdapterModeCount', 1],
-    ['EnumAdapterModes', 3],
-    ['GetAdapterDisplayMode', 2],
-    ['CheckDeviceType', 5],
-    ['CheckDeviceFormat', 6],
-    ['CheckDeviceMultiSampleType', 5],
-    ['CheckDepthStencilMatch', 5],
-    ['GetDeviceCaps', 3],
-    ['GetAdapterMonitor', 1],
-    ['CreateDevice', 6],
+export const IDIRECT3D8_SLOTS = slotsOf([
+    'HRESULT RegisterSoftwareDevice(void *initialize)',
+    'UINT GetAdapterCount(void)',
+    'HRESULT GetAdapterIdentifier(UINT adapter, DWORD flags, D3DADAPTER_IDENTIFIER8 *identifier)',
+    'UINT GetAdapterModeCount(UINT adapter)',
+    'HRESULT EnumAdapterModes(UINT adapter, UINT index, D3DDISPLAYMODE *mode)',
+    'HRESULT GetAdapterDisplayMode(UINT adapter, D3DDISPLAYMODE *mode)',
+    'HRESULT CheckDeviceType(UINT adapter, D3DDEVTYPE type, D3DFORMAT display, D3DFORMAT'
+        + ' backBuffer, BOOL windowed)',
+    'HRESULT CheckDeviceFormat(UINT adapter, D3DDEVTYPE type, D3DFORMAT display, DWORD usage,'
+        + ' D3DRESOURCETYPE resource, D3DFORMAT format)',
+    'HRESULT CheckDeviceMultiSampleType(UINT adapter, D3DDEVTYPE type, D3DFORMAT format, BOOL'
+        + ' windowed, D3DMULTISAMPLE_TYPE samples)',
+    'HRESULT CheckDepthStencilMatch(UINT adapter, D3DDEVTYPE type, D3DFORMAT display, D3DFORMAT'
+        + ' target, D3DFORMAT depth)',
+    'HRESULT GetDeviceCaps(UINT adapter, D3DDEVTYPE type, D3DCAPS8 *caps)',
+    'HMONITOR GetAdapterMonitor(UINT adapter)',
+    'HRESULT CreateDevice(UINT adapter, D3DDEVTYPE type, HWND focus, DWORD behaviour,'
+        + ' D3DPRESENT_PARAMETERS *parameters, IDirect3DDevice8 **device)',
 ]);
 
 /**
@@ -204,101 +207,116 @@ export const IDIRECT3D8_SLOTS = /** @type {[string, number][]} */ ([
  * every other pair here -- and that the state-block calls sit between the
  * render states and the texture stages rather than at the end.
  */
-export const IDIRECT3DDEVICE8_SLOTS = /** @type {[string, number][]} */ ([
-    ['TestCooperativeLevel', 0],
-    ['GetAvailableTextureMem', 0],
-    ['ResourceManagerDiscardBytes', 1],
-    ['GetDirect3D', 1],
-    ['GetDeviceCaps', 1],
-    ['GetDisplayMode', 1],
-    ['GetCreationParameters', 1],
-    ['SetCursorProperties', 3],
-    ['SetCursorPosition', 3],
-    ['ShowCursor', 1],
-    ['CreateAdditionalSwapChain', 2],
-    ['Reset', 1],
-    ['Present', 4],
-    ['GetBackBuffer', 3],
-    ['GetRasterStatus', 1],
-    ['SetGammaRamp', 2],
-    ['GetGammaRamp', 1],
-    ['CreateTexture', 7],
-    ['CreateVolumeTexture', 8],
-    ['CreateCubeTexture', 6],
-    ['CreateVertexBuffer', 5],
-    ['CreateIndexBuffer', 5],
-    ['CreateRenderTarget', 6],
-    ['CreateDepthStencilSurface', 5],
-    ['CreateImageSurface', 4],
-    ['CopyRects', 5],
-    ['UpdateTexture', 2],
-    ['GetFrontBuffer', 1],
-    ['SetRenderTarget', 2],
-    ['GetRenderTarget', 1],
-    ['GetDepthStencilSurface', 1],
-    ['BeginScene', 0],
-    ['EndScene', 0],
-    ['Clear', 6],
-    ['SetTransform', 2],
-    ['GetTransform', 2],
-    ['MultiplyTransform', 2],
-    ['SetViewport', 1],
-    ['GetViewport', 1],
-    ['SetMaterial', 1],
-    ['GetMaterial', 1],
-    ['SetLight', 2],
-    ['GetLight', 2],
-    ['LightEnable', 2],
-    ['GetLightEnable', 2],
-    ['SetClipPlane', 2],
-    ['GetClipPlane', 2],
-    ['SetRenderState', 2],
-    ['GetRenderState', 2],
-    ['BeginStateBlock', 0],
-    ['EndStateBlock', 1],
-    ['ApplyStateBlock', 1],
-    ['CaptureStateBlock', 1],
-    ['DeleteStateBlock', 1],
-    ['CreateStateBlock', 2],
-    ['SetClipStatus', 1],
-    ['GetClipStatus', 1],
-    ['GetTexture', 2],
-    ['SetTexture', 2],
-    ['GetTextureStageState', 3],
-    ['SetTextureStageState', 3],
-    ['ValidateDevice', 1],
-    ['GetInfo', 3],
-    ['SetPaletteEntries', 2],
-    ['GetPaletteEntries', 2],
-    ['SetCurrentTexturePalette', 1],
-    ['GetCurrentTexturePalette', 1],
-    ['DrawPrimitive', 3],
-    ['DrawIndexedPrimitive', 5],
-    ['DrawPrimitiveUP', 4],
-    ['DrawIndexedPrimitiveUP', 8],
-    ['ProcessVertices', 5],
-    ['CreateVertexShader', 4],
-    ['SetVertexShader', 1],
-    ['GetVertexShader', 1],
-    ['DeleteVertexShader', 1],
-    ['SetVertexShaderConstant', 3],
-    ['GetVertexShaderConstant', 3],
-    ['GetVertexShaderDeclaration', 3],
-    ['GetVertexShaderFunction', 3],
-    ['SetStreamSource', 3],
-    ['GetStreamSource', 3],
-    ['SetIndices', 2],
-    ['GetIndices', 2],
-    ['CreatePixelShader', 2],
-    ['SetPixelShader', 1],
-    ['GetPixelShader', 1],
-    ['DeletePixelShader', 1],
-    ['SetPixelShaderConstant', 3],
-    ['GetPixelShaderConstant', 3],
-    ['GetPixelShaderFunction', 3],
-    ['DrawRectPatch', 3],
-    ['DrawTriPatch', 3],
-    ['DeletePatch', 1],
+export const IDIRECT3DDEVICE8_SLOTS = slotsOf([
+    'HRESULT TestCooperativeLevel(void)',
+    'UINT GetAvailableTextureMem(void)',
+    'HRESULT ResourceManagerDiscardBytes(DWORD bytes)',
+    'HRESULT GetDirect3D(IDirect3D8 **direct3d)',
+    'HRESULT GetDeviceCaps(D3DCAPS8 *caps)',
+    'HRESULT GetDisplayMode(D3DDISPLAYMODE *mode)',
+    'HRESULT GetCreationParameters(D3DDEVICE_CREATION_PARAMETERS *parameters)',
+    'HRESULT SetCursorProperties(UINT x, UINT y, IDirect3DSurface8 *bitmap)',
+    'void SetCursorPosition(UINT x, UINT y, DWORD flags)',
+    'BOOL ShowCursor(BOOL show)',
+    'HRESULT CreateAdditionalSwapChain(D3DPRESENT_PARAMETERS *parameters, IDirect3DSwapChain8'
+        + ' **chain)',
+    'HRESULT Reset(D3DPRESENT_PARAMETERS *parameters)',
+    'HRESULT Present(const RECT *source, const RECT *target, HWND window, const RGNDATA *dirty)',
+    'HRESULT GetBackBuffer(UINT index, D3DBACKBUFFER_TYPE type, IDirect3DSurface8 **surface)',
+    'HRESULT GetRasterStatus(D3DRASTER_STATUS *status)',
+    'void SetGammaRamp(DWORD flags, const D3DGAMMARAMP *ramp)',
+    'void GetGammaRamp(D3DGAMMARAMP *ramp)',
+    'HRESULT CreateTexture(UINT width, UINT height, UINT levels, DWORD usage, D3DFORMAT format,'
+        + ' D3DPOOL pool, IDirect3DTexture8 **texture)',
+    'HRESULT CreateVolumeTexture(UINT width, UINT height, UINT depth, UINT levels, DWORD usage,'
+        + ' D3DFORMAT format, D3DPOOL pool, IDirect3DVolumeTexture8 **texture)',
+    'HRESULT CreateCubeTexture(UINT edge, UINT levels, DWORD usage, D3DFORMAT format, D3DPOOL'
+        + ' pool, IDirect3DCubeTexture8 **texture)',
+    'HRESULT CreateVertexBuffer(UINT length, DWORD usage, DWORD fvf, D3DPOOL pool,'
+        + ' IDirect3DVertexBuffer8 **buffer)',
+    'HRESULT CreateIndexBuffer(UINT length, DWORD usage, D3DFORMAT format, D3DPOOL pool,'
+        + ' IDirect3DIndexBuffer8 **buffer)',
+    'HRESULT CreateRenderTarget(UINT width, UINT height, D3DFORMAT format, D3DMULTISAMPLE_TYPE'
+        + ' samples, BOOL lockable, IDirect3DSurface8 **surface)',
+    'HRESULT CreateDepthStencilSurface(UINT width, UINT height, D3DFORMAT format,'
+        + ' D3DMULTISAMPLE_TYPE samples, IDirect3DSurface8 **surface)',
+    'HRESULT CreateImageSurface(UINT width, UINT height, D3DFORMAT format, IDirect3DSurface8'
+        + ' **surface)',
+    'HRESULT CopyRects(IDirect3DSurface8 *source, const RECT *rects, UINT count,'
+        + ' IDirect3DSurface8 *target, const POINT *points)',
+    'HRESULT UpdateTexture(IDirect3DBaseTexture8 *source, IDirect3DBaseTexture8 *target)',
+    'HRESULT GetFrontBuffer(IDirect3DSurface8 *target)',
+    'HRESULT SetRenderTarget(IDirect3DSurface8 *target, IDirect3DSurface8 *depth)',
+    'HRESULT GetRenderTarget(IDirect3DSurface8 **target)',
+    'HRESULT GetDepthStencilSurface(IDirect3DSurface8 **depth)',
+    'HRESULT BeginScene(void)',
+    'HRESULT EndScene(void)',
+    'HRESULT Clear(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR colour, float'
+        + ' depth, DWORD stencil)',
+    'HRESULT SetTransform(D3DTRANSFORMSTATETYPE state, const D3DMATRIX *matrix)',
+    'HRESULT GetTransform(D3DTRANSFORMSTATETYPE state, D3DMATRIX *matrix)',
+    'HRESULT MultiplyTransform(D3DTRANSFORMSTATETYPE state, const D3DMATRIX *matrix)',
+    'HRESULT SetViewport(const D3DVIEWPORT8 *viewport)',
+    'HRESULT GetViewport(D3DVIEWPORT8 *viewport)',
+    'HRESULT SetMaterial(const D3DMATERIAL8 *material)',
+    'HRESULT GetMaterial(D3DMATERIAL8 *material)',
+    'HRESULT SetLight(DWORD index, const D3DLIGHT8 *light)',
+    'HRESULT GetLight(DWORD index, D3DLIGHT8 *light)',
+    'HRESULT LightEnable(DWORD index, BOOL enable)',
+    'HRESULT GetLightEnable(DWORD index, BOOL *enable)',
+    'HRESULT SetClipPlane(DWORD index, const float *plane)',
+    'HRESULT GetClipPlane(DWORD index, float *plane)',
+    'HRESULT SetRenderState(D3DRENDERSTATETYPE state, DWORD value)',
+    'HRESULT GetRenderState(D3DRENDERSTATETYPE state, DWORD *value)',
+    'HRESULT BeginStateBlock(void)',
+    'HRESULT EndStateBlock(DWORD *token)',
+    'HRESULT ApplyStateBlock(DWORD token)',
+    'HRESULT CaptureStateBlock(DWORD token)',
+    'HRESULT DeleteStateBlock(DWORD token)',
+    'HRESULT CreateStateBlock(D3DSTATEBLOCKTYPE type, DWORD *token)',
+    'HRESULT SetClipStatus(const D3DCLIPSTATUS8 *status)',
+    'HRESULT GetClipStatus(D3DCLIPSTATUS8 *status)',
+    'HRESULT GetTexture(DWORD stage, IDirect3DBaseTexture8 **texture)',
+    'HRESULT SetTexture(DWORD stage, IDirect3DBaseTexture8 *texture)',
+    'HRESULT GetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD *value)',
+    'HRESULT SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD value)',
+    'HRESULT ValidateDevice(DWORD *passes)',
+    'HRESULT GetInfo(DWORD id, void *information, DWORD size)',
+    'HRESULT SetPaletteEntries(UINT number, const PALETTEENTRY *entries)',
+    'HRESULT GetPaletteEntries(UINT number, PALETTEENTRY *entries)',
+    'HRESULT SetCurrentTexturePalette(UINT number)',
+    'HRESULT GetCurrentTexturePalette(UINT *number)',
+    'HRESULT DrawPrimitive(D3DPRIMITIVETYPE type, UINT start, UINT count)',
+    'HRESULT DrawIndexedPrimitive(D3DPRIMITIVETYPE type, UINT lowest, UINT vertices, UINT'
+        + ' start, UINT count)',
+    'HRESULT DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT count, const void *vertices, UINT stride)',
+    'HRESULT DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE type, UINT lowest, UINT range, UINT count,'
+        + ' const void *indices, D3DFORMAT format, const void *vertices, UINT stride)',
+    'HRESULT ProcessVertices(UINT start, UINT target, UINT count, IDirect3DVertexBuffer8'
+        + ' *buffer, DWORD flags)',
+    'HRESULT CreateVertexShader(const DWORD *declaration, const DWORD *code, DWORD *shader,'
+        + ' DWORD usage)',
+    'HRESULT SetVertexShader(DWORD shader)',
+    'HRESULT GetVertexShader(DWORD *shader)',
+    'HRESULT DeleteVertexShader(DWORD shader)',
+    'HRESULT SetVertexShaderConstant(DWORD start, const void *data, DWORD count)',
+    'HRESULT GetVertexShaderConstant(DWORD start, void *data, DWORD count)',
+    'HRESULT GetVertexShaderDeclaration(DWORD shader, void *data, DWORD *size)',
+    'HRESULT GetVertexShaderFunction(DWORD shader, void *data, DWORD *size)',
+    'HRESULT SetStreamSource(UINT stream, IDirect3DVertexBuffer8 *buffer, UINT stride)',
+    'HRESULT GetStreamSource(UINT stream, IDirect3DVertexBuffer8 **buffer, UINT *stride)',
+    'HRESULT SetIndices(IDirect3DIndexBuffer8 *buffer, UINT base)',
+    'HRESULT GetIndices(IDirect3DIndexBuffer8 **buffer, UINT *base)',
+    'HRESULT CreatePixelShader(const DWORD *code, DWORD *shader)',
+    'HRESULT SetPixelShader(DWORD shader)',
+    'HRESULT GetPixelShader(DWORD *shader)',
+    'HRESULT DeletePixelShader(DWORD shader)',
+    'HRESULT SetPixelShaderConstant(DWORD start, const void *data, DWORD count)',
+    'HRESULT GetPixelShaderConstant(DWORD start, void *data, DWORD count)',
+    'HRESULT GetPixelShaderFunction(DWORD shader, void *data, DWORD *size)',
+    'HRESULT DrawRectPatch(UINT handle, const float *segments, const D3DRECTPATCH_INFO *info)',
+    'HRESULT DrawTriPatch(UINT handle, const float *segments, const D3DTRIPATCH_INFO *info)',
+    'HRESULT DeletePatch(UINT handle)',
 ]);
 
 /**
@@ -306,101 +324,112 @@ export const IDIRECT3DDEVICE8_SLOTS = /** @type {[string, number][]} */ ([
  * front of its own list. A derived interface names its base's methods again
  * because that is what the guest compiled against.
  */
-export const IDIRECT3DRESOURCE8_SLOTS = /** @type {[string, number][]} */ ([
-    ['GetDevice', 1],
-    ['SetPrivateData', 4],
-    ['GetPrivateData', 3],
-    ['FreePrivateData', 1],
-    ['SetPriority', 1],
-    ['GetPriority', 0],
-    ['PreLoad', 0],
-    ['GetType', 0],
+export const IDIRECT3DRESOURCE8_SLOTS = slotsOf([
+    'HRESULT GetDevice(IDirect3DDevice8 **device)',
+    'HRESULT SetPrivateData(REFGUID guid, const void *data, DWORD size, DWORD flags)',
+    'HRESULT GetPrivateData(REFGUID guid, void *data, DWORD *size)',
+    'HRESULT FreePrivateData(REFGUID guid)',
+    'DWORD SetPriority(DWORD priority)',
+    'DWORD GetPriority(void)',
+    'void PreLoad(void)',
+    'D3DRESOURCETYPE GetType(void)',
 ]);
 
 /** IDirect3DBaseTexture8: a resource, then the three every texture kind shares. */
-export const IDIRECT3DBASETEXTURE8_SLOTS = /** @type {[string, number][]} */ ([
+export const IDIRECT3DBASETEXTURE8_SLOTS = [
     ...IDIRECT3DRESOURCE8_SLOTS,
-    ['SetLOD', 1],
-    ['GetLOD', 0],
-    ['GetLevelCount', 0],
-]);
+    ...slotsOf([
+        'DWORD SetLOD(DWORD level)',
+        'DWORD GetLOD(void)',
+        'DWORD GetLevelCount(void)',
+    ]),
+];
 
 /** IDirect3DSurface8. Not a resource: it has its own short list. */
-export const IDIRECT3DSURFACE8_SLOTS = /** @type {[string, number][]} */ ([
-    ['GetDevice', 1],
-    ['SetPrivateData', 4],
-    ['GetPrivateData', 3],
-    ['FreePrivateData', 1],
-    ['GetContainer', 2],
-    ['GetDesc', 1],
-    ['LockRect', 3],
-    ['UnlockRect', 0],
+export const IDIRECT3DSURFACE8_SLOTS = slotsOf([
+    'HRESULT GetDevice(IDirect3DDevice8 **device)',
+    'HRESULT SetPrivateData(REFGUID guid, const void *data, DWORD size, DWORD flags)',
+    'HRESULT GetPrivateData(REFGUID guid, void *data, DWORD *size)',
+    'HRESULT FreePrivateData(REFGUID guid)',
+    'HRESULT GetContainer(REFIID riid, void **container)',
+    'HRESULT GetDesc(D3DSURFACE_DESC *desc)',
+    'HRESULT LockRect(D3DLOCKED_RECT *locked, const RECT *rect, DWORD flags)',
+    'HRESULT UnlockRect(void)',
 ]);
 
 /** IDirect3DTexture8: a resource, then the base-texture three, then its own. */
-export const IDIRECT3DTEXTURE8_SLOTS = /** @type {[string, number][]} */ ([
+export const IDIRECT3DTEXTURE8_SLOTS = [
     ...IDIRECT3DBASETEXTURE8_SLOTS,
-    ['GetLevelDesc', 2],
-    ['GetSurfaceLevel', 2],
-    ['LockRect', 4],
-    ['UnlockRect', 1],
-    ['AddDirtyRect', 1],
-]);
+    ...slotsOf([
+        'HRESULT GetLevelDesc(UINT level, D3DSURFACE_DESC *desc)',
+        'HRESULT GetSurfaceLevel(UINT level, IDirect3DSurface8 **surface)',
+        'HRESULT LockRect(UINT level, D3DLOCKED_RECT *locked, const RECT *rect, DWORD flags)',
+        'HRESULT UnlockRect(UINT level)',
+        'HRESULT AddDirtyRect(const RECT *rect)',
+    ]),
+];
 
 /**
  * IDirect3DCubeTexture8: the base texture, then its own five, each naming the
  * face before the level.
  */
-export const IDIRECT3DCUBETEXTURE8_SLOTS = /** @type {[string, number][]} */ ([
+export const IDIRECT3DCUBETEXTURE8_SLOTS = [
     ...IDIRECT3DBASETEXTURE8_SLOTS,
-    ['GetLevelDesc', 2],
-    ['GetCubeMapSurface', 3],
-    ['LockRect', 5],
-    ['UnlockRect', 2],
-    ['AddDirtyRect', 2],
-]);
+    ...slotsOf([
+        'HRESULT GetLevelDesc(UINT level, D3DSURFACE_DESC *desc)',
+        'HRESULT GetCubeMapSurface(D3DCUBEMAP_FACES face, UINT level, IDirect3DSurface8 **surface)',
+        'HRESULT LockRect(D3DCUBEMAP_FACES face, UINT level, D3DLOCKED_RECT *locked, const RECT'
+            + ' *rect, DWORD flags)',
+        'HRESULT UnlockRect(D3DCUBEMAP_FACES face, UINT level)',
+        'HRESULT AddDirtyRect(D3DCUBEMAP_FACES face, const RECT *rect)',
+    ]),
+];
 
 /** IDirect3DVolumeTexture8: the base texture, then its own five over boxes. */
-export const IDIRECT3DVOLUMETEXTURE8_SLOTS = /** @type {[string, number][]} */ ([
+export const IDIRECT3DVOLUMETEXTURE8_SLOTS = [
     ...IDIRECT3DBASETEXTURE8_SLOTS,
-    ['GetLevelDesc', 2],
-    ['GetVolumeLevel', 2],
-    ['LockBox', 4],
-    ['UnlockBox', 1],
-    ['AddDirtyBox', 1],
-]);
+    ...slotsOf([
+        'HRESULT GetLevelDesc(UINT level, D3DVOLUME_DESC *desc)',
+        'HRESULT GetVolumeLevel(UINT level, IDirect3DVolume8 **volume)',
+        'HRESULT LockBox(UINT level, D3DLOCKED_BOX *locked, const D3DBOX *box, DWORD flags)',
+        'HRESULT UnlockBox(UINT level)',
+        'HRESULT AddDirtyBox(const D3DBOX *box)',
+    ]),
+];
 
 /**
  * IDirect3DSwapChain8, which after IUnknown has two methods: Present with the
  * device's four arguments, and GetBackBuffer.
  */
-export const IDIRECT3DSWAPCHAIN8_SLOTS = /** @type {[string, number][]} */ ([
-    ['Present', 4],
-    ['GetBackBuffer', 3],
+export const IDIRECT3DSWAPCHAIN8_SLOTS = slotsOf([
+    'HRESULT Present(const RECT *source, const RECT *target, HWND window, const RGNDATA *dirty)',
+    'HRESULT GetBackBuffer(UINT index, D3DBACKBUFFER_TYPE type, IDirect3DSurface8 **surface)',
 ]);
 
 /**
  * IDirect3DVolume8, a level of a volume texture. Not a resource: it has no
  * priority, no preload and no type, as a surface has none.
  */
-export const IDIRECT3DVOLUME8_SLOTS = /** @type {[string, number][]} */ ([
-    ['GetDevice', 1],
-    ['SetPrivateData', 4],
-    ['GetPrivateData', 3],
-    ['FreePrivateData', 1],
-    ['GetContainer', 2],
-    ['GetDesc', 1],
-    ['LockBox', 3],
-    ['UnlockBox', 0],
+export const IDIRECT3DVOLUME8_SLOTS = slotsOf([
+    'HRESULT GetDevice(IDirect3DDevice8 **device)',
+    'HRESULT SetPrivateData(REFGUID guid, const void *data, DWORD size, DWORD flags)',
+    'HRESULT GetPrivateData(REFGUID guid, void *data, DWORD *size)',
+    'HRESULT FreePrivateData(REFGUID guid)',
+    'HRESULT GetContainer(REFIID riid, void **container)',
+    'HRESULT GetDesc(D3DVOLUME_DESC *desc)',
+    'HRESULT LockBox(D3DLOCKED_BOX *locked, const D3DBOX *box, DWORD flags)',
+    'HRESULT UnlockBox(void)',
 ]);
 
 /** IDirect3DVertexBuffer8. */
-export const IDIRECT3DVERTEXBUFFER8_SLOTS = /** @type {[string, number][]} */ ([
+export const IDIRECT3DVERTEXBUFFER8_SLOTS = [
     ...IDIRECT3DRESOURCE8_SLOTS,
-    ['Lock', 4],
-    ['Unlock', 0],
-    ['GetDesc', 1],
-]);
+    ...slotsOf([
+        'HRESULT Lock(UINT offset, UINT size, BYTE **data, DWORD flags)',
+        'HRESULT Unlock(void)',
+        'HRESULT GetDesc(D3DVERTEXBUFFER_DESC *desc)',
+    ]),
+];
 
 /** IDirect3DIndexBuffer8, which is the vertex buffer's shape exactly. */
 export const IDIRECT3DINDEXBUFFER8_SLOTS = IDIRECT3DVERTEXBUFFER8_SLOTS;

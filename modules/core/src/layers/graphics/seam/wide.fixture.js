@@ -11,6 +11,7 @@
  * its table (`bridge/internal/vtable.js`).
  */
 
+import assert from 'node:assert/strict';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { stagingRun } from './staging.fixture.js';
@@ -222,3 +223,55 @@ export function wrongAddresses(interfaces, unread, size, base){
     return { wrong: [...wrong, ...[...listed].map(one=>`${one} is listed and is no argument`)],
         reached };
 }
+
+/** In a way of calling (`WideInterface`), an address in the argument's own part. */
+export const P = null;
+/**
+ * What a call writes to its last argument. @param {WideProcess} process
+ * @param {readonly (readonly [string, number, string?])[]} slots @param {number} pointer
+ * @param {string} name @param {number[]} args  `OUT` where the interface goes
+ */
+export function made(process, slots, pointer, name, ...args){
+    const out = process.allocate(8);
+    const slot = 3 + slots.findIndex(([one])=>one === name);
+    const hr = process.call(pointer, slot, args.map(value=>(value === OUT ? out : value)));
+    assert.equal(hr, 0, `${name} answered 0x${(hr >>> 0).toString(16)}`);
+    return process.memory.guest.ptr(out);
+}
+/** In `made`'s arguments, where the interface goes. */
+export const OUT = -7;
+
+/** @param {WideProcess} process @param {number[]} words */
+export const placed = (process, words)=>{
+    const at = process.allocate(words.length * 4);
+    process.memory.guest.setBytes(at, new Uint8Array(new Uint32Array(words).buffer));
+    return at;
+};
+
+/**
+ * A method called first, on the object the one after it is.
+ *
+ * @param {readonly (readonly [string, number, string?])[]} slots @param {string} name
+ * @param {(process: WideProcess, part: (word: number) => number) => number[]} args
+ * @returns {NonNullable<WideInterface['before']>[string]}
+ */
+export const after = (slots, name, args)=>(process, pointer, part)=>{
+    process.call(pointer, 3 + slots.findIndex(([one])=>one === name), args(process, part));
+};
+/** Room said in the count a getter reads. @param {number} word @param {number} [bytes] */
+export const room = (word, bytes = 256)=>(/** @type {WideProcess} */ process, /** @type {number} */ _,
+    /** @type {(word: number) => number} */ part)=>
+    process.memory.guest.set32(part(word), bytes);
+/** A resource's data under a GUID of zeros, and room to read it back. */
+export const PRIVATE = {
+    GetPrivateData: (/** @type {WideProcess} */ process, /** @type {number} */ pointer,
+        /** @type {(word: number) => number} */ part)=>
+    {
+        process.call(pointer, 4, [part(0), placed(process, [1]), 4, 0]);
+        room(2)(process, pointer, part);
+    },
+};
+/** @param {string} why @param {string[]} names @returns {Record<string, string>} */
+export const because = (why, ...names)=>Object.fromEntries(names.map(name=>[name, why]));
+/** @param {string} method @param {string[]} names */
+export const of = (method, ...names)=>names.map(name=>`${method} ${name}`);
