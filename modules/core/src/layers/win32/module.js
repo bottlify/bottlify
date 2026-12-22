@@ -5,6 +5,7 @@
  */
 
 import { createConsoleFunctions } from './kernel32/console.js';
+import { processInformationLayout, startupInfoLayout } from './kernel32/startup-info.js';
 import { createThreadingFunctions, listProcesses } from './kernel32/threading.js';
 import { createFiberFunctions } from './kernel32/fibers.js';
 import { createFiberLocalStorage } from './kernel32/fls.js';
@@ -163,7 +164,6 @@ import { safeArrayLayout } from './common/safearray.js';
 import { utf16z } from './common/utf16.js';
 import { runTables } from './common/run-tables.js';
 import { fromBase64 } from '../../system/base64.js';
-import { struct } from '../../system/layout.js';
 import { utf16le, utf8 } from '../../system/text.js';
 import { signed } from '../../system/signature.js';
 
@@ -266,15 +266,6 @@ const VCRUNTIME_EXPORTS = [
 ];
 
 const HANDLE_FLAG_INHERIT = 0x1;
-/** STARTUPINFOW, which a custom action's program is started with. */
-const STARTUPINFOW = struct([['cb', 'u32'], ['lpReserved', 'ptr'], ['lpDesktop', 'ptr'],
-    ['lpTitle', 'ptr'], ['dwX', 'u32'], ['dwY', 'u32'], ['dwXSize', 'u32'], ['dwYSize', 'u32'],
-    ['dwXCountChars', 'u32'], ['dwYCountChars', 'u32'], ['dwFillAttribute', 'u32'],
-    ['dwFlags', 'u32'], ['wShowWindow', 'u16'], ['cbReserved2', 'u16'], ['lpReserved2', 'ptr'],
-    ['hStdInput', 'handle'], ['hStdOutput', 'handle'], ['hStdError', 'handle']]);
-/** PROCESS_INFORMATION, which CreateProcessW answers into. */
-const PROCESS_INFORMATION = struct([['hProcess', 'handle'], ['hThread', 'handle'],
-    ['dwProcessId', 'u32'], ['dwThreadId', 'u32']]);
 /** The reason a DllMain is called with when its library is unloaded, or the process ends. */
 const DLL_PROCESS_DETACH = 0;
 
@@ -3672,11 +3663,11 @@ export function createWin32Module(){
                 };
                 const line = wideCopy(commandLine);
                 const folder = directory ? wideCopy(directory) : 0;
-                const S = STARTUPINFOW.at(pointerSize);
-                const P = PROCESS_INFORMATION.at(pointerSize);
+                const S = startupInfoLayout.at(pointerSize);
+                const P = processInformationLayout.at(pointerSize);
                 const startup = heap.allocate(S.SIZE + P.SIZE);
                 guest.fill(startup, 0, S.SIZE + P.SIZE);
-                guest.set32(startup + S.cb, S.SIZE);
+                guest.set32(startup + S.CB, S.SIZE);
                 const information = startup + S.SIZE;
                 try
                 {
@@ -3685,8 +3676,8 @@ export function createWin32Module(){
                     {
                         return null;
                     }
-                    const process = memory.readU32(information + P.hProcess);
-                    const mainThread = memory.readU32(information + P.hThread);
+                    const process = memory.readU32(information + P.PROCESS);
+                    const mainThread = memory.readU32(information + P.THREAD);
                     const close = async()=>{
                         await call('CloseHandle', [process]);
                         await call('CloseHandle', [mainThread]);
@@ -4343,7 +4334,6 @@ export function createWin32Module(){
                     }),
                     ...createEnvironmentFunctions({
                         guest,
-                        pointerSize,
                         setLastError: setError,
                         allocate: bytes=>allocator.allocate(bytes),
                         // What a program believes it was started with. Kept stable
@@ -4471,7 +4461,6 @@ export function createWin32Module(){
                         breakawayRefused: ()=>jobEvents?.refusesBreakaway() ?? false,
                         jobsListed: listed=>jobEvents?.listed(listed) ?? null,
                         spawner,
-                        pointerSize,
                         patchMemory: (address, source, length)=>writeThroughProtection(
                             /** @type {any} */ (memory), address, source, length, guest.copy),
                         pageState,

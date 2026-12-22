@@ -11,25 +11,19 @@
  * another thread from what crossed to it.
  */
 
-/** Field offsets of STARTUPINFOA and STARTUPINFOW, which differ only in their strings' width. */
-export const STARTUPINFO = Object.freeze({
-    CB: 0,
-    DESKTOP: 8,
-    TITLE: 12,
-    X: 16,
-    Y: 20,
-    X_SIZE: 24,
-    Y_SIZE: 28,
-    X_COUNT_CHARS: 32,
-    Y_COUNT_CHARS: 36,
-    FILL_ATTRIBUTE: 40,
-    FLAGS: 44,
-    SHOW_WINDOW: 48,
-    STD_INPUT: 56,
-    STD_OUTPUT: 60,
-    STD_ERROR: 64,
-    SIZE: 68,
-});
+import { struct } from '../../../system/layout.js';
+
+/** STARTUPINFOA and STARTUPINFOW, which differ only in their strings' width. */
+export const startupInfoLayout = struct([['CB', 'u32'], ['RESERVED', 'ptr'], ['DESKTOP', 'ptr'],
+    ['TITLE', 'ptr'], ['X', 'u32'], ['Y', 'u32'], ['X_SIZE', 'u32'], ['Y_SIZE', 'u32'],
+    ['X_COUNT_CHARS', 'u32'], ['Y_COUNT_CHARS', 'u32'], ['FILL_ATTRIBUTE', 'u32'],
+    ['FLAGS', 'u32'], ['SHOW_WINDOW', 'u16'], ['RESERVED2_SIZE', 'u16'], ['RESERVED2', 'ptr'],
+    ['STD_INPUT', 'handle'], ['STD_OUTPUT', 'handle'], ['STD_ERROR', 'handle']]);
+/** STARTUPINFOEX: a STARTUPINFO and the attribute list CreateProcess is told it carries. */
+export const startupInfoExLayout = struct([['INFO', startupInfoLayout], ['ATTRIBUTES', 'ptr']]);
+/** PROCESS_INFORMATION, which CreateProcess answers into. */
+export const processInformationLayout = struct([['PROCESS', 'handle'], ['THREAD', 'handle'],
+    ['PROCESS_ID', 'u32'], ['THREAD_ID', 'u32']]);
 
 /** The flag that says the three standard handles are the child's. */
 export const STARTF_USESTDHANDLES = 0x100;
@@ -45,46 +39,39 @@ export const STARTF_USESTDHANDLES = 0x100;
  *           Zero unless STARTF_USESTDHANDLES says they are the child's.
  */
 
-/** The four dwords from dwX on, in their order, as the record names them. */
-const DWORDS = /** @type {const} */ ([
-    ['x', STARTUPINFO.X], ['y', STARTUPINFO.Y], ['xSize', STARTUPINFO.X_SIZE],
-    ['ySize', STARTUPINFO.Y_SIZE], ['xCountChars', STARTUPINFO.X_COUNT_CHARS],
-    ['yCountChars', STARTUPINFO.Y_COUNT_CHARS], ['fillAttribute', STARTUPINFO.FILL_ATTRIBUTE],
-    ['flags', STARTUPINFO.FLAGS],
-]);
+/** The dwords from dwX on, as the record names them. */
+const DWORDS = /** @type {const} */ ([['x', 'X'], ['y', 'Y'], ['xSize', 'X_SIZE'],
+    ['ySize', 'Y_SIZE'], ['xCountChars', 'X_COUNT_CHARS'], ['yCountChars', 'Y_COUNT_CHARS'],
+    ['fillAttribute', 'FILL_ATTRIBUTE'], ['flags', 'FLAGS']]);
 
 /**
  * What a parent's STARTUPINFO says, as values. A NULL desktop is the
  * parent's own, which a child inherits; a NULL title stays unnamed.
  *
- * @param {Uint8Array | import('../../../system/port.js').GuestFields} bytes
+ * @param {import('../../../system/port.js').Port} guest @param {number} at
  * @param {(address: number) => string} readText  In the call's width.
  * @param {string | null} parentDesktop
  * @returns {StartupRecord}
  */
-export function readStartupInfo(bytes, readText, parentDesktop){
-    const view = bytes instanceof Uint8Array
-        ? new DataView(bytes.buffer, bytes.byteOffset, STARTUPINFO.SIZE) : bytes;
-    /** @param {number} at */
-    const fieldU32 = at=>view.getUint32(at, true);
-    /** @param {number} at */
-    const text = at=>(fieldU32(at) === 0 ? null : readText(fieldU32(at)));
-    const handles = (fieldU32(STARTUPINFO.FLAGS) & STARTF_USESTDHANDLES) !== 0;
+export function readStartupInfo(guest, at, readText, parentDesktop){
+    const S = startupInfoLayout.at(guest.pointerSize);
+    /** @param {number} field */
+    const text = field=>{
+        const address = guest.ptr(at + field);
+        return address === 0 ? null : readText(address);
+    };
+    const handles = (guest.u32(at + S.FLAGS) & STARTF_USESTDHANDLES) !== 0;
+    /** @param {number} field */
+    const handle = field=>(handles ? guest.u32(at + field) : 0);
     return {
-        flags: fieldU32(STARTUPINFO.FLAGS),
-        x: fieldU32(STARTUPINFO.X),
-        y: fieldU32(STARTUPINFO.Y),
-        xSize: fieldU32(STARTUPINFO.X_SIZE),
-        ySize: fieldU32(STARTUPINFO.Y_SIZE),
-        xCountChars: fieldU32(STARTUPINFO.X_COUNT_CHARS),
-        yCountChars: fieldU32(STARTUPINFO.Y_COUNT_CHARS),
-        fillAttribute: fieldU32(STARTUPINFO.FILL_ATTRIBUTE),
-        showWindow: view.getUint16(STARTUPINFO.SHOW_WINDOW, true),
-        desktop: text(STARTUPINFO.DESKTOP) ?? parentDesktop,
-        title: text(STARTUPINFO.TITLE),
-        stdInput: handles ? fieldU32(STARTUPINFO.STD_INPUT) : 0,
-        stdOutput: handles ? fieldU32(STARTUPINFO.STD_OUTPUT) : 0,
-        stdError: handles ? fieldU32(STARTUPINFO.STD_ERROR) : 0,
+        .../** @type {Record<typeof DWORDS[number][0], number>} */ (Object.fromEntries(
+            DWORDS.map(([name, field])=>[name, guest.u32(at + S[field])]))),
+        showWindow: guest.u16(at + S.SHOW_WINDOW),
+        desktop: text(S.DESKTOP) ?? parentDesktop,
+        title: text(S.TITLE),
+        stdInput: handle(S.STD_INPUT),
+        stdOutput: handle(S.STD_OUTPUT),
+        stdError: handle(S.STD_ERROR),
     };
 }
 
@@ -98,17 +85,18 @@ export function readStartupInfo(bytes, readText, parentDesktop){
  * @param {{ desktop: number, title: number }} strings  Where each string is, 0 for none.
  */
 export function writeStartupInfo(guest, at, record, strings){
-    guest.fill(at, 0, STARTUPINFO.STD_INPUT);
-    guest.set32(at + STARTUPINFO.CB, STARTUPINFO.SIZE);
+    const S = startupInfoLayout.at(guest.pointerSize);
+    guest.fill(at, 0, S.STD_INPUT);
+    guest.set32(at + S.CB, S.SIZE);
     if (record === null)
     {
         return;
     }
-    for (const [name, offset] of DWORDS)
+    for (const [name, field] of DWORDS)
     {
-        guest.set32(at + offset, record[name]);
+        guest.set32(at + S[field], record[name]);
     }
-    guest.set16(at + STARTUPINFO.SHOW_WINDOW, record.showWindow);
-    guest.set32(at + STARTUPINFO.DESKTOP, strings.desktop);
-    guest.set32(at + STARTUPINFO.TITLE, strings.title);
+    guest.set16(at + S.SHOW_WINDOW, record.showWindow);
+    guest.setPtr(at + S.DESKTOP, strings.desktop);
+    guest.setPtr(at + S.TITLE, strings.title);
 }

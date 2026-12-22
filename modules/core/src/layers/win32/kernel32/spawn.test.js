@@ -46,9 +46,10 @@ const processesOf = table=>({
  * @param {string} [options.cwd]  The current directory a relative name is taken
  *        against, as the volume takes it.
  * @param {string[]} [options.directories]  Full paths that are directories.
+ * @param {4 | 8} [options.width]  The process's pointers.
  */
 function fakeHost({ files = [], imagePath = 'C:\\App\\launcher.exe', cwd = 'C:\\',
-    directories = [] } = {})
+    directories = [], width = /** @type {4 | 8} */ (4) } = {})
 {
     const bytes = new Uint8Array(0x2000);
     /** @type {number[]} */
@@ -97,7 +98,7 @@ function fakeHost({ files = [], imagePath = 'C:\\App\\launcher.exe', cwd = 'C:\\
             },
         },
         /** @param {number} address @param {number} length */
-        guest: guestOver(bytes),
+        guest: guestOver(bytes, width),
         /** @param {number} code */
         setLastError: code=>errors.push(code),
         /** @param {string} path */
@@ -472,7 +473,7 @@ test('PROCESS_INFORMATION comes back filled in with usable handles', ()=>{
 test('a 64-bit process\'s PROCESS_INFORMATION has its handles eight bytes wide', ()=>{
     // processthreadsapi.h under _WIN64: hProcess 0, hThread 8, the ids at 16
     // and 20, 24 bytes in all, the handles' high halves zero.
-    const host = { ...fakeHost({ files: ['C:\\App\\child.exe'] }), pointerSize: 8 };
+    const host = fakeHost({ files: ['C:\\App\\child.exe'], width: 8 });
     const fns = createSpawnFunctions(host);
     const information = 0x300;
     host.bytes.fill(0xee, information, information + 24);
@@ -938,6 +939,36 @@ test('a job list names the jobs a child is made in: a handle of no job, or a job
     assert.equal(create(), 0, 'a job of another hierarchy refuses it');
     assert.equal(host.errors.at(-1), 5, 'ERROR_ACCESS_DENIED');
 });
+
+test('a 64-bit STARTUPINFOEX is read at its width: standard handles, the list and what it names',
+    ()=>{
+        const host = /** @type {any} */ (fakeHost({ files: ['C:\\App\\child.exe'], width: 8 }));
+        /** @type {any} */
+        let listed = 'not asked';
+        host.inheritedHandles = (/** @type {any} */ handles)=>{
+            listed = handles;
+            return [];
+        };
+        const fns = createSpawnFunctions(host);
+        const [startup, list, names, size] = [0x400, 0x600, 0x700, 0x7f0];
+        host.guest.setPtr(size, 0x100);
+        assert.equal(fns.InitializeProcThreadAttributeList.handler([list, 1, 0, size]), 1);
+        assert.equal(host.guest.ptr(size), 48, 'a header and an entry, 24 bytes each');
+        host.guest.setPtr(names, 0x44);
+        host.guest.setPtr(names + 8, 0x48);
+        assert.equal(fns.UpdateProcThreadAttribute.handler([list, 0, 0x20002, names, 12, 0, 0]), 0,
+            'a handle and a half');
+        assert.equal(fns.UpdateProcThreadAttribute.handler([list, 0, 0x20002, names, 16, 0, 0]), 1);
+        host.guest.set32(startup + 60, 0x100); // STARTF_USESTDHANDLES
+        [2, 0x44, 0x48].forEach((handle, at)=>host.guest.setPtr(startup + 80 + at * 8, handle));
+        host.guest.setPtr(startup + 104, list);
+        assert.equal(fns.CreateProcessA.handler(
+            [0, putAnsi(host, 0x100, 'child.exe'), 0, 0, 1, 0x80000, 0, 0, startup, 0]), 1);
+        assert.deepEqual(pending(host).standardHandles, { input: 2, output: 0x44, error: 0x48 });
+        assert.deepEqual(listed, [0x44, 0x48]);
+        assert.deepEqual([pending(host).startup.stdOutput, pending(host).startup.flags],
+            [0x44, 0x100]);
+    });
 
 test('this process and its children are in the interactive session, and no other id is', ()=>{
     // Wine's kernel32 process.c test_session_info.
