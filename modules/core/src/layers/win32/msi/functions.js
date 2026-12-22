@@ -20,6 +20,7 @@
  * interface is off. The package's own dialogs are not drawn.
  */
 
+import { SERVE_CUSTOM_ACTIONS } from './serve.js';
 import { openCompound } from './compound.js';
 import { createEmptyDatabase, decoderFor, isKey, openDatabase } from './database.js';
 import {
@@ -219,12 +220,6 @@ const IDOK = 1;
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {(text: string) => void} [log]
  */
-
-/**
- * Where the table keeps the custom action server's side (msiexec.exe
- * -Embedding): a key no export name can be.
- */
-export const SERVE_CUSTOM_ACTIONS = Symbol('serve custom actions');
 
 /**
  * @param {MsiHost} host

@@ -1009,6 +1009,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 
 - [`checks/check-budget-writes.mjs`](checks/check-budget-writes.mjs) - The emitter writes a region's budget only as a count (`npm run check:boundaries`)
 - [`checks/check-cache-fallbacks.mjs`](checks/check-cache-fallbacks.mjs) - No site keeps a store of its own beside the run's cache for no cache or no room, and no layer stands in for a missing one (`node tools/checks/check-cache-fallbacks.mjs`)
+- [`checks/check-library-needs.mjs`](checks/check-library-needs.mjs) - Every library of the engine's another one calls at once is brought with it (`node tools/checks/check-library-needs.mjs`)
 - [`checks/check-required-calls.mjs`](checks/check-required-calls.mjs) - No layer calls a method of a layer it requires as if it might be missing (`node tools/checks/check-required-calls.mjs`)
 - [`checks/check-emit-options.mjs`](checks/check-emit-options.mjs) - Every emit option reaches the cache key (`npm run check:boundaries`)
 - [`checks/check-guest-pointers.mjs`](checks/check-guest-pointers.mjs) - A handler faults on a bad guest pointer only as Windows does, and makes no host buffer of a wrong length first (`npm run check:boundaries`)

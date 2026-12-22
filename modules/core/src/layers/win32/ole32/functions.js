@@ -49,6 +49,8 @@ import { createClipboardFunctions } from './clipboard.js';
 import { readLibrary } from '../oleaut32/library-file.js';
 import { withSubjectFile } from '../wintrust/subject.js';
 import { CompoundError, openCompound } from '../msi/compound.js';
+import { reallocate } from './allocator.js';
+import { COM_DIAGNOSTICS } from './objects.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import {
     OBJREF_BYTES, OBJREF_CUSTOM, OBJREF_CUSTOM_BYTES, OBJREF_HEADER_BYTES, OBJREF_STANDARD,
@@ -263,19 +265,10 @@ const OLETLS_MULTITHREADED = 0x100;
 const MAX_PROGID = 255;
 
 /**
- * @typedef {Object} OleHeap
- * @property {(bytes: number) => number} allocate  The address, or 0 if nothing fits.
- * @property {(address: number) => boolean} free
- * @property {(address: number) => { size: number } | null} block
- * @property {(address: number, bytes: number) => boolean} resize
- *           Whether the block can hold that many bytes where it already is.
- */
-
-/**
  * @typedef {Object} OleHost
  * @property {import('../common/guest.js').Guest} guest
  * @property {() => any} currentThread  The record apartment state hangs on.
- * @property {OleHeap} heap             Where task memory comes from.
+ * @property {import('./allocator.js').OleHeap} heap             Where task memory comes from.
  * @property {() => import('../kernel32/moveable.js').GlobalMemory | undefined} [globalMemory]
  *     kernel32's global family, which an HGLOBAL a memory stream stands on is of.
  * @property {((api: string, detail: string) => void) | undefined} [divergence]
@@ -399,137 +392,15 @@ const MAX_PROGID = 255;
  *           that is not there; absent, none is, and what needed one says so.
  */
 
-/**
- * CoTaskMemRealloc's contract, which IMalloc::Realloc shares: NULL allocates,
- * a size of zero frees and answers NULL, a block that cannot grow in place
- * moves, and on failure the original block is untouched so a caller that
- * kept its pointer still owns its data.
- *
- * @param {OleHeap} heap
- * @param {import('../common/guest.js').Guest} guest
- * @param {number} pointer @param {number} size
- */
-function reallocate(heap, guest, pointer, size){
-    const address = wholeAddress(pointer);
-    const wanted = size >>> 0;
-    if (address === 0)
-    {
-        return heap.allocate(wanted);
-    }
-    if (wanted === 0)
-    {
-        heap.free(address);
-        return 0;
-    }
-    const block = heap.block(address);
-    if (!block)
-    {
-        return 0;
-    }
-    if (heap.resize(address, wanted))
-    {
-        return address;
-    }
-    const moved = heap.allocate(wanted);
-    if (moved === 0)
-    {
-        return 0;
-    }
-    guest.copy(moved, address, Math.min(block.size, wanted));
-    heap.free(address);
-    return moved;
-}
-
-/** IID_IMalloc, and the private class the task allocator is registered under. */
-const IID_IMALLOC = '{00000002-0000-0000-C000-000000000046}';
 const IID_IMALLOCSPY = '{0000001D-0000-0000-C000-000000000046}';
 const IID_IINITIALIZESPY = '{00000034-0000-0000-C000-000000000046}';
 /** Where a TEB keeps its thread's id: CLIENT_ID.UniqueThread. */
 const TEB_CLIENT_ID_THREAD = 0x24;
 /** The longest clipboard format name read back from user32, in characters. */
 const CLIPBOARD_NAME_UNITS = 256;
-const CLSID_TASK_ALLOCATOR = '{7b5b0b8e-1f8c-4b36-9d1c-2a6d4e4b0001}';
 
 /** The one memory context CoGetMalloc accepts. */
 const MEMCTX_TASK = 1;
-
-/**
- * The process's task allocator: the IMalloc behind CoTaskMemAlloc, which
- * CoGetMalloc and SHGetMalloc hand out.
- *
- * One object for the life of the process, published once and never
- * destroyed by a Release: a program takes it at start-up, frees the shell's
- * item id lists through it and releases it on the way out, and the same
- * pointer has to keep answering through all of that. Blocks come from the
- * same heap CoTaskMemAlloc uses, so memory taken one way is freed the other.
- *
- * @param {Object} deps
- * @param {OleHeap} deps.heap
- * @param {import('./objects.js').ComRegistry} deps.registry
- * @param {{ publish: (object: import('./objects.js').ComObject, interfaceId: string) => number }}
- *        deps.vtables
- * @param {import('../common/guest.js').Guest} deps.guest
- */
-export function createTaskAllocator({ heap, registry, vtables, guest }){
-    registry.registerClass(CLSID_TASK_ALLOCATOR, ()=>({
-        interfaces: [{
-            id: IID_IMALLOC,
-            methods: [
-                { name: 'Alloc', argBytes: 8,
-                    invoke: (object, [bytes])=>heap.allocate(bytes >>> 0) },
-                { name: 'Realloc', argBytes: 12,
-                    invoke: (object, [pointer, size])=>reallocate(heap, guest, pointer, size) },
-                { name: 'Free', argBytes: 8, invoke: (object, [pointer])=>{
-                    if (pointer !== 0)
-                    {
-                        heap.free(wholeAddress(pointer));
-                    }
-                    return 0;
-                } },
-                { name: 'GetSize', argBytes: 8,
-                    invoke: (object,
-                        [pointer])=>heap.block(wholeAddress(pointer))?.size ?? 0xffffffff },
-                // 1 when the block is this allocator's, 0 when not: there is
-                // one heap, so a block it knows is one it made.
-                { name: 'DidAlloc', argBytes: 8,
-                    invoke: (object, [pointer])=>(heap.block(wholeAddress(pointer)) ? 1 : 0) },
-                { name: 'HeapMinimize', argBytes: 4, invoke: ()=>0 },
-            ],
-        }],
-    }));
-    let pointer = 0;
-    /** @type {import('./objects.js').ComObject | null} */
-    let allocator = null;
-    return {
-        /**
-         * The interface pointer, made on first use; 0 when nothing can hold it.
-         *
-         * Every hand-out carries a reference, because every caller gives one
-         * back: a program that asks twice and releases twice would otherwise
-         * take the object to zero, and the next caller would be handed the
-         * same address with nothing behind it.
-         */
-        pointer: ()=>{
-            if (pointer === 0)
-            {
-                allocator = registry.create(CLSID_TASK_ALLOCATOR);
-                if (!allocator)
-                {
-                    return 0;
-                }
-                // The process's own reference, never released: the creation
-                // reference is the one the guest was handed and will give back.
-                allocator.addRef();
-                pointer = vtables.publish(allocator, IID_IMALLOC);
-            }
-            else
-            {
-                allocator?.addRef();
-            }
-            return pointer;
-        },
-    };
-}
 
 /**
  * Builds the function table: name -> { argBytes, handler }.
@@ -1749,66 +1620,70 @@ export function createOleFunctions(host){
             return callMethod(registered.object, SLOT_CREATE_INSTANCE,
                 [wholeAddress(outer), wholeAddress(interfaceId), out], thread);
         }
-        if (host.registry.isRegistered(clsid))
-        {
-            return createBuiltIn(clsid, outer, iid, out);
-        }
-
-        // An executable serves it, and the caller cannot take it in
-        // process: the object is made over there.
-        const channel = outOfProcess(clsid, context) ? remote() : null;
-        if (channel)
-        {
-            if (outer !== 0)
+        const found = ()=>{
+            if (host.registry.isRegistered(clsid))
             {
-                return CLASS_E_NOAGGREGATION;
+                return createBuiltIn(clsid, outer, iid, out);
             }
-            const made = channel.activate(clsid, iid, out, localServer(clsid), 'activate');
-            return andThen(made,
-                (/** @type {number} */ hr)=>{
-                    if (hr === REGDB_E_CLASSNOTREG)
-                    {
-                        host.divergence?.('COM', `no class ${clsid} is registered,`
-                            + ' so CoCreateInstance refused it');
-                    }
+
+            // An executable serves it, and the caller cannot take it in
+            // process: the object is made over there.
+            const channel = outOfProcess(clsid, context) ? remote() : null;
+            if (channel)
+            {
+                if (outer !== 0)
+                {
+                    return CLASS_E_NOAGGREGATION;
+                }
+                const made = channel.activate(clsid, iid, out, localServer(clsid), 'activate');
+                return andThen(made,
+                    (/** @type {number} */ hr)=>{
+                        if (hr === REGDB_E_CLASSNOTREG)
+                        {
+                            host.divergence?.('COM', `no class ${clsid} is registered,`
+                                + ' so CoCreateInstance refused it');
+                        }
+                        return hr;
+                    });
+            }
+
+            // A server the registry names: its class object, asked for
+            // the instance and let go.
+            const factorySlot = host.heap.allocate(OUT_SLOT + GUID_SIZE);
+            if (factorySlot === 0)
+            {
+                return E_OUTOFMEMORY;
+            }
+            guest.setPtr(factorySlot, 0);
+            guest.setGuid(factorySlot + OUT_SLOT, IID_ICLASSFACTORY);
+            const served = fromServer(clsid, classId, factorySlot + OUT_SLOT, factorySlot, thread);
+            if (served === null)
+            {
+                host.heap.free(factorySlot);
+                // Named, because the number alone is the whole question. A
+                // program that asks for a class and is refused takes a
+                // different path -- often a quieter one -- and which class
+                // it wanted is the difference between "a component we have
+                // not built" and "a filter the game brought with it".
+                host.divergence?.('COM',
+                    `no class ${clsid} is registered, so CoCreateInstance refused it`);
+                return REGDB_E_CLASSNOTREG;
+            }
+            return andThen(served, (/** @type {number} */ hr)=>{
+                const factory = guest.ptr(factorySlot);
+                host.heap.free(factorySlot);
+                if ((hr | 0) < 0 || factory === 0)
+                {
                     return hr;
-                });
-        }
-
-        // A server the registry names: its class object, asked for
-        // the instance and let go.
-        const factorySlot = host.heap.allocate(OUT_SLOT + GUID_SIZE);
-        if (factorySlot === 0)
-        {
-            return E_OUTOFMEMORY;
-        }
-        guest.setPtr(factorySlot, 0);
-        guest.setGuid(factorySlot + OUT_SLOT, IID_ICLASSFACTORY);
-        const served = fromServer(clsid, classId, factorySlot + OUT_SLOT, factorySlot, thread);
-        if (served === null)
-        {
-            host.heap.free(factorySlot);
-            // Named, because the number alone is the whole question. A
-            // program that asks for a class and is refused takes a
-            // different path -- often a quieter one -- and which class
-            // it wanted is the difference between "a component we have
-            // not built" and "a filter the game brought with it".
-            host.divergence?.('COM',
-                `no class ${clsid} is registered, so CoCreateInstance refused it`);
-            return REGDB_E_CLASSNOTREG;
-        }
-        return andThen(served, (/** @type {number} */ hr)=>{
-            const factory = guest.ptr(factorySlot);
-            host.heap.free(factorySlot);
-            if ((hr | 0) < 0 || factory === 0)
-            {
-                return hr;
-            }
-            return callMethod(factory, SLOT_CREATE_INSTANCE,
-                [wholeAddress(outer), wholeAddress(interfaceId), out], thread)
-                .then(created=>callMethod(factory, SLOT_RELEASE, [], thread)
-                    .then(()=>created));
-        });
+                }
+                return callMethod(factory, SLOT_CREATE_INSTANCE,
+                    [wholeAddress(outer), wholeAddress(interfaceId), out], thread)
+                    .then(created=>callMethod(factory, SLOT_RELEASE, [], thread)
+                        .then(()=>created));
+            });
+        };
+        // The class's server comes first, where it is one not here yet.
+        return host.registry.bring?.(clsid)?.then(found) ?? found();
     };
 
     /**
@@ -3558,48 +3433,52 @@ export function createOleFunctions(host){
                     return callMethod(registered.object, SLOT_QUERY_INTERFACE,
                         [wholeAddress(interfaceId), out], thread);
                 }
-                if (host.registry.isRegistered(clsid) && host.makeObject)
-                {
-                    const factory = host.makeObject(clsid, {
-                        interfaces: [{ id: IID_ICLASSFACTORY, methods: [
-                            { name: 'CreateInstance', argBytes: 16,
-                                /** @param {any} _object @param {number[]} args */
-                                invoke: (_object, [outer, wanted, into])=>{
-                                    const asked = guidAt(wanted);
-                                    if (into === 0)
-                                    {
-                                        return E_POINTER;
-                                    }
-                                    guest.setPtr(into, 0);
-                                    return asked === null
-                                        ? E_INVALIDARG
-                                        : createBuiltIn(clsid, outer, asked, wholeAddress(into));
-                                } },
-                            // Nothing here is unloaded, so there is nothing to keep loaded.
-                            { name: 'LockServer', argBytes: 8, invoke: ()=>S_OK },
-                        ] }],
-                    });
-                    if (!factory.queryInterface(iid))
+                const found = ()=>{
+                    if (host.registry.isRegistered(clsid) && host.makeObject)
                     {
+                        const factory = host.makeObject(clsid, {
+                            interfaces: [{ id: IID_ICLASSFACTORY, methods: [
+                                { name: 'CreateInstance', argBytes: 16,
+                                    /** @param {any} _object @param {number[]} args */
+                                    invoke: (_object, [outer, wanted, into])=>{
+                                        const asked = guidAt(wanted);
+                                        if (into === 0)
+                                        {
+                                            return E_POINTER;
+                                        }
+                                        guest.setPtr(into, 0);
+                                        return asked === null
+                                            ? E_INVALIDARG
+                                            : createBuiltIn(clsid, outer, asked,
+                                                wholeAddress(into));
+                                    } },
+                                // Nothing here is unloaded, so there is nothing to keep loaded.
+                                { name: 'LockServer', argBytes: 8, invoke: ()=>S_OK },
+                            ] }],
+                        });
+                        if (!factory.queryInterface(iid))
+                        {
+                            factory.release();
+                            return E_NOINTERFACE;
+                        }
+                        const pointer = host.vtables.publish(factory, iid);
                         factory.release();
-                        return E_NOINTERFACE;
+                        if (pointer === 0)
+                        {
+                            return E_OUTOFMEMORY;
+                        }
+                        guest.setPtr(out, pointer);
+                        return S_OK;
                     }
-                    const pointer = host.vtables.publish(factory, iid);
-                    factory.release();
-                    if (pointer === 0)
+                    const channel = outOfProcess(clsid, context) ? remote() : null;
+                    if (channel)
                     {
-                        return E_OUTOFMEMORY;
+                        return channel.activate(clsid, iid, out, localServer(clsid), 'classobject');
                     }
-                    guest.setPtr(out, pointer);
-                    return S_OK;
-                }
-                const channel = outOfProcess(clsid, context) ? remote() : null;
-                if (channel)
-                {
-                    return channel.activate(clsid, iid, out, localServer(clsid), 'classobject');
-                }
-                const served = fromServer(clsid, classId, interfaceId, out, thread);
-                return served ?? REGDB_E_CLASSNOTREG;
+                    const served = fromServer(clsid, classId, interfaceId, out, thread);
+                    return served ?? REGDB_E_CLASSNOTREG;
+                };
+                return host.registry.bring?.(clsid)?.then(found) ?? found();
             },
         },
 
@@ -5050,10 +4929,3 @@ export function createOleFunctions(host){
 
     return functions;
 }
-
-/**
- * The key of the table's channel diagnostics: the calls this process sends,
- * runs and has queued across processes (`remote.js`), null before any
- * crossed.
- */
-export const COM_DIAGNOSTICS = Symbol('com diagnostics');

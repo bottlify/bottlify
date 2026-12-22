@@ -859,6 +859,17 @@
    "tests": []
   },
   {
+   "path": "tools/checks/check-library-needs.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Every library of the engine's another one calls at once is brought with it",
+   "command": "node tools/checks/check-library-needs.mjs",
+   "tests": [
+    "tools/checks/check-library-needs.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-required-calls.mjs",
    "category": "checks",
    "kind": "check",

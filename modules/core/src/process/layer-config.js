@@ -201,6 +201,7 @@ export async function layerConfig(deps){
             divergence: reportDivergence,
             learnExecutors: options.startedBeside !== true,
             executorIdleMs: options.cpu?.executorIdleMs,
+            librarySlots: deps.librarySlots,
             engineUrl: corkArtifacts(options.cork).moduleUrl,
             cork: {
                 cacheVersion: SETTINGS.cork.cacheVersion,
@@ -655,7 +656,10 @@ export async function layerConfig(deps){
             bits: processBits,
             // Where the guest code the engine writes itself goes: a span of its
             // own after the system modules (`engineCode`), not the program's heap.
-            engineCode: (/** @type {number} */ bytes)=>engineCode.take(bytes),
+            engineCode: (/** @type {number} */ bytes, /** @type {boolean} */ apart)=>
+                engineCode.take(bytes, apart),
+            sharedPart: (/** @type {string} */ part, /** @type {() => any} */ place)=>
+                deps.sharedPart()(part, place),
             enginePart: ()=>engineCode.part,
             engineHolds: (/** @type {number} */ address)=>address >= engineCode.end - ENGINE_CODE_BYTES
                 && address < engineCode.end,
@@ -1033,9 +1037,9 @@ export async function layerConfig(deps){
                     (/** @type {string} */ library, /** @type {any} */ from)=>deps
                         .loadLibraryAtRuntime()(library, 0, kernel().currentThread(),
                             from.base ?? 0)),
-                /** @param {string} name */
-                loadError: name=>loadErrors().get(withLibraryExtension(name).toLowerCase()
-                    .replace(/\.dll$/, '')) ?? null,
+                /** @param {string} name @param {any} thread */
+                loadError: (name, thread)=>loadErrors()(thread)
+                    .get(withLibraryExtension(name).toLowerCase().replace(/\.dll$/, '')) ?? null,
                 /** @param {number} handle */
                 dataFile: handle=>dataFiles.get(handle >>> 0) ?? null,
                 /**

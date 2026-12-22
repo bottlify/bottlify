@@ -24,6 +24,7 @@
 import { createComObject } from '../ole32/objects.js';
 import { canonicalGuid } from '../../../system/guid.js';
 import { IID_ITYPEINFO, createClassInfo } from './classinfo.js';
+import { BROWSER_CLASSES, WM_BROWSER_NAVIGATED } from './classes.js';
 import {
     CLIENT_SITE, CLSID_WEB_BROWSER, CLSID_WEB_BROWSER_V1, CONNECTION_POINT, CONTROL_SITE,
     DIID_DWEB_BROWSER_EVENTS, DIID_DWEB_BROWSER_EVENTS2, DISPID, DISPID_AMBIENT, IID_IDISPATCH,
@@ -125,16 +126,6 @@ const SLOT_RELEASE = 2;
 const SLOT_INVOKE = 6;
 /** IPropertyNotifySink::OnChanged. */
 const SLOT_ON_CHANGED = 3;
-
-/**
- * The message the control posts its own window to finish a navigation from
- * the message loop, as IE does: in the range Windows leaves to a class.
- */
-export const WM_BROWSER_NAVIGATED = 0x8000 + 0x1b0;
-
-/** The window classes, the outer first: each the parent of the next. */
-export const BROWSER_CLASSES = Object.freeze(['Shell Embedding', 'Shell DocObject View',
-    'Internet Explorer_Server']);
 
 /**
  * @typedef {Object} BrowserHost
