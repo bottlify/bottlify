@@ -184,7 +184,7 @@ event, an error. Neither stops the program.
 - A write larger than the memory left for it is ERROR_DISK_FULL where the run's cache has no disk.
   The unwritten pages of a mapped file make way for it, but it is held in runs of about 1 MiB,
   and pages the program keeps in place cut those short. One WriteFile of a whole mapped file, a
-  machine of 128 MiB, measured in Node with no disk: 36 MiB was written and 44 MiB refused in a
+  machine of 128 MiB, measured in Node with no disk: 36 MiB was written and 44 MiB (64-bit) refused in a
   process in a worker of its own; 80 MiB (32-bit) and 64 MiB (64-bit) written and 88 MiB (64-bit)
   refused with one executor on the engine's thread.
 - A view of 64 KiB or more of a bundle's file takes memory only for what the program touches,
