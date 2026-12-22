@@ -14,8 +14,8 @@
  * header of a few hundred bytes - read as the growth of
  * `process.memoryUsage().arrayBuffers` across each call between forced
  * collections, less the same around the empty function, the least of three.
- * Node's own bytes are left out of `heap`: up to 24.22 its test runner hooks every promise, 700
- * bytes of a request that made 1970, and a budget then held on one build and not on the next.
+ * What only node makes is left out of `heap` (`heapSites`, `host`): up to 24.22 its test runner
+ * hooks every promise, and a budget held on one build and not on the next.
  * Both are estimates: a test bounds them with room for noise, never
  * asks for an exact zero. A figure that cannot be read is an error, not 0.
  */

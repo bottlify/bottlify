@@ -21,6 +21,13 @@ export const NO_CALLER = '(no JS caller)';
 /** What a profile without one sample says of itself. */
 export const NOT_MEASURED = 'not measured: no allocation was sampled';
 
+/**
+ * The modules of node that do what a browser does outside the JS heap or not at all: its
+ * hooks on promises, timers, clock, the inspector a measure reads by. Not all of node's: its
+ * TextDecoder is JS too, and the string it answers is made in any browser.
+ */
+const NODE_ONLY = /^node:(internal\/(async_hooks|timers|perf\/|process\/|errors|test_runner\/)|async_hooks|timers|inspector)/;
+
 /** Whether a frame is the VM's or node's rather than a script's. @param {any} frame */
 const builtIn = frame=>frame.url === '' || frame.url.startsWith('node:');
 
@@ -114,9 +121,8 @@ const largest = by=>[...by].sort((a, b)=>b[1] - a[1]);
  * @param {any} profile  HeapProfiler's SamplingHeapProfile
  * @param {{ without?: RegExp, host?: boolean, interval?: number }} [options]
  *     `without`: scripts, by URL, whose own and whose callees' bytes are left out: a
- *     stand-in's, not the engine's; `host` false: so are the bytes node's own modules made
- *     (its timers, its clock, the test runner's hooks) and built-ins for them, which a
- *     browser has none of; `interval`: the sampling's,
+ *     stand-in's, not the engine's; `host` false: so is what only node makes (`NODE_ONLY`)
+ *     and built-ins for it; `interval`: the sampling's,
  *     without which numbers are not told from objects
  * @returns {{ total: number, samples: number, sites: Site[] }}
  */
@@ -138,7 +144,7 @@ export function heapSites(profile, { without, host = true, interval = 0 } = {}){
     const sites = new Map();
     let total = 0;
     let samples = 0;
-    /** @param {any} node @param {boolean} forNode  under a function of node's own */
+    /** @param {any} node @param {boolean} forNode  under a function only node has */
     const walk = (node, forNode)=>{
         const { site, via, caller } = /** @type {any} */ (at.get(node.id));
         if (without?.test(node.callFrame.url))
@@ -146,7 +152,7 @@ export function heapSites(profile, { without, host = true, interval = 0 } = {}){
             return;
         }
         const { url } = node.callFrame;
-        const nodes = url === '' ? forNode : url.startsWith('node:');
+        const nodes = url === '' ? forNode : NODE_ONLY.test(url);
         for (const child of node.children)
         {
             walk(child, nodes);
