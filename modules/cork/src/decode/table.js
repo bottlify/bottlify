@@ -233,13 +233,16 @@ ONE_BYTE[0x2f] = I('das', '', 'decimalAdjust');
 ONE_BYTE[0x37] = I('aaa', '', 'asciiAdjust');
 ONE_BYTE[0x3f] = I('aas', '', 'asciiAdjust');
 // 40..5F: inc/dec/push/pop by register in the opcode.
-for (let reg = 0; reg < 8; reg++)
-{
-    ONE_BYTE[0x40 + reg] = I('inc', 'Zv', 'inc');
-    ONE_BYTE[0x48 + reg] = I('dec', 'Zv', 'inc');
-    ONE_BYTE[0x50 + reg] = I('push', 'Zv');
-    ONE_BYTE[0x58 + reg] = I('pop', 'Zv');
+function addByRegister(){
+    for (let reg = 0; reg < 8; reg++)
+    {
+        ONE_BYTE[0x40 + reg] = I('inc', 'Zv', 'inc');
+        ONE_BYTE[0x48 + reg] = I('dec', 'Zv', 'inc');
+        ONE_BYTE[0x50 + reg] = I('push', 'Zv');
+        ONE_BYTE[0x58 + reg] = I('pop', 'Zv');
+    }
 }
+addByRegister();
 ONE_BYTE[0x60] = I('pushad');
 ONE_BYTE[0x61] = I('popad');
 // bound's second operand is a memory pair (`Ma`) on paper, but a lost thread
@@ -259,10 +262,13 @@ ONE_BYTE[0x6c] = SYS;
 ONE_BYTE[0x6d] = SYS;
 ONE_BYTE[0x6e] = SYS;
 ONE_BYTE[0x6f] = SYS;
-for (let cc = 0; cc < 16; cc++)
-{
-    ONE_BYTE[0x70 + cc] = cond(`j${CONDITIONS[cc]}`, 'Jb', cc);
+function addShortJumps(){
+    for (let cc = 0; cc < 16; cc++)
+    {
+        ONE_BYTE[0x70 + cc] = cond(`j${CONDITIONS[cc]}`, 'Jb', cc);
+    }
 }
+addShortJumps();
 ONE_BYTE[0x80] = group1('Eb,Ib');
 ONE_BYTE[0x81] = group1('Ev,Iz');
 ONE_BYTE[0x82] = group1('Eb,Ib');
@@ -280,10 +286,13 @@ ONE_BYTE[0x8d] = I('lea', 'Gv,M');
 ONE_BYTE[0x8e] = I('mov', 'Sw,Ew');
 ONE_BYTE[0x8f] = G([I('pop', 'Ev'), null, null, null, null, null, null, null]);
 ONE_BYTE[0x90] = I('nop');
-for (let reg = 1; reg < 8; reg++)
-{
-    ONE_BYTE[0x90 + reg] = I('xchg', 'eAX,Zv');
+function addExchanges(){
+    for (let reg = 1; reg < 8; reg++)
+    {
+        ONE_BYTE[0x90 + reg] = I('xchg', 'eAX,Zv');
+    }
 }
+addExchanges();
 ONE_BYTE[0x98] = I('cwde');
 ONE_BYTE[0x99] = I('cdq');
 ONE_BYTE[0x9a] = SYS; // call far
@@ -308,11 +317,14 @@ ONE_BYTE[0xac] = I('lods', 'AL,Xb', 'stringMove');
 ONE_BYTE[0xad] = I('lods', 'eAX,Xv', 'stringMove');
 ONE_BYTE[0xae] = I('scas', 'AL,Yb', 'stringCompare');
 ONE_BYTE[0xaf] = I('scas', 'eAX,Yv', 'stringCompare');
-for (let reg = 0; reg < 8; reg++)
-{
-    ONE_BYTE[0xb0 + reg] = I('mov', 'Zb,Ib');
-    ONE_BYTE[0xb8 + reg] = I('mov', 'Zv,Iv');
+function addImmediateMoves(){
+    for (let reg = 0; reg < 8; reg++)
+    {
+        ONE_BYTE[0xb0 + reg] = I('mov', 'Zb,Ib');
+        ONE_BYTE[0xb8 + reg] = I('mov', 'Zv,Iv');
+    }
 }
+addImmediateMoves();
 ONE_BYTE[0xc0] = group2('Eb,Ib');
 ONE_BYTE[0xc1] = group2('Ev,Ib');
 ONE_BYTE[0xc2] = I('ret', 'Iw');
@@ -430,10 +442,13 @@ TWO_BYTE[0x18] = G([
     I('prefetchnta', 'Eb'), I('prefetcht0', 'Eb'), I('prefetcht1', 'Eb'), I('prefetcht2', 'Eb'),
     I('nop', 'Ev'), I('nop', 'Ev'), I('nop', 'Ev'), I('nop', 'Ev'),
 ]);
-for (let opcode = 0x19; opcode <= 0x1f; opcode++)
-{
-    TWO_BYTE[opcode] = I('nop', 'Ev');
+function addHints(){
+    for (let opcode = 0x19; opcode <= 0x1f; opcode++)
+    {
+        TWO_BYTE[opcode] = I('nop', 'Ev');
+    }
 }
+addHints();
 TWO_BYTE[0x20] = SYS; // mov r, crN
 TWO_BYTE[0x21] = SYS;
 TWO_BYTE[0x22] = SYS;
@@ -465,12 +480,15 @@ TWO_BYTE[0x32] = SYS; // rdmsr
 TWO_BYTE[0x33] = SYS; // rdpmc
 TWO_BYTE[0x34] = SYS; // sysenter
 TWO_BYTE[0x35] = SYS; // sysexit
-for (let cc = 0; cc < 16; cc++)
-{
-    TWO_BYTE[0x40 + cc] = cond(`cmov${CONDITIONS[cc]}`, 'Gv,Ev', cc);
-    TWO_BYTE[0x80 + cc] = cond(`j${CONDITIONS[cc]}`, 'Jz', cc);
-    TWO_BYTE[0x90 + cc] = cond(`set${CONDITIONS[cc]}`, 'Eb', cc);
+function addConditional(){
+    for (let cc = 0; cc < 16; cc++)
+    {
+        TWO_BYTE[0x40 + cc] = cond(`cmov${CONDITIONS[cc]}`, 'Gv,Ev', cc);
+        TWO_BYTE[0x80 + cc] = cond(`j${CONDITIONS[cc]}`, 'Jz', cc);
+        TWO_BYTE[0x90 + cc] = cond(`set${CONDITIONS[cc]}`, 'Eb', cc);
+    }
 }
+addConditional();
 TWO_BYTE[0x50] = S({ '': I('movmskps', 'Gy,Ups'), 66: I('movmskpd', 'Gy,Upd') });
 TWO_BYTE[0x51] = S({
     '': I('sqrtps', 'Vps,Wps'), 66: I('sqrtpd', 'Vpd,Wpd'), f3: I('sqrtss', 'Vss,Wss'),
@@ -626,10 +644,13 @@ TWO_BYTE[0xc7] = G([
     null, I('cmpxchg8b', 'Mq', 'cmpxchg8b'), null, null, null, null,
     I('rdrand', 'Ev', { r: 0, w: ARITH_FLAGS, u: 0 }), null,
 ]);
-for (let reg = 0; reg < 8; reg++)
-{
-    TWO_BYTE[0xc8 + reg] = I('bswap', 'Zy');
+function addByteSwaps(){
+    for (let reg = 0; reg < 8; reg++)
+    {
+        TWO_BYTE[0xc8 + reg] = I('bswap', 'Zy');
+    }
 }
+addByteSwaps();
 TWO_BYTE[0xd0] = S({ 66: I('addsubpd', 'Vpd,Wpd'), f2: I('addsubps', 'Vps,Wps') });
 TWO_BYTE[0xd6] = S({
     66: I('movq', 'Wq,Vq'), f3: I('movq2dq', 'Vdq,Nq'), f2: I('movdq2q', 'Pq,Uq'),

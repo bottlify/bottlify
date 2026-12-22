@@ -124,15 +124,18 @@ const PICTURES = {
  * @type {Map<number, number[]>}
  */
 const MASKS = new Map();
-for (const [character, rows] of Object.entries(PICTURES))
-{
-    if (rows.length !== ROWS || rows.some(row=>row.length !== COLUMNS))
+function maskGlyphs(){
+    for (const [character, rows] of Object.entries(PICTURES))
     {
-        throw new Error(`The glyph for "${character}" is not ${COLUMNS} by ${ROWS}`);
+        if (rows.length !== ROWS || rows.some(row=>row.length !== COLUMNS))
+        {
+            throw new Error(`The glyph for "${character}" is not ${COLUMNS} by ${ROWS}`);
+        }
+        MASKS.set(character.charCodeAt(0), rows.map(row=>[...row]
+            .reduce((mask, dot)=>(mask << 1) | (dot === '#' ? 1 : 0), 0)));
     }
-    MASKS.set(character.charCodeAt(0), rows.map(row=>[...row]
-        .reduce((mask, dot)=>(mask << 1) | (dot === '#' ? 1 : 0), 0)));
 }
+maskGlyphs();
 
 /** The rows of a character's glyph as bit masks, or null for one with no picture. */
 export const GLYPH_ROWS = ROWS;

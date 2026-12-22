@@ -75,82 +75,91 @@ const VEC4 = vectorOf('float', 4);
 const named = name=>/** @type {GlslType} */ (basicType(name));
 
 // 8.1 angles and trigonometry; 8.2 exponentials
-for (const name of ['radians', 'degrees', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'exp',
-    'log', 'exp2', 'log2', 'sqrt', 'inversesqrt', 'abs', 'sign', 'floor', 'ceil', 'fract',
-    'normalize', 'dFdx', 'dFdy', 'fwidth'])
-{
-    const stage = name === 'dFdx' || name === 'dFdy' || name === 'fwidth' ? 'fragment' : null;
+function addComponentwise(){
+    for (const name of ['radians', 'degrees', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'exp',
+        'log', 'exp2', 'log2', 'sqrt', 'inversesqrt', 'abs', 'sign', 'floor', 'ceil', 'fract',
+        'normalize', 'dFdx', 'dFdy', 'fwidth'])
+    {
+        const stage = name === 'dFdx' || name === 'dFdy' || name === 'fwidth' ? 'fragment' : null;
+        for (const g of GEN)
+        {
+            add(name, g, [g], stage);
+        }
+    }
     for (const g of GEN)
     {
-        add(name, g, [g], stage);
+        add('atan', g, [g, g]);
+        add('pow', g, [g, g]);
+        // 8.3 common functions
+        add('mod', g, [g, FLOAT]);
+        add('min', g, [g, FLOAT]);
+        add('max', g, [g, FLOAT]);
+        add('clamp', g, [g, FLOAT, FLOAT]);
+        add('mix', g, [g, g, FLOAT]);
+        add('step', g, [FLOAT, g]);
+        add('smoothstep', g, [FLOAT, FLOAT, g]);
+        if (g !== FLOAT)
+        {
+            add('mod', g, [g, g]);
+            add('min', g, [g, g]);
+            add('max', g, [g, g]);
+            add('clamp', g, [g, g, g]);
+            add('mix', g, [g, g, g]);
+            add('step', g, [g, g]);
+            add('smoothstep', g, [g, g, g]);
+        }
+        // 8.4 geometry
+        add('length', FLOAT, [g]);
+        add('distance', FLOAT, [g, g]);
+        add('dot', FLOAT, [g, g]);
+        add('faceforward', g, [g, g, g]);
+        add('reflect', g, [g, g]);
+        add('refract', g, [g, g, FLOAT]);
+        // 8.9 noise
+        add('noise1', FLOAT, [g]);
+        add('noise2', VEC2, [g]);
+        add('noise3', VEC3, [g]);
+        add('noise4', VEC4, [g]);
     }
 }
-for (const g of GEN)
-{
-    add('atan', g, [g, g]);
-    add('pow', g, [g, g]);
-    // 8.3 common functions
-    add('mod', g, [g, FLOAT]);
-    add('min', g, [g, FLOAT]);
-    add('max', g, [g, FLOAT]);
-    add('clamp', g, [g, FLOAT, FLOAT]);
-    add('mix', g, [g, g, FLOAT]);
-    add('step', g, [FLOAT, g]);
-    add('smoothstep', g, [FLOAT, FLOAT, g]);
-    if (g !== FLOAT)
-    {
-        add('mod', g, [g, g]);
-        add('min', g, [g, g]);
-        add('max', g, [g, g]);
-        add('clamp', g, [g, g, g]);
-        add('mix', g, [g, g, g]);
-        add('step', g, [g, g]);
-        add('smoothstep', g, [g, g, g]);
-    }
-    // 8.4 geometry
-    add('length', FLOAT, [g]);
-    add('distance', FLOAT, [g, g]);
-    add('dot', FLOAT, [g, g]);
-    add('faceforward', g, [g, g, g]);
-    add('reflect', g, [g, g]);
-    add('refract', g, [g, g, FLOAT]);
-    // 8.9 noise
-    add('noise1', FLOAT, [g]);
-    add('noise2', VEC2, [g]);
-    add('noise3', VEC3, [g]);
-    add('noise4', VEC4, [g]);
-}
+addComponentwise();
 add('cross', VEC3, [VEC3, VEC3]);
 add('ftransform', VEC4, [], 'vertex');
 // 8.5 matrices
-for (const cols of [2, 3, 4])
-{
-    for (const rows of [2, 3, 4])
+function addMatrices(){
+    for (const cols of [2, 3, 4])
     {
-        const m = matrixOf(cols, rows);
-        add('matrixCompMult', m, [m, m]);
-        add('transpose', matrixOf(rows, cols), [m]);
-        add('outerProduct', m, [vectorOf('float', rows), vectorOf('float', cols)]);
+        for (const rows of [2, 3, 4])
+        {
+            const m = matrixOf(cols, rows);
+            add('matrixCompMult', m, [m, m]);
+            add('transpose', matrixOf(rows, cols), [m]);
+            add('outerProduct', m, [vectorOf('float', rows), vectorOf('float', cols)]);
+        }
     }
 }
+addMatrices();
 // 8.6 vector relations
-for (let k = 0; k < 3; k++)
-{
-    for (const name of ['lessThan', 'lessThanEqual', 'greaterThan', 'greaterThanEqual'])
+function addRelations(){
+    for (let k = 0; k < 3; k++)
     {
-        add(name, BVEC[k], [VEC[k], VEC[k]]);
-        add(name, BVEC[k], [IVEC[k], IVEC[k]]);
+        for (const name of ['lessThan', 'lessThanEqual', 'greaterThan', 'greaterThanEqual'])
+        {
+            add(name, BVEC[k], [VEC[k], VEC[k]]);
+            add(name, BVEC[k], [IVEC[k], IVEC[k]]);
+        }
+        for (const name of ['equal', 'notEqual'])
+        {
+            add(name, BVEC[k], [VEC[k], VEC[k]]);
+            add(name, BVEC[k], [IVEC[k], IVEC[k]]);
+            add(name, BVEC[k], [BVEC[k], BVEC[k]]);
+        }
+        add('any', BOOL, [BVEC[k]]);
+        add('all', BOOL, [BVEC[k]]);
+        add('not', BVEC[k], [BVEC[k]]);
     }
-    for (const name of ['equal', 'notEqual'])
-    {
-        add(name, BVEC[k], [VEC[k], VEC[k]]);
-        add(name, BVEC[k], [IVEC[k], IVEC[k]]);
-        add(name, BVEC[k], [BVEC[k], BVEC[k]]);
-    }
-    add('any', BOOL, [BVEC[k]]);
-    add('all', BOOL, [BVEC[k]]);
-    add('not', BVEC[k], [BVEC[k]]);
 }
+addRelations();
 // 8.7 texture lookups: the bias forms are the fragment stage's, the Lod
 // forms the vertex stage's.
 /**
@@ -273,14 +282,18 @@ const COMMON = {
     gl_ObjectPlaneQ: { type: arrayOf(VEC4, L.textureCoords), role: 'uniform' },
     gl_Fog: { type: BUILTIN_STRUCTS.fog, role: 'uniform' },
 };
-for (const name of ['gl_ModelViewMatrix', 'gl_ProjectionMatrix', 'gl_ModelViewProjectionMatrix',
-    'gl_TextureMatrix'])
-{
-    for (const modifier of ['Inverse', 'Transpose', 'InverseTranspose'])
+/** A matrix's inverse, its transpose and both, under names of their own. */
+function addDerivedMatrices(){
+    for (const name of ['gl_ModelViewMatrix', 'gl_ProjectionMatrix', 'gl_ModelViewProjectionMatrix',
+        'gl_TextureMatrix'])
     {
-        COMMON[`${name}${modifier}`] = { type: COMMON[name].type, role: 'uniform' };
+        for (const modifier of ['Inverse', 'Transpose', 'InverseTranspose'])
+        {
+            COMMON[`${name}${modifier}`] = { type: COMMON[name].type, role: 'uniform' };
+        }
     }
 }
+addDerivedMatrices();
 
 /** The built-in variables of each stage, by name. */
 export const BUILTIN_VARIABLES = Object.freeze({

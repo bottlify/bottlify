@@ -543,45 +543,49 @@ const UNIFORM_ELEMENTS = 256;
 /** And of a matrix form. */
 const UNIFORM_MATRICES = 64;
 
-for (const n of [1, 2, 3, 4])
-{
-    for (const kind of /** @type {const} */ (['f', 'i']))
+/** The calls that set a program's uniforms. */
+function addUniforms(){
+    for (const n of [1, 2, 3, 4])
     {
-        // The values as the vector form's are given: a view of that many, filled again.
-        const values = kind === 'f' ? new Float32Array(n) : new Int32Array(n);
-        TABLE[`glUniform${n}${kind}`] = {
-            args: 1 + n,
-            make: (context, c)=>{
-                const given = kind === 'f' ? c.argFloats : c.argInts;
-                for (let k = 0; k < n; k++)
-                {
-                    values[k] = given[1 + k];
-                }
-                return context.uniform(c.arg(0) | 0, 1, values, kind, n);
-            },
-        };
-        if (n === 3)
+        for (const kind of /** @type {const} */ (['f', 'i']))
         {
-            continue;
+            // The values as the vector form's are given: a view of that many, filled again.
+            const values = kind === 'f' ? new Float32Array(n) : new Int32Array(n);
+            TABLE[`glUniform${n}${kind}`] = {
+                args: 1 + n,
+                make: (context, c)=>{
+                    const given = kind === 'f' ? c.argFloats : c.argInts;
+                    for (let k = 0; k < n; k++)
+                    {
+                        values[k] = given[1 + k];
+                    }
+                    return context.uniform(c.arg(0) | 0, 1, values, kind, n);
+                },
+            };
+            if (n === 3)
+            {
+                continue;
+            }
+            TABLE[`glUniform${n}${kind}v`] = {
+                args: 3, pointer: 2,
+                count: { arg: 1, shift: Math.log2(n * 4), most: UNIFORM_ELEMENTS },
+                make: (context, c)=>context.uniform(c.arg(0) | 0, c.arg(1) | 0,
+                    kind === 'f' ? c.first('floats', (c.arg(1) | 0) * n)
+                        : c.first('ints', (c.arg(1) | 0) * n), kind, n),
+            };
         }
-        TABLE[`glUniform${n}${kind}v`] = {
-            args: 3, pointer: 2,
-            count: { arg: 1, shift: Math.log2(n * 4), most: UNIFORM_ELEMENTS },
-            make: (context, c)=>context.uniform(c.arg(0) | 0, c.arg(1) | 0,
-                kind === 'f' ? c.first('floats', (c.arg(1) | 0) * n)
-                    : c.first('ints', (c.arg(1) | 0) * n), kind, n),
+    }
+    for (const size of [2, 4])
+    {
+        TABLE[`glUniformMatrix${size}fv`] = {
+            args: 4, pointer: 3,
+            count: { arg: 1, shift: Math.log2(size * size * 4), most: UNIFORM_MATRICES },
+            make: (context, c)=>context.uniformMatrix(c.arg(0) | 0, c.arg(1) | 0, c.arg(2) & 0xff,
+                c.first('floats', (c.arg(1) | 0) * size * size), size, size),
         };
     }
 }
-for (const size of [2, 4])
-{
-    TABLE[`glUniformMatrix${size}fv`] = {
-        args: 4, pointer: 3,
-        count: { arg: 1, shift: Math.log2(size * size * 4), most: UNIFORM_MATRICES },
-        make: (context, c)=>context.uniformMatrix(c.arg(0) | 0, c.arg(1) | 0, c.arg(2) & 0xff,
-            c.first('floats', (c.arg(1) | 0) * size * size), size, size),
-    };
-}
+addUniforms();
 TABLE.glUniformMatrix2x4fv = {
     args: 4, pointer: 3,
     count: { arg: 1, shift: 5, most: UNIFORM_MATRICES },
@@ -599,23 +603,26 @@ TABLE.glUniformMatrix4x2fv = {
 // and the core's: a multitextured program makes one a vertex for each unit (a
 // lightmap's beside the surface's), as many as its glVertex calls. Components
 // not given are r 0 and q 1.
-for (const count of [2, 3, 4])
-{
-    /** @param {any} context @param {number} unit @param {Float32Array} from @param {number} at */
-    const coordinates = (context, unit, from, at)=>
-        context.glMultiTexCoord4fvARB(unit, completed(from, count, VERTEX, at));
-    /** @type {import('../d3d8/commands.js').CommandEntry} */
-    const given = { args: 1 + count,
-        make: (context, c)=>coordinates(context, c.arg(0) >>> 0, c.argFloats, 1) };
-    /** @type {import('../d3d8/commands.js').CommandEntry} */
-    const pointed = { args: 2, pointer: 1, bytes: count * 4,
-        make: (context, c)=>coordinates(context, c.arg(0) >>> 0, c.floats, 0) };
-    for (const suffix of ['ARB', ''])
+function addCoordinates(){
+    for (const count of [2, 3, 4])
     {
-        TABLE[`glMultiTexCoord${count}f${suffix}`] = given;
-        TABLE[`glMultiTexCoord${count}fv${suffix}`] = pointed;
+        /** @param {any} context @param {number} unit @param {Float32Array} from @param {number} at */
+        const coordinates = (context, unit, from, at)=>
+            context.glMultiTexCoord4fvARB(unit, completed(from, count, VERTEX, at));
+        /** @type {import('../d3d8/commands.js').CommandEntry} */
+        const given = { args: 1 + count,
+            make: (context, c)=>coordinates(context, c.arg(0) >>> 0, c.argFloats, 1) };
+        /** @type {import('../d3d8/commands.js').CommandEntry} */
+        const pointed = { args: 2, pointer: 1, bytes: count * 4,
+            make: (context, c)=>coordinates(context, c.arg(0) >>> 0, c.floats, 0) };
+        for (const suffix of ['ARB', ''])
+        {
+            TABLE[`glMultiTexCoord${count}f${suffix}`] = given;
+            TABLE[`glMultiTexCoord${count}fv${suffix}`] = pointed;
+        }
     }
 }
+addCoordinates();
 
 /** The calls, numbered as the ring records them: their order here. */
 const NAMES = /** @type {[string, number][]} */ (Object.keys(TABLE).map(name=>[name, 0]));
@@ -624,13 +631,16 @@ export const GL_COMMANDS = commandSet(NAMES, TABLE);
 
 /** The elements draws by their record's slot: an array, read for every record played. */
 const ELEMENTS = /** @type {(import('../d3d8/commands.js').CommandEntry | undefined)[]} */ ([]);
-for (const [name, entry] of Object.entries(TABLE))
-{
-    if (entry.elements)
+function indexElements(){
+    for (const [name, entry] of Object.entries(TABLE))
     {
-        ELEMENTS[GL_COMMANDS.commandSlot(name)] = entry;
+        if (entry.elements)
+        {
+            ELEMENTS[GL_COMMANDS.commandSlot(name)] = entry;
+        }
     }
 }
+indexElements();
 
 /** How a ring's elements draw names its indices by the program's address (`markRing`). */
 export const RING_KEPT = 1;

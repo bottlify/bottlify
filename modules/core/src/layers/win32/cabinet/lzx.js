@@ -71,12 +71,15 @@ const MAX_POSITION_SLOTS = 290;
  */
 const EXTRA_BITS = new Uint8Array(MAX_POSITION_SLOTS);
 const BASE_POSITION = new Uint32Array(MAX_POSITION_SLOTS);
-for (let slot = 0, base = 0; slot < MAX_POSITION_SLOTS; slot++)
-{
-    EXTRA_BITS[slot] = slot < 4 ? 0 : Math.min(17, (slot >> 1) - 1);
-    BASE_POSITION[slot] = base;
-    base += 2 ** EXTRA_BITS[slot];
+function fillSlots(){
+    for (let slot = 0, base = 0; slot < MAX_POSITION_SLOTS; slot++)
+    {
+        EXTRA_BITS[slot] = slot < 4 ? 0 : Math.min(17, (slot >> 1) - 1);
+        BASE_POSITION[slot] = base;
+        base += 2 ** EXTRA_BITS[slot];
+    }
 }
+fillSlots();
 
 /**
  * How many position slots a window of `2^bits` bytes has: every slot whose

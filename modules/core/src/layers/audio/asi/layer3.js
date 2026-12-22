@@ -78,10 +78,14 @@ function codeTree(codes){
 
 /** @type {Record<number, Int32Array>} */
 const TREES = {};
-for (const [table, codes] of Object.entries(HUFFMAN_CODES))
-{
-    TREES[Number(table)] = codeTree(codes);
+/** Each table's codes as a tree. */
+function growTrees(){
+    for (const [table, codes] of Object.entries(HUFFMAN_CODES))
+    {
+        TREES[Number(table)] = codeTree(codes);
+    }
 }
+growTrees();
 /** Each table's x and y run 0..size-1: the side of its square. */
 const TABLE_SIZE = { 1: 2, 2: 3, 3: 3, 5: 4, 6: 4, 7: 6, 8: 6, 9: 6, 10: 8, 11: 8, 12: 8,
     13: 16, 15: 16, 16: 16, 24: 16 };
@@ -89,28 +93,37 @@ const COUNT1_TREES = [codeTree(COUNT1_A), codeTree(COUNT1_B)];
 
 /** |i|^(4/3) for every value the largest table and linbits can code. */
 const POW43 = new Float64Array(8207);
-for (let i = 0; i < POW43.length; i++)
-{
-    POW43[i] = i ** (4 / 3);
+function fillPowers(){
+    for (let i = 0; i < POW43.length; i++)
+    {
+        POW43[i] = i ** (4 / 3);
+    }
 }
+fillPowers();
 
 /** 2.4.3.4.10.2: the IMDCT's cosines, 36-point and 12-point. */
 const COS36 = new Float64Array(36 * 18);
-for (let i = 0; i < 36; i++)
-{
-    for (let k = 0; k < 18; k++)
+function fillCosines36(){
+    for (let i = 0; i < 36; i++)
     {
-        COS36[i * 18 + k] = Math.cos(Math.PI / 72 * (2 * i + 1 + 18) * (2 * k + 1));
+        for (let k = 0; k < 18; k++)
+        {
+            COS36[i * 18 + k] = Math.cos(Math.PI / 72 * (2 * i + 1 + 18) * (2 * k + 1));
+        }
     }
 }
+fillCosines36();
 const COS12 = new Float64Array(12 * 6);
-for (let i = 0; i < 12; i++)
-{
-    for (let k = 0; k < 6; k++)
+function fillCosines12(){
+    for (let i = 0; i < 12; i++)
     {
-        COS12[i * 6 + k] = Math.cos(Math.PI / 24 * (2 * i + 1 + 6) * (2 * k + 1));
+        for (let k = 0; k < 6; k++)
+        {
+            COS12[i * 6 + k] = Math.cos(Math.PI / 24 * (2 * i + 1 + 6) * (2 * k + 1));
+        }
     }
 }
+fillCosines12();
 
 /** 2.4.3.4.10.3: the windows by block type (2's is one short window, 12 long). */
 const WINDOWS = [0, 1, 2, 3].map(type=>{
@@ -146,22 +159,29 @@ const ALIAS_CA = ALIAS.map(c=>c / Math.sqrt(1 + c * c));
 
 /** Annex A, Figure A.2: the synthesis matrixing N[i][k] and the window D. */
 const MATRIX = new Float64Array(64 * 32);
-for (let i = 0; i < 64; i++)
-{
-    for (let k = 0; k < 32; k++)
+function fillMatrix(){
+    for (let i = 0; i < 64; i++)
     {
-        MATRIX[i * 32 + k] = Math.cos((16 + i) * (2 * k + 1) * Math.PI / 64);
+        for (let k = 0; k < 32; k++)
+        {
+            MATRIX[i * 32 + k] = Math.cos((16 + i) * (2 * k + 1) * Math.PI / 64);
+        }
     }
 }
+fillMatrix();
 const D = new Float64Array(512);
-for (let i = 0; i <= 256; i++)
-{
-    D[i] = WINDOW[i] / 65536;
-    if (i > 0)
+/** The window from its half, mirrored. */
+function fillWindow(){
+    for (let i = 0; i <= 256; i++)
     {
-        D[512 - i] = (i & 63) === 0 ? D[i] : -D[i];
+        D[i] = WINDOW[i] / 65536;
+        if (i > 0)
+        {
+            D[512 - i] = (i & 63) === 0 ? D[i] : -D[i];
+        }
     }
 }
+fillWindow();
 
 /**
  * The scalefactor bands of one granule in the order its lines are coded:

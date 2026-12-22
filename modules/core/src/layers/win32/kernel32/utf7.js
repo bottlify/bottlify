@@ -28,24 +28,30 @@ const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/
 
 /** A base64 digit's value by ASCII byte, -1 for a byte that is none. */
 const DIGIT_VALUE = new Int8Array(128).fill(-1);
-for (let at = 0; at < BASE64.length; at++)
-{
-    DIGIT_VALUE[BASE64.charCodeAt(at)] = at;
+function fillDigits(){
+    for (let at = 0; at < BASE64.length; at++)
+    {
+        DIGIT_VALUE[BASE64.charCodeAt(at)] = at;
+    }
 }
+fillDigits();
 
 /** The ASCII characters written as themselves. */
 const DIRECT = new Uint8Array(128);
-for (const character of '\0\t\n\r \'(),-./:?')
-{
-    DIRECT[character.charCodeAt(0)] = 1;
-}
-for (const [first, last] of [['0', '9'], ['A', 'Z'], ['a', 'z']])
-{
-    for (let code = first.charCodeAt(0); code <= last.charCodeAt(0); code++)
+function markDirect(){
+    for (const character of '\0\t\n\r \'(),-./:?')
     {
-        DIRECT[code] = 1;
+        DIRECT[character.charCodeAt(0)] = 1;
+    }
+    for (const [first, last] of [['0', '9'], ['A', 'Z'], ['a', 'z']])
+    {
+        for (let code = first.charCodeAt(0); code <= last.charCodeAt(0); code++)
+        {
+            DIRECT[code] = 1;
+        }
     }
 }
+markDirect();
 
 const PLUS = 0x2b;
 const MINUS = 0x2d;

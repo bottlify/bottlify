@@ -85,7 +85,7 @@ export class CdpEndpoint {
             {
                 for (const listener of listeners)
                 {
-                    listener(message.params ?? {});
+                    listener(message.params ?? {}, message.sessionId);
                 }
             }
         }
@@ -125,7 +125,7 @@ export class CdpEndpoint {
      * Subscribes to CDP events.
      *
      * @param {string} method
-     * @param {(params: Object) => void} listener
+     * @param {(params: Object, sessionId?: string) => void} listener  with the session it came of
      * @returns {() => void} unsubscribe
      */
     on(method, listener){

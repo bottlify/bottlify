@@ -159,15 +159,18 @@ const CODE_BY_VK = new Map();
 /** Keyed by the scan code with the E0 prefix folded into bit 8, so the two
  *  scan-code spaces (prefixed and not) never collide. @type {Map<number, string>} */
 const CODE_BY_SCAN = new Map();
-for (const [code, mapping] of KEYS)
-{
-    if (!CODE_BY_VK.has(mapping.vk))
+function indexKeys(){
+    for (const [code, mapping] of KEYS)
     {
-        CODE_BY_VK.set(mapping.vk, code);
+        if (!CODE_BY_VK.has(mapping.vk))
+        {
+            CODE_BY_VK.set(mapping.vk, code);
+        }
+        CODE_BY_VK.set(mapping.vkSide, code);
+        CODE_BY_SCAN.set(mapping.extended ? mapping.scan | 0x100 : mapping.scan, code);
     }
-    CODE_BY_VK.set(mapping.vkSide, code);
-    CODE_BY_SCAN.set(mapping.extended ? mapping.scan | 0x100 : mapping.scan, code);
 }
+indexKeys();
 
 /**
  * @param {number} vk

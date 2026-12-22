@@ -60,7 +60,7 @@ const GENERIC_INDICES = 16;
  */
 const DRAW_ARRAYS = /** @type {{ name: string, conventional: string | null, unit: number,
     generic: number }[]} */ ([]);
-{
+function listDrawArrays(){
     /** @param {string} name */
     const genericOf = name=>{
         for (let index = 0; index < GENERIC_INDICES; index++)
@@ -92,6 +92,7 @@ const DRAW_ARRAYS = /** @type {{ name: string, conventional: string | null, unit
         }
     }
 }
+listDrawArrays();
 
 /** @type {Set<number>} */
 const PRIMITIVE_MODES = new Set([
