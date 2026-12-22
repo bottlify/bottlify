@@ -16,7 +16,7 @@ import { LocalSet } from '../wasm/local-set.js';
 import { ownLayout } from '../runtime/layout.js';
 import { blockState, interpret } from '../interp.js';
 import {
-    Exit, RegionEmitter, emitRegion, entrySwitch, planFlags, planStructure,
+    Controls, Exit, RegionEmitter, emitRegion, entrySwitch, planFlags, planStructure,
     prepareModule,
 } from './region.js';
 import { BlockEdges, FLAGS, JUMP, RESET, WINDOW } from './edges.js';
@@ -1200,9 +1200,11 @@ test('a call made as a wasm call leaves its rare ways out unhinted', ()=>{
     assert.equal(hinted(true), hinted(false));
 });
 
-test('only an access\'s page test is hinted, and not inside another guard', ()=>{
+test('only an access\'s page test is hinted, and not inside another guard', t=>{
+    openTables();
+    t.after(closeTables);
     const emitter = Object.assign(Object.create(RegionEmitter.prototype),
-        { controls: [], below: [], belowBy: [], serial: -1, guardAt: -1, b: new Body() });
+        { controls: new Controls(), serial: -1, guardAt: -1, b: new Body() });
     /** @type {number[]} */
     const ifs = [];
     /** @param {string} name @param {boolean} [access] */

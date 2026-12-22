@@ -346,19 +346,54 @@ const blockMark = (index, copy)=>(0x6b5a0000 | (copy & 0xf) << 12 | index & 0xff
  * each local, its offset in the record (`recordOffsets`) and whether long
  * mode's i64.
  *
- * @param {{ bits?: 32 | 64 }} layout
+ * @param {32 | 64} bits
  */
-const recordFieldsOf = layout=>{
-    const offsets = recordOffsets(layout);
-    const wide = layout.bits === 64;
-    return [
+function recordFieldsAt(bits){
+    const offsets = recordOffsets({ bits });
+    const wide = bits === 64;
+    return Object.freeze([
         { local: Local.kind, offset: offsets.kind, wide: false },
         { local: Local.res, offset: offsets.res, wide },
         { local: Local.op1, offset: offsets.op1, wide },
         { local: Local.op2, offset: offsets.op2, wide },
         { local: Local.cin, offset: offsets.cin, wide: false },
-    ];
-};
+    ]);
+}
+const RECORD_FIELDS = recordFieldsAt(32);
+const RECORD_FIELDS_64 = recordFieldsAt(64);
+
+/** The flag locals, in the shape the formulas take. */
+const FLAG_LOCALS = Object.freeze({ kind: Local.kind, res: Local.res, op1: Local.op1,
+    op2: Local.op2, cin: Local.cin, flags: Local.flags, wide: false });
+const FLAG_LOCALS_64 = Object.freeze({ ...FLAG_LOCALS, wide: true });
+
+/** What a flag record holds, one a kind and width code. @type {{ kind: number, width: number }[]} */
+const RECORDS = Array.from({ length: 4 * (Kind.FCMP + 1) }, (_, at)=>
+    Object.freeze({ kind: at >> 2, width: at & 3 }));
+
+/** @param {number} kind  an unfolded Kind @param {number} width  its width code */
+const recordOf = (kind, width)=>RECORDS[kind * 4 + width];
+
+/** The controls an emitter has open, innermost last: for each its id (`controlId`) and what
+ * `OPEN_AT` and `OPEN_BY` held for that id before it. */
+export class Controls {
+    length = 0;
+    rows = lastingI32Table(3 * 64);
+
+    /** @param {number} id @param {number} at @param {number} by */
+    push(id, at, by){
+        const row = 3 * this.length++;
+        if (row === this.rows.length)
+        {
+            const more = lastingI32Table(2 * row);
+            more.set(this.rows);
+            this.rows = more;
+        }
+        this.rows[row] = id;
+        this.rows[row + 1] = at;
+        this.rows[row + 2] = by;
+    }
+}
 
 /**
  * What a diagnostic run is told of each instruction emitted: the instruction,
@@ -1244,7 +1279,7 @@ export function emitRegion(context, region, options = {}){
  * @property {import('./x87.js').X87Analysis} x87
  * @property {ReturnType<typeof planFlags>} flags
  * @property {ReturnType<typeof instructionFacts>} use
- * @property {ReturnType<typeof recordFieldsOf>} recordFields
+ * @property {typeof RECORD_FIELDS} recordFields
  * @property {LocalSet} recordLocals
  * @property {Int32Array} copyIndex
  * @property {ReturnType<typeof describeAccesses>} sources  the instruction descriptors
@@ -1591,10 +1626,10 @@ export class RegionEmitter {
         /** Where the layout keeps the flag record between regions (`prepareModule` asks one). */
         this.flagRecord = /** @type {number} */ (context.layout.flagRecord);
         /** The record's fields there. */
-        this.recordFields = planned?.recordFields ?? recordFieldsOf(context.layout);
+        this.recordFields = context.layout.bits === 64 ? RECORD_FIELDS_64 : RECORD_FIELDS;
         /** Their locals (`isRecordField`). */
-        this.recordLocals = planned?.recordLocals
-            ?? new LocalSet(this.recordFields.map(field=>field.local));
+        this.recordLocals = planned?.recordLocals ?? new LocalSet().add(Local.kind)
+            .add(Local.res).add(Local.op1).add(Local.op2).add(Local.cin);
         /** This function's index, handed out before its copies are written (`emitCopies`). */
         this.selfIndex = -1;
         /** The region's own function, in the function of its copies (`rejoinAt`). */
@@ -1716,13 +1751,7 @@ export class RegionEmitter {
         this.formedIndex = import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.markBlocks
             ? new Map(region.blocks.map(block=>[block.start,
                 formed.blocks.findIndex(one=>one.start === guestOf(block.start))])) : null;
-        /** @type {number[]} the open controls' ids (`controlId`), innermost last */
-        this.controls = [];
-        /** By place in `controls`, what `OPEN_AT` and `OPEN_BY` held for its id before it.
-         * @type {number[]} */
-        this.below = [];
-        /** @type {number[]} */
-        this.belowBy = [];
+        this.controls = new Controls();
         this.serial = ++serials;
         /** Where in `controls` the outermost open guard is (`openGuard`), -1 for none. */
         this.guardAt = -1;
@@ -2298,12 +2327,8 @@ export class RegionEmitter {
         return Local.vec + which;
     }
 
-    /** The flag locals, in the shape the formulas take. */
     get flagLocals(){
-        return {
-            kind: Local.kind, res: Local.res, op1: Local.op1, op2: Local.op2, cin: Local.cin,
-            flags: Local.flags, ...this.width.bits === 64 ? { wide: true } : {},
-        };
+        return this.width.bits === 64 ? FLAG_LOCALS_64 : FLAG_LOCALS;
     }
 
     /** @param {number} start */
@@ -2430,11 +2455,10 @@ export class RegionEmitter {
      */
     push(name){
         const id = controlId(name);
-        this.below.push(OPEN_AT[id]);
-        this.belowBy.push(OPEN_BY[id]);
-        OPEN_AT[id] = this.controls.length;
+        const { controls } = this;
+        controls.push(id, OPEN_AT[id], OPEN_BY[id]);
+        OPEN_AT[id] = controls.length - 1;
         OPEN_BY[id] = this.serial;
-        this.controls.push(id);
     }
 
     /** @param {string} name @param {number} type */
@@ -2489,13 +2513,14 @@ export class RegionEmitter {
     }
 
     close(){
-        const id = this.controls.pop();
-        if (id !== undefined)
+        const { controls } = this;
+        if (controls.length > 0)
         {
-            OPEN_AT[id] = /** @type {number} */ (this.below.pop());
-            OPEN_BY[id] = /** @type {number} */ (this.belowBy.pop());
+            const row = 3 * --controls.length;
+            OPEN_AT[controls.rows[row]] = controls.rows[row + 1];
+            OPEN_BY[controls.rows[row]] = controls.rows[row + 2];
         }
-        if (this.controls.length === this.guardAt)
+        if (controls.length === this.guardAt)
         {
             this.guardAt = -1;
         }
@@ -3868,7 +3893,7 @@ export class RegionEmitter {
         const { width } = this;
         const r = width.regLocal.indexOf(local);
         return r >= 0 ? !width.carried.includes(r)
-            : local === Local.flags || this.recordFields.some(field=>field.local === local);
+            : local === Local.flags || this.recordLocals.has(local);
     }
 
     /**
@@ -3880,20 +3905,22 @@ export class RegionEmitter {
     storeLocal(b, local){
         const { layout, width } = this;
         const r = width.regLocal.indexOf(local);
-        const field = this.recordFields.find(one=>one.local === local);
         atState(this.context, b).localGet(local);
         if (r >= 0)
         {
             b.storeAt(width.bits === 64 ? 'i64' : 'i32', layout.regs + r * width.slot);
+            return;
         }
-        else if (field !== undefined)
+        for (let f = 0; f < this.recordFields.length; f++)
         {
-            b.storeAt(field.wide ? 'i64' : 'i32', this.flagRecord + field.offset);
+            const field = this.recordFields[f];
+            if (field.local === local)
+            {
+                b.storeAt(field.wide ? 'i64' : 'i32', this.flagRecord + field.offset);
+                return;
+            }
         }
-        else
-        {
-            b.storeAt('i32', layout.eflags);
-        }
+        b.storeAt('i32', layout.eflags);
     }
 
     /**
@@ -4098,7 +4125,7 @@ export class RegionEmitter {
         {
             this.close();
         }
-        this.pending = { kind: Kind.EAGER, width: 2 };
+        this.pending = recordOf(Kind.EAGER, 2);
     }
 
     /**
@@ -4257,7 +4284,7 @@ export class RegionEmitter {
      * @param {number} flag
      */
     pushFlag(flag){
-        this.pushRead((kind, width)=>emitFlag(this.b, this.flagLocals, kind, width, flag));
+        this.pushRead(flag, false);
     }
 
     /** Pushes 0/1 for a condition code. @param {number} cc */
@@ -4273,9 +4300,9 @@ export class RegionEmitter {
                     .op((cc & 1) === 0 ? I64.eq : I64.ne);
                 return;
             }
-            for (const operand of [Local.op1, Local.op2])
+            for (let k = 0; k < 2; k++)
             {
-                this.b.localGet(operand);
+                this.b.localGet(k === 0 ? Local.op1 : Local.op2);
                 if (this.width.bits === 64)
                 {
                     this.b.op(I64.wrap);
@@ -4304,7 +4331,7 @@ export class RegionEmitter {
             this.fusedCompares++;
             return;
         }
-        this.pushRead((kind, width)=>emitCondition(this.b, this.flagLocals, kind, width, cc));
+        this.pushRead(cc, true);
     }
 
     /**
@@ -4356,16 +4383,18 @@ export class RegionEmitter {
      * block before left -- the second `jcc` of a `cmp; je; jl` chain, the
      * test after a loop's head -- and through the helper otherwise.
      *
-     * @param {(kind: number, width: number) => void} read
+     * @param {number} what  a flag, or a condition code (`condition`)
+     * @param {boolean} condition
      */
-    pushRead(read){
+    pushRead(what, condition){
+        const emitRead = condition ? emitCondition : emitFlag;
         const hint = this.pending === null ? this.blockHint() : null;
         if (hint !== null)
         {
             const { b } = this;
             b.localGet(Local.kind).i32const(hint.kind * 4 + hint.width).op(I32.eq);
             this.openIf('flagHint', ValType.i32);
-            read(hint.kind, hint.width);
+            emitRead(b, this.flagLocals, hint.kind, hint.width, what);
             b.else();
             this.recordHere();
             b.localGet(Local.kind).localGet(Local.res).localGet(Local.op1).localGet(Local.op2)
@@ -4374,7 +4403,7 @@ export class RegionEmitter {
             this.folds++;
             b.localSet(Local.flags);
             b.i32const(0).localSet(Local.kind);
-            read(Kind.EAGER, 2);
+            emitRead(b, this.flagLocals, Kind.EAGER, 2, what);
             this.close();
             return;
         }
@@ -4383,7 +4412,7 @@ export class RegionEmitter {
             this.materialise();
         }
         const { kind, width } = /** @type {{ kind: number, width: number }} */ (this.pending);
-        read(kind, width);
+        emitRead(this.b, this.flagLocals, kind, width, what);
     }
 
     /**
@@ -4406,7 +4435,7 @@ export class RegionEmitter {
             this.b.localTee(Local.res);
         }
         this.b.i32const(kindOf(kind, size)).localSet(Local.kind);
-        this.pending = { kind, width: widthCode(size) };
+        this.pending = recordOf(kind, widthCode(size));
     }
 
     /**
@@ -4421,8 +4450,10 @@ export class RegionEmitter {
     recordFloatCompare(a, c, double){
         const { b } = this;
         const wide = this.width.bits === 64;
-        /** @type {(from: number, low: number, high: number) => void} */
-        const bits = (from, low, high)=>{
+        for (let k = 0; k < 2; k++)
+        {
+            const from = k === 0 ? a : c;
+            const low = k === 0 ? Local.op1 : Local.op2;
             if (!double)
             {
                 b.localGet(from).op(I32_REINTERPRET_F32);
@@ -4431,22 +4462,22 @@ export class RegionEmitter {
                     b.op(I64_EXTEND_U);
                 }
                 b.localSet(low);
+                continue;
             }
-            else if (wide)
+            b.localGet(from).op(I64_REINTERPRET_F64);
+            if (!wide)
             {
-                b.localGet(from).op(I64_REINTERPRET_F64).localSet(low);
+                b.op(I64.wrap);
             }
-            else
+            b.localSet(low);
+            if (!wide)
             {
-                b.localGet(from).op(I64_REINTERPRET_F64).op(I64.wrap).localSet(low);
                 b.localGet(from).op(I64_REINTERPRET_F64).i64const(32n).op(I64_SHR_U).op(I64.wrap)
-                    .localSet(high);
+                    .localSet(k === 0 ? Local.res : Local.cin);
             }
-        };
-        bits(a, Local.op1, Local.res);
-        bits(c, Local.op2, Local.cin);
+        }
         b.i32const(kindOf(Kind.FCMP, double ? 8 : 4)).localSet(Local.kind);
-        this.pending = { kind: Kind.FCMP, width: double ? 3 : 2 };
+        this.pending = recordOf(Kind.FCMP, double ? 3 : 2);
     }
 
     /**
@@ -4467,7 +4498,7 @@ export class RegionEmitter {
             // All six are written, or the ones not are not read: nothing of
             // the record survives to fold.
             this.b.i32const(0).localSet(Local.kind);
-            this.pending = { kind: Kind.EAGER, width: 2 };
+            this.pending = recordOf(Kind.EAGER, 2);
         }
         else
         {
