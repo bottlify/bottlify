@@ -21,7 +21,8 @@ import { placeTsc } from './layers/cpu/internal/tsc.js';
 import { testAccount } from './layers/cpu/testing.fixture.js';
 import { createClock } from './layers/kernel/internal/time.js';
 import { tickCountCode, tickCountCode64 } from './layers/win32/kernel32/process.js';
-import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
+import { CLOCK_CREDIT_CAP_MS, countForward } from './system/guest-time.js';
+import { placeWords, wordsAt } from './system/placed-words.js';
 
 /** What a read may differ from the time told: the counts reads in a row are apart. */
 const NEAR_MS = 0.01;
@@ -56,7 +57,7 @@ async function machine(t){
         last = ms;
         return ms;
     };
-    return { first, second, credit, read,
+    return { first, second, credit, read, run,
         /** @param {number} ms */
         pass: ms=>{
             hostMs += ms;
@@ -111,6 +112,30 @@ test('a page paused for a minute is a quarter of a second to its program', async
     credit();
     near(read(second) - from, CLOCK_CREDIT_CAP_MS + 16, 'its next frame is a frame');
 });
+
+test('the page that counts milliseconds is never behind what a thread was told, on either executor',
+    async t=>{
+        const { first, second, credit, read, pass, run } = await machine(t);
+        const words = wordsAt(placeWords(run, 8));
+        const page = { words, at: [2, 5] };
+        first.mirrorTicks(page);
+        credit();
+        for (const on of [second, first, second])
+        {
+            // No credit between: the process is inside a long turn.
+            pass(7.3);
+            const told = Math.floor(read(on));
+            assert.deepEqual([words[2], words[5]], [told, told]);
+        }
+        const told = words[2];
+        countForward(words, 2, told - 1);
+        assert.equal(words[2], told, 'the process, a millisecond behind, takes nothing back');
+        words[2] = -2;
+        countForward(words, 2, 1);
+        assert.equal(words[2], 1, 'on over the dword\'s wrap');
+        countForward(words, 2, -2);
+        assert.equal(words[2], 1);
+    });
 
 test('two reads inside one turn are as far apart as the work between them took', async t=>{
     // A game reads the counter twice a frame, and a turn may hold both: only reads with

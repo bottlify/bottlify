@@ -12,14 +12,18 @@
  * executor gone while it holds the lock is repaired by Cellar, not waited on for good.
  */
 
-import { createSeqlockMemory, lockOwned, openSeqlock, seqlockBytes, unlockOwned }
-    from '@bottlify/cellar';
+import {
+    bufferReaching, createSeqlockMemory, lockOwned, openSeqlock, seqlockBytes, unlockOwned,
+} from '@bottlify/cellar';
 import { placeWords, wordsAt } from '../../../system/placed-words.js';
 
 /** The lock's line: its word, then the last count read, two words. */
 const LOCK = 0;
 const LAST_HIGH = 1;
 const LAST_LOW = 2;
+/** Where the guest's memory counts the milliseconds (`mirror`): dwords from its start, 0 none. */
+const MIRROR = 3;
+const MIRRORS = 2;
 const LINE_WORDS = 16;
 const WORD = 2 ** 32;
 /** The guest's clock and the host's as it was moved, two words each. */
@@ -82,6 +86,29 @@ export function openTsc(place, identity){
                 published[2 * at + 1] = moved[at] % WORD;
             }
             clock.write(published);
+        },
+        /**
+         * The process says where the guest's memory counts the milliseconds.
+         *
+         * @param {{ words: Int32Array, at: number[] }} mirror
+         */
+        mirror(mirror){
+            for (let one = 0; one < MIRRORS; one++)
+            {
+                Atomics.store(words, MIRROR + one, mirror.words.byteOffset / 4 + mirror.at[one]);
+            }
+        },
+        /** That place as this thread reaches it; null before it was said. */
+        mirrored(){
+            const at = [Atomics.load(words, MIRROR), Atomics.load(words, MIRROR + 1)];
+            if (at[0] === 0 || at[1] === 0)
+            {
+                return null;
+            }
+            const { memory } = place.line;
+            const end = (Math.max(...at) + 1) * 4;
+            return { at, words: new Int32Array(memory instanceof WebAssembly.Memory
+                ? bufferReaching(memory, end) : memory) };
         },
         /**
          * The count to answer for `ticks`: past every count any executor read before.

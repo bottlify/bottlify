@@ -11,3 +11,22 @@
  * code is translated, and short next to what a person would notice as the page hanging.
  */
 export const CLOCK_CREDIT_CAP_MS = 250;
+
+/**
+ * Moves a count of milliseconds in shared memory forward, never back: threads on several
+ * executors and the process each bring it up to the time they know.
+ *
+ * @param {Int32Array} words @param {number} at @param {number} milliseconds  its low dword
+ */
+export function countForward(words, at, milliseconds){
+    const now = milliseconds | 0;
+    for (let seen = Atomics.load(words, at); (now - seen | 0) > 0;)
+    {
+        const was = Atomics.compareExchange(words, at, seen, now);
+        if (was === seen)
+        {
+            return;
+        }
+        seen = was;
+    }
+}

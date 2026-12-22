@@ -2023,6 +2023,14 @@ export function createCpuModule(){
                     whenMoved?.(()=>state.host?.publishGuestClock?.());
                 },
 
+                /**
+                 * Where the guest's memory counts the milliseconds of its clock: moved on
+                 * by whichever executor reads the time-stamp counter.
+                 *
+                 * @param {{ words: Int32Array, at: number[] }} at
+                 */
+                mirrorTicks: at=>started().mirrorTicks?.(at),
+
                 /** @returns {any} the running thread's full CPU state */
                 captureContext: captureCurrentContext,
                 prepareContext: ()=>state.contexts.prepare(started()),

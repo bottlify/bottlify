@@ -3180,6 +3180,10 @@ async function buildApp(options){
     {
         refresh();
         kernel.clock.whenMoved(refresh);
+        if (sharedData.tickWords !== null)
+        {
+            cpu.mirrorTicks(sharedData.tickWords);
+        }
     }
 
     /**
