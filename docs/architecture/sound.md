@@ -100,7 +100,8 @@ flowchart TB
   card's FIFO takes it ahead of the speaker, never past what was written and not while the track
   is held, as a stream is before its Start (`playedBytes`). What comes to an empty track is played once
   that much is behind it, or 80 ms after it came, so a sound of 80 ms or more written at once
-  starts at once and a shorter queue starts with its lead (`hasLead`). A turn of the engine's
+  starts at once and a shorter queue starts with its lead (`hasLead`). A sound at hand whole -
+  PlaySound's, a DirectMusic wave - waits for none. A turn of the engine's
   thread up to that long (a busy frame, 40 ms at worst under a virtual machine) does not reach the
   speaker, whatever queue the program keeps. `played()`, which films are timed by, stays what was
   heard.

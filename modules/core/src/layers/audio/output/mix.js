@@ -107,7 +107,9 @@ export const STREAMS = 21;
  * thread said gone left open is closed by the table's maker (`MAKER`).
  */
 export const PLACER = 22;
-export const ENGINE_WORDS = 23;
+/** Set where the whole sound is at hand as the track opens: it waits for no lead. */
+export const WHOLE = 23;
+export const ENGINE_WORDS = 24;
 
 /** The device's words of a slot, a seqlock only the audio thread writes. */
 /** The last opening the device saw closed, emptied and released. */
@@ -543,15 +545,15 @@ export function pcmSample(bytes, at, code, mask){
  * Whether a queue plays now. What arrives at an empty one is played once the adapter's lead
  * (`DEVICE_LEAD_MS`) is behind it, or that long after it came: played at once, a stream had no
  * lead until its program had written ahead, and the engine's first slow turns were heard as
- * gaps 10 ms into its sound.
+ * gaps 10 ms into its sound. A sound at hand whole (`WHOLE`) has nothing to wait for.
  *
  * @param {PlayedSlot} slot @param {number} frames  queued @param {number} rate  theirs
- * @param {number} blockFrames @param {number} outputRate
+ * @param {number} blockFrames @param {number} outputRate @param {boolean} whole
  */
-function hasLead(slot, frames, rate, blockFrames, outputRate){
+function hasLead(slot, frames, rate, blockFrames, outputRate, whole){
     if (!slot.led)
     {
-        slot.led = frames * 1000 >= rate * DEVICE_LEAD_MS
+        slot.led = whole || frames * 1000 >= rate * DEVICE_LEAD_MS
             || slot.waited * 1000 >= outputRate * DEVICE_LEAD_MS;
         slot.waited = slot.led ? 0 : slot.waited + blockFrames;
     }
@@ -637,7 +639,7 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
         slot.waited = 0;
         return 0;
     }
-    if (!hasLead(slot, availableFrames, rate, blockFrames, outputRate))
+    if (!hasLead(slot, availableFrames, rate, blockFrames, outputRate, engine[WHOLE] !== 0))
     {
         return 0;
     }

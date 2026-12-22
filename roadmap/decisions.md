@@ -1440,7 +1440,7 @@ blocks a second. So `playedBytes` of every queue track runs `DEVICE_LEAD_MS` (80
 track is held (a stream before its Start); `played()`, by which films are timed, stays what was
 heard. The sound comes that much later than it was written: what comes to an empty track waits
 until 80 ms are behind it, or 80 ms from when it came, so a longer sound written at once starts
-at once. Until 2026-12-22 the first chunk played as it came and the lead was only told: a WASAPI
+at once, and so does one at hand whole (PlaySound, a DirectMusic wave). Until 2026-12-22 the first chunk played as it came and the lead was only told: a WASAPI
 stream started with the program had a gap 10 ms into its sound, or soon after, in 22 of 48 runs,
 one over 15 ms in 7; none in 12 since. A DirectSound voice is read straight from its copy and
 keeps its own cursor (its write cursor 30 ms ahead).

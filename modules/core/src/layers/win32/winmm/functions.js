@@ -1270,7 +1270,7 @@ export function createWinmmFunctions(host){
             {
                 host.divergence?.('PlaySound', 'a synchronous call does not wait for the sound');
             }
-            track = host.output?.()?.open(wave.format) ?? null;
+            track = host.output?.()?.open({ ...wave.format, whole: true }) ?? null;
             if (track)
             {
                 track.gain = gain();

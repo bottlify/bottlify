@@ -13,7 +13,7 @@ import {
     STATE, OPENING, GENERATION, RATE, CHANNELS, BITS, GAIN, PAUSED, DROP_TO,
     STATE_OPEN, GAIN_SCALE, TABLE_BYTES, KIND, KIND_DMA, BASE, LENGTH, LOOPING, PLAY, PLAYS,
     FRESH, STREAM, STREAMS, POSITION, LAPS, ENDS, HELD, ENDED, GAVE_UP,
-    FLOAT_SAMPLES, pcmSample,
+    FLOAT_SAMPLES, WHOLE, pcmSample,
 } from './mix.js';
 import { convert, createMixer } from './mixer.js';
 
@@ -198,6 +198,11 @@ test('what arrives at an empty queue plays once 80 ms are behind it, or 80 ms af
     assert.equal(short.device(new Float32Array(BLOCK * 2), BLOCK), 0, 'empty, it waits for none');
     feed(short, tone(480));
     assert.equal(silent(short), LEAD / BLOCK, 'a chunk alone: 80 ms after it came');
+
+    const whole = open();
+    whole.engine.set(WHOLE, 1);
+    feed(whole, tone(480));
+    assert.equal(silent(whole), 0, 'a sound at hand whole waits for nothing');
 
     // A chunk every 10 ms, the second 40 ms late: heard whole.
     const late = open();
