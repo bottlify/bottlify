@@ -176,12 +176,18 @@ export function createPublish(state){
         // the one its record was stored under - a store's hit entered at the
         // stored top left the asked one with no entry, and the exit came again.
         const withX87 = usesX87(region);
+        const { labels } = built;
+        let entered = 0;
+        let openCut = false;
+        for (let i = 0; i < labels.length; i += 2)
+        {
+            const isCut = cut !== null && cut.has(labels[i + 1]);
+            entered += isCut ? 0 : 1;
+            openCut ||= isCut && !closedSet?.has(labels[i]);
+        }
         const top = withX87 ? built.entryTop
-            : cut && built.labels.some(pair=>cut.has(pair[1]) && !closedSet?.has(pair[0]))
-                ? one.entryTop : ANY_TOP;
-        const starts = cut === null ? built.labels
-            : built.labels.filter(pair=>!cut.has(pair[1]));
-        if (starts.length === 0)
+            : openCut ? one.entryTop : ANY_TOP;
+        if (entered === 0)
         {
             // Every block leaves at once (an instruction the other executor's
             // first): nothing to enter, nothing to keep.
@@ -201,7 +207,7 @@ export function createPublish(state){
         /** @type {RegionRecord} */
         const record = {
             entry: region.entry, slots: [], table: -1,
-            facts: rt.facts.put(summary, built.labels, closed),
+            facts: rt.facts.put(summary, labels, closed),
             ...settings.summaries === false || rt.summaryStored() ? {} : { summary },
             entryTop: one.entryTop, hash: region.hash,
             linked: built.linked === true, wide: one.wide === true, loose: one.loose === true,
@@ -210,7 +216,7 @@ export function createPublish(state){
             frameFallback: one.frameFallback, checked: one.checked === true,
             ownWindows: one.ownWindows === true,
             moduleKey: one.moduleKey,
-            copies: one.copies === true, blocks: built.labels.length,
+            copies: one.copies === true, blocks: labels.length / 2,
             anyTop: one.anyTop ?? !withX87,
             ...((one.byHash ?? one.replaces?.byHash) === true ? { byHash: true } : {}),
             ...formationOf(region, one.targets),
@@ -242,10 +248,14 @@ export function createPublish(state){
             }
         }
         const fn = bindFunction(record, instance, built.exportName ?? 'r0');
-        for (let i = 0; i < starts.length; i++)
+        for (let i = 0; i < labels.length; i += 2)
         {
-            const start = starts[i][0];
-            const label = starts[i][1];
+            const start = labels[i];
+            const label = labels[i + 1];
+            if (cut !== null && cut.has(label))
+            {
+                continue;
+            }
             // A block that left held when entered at its start (`heldOnEntry`) is
             // no entry of a region that formed it in, published again or relinked.
             if (start !== region.entry && heldStarts.has(start * 16 + top))
@@ -266,7 +276,7 @@ export function createPublish(state){
             const holder = recordOf.get(slot);
             if (entries.fnOf(slot) !== fn && holder !== undefined && entries.topOf(slot) === top
                 && entries.labelOf(slot) >= 2 * (holder.blocks ?? Infinity)
-                && label < 2 * built.labels.length)
+                && label < labels.length)
             {
                 entries.remove(slot);
                 recordOf.delete(slot);
@@ -292,10 +302,10 @@ export function createPublish(state){
         // runs through it to the loop's head, which has an entry.
         if (cut)
         {
-            for (let i = 0; i < built.labels.length; i++)
+            for (let i = 0; i < labels.length; i += 2)
             {
-                const start = built.labels[i][0];
-                const label = built.labels[i][1];
+                const start = labels[i];
+                const label = labels[i + 1];
                 if (cut.has(label) && !closedSet?.has(start))
                 {
                     entries.noteStart(start);

@@ -94,7 +94,9 @@ test('two executors relink the same functions from the store\'s modules, gone to
     + ' program leaving what it leaves alone', async()=>{
     const made = programs();
     const expected = [await alone(made, 0), await alone(made, 1)];
-    // Idle again and again: every record goes to the disk, and a relink reads it from there.
+    // Idle until its records are on the disk, from where a relink asks them back. Not after:
+    // its clock would send one there again between the asking and the reading, which no run's
+    // does, and that region is emitted (`stored-functions.test.js`).
     const cache = await testCache({ coldAfterMs: 1000, disk: opfsDisk(fakeOpfs().root) });
     const store = createCacheTranslationStore({ reader: cache.reader, persistent: false,
         join: cache.join, persist: ()=>{}, under: prefix=>cache.keeper.under(prefix) }, 'two',
@@ -151,7 +153,7 @@ test('two executors relink the same functions from the store\'s modules, gone to
                     }
                 }
             }
-            if (++turns % 60 === 0)
+            if (mostCold === 0 && ++turns % 60 === 0)
             {
                 cache.idle(5000);
                 const { bytes, hotBytes } = /** @type {any} */ (cache.keeper)
@@ -174,6 +176,7 @@ test('two executors relink the same functions from the store\'s modules, gone to
         /** @type {any[]} */
         const figures = [process.cork().diagnostics(), await remote.diagnostics()];
         assert.ok(figures[0].relinked > 0 && figures[1].relinked > 0, 'both relinked');
+        assert.ok(figures.some(one=>one.relinkWaits.chunks > 0), 'a relink waited for the disk');
         // What the other relinked is moved to, not relinked again.
         const how = figures.map(one=>one.relinkHow);
         assert.deepEqual([...new Set(how.flatMap(Object.keys))], ['taken'], JSON.stringify(how));

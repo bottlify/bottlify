@@ -29,7 +29,7 @@ import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
 /**
  * @typedef {Object} BuiltRegion
  * @property {Uint8Array} module
- * @property {[number, number][]} labels
+ * @property {ArrayLike<number>} labels  each block's start and its label, one after another
  * @property {number[]} cut
  * @property {number} entryTop
  * @property {number} instructions
@@ -44,8 +44,8 @@ import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
 /**
  * @typedef {Object} BatchRegion  One region of a batch module.
  * @property {string} exportName   its function's export in the module
- * @property {[number, number][]} labels
- * @property {[number, number][]} [privateLabels]
+ * @property {ArrayLike<number>} labels  each block's start and its label, one after another
+ * @property {ArrayLike<number>} [privateLabels]  likewise a copy's label and its guest address
  * @property {number[]} cut
  * @property {number[]} closed  the starts of the blocks inside its loops that have no entry
  *     (a structured region formed without copies)
@@ -125,63 +125,15 @@ function optionsOf(text){
     return lastHash;
 }
 
-/** A body renumbered for its module, written here and copied by the module (`installFunctions`). */
-let scratch = new Uint8Array(1 << 16);
-
-/**
- * A stored region's functions put into `m` after its others, the indices by which they name
- * each other renumbered for where they land, and the branch hints past a renumbered index
- * moved by the bytes it grew or shrank.
- *
- * @param {ModuleBuilder} m @param {import('./stored-functions.js').StoredFunction} stored
- * @returns {{ index: number, copies: number, region: Omit<BatchRegion, 'exportName'> }}
- */
-function installFunctions(m, { functions, own, calls, body, region }){
-    const count = functions.length;
-    const base = m.importedFunctions + m.functions.length;
-    let from = 0;
-    let call = 0;
-    for (let i = 0; i < count; i++)
+/** Pairs, one after another. @param {Iterable<[number, number]>} pairs */
+function flatOf(pairs){
+    /** @type {number[]} */
+    const flat = [];
+    for (const pair of pairs)
     {
-        const [typeIndex, declared, hints, length] = functions[i];
-        const end = from + length;
-        let bytes = count === 1 ? body : body.subarray(from, end);
-        let moved = hints;
-        if (call < calls.length && calls[call] < end)
-        {
-            if (scratch.length < length + 8 * calls.length)
-            {
-                scratch = new Uint8Array(2 * (length + 8 * calls.length));
-            }
-            moved = [...hints];
-            let out = 0;
-            let read = from;
-            for (; call < calls.length && calls[call] < end; call += 3)
-            {
-                const at = calls[call];
-                scratch.set(body.subarray(read, at), out);
-                out += at - read;
-                const before = out;
-                let rest = base + calls[call + 2];
-                for (; rest >= 128; rest = Math.floor(rest / 128))
-                {
-                    scratch[out++] = rest % 128 | 0x80;
-                }
-                scratch[out++] = rest;
-                const grown = out - before - calls[call + 1];
-                for (let k = 0; k < moved.length; k++)
-                {
-                    moved[k] += hints[k] > at - from ? grown : 0;
-                }
-                read = at + calls[call + 1];
-            }
-            scratch.set(body.subarray(read, end), out);
-            bytes = scratch.subarray(0, out + end - read);
-        }
-        m.defined(typeIndex, declared, bytes, moved);
-        from = end;
+        flat.push(pair[0], pair[1]);
     }
-    return { index: base + own, copies: count > 1 ? base + 1 - own : -1, region };
+    return flat;
 }
 
 /**
@@ -263,8 +215,8 @@ const listOf = of=>(of.size === 0 ? NOTHING : [...of]);
  * A relink forms one miss at a time so only one region needs to fit.
  * @param {number} count @param {(index: number) => EmitJob | RelinkJob | null} jobAt
  * @param {{ form: (index: number) => import('../region.js').Region,
- *     take?: (index: number, options: string)
- *         => import('./stored-functions.js').StoredFunction | string }} [replay]
+ *     take?: (index: number, options: string, m: ModuleBuilder)
+ *         => import('./stored-functions.js').TakenFunction | string }} [replay]
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {Parameters<typeof emitBatch>[2]} features
  * @param {NonNullable<Parameters<typeof emitBatch>[3]>} options
@@ -329,17 +281,16 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
         const { entry, hash } = 'region' in job ? job.region : job;
         try
         {
-            const found = replay?.take?.(index, under);
+            const found = replay?.take?.(index, under, m);
             let functionIndex;
             let copiesIndex = -1;
             /** @type {Omit<BatchRegion, 'exportName'>} */
             let built;
             if (typeof found === 'object')
             {
-                const taken = installFunctions(m, found);
-                functionIndex = taken.index;
-                copiesIndex = taken.copies;
-                built = taken.region;
+                functionIndex = found.index;
+                copiesIndex = found.copies;
+                built = found.region;
                 say(index, 'taken');
             }
             else
@@ -360,8 +311,8 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
                 copiesIndex = translation.copiesIndex;
                 const { privateLabels } = translation;
                 built = {
-                    labels: translation.labels,
-                    ...privateLabels ? { privateLabels } : {},
+                    labels: flatOf(translation.labels),
+                    ...privateLabels ? { privateLabels: flatOf(privateLabels) } : {},
                     cut: listOf(translation.cut),
                     closed: listOf(translation.closed),
                     entryTop: translation.entryTop,
@@ -595,8 +546,8 @@ export function relinkBatch({ jobs, pages, ram, form, formable, from }, layout, 
             lastPage = -1;
             return jobs[index];
         }, layout, features, options, { form: formAt,
-            ...from ? { take: (index, under)=>(stored === undefined ? 'no store to read'
-                : stored.take(from[index], jobs[index], under)) } : {} });
+            ...from ? { take: (index, under, m)=>(stored === undefined ? 'no store to read'
+                : stored.take(from[index], jobs[index], under, m)) } : {} });
     }
     finally
     {

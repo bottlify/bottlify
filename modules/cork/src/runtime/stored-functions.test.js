@@ -15,9 +15,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { BATCHES, FEATURES, regionsOf } from '../testing/image-batches.js';
 import { random } from '../testing/sequences.js';
-import { packRegion } from './cache.js';
+import { heapPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { packRegion, unpackRegion } from './cache.js';
 import { emitBatch, relinkBatch, relinkJob } from './emit-built.js';
-import { frame, plain } from './record-frame.js';
+import { frame, plain, unframe } from './record-frame.js';
 import { storedFunctions } from './stored-functions.js';
 import { cacheSpace } from '../../../core/src/layers/cache/module.js';
 import { openRunCache } from '../../../core/src/process/run-cache.js';
@@ -79,12 +80,32 @@ function stored({ bits, name, place }, size, most){
         lent?.fill(0xee);
         return answer;
     }) : undefined);
-    return { jobs, bodies, relink, moduleReads: ()=>reads };
+    /** Every region's record read, and each list a relink's answer holds asked for. */
+    const unpackAll = ()=>jobs.map(({ from })=>{
+        const record = /** @type {any} */ (unpackRegion(/** @type {Uint8Array} */ (
+            unframe(/** @type {Uint8Array} */ (bodies.get(from.record))))));
+        return [record.shape, record.labels, record.cut, record.closed, record.privateLabels];
+    });
+    /** The whole relink over again with nothing made for it, for what it leaves itself. */
+    const relinkAgain = ()=>{
+        const request = { jobs: jobs.map(one=>one.job), from: jobs.map(one=>one.from), pages: [],
+            form: { maxBlocks: 128, ...mode } };
+        const functions = storedFunctions((/** @type {string} */ asked, /** @type {any} */ take)=>
+            take(/** @type {Uint8Array} */ (bodies.get(asked))));
+        return ()=>relinkBatch(request, layout, FEATURES, options, functions);
+    };
+    return { jobs, bodies, relink, relinkAgain, unpackAll, moduleReads: ()=>reads };
 }
 
 /** @template T @param {T[]} list @param {() => number} next @returns {T[]} */
 const shuffled = (list, next)=>list.map(one=>({ one, at: next() }))
     .sort((a, b)=>a.at - b.at).map(({ one })=>one);
+
+/** What a relink's answer says of a region that its functions do not.
+ * @param {import('./emit-built.js').BuiltBatch['results'][number]} one */
+const said = one=>one.ok && [Array.from(one.region.labels), one.region.cut, one.region.closed,
+    one.region.privateLabels && Array.from(one.region.privateLabels), one.region.entryTop,
+    one.region.instructions];
 
 test('a relink from the stored modules makes the module one that emits every region makes', ()=>{
     const next = random(0x2b);
@@ -100,11 +121,7 @@ test('a relink from the stored modules makes the module one that emits every reg
             const taken = relink(jobs);
             assert.deepEqual(taken.how, jobs.map(()=>'taken'), of.where);
             assert.deepEqual(Buffer.compare(taken.module, emitted.module), 0, of.where);
-            assert.deepEqual(taken.results.map(one=>one.ok && [one.region.labels, one.region.cut,
-                one.region.closed, one.region.privateLabels, one.region.entryTop,
-                one.region.instructions]), emitted.results.map(one=>one.ok && [one.region.labels,
-                one.region.cut, one.region.closed, one.region.privateLabels, one.region.entryTop,
-                one.region.instructions]), of.where);
+            assert.deepEqual(taken.results.map(said), emitted.results.map(said), of.where);
             assert.equal(moduleReads(), batches, 'each module inflated once, its regions together');
             const order = shuffled(jobs, next).slice(0, 1 + Math.floor(next() * jobs.length));
             assert.equal(Buffer.compare(relink(order).module, relink(order, false).module), 0,
@@ -240,3 +257,18 @@ for (const [how, config] of /** @type {const} */ ([['a translation worker', { wo
         });
     }
 }
+
+test('a function taken leaves little on the heap, its record read included', async t=>{
+    const { jobs, relinkAgain, unpackAll } = stored({ bits: 32, name: 'lua-x87.bin', place: true },
+        32, 200);
+    const again = relinkAgain();
+    assert.ok(again().how?.every(how=>how === 'taken'));
+    // The heap alone: a pass is long enough to collect within itself.
+    const whole = await heapPerCall(again, { calls: 20 });
+    const records = await heapPerCall(unpackAll, { calls: 20 });
+    const each = (whole - records) / jobs.length;
+    t.diagnostic(`${Math.round(each)} B a region, its record ${Math.round(records / jobs.length)}`);
+    // 7,980 and 2,390 where each list, pair and body was an object of its own.
+    assert.ok(each < 3200, `${each} bytes a region`);
+    assert.ok(records / jobs.length < 1500, `${records / jobs.length} bytes a record`);
+});

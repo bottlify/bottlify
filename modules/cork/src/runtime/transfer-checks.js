@@ -52,6 +52,17 @@ function readSlot(view, at, index){
         empty: view.getUint8(at + 11) };
 }
 
+/** Pairs that lie one after another, as a map. @param {ArrayLike<number>} pairs */
+function mapOf(pairs){
+    /** @type {Map<number, number>} */
+    const map = new Map();
+    for (let i = 0; i < pairs.length; i += 2)
+    {
+        map.set(pairs[i], pairs[i + 1]);
+    }
+    return map;
+}
+
 /** @param {object} state */
 export function createTransferChecks(state){
     const rt = /** @type {import('./state.js').State} */ (state);
@@ -217,16 +228,16 @@ export function createTransferChecks(state){
          * @param {Pick<import('./cache.js').CachedRegion, 'labels' | 'privateLabels'>} built */
         publish(record, summary, built){
             published.set(record, { stamp: rt.stamp(rt.facts.pages(record.facts)),
-                summary, labels: new Map(built.labels),
-                privateLabels: built.privateLabels && new Map(built.privateLabels) });
+                summary, labels: mapOf(built.labels),
+                privateLabels: built.privateLabels && mapOf(built.privateLabels) });
         },
         /** A relink must keep public labels but can renumber private copies.
-         * @param {RegionRecord} record @param {[number, number][] | undefined} pairs */
+         * @param {RegionRecord} record @param {ArrayLike<number> | undefined} pairs */
         relink(record, pairs){
             const known = published.get(record);
             if (known)
             {
-                known.privateLabels = pairs && new Map(pairs);
+                known.privateLabels = pairs && mapOf(pairs);
             }
         },
         /** @param {() => WebAssembly.Instance} instance */
