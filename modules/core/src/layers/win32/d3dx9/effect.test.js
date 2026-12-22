@@ -23,6 +23,8 @@ import * as commitSource from './effect-commit.js';
 import { execute } from './d3d9-machine.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { IUNKNOWN_METHODS } from '../../bridge/com-seam.js';
+import { asDeclared } from '../common/com-declared.fixture.js';
 
 const D3D_OK = 0;
 const S_FALSE = 1;
@@ -443,6 +445,10 @@ test('the vtables are in the header\'s order, each slot popping its own argument
         [m.name, argBytesOf(m, { method: true }) / 4 - 1]);
     const latest = createEffects(host, helpers);
     assert.equal(latest.effectInterface.id, IID_ID3DXEFFECT);
+    for (const { id, methods } of [latest.effectInterface, latest.compilerInterface])
+    {
+        assert.equal(asDeclared(id, [...IUNKNOWN_METHODS, ...methods]), null);
+    }
     assert.deepEqual(slots(latest.effectInterface), [...BASE, ...EFFECT]);
     const v26 = createEffects(host, helpers, { version: 26 });
     assert.equal(v26.effectInterface.id, IID_ID3DXEFFECT_26);

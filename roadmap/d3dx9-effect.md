@@ -1,7 +1,7 @@
 # How a D3DX effect holds its values
 
-Status: plan, no code. 2026-12-22. Read from the code on `cloud/com-wide` (b9ba70644); nothing here
-was measured, and what is not known is said at the end.
+Status: plan, step 1 done. 2026-12-22. The state it describes is `cloud/com-wide`'s (b9ba70644);
+nothing here was measured, and what is not known is said at the end.
 
 ID3DXEffect in a 64-bit process, by the rule for the whole shell: values in the guest's memory, laid
 out at the process's width, read in place, no 32-bit words of our own, no second copy.
@@ -30,6 +30,10 @@ What is 32-bit is every pointer:
 | D3DXEFFECT_DESC, PARAMETER, TECHNIQUE, PASS, FUNCTION_DESC | names, semantics, bytecode | written as dwords: every field after the first is misplaced |
 | `SetMatrixPointerArray` | each matrix's address | read as a dword |
 
+The host's own path did not work at 64 bits at all: it took a device's method from `slot * 4` of a
+table whose entries are eight bytes, so a pass called another method than it meant, and gave
+EndStateBlock four bytes for a pointer. Step 1 fixes both.
+
 `Walk` is not placed in a 64-bit process, so there every Begin/BeginPass/CommitChanges that has
 something to set is a crossing. The code says why: SetNPatchMode's FLOAT goes in XMM1, a state
 manager may lie past 4 GiB, and no gate runs over a 64-bit layout.
@@ -46,7 +50,7 @@ manager may lie past 4 GiB, and no gate runs over a 64-bit layout.
    The file of a compiled effect keeps its own 4-byte slots; reading it maps slot to offset.
 3. **The store's head is 8 bytes** at 64 bits (version, padding), so a pointer that starts the data
    is aligned.
-4. **A handle's record is 64 bytes at 64 bits**, 32 at 32. The setters tell a handle from a name by
+4. **A handle's record is 64 bytes at 64 bits**, 32 at 32 (decided). The setters tell a handle from a name by
    `offset & (size - 1)`, and guest code has no integer division, so 40 will not do. An arena holds
    4096 records there in place of 8192: 256 KiB, as today.
 5. **No host copies.** Lights and material move into the effect's own heap block, where the device's
@@ -61,8 +65,9 @@ Each step is a commit with its test, and the 32-bit guest code is the check on a
 layouts at 4 bytes are today's, so **`effect-setters.x86.js` and `effect-commit.x86.js` must come
 out of the build byte for byte as they are**.
 
-1. The tables of ID3DXEffect, ID3DXBaseEffect, ID3DXEffectPool and ID3DXEffectCompiler declared by
-   signature, and held to `d3dx9effect.h` by `asDeclared`; the five DESC structures at the width.
+1. Done: the tables of ID3DXEffect and ID3DXEffectCompiler declared by signature and held to
+   `d3dx9effect.h` by `asDeclared`, a D3DXHANDLE an address (`const char *`), the five DESC structures
+   at the width, a method taken from its table's own slot (`effect-wide.test.js`).
 2. The model at a pointer size, the store's head, textures, strings and shaders as pointers.
 3. The records and the setters' pointers. Gate: the setters' differential (host against guest) in a
    64-bit process whose names, matrices and textures lie past 4 GiB.
