@@ -135,6 +135,45 @@ export const COMBOBOXEXITEM = struct([['mask', 'u32'], ['iItem', 'iptr'], ['pszT
     ['iIndent', 'i32'], ['lParam', 'iptr']]);
 export const NMCOMBOBOXEX = struct([['hdr', NMHDR], ['ceItem', COMBOBOXEXITEM]]);
 
+export const SYSTEMTIME = struct([['wYear', 'u16'], ['wMonth', 'u16'], ['wDayOfWeek', 'u16'],
+    ['wDay', 'u16'], ['wHour', 'u16'], ['wMinute', 'u16'], ['wSecond', 'u16'],
+    ['wMilliseconds', 'u16']]);
+/** The two moments a range or a selection is given by. */
+export const PERIOD = struct([['start', SYSTEMTIME], ['end', SYSTEMTIME]]);
+/** Version 5 ends before rc. */
+export const MCHITTESTINFO = struct([['cbSize', 'u32'], ['pt', POINT], ['uHit', 'u32'],
+    ['st', SYSTEMTIME], ['rc', RECT], ['iOffset', 'i32'], ['iRow', 'i32'], ['iCol', 'i32']]);
+export const NMSELCHANGE = struct([['hdr', NMHDR], [null, PERIOD]]);
+export const NMDAYSTATE = struct([['hdr', NMHDR], ['stStart', SYSTEMTIME], ['cDayState', 'i32'],
+    ['prgDayState', 'ptr']]);
+export const NMDATETIMECHANGE = struct([['hdr', NMHDR], ['dwFlags', 'u32'], ['st', SYSTEMTIME]]);
+/** DTN_FORMATQUERY's, up to the size it answers with; the format in either spelling. */
+export const NMDATETIMEFORMATQUERY = struct([['hdr', NMHDR], ['pszFormat', 'ptr'],
+    ['szMax', POINT]]);
+export const NMDATETIMEWMKEYDOWN = struct([['hdr', NMHDR], ['nVirtKey', 'i32'],
+    ['pszFormat', 'ptr'], ['st', SYSTEMTIME]]);
+export const NMDATETIMESTRING = struct([['hdr', NMHDR], ['pszUserString', 'ptr'],
+    ['st', SYSTEMTIME], ['dwFlags', 'u32']]);
+/** Its szDisplay, 64 characters of either spelling, follows. */
+export const NMDATETIMEFORMAT = struct([['hdr', NMHDR], ['pszFormat', 'ptr'], ['st', SYSTEMTIME],
+    ['pszDisplay', 'ptr']]);
+
+/** The notifications a pager hands on that no control here sends. */
+export const NMLVGETINFOTIP = struct([['hdr', NMHDR], ['dwFlags', 'u32'], ['pszText', 'ptr'],
+    ['cchTextMax', 'i32'], ['iItem', 'i32'], ['iSubItem', 'i32'], ['lParam', 'iptr']]);
+export const NMTVGETINFOTIP = struct([['hdr', NMHDR], ['pszText', 'ptr'], ['cchTextMax', 'i32'],
+    ['hItem', 'handle'], ['lParam', 'iptr']]);
+export const NMTOOLBAR = struct([['hdr', NMHDR], ['iItem', 'i32'], ['tbButton', TBBUTTON],
+    ['cchText', 'i32'], ['pszText', 'ptr'], ['rcButton', RECT]]);
+/** @param {'u8' | 'u16'} unit */
+const dragBegin = unit=>struct([['hdr', NMHDR], ['iItemid', 'i32'], ['szText', unit, 260]]);
+export const NMCBEDRAGBEGINA = dragBegin('u8');
+export const NMCBEDRAGBEGINW = dragBegin('u16');
+/** What HDITEM's pvFilter points at for a filter of text. */
+export const HDTEXTFILTER = struct([['pszText', 'ptr'], ['cchTextMax', 'i32']]);
+export const NMPGCALCSIZE = struct([['hdr', NMHDR], ['dwFlag', 'u32'], ['iWidth', 'i32'],
+    ['iHeight', 'i32']]);
+
 export const NMUPDOWN = struct([['hdr', NMHDR], ['iPos', 'i32'], ['iDelta', 'i32']]);
 export const PBRANGE = struct([['iLow', 'i32'], ['iHigh', 'i32']]);
 export const INITCOMMONCONTROLSEX = struct([['dwSize', 'u32'], ['dwICC', 'u32']]);
@@ -145,6 +184,20 @@ export const IMAGELISTDRAWPARAMS = struct([['cbSize', 'u32'], ['himl', 'ptr'], [
     ['dwRop', 'u32'], ['fState', 'u32'], ['Frame', 'u32'], ['crEffect', 'u32']]);
 export const IMAGEINFO = struct([['hbmImage', 'handle'], ['hbmMask', 'handle'],
     ['Unused1', 'i32'], ['Unused2', 'i32'], ['rcImage', RECT]]);
+
+/**
+ * A moment as SYSTEMTIME holds it.
+ *
+ * @typedef {Object} Time
+ * @property {number} year @property {number} month @property {number} dow
+ * @property {number} day @property {number} hour @property {number} minute
+ * @property {number} second @property {number} ms
+ */
+
+/** A Time's parts in SYSTEMTIME's order, and its fields. */
+const TIME_PARTS = /** @type {[keyof Time, string][]} */ ([['year', 'wYear'], ['month', 'wMonth'],
+    ['dow', 'wDayOfWeek'], ['day', 'wDay'], ['hour', 'wHour'], ['minute', 'wMinute'],
+    ['second', 'wSecond'], ['ms', 'wMilliseconds']]);
 
 /**
  * A control's reading and writing of its structures: a field by its name, in the structure's
@@ -166,9 +219,33 @@ export const fieldsIn = guest=>{
      * @param {string} name @param {number} value
      */
     const put = (at, table, name, value)=>write(guest, at, table, name, value);
-    const [corner, box] = [POINT.at(), RECT.at()];
+    const [corner, box, moment, period] = [POINT, RECT, SYSTEMTIME, PERIOD].map(each=>each.at());
+    /** @param {number} at @returns {Time} */
+    const getTime = at=>/** @type {Time} */ (Object.fromEntries(
+        TIME_PARTS.map(([part, name])=>[part, get(at, moment, name)])));
+    /** @param {number} at @param {Time} time */
+    const putTime = (at, time)=>TIME_PARTS.forEach(
+        ([part, name])=>put(at, moment, name, time[part]));
     return {
-        get, put,
+        get, put, getTime, putTime,
+        /** @param {number} at @returns {[Time, Time]} */
+        getPeriod: at=>[getTime(at + period.start), getTime(at + period.end)],
+        /** @param {number} at @param {Time} start @param {Time} end */
+        putPeriod: (at, start, end)=>{
+            putTime(at + period.start, start);
+            putTime(at + period.end, end);
+        },
+        /**
+         * Only the moments that are others now: the rest is the program's, and may be constant.
+         *
+         * @param {number} at @param {Time[]} before @param {Time[]} now
+         */
+        amendPeriod: (at, before, now)=>[period.start, period.end].forEach((offset, index)=>{
+            if (now[index] !== before[index])
+            {
+                putTime(at + offset, now[index]);
+            }
+        }),
         /** An array of `int`s, the same at either width. @param {number} at @param {number} count */
         getInts: (at, count)=>Array.from({ length: count }, (_, index)=>guest.i32(at + index * 4)),
         /** @param {number} at @param {readonly number[]} values */

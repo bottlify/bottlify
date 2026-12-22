@@ -16,8 +16,10 @@ import assert from 'node:assert/strict';
 import { fieldsOf } from '../../../system/layout.js';
 import { wideControl } from './wide.fixture.js';
 import { COMBOBOXEX_STRUCTURES, createComboBoxExProcedure } from './comboex.js';
+import { DATETIME_STRUCTURES, createDateTimePickProcedure } from './datetime.js';
 import { HEADER_STRUCTURES, createHeaderProcedure } from './header.js';
 import { LISTVIEW_STRUCTURES, createListViewProcedure } from './listview.js';
+import { MONTHCAL_STRUCTURES, createMonthCalProcedure } from './monthcal.js';
 import { REBAR_STRUCTURES, createRebarProcedure } from './rebar.js';
 import { STATUSBAR_STRUCTURES, createStatusBarProcedure } from './statusbar.js';
 import { TAB_STRUCTURES, createTabProcedure } from './tab.js';
@@ -40,6 +42,8 @@ const CONTROLS = [
     ['SysHeader32', HEADER_STRUCTURES, createHeaderProcedure],
     ['SysListView32', LISTVIEW_STRUCTURES, createListViewProcedure],
     ['SysTabControl32', TAB_STRUCTURES, createTabProcedure],
+    ['SysDateTimePick32', DATETIME_STRUCTURES, createDateTimePickProcedure],
+    ['SysMonthCal32', MONTHCAL_STRUCTURES, createMonthCalProcedure],
     ['ToolbarWindow32', TOOLBAR_STRUCTURES, createToolbarProcedure,
         [TB_ADDBUTTONSA, TB_ADDBUTTONSW, TB_GETRECT]],
     ['tooltips_class32', TOOLTIPS_STRUCTURES, createTooltipProcedure],
@@ -90,6 +94,7 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
                             touched.push({ offset: address - AT, size });
                         }
                     } });
+                /** @type {any} */ (control.record).controlsVersion = 6;
                 // In the table's order: what is inserted first is there to be asked of.
                 for (const [message, layout] of structures)
                 {
