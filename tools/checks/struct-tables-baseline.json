@@ -1,6 +1,6 @@
 {
   "layers/audio/asi/mp3acm.js": 1,
-  "layers/audio/dmusic/ids.js": 3,
+  "layers/audio/dmusic/ids.js": 1,
   "layers/audio/dsound/spatial.js": 2,
   "layers/graphics/d3d10/structs.js": 4,
   "layers/graphics/ddraw/structs.js": 4,

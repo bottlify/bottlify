@@ -15,6 +15,8 @@
  * referenced, never inlined.
  */
 
+import { GUID, struct } from '../../../system/layout.js';
+
 /** CLSID_DirectMusic, the object InitAudio makes; IID_IDirectMusic and 8. */
 export const CLSID_DIRECTMUSIC = '{636B9F10-0C7D-11D1-95B2-0020AFDC7421}';
 export const IID_DIRECTMUSIC = '{6536115A-7B2D-11D2-BA18-0000F875AC12}';
@@ -71,28 +73,12 @@ export const DMUS_NOTIFICATION_SEGABORT = 4;
 /** DMUS_PMSGT_NOTIFICATION, the PMSG type a notification is. */
 export const DMUS_PMSGT_NOTIFICATION = 3;
 
-/**
- * DMUS_NOTIFICATION_PMSG, the message GetNotificationPMsg hands out.
- *
- * The offsets are the packed-8 layout of the SDK header, which is not a sum
- * of the declared fields: `rtTime` is eight-byte aligned, so `dwSize` is
- * followed by four bytes of padding, and everything after shifts by that.
- * The engine reads back the same offsets the program writes at.
- */
-export const DMUS_NOTIFICATION_PMSG = Object.freeze({
-    dwSize: 0x00,
-    rtTime: 0x08,
-    mtTime: 0x10,
-    dwFlags: 0x14,
-    pChannel: 0x18,
-    dwType: 0x28,
-    punkUser: 0x34,
-    guidNotificationType: 0x38,
-    dwNotificationOption: 0x48,
-    dwField1: 0x4c,
-    dwField2: 0x50,
-    SIZE: 0x54,
-});
+/** DMUS_NOTIFICATION_PMSG, the message GetNotificationPMsg hands out: DMUS_PMSG, then its own. */
+export const DMUS_NOTIFICATION_PMSG = struct([['dwSize', 'u32'], ['rtTime', 'i64'],
+    ['mtTime', 'i32'], ['dwFlags', 'u32'], ['dwPChannel', 'u32'], ['dwVirtualTrackID', 'u32'],
+    ['pTool', 'ptr'], ['pGraph', 'ptr'], ['dwType', 'u32'], ['dwVoiceID', 'u32'],
+    ['dwGroupID', 'u32'], ['punkUser', 'ptr'], ['guidNotificationType', GUID],
+    ['dwNotificationOption', 'u32'], ['dwField1', 'u32'], ['dwField2', 'u32']]);
 
 /** DMUS_PMSG's own flags: the time fields that are set. */
 export const DMUS_PMSGF_REFTIME = 0x1;
@@ -104,30 +90,11 @@ export const GUID_DIRECTMUSIC_ALL_TYPES = '{D2AC2893-B39B-11D1-8704-00600893B1BD
 /** GUID_TempoParam, which a segment answers its tempo through. */
 export const GUID_TEMPO_PARAM = '{D2AC28A5-B39B-11D1-8704-00600893B1BD}';
 
-/**
- * DMUS_OBJECTDESC, which is where a program says what it wants loaded.
- *
- * Packed to eight, as the SDK declares it: the two GUIDs keep their natural
- * sixteens, the three wide buffers are fixed size, and the length and pointers
- * at the tail are reached through the offsets below rather than by adding up
- * the fields in a reader, where one forgotten term is a pointer read as a
- * length.
- */
-export const DMUS_OBJECTDESC = Object.freeze({
-    dwSize: 0x000,
-    dwValidData: 0x004,
-    guidObject: 0x008,
-    guidClass: 0x018,
-    ftDate: 0x028,
-    vVersion: 0x030,
-    wszName: 0x038,
-    wszCategory: 0x0b8,
-    wszFileName: 0x138,
-    llMemLength: 0x340,
-    pbMemData: 0x348,
-    pStream: 0x34c,
-    SIZE: 0x350,
-});
+/** DMUS_OBJECTDESC, which is where a program says what it wants loaded. */
+export const DMUS_OBJECTDESC = struct([['dwSize', 'u32'], ['dwValidData', 'u32'],
+    ['guidObject', GUID], ['guidClass', GUID], ['ftDate', 'u32', 2], ['vVersion', 'u32', 2],
+    ['wszName', 'u16', 64], ['wszCategory', 'u16', 64], ['wszFileName', 'u16', 260],
+    ['llMemLength', 'u64'], ['pbMemData', 'ptr'], ['pStream', 'ptr']]);
 
 /** DMUS_OBJECTDESC.dwValidData. */
 export const DMUS_OBJ = Object.freeze({

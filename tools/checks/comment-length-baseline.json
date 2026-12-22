@@ -36,7 +36,7 @@
  "modules/core/src/layers/audio/asi/mp3acm.js": 1,
  "modules/core/src/layers/audio/asi/provider.js": 4,
  "modules/core/src/layers/audio/dmusic/classes.js": 2,
- "modules/core/src/layers/audio/dmusic/objects.js": 10,
+ "modules/core/src/layers/audio/dmusic/objects.js": 9,
  "modules/core/src/layers/audio/dmusic/player.js": 5,
  "modules/core/src/layers/audio/dmusic/riff.js": 6,
  "modules/core/src/layers/audio/dmusic/test-fixtures.js": 1,
